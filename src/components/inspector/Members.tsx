@@ -1,8 +1,6 @@
-import { useState } from "react";
-import { hub, roleColor, type Env, type Member } from "../../lib/api";
+import { useEffect, useState } from "react";
+import { hub, roleColor, type Env, type Member, type Role } from "../../lib/api";
 import { Icon } from "../../lib/icons";
-
-const ROLES = ["Architect", "Coder", "Reviewer", "Tester", "Designer"];
 
 const STATUS: Record<string, string> = {
   waiting_role: "Waiting for a role",
@@ -14,6 +12,9 @@ const STATUS: Record<string, string> = {
 
 export default function Members(props: { members: Member[]; env: Env | null; onClose: () => void; onChanged: () => void }) {
   const [invite, setInvite] = useState<string | null>(null);
+  const [roles, setRoles] = useState<Role[]>([]);
+  useEffect(() => { hub.roles().then(setRoles).catch(() => undefined); }, []);
+  const ROLES = roles.map((r) => r.name);
   const [error, setError] = useState<string | null>(null);
   const agents = props.members.filter((m) => m.app !== "secretary");
   const branchOf = (id: number) => props.env?.members.find((m) => m.id === id)?.branch;
@@ -39,7 +40,10 @@ export default function Members(props: { members: Member[]; env: Env | null; onC
               <span style={{ width: 8, height: 8, borderRadius: "50%", marginTop: 9, background: m.status === "offline" ? "var(--err)" : m.status === "working" ? "var(--accent)" : "var(--line)" }} />
               <div className="grow">
                 <div><b style={{ color: roleColor(m.role) }}>{m.role ?? (m.observer ? "Observer" : "No role")}</b> <span className="muted">{m.label}</span></div>
-                <div className="small muted">{STATUS[m.status] ?? m.status}{branchOf(m.id) ? `, on ${branchOf(m.id)}` : ""}</div>
+                <div className="small muted">
+                  {STATUS[m.status] ?? m.status}{branchOf(m.id) ? `, on ${branchOf(m.id)}` : ""}
+                  {m.launched && `, run by Strix${m.model ? `, ${m.model}` : ""}${m.effort ? `, ${m.effort}` : ""}`}
+                </div>
               </div>
               <select className="field" style={{ width: 140, padding: "6px 10px" }} aria-label={`Role for ${m.label}`}
                 value={m.role ?? (m.observer ? "__observer" : "")}
@@ -48,8 +52,13 @@ export default function Members(props: { members: Member[]; env: Env | null; onC
                 {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
                 <option value="__observer">Observer</option>
               </select>
-              <button className="btn icon-btn" title="Replace with a new session" aria-label={`Replace ${m.label}`}
-                onClick={() => void run(async () => setInvite((await hub.replace(m.id)).invite_text))}>{Icon.refresh(18)}</button>
+              {m.launched ? (
+                <button className="btn icon-btn" title="Restart with a fresh session" aria-label={`Restart ${m.label}`}
+                  onClick={() => void run(() => hub.restart(m.id))}>{Icon.refresh(18)}</button>
+              ) : (
+                <button className="btn icon-btn" title="Replace with a new session" aria-label={`Replace ${m.label}`}
+                  onClick={() => void run(async () => setInvite((await hub.replace(m.id)).invite_text))}>{Icon.refresh(18)}</button>
+              )}
               <button className="btn icon-btn" title="Remove from room" aria-label={`Remove ${m.label}`}
                 onClick={() => void run(() => hub.remove(m.id))}>{Icon.x(18)}</button>
             </li>

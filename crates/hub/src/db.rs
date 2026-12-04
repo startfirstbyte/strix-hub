@@ -9,10 +9,12 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
+/// Nâng từ v6 lên v7: agent do Strix tự mở.
+const MIGRATE_7: &str = include_str!("../../../db/migrations/007_launched_agents.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -31,9 +33,13 @@ fn prepare(conn: Connection) -> Result<Connection> {
         conn.execute_batch(SCHEMA).context("tạo lược đồ")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
-    } else if version == 5 {
-        conn.execute_batch(&format!("BEGIN;{MIGRATE_6};COMMIT;"))
-            .context("nâng lược đồ lên v6")?;
+    } else if version == 5 || version == 6 {
+        if version == 5 {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_6};COMMIT;"))
+                .context("nâng lược đồ lên v6")?;
+        }
+        conn.execute_batch(&format!("BEGIN;{MIGRATE_7};COMMIT;"))
+            .context("nâng lược đồ lên v7")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
     } else if version != SCHEMA_VERSION {
@@ -131,7 +137,8 @@ mod tests {
             let conn = Connection::open(&path).unwrap();
             // Lược đồ v5 = lược đồ hiện tại trừ phần thêm ở v6.
             let v5 = SCHEMA
-                .replace("  git_branch  TEXT,                         -- nhánh trong thư mục của phiên (worktree), Hub tự đọc\n", "");
+                .replace("  git_branch  TEXT,                         -- nhánh trong thư mục của phiên (worktree), Hub tự đọc\n", "")
+                .replace("  effort      TEXT,                         -- mức effort đã chọn khi Strix mở agent\n", "");
             let cut = v5.find("-- File agent gửi").unwrap();
             let end = v5.find("-- Token cục bộ Hub").unwrap();
             let v5 = format!("{}{}", &v5[..cut], &v5[end..]);

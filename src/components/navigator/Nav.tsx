@@ -32,6 +32,9 @@ export default function Nav(props: {
         <button className="btn" aria-current={view.kind === "connections" ? "page" : undefined} onClick={() => onView({ kind: "connections" })}>
           {Icon.plug()}Connections
         </button>
+        <button className="btn" aria-current={view.kind === "roles" ? "page" : undefined} onClick={() => onView({ kind: "roles" })}>
+          {Icon.addAgent()}Roles
+        </button>
       </div>
       <div>
         <h2>Rooms</h2>

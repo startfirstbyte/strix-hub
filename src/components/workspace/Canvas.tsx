@@ -7,7 +7,7 @@ import { usePoll } from "../../stores/poll";
 type Tool = "select" | "pan" | "comment";
 
 /** Bảng canvas bên phải chat: mỗi artboard là một iframe sandbox nạp qua `strixcanvas://`. */
-export default function CanvasPanel(props: { code: string; version: number; onClose: () => void }) {
+export default function CanvasPanel(props: { code: string; version: number; full: boolean; onExpand: () => void; onClose: () => void }) {
   const { code } = props;
   const canvas = usePoll<Canvas>(() => hub.canvas(code), 3000, [code]);
   const room = usePoll<{ room: RoomInfo }>(() => hub.room(code), 30000, [code]);
@@ -117,6 +117,8 @@ export default function CanvasPanel(props: { code: string; version: number; onCl
             {Icon.folder()}
           </button>
         )}
+        <button className="btn icon-btn" aria-pressed={props.full} aria-label={props.full ? "Show chat" : "Expand canvas"}
+          title={props.full ? "Show chat" : "Expand canvas"} onClick={props.onExpand}>{Icon.expand()}</button>
         <button className="btn icon-btn" aria-label="Close canvas" title="Close canvas" onClick={props.onClose}>{Icon.x()}</button>
       </div>
       <div className="canvas-area"

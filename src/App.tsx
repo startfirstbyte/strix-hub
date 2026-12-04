@@ -3,10 +3,11 @@ import Nav from "./components/navigator/Nav";
 import Lobby from "./components/workspace/Lobby";
 import Room from "./components/workspace/Room";
 import Connections from "./components/workspace/Connections";
+import Roles from "./components/workspace/Roles";
 import { hub, type RoomInfo } from "./lib/api";
 import { usePoll } from "./stores/poll";
 
-export type View = { kind: "lobby" } | { kind: "room"; code: string } | { kind: "connections" };
+export type View = { kind: "lobby" } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
 
 export default function App() {
   const [view, setView] = useState<View>({ kind: "lobby" });
@@ -23,8 +24,9 @@ export default function App() {
             }}
           />
         )}
-        {view.kind === "room" && <Room key={view.code} code={view.code} />}
+        {view.kind === "room" && <Room key={view.code} code={view.code} onOpenRoles={() => setView({ kind: "roles" })} />}
         {view.kind === "connections" && <Connections />}
+        {view.kind === "roles" && <Roles />}
       </div>
     </div>
   );

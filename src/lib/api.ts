@@ -22,7 +22,43 @@ export interface Member {
   role: string | null;
   status: string;
   observer: boolean;
+  launched: boolean;
+  model: string | null;
+  effort: string | null;
 }
+
+export type Provider = "claude" | "gemini";
+
+export interface CliInfo {
+  provider: Provider;
+  path: string | null;
+  version: string | null;
+  models: string[];
+}
+
+export interface Role {
+  id: number;
+  name: string;
+  icon: string;
+  color: string | null;
+  template: string | null;
+  instructions: string;
+  edited: boolean;
+}
+
+export const EFFORTS: Record<Provider, { id: string; label: string }[]> = {
+  claude: [
+    { id: "low", label: "Low" },
+    { id: "medium", label: "Med" },
+    { id: "high", label: "High" },
+    { id: "xhigh", label: "XHigh" },
+    { id: "max", label: "Max" },
+  ],
+  gemini: [
+    { id: "low", label: "Low" },
+    { id: "high", label: "High" },
+  ],
+};
 
 export interface Handoff {
   id: number;
@@ -168,6 +204,13 @@ export const hub = {
   decideHandoff: (id: number, approve: boolean) => call("POST", `/handoffs/${id}`, { approve }),
   decideMemory: (id: number, approve: boolean) => call("POST", `/memory/${id}`, { approve }),
   setup: () => invoke<SetupInfo>("setup_info"),
+  providers: () => call<CliInfo[]>("GET", "/providers"),
+  launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
+    call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
+  restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),
+  roles: () => call<Role[]>("GET", "/roles"),
+  createRole: (name: string, instructions: string) => call<{ id: number }>("POST", "/roles", { name, instructions }),
+  updateRole: (id: number, instructions: string) => call("POST", `/roles/${id}`, { instructions }),
   file: (id: number) =>
     invoke<{ mime: string; text: string | null; data_url: string | null }>("api_file", { path: `/files/${id}` }),
 };

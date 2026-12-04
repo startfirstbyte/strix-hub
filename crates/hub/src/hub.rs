@@ -51,6 +51,8 @@ pub struct Hub {
     /// Phòng cần kiểm tra git và PR ngay ở vòng tới.
     pub(crate) git_kicked: Mutex<std::collections::HashSet<i64>>,
     pub(crate) git_kick: Notify,
+    /// Lượt agent đang chạy, để dừng khi agent bị xoá khỏi phòng.
+    pub(crate) agent_runs: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +103,10 @@ pub struct MemberView {
     pub role: Option<String>,
     pub status: String,
     pub observer: bool,
+    /// Strix tự mở và chạy agent này.
+    pub launched: bool,
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -132,6 +138,7 @@ impl Hub {
             canvas: Mutex::new(HashMap::new()),
             git_kicked: Mutex::new(Default::default()),
             git_kick: Notify::new(),
+            agent_runs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -252,7 +259,7 @@ impl Hub {
     pub fn members(&self, code: &str) -> Result<Vec<MemberView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer FROM members m JOIN rooms r ON r.id = m.room_id
+            "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort FROM members m JOIN rooms r ON r.id = m.room_id
              LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
         )?;
         let rows = stmt
@@ -264,6 +271,9 @@ impl Hub {
                     role: r.get(3)?,
                     status: r.get(4)?,
                     observer: r.get::<_, i64>(5)? != 0,
+                    launched: r.get::<_, i64>(6)? != 0,
+                    model: r.get(7)?,
+                    effort: r.get(8)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -831,7 +841,7 @@ impl Hub {
 
 // ------------------------------------------------------------------ helpers
 
-fn random_code(n: usize) -> String {
+pub(crate) fn random_code(n: usize) -> String {
     const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
     let mut rng = rand::rng();
     (0..n)
@@ -839,9 +849,10 @@ fn random_code(n: usize) -> String {
         .collect()
 }
 
-fn app_display(app: &str) -> &str {
+pub(crate) fn app_display(app: &str) -> &str {
     match app {
         "claude_code" => "Claude Code",
+        "gemini_cli" => "Gemini",
         "antigravity" => "Antigravity",
         other => other,
     }
@@ -1341,6 +1352,8 @@ impl Hub {
         }
         remove_inner(&conn, &m)?;
         insert_event(&conn, m.room_id, &format!("{} đã rời phòng.", m.label))?;
+        drop(conn);
+        self.stop_agent(member_id);
         Ok(())
     }
 

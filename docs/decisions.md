@@ -25,7 +25,13 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Giao diện không gọi HTTP thẳng (Hub từ chối request có `Origin`): lệnh Tauri `api` gọi thay, kèm token. Chưa cần sự kiện Tauri: giao diện hỏi lại Hub mỗi 2 đến 8 giây | có |
 | Artboard canvas nạp qua giao thức riêng `strixcanvas://`, trả kèm header CSP `sandbox` của Hub, trong iframe `sandbox="allow-scripts"`; markdown xem trong iframe `sandbox` không script | có |
 | Comment trên canvas: bấm vào vị trí trên artboard, gửi kèm toạ độ (iframe khác origin nên chưa lấy được selector) | có |
-| Nút Add agent tạm thời hiện lời mời để dán vào phiên Claude Code hoặc Antigravity; popup chọn nhà cung cấp, vai, model, effort chờ bước 3 (Hub tự mở phiên) | có (lời mời) / bước 3 |
+| Agent do Strix mở chạy nền, mỗi lượt một tiến trình rồi thoát, nên lúc rảnh không tốn RAM. Lượt được mở khi agent có tin đánh thức; tối đa 3 lượt cùng lúc, mỗi lượt tối đa 20 phút | có |
+| Claude: `claude -p --model --effort --session-id` ở lượt đầu, `--resume` ở lượt sau, `--strict-mcp-config` chỉ nối Strix, `--permission-mode acceptEdits` ở chế độ Duyệt và `auto` ở chế độ Tự động | có |
+| Gemini: `gemini -p --output-format stream-json --approval-mode auto_edit --allowed-mcp-server-names strix`, nối phiên bằng `--resume <id>` đọc từ sự kiện `init`. Máy chủ MCP `strix` nằm trong file `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` do Strix ghi, nên không sửa cấu hình Gemini của bạn. Effort của Gemini được lưu nhưng chưa truyền xuống vì Gemini CLI chưa có cờ cho nó | có |
+| Sau mỗi lượt, tin có từ trước lượt coi như đã giao, kể cả khi agent không đọc, để không chạy lại một lượt vô ích. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút mới thử lại | có |
+| Xoá agent dừng ngay lượt đang chạy. Nút Restart mở lại agent với phiên mới | có |
+| Agent vào phòng bằng lời mời mà chưa có vai: popup nhỏ ở góc để chọn vai | có |
+| Màn Roles: xem, sửa hướng dẫn của vai, thêm vai mới. Agent nhận bản mới ở lượt sau | có |
 | Bộ cài Windows: NSIS và MSI, build trên Windows bằng `npm run tauri build` | có (cấu hình) |
 
 ## Kết nối
@@ -45,8 +51,8 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Quyết định | Bản |
 |---|---|
 | Tạo phòng bằng một ô soạn việc giống ô tạo việc của app Claude: mô tả việc, menu thư mục (tìm, gần đây, mở thư mục) và chế độ. Không chọn đội agent, không có ô tên phòng: tên lấy từ việc, thư ký có thể đặt lại. Agent được thêm sau khi vào phòng | có (tên lấy từ việc) / giao diện |
-| Thêm agent: popup gọn trong phòng, chọn nhà cung cấp (Claude hoặc Gemini), vai, model và mức effort. Effort của Claude: Low, Med, High, XHigh, Max; của Gemini: Low, High | giao diện / bước 3 |
-| Danh sách model lấy từ CLI của từng nhà cung cấp khi mở app, lưu cache; có nút làm mới cạnh ô Model | bước 3 |
+| Thêm agent: popup gọn trong phòng, chọn nhà cung cấp (Claude hoặc Gemini), vai, model và mức effort. Effort của Claude: Low, Med, High, XHigh, Max; của Gemini: Low, High. Vẫn có lựa chọn "Invite a session instead" cho phiên bạn tự mở | có |
+| Danh sách model: CLI không có lệnh liệt kê model, nên dùng bí danh luôn trỏ bản mới nhất (Claude: sonnet, opus, haiku, fable; Gemini: auto, pro, flash, flash-lite). Nút làm mới đọc lại CLI và phiên bản của nó; danh sách lưu trong máy | có |
 | Dự án là một thư mục; dự án được tạo khi chọn thư mục lúc tạo phòng. Bỏ mục "Thêm dự án từ thư mục" ở menu trái | có |
 | Vai mẫu: Architect, Coder, Reviewer, Tester, Thư ký; thêm vai từ thư viện hoặc tự viết | có (vai mẫu) |
 | Agent mới vào giữa cuộc họp chờ người dùng chọn vai | có |
@@ -151,8 +157,8 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 
 ## Thứ tự làm
 
-1. Hub, máy chủ MCP, SQLite, lệnh `strix`, trạng thái kết nối, thay phiên và thư ký (đã xong); tệp đính kèm, canvas, nhánh git và PR (bản này).
-2. Giao diện Tauri: Phòng mới, Phòng họp (Chat, Memo, canvas bên cạnh), Thành viên, Kết nối (bản đầu đã có).
-3. Hub tự mở phiên agent, đánh thức bằng `--resume`, Job Object, canh RAM.
-4. Vai trò, ghim, gần đây, dự án.
+1. Hub, máy chủ MCP, SQLite, lệnh `strix`, trạng thái kết nối, thay phiên, thư ký, tệp đính kèm, canvas, nhánh git và PR (đã xong).
+2. Giao diện Tauri: Phòng mới, Phòng họp (Chat, Memo, canvas bên cạnh), Thành viên, Vai, Kết nối (đã có).
+3. Strix tự mở agent Claude và Gemini, đánh thức bằng `--resume` (đã xong). Còn: Job Object trên Windows, canh RAM.
+4. Vai trò (đã có màn Roles), ghim, gần đây, dự án.
 5. Trình cài đặt và ký số.

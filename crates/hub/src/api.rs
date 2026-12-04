@@ -33,6 +33,11 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}/canvas", get(canvas))
         .route("/rooms/{code}/canvas/comments", post(canvas_comment))
         .route("/rooms/{code}/canvas/{page}/{file}", get(canvas_file))
+        .route("/rooms/{code}/agents", post(launch_agent))
+        .route("/providers", get(providers))
+        .route("/roles", get(roles).post(create_role))
+        .route("/roles/{id}", post(update_role))
+        .route("/members/{id}/restart", post(restart_agent))
         .route("/members/{id}/role", post(assign_role))
         .route("/members/{id}/remove", post(remove_member))
         .route("/members/{id}/replace", post(replace_member))
@@ -308,4 +313,64 @@ async fn canvas_comment(
 
 async fn memo(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
     Ok(Json(h.memo(&code)?))
+}
+
+#[derive(Deserialize)]
+struct LaunchAgent {
+    provider: String,
+    role: String,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+async fn launch_agent(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(a): Json<LaunchAgent>,
+) -> ApiResult {
+    let p = crate::agents::Provider::parse(&a.provider)?;
+    let id = h.launch_agent(&code, p, &a.role, a.model.as_deref(), a.effort.as_deref())?;
+    Ok(Json(json!({"id": id})))
+}
+
+/// CLI của Claude và Gemini trên máy: đường dẫn, phiên bản, model gợi ý.
+async fn providers() -> ApiResult {
+    use crate::agents::{Provider, cli_info};
+    let (c, g) = tokio::join!(cli_info(Provider::Claude), cli_info(Provider::Gemini));
+    Ok(Json(json!([c, g])))
+}
+
+async fn roles(State(h): State<Arc<Hub>>) -> ApiResult {
+    Ok(Json(json!(h.roles()?)))
+}
+
+#[derive(Deserialize)]
+struct NewRole {
+    name: String,
+    instructions: String,
+}
+
+async fn create_role(State(h): State<Arc<Hub>>, Json(r): Json<NewRole>) -> ApiResult {
+    Ok(Json(
+        json!({"id": h.create_role(&r.name, &r.instructions)?}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct RoleText {
+    instructions: String,
+}
+
+async fn update_role(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(r): Json<RoleText>,
+) -> ApiResult {
+    h.update_role(id, &r.instructions)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn restart_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    h.restart_agent(id)?;
+    Ok(Json(json!({"ok": true})))
 }

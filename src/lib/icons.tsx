@@ -35,5 +35,6 @@ export const Icon = {
   copy: (s?: number) => <I size={s}><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></I>,
   chevronDown: (s?: number) => <I size={s}><path d="m6 9 6 6 6-6" /></I>,
   hand: (s?: number) => <I size={s}><path d="M8 11V5a1.5 1.5 0 0 1 3 0v5M11 10V4a1.5 1.5 0 0 1 3 0v6M14 10V5.5a1.5 1.5 0 0 1 3 0V14a6 6 0 0 1-6 6h-.5a6 6 0 0 1-4.9-2.6L3.4 14a1.5 1.5 0 0 1 2.4-1.8L8 14" /></I>,
+  expand: (s?: number) => <I size={s}><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></I>,
   minus: (s?: number) => <I size={s}><path d="M5 12h14" /></I>,
 };

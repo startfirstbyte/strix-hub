@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { hub, type SetupInfo } from "../../lib/api";
+import { hub, type CliInfo, type SetupInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 function Snippet({ text }: { text: string }) {
@@ -18,17 +18,36 @@ function Snippet({ text }: { text: string }) {
 export default function Connections() {
   const [info, setInfo] = useState<SetupInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { hub.setup().then(setInfo).catch((e) => setError(String(e))); }, []);
+  const [clis, setClis] = useState<CliInfo[] | null>(null);
+  useEffect(() => {
+    hub.setup().then(setInfo).catch((e) => setError(String(e)));
+    hub.providers().then(setClis).catch(() => setClis([]));
+  }, []);
   return (
     <section className="page">
       <h1 style={{ fontSize: 24, fontWeight: 600 }}>Connections</h1>
       <p className="muted">Connect each agent app once. They reach Strix at <code>{info?.mcp_url ?? "…"}</code> with a local token.</p>
       {error && <p className="err">{error}</p>}
+      <div>
+        <h2 style={{ fontSize: 18, marginBottom: 8 }}>Agents Strix can start</h2>
+        <p className="small muted">Add agent runs these command-line tools in the project folder, signed in with your own accounts.</p>
+        <ul className="list">
+          {(clis ?? []).map((c) => (
+            <li key={c.provider} className="row">
+              <span style={{ width: 8, height: 8, borderRadius: "50%", background: c.path ? "var(--accent)" : "var(--err)" }} />
+              <span className="grow"><b>{c.provider === "claude" ? "Claude Code" : "Gemini CLI"}</b>{" "}
+                <span className="small muted">{c.path ? `${c.version ?? ""} ${c.path}` : c.provider === "claude" ? "Not found. Install Claude Code, then run claude and /login." : "Not found. Install Gemini CLI (npm i -g @google/gemini-cli), then run gemini once to sign in."}</span>
+              </span>
+            </li>
+          ))}
+          {clis === null && <li className="small muted">Checking…</li>}
+        </ul>
+      </div>
       {info && (
         <>
           <div>
-            <h2 style={{ fontSize: 18, marginBottom: 8 }}>Claude Code</h2>
-            <p className="small muted">Run once in a terminal.</p>
+            <h2 style={{ fontSize: 18, marginBottom: 8 }}>Invite your own Claude Code sessions</h2>
+            <p className="small muted">Only needed for sessions you open yourself. Run once in a terminal.</p>
             <Snippet text={info.claude_command} />
           </div>
           <div>
