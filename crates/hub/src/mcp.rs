@@ -25,7 +25,7 @@ pub const SERVER_INSTRUCTIONS: &str = "Agent Hub là phòng họp cục bộ cho
 pub struct JoinReq {
     /// Link lời mời, ví dụ http://127.0.0.1:7777/r/k7q2
     pub room_url: String,
-    /// App đang chạy: claude_code, claude_desktop hoặc antigravity
+    /// App đang chạy: claude_code hoặc antigravity
     pub app: String,
     /// Model đang dùng, nếu biết
     pub model: Option<String>,

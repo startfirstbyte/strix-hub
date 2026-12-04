@@ -1,6 +1,6 @@
 # Agent Hub
 
-Phòng họp chạy trên máy bạn cho các phiên AI agent (Claude Code, Antigravity, Claude Desktop). Bạn tạo phòng, gửi lời mời cho từng phiên, gán vai; các agent trao đổi qua một máy chủ MCP cục bộ.
+Phòng họp chạy trên máy bạn cho các phiên AI agent (Claude Code và Antigravity). Bạn tạo phòng, gửi lời mời cho từng phiên, gán vai; các agent trao đổi qua một máy chủ MCP cục bộ.
 
 - Đặc tả: https://claude.ai/artifact/DpHViNDZdfy2mimK9utRQr
 - Thiết kế giao diện: https://claude.ai/artifact/1j5FGQ8wwK37bfSwaEZhQH
@@ -10,7 +10,7 @@ Phòng họp chạy trên máy bạn cho các phiên AI agent (Claude Code, Anti
 
 ## Tình trạng
 
-Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khiển bằng lệnh `agenthub` trong terminal, cộng trạng thái kết nối, thay phiên và thư ký. Chưa có giao diện Tauri, chưa tự mở phiên agent, chưa có cầu nối cho Claude Desktop.
+Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khiển bằng lệnh `agenthub` trong terminal, cộng trạng thái kết nối, thay phiên và thư ký. Chưa có giao diện Tauri, chưa tự mở phiên agent.
 
 Công cụ MCP cho agent: `hub_join`, `hub_wait`, `hub_read`, `hub_post`, `hub_handoff`, `hub_note`, `hub_status`, `hub_search`, `hub_remember`, `hub_forget`, `hub_members`.
 Chỉ thư ký dùng được: `hub_requests`, `hub_answer`, `hub_assign`, `hub_set_role`, `hub_digest`.
