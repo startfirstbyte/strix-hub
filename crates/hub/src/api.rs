@@ -22,7 +22,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}/messages", get(messages).post(say))
         .route("/rooms/{code}/writer", post(set_writer))
         .route("/rooms/{code}/digests", get(digests))
+        .route("/rooms/{code}/ask", post(ask))
         .route("/members/{id}/role", post(assign_role))
+        .route("/members/{id}/remove", post(remove_member))
+        .route("/members/{id}/replace", post(replace_member))
         .route("/handoffs/{id}", post(decide_handoff))
         .route("/memory/{id}", post(decide_memory))
         .with_state(hub)
@@ -50,6 +53,7 @@ type ApiResult = Result<Json<serde_json::Value>, ApiError>;
 
 #[derive(Deserialize)]
 struct NewRoom {
+    #[serde(default)]
     name: String,
     #[serde(default)]
     goal: String,
@@ -160,4 +164,17 @@ async fn decide_memory(
 ) -> ApiResult {
     h.decide_memory(id, d.approve)?;
     Ok(Json(json!({"ok": true})))
+}
+
+async fn ask(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<Say>) -> ApiResult {
+    Ok(Json(json!({"id": h.ask(&code, &s.text)?})))
+}
+
+async fn remove_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    h.remove_member(id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn replace_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    Ok(Json(json!({"invite_text": h.replacement_invite(id)?})))
 }

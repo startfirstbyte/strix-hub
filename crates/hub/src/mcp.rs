@@ -117,6 +117,37 @@ pub struct DigestReq {
     pub for_agents: String,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AnswerReq {
+    pub member_key: String,
+    /// Số yêu cầu, ví dụ 12 cho r12
+    pub request_id: i64,
+    /// Câu trả lời tiếng Việt cho người dùng
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AssignReq {
+    pub member_key: String,
+    /// Số yêu cầu của người dùng mà việc này thực hiện, ví dụ 12 cho r12
+    pub request_id: i64,
+    /// Vai nhận việc, ví dụ Coder
+    pub to_role: String,
+    /// Việc cần làm, viết gọn
+    pub task: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SetRoleReq {
+    pub member_key: String,
+    /// Số yêu cầu của người dùng, ví dụ 12 cho r12
+    pub request_id: i64,
+    /// Số thành viên, lấy từ hub_members
+    pub member_id: i64,
+    /// Tên vai, ví dụ Tester
+    pub role: String,
+}
+
 #[derive(Clone)]
 pub struct HubMcp {
     hub: Arc<Hub>,
@@ -213,6 +244,47 @@ impl HubMcp {
     )]
     async fn hub_digest(&self, Parameters(r): Parameters<DigestReq>) -> Result<String, String> {
         out(self.hub.digest(&r.member_key, &r.for_user, &r.for_agents))
+    }
+
+    #[tool(
+        description = "Danh sách thành viên phòng kèm vai và trạng thái (đang làm, đang chờ, mất kết nối)."
+    )]
+    async fn hub_members(&self, Parameters(r): Parameters<KeyReq>) -> Result<String, String> {
+        out(self.hub.members_brief(&r.member_key))
+    }
+
+    #[tool(
+        description = "Chỉ thư ký: các câu người dùng hỏi mà chưa được trả lời, dạng r12: nội dung."
+    )]
+    async fn hub_requests(&self, Parameters(r): Parameters<KeyReq>) -> Result<String, String> {
+        out(self.hub.pending_requests(&r.member_key))
+    }
+
+    #[tool(
+        description = "Chỉ thư ký: trả lời một yêu cầu của người dùng. Chỉ người dùng thấy câu trả lời."
+    )]
+    async fn hub_answer(&self, Parameters(r): Parameters<AnswerReq>) -> Result<String, String> {
+        out(self
+            .hub
+            .answer_request(&r.member_key, r.request_id, &r.text))
+    }
+
+    #[tool(
+        description = "Chỉ thư ký: giao việc cho một vai thay người dùng, kèm số yêu cầu của người dùng. Ở chế độ Duyệt người dùng phải đồng ý trước."
+    )]
+    async fn hub_assign(&self, Parameters(r): Parameters<AssignReq>) -> Result<String, String> {
+        out(self
+            .hub
+            .assign_for_user(&r.member_key, r.request_id, &r.to_role, &r.task))
+    }
+
+    #[tool(
+        description = "Chỉ thư ký: gán vai cho một thành viên thay người dùng, kèm số yêu cầu của người dùng."
+    )]
+    async fn hub_set_role(&self, Parameters(r): Parameters<SetRoleReq>) -> Result<String, String> {
+        out(self
+            .hub
+            .set_role_for_user(&r.member_key, r.request_id, r.member_id, &r.role))
     }
 }
 

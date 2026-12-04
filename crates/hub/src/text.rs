@@ -77,6 +77,31 @@ pub fn format_message(m: &MessageView) -> String {
     format!("#{} {who}{reply}: {}", m.id, m.body)
 }
 
+/// Tên phòng lấy từ việc cần làm: dòng đầu, tối đa 8 từ và 48 ký tự.
+pub fn title_from_goal(goal: &str) -> String {
+    let line = goal
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut out = String::new();
+    for (i, w) in line.split_whitespace().enumerate() {
+        if i == 8 || out.chars().count() + w.chars().count() + 1 > 48 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    let out = out.trim_end_matches([',', '.', ':', ';']).to_string();
+    let mut chars = out.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        None => out,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +113,18 @@ mod tests {
             vec!["Coder", "Reviewer"]
         );
         assert!(same_name("ThưKý", "Thư ký"));
+    }
+
+    #[test]
+    fn titles_come_from_goal() {
+        assert_eq!(
+            title_from_goal("thêm thanh toán Apple Pay, có test hồi quy cho luồng hoàn tiền và ví"),
+            "Thêm thanh toán Apple Pay, có test hồi"
+        );
+        assert_eq!(
+            title_from_goal("  \n sửa lỗi tải video."),
+            "Sửa lỗi tải video"
+        );
     }
 
     #[test]

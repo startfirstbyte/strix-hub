@@ -5,6 +5,7 @@ pub mod auth;
 pub mod db;
 pub mod hub;
 pub mod mcp;
+pub mod runner;
 pub mod text;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -72,11 +73,45 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
     let conn = db::open(&data_dir.join("agenthub.db"))?;
     let base = format!("http://127.0.0.1:{port}");
     let hub = Arc::new(Hub::new(conn, base));
+    start_background(&hub, &data_dir, port, &token, &ct)?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("Agent Hub đang chạy ở http://{addr}");
     axum::serve(listener, app(hub, &token, ct.clone()))
         .with_graceful_shutdown(async move { ct.cancelled_owned().await })
         .await?;
+    Ok(())
+}
+
+/// Bật kiểm tra kết nối và thư ký (nếu tìm thấy lệnh `claude`, và `AGENTHUB_SECRETARY` khác `off`).
+fn start_background(
+    hub: &Arc<Hub>,
+    data_dir: &std::path::Path,
+    port: u16,
+    token: &str,
+    ct: &CancellationToken,
+) -> Result<()> {
+    tokio::spawn(runner::presence_loop(hub.clone(), ct.clone()));
+    if std::env::var("AGENTHUB_SECRETARY").is_ok_and(|v| v == "off") {
+        tracing::info!("thư ký đang tắt (AGENTHUB_SECRETARY=off)");
+        return Ok(());
+    }
+    let Some(program) = runner::find_claude() else {
+        tracing::warn!(
+            "không tìm thấy lệnh claude; thư ký tắt. Cài Claude Code và đăng nhập để bật thư ký."
+        );
+        return Ok(());
+    };
+    let mcp_config = data_dir.join("secretary-mcp.json");
+    runner::write_mcp_config(&mcp_config, port, token)?;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    hub.enable_secretary(tx);
+    tracing::info!("thư ký chạy bằng {} --model haiku", program.display());
+    tokio::spawn(runner::run_loop(
+        hub.clone(),
+        runner::EngineConfig::new(program, mcp_config),
+        rx,
+        ct.clone(),
+    ));
     Ok(())
 }
