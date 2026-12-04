@@ -15,7 +15,7 @@ const HELP: &str = "agenthub: phòng họp cho các agent, chạy trên máy b�
   agenthub rooms                       danh sách phòng đang mở
   agenthub show <mã>                   thành viên và đề xuất giao việc
   agenthub log <mã> [--follow]         xem biên bản
-  agenthub say <mã> <nội dung>         nhắn vào phòng
+  agenthub say <mã> <nội dung>         nhắn thư ký; có @vai thì nhắn thẳng vào phòng
   agenthub role <id thành viên> <vai>  gán vai; vai = quan-sat để chỉ quan sát
   agenthub ask <mã> <câu hỏi>          hỏi thư ký (chỉ bạn thấy câu trả lời)
   agenthub replace <id thành viên>     in lời mời thay phiên: phiên mới nhận vai, phiên cũ rời phòng
@@ -109,7 +109,14 @@ fn main() -> Result<()> {
                 &format!("/rooms/{code}/messages"),
                 Some(json!({"text": words.join(" ")})),
             )?;
-            println!("đã gửi #{}", r["id"]);
+            if r["to"] == "ask" {
+                println!(
+                    "đã nhắn thư ký (r{}). Xem trả lời: agenthub digest {code}",
+                    r["id"]
+                );
+            } else {
+                println!("đã gửi vào phòng #{}", r["id"]);
+            }
             Ok(())
         }
         ["role", id, role] => {
