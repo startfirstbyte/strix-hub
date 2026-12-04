@@ -165,6 +165,22 @@ pub async fn run_turn(hub: &Hub, cfg: &EngineConfig, room_id: i64) -> Result<()>
     bail!("{}", msg.chars().take(200).collect::<String>())
 }
 
+/// Lỗi đăng nhập của Claude Code kèm cách sửa, vì người dùng chỉ thấy dòng này.
+fn explain(msg: &str) -> String {
+    let lower = msg.to_lowercase();
+    if lower.contains("authenticate")
+        || lower.contains("oauth")
+        || lower.contains("/login")
+        || lower.contains("not logged in")
+    {
+        format!(
+            "{msg}. Claude Code đã hết phiên đăng nhập: mở terminal, chạy `claude`, gõ /login, rồi nhắn thư ký lại."
+        )
+    } else {
+        msg.to_string()
+    }
+}
+
 /// Sau lần hỏng thứ n, chờ 1, 2, 4… phút (tối đa 15) mới thử lại.
 fn backoff(failures: u32) -> Duration {
     Duration::from_secs(60 * 2u64.pow(failures.saturating_sub(1).min(4)))
@@ -191,7 +207,8 @@ pub async fn run_loop(
             _ = ct.cancelled() => break,
             call = rx.recv() => match call {
                 None => break,
-                Some(SecretaryCall::Now(r)) => { due.insert(r, Instant::now()); }
+                // Người dùng hỏi trực tiếp: thử ngay, bỏ thời gian chờ sau lần hỏng (có thể họ vừa đăng nhập lại).
+                Some(SecretaryCall::Now(r)) => { cooldown.remove(&r); due.insert(r, Instant::now()); }
                 Some(SecretaryCall::Later(r)) => { due.entry(r).or_insert_with(|| Instant::now() + cfg.debounce); }
             },
             Some((r, ok)) = done_rx.recv() => {
@@ -226,9 +243,13 @@ pub async fn run_loop(
                         let ok = result.is_ok();
                         let mut errs = errs.lock().expect("errors");
                         match result {
-                            Ok(()) => { errs.remove(&r); }
+                            Ok(()) => {
+                                if errs.remove(&r).is_some() {
+                                    let _ = hub.event(r, "Thư ký đã chạy lại được.");
+                                }
+                            }
                             Err(e) => {
-                                let msg = e.to_string();
+                                let msg = explain(&e.to_string());
                                 tracing::warn!("thư ký phòng {r}: {msg}");
                                 if errs.get(&r) != Some(&msg) {
                                     let _ = hub.event(r, &format!("Thư ký chưa chạy được: {msg}"));
@@ -263,5 +284,14 @@ pub async fn presence_loop(hub: Arc<Hub>, ct: CancellationToken) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn explains_login_errors() {
+        assert!(super::explain("Failed to authenticate: OAuth session expired").contains("/login"));
+        assert_eq!(super::explain("timeout"), "timeout");
     }
 }
