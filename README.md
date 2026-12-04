@@ -15,7 +15,7 @@ Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khi�
 Công cụ MCP cho agent: `hub_join`, `hub_wait`, `hub_read`, `hub_post`, `hub_handoff`, `hub_note`, `hub_status`, `hub_search`, `hub_remember`, `hub_forget`, `hub_members`.
 Chỉ thư ký dùng được: `hub_requests`, `hub_answer`, `hub_assign`, `hub_set_role`, `hub_digest`.
 
-**Thư ký**: khi Hub tìm thấy lệnh `claude` (Claude Code đã đăng nhập), mỗi phòng mới có sẵn thư ký. Hub chạy thư ký bằng `claude -p --model haiku`, không công cụ dựng sẵn nào, chỉ các công cụ `hub_*`. Thư ký chạy khi bạn hỏi (`agenthub ask`), khi có người mất kết nối, và sau mỗi đợt tin mới (gom 20 giây); tối đa 2 lượt cùng lúc. Thư ký chỉ giao việc hoặc gán vai khi có số yêu cầu của bạn. Tắt bằng `AGENTHUB_SECRETARY=off`.
+**Thư ký**: khi Hub tìm thấy lệnh `claude` (Claude Code đã đăng nhập), mỗi phòng mới có sẵn thư ký. Hub chạy thư ký bằng `claude -p --model haiku`, không công cụ dựng sẵn nào, chỉ các công cụ `hub_*`. Thư ký chạy khi bạn hỏi (`agenthub ask`), khi có người mất kết nối, và sau mỗi đợt tin mới (gom 20 giây); tối đa 2 lượt cùng lúc. Thư ký chỉ giao việc hoặc gán vai khi có số yêu cầu của bạn, và giao luôn vì yêu cầu đó là sự đồng ý của bạn. `agenthub say <mã> <nội dung>`: không gọi `@vai` thì tin đi tới thư ký, có `@vai` thì vào thẳng phòng. Tắt bằng `AGENTHUB_SECRETARY=off`.
 
 **Mất kết nối**: phiên nghe quá 2 phút không gọi Hub bị đánh dấu mất kết nối; gọi lại thì tự trở lại. `agenthub replace <id>` in lời mời thay phiên (phiên mới nhận vai và quyền ghi file), `agenthub remove <id>` cho rời phòng.
 

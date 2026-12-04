@@ -504,6 +504,18 @@ impl Hub {
 
     pub fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
         let m = self.member(key)?;
+        self.handoff_as(&m, to_role, brief, false)
+    }
+
+    /// `on_users_behalf`: việc thư ký giao theo yêu cầu của người dùng. Yêu cầu đó
+    /// đã là sự đồng ý của người dùng, nên giao luôn ở cả chế độ Duyệt.
+    fn handoff_as(
+        &self,
+        m: &Member,
+        to_role: &str,
+        brief: &str,
+        on_users_behalf: bool,
+    ) -> Result<String> {
         let woken;
         let reply = {
             let conn = self.conn();
@@ -515,8 +527,12 @@ impl Hub {
                 )
                 .optional()?
                 .ok_or_else(|| anyhow!("không có vai {to_role}"))?;
-            let body = format!("đề xuất giao việc cho @{to_role}: {brief}");
-            let (msg_id, _) = post_inner_silent(&conn, m.room_id, Some(&m), "handoff", &body)?;
+            let body = if on_users_behalf {
+                format!("giao việc thay bạn cho @{to_role}: {brief}")
+            } else {
+                format!("đề xuất giao việc cho @{to_role}: {brief}")
+            };
+            let (msg_id, _) = post_inner_silent(&conn, m.room_id, Some(m), "handoff", &body)?;
             conn.execute(
                 "INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![m.room_id, msg_id, m.id, to_role_id, brief],
@@ -526,7 +542,10 @@ impl Hub {
                 conn.query_row("SELECT mode FROM rooms WHERE id=?1", [m.room_id], |r| {
                     r.get(0)
                 })?;
-            if mode == "auto" {
+            if on_users_behalf {
+                woken = approve_handoff(&conn, hid)?;
+                format!("đã giao việc cho {to_role}.")
+            } else if mode == "auto" {
                 woken = approve_handoff(&conn, hid)?;
                 format!("đã giao việc cho {to_role} (chế độ Tự động).")
             } else {
@@ -1309,6 +1328,19 @@ impl Hub {
         ))
     }
 
+    /// Tin người dùng gõ ở ô nhắn: có `@vai` thì gửi thẳng vào phòng; không gọi tên
+    /// ai thì gửi cho thư ký (nếu phòng có thư ký), thư ký trả lời hoặc tự bàn giao.
+    /// Trả về ("ask" | "post", id).
+    pub fn user_message(&self, code: &str, text: &str) -> Result<(&'static str, i64)> {
+        let rid = room_id(&self.conn(), code)?;
+        let has_secretary = self.secretary_job(rid)?.is_some();
+        if text::mentions(text).is_empty() && has_secretary {
+            Ok(("ask", self.ask(code, text)?))
+        } else {
+            Ok(("post", self.post_user(code, text)?))
+        }
+    }
+
     /// Người dùng hỏi thư ký. Chỉ người dùng và thư ký thấy câu hỏi này.
     pub fn ask(&self, code: &str, question: &str) -> Result<i64> {
         let question = question.trim();
@@ -1410,10 +1442,11 @@ impl Hub {
     ) -> Result<String> {
         let m = self.secretary(key)?;
         check_request(&self.conn(), m.room_id, request_id)?;
-        self.handoff(
-            key,
+        self.handoff_as(
+            &m,
             to_role,
             &format!("{task} (theo yêu cầu r{request_id} của bạn)"),
+            true,
         )
     }
 
@@ -1912,12 +1945,23 @@ mod tests {
         );
         h.assign_for_user(&sk, rid, "Coder", "PLAN apple-pay")
             .unwrap();
-        assert_eq!(h.handoffs(&room.code).unwrap()[0].status, "proposed");
+        // yêu cầu của người dùng là sự đồng ý: giao luôn, Coder được đánh thức
+        assert_eq!(h.handoffs(&room.code).unwrap()[0].status, "approved");
+        assert!(h.has_wake(cid).unwrap());
         h.set_role_for_user(&sk, rid, tid, "Tester").unwrap();
         assert!(h.set_role_for_user(&sk, rid, tid, "Thư ký").is_err());
         h.answer_request(&sk, rid, "Đã đề xuất giao Coder, đã gán Tester.")
             .unwrap();
         assert!(h.pending_requests(&sk).unwrap().contains("Không có"));
+        // không gọi tên ai: tin đi tới thư ký; có @vai: vào phòng
+        assert_eq!(
+            h.user_message(&room.code, "tiến độ sao rồi?").unwrap().0,
+            "ask"
+        );
+        assert_eq!(
+            h.user_message(&room.code, "@Coder dừng lại").unwrap().0,
+            "post"
+        );
         // thư ký không đếm là một agent cần đánh thức
         h.post_user(&room.code, "chào cả phòng").unwrap();
         assert!(!h.has_wake(h.member(&sk).unwrap().id).unwrap());

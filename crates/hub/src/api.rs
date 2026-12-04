@@ -106,8 +106,10 @@ struct Say {
     text: String,
 }
 
+/// Ô nhắn của người dùng: không gọi `@vai` thì gửi cho thư ký, có thì gửi vào phòng.
 async fn say(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<Say>) -> ApiResult {
-    Ok(Json(json!({"id": h.post_user(&code, &s.text)?})))
+    let (to, id) = h.user_message(&code, &s.text)?;
+    Ok(Json(json!({"to": to, "id": id})))
 }
 
 #[derive(Deserialize)]
