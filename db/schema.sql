@@ -61,7 +61,7 @@ CREATE INDEX idx_rooms_project ON rooms(project_id, status);
 CREATE TABLE members (
   id          INTEGER PRIMARY KEY,
   room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-  app         TEXT NOT NULL,                -- claude_code, claude_desktop, antigravity
+  app         TEXT NOT NULL,                -- claude_code, antigravity, gemini_cli, secretary
   label       TEXT NOT NULL,                -- 'Claude Code 2'
   model       TEXT,                         -- agent tự báo
   folder      TEXT,                         -- thư mục làm việc của phiên
@@ -83,6 +83,7 @@ CREATE TABLE members (
   session_tokens INTEGER NOT NULL DEFAULT 0, -- ước lượng; vượt ngưỡng thì mở phiên mới
   wake_after  INTEGER,                      -- gom tin: đánh thức sau thời điểm này
   git_branch  TEXT,                         -- nhánh trong thư mục của phiên (worktree), Hub tự đọc
+  effort      TEXT,                         -- mức effort đã chọn khi Strix mở agent
   joined_at   INTEGER NOT NULL DEFAULT (unixepoch()),
   UNIQUE (room_id, session_key)
 );

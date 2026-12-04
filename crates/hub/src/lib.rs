@@ -1,5 +1,6 @@
 //! Strix: máy chủ MCP cục bộ để nhiều phiên agent họp trong một phòng.
 
+pub mod agents;
 pub mod api;
 pub mod auth;
 pub mod db;
@@ -123,6 +124,22 @@ fn start_background(
     tokio::spawn(watch::watch_loop(
         hub.clone(),
         watch::Tools::find(),
+        ct.clone(),
+    ));
+    // Agent do Strix tự mở: chạy được khi có claude hoặc gemini trên máy.
+    let claude_mcp = data_dir.join("agent-mcp.json");
+    runner::write_mcp_config(&claude_mcp, port, token)?;
+    let gemini_defaults = data_dir.join("gemini-defaults.json");
+    agents::write_gemini_defaults(&gemini_defaults, port, token)?;
+    tokio::spawn(agents::agent_loop(
+        hub.clone(),
+        agents::AgentEngine {
+            claude: runner::find_claude(),
+            gemini: agents::find_gemini(),
+            claude_mcp,
+            gemini_defaults,
+            timeout: agents::TURN_TIMEOUT,
+        },
         ct.clone(),
     ));
     if std::env::var("STRIX_SECRETARY").is_ok_and(|v| v == "off") {

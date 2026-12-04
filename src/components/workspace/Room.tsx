@@ -7,7 +7,8 @@ import Memo from "./Memo";
 import CanvasPanel from "./Canvas";
 import EnvPopover from "../inspector/EnvPopover";
 import Members from "../inspector/Members";
-import Invite from "../inspector/Invite";
+import AddAgent from "../inspector/AddAgent";
+import JoinRole from "../inspector/JoinRole";
 import FileViewer from "../inspector/FileViewer";
 
 /** Màu chấm trên nút nhánh: đỏ khi PR lỗi CI, vàng khi đang chạy. */
@@ -18,9 +19,10 @@ function prDot(env: Env | null): string | null {
   return null;
 }
 
-export default function Room({ code }: { code: string }) {
+export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles: () => void }) {
   const [tab, setTab] = useState<"chat" | "memo">("chat");
   const [canvasOpen, setCanvasOpen] = useState(false);
+  const [canvasFull, setCanvasFull] = useState(false);
   const [envOpen, setEnvOpen] = useState(false);
   const [dialog, setDialog] = useState<null | "members" | "invite">(null);
   const [file, setFile] = useState<Attachment | null>(null);
@@ -33,6 +35,7 @@ export default function Room({ code }: { code: string }) {
   const agents = (room.data?.members ?? []).filter((m) => m.app !== "secretary");
   const hasSecretary = (room.data?.members ?? []).some((m) => m.app === "secretary");
   const dot = prDot(env.data);
+  const newcomer = agents.find((m) => m.status === "waiting_role" && !m.launched);
   const branch = env.data?.git?.branch;
 
   if (room.error && !info) {
@@ -41,7 +44,7 @@ export default function Room({ code }: { code: string }) {
 
   return (
     <>
-      <section className={canvasOpen ? "room split" : "room"} aria-label="Room">
+      <section className={canvasOpen ? "room split" : "room"} aria-label="Room" style={canvasOpen && canvasFull ? { display: "none" } : undefined}>
         <header className="room-head">
           <div className="grow">
             <div className="small muted">{info?.project ?? "No folder"}</div>
@@ -71,7 +74,8 @@ export default function Room({ code }: { code: string }) {
             {envOpen && (
               <EnvPopover code={code} env={env.data} onReload={env.reload} onClose={() => setEnvOpen(false)}
                 onMembers={() => { setEnvOpen(false); setDialog("members"); }}
-                onMemo={() => { setEnvOpen(false); setTab("memo"); }} />
+                onMemo={() => { setEnvOpen(false); setTab("memo"); }}
+                onRoles={() => { setEnvOpen(false); onOpenRoles(); }} />
             )}
           </div>
         </header>
@@ -86,12 +90,16 @@ export default function Room({ code }: { code: string }) {
           <Memo code={code} files={files.data ?? []} onOpenFile={setFile} />
         )}
       </section>
-      {canvasOpen && <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} onClose={() => setCanvasOpen(false)} />}
+      {canvasOpen && (
+        <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={canvasFull}
+          onExpand={() => setCanvasFull(!canvasFull)} onClose={() => { setCanvasOpen(false); setCanvasFull(false); }} />
+      )}
       {dialog === "members" && (
         <Members members={room.data?.members ?? []} env={env.data} onClose={() => setDialog(null)}
           onChanged={() => { void room.reload(); void env.reload(); }} />
       )}
-      {dialog === "invite" && info && <Invite room={info} onClose={() => setDialog(null)} />}
+      {dialog === "invite" && info && <AddAgent room={info} onClose={() => setDialog(null)} onAdded={() => void room.reload()} />}
+      {newcomer && dialog === null && <JoinRole member={newcomer} onDone={() => void room.reload()} />}
       {file && <FileViewer file={file} onClose={() => setFile(null)} />}
     </>
   );

@@ -26,6 +26,7 @@ export default function EnvPopover(props: {
   onClose: () => void;
   onMembers: () => void;
   onMemo: () => void;
+  onRoles: () => void;
 }) {
   const { env, code } = props;
   const [filter, setFilter] = useState<"agents" | "all">("all");
@@ -93,6 +94,9 @@ export default function EnvPopover(props: {
                 <span className="ic">{Icon.link()}</span><span className="grow" style={{ textAlign: "left" }}>{git.repo}</span>
               </button>
             )}
+            <button className="env-row btn" style={{ padding: 0, width: "100%" }} onClick={props.onRoles}>
+              <span className="ic">{Icon.file()}</span><span className="grow" style={{ textAlign: "left" }}>Instructions</span>
+            </button>
             <button className="env-row btn" style={{ padding: 0, width: "100%" }} onClick={props.onMemo}>
               <span className="ic">{Icon.file()}</span><span className="grow" style={{ textAlign: "left" }}>Memory</span>
               <span className="small muted">{env.memory_items} notes</span>

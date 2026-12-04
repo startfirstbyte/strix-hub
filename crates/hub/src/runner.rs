@@ -166,7 +166,7 @@ pub async fn run_turn(hub: &Hub, cfg: &EngineConfig, room_id: i64) -> Result<()>
 }
 
 /// Lỗi đăng nhập của Claude Code kèm cách sửa, vì người dùng chỉ thấy dòng này.
-fn explain(msg: &str) -> String {
+pub(crate) fn explain(msg: &str) -> String {
     let lower = msg.to_lowercase();
     if lower.contains("authenticate")
         || lower.contains("oauth")
