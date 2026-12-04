@@ -56,6 +56,7 @@ export const EFFORTS: Record<Provider, { id: string; label: string }[]> = {
   ],
   gemini: [
     { id: "low", label: "Low" },
+    { id: "medium", label: "Med" },
     { id: "high", label: "High" },
   ],
 };

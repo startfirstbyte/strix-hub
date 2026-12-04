@@ -217,3 +217,73 @@ async fn failed_turn_reports_and_backs_off() {
     );
     ct.cancel();
 }
+
+#[tokio::test]
+async fn gemini_agents_run_through_agy() {
+    let dir = tempfile::tempdir().unwrap();
+    let proj = tempfile::tempdir().unwrap();
+    let log = dir.path().join("alog");
+    let agy = fake(
+        dir.path(),
+        "agy",
+        &format!(
+            "printf '%s\\n' \"$@\" >> {0}; echo '{{\"conversation_id\":\"conv-7\",\"status\":\"SUCCESS\",\"response\":\"ok\"}}'",
+            log.display()
+        ),
+    );
+    let hub = Arc::new(Hub::new(
+        db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    let room = hub
+        .create_room(
+            "",
+            "màn checkout",
+            Some(proj.path().to_str().unwrap()),
+            "review",
+        )
+        .unwrap();
+    let id = hub
+        .launch_agent(
+            &room.code,
+            Provider::Gemini,
+            "Designer",
+            Some("gemini-3.5-pro"),
+            Some("medium"),
+        )
+        .unwrap();
+    let ct = CancellationToken::new();
+    tokio::spawn(agent_loop(
+        hub.clone(),
+        AgentEngine {
+            claude: None,
+            gemini: Some(agy),
+            claude_mcp: dir.path().join("mcp.json"),
+            gemini_defaults: dir.path().join("gemini.json"),
+            timeout: Duration::from_secs(30),
+        },
+        ct.clone(),
+    ));
+    hub.post_user(&room.code, "@Designer vẽ màn thanh toán")
+        .unwrap();
+    wait_for(|| hub.agent_job(id).unwrap().unwrap().session.as_deref() == Some("conv-7")).await;
+    let seen = std::fs::read_to_string(&log).unwrap();
+    for want in [
+        "--output-format\njson",
+        "--mode\naccept-edits",
+        "--model\ngemini-3.5-pro",
+        "--effort\nmedium",
+        "Bạn là Designer",
+    ] {
+        assert!(seen.contains(want), "thiếu {want:?} trong {seen}");
+    }
+    hub.post_user(&room.code, "@Designer thêm màn Success")
+        .unwrap();
+    wait_for(|| {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("--conversation\nconv-7")
+    })
+    .await;
+    ct.cancel();
+}

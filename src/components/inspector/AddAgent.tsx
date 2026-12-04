@@ -101,7 +101,7 @@ export default function AddAgent({ room, onClose, onAdded }: { room: RoomInfo; o
                 ))}
               </div>
             </div>
-            {missing && <p className="small err" style={{ margin: 0 }}>{provider === "claude" ? "Claude Code" : "Gemini CLI"} is not installed on this computer.</p>}
+            {missing && <p className="small err" style={{ margin: 0 }}>{provider === "claude" ? "Claude Code is not installed on this computer." : "Antigravity CLI (agy) is not installed on this computer."}</p>}
             {!room.folder && <p className="small err" style={{ margin: 0 }}>This room has no project folder, so agents can't work here.</p>}
             {error && <p className="small err" style={{ margin: 0 }}>{error}</p>}
             <div className="row">

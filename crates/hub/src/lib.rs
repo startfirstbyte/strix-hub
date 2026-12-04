@@ -131,11 +131,17 @@ fn start_background(
     runner::write_mcp_config(&claude_mcp, port, token)?;
     let gemini_defaults = data_dir.join("gemini-defaults.json");
     agents::write_gemini_defaults(&gemini_defaults, port, token)?;
+    if agents::find_agy().is_some()
+        && let Some(home) = dirs::home_dir()
+        && let Err(e) = agents::ensure_agy_config(&home, port, token)
+    {
+        tracing::warn!("chưa chuẩn bị được Antigravity CLI cho Strix: {e}");
+    }
     tokio::spawn(agents::agent_loop(
         hub.clone(),
         agents::AgentEngine {
             claude: runner::find_claude(),
-            gemini: agents::find_gemini(),
+            gemini: agents::find_cli(agents::Provider::Gemini),
             claude_mcp,
             gemini_defaults,
             timeout: agents::TURN_TIMEOUT,
