@@ -799,6 +799,36 @@ impl Hub {
     }
 }
 
+impl Hub {
+    /// Nội dung tab Memo: quyết định, ràng buộc, câu hỏi của phòng và trí nhớ dự án.
+    pub fn memo(&self, code: &str) -> Result<serde_json::Value> {
+        let conn = self.conn();
+        let rid = room_id(&conn, code)?;
+        let mut stmt = conn.prepare(
+            "SELECT n.id, n.kind, n.text, n.resolved, n.created_at, m.label FROM room_notes n
+             LEFT JOIN members m ON m.id = n.member_id WHERE n.room_id = ?1 ORDER BY n.id DESC",
+        )?;
+        let notes: Vec<serde_json::Value> = stmt
+            .query_map([rid], |r| {
+                Ok(serde_json::json!({"id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "text": r.get::<_, String>(2)?,
+                    "resolved": r.get::<_, i64>(3)? != 0, "created_at": r.get::<_, i64>(4)?, "by": r.get::<_, Option<String>>(5)?}))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut stmt = conn.prepare(
+            "SELECT pm.id, pm.kind, pm.text, pm.status, pm.created_at, sr.name FROM project_memory pm
+             JOIN rooms r ON r.project_id = pm.project_id LEFT JOIN rooms sr ON sr.id = pm.source_room_id
+             WHERE r.id = ?1 ORDER BY pm.status = 'active', pm.id DESC",
+        )?;
+        let memory: Vec<serde_json::Value> = stmt
+            .query_map([rid], |r| {
+                Ok(serde_json::json!({"id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "text": r.get::<_, String>(2)?,
+                    "status": r.get::<_, String>(3)?, "created_at": r.get::<_, i64>(4)?, "room": r.get::<_, Option<String>>(5)?}))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(serde_json::json!({"notes": notes, "memory": memory}))
+    }
+}
+
 // ------------------------------------------------------------------ helpers
 
 fn random_code(n: usize) -> String {

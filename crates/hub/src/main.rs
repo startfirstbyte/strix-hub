@@ -383,15 +383,10 @@ fn setup() -> Result<()> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir)?;
     let token = auth::load_or_create_token(&dir)?;
-    let url = format!("http://127.0.0.1:{}/mcp", port());
+    let (claude, antigravity) = strix::connect_snippets(&token, port());
+    println!("Claude Code, chạy một lần:\n  {claude}\n");
     println!(
-        "Claude Code, chạy một lần:\n  claude mcp add --scope user --transport http strix {url} --header \"Authorization: Bearer {token}\"\n"
-    );
-    println!(
-        "Antigravity, thêm vào %USERPROFILE%\\.gemini\\config\\mcp_config.json trong \"mcpServers\":\n{}\n",
-        serde_json::to_string_pretty(
-            &json!({"strix": {"serverUrl": url, "headers": {"Authorization": format!("Bearer {token}")}}})
-        )?
+        "Antigravity, thêm vào %USERPROFILE%\\.gemini\\config\\mcp_config.json trong \"mcpServers\":\n{antigravity}\n"
     );
     println!(
         "Token nằm ở {}; đừng chia sẻ file này.",
