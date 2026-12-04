@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -23,6 +23,15 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}/writer", post(set_writer))
         .route("/rooms/{code}/digests", get(digests))
         .route("/rooms/{code}/ask", post(ask))
+        .route("/rooms/{code}/env", get(env))
+        .route("/rooms/{code}/env/refresh", post(refresh_env))
+        .route("/rooms/{code}/prs", post(link_pr))
+        .route("/rooms/{code}/secretary", post(set_secretary))
+        .route("/rooms/{code}/files", get(files))
+        .route("/files/{id}", get(file_content))
+        .route("/rooms/{code}/canvas", get(canvas))
+        .route("/rooms/{code}/canvas/comments", post(canvas_comment))
+        .route("/rooms/{code}/canvas/{page}/{file}", get(canvas_file))
         .route("/members/{id}/role", post(assign_role))
         .route("/members/{id}/remove", post(remove_member))
         .route("/members/{id}/replace", post(replace_member))
@@ -179,4 +188,119 @@ async fn remove_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiRes
 
 async fn replace_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!({"invite_text": h.replacement_invite(id)?})))
+}
+
+async fn env(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(h.environment(&code)?))
+}
+
+/// Đọc lại git và PR ngay (nút làm mới).
+async fn refresh_env(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    let warning = crate::watch::refresh_room(&h, &crate::watch::Tools::find(), &code).await?;
+    let mut env = h.environment(&code)?;
+    env["warning"] = json!(warning);
+    Ok(Json(env))
+}
+
+#[derive(Deserialize)]
+struct LinkPr {
+    /// Số PR (repo của phòng) hoặc link PR GitHub
+    pr: String,
+}
+
+async fn link_pr(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(l): Json<LinkPr>,
+) -> ApiResult {
+    Ok(Json(json!({"linked": h.link_pr_user(&code, &l.pr)?})))
+}
+
+#[derive(Deserialize)]
+struct OnOff {
+    on: bool,
+}
+
+async fn set_secretary(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(o): Json<OnOff>,
+) -> ApiResult {
+    h.set_secretary(&code, o.on)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn files(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(json!(h.attachments(&code)?)))
+}
+
+/// Header cho nội dung do agent viết: không cho chạy cùng origin, không đoán loại.
+const SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:";
+
+async fn file_content(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let (name, mime, bytes) = h.attachment_content(id)?;
+    let disposition = format!(
+        "inline; filename=\"{}\"",
+        name.replace(['"', '\\', '\r', '\n'], "_")
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+            (header::CONTENT_SECURITY_POLICY, SANDBOX_CSP.into()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn canvas(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(h.canvas(&code)?))
+}
+
+async fn canvas_file(
+    State(h): State<Arc<Hub>>,
+    Path((code, page, file)): Path<(String, String, String)>,
+) -> Result<Response, ApiError> {
+    let bytes = h.canvas_file(&code, &page, &file)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, SANDBOX_CSP),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct CanvasComment {
+    page: String,
+    file: String,
+    selector: Option<String>,
+    text: String,
+    /// Vai nhận comment; mặc định Designer
+    role: Option<String>,
+}
+
+async fn canvas_comment(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(c): Json<CanvasComment>,
+) -> ApiResult {
+    let id = h.canvas_comment(
+        &code,
+        &c.page,
+        &c.file,
+        c.selector.as_deref(),
+        &c.text,
+        c.role.as_deref(),
+    )?;
+    Ok(Json(json!({"id": id})))
 }

@@ -3,10 +3,13 @@
 pub mod api;
 pub mod auth;
 pub mod db;
+pub mod files;
+pub mod git;
 pub mod hub;
 pub mod mcp;
 pub mod runner;
 pub mod text;
+pub mod watch;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -83,7 +86,7 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
     Ok(())
 }
 
-/// Bật kiểm tra kết nối và thư ký (nếu tìm thấy lệnh `claude`, và `AGENTHUB_SECRETARY` khác `off`).
+/// Bật kiểm tra kết nối, theo dõi git/PR/canvas, và thư ký (nếu tìm thấy lệnh `claude`, và `AGENTHUB_SECRETARY` khác `off`).
 fn start_background(
     hub: &Arc<Hub>,
     data_dir: &std::path::Path,
@@ -92,6 +95,11 @@ fn start_background(
     ct: &CancellationToken,
 ) -> Result<()> {
     tokio::spawn(runner::presence_loop(hub.clone(), ct.clone()));
+    tokio::spawn(watch::watch_loop(
+        hub.clone(),
+        watch::Tools::find(),
+        ct.clone(),
+    ));
     if std::env::var("AGENTHUB_SECRETARY").is_ok_and(|v| v == "off") {
         tracing::info!("thư ký đang tắt (AGENTHUB_SECRETARY=off)");
         return Ok(());

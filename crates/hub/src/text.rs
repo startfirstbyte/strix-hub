@@ -102,6 +102,52 @@ pub fn title_from_goal(goal: &str) -> String {
     }
 }
 
+/// PR được nhắc trong tin: link `github.com/<owner>/<repo>/pull/<n>` (kèm repo)
+/// hoặc `PR #<n>`, `PR#<n>` (repo của phòng). Không trùng lặp.
+pub fn pr_refs(body: &str) -> Vec<(Option<String>, i64)> {
+    let mut out: Vec<(Option<String>, i64)> = vec![];
+    let mut push = |r: (Option<String>, i64)| {
+        if r.1 > 0 && !out.contains(&r) {
+            out.push(r);
+        }
+    };
+    let mut rest = body;
+    while let Some(i) = rest.find("github.com/") {
+        rest = &rest[i + "github.com/".len()..];
+        let seg: Vec<&str> = rest
+            .split(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | ']' | '"' | '\''))
+            .next()
+            .unwrap_or("")
+            .split('/')
+            .collect();
+        if seg.len() >= 4 && seg[2] == "pull" {
+            let digits: String = seg[3].chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(n) = digits.parse() {
+                push((Some(format!("{}/{}", seg[0], seg[1])), n));
+            }
+        }
+    }
+    let lower = body.to_lowercase();
+    let mut pos = 0;
+    while let Some(i) = lower[pos..].find("pr") {
+        let start = pos + i;
+        pos = start + 2;
+        let before_ok = start == 0
+            || !lower[..start]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+        let after = lower[pos..].trim_start_matches(' ');
+        if before_ok && let Some(num) = after.strip_prefix('#') {
+            let digits: String = num.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(n) = digits.parse() {
+                push((None, n));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +179,12 @@ mod tests {
             fts_query("thanh toán OR \"x"),
             "\"thanh\" \"toán\" \"OR\" \"x\""
         );
+    }
+
+    #[test]
+    fn finds_pr_references() {
+        let refs = pr_refs("DONE PR #12 https://github.com/a/b/pull/14, xem pr#12 và SPR #9");
+        assert_eq!(refs, vec![(Some("a/b".to_string()), 14), (None, 12)]);
+        assert!(pr_refs("không có gì #5").is_empty());
     }
 }

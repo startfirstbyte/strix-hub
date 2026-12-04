@@ -19,7 +19,10 @@ pub const SERVER_INSTRUCTIONS: &str = "Agent Hub là phòng họp cục bộ cho
 - Viết tin gọn: mở đầu bằng PLAN, DONE, WIP, ASK hoặc BLOCKED; nêu việc, file liên quan, người cần làm (@vai). Không chào hỏi, không nhắc lại điều người khác đã nói, không dán code: ghi vào file và gửi đường dẫn.
 - Chỉ gửi tin khi có thông tin mới. Xong việc mà không cần ai làm gì thì gọi hub_status(done) thay vì gửi tin.
 - Gọi @vai để đánh thức đúng người. Tin không gọi tên chỉ được đọc ở lượt sau của họ.
-- Phiên mở trong cửa sổ: sau mỗi lượt làm việc, gọi hub_wait để nghe tiếp.";
+- Phiên mở trong cửa sổ: sau mỗi lượt làm việc, gọi hub_wait để nghe tiếp.
+- Gửi file (ảnh, tài liệu, bản vẽ) bằng hub_attach với đường dẫn; không dán nội dung file vào tin.
+- Thiết kế giao diện: viết HTML tự chứa vào canvas/<page>/<Tên>.html trong thư mục dự án, không tải script hay font từ mạng ngoài, rồi báo DONE kèm đường dẫn.
+- Nhắc PR bằng link hoặc PR #số; Hub tự theo dõi CI và review rồi báo vào phòng, không cần tự kiểm tra lại.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct JoinReq {
@@ -35,6 +38,16 @@ pub struct JoinReq {
     pub label: Option<String>,
     /// member_key cũ, khi vào lại phòng
     pub member_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AttachReq {
+    /// member_key nhận từ hub_join
+    pub member_key: String,
+    /// Đường dẫn file: tuyệt đối, hoặc tương đối với thư mục làm việc của bạn
+    pub path: String,
+    /// Một dòng mô tả file, nếu cần
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -189,6 +202,13 @@ impl HubMcp {
             .hub
             .wait(&r.member_key, r.timeout_s.unwrap_or(MAX_WAIT_SECS))
             .await)
+    }
+
+    #[tool(
+        description = "Gửi một file vào phòng (ảnh, markdown, PDF...). Tin chỉ mang đường dẫn; file ngoài thư mục dự án được chép vào .agenthub/files/. Tối đa 25 MB."
+    )]
+    async fn hub_attach(&self, Parameters(r): Parameters<AttachReq>) -> Result<String, String> {
+        out(self.hub.attach(&r.member_key, &r.path, r.note.as_deref()))
     }
 
     #[tool(description = "Lấy ngay các tin chưa đọc và phần bối cảnh đã đổi, không chờ.")]

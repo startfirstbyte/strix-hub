@@ -24,6 +24,11 @@ const HELP: &str = "agenthub: phòng họp cho các agent, chạy trên máy b�
   agenthub approve|decline <id>        duyệt đề xuất giao việc
   agenthub memory <id> accept|reject   duyệt đề xuất trí nhớ dự án
   agenthub digest <mã>                 xem bản tin và câu trả lời của thư ký
+  agenthub env <mã> [--refresh]        thư mục, nhánh git, agent, PR của phòng
+  agenthub pr <mã> <số hoặc link PR>   gắn một PR vào phòng
+  agenthub secretary <mã> on|off       bật hoặc tắt thư ký của phòng
+  agenthub files <mã>                  file agent đã gửi vào phòng
+  agenthub canvas <mã>                 page và artboard trong canvas/
 
 Biến môi trường: AGENTHUB_HOME (thư mục dữ liệu), AGENTHUB_PORT (mặc định 7777).";
 
@@ -206,10 +211,140 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        ["env", code, rest @ ..] => {
+            let e = if rest.contains(&"--refresh") {
+                call("POST", &format!("/rooms/{code}/env/refresh"), None)?
+            } else {
+                call("GET", &format!("/rooms/{code}/env"), None)?
+            };
+            print_env(&e);
+            Ok(())
+        }
+        ["pr", code, pr] => {
+            let r = call(
+                "POST",
+                &format!("/rooms/{code}/prs"),
+                Some(json!({"pr": pr})),
+            )?;
+            println!(
+                "đã gắn {}; Hub sẽ đọc trạng thái ở vòng tới",
+                r["linked"].as_str().unwrap_or("")
+            );
+            Ok(())
+        }
+        ["secretary", code, v @ ("on" | "off")] => {
+            call(
+                "POST",
+                &format!("/rooms/{code}/secretary"),
+                Some(json!({"on": *v == "on"})),
+            )?;
+            println!("ok");
+            Ok(())
+        }
+        ["files", code] => {
+            for f in call("GET", &format!("/rooms/{code}/files"), None)?
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+            {
+                println!(
+                    "#{}  {}  {} byte  {}",
+                    f["id"],
+                    f["path"].as_str().unwrap_or(""),
+                    f["bytes"],
+                    f["from"].as_str().unwrap_or("")
+                );
+            }
+            Ok(())
+        }
+        ["canvas", code] => {
+            let c = call("GET", &format!("/rooms/{code}/canvas"), None)?;
+            for p in c["pages"].as_array().cloned().unwrap_or_default() {
+                let boards: Vec<&str> = p["boards"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b["file"].as_str())
+                    .collect();
+                println!(
+                    "{}: {}",
+                    p["name"].as_str().unwrap_or(""),
+                    boards.join(", ")
+                );
+            }
+            Ok(())
+        }
         _ => {
             println!("{HELP}");
             bail!("không hiểu lệnh")
         }
+    }
+}
+
+fn print_env(e: &Value) {
+    if let Some(w) = e["warning"].as_str() {
+        println!(
+            "Cảnh báo: không đọc được PR ({})",
+            w.lines().next().unwrap_or(w)
+        );
+    }
+    println!("Thư mục: {}", e["folder"].as_str().unwrap_or("(chưa có)"));
+    let g = &e["git"];
+    if g.is_null() {
+        println!("Git: chưa đọc được (không phải repo, hoặc chưa tới vòng kiểm tra)");
+    } else {
+        println!(
+            "Nhánh: {}  ↑{} ↓{}  {} file đang sửa  {}",
+            g["branch"].as_str().unwrap_or("(detached)"),
+            g["ahead"],
+            g["behind"],
+            g["dirty"],
+            g["repo"].as_str().unwrap_or("")
+        );
+    }
+    println!(
+        "Agent: {} kết nối / {}   Thư ký: {}   Bối cảnh: {} / {} token",
+        e["agents_connected"],
+        e["agents"],
+        if e["secretary"] == true {
+            "bật"
+        } else {
+            "tắt"
+        },
+        e["context"]["used"],
+        e["context"]["budget"]
+    );
+    for m in e["members"].as_array().into_iter().flatten() {
+        if let Some(b) = m["branch"].as_str() {
+            println!("  {} làm trên nhánh {b}", m["label"].as_str().unwrap_or(""));
+        }
+    }
+    for p in e["prs"].as_array().into_iter().flatten() {
+        let checks = match p["checks"].as_str().unwrap_or("") {
+            "fail" => format!("CI lỗi: {}", p["failing"].as_str().unwrap_or("")),
+            "pass" => "CI qua".into(),
+            "pending" => "CI đang chạy".into(),
+            _ => "chưa có CI".into(),
+        };
+        println!(
+            "PR #{} [{}] {}  +{} -{}  {}{}{}",
+            p["number"],
+            p["state"].as_str().unwrap_or(""),
+            p["title"].as_str().unwrap_or(""),
+            p["additions"],
+            p["deletions"],
+            checks,
+            match p["review"].as_str().unwrap_or("") {
+                "approved" => ", đã duyệt",
+                "changes_requested" => ", yêu cầu sửa",
+                _ => "",
+            },
+            if p["conflict"] == true {
+                ", conflict"
+            } else {
+                ""
+            }
+        );
     }
 }
 
