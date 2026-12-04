@@ -2,7 +2,7 @@
 
 Bản tóm các quyết định trong [đặc tả](https://claude.ai/artifact/DpHViNDZdfy2mimK9utRQr) và [thiết kế giao diện](https://claude.ai/artifact/1j5FGQ8wwK37bfSwaEZhQH), cộng các quyết định chốt sau khi đặc tả được viết. Khi hai nơi khác nhau, file này mới hơn.
 
-Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã chạy được trong `crates/hub`, **giao diện** là chờ bước làm giao diện Tauri, **bước 3** là chờ phần Hub tự mở phiên agent.
+Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã chạy được trong `crates/hub`, **giao diện** là chờ bước làm giao diện Tauri, **bước 3** là chờ phần Hub tự mở phiên agent, **đã bỏ** là quyết định cũ không làm nữa.
 
 ## Sản phẩm
 
@@ -12,6 +12,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Người dùng là "sếp": tạo phòng, giao việc, duyệt. Agent (Claude Code và Antigravity) là thành viên phòng. Không hỗ trợ Claude Desktop | có |
 | Không giới hạn số thành viên trong phòng | có |
 | Phong cách tối giản, bảng màu Sương sớm (sáng) và Sương đêm (tối), chữ Be Vietnam Pro, mono JetBrains Mono chỉ cho code | giao diện |
+| Giao diện ứng dụng bằng tiếng Anh. Thông báo của Hub cho agent và bản tin thư ký vẫn tiếng Việt cho tới khi có quyết định khác | giao diện |
 | Chức năng trên giao diện ưu tiên nút icon; số thành viên chỉ là chữ nhỏ cạnh tên phòng ("4 agents") | giao diện |
 
 ## Kết nối
@@ -30,7 +31,9 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 
 | Quyết định | Bản |
 |---|---|
-| Tạo phòng bằng một ô soạn việc như ô chat: mô tả việc, chọn thư mục (tìm, gần đây, mở thư mục), chọn đội agent, chọn chế độ. Không có ô tên phòng: tên lấy từ việc, thư ký có thể đặt lại | có (tên lấy từ việc) / giao diện |
+| Tạo phòng bằng một ô soạn việc giống ô tạo việc của app Claude: mô tả việc, menu thư mục (tìm, gần đây, mở thư mục) và chế độ. Không chọn đội agent, không có ô tên phòng: tên lấy từ việc, thư ký có thể đặt lại. Agent được thêm sau khi vào phòng | có (tên lấy từ việc) / giao diện |
+| Thêm agent: popup gọn trong phòng, chọn nhà cung cấp (Claude hoặc Gemini), vai, model và mức effort. Effort của Claude: Low, Med, High, XHigh, Max; của Gemini: Low, High | giao diện / bước 3 |
+| Danh sách model lấy từ CLI của từng nhà cung cấp khi mở app, lưu cache; có nút làm mới cạnh ô Model | bước 3 |
 | Dự án là một thư mục; dự án được tạo khi chọn thư mục lúc tạo phòng. Bỏ mục "Thêm dự án từ thư mục" ở menu trái | có |
 | Vai mẫu: Architect, Coder, Reviewer, Tester, Thư ký; thêm vai từ thư viện hoặc tự viết | có (vai mẫu) |
 | Agent mới vào giữa cuộc họp chờ người dùng chọn vai | có |
@@ -69,12 +72,48 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Thư ký chạy không có công cụ dựng sẵn nào (`--tools ""`), chỉ các công cụ `hub_*`, cấu hình MCP riêng (`--strict-mcp-config`) | có |
 | Phòng họp chỉ có một ô nhắn. Không gọi `@vai` thì tin đi tới thư ký; có `@vai` thì vào thẳng phòng. Không còn nút chuyển "Hỏi thư ký / Nhắn cả phòng" | có |
 | Hỏi thì thư ký trả lời; câu hỏi và trả lời chỉ bạn thấy, không đánh thức agent. Yêu cầu nghiệp vụ thì thư ký tự bàn giao cho đúng vai | có |
-| Xem Bản tin thư ký hay Biên bản gốc: một nút icon ở đầu phòng, không còn thanh chuyển hai nút | giao diện |
+| Phòng có hai tab **Chat** và **Memo**. Chat: tin của bạn bên phải, của agent bên trái; tin gọn gốc của agent hiện xen với bản tin và câu trả lời của thư ký. Memo: những gì bạn đã chấp nhận, Files, và các trao đổi giữa agent | giao diện |
+| Bỏ nút chuyển Bản tin / Biên bản gốc: Chat đã hiện cả hai | đã bỏ |
 | Thư ký giao việc thay bạn, nhưng chỉ khi có yêu cầu của bạn: mỗi lần giao việc hoặc gán vai phải kèm số yêu cầu. Tin của agent không thể khiến thư ký giao việc | có |
 | Việc thư ký giao theo yêu cầu của bạn được giao luôn ở cả hai chế độ, vì yêu cầu đó đã là sự đồng ý của bạn. Đề xuất giao việc của agent vẫn chờ bạn duyệt ở chế độ Duyệt | có |
 | Thư ký không bao giờ duyệt thao tác nguy hiểm, không duyệt đề xuất của chính mình, không cho agent rời phòng | có |
 | Tối đa 2 lượt thư ký chạy cùng lúc trên máy | có |
+| Bật tắt thư ký cho từng phòng (popover Environment, `agenthub secretary`). Tắt thì tin không `@` đi thẳng vào phòng | có |
 | Thư ký tự nối lại hoặc thay phiên agent mất kết nối | bước 3 |
+
+## Tệp đính kèm
+
+| Quyết định | Bản |
+|---|---|
+| Agent gửi file bằng `hub_attach(path, note)`: Hub ghi một tin `FILE <đường dẫn>` kèm bản ghi trong bảng `attachments` (tên, loại, cỡ, sha256) | có |
+| File trong thư mục dự án được giữ nguyên chỗ, chỉ lưu đường dẫn tương đối. File ngoài thư mục dự án (ví dụ ảnh Gemini sinh ra) được chép vào `.agenthub/files/` trong dự án | có |
+| Hub ghi `.agenthub/.gitignore` để file chép vào không lọt vào git; không sửa `.gitignore` của dự án | có |
+| Tối đa 25 MB một file. Agent khác đọc file thẳng từ ổ đĩa theo đường dẫn, nên không cần công cụ `hub_open` | có |
+| Giao diện: thẻ file trong Chat, mục Files trong Memo, xem markdown (Preview / Source) và ảnh (lightbox, zoom). API trả nội dung file với `Content-Security-Policy: sandbox` và `nosniff` | có (API) / giao diện |
+
+## Canvas thiết kế
+
+| Quyết định | Bản |
+|---|---|
+| Thiết kế là file HTML tự chứa trong `canvas/<page>/<Tên>.html` của thư mục dự án. Mỗi thư mục con là một page, mỗi file là một artboard. Agent viết bằng công cụ sửa file của nó, không qua Hub, nên không tốn token truyền nội dung | có (quy ước, hướng dẫn server) |
+| Không dùng máy ảo hay container: giao diện hiển thị mỗi artboard trong iframe `sandbox` không có `allow-same-origin`, không cho mạng ngoài | có (header) / giao diện |
+| Bật canvas bằng nút icon trên header phòng: canvas mở thành bảng bên phải, chat thu lại khoảng 420px bên trái để vừa xem vừa trao đổi. Không làm tab Design riêng | giao diện |
+| Thanh trên canvas: chọn page, xem tất cả hoặc một artboard, chạy thử, mở thư mục, phóng to, đóng. Thanh công cụ dưới: Select, Pan, Comment, về artboard đầu tiên (Shift+1), Ask Designer. Zoom ở góc phải dưới | giao diện |
+| Thêm vai mẫu Designer: viết thiết kế vào `canvas/`, báo DONE kèm đường dẫn file | có |
+| Comment trên canvas thành tin của bạn gửi `@vai` (mặc định Designer), kèm vị trí `canvas/<page>/<file>` và selector, nên đi qua định tuyến bình thường | có |
+| Hub dò thay đổi file canvas mỗi 10 giây với phòng đang hoạt động và tăng số phiên bản canvas của phòng để giao diện tải lại. Thay đổi canvas không ghi thành tin, để agent không tốn token | có |
+
+## Nhánh git và PR
+
+| Quyết định | Bản |
+|---|---|
+| Hub tự đọc git trong thư mục dự án và thư mục của từng agent (worktree): nhánh, upstream, số commit đi trước và sau, số file đang sửa. Agent không phải báo | có |
+| Đọc bằng một lệnh `git status --porcelain=v2 --branch` mỗi 10 giây cho phòng có hoạt động trong 1 giờ qua, thay cho theo dõi file `.git` (đơn giản hơn và đúng cả với worktree) | có |
+| PR đọc bằng `gh` với tài khoản bạn đã đăng nhập; Hub không làm OAuth, không giữ token GitHub. Không có `gh` thì bỏ qua phần PR | có |
+| PR gắn vào phòng theo ba cách: PR mở từ nhánh của phòng, agent nhắc tới link PR hoặc `PR #số` trong tin, bạn gắn bằng tay | có |
+| Kiểm tra PR ngay khi thấy nhánh vừa push hoặc có PR mới được gắn, và mỗi 2 phút khi phòng đang hoạt động; có lệnh làm mới bằng tay. PR đã merge hoặc đóng không hỏi lại. Đọc PR lỗi (chưa đăng nhập `gh`, mất mạng) chỉ là cảnh báo, không chặn phần git. Chưa dùng ETag | có |
+| Khi trạng thái PR đổi (CI lỗi hoặc qua, được duyệt, yêu cầu sửa, conflict, merge, đóng), Hub ghi một dòng sự kiện ngắn vào phòng. Agent đọc nó ở lượt sau, thư ký đưa vào bản tin | có |
+| Giao diện: một nút icon nhánh trên header, có chấm màu theo trạng thái PR, mở popover Environment and changes (thư mục, nhánh, repo, Instructions, Memory, bật tắt thư ký, Context, Agents, Changes). Không hiện dòng nhánh/PR trên header vì rối | có (API `/env`) / giao diện |
 
 ## Thành viên mất kết nối
 
@@ -99,8 +138,8 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 
 ## Thứ tự làm
 
-1. Hub, máy chủ MCP, SQLite, lệnh `agenthub` (đã xong), cộng trạng thái kết nối, thay phiên và thư ký (bản này).
-2. Giao diện Tauri: Phòng mới, Phòng họp (Bản tin và Biên bản gốc), Thành viên, Kết nối.
+1. Hub, máy chủ MCP, SQLite, lệnh `agenthub`, trạng thái kết nối, thay phiên và thư ký (đã xong); tệp đính kèm, canvas, nhánh git và PR (bản này).
+2. Giao diện Tauri: Phòng mới, Phòng họp (Chat, Memo, canvas bên cạnh), Thành viên, Kết nối.
 3. Hub tự mở phiên agent, đánh thức bằng `--resume`, Job Object, canh RAM.
 4. Vai trò, ghim, gần đây, dự án.
 5. Trình cài đặt và ký số.
