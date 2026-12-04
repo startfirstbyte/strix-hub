@@ -42,10 +42,10 @@ pub struct Tools {
 impl Tools {
     pub fn find() -> Self {
         Self {
-            git: std::env::var_os("AGENTHUB_GIT")
+            git: std::env::var_os("STRIX_GIT")
                 .map(PathBuf::from)
                 .or_else(|| git::find_program("git")),
-            gh: std::env::var_os("AGENTHUB_GH")
+            gh: std::env::var_os("STRIX_GH")
                 .map(PathBuf::from)
                 .or_else(|| git::find_program("gh")),
         }
@@ -494,7 +494,7 @@ pub async fn check_room(
     Ok(true)
 }
 
-/// Làm mới ngay một phòng (lệnh `agenthub env --refresh`, nút làm mới).
+/// Làm mới ngay một phòng (lệnh `strix env --refresh`, nút làm mới).
 ///
 /// Git vẫn được lưu khi đọc PR lỗi (chưa đăng nhập `gh`, mất mạng); lỗi đó được
 /// trả về như một cảnh báo thay vì làm hỏng cả lần làm mới.

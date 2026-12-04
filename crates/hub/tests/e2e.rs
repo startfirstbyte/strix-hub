@@ -1,9 +1,8 @@
 //! Chạy Hub thật trên một cổng tạm, nối hai agent qua MCP Streamable HTTP,
-//! người dùng điều khiển qua API như lệnh `agenthub` sẽ làm.
+//! người dùng điều khiển qua API như lệnh `strix` sẽ làm.
 
 use std::sync::Arc;
 
-use agenthub::{app, db, hub::Hub};
 use rmcp::{
     ServiceExt,
     model::{CallToolRequestParams, ClientConfig},
@@ -13,6 +12,7 @@ use rmcp::{
     },
 };
 use serde_json::{Value, json};
+use strix::{app, db, hub::Hub};
 use tokio_util::sync::CancellationToken;
 
 const TOKEN: &str = "ah_test_token";

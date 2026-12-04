@@ -162,7 +162,7 @@ CREATE TABLE digests (
 );
 CREATE INDEX idx_digests_room ON digests(room_id, id);
 
--- Trí nhớ dự án: dùng chung cho mọi phòng của một thư mục, xuất ra .agenthub/context.md
+-- Trí nhớ dự án: dùng chung cho mọi phòng của một thư mục, xuất ra .strix/context.md
 -- Agent chỉ đề xuất (proposed, remove_proposed); người dùng duyệt, hoặc chế độ Tự động duyệt khi đóng phòng
 CREATE TABLE project_memory (
   id          INTEGER PRIMARY KEY,

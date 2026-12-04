@@ -3,7 +3,7 @@
 
 use std::{path::Path, process::Command, sync::Arc};
 
-use agenthub::{
+use strix::{
     db,
     git::PrState,
     hub::{Hub, JoinArgs},
@@ -83,11 +83,11 @@ fn attachments_inside_and_outside_project() {
     let img = outside.path().join("mock.png");
     std::fs::write(&img, b"\x89PNG").unwrap();
     hub.attach(&key, img.to_str().unwrap(), None).unwrap();
-    assert!(proj.path().join(".agenthub/files/mock.png").is_file());
+    assert!(proj.path().join(".strix/files/mock.png").is_file());
 
     let files = hub.attachments(&room.code).unwrap();
     assert_eq!(files.len(), 2);
-    assert_eq!(files[0].path, ".agenthub/files/mock.png");
+    assert_eq!(files[0].path, ".strix/files/mock.png");
     assert_eq!(files[0].mime, "image/png");
     let (_, mime, bytes) = hub.attachment_content(files[1].id).unwrap();
     assert!(mime.starts_with("text/markdown"));
@@ -227,7 +227,7 @@ fn secretary_can_be_toggled_per_room() {
 async fn reads_git_branch_and_prs_with_gh() {
     use std::os::unix::fs::PermissionsExt;
 
-    if agenthub::git::find_program("git").is_none() {
+    if strix::git::find_program("git").is_none() {
         return;
     }
     let hub = hub();
@@ -267,7 +267,7 @@ async fn reads_git_branch_and_prs_with_gh() {
     hub.link_pr(room.id, "startfirstbyte/shop-api", 9, "user")
         .unwrap();
     let tools = Tools {
-        git: agenthub::git::find_program("git"),
+        git: strix::git::find_program("git"),
         gh: Some(gh),
     };
     let active = ActiveRoom {
