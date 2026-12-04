@@ -314,8 +314,8 @@ impl Hub {
             }
         }
         let app = a.app.trim();
-        if app.is_empty() {
-            bail!("cần app, ví dụ claude_code, claude_desktop, antigravity");
+        if !matches!(app, "claude_code" | "antigravity") {
+            bail!("app phải là claude_code hoặc antigravity");
         }
         let label = match a.label.map(str::trim).filter(|s| !s.is_empty()) {
             Some(l) => l.to_string(),
@@ -801,7 +801,6 @@ fn random_code(n: usize) -> String {
 fn app_display(app: &str) -> &str {
     match app {
         "claude_code" => "Claude Code",
-        "claude_desktop" => "Claude Desktop",
         "antigravity" => "Antigravity",
         other => other,
     }

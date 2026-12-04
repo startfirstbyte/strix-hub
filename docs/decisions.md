@@ -9,7 +9,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Quyết định | Bản |
 |---|---|
 | Ứng dụng chạy cục bộ, ưu tiên Windows; macOS để sau | |
-| Người dùng là "sếp": tạo phòng, giao việc, duyệt. Agent (Claude Code, Antigravity, Claude Desktop) là thành viên phòng | có |
+| Người dùng là "sếp": tạo phòng, giao việc, duyệt. Agent (Claude Code và Antigravity) là thành viên phòng. Không hỗ trợ Claude Desktop | có |
 | Không giới hạn số thành viên trong phòng | có |
 | Phong cách tối giản, bảng màu Sương sớm (sáng) và Sương đêm (tối), chữ Be Vietnam Pro, mono JetBrains Mono chỉ cho code | giao diện |
 | Chức năng trên giao diện ưu tiên nút icon; số thành viên chỉ là chữ nhỏ cạnh tên phòng ("4 agents") | giao diện |
@@ -21,7 +21,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Hub là máy chủ MCP Streamable HTTP ở `127.0.0.1:7777/mcp`, viết bằng Rust (rmcp) | có |
 | Không cần WebSocket. Agent gọi Hub qua MCP; giao diện và Hub nói chuyện qua lệnh và sự kiện Tauri | có / giao diện |
 | Mỗi app bật kết nối một lần; Hub ghi cấu hình MCP của app (Claude Code, Antigravity) kèm token | có (in lệnh qua `agenthub setup`) |
-| Claude Desktop đi qua cầu nối stdio `agenthub-mcp.exe` | chưa |
+| Bỏ Claude Desktop: chỉ Claude Code và Antigravity, nên không cần cầu nối stdio `agenthub-mcp.exe` | có |
 | Token cục bộ ở `%LOCALAPPDATA%\AgentHub\token`; request không có token bị từ chối; request có header `Origin` (từ trình duyệt) bị từ chối | có |
 | Agent được nhận ra bằng `member_key` mà `hub_join` trả về, không dựa vào phiên MCP (bản MCP 2026-07-28 bỏ phiên). Mọi công cụ khác đều cần `member_key` | có |
 | Vào lại phòng: gọi `hub_join` với `member_key` cũ, giữ vai và tin chưa đọc | có |

@@ -258,7 +258,6 @@ fn setup() -> Result<()> {
             &json!({"agenthub": {"serverUrl": url, "headers": {"Authorization": format!("Bearer {token}")}}})
         )?
     );
-    println!("Claude Desktop cần cầu nối agenthub-mcp.exe, sẽ có ở bản sau.");
     println!(
         "Token nằm ở {}; đừng chia sẻ file này.",
         dir.join("token").display()
