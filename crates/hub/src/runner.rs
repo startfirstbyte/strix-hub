@@ -56,9 +56,9 @@ impl EngineConfig {
     }
 }
 
-/// Tìm lệnh `claude`: biến `AGENTHUB_SECRETARY_CMD`, rồi PATH, rồi `~/.local/bin`.
+/// Tìm lệnh `claude`: biến `STRIX_SECRETARY_CMD`, rồi PATH, rồi `~/.local/bin`.
 pub fn find_claude() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("AGENTHUB_SECRETARY_CMD") {
+    if let Some(p) = std::env::var_os("STRIX_SECRETARY_CMD") {
         return Some(PathBuf::from(p));
     }
     let names: &[&str] = if cfg!(windows) {
@@ -79,7 +79,7 @@ pub fn find_claude() -> Option<PathBuf> {
 
 /// Ghi cấu hình MCP cho thư ký (có token, nằm trong thư mục dữ liệu của người dùng).
 pub fn write_mcp_config(path: &Path, port: u16, token: &str) -> Result<()> {
-    let cfg = json!({"mcpServers": {"agenthub": {
+    let cfg = json!({"mcpServers": {"strix": {
         "type": "http",
         "url": format!("http://127.0.0.1:{port}/mcp"),
         "headers": {"Authorization": format!("Bearer {token}")}
@@ -90,7 +90,7 @@ pub fn write_mcp_config(path: &Path, port: u16, token: &str) -> Result<()> {
 
 fn prompt(code: &str, key: &str) -> String {
     format!(
-        "Bạn là thư ký của phòng {code} trong Agent Hub. member_key của bạn: {key}
+        "Bạn là thư ký của phòng {code} trong Strix. member_key của bạn: {key}
 Làm lần lượt:
 1. Gọi hub_read để đọc bối cảnh và tin mới.
 2. Gọi hub_requests. Với mỗi yêu cầu của người dùng:
@@ -108,7 +108,7 @@ pub async fn run_turn(hub: &Hub, cfg: &EngineConfig, room_id: i64) -> Result<()>
     };
     let allowed = SECRETARY_TOOLS
         .iter()
-        .map(|t| format!("mcp__agenthub__{t}"))
+        .map(|t| format!("mcp__strix__{t}"))
         .collect::<Vec<_>>()
         .join(",");
     let mut cmd = tokio::process::Command::new(&cfg.program);

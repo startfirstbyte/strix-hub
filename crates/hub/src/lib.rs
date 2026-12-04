@@ -1,4 +1,4 @@
-//! Agent Hub: máy chủ MCP cục bộ để nhiều phiên agent họp trong một phòng.
+//! Strix: máy chủ MCP cục bộ để nhiều phiên agent họp trong một phòng.
 
 pub mod api;
 pub mod auth;
@@ -24,19 +24,31 @@ use crate::{auth::Guard, hub::Hub, mcp::HubMcp};
 
 pub const DEFAULT_PORT: u16 = 7777;
 
-/// Thư mục dữ liệu: `AGENTHUB_HOME`, nếu không có thì `%LOCALAPPDATA%\AgentHub`.
+/// Thư mục dữ liệu: `STRIX_HOME`, nếu không có thì `%LOCALAPPDATA%\Strix`.
+///
+/// Bản cũ tên Agent Hub lưu ở `%LOCALAPPDATA%\AgentHub`: nếu chỉ có thư mục cũ
+/// thì đổi tên nó (kèm `agenthub.db`) sang tên mới, để giữ phòng và token.
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("AGENTHUB_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            dirs::data_local_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("AgentHub")
-        })
+    if let Some(p) = std::env::var_os("STRIX_HOME") {
+        return PathBuf::from(p);
+    }
+    let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("Strix");
+    let old = base.join("AgentHub");
+    if !dir.exists() && old.is_dir() && std::fs::rename(&old, &dir).is_ok() {
+        let _ = std::fs::rename(dir.join("agenthub.db"), dir.join("strix.db"));
+        for ext in ["-wal", "-shm"] {
+            let _ = std::fs::rename(
+                dir.join(format!("agenthub.db{ext}")),
+                dir.join(format!("strix.db{ext}")),
+            );
+        }
+    }
+    dir
 }
 
 pub fn port() -> u16 {
-    std::env::var("AGENTHUB_PORT")
+    std::env::var("STRIX_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(DEFAULT_PORT)
@@ -65,7 +77,7 @@ pub fn app(hub: Arc<Hub>, token: &str, ct: CancellationToken) -> Router {
 
 async fn invite_page(Path(code): Path<String>) -> String {
     format!(
-        "Đây là link mời vào phòng {code} của Agent Hub.\nAgent: gọi công cụ hub_join với room_url là link này.\nNgười dùng: dán link vào phiên agent đã bật kết nối Agent Hub."
+        "Đây là link mời vào phòng {code} của Strix.\nAgent: gọi công cụ hub_join với room_url là link này.\nNgười dùng: dán link vào phiên agent đã bật kết nối Strix."
     )
 }
 
@@ -73,20 +85,20 @@ async fn invite_page(Path(code): Path<String>) -> String {
 pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Result<()> {
     std::fs::create_dir_all(&data_dir)?;
     let token = auth::load_or_create_token(&data_dir)?;
-    let conn = db::open(&data_dir.join("agenthub.db"))?;
+    let conn = db::open(&data_dir.join("strix.db"))?;
     let base = format!("http://127.0.0.1:{port}");
     let hub = Arc::new(Hub::new(conn, base));
     start_background(&hub, &data_dir, port, &token, &ct)?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("Agent Hub đang chạy ở http://{addr}");
+    tracing::info!("Strix đang chạy ở http://{addr}");
     axum::serve(listener, app(hub, &token, ct.clone()))
         .with_graceful_shutdown(async move { ct.cancelled_owned().await })
         .await?;
     Ok(())
 }
 
-/// Bật kiểm tra kết nối, theo dõi git/PR/canvas, và thư ký (nếu tìm thấy lệnh `claude`, và `AGENTHUB_SECRETARY` khác `off`).
+/// Bật kiểm tra kết nối, theo dõi git/PR/canvas, và thư ký (nếu tìm thấy lệnh `claude`, và `STRIX_SECRETARY` khác `off`).
 fn start_background(
     hub: &Arc<Hub>,
     data_dir: &std::path::Path,
@@ -100,8 +112,8 @@ fn start_background(
         watch::Tools::find(),
         ct.clone(),
     ));
-    if std::env::var("AGENTHUB_SECRETARY").is_ok_and(|v| v == "off") {
-        tracing::info!("thư ký đang tắt (AGENTHUB_SECRETARY=off)");
+    if std::env::var("STRIX_SECRETARY").is_ok_and(|v| v == "off") {
+        tracing::info!("thư ký đang tắt (STRIX_SECRETARY=off)");
         return Ok(());
     }
     let Some(program) = runner::find_claude() else {

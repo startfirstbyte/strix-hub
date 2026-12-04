@@ -224,7 +224,7 @@ impl Hub {
             .ok_or_else(|| anyhow!("không có phòng {code}"))?;
         let invite_url = format!("{}/r/{code}", self.base_url);
         let invite_text = format!(
-            "Vào phòng họp Agent Hub \"{name}\": gọi công cụ hub_join với room_url = {invite_url}, rồi làm theo hướng dẫn nó trả về."
+            "Vào phòng họp Strix \"{name}\": gọi công cụ hub_join với room_url = {invite_url}, rồi làm theo hướng dẫn nó trả về."
         );
         Ok(RoomInfo {
             id,
@@ -1333,7 +1333,7 @@ impl Hub {
         )?;
         let url = format!("{}/r/{code}?thay={token}", self.base_url);
         Ok(format!(
-            "Thay {} trong phòng Agent Hub: gọi công cụ hub_join với room_url = {url}, rồi làm theo hướng dẫn nó trả về.",
+            "Thay {} trong phòng Strix: gọi công cụ hub_join với room_url = {url}, rồi làm theo hướng dẫn nó trả về.",
             m.label
         ))
     }

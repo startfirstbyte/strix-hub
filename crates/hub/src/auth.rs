@@ -54,11 +54,7 @@ pub async fn require_token(State(guard): State<Guard>, req: Request, next: Next)
         .map(|t| constant_eq(&hash(t.trim()), &guard.token_hash))
         .unwrap_or(false);
     if !ok {
-        return (
-            StatusCode::UNAUTHORIZED,
-            "thiếu hoặc sai token của Agent Hub",
-        )
-            .into_response();
+        return (StatusCode::UNAUTHORIZED, "thiếu hoặc sai token của Strix").into_response();
     }
     next.run(req).await
 }

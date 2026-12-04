@@ -1,5 +1,5 @@
 //! API quản lý cho người dùng (giao diện Tauri sẽ gọi qua lệnh nội bộ; tạm thời
-//! dùng qua HTTP và lệnh `agenthub` trong terminal).
+//! dùng qua HTTP và lệnh `strix` trong terminal).
 
 use std::sync::Arc;
 

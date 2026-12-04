@@ -4,7 +4,7 @@
 
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
-use agenthub::{
+use strix::{
     db,
     hub::{Hub, SecretaryCall},
     runner::{EngineConfig, run_loop, run_turn},
@@ -50,7 +50,7 @@ async fn turn_runs_haiku_with_only_hub_tools() {
         seen.contains("-p --model haiku --tools  --strict-mcp-config --mcp-config"),
         "{seen}"
     );
-    assert!(seen.contains("mcp__agenthub__hub_digest"));
+    assert!(seen.contains("mcp__strix__hub_digest"));
     assert!(!seen.contains("Bash"));
     let (_, key) = hub.secretary_job(room.id).unwrap().unwrap();
     assert!(

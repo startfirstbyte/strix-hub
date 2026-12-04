@@ -23,7 +23,7 @@ pub const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 /// Một artboard canvas tối đa chừng này byte.
 pub const MAX_CANVAS_BYTES: u64 = 5 * 1024 * 1024;
 /// Thư mục trong dự án chứa file chép từ ngoài vào.
-pub const FILES_DIR: &str = ".agenthub/files";
+pub const FILES_DIR: &str = ".strix/files";
 /// Thư mục canvas trong dự án.
 pub const CANVAS_DIR: &str = "canvas";
 /// Vai nhận comment trên canvas khi người dùng không chọn vai.
@@ -155,11 +155,11 @@ fn rel_slash(p: &Path) -> String {
         .join("/")
 }
 
-/// Chép file ngoài dự án vào `.agenthub/files/`, tránh ghi đè file khác nội dung.
+/// Chép file ngoài dự án vào `.strix/files/`, tránh ghi đè file khác nội dung.
 fn copy_into_project(src: &Path, project: &Path, sha: &str) -> Result<PathBuf> {
     let dir = project.join(FILES_DIR);
     std::fs::create_dir_all(&dir)?;
-    let ignore = project.join(".agenthub").join(".gitignore");
+    let ignore = project.join(".strix").join(".gitignore");
     if !ignore.exists() {
         std::fs::write(&ignore, "files/\n")?;
     }
@@ -203,7 +203,7 @@ impl Hub {
     }
 
     /// `hub_attach`: gửi một file vào phòng. File trong dự án giữ nguyên chỗ; file
-    /// ngoài dự án được chép vào `.agenthub/files/`.
+    /// ngoài dự án được chép vào `.strix/files/`.
     pub fn attach(&self, key: &str, path: &str, note: Option<&str>) -> Result<String> {
         let m = self.member(key)?;
         if m.observer {
@@ -448,7 +448,7 @@ mod tests {
         let c = copy_into_project(&src, proj.path(), &sha2).unwrap();
         assert!(c.ends_with("mock-2.png"));
         assert_eq!(
-            std::fs::read_to_string(proj.path().join(".agenthub/.gitignore")).unwrap(),
+            std::fs::read_to_string(proj.path().join(".strix/.gitignore")).unwrap(),
             "files/\n"
         );
     }

@@ -9,6 +9,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Quyết định | Bản |
 |---|---|
 | Ứng dụng chạy cục bộ, ưu tiên Windows; macOS để sau | |
+| Tên sản phẩm **Strix** (chi cú mèo; một đàn cú là "parliament", hợp với phòng họp agent). Trước đây tên Agent Hub. Lệnh `strix`, máy chủ MCP tên `strix`, dữ liệu ở `%LOCALAPPDATA%\Strix`, thư mục `.strix/` trong dự án. Thư mục dữ liệu cũ `AgentHub` được tự chuyển sang khi chạy lần đầu | có |
 | Người dùng là "sếp": tạo phòng, giao việc, duyệt. Agent (Claude Code và Antigravity) là thành viên phòng. Không hỗ trợ Claude Desktop | có |
 | Không giới hạn số thành viên trong phòng | có |
 | Phong cách tối giản, bảng màu Sương sớm (sáng) và Sương đêm (tối), chữ Be Vietnam Pro, mono JetBrains Mono chỉ cho code | giao diện |
@@ -21,9 +22,9 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 |---|---|
 | Hub là máy chủ MCP Streamable HTTP ở `127.0.0.1:7777/mcp`, viết bằng Rust (rmcp) | có |
 | Không cần WebSocket. Agent gọi Hub qua MCP; giao diện và Hub nói chuyện qua lệnh và sự kiện Tauri | có / giao diện |
-| Mỗi app bật kết nối một lần; Hub ghi cấu hình MCP của app (Claude Code, Antigravity) kèm token | có (in lệnh qua `agenthub setup`) |
-| Bỏ Claude Desktop: chỉ Claude Code và Antigravity, nên không cần cầu nối stdio `agenthub-mcp.exe` | có |
-| Token cục bộ ở `%LOCALAPPDATA%\AgentHub\token`; request không có token bị từ chối; request có header `Origin` (từ trình duyệt) bị từ chối | có |
+| Mỗi app bật kết nối một lần; Hub ghi cấu hình MCP của app (Claude Code, Antigravity) kèm token | có (in lệnh qua `strix setup`) |
+| Bỏ Claude Desktop: chỉ Claude Code và Antigravity, nên không cần cầu nối stdio `strix-mcp.exe` | có |
+| Token cục bộ ở `%LOCALAPPDATA%\Strix\token`; request không có token bị từ chối; request có header `Origin` (từ trình duyệt) bị từ chối | có |
 | Agent được nhận ra bằng `member_key` mà `hub_join` trả về, không dựa vào phiên MCP (bản MCP 2026-07-28 bỏ phiên). Mọi công cụ khác đều cần `member_key` | có |
 | Vào lại phòng: gọi `hub_join` với `member_key` cũ, giữ vai và tin chưa đọc | có |
 
@@ -60,7 +61,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Hub giữ sự thật; không dựa vào context riêng trong phiên của agent | có |
 | Năm lớp: tin chưa đọc, tóm tắt phòng, ghi chú phòng, trí nhớ dự án, lịch sử cũ (tìm bằng `hub_search`, FTS5 bỏ dấu) | có |
 | Trí nhớ dự án do agent đề xuất (`hub_remember`, `hub_forget`), người dùng duyệt | có |
-| Xuất trí nhớ dự án ra `.agenthub/context.md` trong thư mục dự án | chưa |
+| Xuất trí nhớ dự án ra `.strix/context.md` trong thư mục dự án | chưa |
 | Chỉ Hub ghi database. Không tự xoá nội dung trao đổi; chỉ dọn inbox đã giao, yêu cầu quyền sau 90 ngày, log sau 14 ngày | có (inbox) / chưa |
 
 ## Thư ký
@@ -78,7 +79,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Việc thư ký giao theo yêu cầu của bạn được giao luôn ở cả hai chế độ, vì yêu cầu đó đã là sự đồng ý của bạn. Đề xuất giao việc của agent vẫn chờ bạn duyệt ở chế độ Duyệt | có |
 | Thư ký không bao giờ duyệt thao tác nguy hiểm, không duyệt đề xuất của chính mình, không cho agent rời phòng | có |
 | Tối đa 2 lượt thư ký chạy cùng lúc trên máy | có |
-| Bật tắt thư ký cho từng phòng (popover Environment, `agenthub secretary`). Tắt thì tin không `@` đi thẳng vào phòng | có |
+| Bật tắt thư ký cho từng phòng (popover Environment, `strix secretary`). Tắt thì tin không `@` đi thẳng vào phòng | có |
 | Thư ký tự nối lại hoặc thay phiên agent mất kết nối | bước 3 |
 
 ## Tệp đính kèm
@@ -86,8 +87,8 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Quyết định | Bản |
 |---|---|
 | Agent gửi file bằng `hub_attach(path, note)`: Hub ghi một tin `FILE <đường dẫn>` kèm bản ghi trong bảng `attachments` (tên, loại, cỡ, sha256) | có |
-| File trong thư mục dự án được giữ nguyên chỗ, chỉ lưu đường dẫn tương đối. File ngoài thư mục dự án (ví dụ ảnh Gemini sinh ra) được chép vào `.agenthub/files/` trong dự án | có |
-| Hub ghi `.agenthub/.gitignore` để file chép vào không lọt vào git; không sửa `.gitignore` của dự án | có |
+| File trong thư mục dự án được giữ nguyên chỗ, chỉ lưu đường dẫn tương đối. File ngoài thư mục dự án (ví dụ ảnh Gemini sinh ra) được chép vào `.strix/files/` trong dự án | có |
+| Hub ghi `.strix/.gitignore` để file chép vào không lọt vào git; không sửa `.gitignore` của dự án | có |
 | Tối đa 25 MB một file. Agent khác đọc file thẳng từ ổ đĩa theo đường dẫn, nên không cần công cụ `hub_open` | có |
 | Giao diện: thẻ file trong Chat, mục Files trong Memo, xem markdown (Preview / Source) và ảnh (lightbox, zoom). API trả nội dung file với `Content-Security-Policy: sandbox` và `nosniff` | có (API) / giao diện |
 
@@ -138,7 +139,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 
 ## Thứ tự làm
 
-1. Hub, máy chủ MCP, SQLite, lệnh `agenthub`, trạng thái kết nối, thay phiên và thư ký (đã xong); tệp đính kèm, canvas, nhánh git và PR (bản này).
+1. Hub, máy chủ MCP, SQLite, lệnh `strix`, trạng thái kết nối, thay phiên và thư ký (đã xong); tệp đính kèm, canvas, nhánh git và PR (bản này).
 2. Giao diện Tauri: Phòng mới, Phòng họp (Chat, Memo, canvas bên cạnh), Thành viên, Kết nối.
 3. Hub tự mở phiên agent, đánh thức bằng `--resume`, Job Object, canh RAM.
 4. Vai trò, ghim, gần đây, dự án.

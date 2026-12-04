@@ -1,36 +1,36 @@
-//! Lệnh `agenthub`: chạy Hub và điều khiển phòng từ terminal khi chưa có giao diện.
+//! Lệnh `strix`: chạy Hub và điều khiển phòng từ terminal khi chưa có giao diện.
 
 use std::{thread, time::Duration};
 
-use agenthub::{auth, data_dir, port};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
+use strix::{auth, data_dir, port};
 use tokio_util::sync::CancellationToken;
 
-const HELP: &str = "agenthub: phòng họp cho các agent, chạy trên máy bạn
+const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
 
-  agenthub serve                       chạy Hub (mặc định khi không có lệnh)
-  agenthub setup                       in cách nối Claude Code và Antigravity với Hub
-  agenthub room new <việc cần làm> [--folder ...] [--name ...] [--auto]
-  agenthub rooms                       danh sách phòng đang mở
-  agenthub show <mã>                   thành viên và đề xuất giao việc
-  agenthub log <mã> [--follow]         xem biên bản
-  agenthub say <mã> <nội dung>         nhắn thư ký; có @vai thì nhắn thẳng vào phòng
-  agenthub role <id thành viên> <vai>  gán vai; vai = quan-sat để chỉ quan sát
-  agenthub ask <mã> <câu hỏi>          hỏi thư ký (chỉ bạn thấy câu trả lời)
-  agenthub replace <id thành viên>     in lời mời thay phiên: phiên mới nhận vai, phiên cũ rời phòng
-  agenthub remove <id thành viên>      cho thành viên rời phòng
-  agenthub writer <mã> <id thành viên> chọn người được ghi file
-  agenthub approve|decline <id>        duyệt đề xuất giao việc
-  agenthub memory <id> accept|reject   duyệt đề xuất trí nhớ dự án
-  agenthub digest <mã>                 xem bản tin và câu trả lời của thư ký
-  agenthub env <mã> [--refresh]        thư mục, nhánh git, agent, PR của phòng
-  agenthub pr <mã> <số hoặc link PR>   gắn một PR vào phòng
-  agenthub secretary <mã> on|off       bật hoặc tắt thư ký của phòng
-  agenthub files <mã>                  file agent đã gửi vào phòng
-  agenthub canvas <mã>                 page và artboard trong canvas/
+  strix serve                       chạy Hub (mặc định khi không có lệnh)
+  strix setup                       in cách nối Claude Code và Antigravity với Hub
+  strix room new <việc cần làm> [--folder ...] [--name ...] [--auto]
+  strix rooms                       danh sách phòng đang mở
+  strix show <mã>                   thành viên và đề xuất giao việc
+  strix log <mã> [--follow]         xem biên bản
+  strix say <mã> <nội dung>         nhắn thư ký; có @vai thì nhắn thẳng vào phòng
+  strix role <id thành viên> <vai>  gán vai; vai = quan-sat để chỉ quan sát
+  strix ask <mã> <câu hỏi>          hỏi thư ký (chỉ bạn thấy câu trả lời)
+  strix replace <id thành viên>     in lời mời thay phiên: phiên mới nhận vai, phiên cũ rời phòng
+  strix remove <id thành viên>      cho thành viên rời phòng
+  strix writer <mã> <id thành viên> chọn người được ghi file
+  strix approve|decline <id>        duyệt đề xuất giao việc
+  strix memory <id> accept|reject   duyệt đề xuất trí nhớ dự án
+  strix digest <mã>                 xem bản tin và câu trả lời của thư ký
+  strix env <mã> [--refresh]        thư mục, nhánh git, agent, PR của phòng
+  strix pr <mã> <số hoặc link PR>   gắn một PR vào phòng
+  strix secretary <mã> on|off       bật hoặc tắt thư ký của phòng
+  strix files <mã>                  file agent đã gửi vào phòng
+  strix canvas <mã>                 page và artboard trong canvas/
 
-Biến môi trường: AGENTHUB_HOME (thư mục dữ liệu), AGENTHUB_PORT (mặc định 7777).";
+Biến môi trường: STRIX_HOME (thư mục dữ liệu), STRIX_PORT (mặc định 7777).";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -116,7 +116,7 @@ fn main() -> Result<()> {
             )?;
             if r["to"] == "ask" {
                 println!(
-                    "đã nhắn thư ký (r{}). Xem trả lời: agenthub digest {code}",
+                    "đã nhắn thư ký (r{}). Xem trả lời: strix digest {code}",
                     r["id"]
                 );
             } else {
@@ -145,7 +145,7 @@ fn main() -> Result<()> {
                 Some(json!({"text": words.join(" ")})),
             )?;
             println!(
-                "đã hỏi thư ký (r{}). Xem trả lời: agenthub digest {code}",
+                "đã hỏi thư ký (r{}). Xem trả lời: strix digest {code}",
                 r["id"]
             );
             Ok(())
@@ -370,12 +370,12 @@ fn serve() -> Result<()> {
             stop.cancel();
         });
         println!(
-            "Agent Hub: http://127.0.0.1:{}  (dữ liệu ở {})",
+            "Strix: http://127.0.0.1:{}  (dữ liệu ở {})",
             port(),
             data_dir().display()
         );
-        println!("Chạy `agenthub setup` trong cửa sổ khác để nối các app AI.");
-        agenthub::serve(data_dir(), port(), ct).await
+        println!("Chạy `strix setup` trong cửa sổ khác để nối các app AI.");
+        strix::serve(data_dir(), port(), ct).await
     })
 }
 
@@ -385,12 +385,12 @@ fn setup() -> Result<()> {
     let token = auth::load_or_create_token(&dir)?;
     let url = format!("http://127.0.0.1:{}/mcp", port());
     println!(
-        "Claude Code, chạy một lần:\n  claude mcp add --scope user --transport http agenthub {url} --header \"Authorization: Bearer {token}\"\n"
+        "Claude Code, chạy một lần:\n  claude mcp add --scope user --transport http strix {url} --header \"Authorization: Bearer {token}\"\n"
     );
     println!(
         "Antigravity, thêm vào %USERPROFILE%\\.gemini\\config\\mcp_config.json trong \"mcpServers\":\n{}\n",
         serde_json::to_string_pretty(
-            &json!({"agenthub": {"serverUrl": url, "headers": {"Authorization": format!("Bearer {token}")}}})
+            &json!({"strix": {"serverUrl": url, "headers": {"Authorization": format!("Bearer {token}")}}})
         )?
     );
     println!(
@@ -414,7 +414,7 @@ fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         (_, None) => agent.post(&url).header("Authorization", &auth).send_empty(),
     }
     .map_err(|e| {
-        anyhow!("không gọi được Hub ở {url} ({e}). Hub đã chạy chưa? Chạy `agenthub serve`.")
+        anyhow!("không gọi được Hub ở {url} ({e}). Hub đã chạy chưa? Chạy `strix serve`.")
     })?;
     let status = resp.status();
     let v: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
