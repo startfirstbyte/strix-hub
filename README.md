@@ -10,7 +10,7 @@ Phòng họp chạy trên máy bạn cho các phiên AI agent (Claude Code và A
 
 ## Tình trạng
 
-Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khiển bằng lệnh `strix` trong terminal, cộng trạng thái kết nối, thay phiên và thư ký. Chưa có giao diện Tauri, chưa tự mở phiên agent.
+Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khiển bằng lệnh `strix` trong terminal, cộng trạng thái kết nối, thay phiên và thư ký. Đã có bản đầu của ứng dụng desktop (Tauri); chưa tự mở phiên agent.
 
 Công cụ MCP cho agent: `hub_join`, `hub_wait`, `hub_read`, `hub_post`, `hub_handoff`, `hub_note`, `hub_status`, `hub_search`, `hub_remember`, `hub_forget`, `hub_members`, `hub_attach`.
 Chỉ thư ký dùng được: `hub_requests`, `hub_answer`, `hub_assign`, `hub_set_role`, `hub_digest`.
@@ -81,7 +81,8 @@ crates/hub/
   tests/e2e.rs           hai agent nối qua MCP thật
   tests/runner.rs        bộ chạy thư ký với lệnh claude giả
 docs/decisions.md        các quyết định đã chốt
-src/, src-tauri/         chỗ cho giao diện Tauri ở bước 2
+src/                    giao diện React (Tauri)
+src-tauri/              ứng dụng desktop: chạy Hub trong app, lệnh api, giao thức strixcanvas
 ```
 
 ## Kiểm thử
@@ -89,3 +90,15 @@ src/, src-tauri/         chỗ cho giao diện Tauri ở bước 2
 ```
 cargo test
 ```
+
+## Ứng dụng desktop
+
+Cần Node 20 trở lên, Rust, và trên Windows: Visual Studio Build Tools (Desktop development with C++) và WebView2 (Windows 11 có sẵn).
+
+```powershell
+npm install
+npm run tauri dev      # chạy thử, tự tải lại khi sửa giao diện
+npm run tauri build    # bộ cài ở src-tauri\target\release\bundle\nsis và \msi
+```
+
+App tự chạy Hub; nếu `strix serve` đang chạy thì app dùng Hub đó.

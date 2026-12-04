@@ -24,6 +24,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}/digests", get(digests))
         .route("/rooms/{code}/ask", post(ask))
         .route("/rooms/{code}/env", get(env))
+        .route("/rooms/{code}/memo", get(memo))
         .route("/rooms/{code}/env/refresh", post(refresh_env))
         .route("/rooms/{code}/prs", post(link_pr))
         .route("/rooms/{code}/secretary", post(set_secretary))
@@ -235,7 +236,7 @@ async fn files(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult
 }
 
 /// Header cho nội dung do agent viết: không cho chạy cùng origin, không đoán loại.
-const SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:";
+pub const SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:";
 
 async fn file_content(
     State(h): State<Arc<Hub>>,
@@ -303,4 +304,8 @@ async fn canvas_comment(
         c.role.as_deref(),
     )?;
     Ok(Json(json!({"id": id})))
+}
+
+async fn memo(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(h.memo(&code)?))
 }

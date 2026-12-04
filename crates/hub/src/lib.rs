@@ -54,6 +54,19 @@ pub fn port() -> u16 {
         .unwrap_or(DEFAULT_PORT)
 }
 
+/// Cách nối Claude Code và Antigravity với Hub: (lệnh cho Claude Code, khối JSON cho Antigravity).
+pub fn connect_snippets(token: &str, port: u16) -> (String, String) {
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    let claude = format!(
+        "claude mcp add --scope user --transport http strix {url} --header \"Authorization: Bearer {token}\""
+    );
+    let antigravity = serde_json::to_string_pretty(&serde_json::json!({
+        "strix": {"serverUrl": url, "headers": {"Authorization": format!("Bearer {token}")}}
+    }))
+    .unwrap_or_default();
+    (claude, antigravity)
+}
+
 /// Dựng toàn bộ router: `/mcp` cho agent, `/api` cho người dùng, `/r/{code}` là link mời.
 pub fn app(hub: Arc<Hub>, token: &str, ct: CancellationToken) -> Router {
     let mcp_hub = hub.clone();

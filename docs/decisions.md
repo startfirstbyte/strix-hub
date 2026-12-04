@@ -16,6 +16,18 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Giao diện ứng dụng bằng tiếng Anh. Thông báo của Hub cho agent và bản tin thư ký vẫn tiếng Việt cho tới khi có quyết định khác | giao diện |
 | Chức năng trên giao diện ưu tiên nút icon; số thành viên chỉ là chữ nhỏ cạnh tên phòng ("4 agents") | giao diện |
 
+## Ứng dụng desktop
+
+| Quyết định | Bản |
+|---|---|
+| Tauri 2, giao diện React 19 + TypeScript + Vite ở `src/`, phần Rust ở `src-tauri/` (crate `strix-app`). Font Be Vietnam Pro và JetBrains Mono đóng gói sẵn, không tải từ mạng | có |
+| App chạy Hub trong cùng tiến trình. Nếu cổng đã có Hub (ví dụ `strix serve` đang chạy) thì dùng luôn Hub đó, cùng thư mục dữ liệu nên cùng token | có |
+| Giao diện không gọi HTTP thẳng (Hub từ chối request có `Origin`): lệnh Tauri `api` gọi thay, kèm token. Chưa cần sự kiện Tauri: giao diện hỏi lại Hub mỗi 2 đến 8 giây | có |
+| Artboard canvas nạp qua giao thức riêng `strixcanvas://`, trả kèm header CSP `sandbox` của Hub, trong iframe `sandbox="allow-scripts"`; markdown xem trong iframe `sandbox` không script | có |
+| Comment trên canvas: bấm vào vị trí trên artboard, gửi kèm toạ độ (iframe khác origin nên chưa lấy được selector) | có |
+| Nút Add agent tạm thời hiện lời mời để dán vào phiên Claude Code hoặc Antigravity; popup chọn nhà cung cấp, vai, model, effort chờ bước 3 (Hub tự mở phiên) | có (lời mời) / bước 3 |
+| Bộ cài Windows: NSIS và MSI, build trên Windows bằng `npm run tauri build` | có (cấu hình) |
+
 ## Kết nối
 
 | Quyết định | Bản |
@@ -140,7 +152,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 ## Thứ tự làm
 
 1. Hub, máy chủ MCP, SQLite, lệnh `strix`, trạng thái kết nối, thay phiên và thư ký (đã xong); tệp đính kèm, canvas, nhánh git và PR (bản này).
-2. Giao diện Tauri: Phòng mới, Phòng họp (Chat, Memo, canvas bên cạnh), Thành viên, Kết nối.
+2. Giao diện Tauri: Phòng mới, Phòng họp (Chat, Memo, canvas bên cạnh), Thành viên, Kết nối (bản đầu đã có).
 3. Hub tự mở phiên agent, đánh thức bằng `--resume`, Job Object, canh RAM.
 4. Vai trò, ghim, gần đây, dự án.
 5. Trình cài đặt và ký số.
