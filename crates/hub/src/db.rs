@@ -9,7 +9,10 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
+
+/// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
+const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -26,6 +29,11 @@ fn prepare(conn: Connection) -> Result<Connection> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version == 0 {
         conn.execute_batch(SCHEMA).context("tạo lược đồ")?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        seed_roles(&conn)?;
+    } else if version == 5 {
+        conn.execute_batch(&format!("BEGIN;{MIGRATE_6};COMMIT;"))
+            .context("nâng lược đồ lên v6")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
     } else if version != SCHEMA_VERSION {
@@ -77,6 +85,13 @@ const ROLES: &[RoleSeed] = &[
         instructions: "Bạn là Tester. Viết và chạy test cho phần được giao, báo kết quả ngắn gọn: bao nhiêu test, cái nào hỏng, vì sao.",
     },
     RoleSeed {
+        name: "Designer",
+        icon: "pen",
+        color: "rev",
+        template: "designer",
+        instructions: "Bạn là Designer. Thiết kế giao diện bằng file HTML tự chứa trong canvas/<page>/<Tên>.html của thư mục dự án (mỗi thư mục con là một page, mỗi file là một artboard). Không tải script hay font từ mạng ngoài. Báo DONE kèm đường dẫn file. Comment của người dùng trên canvas đến dưới dạng tin có vị trí file và selector.",
+    },
+    RoleSeed {
         name: "Thư ký",
         icon: "notes",
         color: "accent",
@@ -106,6 +121,38 @@ mod tests {
             .query_row("SELECT count(*) FROM roles", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, ROLES.len() as i64);
+    }
+
+    #[test]
+    fn migrates_v5_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v5.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // Lược đồ v5 = lược đồ hiện tại trừ phần thêm ở v6.
+            let v5 = SCHEMA
+                .replace("  git_branch  TEXT,                         -- nhánh trong thư mục của phiên (worktree), Hub tự đọc\n", "");
+            let cut = v5.find("-- File agent gửi").unwrap();
+            let end = v5.find("-- Token cục bộ Hub").unwrap();
+            let v5 = format!("{}{}", &v5[..cut], &v5[end..]);
+            conn.execute_batch(&v5).unwrap();
+            conn.pragma_update(None, "user_version", 5).unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        conn.execute("UPDATE members SET git_branch = 'x'", [])
+            .unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM roles WHERE name = 'Designer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

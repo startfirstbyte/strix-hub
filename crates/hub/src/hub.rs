@@ -46,6 +46,11 @@ pub struct Hub {
     pub base_url: String,
     secretary_tx: Mutex<Option<UnboundedSender<SecretaryCall>>>,
     auto_secretary: AtomicBool,
+    /// Dấu vân tay và số phiên bản canvas của từng phòng (chỉ giữ trong bộ nhớ).
+    pub(crate) canvas: Mutex<HashMap<i64, (u64, i64)>>,
+    /// Phòng cần kiểm tra git và PR ngay ở vòng tới.
+    pub(crate) git_kicked: Mutex<std::collections::HashSet<i64>>,
+    pub(crate) git_kick: Notify,
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +129,9 @@ impl Hub {
             base_url: base_url.into(),
             secretary_tx: Mutex::new(None),
             auto_secretary: AtomicBool::new(false),
+            canvas: Mutex::new(HashMap::new()),
+            git_kicked: Mutex::new(Default::default()),
+            git_kick: Notify::new(),
         }
     }
 
@@ -133,13 +141,13 @@ impl Hub {
         self.auto_secretary.store(true, Ordering::SeqCst);
     }
 
-    fn call_secretary(&self, call: SecretaryCall) {
+    pub(crate) fn call_secretary(&self, call: SecretaryCall) {
         if let Some(tx) = self.secretary_tx.lock().expect("secretary tx").as_ref() {
             let _ = tx.send(call);
         }
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().expect("db mutex")
     }
 
@@ -152,7 +160,7 @@ impl Hub {
             .clone()
     }
 
-    fn wake(&self, ids: &[i64]) {
+    pub(crate) fn wake(&self, ids: &[i64]) {
         for id in ids {
             self.waker(*id).notify_one();
         }
@@ -460,6 +468,9 @@ impl Hub {
         };
         self.wake(&woken);
         self.call_secretary(SecretaryCall::Later(m.room_id));
+        if let Err(e) = self.link_prs_from_text(m.room_id, body, "agent") {
+            tracing::warn!("gắn PR từ tin #{id}: {e}");
+        }
         Ok(if woken.is_empty() {
             format!(
                 "đã gửi #{id}. Không ai được đánh thức; ai cần sẽ đọc ở lượt sau. Gọi @vai để đánh thức người cần làm."
@@ -842,7 +853,7 @@ fn upsert_project(conn: &Connection, folder: &str) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
-fn room_id(conn: &Connection, code: &str) -> Result<i64> {
+pub(crate) fn room_id(conn: &Connection, code: &str) -> Result<i64> {
     conn.query_row("SELECT id FROM rooms WHERE code=?1", [code], |r| r.get(0))
         .optional()?
         .ok_or_else(|| anyhow!("không có phòng {code}"))
@@ -868,7 +879,7 @@ fn row_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     })
 }
 
-fn find_member(conn: &Connection, key: &str) -> Result<Option<Member>> {
+pub(crate) fn find_member(conn: &Connection, key: &str) -> Result<Option<Member>> {
     Ok(conn
         .query_row(
             &format!("{MEMBER_SELECT} WHERE m.session_key = ?1 AND m.status != 'removed'"),
@@ -878,7 +889,7 @@ fn find_member(conn: &Connection, key: &str) -> Result<Option<Member>> {
         .optional()?)
 }
 
-fn member_by_id(conn: &Connection, id: i64) -> Result<Member> {
+pub(crate) fn member_by_id(conn: &Connection, id: i64) -> Result<Member> {
     conn.query_row(
         &format!("{MEMBER_SELECT} WHERE m.id = ?1"),
         [id],
@@ -888,7 +899,7 @@ fn member_by_id(conn: &Connection, id: i64) -> Result<Member> {
     .ok_or_else(|| anyhow!("không có thành viên {id}"))
 }
 
-fn insert_event(conn: &Connection, room_id: i64, body: &str) -> Result<i64> {
+pub(crate) fn insert_event(conn: &Connection, room_id: i64, body: &str) -> Result<i64> {
     conn.execute(
         "INSERT INTO messages(room_id, kind, body) VALUES (?1, 'event', ?2)",
         params![room_id, body],
@@ -896,7 +907,7 @@ fn insert_event(conn: &Connection, room_id: i64, body: &str) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
-fn check_turn_limit(conn: &Connection, m: &Member) -> Result<()> {
+pub(crate) fn check_turn_limit(conn: &Connection, m: &Member) -> Result<()> {
     let (limit, used): (i64, i64) = conn.query_row(
         "SELECT r.turn_limit_per_hour, (SELECT count(*) FROM messages WHERE member_id=?1 AND created_at > unixepoch() - 3600)
          FROM rooms r WHERE r.id = ?2",
@@ -940,7 +951,7 @@ fn room_members(conn: &Connection, room_id: i64) -> Result<Vec<RoomMember>> {
 /// - Có `@vai`: chỉ đánh thức người giữ vai đó.
 /// - Tin của agent: chỉ đánh thức người được gọi tên hoặc tác giả tin được trả lời.
 /// - Người khác vẫn có dòng inbox (wake = 0) và đọc tin ở lượt sau.
-fn post_inner(
+pub(crate) fn post_inner(
     conn: &Connection,
     room_id: i64,
     sender: Option<&Member>,
@@ -1537,7 +1548,7 @@ fn check_request(conn: &Connection, room_id: i64, request_id: i64) -> Result<()>
     Ok(())
 }
 
-fn add_secretary(conn: &Connection, room_id: i64) -> Result<i64> {
+pub(crate) fn add_secretary(conn: &Connection, room_id: i64) -> Result<i64> {
     let role_id: i64 = conn.query_row(
         "SELECT id FROM roles WHERE template_id = ?1",
         [SECRETARY_TEMPLATE],
@@ -1556,7 +1567,7 @@ fn add_secretary(conn: &Connection, room_id: i64) -> Result<i64> {
     Ok(id)
 }
 
-fn remove_inner(conn: &Connection, m: &Member) -> Result<()> {
+pub(crate) fn remove_inner(conn: &Connection, m: &Member) -> Result<()> {
     conn.execute(
         "UPDATE members SET status = 'removed' WHERE id = ?1",
         [m.id],
