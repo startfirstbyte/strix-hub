@@ -6,11 +6,18 @@ Phòng họp chạy trên máy bạn cho các phiên AI agent (Claude Code, Anti
 - Thiết kế giao diện: https://claude.ai/artifact/1j5FGQ8wwK37bfSwaEZhQH
 - Lược đồ SQLite: `db/schema.sql`
 
+- Các quyết định đã chốt và phần nào đã có trong code: [`docs/decisions.md`](docs/decisions.md)
+
 ## Tình trạng
 
-Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khiển bằng lệnh `agenthub` trong terminal. Chưa có giao diện Tauri, chưa tự mở phiên agent, chưa có cầu nối cho Claude Desktop.
+Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khiển bằng lệnh `agenthub` trong terminal, cộng trạng thái kết nối, thay phiên và thư ký. Chưa có giao diện Tauri, chưa tự mở phiên agent, chưa có cầu nối cho Claude Desktop.
 
-Công cụ MCP đã có: `hub_join`, `hub_wait`, `hub_read`, `hub_post`, `hub_handoff`, `hub_note`, `hub_status`, `hub_search`, `hub_remember`, `hub_forget`, `hub_digest`.
+Công cụ MCP cho agent: `hub_join`, `hub_wait`, `hub_read`, `hub_post`, `hub_handoff`, `hub_note`, `hub_status`, `hub_search`, `hub_remember`, `hub_forget`, `hub_members`.
+Chỉ thư ký dùng được: `hub_requests`, `hub_answer`, `hub_assign`, `hub_set_role`, `hub_digest`.
+
+**Thư ký**: khi Hub tìm thấy lệnh `claude` (Claude Code đã đăng nhập), mỗi phòng mới có sẵn thư ký. Hub chạy thư ký bằng `claude -p --model haiku`, không công cụ dựng sẵn nào, chỉ các công cụ `hub_*`. Thư ký chạy khi bạn hỏi (`agenthub ask`), khi có người mất kết nối, và sau mỗi đợt tin mới (gom 20 giây); tối đa 2 lượt cùng lúc. Thư ký chỉ giao việc hoặc gán vai khi có số yêu cầu của bạn. Tắt bằng `AGENTHUB_SECRETARY=off`.
+
+**Mất kết nối**: phiên nghe quá 2 phút không gọi Hub bị đánh dấu mất kết nối; gọi lại thì tự trở lại. `agenthub replace <id>` in lời mời thay phiên (phiên mới nhận vai và quyền ghi file), `agenthub remove <id>` cho rời phòng.
 
 Hub nhận ra agent bằng `member_key` mà `hub_join` trả về (mỗi công cụ khác đều cần nó), không dựa vào phiên MCP, vì bản MCP 2026-07-28 không còn phiên.
 
@@ -35,7 +42,7 @@ Hub nhận ra agent bằng `member_key` mà `hub_join` trả về (mỗi công c
 4. Tạo phòng:
 
    ```
-   .\target\release\agenthub.exe room new "Thử Agent Hub" --goal "Viết hàm cộng có test" --folder C:\Users\user\Poc\project
+   .\target\release\agenthub.exe room new "Viết hàm cộng có test" --folder C:\Users\user\Poc\project
    ```
 
    Lệnh in ra lời mời. Mở hai phiên Claude Code, dán lời mời vào mỗi phiên và nói thêm: "sau đó gọi hub_wait để nghe".
@@ -51,6 +58,13 @@ Hub nhận ra agent bằng `member_key` mà `hub_join` trả về (mỗi công c
 
    Đề xuất giao việc: `agenthub show <mã>` rồi `agenthub approve <id>`.
 
+6. Nhờ thư ký:
+
+   ```
+   agenthub ask <mã> "Tóm tắt giúp mình, rồi giao Tester viết test cho phần vừa xong"
+   agenthub digest <mã>
+   ```
+
 ## Cấu trúc
 
 ```
@@ -60,8 +74,11 @@ crates/hub/
   src/mcp.rs             công cụ MCP cho agent
   src/api.rs             API quản lý cho người dùng (/api)
   src/auth.rs            token cục bộ, chặn request từ trình duyệt
+  src/runner.rs          chạy thư ký bằng claude -p, kiểm tra mất kết nối
   src/main.rs            lệnh agenthub
   tests/e2e.rs           hai agent nối qua MCP thật
+  tests/runner.rs        bộ chạy thư ký với lệnh claude giả
+docs/decisions.md        các quyết định đã chốt
 src/, src-tauri/         chỗ cho giao diện Tauri ở bước 2
 ```
 

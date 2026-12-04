@@ -5,7 +5,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -13,7 +16,7 @@ use anyhow::{Result, anyhow, bail};
 use rand::Rng;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc::UnboundedSender};
 
 use crate::{db::SECRETARY_TEMPLATE, text};
 
@@ -23,11 +26,26 @@ pub const MAX_MESSAGE_TOKENS: usize = 1500;
 pub const CONTEXT_BUDGET_TOKENS: usize = 8000;
 /// `hub_wait` chờ tối đa chừng này giây.
 pub const MAX_WAIT_SECS: u64 = 45;
+/// Phiên nghe trong cửa sổ quá chừng này giây không gọi Hub thì coi là mất kết nối.
+pub const OFFLINE_AFTER_SECS: i64 = 120;
+/// Yêu cầu của người dùng còn hiệu lực để thư ký giao việc trong chừng này giây.
+pub const REQUEST_TTL_SECS: i64 = 6 * 3600;
+
+/// Báo cho bộ chạy thư ký biết phòng nào cần một lượt thư ký.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretaryCall {
+    /// Chạy ngay: người dùng hỏi, hoặc có người mất kết nối.
+    Now(i64),
+    /// Có tin mới: gom một lúc rồi chạy.
+    Later(i64),
+}
 
 pub struct Hub {
     db: Mutex<Connection>,
     wakers: Mutex<HashMap<i64, Arc<Notify>>>,
     pub base_url: String,
+    secretary_tx: Mutex<Option<UnboundedSender<SecretaryCall>>>,
+    auto_secretary: AtomicBool,
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +59,7 @@ pub struct Member {
     pub observer: bool,
     pub read_upto: Option<i64>,
     pub key: String,
+    pub status: String,
     summary_seen: i64,
     memory_seen: i64,
 }
@@ -103,6 +122,20 @@ impl Hub {
             db: Mutex::new(conn),
             wakers: Mutex::new(HashMap::new()),
             base_url: base_url.into(),
+            secretary_tx: Mutex::new(None),
+            auto_secretary: AtomicBool::new(false),
+        }
+    }
+
+    /// Bật thư ký tự động: phòng mới có sẵn thư ký, và các sự kiện được gửi vào `tx`.
+    pub fn enable_secretary(&self, tx: UnboundedSender<SecretaryCall>) {
+        *self.secretary_tx.lock().expect("secretary tx") = Some(tx);
+        self.auto_secretary.store(true, Ordering::SeqCst);
+    }
+
+    fn call_secretary(&self, call: SecretaryCall) {
+        if let Some(tx) = self.secretary_tx.lock().expect("secretary tx").as_ref() {
+            let _ = tx.send(call);
         }
     }
 
@@ -137,6 +170,13 @@ impl Hub {
         if !matches!(mode, "review" | "auto") {
             bail!("mode phải là review hoặc auto");
         }
+        let name = match name.trim() {
+            "" => text::title_from_goal(goal),
+            n => n.to_string(),
+        };
+        if name.is_empty() {
+            bail!("cần mô tả việc cần làm hoặc tên phòng");
+        }
         let conn = self.conn();
         let project_id = match folder {
             Some(f) if !f.trim().is_empty() => Some(upsert_project(&conn, f.trim())?),
@@ -157,6 +197,9 @@ impl Hub {
             "INSERT INTO rooms(code, project_id, name, goal, mode, last_opened_at) VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())",
             params![code, project_id, name, goal, mode],
         )?;
+        if self.auto_secretary.load(Ordering::SeqCst) {
+            add_secretary(&conn, conn.last_insert_rowid())?;
+        }
         drop(conn);
         self.room_info(&code)
     }
@@ -251,6 +294,7 @@ impl Hub {
     /// Vào phòng hoặc vào lại bằng `member_key`. Trả về gói bối cảnh đầu tiên.
     pub fn join(&self, a: JoinArgs<'_>) -> Result<String> {
         let code = parse_room_ref(a.room)?;
+        let replace = replace_token(a.room);
         let conn = self.conn();
         let rid = room_id(&conn, &code)?;
         if let Some(key) = a.member_key
@@ -291,7 +335,13 @@ impl Hub {
             params![rid, app, label, a.model, a.folder, key],
         )?;
         let mid = conn.last_insert_rowid();
-        insert_event(&conn, rid, &format!("{label} vừa vào phòng, chưa có vai."))?;
+        let replaced = match replace {
+            Some(t) => take_replacement(&conn, rid, &t, mid)?,
+            None => false,
+        };
+        if !replaced {
+            insert_event(&conn, rid, &format!("{label} vừa vào phòng, chưa có vai."))?;
+        }
         let m = member_by_id(&conn, mid)?;
         briefing(&conn, &m, true)
     }
@@ -305,6 +355,13 @@ impl Hub {
             "UPDATE members SET last_seen_at = unixepoch() WHERE id = ?1",
             [m.id],
         )?;
+        if m.status == "offline" {
+            conn.execute(
+                "UPDATE members SET status = CASE WHEN role_id IS NULL AND observer = 0 THEN 'waiting_role' ELSE 'waiting' END WHERE id = ?1",
+                [m.id],
+            )?;
+            insert_event(&conn, m.room_id, &format!("{} đã kết nối lại.", m.label))?;
+        }
         Ok(m)
     }
 
@@ -371,15 +428,14 @@ impl Hub {
     // -------------------------------------------------------------- tin nhắn
 
     pub fn post_user(&self, code: &str, body: &str) -> Result<i64> {
-        let woken;
-        let id = {
+        let (id, woken, rid) = {
             let conn = self.conn();
             let rid = room_id(&conn, code)?;
             let (id, w) = post_inner(&conn, rid, None, "chat", body, None)?;
-            woken = w;
-            id
+            (id, w, rid)
         };
         self.wake(&woken);
+        self.call_secretary(SecretaryCall::Later(rid));
         Ok(id)
     }
 
@@ -403,6 +459,7 @@ impl Hub {
             post_inner(&conn, m.room_id, Some(&m), "chat", body, reply_to)?
         };
         self.wake(&woken);
+        self.call_secretary(SecretaryCall::Later(m.room_id));
         Ok(if woken.is_empty() {
             format!(
                 "đã gửi #{id}. Không ai được đánh thức; ai cần sẽ đọc ở lượt sau. Gọi @vai để đánh thức người cần làm."
@@ -733,7 +790,12 @@ fn app_display(app: &str) -> &str {
 
 /// Nhận link `http://127.0.0.1:7777/r/k7q2`, `/r/k7q2` hoặc chỉ `k7q2`.
 pub fn parse_room_ref(s: &str) -> Result<String> {
-    let s = s.trim().trim_end_matches('/');
+    let s = s.trim();
+    let s = s
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(s)
+        .trim_end_matches('/');
     let code = s.rsplit('/').next().unwrap_or(s);
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
         bail!("link phòng không hợp lệ: {s}");
@@ -769,7 +831,7 @@ fn room_id(conn: &Connection, code: &str) -> Result<i64> {
 }
 
 const MEMBER_SELECT: &str = "SELECT m.id, m.room_id, m.label, m.app, m.role_id, ro.name, m.observer, m.read_upto_msg_id, m.session_key,
-    m.summary_seen_version, m.memory_seen_version FROM members m LEFT JOIN roles ro ON ro.id = m.role_id";
+    m.summary_seen_version, m.memory_seen_version, m.status FROM members m LEFT JOIN roles ro ON ro.id = m.role_id";
 
 fn row_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     Ok(Member {
@@ -784,6 +846,7 @@ fn row_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         key: r.get(8)?,
         summary_seen: r.get(9)?,
         memory_seen: r.get(10)?,
+        status: r.get(11)?,
     })
 }
 
@@ -1181,6 +1244,358 @@ fn briefing(conn: &Connection, m: &Member, joined: bool) -> Result<String> {
     Ok(out.trim_end().to_string())
 }
 
+// ---------------------------------------------------- kết nối và thư ký
+
+impl Hub {
+    /// Đánh dấu mất kết nối cho phiên nghe quá [`OFFLINE_AFTER_SECS`] không gọi Hub.
+    /// Trả về số thành viên vừa bị đánh dấu.
+    pub fn sweep_presence(&self) -> Result<usize> {
+        let rooms: Vec<i64> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT id, room_id, label FROM members WHERE wake_mode = 'listen'
+                 AND status IN ('waiting_role', 'waiting', 'working') AND last_seen_at < unixepoch() - ?1",
+            )?;
+            let rows: Vec<(i64, i64, String)> = stmt
+                .query_map([OFFLINE_AFTER_SECS], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            for (id, room, label) in &rows {
+                conn.execute("UPDATE members SET status = 'offline' WHERE id = ?1", [id])?;
+                insert_event(&conn, *room, &format!("{label} mất kết nối."))?;
+            }
+            rows.iter().map(|r| r.1).collect()
+        };
+        for r in &rooms {
+            self.call_secretary(SecretaryCall::Now(*r));
+        }
+        Ok(rooms.len())
+    }
+
+    /// Cho thành viên rời phòng. Biên bản giữ nguyên.
+    pub fn remove_member(&self, member_id: i64) -> Result<()> {
+        let conn = self.conn();
+        let m = member_by_id(&conn, member_id)?;
+        if m.status == "removed" {
+            bail!("{} đã rời phòng", m.label);
+        }
+        remove_inner(&conn, &m)?;
+        insert_event(&conn, m.room_id, &format!("{} đã rời phòng.", m.label))?;
+        Ok(())
+    }
+
+    /// Lời mời thay phiên: phiên mới vào bằng link này nhận vai, quyền ghi file của
+    /// thành viên cũ, và thành viên cũ rời phòng.
+    pub fn replacement_invite(&self, member_id: i64) -> Result<String> {
+        let conn = self.conn();
+        let m = member_by_id(&conn, member_id)?;
+        if m.status == "removed" {
+            bail!("{} đã rời phòng", m.label);
+        }
+        let code: String =
+            conn.query_row("SELECT code FROM rooms WHERE id = ?1", [m.room_id], |r| {
+                r.get(0)
+            })?;
+        let token = format!("rk_{}", random_code(10));
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)",
+            params![format!("replace:{token}"), member_id.to_string()],
+        )?;
+        let url = format!("{}/r/{code}?thay={token}", self.base_url);
+        Ok(format!(
+            "Thay {} trong phòng Agent Hub: gọi công cụ hub_join với room_url = {url}, rồi làm theo hướng dẫn nó trả về.",
+            m.label
+        ))
+    }
+
+    /// Người dùng hỏi thư ký. Chỉ người dùng và thư ký thấy câu hỏi này.
+    pub fn ask(&self, code: &str, question: &str) -> Result<i64> {
+        let question = question.trim();
+        if question.is_empty() {
+            bail!("câu hỏi trống");
+        }
+        let (id, rid) = {
+            let conn = self.conn();
+            let rid = room_id(&conn, code)?;
+            conn.execute(
+                "INSERT INTO digests(room_id, kind, question, body) VALUES (?1, 'answer', ?2, '')",
+                params![rid, question],
+            )?;
+            (conn.last_insert_rowid(), rid)
+        };
+        self.call_secretary(SecretaryCall::Now(rid));
+        Ok(id)
+    }
+
+    fn secretary(&self, key: &str) -> Result<Member> {
+        let m = self.member(key)?;
+        let sec: Option<i64> = self.conn().query_row(
+            "SELECT secretary_member_id FROM rooms WHERE id = ?1",
+            [m.room_id],
+            |r| r.get(0),
+        )?;
+        if sec != Some(m.id) {
+            bail!("chỉ thư ký của phòng được dùng công cụ này");
+        }
+        Ok(m)
+    }
+
+    /// Danh sách thành viên và trạng thái, gọn cho agent đọc.
+    pub fn members_brief(&self, key: &str) -> Result<String> {
+        let m = self.member(key)?;
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT mb.id, ro.name, mb.label, mb.status, mb.app FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
+             WHERE mb.room_id = ?1 AND mb.status != 'removed' ORDER BY mb.id",
+        )?;
+        let lines: Vec<String> = stmt
+            .query_map([m.room_id], |r| {
+                let id: i64 = r.get(0)?;
+                let role: Option<String> = r.get(1)?;
+                let label: String = r.get(2)?;
+                let status: String = r.get(3)?;
+                Ok(format!(
+                    "#{id} {} ({label}): {}",
+                    role.as_deref().unwrap_or("chưa có vai"),
+                    status_vi(&status)
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(lines.join("\n"))
+    }
+
+    /// Các câu người dùng hỏi thư ký mà chưa được trả lời.
+    pub fn pending_requests(&self, key: &str) -> Result<String> {
+        let m = self.secretary(key)?;
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, question FROM digests WHERE room_id = ?1 AND kind = 'answer' AND body = '' ORDER BY id",
+        )?;
+        let lines: Vec<String> = stmt
+            .query_map([m.room_id], |r| {
+                Ok(format!(
+                    "r{}: {}",
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(if lines.is_empty() {
+            "Không có yêu cầu nào đang chờ.".into()
+        } else {
+            lines.join("\n")
+        })
+    }
+
+    pub fn answer_request(&self, key: &str, request_id: i64, text: &str) -> Result<String> {
+        let m = self.secretary(key)?;
+        let n = self.conn().execute(
+            "UPDATE digests SET body = ?3 WHERE id = ?1 AND room_id = ?2 AND kind = 'answer'",
+            params![request_id, m.room_id, text],
+        )?;
+        if n == 0 {
+            bail!("không có yêu cầu r{request_id} trong phòng này");
+        }
+        Ok("đã trả lời.".into())
+    }
+
+    /// Thư ký giao việc thay người dùng. Cần số yêu cầu của người dùng.
+    pub fn assign_for_user(
+        &self,
+        key: &str,
+        request_id: i64,
+        to_role: &str,
+        task: &str,
+    ) -> Result<String> {
+        let m = self.secretary(key)?;
+        check_request(&self.conn(), m.room_id, request_id)?;
+        self.handoff(
+            key,
+            to_role,
+            &format!("{task} (theo yêu cầu r{request_id} của bạn)"),
+        )
+    }
+
+    /// Thư ký gán vai thay người dùng. Cần số yêu cầu của người dùng.
+    pub fn set_role_for_user(
+        &self,
+        key: &str,
+        request_id: i64,
+        member_id: i64,
+        role: &str,
+    ) -> Result<String> {
+        let m = self.secretary(key)?;
+        {
+            let conn = self.conn();
+            check_request(&conn, m.room_id, request_id)?;
+            let target = member_by_id(&conn, member_id)?;
+            if target.room_id != m.room_id || target.status == "removed" {
+                bail!("thành viên #{member_id} không ở phòng này");
+            }
+            let template: Option<String> = conn
+                .query_row(
+                    "SELECT template_id FROM roles WHERE lower(name) = lower(?1)",
+                    [role],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            if template.as_deref() == Some(SECRETARY_TEMPLATE) {
+                bail!("không gán vai thư ký qua thư ký");
+            }
+        }
+        self.assign_role(member_id, Some(role))?;
+        Ok(format!("đã gán vai {role} cho #{member_id}."))
+    }
+
+    /// Phòng cần một lượt thư ký không: có yêu cầu chờ hoặc có tin mới sau lần đọc trước.
+    pub fn secretary_has_work(&self, room_id: i64) -> Result<bool> {
+        let conn = self.conn();
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM digests WHERE room_id = ?1 AND kind = 'answer' AND body = '')
+                 OR EXISTS(SELECT 1 FROM messages m JOIN rooms r ON r.id = m.room_id JOIN members s ON s.id = r.secretary_member_id
+                           WHERE m.room_id = ?1 AND m.id > COALESCE(s.read_upto_msg_id, 0) AND (m.member_id IS NULL OR m.member_id != s.id))",
+            [room_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Mã phòng và `member_key` của thư ký, nếu phòng có thư ký.
+    pub fn secretary_job(&self, room_id: i64) -> Result<Option<(String, String)>> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row(
+                "SELECT r.code, s.session_key FROM rooms r JOIN members s ON s.id = r.secretary_member_id
+                 WHERE r.id = ?1 AND s.status != 'removed'",
+                [room_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn event(&self, room_id: i64, text: &str) -> Result<()> {
+        insert_event(&self.conn(), room_id, text)?;
+        Ok(())
+    }
+}
+
+fn status_vi(s: &str) -> &str {
+    match s {
+        "waiting_role" => "chờ chọn vai",
+        "waiting" => "đang chờ",
+        "working" => "đang làm",
+        "offline" => "mất kết nối",
+        "removed" => "đã rời phòng",
+        other => other,
+    }
+}
+
+fn check_request(conn: &Connection, room_id: i64, request_id: i64) -> Result<()> {
+    let ok: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM digests WHERE id = ?1 AND room_id = ?2 AND kind = 'answer' AND created_at > unixepoch() - ?3)",
+        params![request_id, room_id, REQUEST_TTL_SECS],
+        |r| r.get(0),
+    )?;
+    if !ok {
+        bail!(
+            "r{request_id} không phải yêu cầu còn hiệu lực của người dùng trong phòng này. Thư ký chỉ giao việc theo lời người dùng."
+        );
+    }
+    Ok(())
+}
+
+fn add_secretary(conn: &Connection, room_id: i64) -> Result<i64> {
+    let role_id: i64 = conn.query_row(
+        "SELECT id FROM roles WHERE template_id = ?1",
+        [SECRETARY_TEMPLATE],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO members(room_id, app, label, session_key, role_id, observer, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version)
+         VALUES (?1, 'secretary', 'Thư ký', ?2, ?3, 1, 1, 'resume', 'waiting', unixepoch(), -1)",
+        params![room_id, format!("mk_{}", random_code(10)), role_id],
+    )?;
+    let id = conn.last_insert_rowid();
+    conn.execute(
+        "UPDATE rooms SET secretary_member_id = ?2 WHERE id = ?1",
+        params![room_id, id],
+    )?;
+    Ok(id)
+}
+
+fn remove_inner(conn: &Connection, m: &Member) -> Result<()> {
+    conn.execute(
+        "UPDATE members SET status = 'removed' WHERE id = ?1",
+        [m.id],
+    )?;
+    conn.execute(
+        "DELETE FROM inbox WHERE member_id = ?1 AND delivered_at IS NULL",
+        [m.id],
+    )?;
+    conn.execute(
+        "UPDATE rooms SET writer_member_id = NULL WHERE writer_member_id = ?1",
+        [m.id],
+    )?;
+    conn.execute(
+        "UPDATE rooms SET secretary_member_id = NULL WHERE secretary_member_id = ?1",
+        [m.id],
+    )?;
+    Ok(())
+}
+
+/// Lấy token thay phiên trong link mời, ví dụ `.../r/k7q2?thay=rk_abc`.
+pub fn replace_token(link: &str) -> Option<String> {
+    let query = link.split_once('?')?.1;
+    query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("thay="))
+        .filter(|t| {
+            t.starts_with("rk_") && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .map(str::to_string)
+}
+
+/// Chuyển vai và quyền của thành viên cũ sang thành viên mới. Trả về false nếu token không còn dùng được.
+fn take_replacement(conn: &Connection, room_id: i64, token: &str, new_id: i64) -> Result<bool> {
+    let key = format!("replace:{token}");
+    let old_id: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    conn.execute("DELETE FROM settings WHERE key = ?1", [&key])?;
+    let Some(old_id) = old_id.and_then(|v| v.parse::<i64>().ok()) else {
+        return Ok(false);
+    };
+    let old = member_by_id(conn, old_id)?;
+    if old.room_id != room_id || old.status == "removed" {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE members SET role_id = ?2, observer = ?3,
+         status = CASE WHEN ?2 IS NULL AND ?3 = 0 THEN 'waiting_role' ELSE 'waiting' END, summary_seen_version = -1 WHERE id = ?1",
+        params![new_id, old.role_id, old.observer as i64],
+    )?;
+    conn.execute(
+        "UPDATE rooms SET writer_member_id = ?2 WHERE writer_member_id = ?1",
+        params![old.id, new_id],
+    )?;
+    conn.execute(
+        "UPDATE rooms SET secretary_member_id = ?2 WHERE secretary_member_id = ?1",
+        params![old.id, new_id],
+    )?;
+    remove_inner(conn, &old)?;
+    let new = member_by_id(conn, new_id)?;
+    let role = old.role_name.as_deref().unwrap_or("không vai");
+    insert_event(
+        conn,
+        room_id,
+        &format!("{} thay {}, nhận vai {role}.", new.label, old.label),
+    )?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1377,5 +1792,134 @@ mod tests {
             .unwrap();
         assert!(out.contains(&k));
         assert_eq!(h.members(&room.code).unwrap().len(), 1);
+    }
+    #[test]
+    fn offline_members_are_marked_and_come_back() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let k = join(&h, &room.code, "claude_code");
+        let id = id_of(&h, &k);
+        h.conn()
+            .execute(
+                "UPDATE members SET last_seen_at = unixepoch() - 600 WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+        assert_eq!(h.sweep_presence().unwrap(), 1);
+        assert_eq!(h.members(&room.code).unwrap()[0].status, "offline");
+        h.read(&k).unwrap();
+        assert_ne!(h.members(&room.code).unwrap()[0].status, "offline");
+        let log = h.messages(&room.code, 0).unwrap();
+        assert!(log.iter().any(|m| m.body.contains("mất kết nối")));
+        assert!(log.iter().any(|m| m.body.contains("đã kết nối lại")));
+    }
+
+    #[test]
+    fn replacement_moves_role_and_writer() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let old = join(&h, &room.code, "claude_code");
+        let old_id = id_of(&h, &old);
+        h.assign_role(old_id, Some("Coder")).unwrap();
+        h.set_writer(&room.code, old_id).unwrap();
+        let invite = h.replacement_invite(old_id).unwrap();
+        let link = invite
+            .split("room_url = ")
+            .nth(1)
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap();
+        let out = h
+            .join(JoinArgs {
+                room: link,
+                app: "claude_code",
+                label: None,
+                model: None,
+                folder: None,
+                member_key: None,
+            })
+            .unwrap();
+        assert!(out.contains("Bạn là Coder"), "{out}");
+        assert!(h.member(&old).is_err());
+        let members = h.members(&room.code).unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].role.as_deref(), Some("Coder"));
+        let writer: Option<i64> = h
+            .conn()
+            .query_row("SELECT writer_member_id FROM rooms", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(writer, Some(members[0].id));
+        // dùng lại link lần nữa thì chỉ là một thành viên mới chưa có vai
+        h.join(JoinArgs {
+            room: link,
+            app: "claude_code",
+            label: None,
+            model: None,
+            folder: None,
+            member_key: None,
+        })
+        .unwrap();
+        assert_eq!(h.members(&room.code).unwrap()[1].role, None);
+    }
+
+    #[test]
+    fn remove_member_clears_writer() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let k = join(&h, &room.code, "claude_code");
+        let id = id_of(&h, &k);
+        h.set_writer(&room.code, id).unwrap();
+        h.remove_member(id).unwrap();
+        assert!(h.members(&room.code).unwrap().is_empty());
+        assert!(h.remove_member(id).is_err());
+    }
+
+    #[test]
+    fn secretary_acts_only_on_user_requests() {
+        let h = hub();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        h.enable_secretary(tx);
+        let room = h
+            .create_room("", "thêm Apple Pay", Some("/tmp/shop"), "review")
+            .unwrap();
+        assert_eq!(room.name, "Thêm Apple Pay");
+        let (_, sk) = h.secretary_job(room.id).unwrap().unwrap();
+        let c = join(&h, &room.code, "claude_code");
+        let cid = id_of(&h, &c);
+        let t = join(&h, &room.code, "antigravity");
+        let tid = id_of(&h, &t);
+        h.assign_role(cid, Some("Coder")).unwrap();
+        h.read(&c).unwrap();
+
+        // agent không dùng được công cụ của thư ký
+        assert!(h.pending_requests(&c).is_err());
+        // không có yêu cầu thì thư ký không giao việc được
+        assert!(h.assign_for_user(&sk, 999, "Coder", "làm gì đó").is_err());
+
+        let rid = h
+            .ask(
+                &room.code,
+                "giao Coder làm Apple Pay, cho Antigravity 1 làm Tester",
+            )
+            .unwrap();
+        assert!(matches!(rx.try_recv(), Ok(SecretaryCall::Now(_))));
+        assert!(h.secretary_has_work(room.id).unwrap());
+        assert!(
+            h.pending_requests(&sk)
+                .unwrap()
+                .contains(&format!("r{rid}"))
+        );
+        h.assign_for_user(&sk, rid, "Coder", "PLAN apple-pay")
+            .unwrap();
+        assert_eq!(h.handoffs(&room.code).unwrap()[0].status, "proposed");
+        h.set_role_for_user(&sk, rid, tid, "Tester").unwrap();
+        assert!(h.set_role_for_user(&sk, rid, tid, "Thư ký").is_err());
+        h.answer_request(&sk, rid, "Đã đề xuất giao Coder, đã gán Tester.")
+            .unwrap();
+        assert!(h.pending_requests(&sk).unwrap().contains("Không có"));
+        // thư ký không đếm là một agent cần đánh thức
+        h.post_user(&room.code, "chào cả phòng").unwrap();
+        assert!(!h.has_wake(h.member(&sk).unwrap().id).unwrap());
     }
 }

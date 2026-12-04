@@ -11,16 +11,19 @@ const HELP: &str = "agenthub: phòng họp cho các agent, chạy trên máy b�
 
   agenthub serve                       chạy Hub (mặc định khi không có lệnh)
   agenthub setup                       in cách nối Claude Code và Antigravity với Hub
-  agenthub room new <tên> [--goal ...] [--folder ...] [--auto]
+  agenthub room new <việc cần làm> [--folder ...] [--name ...] [--auto]
   agenthub rooms                       danh sách phòng đang mở
   agenthub show <mã>                   thành viên và đề xuất giao việc
   agenthub log <mã> [--follow]         xem biên bản
   agenthub say <mã> <nội dung>         nhắn vào phòng
   agenthub role <id thành viên> <vai>  gán vai; vai = quan-sat để chỉ quan sát
+  agenthub ask <mã> <câu hỏi>          hỏi thư ký (chỉ bạn thấy câu trả lời)
+  agenthub replace <id thành viên>     in lời mời thay phiên: phiên mới nhận vai, phiên cũ rời phòng
+  agenthub remove <id thành viên>      cho thành viên rời phòng
   agenthub writer <mã> <id thành viên> chọn người được ghi file
   agenthub approve|decline <id>        duyệt đề xuất giao việc
   agenthub memory <id> accept|reject   duyệt đề xuất trí nhớ dự án
-  agenthub digest <mã>                 xem bản tin của thư ký
+  agenthub digest <mã>                 xem bản tin và câu trả lời của thư ký
 
 Biến môi trường: AGENTHUB_HOME (thư mục dữ liệu), AGENTHUB_PORT (mặc định 7777).";
 
@@ -34,8 +37,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["setup"] => setup(),
-        ["room", "new", name, rest @ ..] => {
-            let goal = flag(rest, "--goal").unwrap_or_default();
+        ["room", "new", goal, rest @ ..] => {
+            let name = flag(rest, "--name").unwrap_or_default();
             let folder = flag(rest, "--folder");
             let mode = if rest.contains(&"--auto") {
                 "auto"
@@ -83,7 +86,7 @@ fn main() -> Result<()> {
                     m["id"],
                     m["label"].as_str().unwrap_or(""),
                     m["role"].as_str().unwrap_or("chưa có"),
-                    m["status"].as_str().unwrap_or("")
+                    status_vi(m["status"].as_str().unwrap_or(""))
                 );
             }
             for h in r["handoffs"].as_array().cloned().unwrap_or_default() {
@@ -123,6 +126,31 @@ fn main() -> Result<()> {
             println!("ok");
             Ok(())
         }
+        ["ask", code, words @ ..] if !words.is_empty() => {
+            let r = call(
+                "POST",
+                &format!("/rooms/{code}/ask"),
+                Some(json!({"text": words.join(" ")})),
+            )?;
+            println!(
+                "đã hỏi thư ký (r{}). Xem trả lời: agenthub digest {code}",
+                r["id"]
+            );
+            Ok(())
+        }
+        ["replace", id] => {
+            let r = call("POST", &format!("/members/{id}/replace"), None)?;
+            println!(
+                "Dán lời mời này vào phiên mới:\n{}",
+                r["invite_text"].as_str().unwrap_or("")
+            );
+            Ok(())
+        }
+        ["remove", id] => {
+            call("POST", &format!("/members/{id}/remove"), None)?;
+            println!("ok");
+            Ok(())
+        }
         ["writer", code, id] => {
             call(
                 "POST",
@@ -156,11 +184,18 @@ fn main() -> Result<()> {
                 .cloned()
                 .unwrap_or_default()
             {
-                println!(
-                    "--- bản tin {}\n{}\n",
-                    d["id"],
-                    d["body"].as_str().unwrap_or("")
-                );
+                let body = d["body"].as_str().unwrap_or("");
+                if d["kind"] == "answer" {
+                    let q = d["question"].as_str().unwrap_or("");
+                    let a = if body.is_empty() {
+                        "(thư ký chưa trả lời)"
+                    } else {
+                        body
+                    };
+                    println!("--- bạn hỏi (r{}): {q}\n{a}\n", d["id"]);
+                } else {
+                    println!("--- bản tin {}\n{body}\n", d["id"]);
+                }
             }
             Ok(())
         }
@@ -272,5 +307,15 @@ fn log(code: &str, follow: bool) -> Result<()> {
             return Ok(());
         }
         thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn status_vi(s: &str) -> &str {
+    match s {
+        "waiting_role" => "chờ chọn vai",
+        "waiting" => "đang chờ",
+        "working" => "đang làm",
+        "offline" => "MẤT KẾT NỐI",
+        other => other,
     }
 }
