@@ -1,4 +1,5 @@
-//! Agent do Strix tự mở: Claude Code (`claude -p`) hoặc Gemini CLI (`gemini -p`)
+//! Agent do Strix tự mở: Claude Code (`claude -p`), hoặc Gemini qua Antigravity CLI (`agy -p`,
+//! ưu tiên) hay Gemini CLI cũ (`gemini -p`)
 //! chạy nền trong thư mục dự án, mỗi lượt một tiến trình, nối lại phiên cũ.
 //!
 //! Agent không giữ tiến trình giữa các lượt (không tốn RAM khi rảnh). Khi agent có
@@ -60,7 +61,7 @@ impl Provider {
     pub fn efforts(self) -> &'static [&'static str] {
         match self {
             Self::Claude => &["low", "medium", "high", "xhigh", "max"],
-            Self::Gemini => &["low", "high"],
+            Self::Gemini => &["low", "medium", "high"],
         }
     }
 }
@@ -69,7 +70,7 @@ impl Provider {
 pub fn default_models(p: Provider) -> Vec<&'static str> {
     match p {
         Provider::Claude => vec!["sonnet", "opus", "haiku", "fable"],
-        Provider::Gemini => vec!["auto", "pro", "flash", "flash-lite"],
+        Provider::Gemini => vec!["default"],
     }
 }
 
@@ -80,6 +81,65 @@ pub struct CliInfo {
     pub path: Option<String>,
     pub version: Option<String>,
     pub models: Vec<String>,
+}
+
+/// Tìm Antigravity CLI `agy`: biến `STRIX_AGY_CMD`, PATH, rồi chỗ bộ cài đặt nó
+/// (`%LOCALAPPDATA%\\Antigravity` trên Windows, `~/.local/bin` trên Linux, macOS).
+pub fn find_agy() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("STRIX_AGY_CMD") {
+        return Some(PathBuf::from(p));
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["agy.exe", "agy.cmd"]
+    } else {
+        &["agy"]
+    };
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    if let Some(d) = dirs::data_local_dir() {
+        dirs.push(d.join("Antigravity"));
+        dirs.push(d.join("Antigravity").join("bin"));
+    }
+    if let Some(h) = dirs::home_dir() {
+        dirs.push(h.join(".local").join("bin"));
+    }
+    dirs.iter()
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file())
+}
+
+/// Lệnh là Antigravity CLI (`agy`), không phải Gemini CLI.
+pub fn is_agy(program: &Path) -> bool {
+    program
+        .file_stem()
+        .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("agy"))
+}
+
+/// Tên model từ `agy models`: chữ đầu của mỗi dòng trông như một slug.
+pub fn parse_model_list(out: &str) -> Vec<String> {
+    let bullet = |c: char| matches!(c, '*' | '-' | '•' | '`' | '>');
+    let mut v: Vec<String> = out
+        .lines()
+        .filter_map(|l| {
+            l.split_whitespace()
+                .map(|w| w.trim_matches(bullet))
+                .find(|w| !w.is_empty())
+        })
+        .filter(|w| {
+            w.len() > 2
+                && w.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && w.chars().any(|c| c == '-' || c.is_ascii_digit())
+                && w.chars().all(|c| {
+                    c.is_ascii_lowercase()
+                        || c.is_ascii_digit()
+                        || matches!(c, '-' | '.' | '_' | '/')
+                })
+        })
+        .map(String::from)
+        .collect();
+    v.dedup();
+    v
 }
 
 /// Tìm `gemini` trên PATH (Windows: `gemini.cmd` khi cài bằng npm).
@@ -103,7 +163,8 @@ pub fn find_gemini() -> Option<PathBuf> {
 pub fn find_cli(p: Provider) -> Option<PathBuf> {
     match p {
         Provider::Claude => runner::find_claude(),
-        Provider::Gemini => find_gemini(),
+        // Gemini ưu tiên Antigravity CLI, không có thì dùng Gemini CLI cũ.
+        Provider::Gemini => find_agy().or_else(find_gemini),
     }
 }
 
@@ -122,6 +183,7 @@ fn command(program: &Path) -> tokio::process::Command {
 pub async fn cli_info(p: Provider) -> CliInfo {
     let path = find_cli(p);
     let mut version = None;
+    let mut models: Vec<String> = default_models(p).into_iter().map(String::from).collect();
     if let Some(prog) = &path {
         let mut cmd = command(prog);
         cmd.arg("--version").stdin(Stdio::null());
@@ -133,12 +195,25 @@ pub async fn cli_info(p: Provider) -> CliInfo {
                 .next()
                 .map(|l| l.trim().to_string());
         }
+        // Antigravity CLI liệt kê được model của tài khoản: `agy models`.
+        if is_agy(prog) {
+            let mut cmd = command(prog);
+            cmd.arg("models").stdin(Stdio::null());
+            if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(30), cmd.output()).await
+                && out.status.success()
+            {
+                let list = parse_model_list(&String::from_utf8_lossy(&out.stdout));
+                if !list.is_empty() {
+                    models = list;
+                }
+            }
+        }
     }
     CliInfo {
         provider: p,
         path: path.map(|p| p.display().to_string()),
         version,
-        models: default_models(p).into_iter().map(String::from).collect(),
+        models,
     }
 }
 
@@ -180,6 +255,113 @@ pub fn write_gemini_defaults(path: &Path, port: u16, token: &str) -> Result<()> 
         "trust": true
     }}});
     std::fs::write(path, serde_json::to_vec_pretty(&cfg)?)?;
+    Ok(())
+}
+
+/// Thêm máy chủ MCP `strix` vào cấu hình MCP của Antigravity (nếu thiếu hoặc
+/// token đã đổi). Trả về true nếu có sửa.
+pub fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
+    let want = json!({
+        "serverUrl": format!("http://127.0.0.1:{port}/mcp"),
+        "headers": {"Authorization": format!("Bearer {token}")}
+    });
+    if !cfg.is_object() {
+        *cfg = json!({});
+    }
+    let servers = cfg
+        .as_object_mut()
+        .expect("object")
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}));
+    if !servers.is_object() {
+        *servers = json!({});
+    }
+    let cur = servers.get("strix");
+    if cur.is_some_and(|c| c["serverUrl"] == want["serverUrl"] && c["headers"] == want["headers"]) {
+        return false;
+    }
+    servers
+        .as_object_mut()
+        .expect("object")
+        .insert("strix".into(), want);
+    true
+}
+
+/// Cho phép công cụ của Strix chạy không cần duyệt trong lượt nền của agy:
+/// thêm `mcp(strix/*)` vào `permissions.allow`. Trả về true nếu có sửa.
+pub fn merge_agy_permissions(cfg: &mut Value) -> bool {
+    const RULE: &str = "mcp(strix/*)";
+    if !cfg.is_object() {
+        *cfg = json!({});
+    }
+    let perms = cfg
+        .as_object_mut()
+        .expect("object")
+        .entry("permissions")
+        .or_insert_with(|| json!({}));
+    if !perms.is_object() {
+        *perms = json!({});
+    }
+    let allow = perms
+        .as_object_mut()
+        .expect("object")
+        .entry("allow")
+        .or_insert_with(|| json!([]));
+    if !allow.is_array() {
+        *allow = json!([]);
+    }
+    let list = allow.as_array_mut().expect("array");
+    if list.iter().any(|r| r == RULE) {
+        return false;
+    }
+    list.push(json!(RULE));
+    true
+}
+
+/// Sửa một file JSON của người dùng: giữ bản sao `.strix-bak` lần đầu, bỏ qua nếu
+/// file không đọc được như JSON (có chú thích chẳng hạn) để không làm hỏng nó.
+fn edit_json_file(path: &Path, edit: impl FnOnce(&mut Value) -> bool) -> Result<bool> {
+    let mut v: Value = match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => json!({}),
+        Ok(text) => serde_json::from_str(&text).with_context(|| {
+            format!(
+                "{} không phải JSON thuần; thêm tay theo màn Connections",
+                path.display()
+            )
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(e.into()),
+    };
+    if !edit(&mut v) {
+        return Ok(false);
+    }
+    if path.exists() {
+        let bak = path.with_extension("json.strix-bak");
+        if !bak.exists() {
+            std::fs::copy(path, &bak)?;
+        }
+    } else if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(&v)?)?;
+    Ok(true)
+}
+
+/// Chuẩn bị Antigravity CLI cho agent Strix mở: nối máy chủ MCP `strix` và cho
+/// phép các công cụ của nó trong lượt nền.
+pub fn ensure_agy_config(home: &Path, port: u16, token: &str) -> Result<()> {
+    let gemini = home.join(".gemini");
+    if edit_json_file(&gemini.join("config").join("mcp_config.json"), |v| {
+        merge_agy_mcp(v, port, token)
+    })? {
+        tracing::info!("đã thêm máy chủ MCP strix vào cấu hình Antigravity");
+    }
+    if edit_json_file(
+        &gemini.join("antigravity-cli").join("settings.json"),
+        merge_agy_permissions,
+    )? {
+        tracing::info!("đã cho phép công cụ strix trong Antigravity CLI");
+    }
     Ok(())
 }
 
@@ -518,19 +700,39 @@ fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Co
         }
         Provider::Gemini => {
             let Some(prog) = &eng.gemini else {
-                bail!("không tìm thấy lệnh gemini; cài Gemini CLI và đăng nhập");
+                bail!(
+                    "không tìm thấy agy (Antigravity CLI) hay gemini; cài một trong hai và đăng nhập"
+                );
             };
             let mut cmd = command(prog);
-            cmd.args(["-p", "Làm lượt của bạn theo hướng dẫn ở trên."])
-                .args(["--output-format", "stream-json"])
-                .args(["--approval-mode", "auto_edit"])
-                .args(["--allowed-mcp-server-names", "strix"])
-                .env("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", &eng.gemini_defaults);
-            if let Some(m) = &job.model.as_ref().filter(|m| *m != "auto") {
-                cmd.args(["-m", m]);
-            }
-            if let Some(s) = &job.session {
-                cmd.args(["--resume", s]);
+            if is_agy(prog) {
+                // agy nhận lời nhắc qua -p; ở chế độ text nó không đọc stdin.
+                cmd.args(["-p", &prompt(job)])
+                    .args(["--output-format", "json"])
+                    .args(["--mode", "accept-edits"])
+                    .args(["--print-timeout", &format!("{}s", eng.timeout.as_secs())])
+                    .stdin(Stdio::null());
+                if let Some(m) = &job.model {
+                    cmd.args(["--model", m]);
+                }
+                if let Some(e) = &job.effort {
+                    cmd.args(["--effort", e]);
+                }
+                if let Some(c) = &job.session {
+                    cmd.args(["--conversation", c]);
+                }
+            } else {
+                cmd.args(["-p", "Làm lượt của bạn theo hướng dẫn ở trên."])
+                    .args(["--output-format", "stream-json"])
+                    .args(["--approval-mode", "auto_edit"])
+                    .args(["--allowed-mcp-server-names", "strix"])
+                    .env("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", &eng.gemini_defaults);
+                if let Some(m) = &job.model {
+                    cmd.args(["-m", m]);
+                }
+                if let Some(s) = &job.session {
+                    cmd.args(["--resume", s]);
+                }
             }
             cmd.current_dir(&job.folder);
             Ok(cmd)
@@ -589,6 +791,32 @@ fn parse_output(
             (Some(msg), None)
         }
         Provider::Gemini => {
+            // agy --output-format json: một object có conversation_id, status, error.
+            if let Ok(v) = serde_json::from_str::<Value>(text.trim())
+                && v.is_object()
+                && (v.get("conversation_id").is_some() || v.get("status").is_some())
+            {
+                let session = v["conversation_id"].as_str().map(String::from);
+                let status = v["status"].as_str().unwrap_or("");
+                if ok
+                    && matches!(status, "SUCCESS" | "")
+                    && v.get("error").is_none_or(Value::is_null)
+                {
+                    return (None, session);
+                }
+                let msg = v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["error"].as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| {
+                        if status.is_empty() {
+                            first_err()
+                        } else {
+                            format!("agy trả về {status}")
+                        }
+                    });
+                return (Some(msg), session);
+            }
             let mut session = None;
             let mut error = None;
             for line in text.lines() {
@@ -760,8 +988,68 @@ mod tests {
     }
 
     #[test]
+    fn parses_agy_envelope() {
+        let ok = br#"{"conversation_id":"c-9","status":"SUCCESS","response":"done"}"#;
+        assert_eq!(
+            parse_output(Provider::Gemini, true, ok, b""),
+            (None, Some("c-9".into()))
+        );
+        let bad = br#"{"conversation_id":"c-9","status":"ERROR","error":{"message":"authentication required"}}"#;
+        assert_eq!(
+            parse_output(Provider::Gemini, false, bad, b"").0.as_deref(),
+            Some("authentication required")
+        );
+    }
+
+    #[test]
+    fn merges_agy_config_without_losing_entries() {
+        let mut mcp = json!({"mcpServers": {"github": {"command": "gh-mcp"}}});
+        assert!(merge_agy_mcp(&mut mcp, 7777, "t1"));
+        assert!(!merge_agy_mcp(&mut mcp, 7777, "t1"));
+        assert_eq!(mcp["mcpServers"]["github"]["command"], "gh-mcp");
+        assert!(merge_agy_mcp(&mut mcp, 7777, "t2"));
+        let mut st = json!({"permissions": {"allow": ["command(git)"]}, "theme": "dark"});
+        assert!(merge_agy_permissions(&mut st));
+        assert!(!merge_agy_permissions(&mut st));
+        assert_eq!(
+            st["permissions"]["allow"],
+            json!(["command(git)", "mcp(strix/*)"])
+        );
+        assert_eq!(st["theme"], "dark");
+    }
+
+    #[test]
+    fn edits_files_with_backup_and_skips_jsonc() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_agy_config(dir.path(), 7777, "tok").unwrap();
+        let mcp = dir.path().join(".gemini/config/mcp_config.json");
+        let v: Value = serde_json::from_slice(&std::fs::read(&mcp).unwrap()).unwrap();
+        assert_eq!(
+            v["mcpServers"]["strix"]["serverUrl"],
+            "http://127.0.0.1:7777/mcp"
+        );
+        ensure_agy_config(dir.path(), 7777, "tok2").unwrap();
+        assert!(mcp.with_extension("json.strix-bak").exists());
+        let st = dir.path().join(".gemini/antigravity-cli/settings.json");
+        std::fs::write(&st, "{ // chú thích\n }").unwrap();
+        assert!(ensure_agy_config(dir.path(), 7777, "tok2").is_err());
+        assert_eq!(std::fs::read_to_string(&st).unwrap(), "{ // chú thích\n }");
+    }
+
+    #[test]
+    fn parses_model_lists() {
+        let out = "Available models:\n* gemini-3.5-pro   (default)\n  gemini-3.5-flash\n  claude-sonnet-5-5\n";
+        assert_eq!(
+            parse_model_list(out),
+            vec!["gemini-3.5-pro", "gemini-3.5-flash", "claude-sonnet-5-5"]
+        );
+        assert!(is_agy(Path::new("C:/x/agy.exe")));
+        assert!(!is_agy(Path::new("/usr/bin/gemini")));
+    }
+
+    #[test]
     fn validates_effort() {
         assert!(Provider::Claude.efforts().contains(&"xhigh"));
-        assert!(!Provider::Gemini.efforts().contains(&"medium"));
+        assert!(!Provider::Gemini.efforts().contains(&"max"));
     }
 }

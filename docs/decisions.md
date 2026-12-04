@@ -27,7 +27,9 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Comment trên canvas: bấm vào vị trí trên artboard, gửi kèm toạ độ (iframe khác origin nên chưa lấy được selector) | có |
 | Agent do Strix mở chạy nền, mỗi lượt một tiến trình rồi thoát, nên lúc rảnh không tốn RAM. Lượt được mở khi agent có tin đánh thức; tối đa 3 lượt cùng lúc, mỗi lượt tối đa 20 phút | có |
 | Claude: `claude -p --model --effort --session-id` ở lượt đầu, `--resume` ở lượt sau, `--strict-mcp-config` chỉ nối Strix, `--permission-mode acceptEdits` ở chế độ Duyệt và `auto` ở chế độ Tự động | có |
-| Gemini: `gemini -p --output-format stream-json --approval-mode auto_edit --allowed-mcp-server-names strix`, nối phiên bằng `--resume <id>` đọc từ sự kiện `init`. Máy chủ MCP `strix` nằm trong file `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` do Strix ghi, nên không sửa cấu hình Gemini của bạn. Effort của Gemini được lưu nhưng chưa truyền xuống vì Gemini CLI chưa có cờ cho nó | có |
+| Gemini chạy qua Antigravity CLI `agy` (bản thay Gemini CLI): `agy -p --output-format json --mode accept-edits --model --effort --print-timeout`, nối phiên bằng `--conversation <conversation_id>`. Model lấy từ `agy models`, nút làm mới đọc lại. Effort của Gemini: Low, Med, High | có |
+| Strix tự thêm máy chủ `strix` vào `~/.gemini/config/mcp_config.json` và quy tắc `mcp(strix/*)` vào `permissions.allow` của `~/.gemini/antigravity-cli/settings.json`, giữ bản `.strix-bak` lần đầu; file có chú thích (không phải JSON thuần) thì không sửa, chỉ báo | có |
+| Máy không có `agy` thì dùng Gemini CLI cũ: `gemini -p --output-format stream-json --approval-mode auto_edit`, máy chủ MCP nằm trong `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` do Strix ghi | có |
 | Sau mỗi lượt, tin có từ trước lượt coi như đã giao, kể cả khi agent không đọc, để không chạy lại một lượt vô ích. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút mới thử lại | có |
 | Xoá agent dừng ngay lượt đang chạy. Nút Restart mở lại agent với phiên mới | có |
 | Agent vào phòng bằng lời mời mà chưa có vai: popup nhỏ ở góc để chọn vai | có |
@@ -51,7 +53,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Quyết định | Bản |
 |---|---|
 | Tạo phòng bằng một ô soạn việc giống ô tạo việc của app Claude: mô tả việc, menu thư mục (tìm, gần đây, mở thư mục) và chế độ. Không chọn đội agent, không có ô tên phòng: tên lấy từ việc, thư ký có thể đặt lại. Agent được thêm sau khi vào phòng | có (tên lấy từ việc) / giao diện |
-| Thêm agent: popup gọn trong phòng, chọn nhà cung cấp (Claude hoặc Gemini), vai, model và mức effort. Effort của Claude: Low, Med, High, XHigh, Max; của Gemini: Low, High. Vẫn có lựa chọn "Invite a session instead" cho phiên bạn tự mở | có |
+| Thêm agent: popup gọn trong phòng, chọn nhà cung cấp (Claude hoặc Gemini), vai, model và mức effort. Effort của Claude: Low, Med, High, XHigh, Max; của Gemini: Low, Med, High. Vẫn có lựa chọn "Invite a session instead" cho phiên bạn tự mở | có |
 | Danh sách model: CLI không có lệnh liệt kê model, nên dùng bí danh luôn trỏ bản mới nhất (Claude: sonnet, opus, haiku, fable; Gemini: auto, pro, flash, flash-lite). Nút làm mới đọc lại CLI và phiên bản của nó; danh sách lưu trong máy | có |
 | Dự án là một thư mục; dự án được tạo khi chọn thư mục lúc tạo phòng. Bỏ mục "Thêm dự án từ thư mục" ở menu trái | có |
 | Vai mẫu: Architect, Coder, Reviewer, Tester, Thư ký; thêm vai từ thư viện hoặc tự viết | có (vai mẫu) |
@@ -148,12 +150,12 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 
 | Quyết định | Bản |
 |---|---|
-| Agent chạy nền ngủ giữa các lượt, không giữ tiến trình | bước 3 |
-| Giới hạn số lượt chạy cùng lúc (mặc định 2), xếp hàng phần còn lại | có (thư ký) / bước 3 |
+| Agent chạy nền ngủ giữa các lượt, không giữ tiến trình | có |
+| Giới hạn số lượt chạy cùng lúc (thư ký 2, agent 3), xếp hàng phần còn lại | có |
 | Phiên cửa sổ không được gọi quá 15 phút: gợi ý đóng và chuyển sang ngủ | bước 3 |
 | Job Object: trần RAM mỗi tiến trình, tắt Hub thì tắt hết tiến trình con | bước 3 |
 | RAM trống dưới khoảng 15%: tạm dừng đánh thức, báo bạn | bước 3 |
-| Antigravity luôn mở cửa sổ (lỗi `agy -p` trên Windows), nên dùng cho ít vai | bước 3 |
+| `agy -p` có báo lỗi treo khi không có terminal (google-antigravity/antigravity-cli#318). Strix đặt `--print-timeout` bằng hạn của lượt để không treo mãi; nếu gặp trên máy bạn thì cần chạy agy qua pseudo-terminal (ConPTY) | cần kiểm tra trên Windows |
 
 ## Thứ tự làm
 
