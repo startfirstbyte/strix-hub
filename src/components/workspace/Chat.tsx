@@ -52,8 +52,13 @@ export default function Chat(props: {
     return () => { alive = false; window.clearInterval(t); };
   }, [code]);
 
+  // Lỗi thư ký đã qua: ẩn khi sau đó thư ký đã trả lời hay viết bản tin.
+  const lastDigestAt = digests.reduce((t, d) => Math.max(t, d.created_at), 0);
+  const staleSecretaryError = (m: Message) =>
+    m.kind === "event" && (m.body.startsWith("Thư ký chưa chạy được") ? m.created_at <= lastDigestAt : m.body === "Thư ký đã chạy lại được.");
+
   const items: Item[] = [
-    ...messages.filter((m) => m.kind !== "handoff").map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
+    ...messages.filter((m) => m.kind !== "handoff" && !staleSecretaryError(m)).map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
     ...digests.map((d) => ({ kind: "digest" as const, at: d.created_at, key: `d${d.id}`, d })),
   ].sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
 
