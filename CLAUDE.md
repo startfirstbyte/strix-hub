@@ -1,0 +1,51 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Strix is a local "meeting room" for AI agent sessions (Claude Code and Antigravity). A Rust Hub serves an MCP server that agents join via invite link; the user (the "boss") creates rooms, assigns roles, and approves work through a CLI (`strix`) or a Tauri desktop app. Spec and UI design live in claude.ai artifacts linked from `README.md`; `docs/decisions.md` is the newer source of truth when they disagree and tracks which decisions are implemented.
+
+## Commands
+
+```
+cargo build --release                 # builds target/release/strix(.exe)
+cargo test                            # all Rust tests (workspace: crates/hub + src-tauri)
+cargo test -p strix-hub --test e2e    # one integration test file (e2e | runner | agents | watch)
+cargo test -p strix-hub <name>        # single test by name filter
+./target/release/strix serve          # run the Hub on 127.0.0.1:7777
+./target/release/strix setup          # prints `claude mcp add ...` / `agy mcp add ...` with the token
+
+npm install
+npm run tauri dev                     # desktop app with hot reload (Vite on :1420)
+npm run tauri build                   # NSIS + MSI installers
+npm run build                         # frontend only: tsc --noEmit + vite build (the type check)
+```
+
+`crates/hub/tests/agents.rs` and `tests/runner.rs` are `#![cfg(unix)]` (they use fake `claude`/`agy` shell scripts), so they are silently skipped on Windows.
+
+Env vars: `STRIX_HOME` (data dir, default `%LOCALAPPDATA%\Strix`, holds `strix.db` and `token`), `STRIX_PORT` (7777), `STRIX_SECRETARY=off`, and command overrides `STRIX_SECRETARY_CMD` (claude), `STRIX_AGY_CMD`, `STRIX_GIT`, `STRIX_GH`.
+
+## Architecture
+
+Cargo workspace with two crates plus a React frontend:
+
+- **`crates/hub`** (package `strix-hub`, lib name `strix`, bin `strix`). `lib.rs::serve` opens SQLite, then `start_background` spawns the long-running loops, and `app()` builds the axum router:
+  - `/mcp` — rmcp Streamable HTTP server (`mcp.rs`, thin tool wrappers over `Hub`).
+  - `/api` — management API for the user (`api.rs`), used by both the CLI (`main.rs`) and the desktop app.
+  - `/r/{code}` — plain-text invite page (unauthenticated).
+  - `auth.rs` requires the bearer token on `/mcp` and `/api` and **rejects any request carrying an `Origin` header** (blocks browsers).
+- **`hub.rs`** is the core: `Hub` owns a single `Mutex<rusqlite::Connection>` (only the Hub writes the DB), per-member wakers (`Notify`) that back `hub_wait`, message routing (only `@role`-mentioned / replied-to / handed-off members are woken), and the context pack sent on join/wake (role instructions, project memory, summary, open notes, new messages within a token budget).
+- **Background loops** (all take a `CancellationToken`):
+  - `runner.rs` — `presence_loop` (members silent >2 min marked disconnected) and the secretary `run_loop`, which runs `claude -p --model haiku` with no built-in tools and a strict MCP config containing only Strix (`secretary-mcp.json` in the data dir).
+  - `agents.rs` — `agent_loop` for agents Strix launches itself: one process per turn (no resident process), started when the agent has a waking inbox message; Claude resumes via `--session-id`/`--resume`, Antigravity via `agy -p ... --conversation`. Limits: `MAX_PARALLEL` 3 turns, `TURN_TIMEOUT` 20 min, exponential backoff on failed turns. It also patches `~/.gemini/...` config to register Strix for `agy`.
+  - `watch.rs` — every 10 s for active rooms: git branches (`git.rs`), PRs via `gh`, canvas file mtimes; PR state changes become room events.
+- **Agent identity is `member_key`** returned by `hub_join`, passed to every other tool — not the MCP session (the MCP 2026-07-28 spec has no sessions).
+- **Database**: `db/schema.sql` is embedded via `include_str!` for fresh DBs; `db.rs::prepare` upgrades older DBs with `db/migrations/NNN_*.sql` keyed on `PRAGMA user_version`. A schema change means: edit `schema.sql`, add a migration file, bump `SCHEMA_VERSION`, and extend the upgrade chain in `prepare`. Default roles are seeded in `db.rs`.
+- **`src-tauri`** (crate `strix-app`): runs the Hub in-process (or reuses one already listening on the port, sharing the data dir/token). Because the Hub rejects `Origin`, the webview never calls HTTP directly: the Tauri command `api(method, path, body)` proxies to `/api` with the token. Canvas artboards (agent-written HTML in the project's `canvas/<page>/`) are served through the custom `strixcanvas://` protocol with a sandbox CSP and shown in `sandbox="allow-scripts"` iframes.
+- **`src/`** (React 19 + TS + Vite): all Hub access goes through `src/lib/api.ts` (`invoke("api", ...)`); there are no Tauri events yet — components refresh with `usePoll` (`src/stores/poll.ts`, every 2–8 s). Layout: `components/navigator` (left), `workspace` (room, chat, memo, canvas, roles, lobby), `inspector` (members, add agent, file viewer).
+
+## Conventions
+
+- Code comments, doc comments, CLI output, Hub messages to agents, and secretary output are in **Vietnamese**; the desktop UI text is **English** (see `docs/decisions.md`). Match the existing language of whatever you edit.
+- When a decision changes or ships, update its row/"Bản" column in `docs/decisions.md`.

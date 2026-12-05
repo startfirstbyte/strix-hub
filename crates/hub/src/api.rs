@@ -333,11 +333,11 @@ async fn launch_agent(
     Ok(Json(json!({"id": id})))
 }
 
-/// CLI của Claude và Gemini trên máy: đường dẫn, phiên bản, model gợi ý.
+/// CLI của Claude và Antigravity trên máy: đường dẫn, phiên bản, model gợi ý.
 async fn providers() -> ApiResult {
     use crate::agents::{Provider, cli_info};
-    let (c, g) = tokio::join!(cli_info(Provider::Claude), cli_info(Provider::Gemini));
-    Ok(Json(json!([c, g])))
+    let (c, a) = tokio::join!(cli_info(Provider::Claude), cli_info(Provider::Antigravity));
+    Ok(Json(json!([c, a])))
 }
 
 async fn roles(State(h): State<Arc<Hub>>) -> ApiResult {

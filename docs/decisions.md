@@ -27,9 +27,9 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Comment trên canvas: bấm vào vị trí trên artboard, gửi kèm toạ độ (iframe khác origin nên chưa lấy được selector) | có |
 | Agent do Strix mở chạy nền, mỗi lượt một tiến trình rồi thoát, nên lúc rảnh không tốn RAM. Lượt được mở khi agent có tin đánh thức; tối đa 3 lượt cùng lúc, mỗi lượt tối đa 20 phút | có |
 | Claude: `claude -p --model --effort --session-id` ở lượt đầu, `--resume` ở lượt sau, `--strict-mcp-config` chỉ nối Strix, `--permission-mode acceptEdits` ở chế độ Duyệt và `auto` ở chế độ Tự động | có |
-| Gemini chạy qua Antigravity CLI `agy` (bản thay Gemini CLI): `agy -p --output-format json --mode accept-edits --model --effort --print-timeout`, nối phiên bằng `--conversation <conversation_id>`. Model lấy từ `agy models`, nút làm mới đọc lại. Effort của Gemini: Low, Med, High | có |
-| Strix tự thêm máy chủ `strix` vào `~/.gemini/config/mcp_config.json` và quy tắc `mcp(strix/*)` vào `permissions.allow` của `~/.gemini/antigravity-cli/settings.json`, giữ bản `.strix-bak` lần đầu; file có chú thích (không phải JSON thuần) thì không sửa, chỉ báo | có |
-| Máy không có `agy` thì dùng Gemini CLI cũ: `gemini -p --output-format stream-json --approval-mode auto_edit`, máy chủ MCP nằm trong `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` do Strix ghi | có |
+| Antigravity chạy qua Antigravity CLI `agy`: `agy -p --output-format json --mode accept-edits --print-timeout` (thêm `--dangerously-skip-permissions` ở chế độ Tự động), nối phiên bằng `--conversation <conversation_id>`. Model lấy từ `agy models`, nút làm mới đọc lại. Effort của Antigravity: Low, Med, High, XHigh, Max | có |
+| Strix tự thêm máy chủ `strix` (kèm `"disabled": false`) vào `~/.gemini/config/mcp_config.json` và quy tắc `mcp(strix/*)` vào `permissions.allow` của `~/.gemini/antigravity-cli/settings.json`, giữ bản `.strix-bak` lần đầu; file có chú thích (không phải JSON thuần) thì không sửa, chỉ báo | có |
+| Đã bỏ Gemini CLI cũ (`gemini`): nhà cung cấp thứ hai là Antigravity (`agy`), vẫn giữ tương thích ngược cho bí danh `"gemini"` / `"gemini_cli"` và các hàng `gemini_cli` có sẵn trong `strix.db` | đã bỏ |
 | Sau mỗi lượt, tin có từ trước lượt coi như đã giao, kể cả khi agent không đọc, để không chạy lại một lượt vô ích. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút mới thử lại | có |
 | Xoá agent dừng ngay lượt đang chạy. Nút Restart mở lại agent với phiên mới | có |
 | Agent vào phòng bằng lời mời mà chưa có vai: popup nhỏ ở góc để chọn vai | có |
@@ -53,8 +53,8 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Quyết định | Bản |
 |---|---|
 | Tạo phòng bằng một ô soạn việc giống ô tạo việc của app Claude: mô tả việc, menu thư mục (tìm, gần đây, mở thư mục) và chế độ. Không chọn đội agent, không có ô tên phòng: tên lấy từ việc, thư ký có thể đặt lại. Agent được thêm sau khi vào phòng | có (tên lấy từ việc) / giao diện |
-| Thêm agent: popup gọn trong phòng, chọn nhà cung cấp (Claude hoặc Gemini), vai, model và mức effort. Effort của Claude: Low, Med, High, XHigh, Max; của Gemini: Low, Med, High. Vẫn có lựa chọn "Invite a session instead" cho phiên bạn tự mở | có |
-| Danh sách model: CLI không có lệnh liệt kê model, nên dùng bí danh luôn trỏ bản mới nhất (Claude: sonnet, opus, haiku, fable; Gemini: auto, pro, flash, flash-lite). Nút làm mới đọc lại CLI và phiên bản của nó; danh sách lưu trong máy | có |
+| Thêm agent: popup gọn trong phòng, chọn nhà cung cấp (Claude hoặc Antigravity), vai, model và mức effort (Low, Med, High, XHigh, Max cho cả hai). Vẫn có lựa chọn "Invite a session instead" cho phiên bạn tự mở | có |
+| Danh sách model: Claude dùng bí danh luôn trỏ bản mới nhất (sonnet, opus, haiku, fable); Antigravity đọc từ `agy models` (mặc định `default`). Nút làm mới đọc lại CLI và phiên bản của nó; danh sách lưu trong máy | có |
 | Dự án là một thư mục; dự án được tạo khi chọn thư mục lúc tạo phòng. Bỏ mục "Thêm dự án từ thư mục" ở menu trái | có |
 | Vai mẫu: Architect, Coder, Reviewer, Tester, Thư ký; thêm vai từ thư viện hoặc tự viết | có (vai mẫu) |
 | Agent mới vào giữa cuộc họp chờ người dùng chọn vai | có |
@@ -161,6 +161,6 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 
 1. Hub, máy chủ MCP, SQLite, lệnh `strix`, trạng thái kết nối, thay phiên, thư ký, tệp đính kèm, canvas, nhánh git và PR (đã xong).
 2. Giao diện Tauri: Phòng mới, Phòng họp (Chat, Memo, canvas bên cạnh), Thành viên, Vai, Kết nối (đã có).
-3. Strix tự mở agent Claude và Gemini, đánh thức bằng `--resume` (đã xong). Còn: Job Object trên Windows, canh RAM.
+3. Strix tự mở agent Claude và Antigravity, đánh thức bằng `--resume` / `--conversation` (đã xong). Còn: Job Object trên Windows, canh RAM.
 4. Vai trò (đã có màn Roles), ghim, gần đây, dự án.
 5. Trình cài đặt và ký số.

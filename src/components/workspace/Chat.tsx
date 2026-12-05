@@ -9,6 +9,18 @@ type Item =
 /** Tin người dùng: Hub ghi tên "Bạn" cho tin không có thành viên gửi. */
 const isMine = (m: Message) => m.kind === "chat" && m.from === "Bạn";
 
+/** Nháp chưa gửi, lưu theo phòng để không mất khi chuyển tab hay rời màn hình chat. */
+const draftKey = (code: string) => `strix.draft.${code}`;
+function loadDraft(code: string): string {
+  try { return localStorage.getItem(draftKey(code)) ?? ""; } catch { return ""; }
+}
+function saveDraft(code: string, text: string) {
+  try {
+    if (text) localStorage.setItem(draftKey(code), text);
+    else localStorage.removeItem(draftKey(code));
+  } catch { /* bộ nhớ đầy hoặc bị chặn: bỏ qua, nháp chỉ còn trong phiên */ }
+}
+
 export default function Chat(props: {
   code: string;
   handoffs: Handoff[];
@@ -21,13 +33,29 @@ export default function Chat(props: {
   const { code } = props;
   const [messages, setMessages] = useState<Message[]>([]);
   const [digests, setDigests] = useState<Digest[]>([]);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => loadDraft(code));
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const lastId = useRef(0);
   const bottom = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
+
+  // Đổi phòng mà Chat không bị dựng lại: lấy nháp của phòng mới.
+  const draftFor = useRef(code);
+  useEffect(() => {
+    if (draftFor.current === code) return;
+    draftFor.current = code;
+    setText(loadDraft(code));
+  }, [code]);
+
+  const latest = useRef(text);
+  latest.current = text;
+  function edit(value: string) {
+    latest.current = value;
+    setText(value);
+    saveDraft(code, value);
+  }
 
   useEffect(() => {
     let alive = true;
@@ -71,9 +99,14 @@ export default function Chat(props: {
     if (!t || sending) return;
     setSending(true);
     setError(null);
+    const room = code;
     try {
-      await hub.say(code, t);
-      setText("");
+      await hub.say(room, t);
+      // Chỉ xóa nháp nếu người dùng chưa gõ thêm trong lúc đang gửi.
+      if (draftFor.current !== room ? loadDraft(room).trim() === t : latest.current.trim() === t) {
+        saveDraft(room, "");
+        if (draftFor.current === room) setText("");
+      }
       stick.current = true;
       props.onChanged();
     } catch (e) {
@@ -167,7 +200,7 @@ export default function Chat(props: {
           <label htmlFor="msg" className="sr">Message</label>
           <textarea id="msg" className="field" rows={1} value={text}
             placeholder={props.compact ? (props.hasSecretary ? "Message, or @role" : "@role to wake an agent") : props.hasSecretary ? "Message the secretary, or @role to message an agent" : "Message the room, or @role to wake one agent"}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => edit(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} />
           <button className="pri icon-btn" style={{ padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             aria-label="Send" disabled={sending || !text.trim()}>{Icon.send()}</button>
