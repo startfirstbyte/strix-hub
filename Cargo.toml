@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/hub", "src-tauri"]
+
+[workspace.package]
+edition = "2024"
+license = "UNLICENSED"

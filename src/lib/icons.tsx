@@ -1,0 +1,40 @@
+// Bộ icon nét 1.75, cùng kiểu với bản thiết kế.
+import type { ReactNode } from "react";
+
+function I({ children, size = 20 }: { children: ReactNode; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flex: "none" }}>
+      {children}
+    </svg>
+  );
+}
+
+export const Icon = {
+  plus: (s?: number) => <I size={s}><path d="M12 5v14M5 12h14" /></I>,
+  folder: (s?: number) => <I size={s}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></I>,
+  branch: (s?: number) => <I size={s}><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="7" r="2" /><path d="M6 7v10M18 9c0 5-6 4-12 8" /></I>,
+  canvas: (s?: number) => <I size={s}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M14 4v16" /><path d="M17 8h1M17 11h1" /></I>,
+  addAgent: (s?: number) => <I size={s}><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M19 8v6M16 11h6" /></I>,
+  x: (s?: number) => <I size={s}><path d="M6 6l12 12M18 6L6 18" /></I>,
+  send: (s?: number) => <I size={s}><path d="M4 12l16-8-6 16-2-7z" /></I>,
+  refresh: (s?: number) => <I size={s}><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /></I>,
+  check: (s?: number) => <I size={s}><path d="M5 12.5l4.5 4.5L19 7.5" /></I>,
+  xCircle: (s?: number) => <I size={s}><circle cx="12" cy="12" r="9" /><path d="M9 9l6 6M15 9l-6 6" /></I>,
+  okCircle: (s?: number) => <I size={s}><circle cx="12" cy="12" r="9" /><path d="M8 12.5l2.5 2.5L16 9.5" /></I>,
+  dotCircle: (s?: number) => <I size={s}><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2" fill="currentColor" /></I>,
+  merge: (s?: number) => <I size={s}><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="12" r="2" /><path d="M6 7v10M6 8c0 3 3 4 10 4" /></I>,
+  pr: (s?: number) => <I size={s}><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="19" r="2" /><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3.5 10.5 6 13 8.5" /></I>,
+  comment: (s?: number) => <I size={s}><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /></I>,
+  select: (s?: number) => <I size={s}><path d="M5 3l14 7-6 2-2 6z" /></I>,
+  target: (s?: number) => <I size={s}><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4" /><circle cx="12" cy="12" r="2.5" /></I>,
+  file: (s?: number) => <I size={s}><path d="M6 3h9l4 4v14H6z" /><path d="M14 3v5h5" /><path d="M9 13h6M9 17h6" /></I>,
+  image: (s?: number) => <I size={s}><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="M21 16l-5-5-9 9" /></I>,
+  link: (s?: number) => <I size={s}><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" /></I>,
+  plug: (s?: number) => <I size={s}><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z" /><path d="M12 16v5" /></I>,
+  copy: (s?: number) => <I size={s}><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></I>,
+  chevronDown: (s?: number) => <I size={s}><path d="m6 9 6 6 6-6" /></I>,
+  hand: (s?: number) => <I size={s}><path d="M8 11V5a1.5 1.5 0 0 1 3 0v5M11 10V4a1.5 1.5 0 0 1 3 0v6M14 10V5.5a1.5 1.5 0 0 1 3 0V14a6 6 0 0 1-6 6h-.5a6 6 0 0 1-4.9-2.6L3.4 14a1.5 1.5 0 0 1 2.4-1.8L8 14" /></I>,
+  expand: (s?: number) => <I size={s}><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></I>,
+  minus: (s?: number) => <I size={s}><path d="M5 12h14" /></I>,
+};

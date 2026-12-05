@@ -1,271 +1,262 @@
--- ===== PRAGMA (chạy mỗi lần mở kết nối) =====
-PRAGMA journal_mode = WAL;        -- đọc song song khi agent đang ghi stream
-PRAGMA synchronous  = NORMAL;     -- an toàn với WAL, nhanh hơn FULL
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous  = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
-PRAGMA temp_store   = MEMORY;
-PRAGMA mmap_size    = 268435456;  -- 256 MB
 
--- ===== 1. Danh mục model & role =====
-CREATE TABLE providers (
-  id          TEXT PRIMARY KEY,                 -- 'anthropic','google','openai','ollama'
-  name        TEXT NOT NULL,
-  kind        TEXT NOT NULL CHECK (kind IN ('api','cli','local')),
-  color       TEXT NOT NULL,                    -- màu badge trên UI
-  config_json TEXT NOT NULL DEFAULT '{}'        -- endpoint, đường dẫn CLI; key nằm ở OS keychain
+-- App AI đã bật kết nối MCP (màn Kết nối app AI)
+CREATE TABLE app_connections (
+  app           TEXT PRIMARY KEY CHECK (app IN ('claude_code','claude_desktop','antigravity')),
+  config_path   TEXT NOT NULL,              -- file cấu hình MCP Hub đã ghi
+  backup_path   TEXT,                       -- bản sao trước khi ghi
+  enabled_at    INTEGER,
+  first_seen_at INTEGER                     -- lần đầu app gọi vào Hub
 );
 
-CREATE TABLE models (
-  id             TEXT PRIMARY KEY,              -- 'claude-opus-4', 'gemini-2.5-pro'
-  provider_id    TEXT NOT NULL REFERENCES providers(id),
-  display_name   TEXT NOT NULL,
-  context_window INTEGER NOT NULL,
-  price_in_mtok  REAL,                          -- USD / 1M token vào
-  price_out_mtok REAL,
-  is_enabled     INTEGER NOT NULL DEFAULT 1
-);
-
-CREATE TABLE roles (                            -- Role template toàn cục
-  id              INTEGER PRIMARY KEY,
-  name            TEXT NOT NULL UNIQUE,         -- 'Architect','Coder','Reviewer','Tester'
-  avatar_letter   TEXT NOT NULL,
-  color           TEXT NOT NULL,
-  default_prompt  TEXT NOT NULL,
-  output_contract TEXT,                         -- vd: phải kết thúc bằng HANDOFF:/DONE
-  tools_json      TEXT NOT NULL DEFAULT '[]',   -- ["fs.read","fs.write","shell"]
-  created_at      INTEGER NOT NULL DEFAULT (unixepoch())
-);
-
--- ===== 2. Project & Task =====
+-- Dự án = một thư mục trên máy
 CREATE TABLE projects (
-  id           INTEGER PRIMARY KEY,
-  slug         TEXT NOT NULL UNIQUE,
-  name         TEXT NOT NULL,
-  repo_path    TEXT,                            -- thư mục local gắn với project
-  turn_policy  TEXT NOT NULL DEFAULT 'manual'
-               CHECK (turn_policy IN ('manual','lead','round_robin')),
-  max_auto_turns INTEGER NOT NULL DEFAULT 6,
-  task_seq     INTEGER NOT NULL DEFAULT 0,      -- sinh mã T-42
-  archived_at  INTEGER,
-  created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
-  updated_at   INTEGER NOT NULL DEFAULT (unixepoch())
+  id          INTEGER PRIMARY KEY,
+  name        TEXT NOT NULL,
+  folder      TEXT NOT NULL UNIQUE,         -- C:\Users\...\shop-api
+  collapsed   INTEGER NOT NULL DEFAULT 0,   -- trạng thái đóng/mở ở menu
+  memory_file_hash  TEXT,                   -- nội dung Hub ghi ra lần cuối, để biết người dùng sửa tay
+  memory_version INTEGER NOT NULL DEFAULT 0, -- tăng mỗi khi trí nhớ dự án đổi
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
--- Agent = Model + Role + prompt, gán ở cấp Project (Project roster)
-CREATE TABLE agents_config (
-  id            INTEGER PRIMARY KEY,
-  project_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  role_id       INTEGER NOT NULL REFERENCES roles(id),
-  model_id      TEXT REFERENCES models(id),     -- NULL = role chưa gán model
-  system_prompt TEXT,                           -- NULL = dùng roles.default_prompt
-  params_json   TEXT NOT NULL DEFAULT '{"temperature":0.3}',
-  is_lead       INTEGER NOT NULL DEFAULT 0,
-  is_enabled    INTEGER NOT NULL DEFAULT 1,
-  updated_at    INTEGER NOT NULL DEFAULT (unixepoch()),
-  UNIQUE (project_id, role_id)
+-- Vai: 4 vai mặc định, vai thêm từ mẫu hoặc tự viết
+CREATE TABLE roles (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT NOT NULL UNIQUE,
+  icon        TEXT NOT NULL,                -- tên icon trong bộ icon
+  color       TEXT,                         -- token màu, vd 'arch'
+  template_id TEXT,                         -- mẫu gốc; NULL = vai tự viết
+  instructions TEXT NOT NULL,
+  edited      INTEGER NOT NULL DEFAULT 0    -- 1 = đã sửa so với mẫu
 );
 
-CREATE TABLE tasks (
-  id            INTEGER PRIMARY KEY,
-  project_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  number        INTEGER NOT NULL,               -- hiển thị T-<number>
-  title         TEXT NOT NULL,
-  status        TEXT NOT NULL DEFAULT 'todo'
-                CHECK (status IN ('todo','in_progress','waiting_user','blocked','done','failed','archived')),
-  git_branch    TEXT,
-  parent_task_id INTEGER REFERENCES tasks(id),  -- fork từ một task khác
-  current_snapshot_id INTEGER,                  -- trỏ context_snapshots.id (không FK để tránh vòng)
-  last_message_id     INTEGER,
-  unread_count  INTEGER NOT NULL DEFAULT 0,
-  pinned        INTEGER NOT NULL DEFAULT 0,
-  created_at    INTEGER NOT NULL DEFAULT (unixepoch()),
-  updated_at    INTEGER NOT NULL DEFAULT (unixepoch()),
-  UNIQUE (project_id, number)
+CREATE TABLE rooms (
+  id          INTEGER PRIMARY KEY,
+  code        TEXT NOT NULL UNIQUE,         -- phần cuối link /r/<code>
+  project_id  INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  name        TEXT NOT NULL,
+  goal        TEXT NOT NULL DEFAULT '',
+  max_members INTEGER,                      -- NULL = không giới hạn
+  mode        TEXT NOT NULL DEFAULT 'review' CHECK (mode IN ('review','auto')),
+  writer_member_id INTEGER,                 -- thành viên duy nhất được ghi file
+  status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+  closed_at   INTEGER,                      -- cho tuỳ chọn xoá phòng đã đóng sau N ngày
+  pinned      INTEGER NOT NULL DEFAULT 0,
+  last_opened_at INTEGER,                   -- cho mục Gần đây
+  summary     TEXT NOT NULL DEFAULT '',     -- Tóm tắt phòng
+  summary_upto_msg_id INTEGER,              -- tin cuối đã gộp vào tóm tắt
+  summary_version INTEGER NOT NULL DEFAULT 0,  -- tăng mỗi lần tóm tắt đổi
+  secretary_member_id INTEGER,              -- thư ký của phòng (không nói trong phòng)
+  turn_limit_per_hour INTEGER NOT NULL DEFAULT 30, -- quá thì Hub dừng và hỏi bạn
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
-CREATE INDEX idx_tasks_sidebar ON tasks(project_id, status, updated_at DESC);
-CREATE INDEX idx_tasks_attention ON tasks(status, updated_at DESC)
-  WHERE status IN ('waiting_user','in_progress');
+CREATE INDEX idx_rooms_recent ON rooms(last_opened_at DESC);
+CREATE INDEX idx_rooms_project ON rooms(project_id, status);
 
--- Override ở cấp Task (badge T trên UI)
-CREATE TABLE task_agents (
-  id               INTEGER PRIMARY KEY,
-  task_id          INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  agent_config_id  INTEGER NOT NULL REFERENCES agents_config(id) ON DELETE CASCADE,
-  role_id          INTEGER REFERENCES roles(id),  -- đổi vai vĩnh viễn trong task
-  model_id         TEXT REFERENCES models(id),
-  system_prompt    TEXT,
-  params_json      TEXT,
-  is_enabled       INTEGER NOT NULL DEFAULT 1,
-  UNIQUE (task_id, agent_config_id)
+-- Thành viên = một phiên agent trong phòng
+CREATE TABLE members (
+  id          INTEGER PRIMARY KEY,
+  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  app         TEXT NOT NULL,                -- claude_code, antigravity, gemini_cli, secretary
+  label       TEXT NOT NULL,                -- 'Claude Code 2'
+  model       TEXT,                         -- agent tự báo
+  folder      TEXT,                         -- thư mục làm việc của phiên
+  session_key TEXT NOT NULL,                -- nhận lại chỗ khi vào lại (app + thư mục + phiên)
+  role_id     INTEGER REFERENCES roles(id), -- NULL = chưa có vai
+  observer    INTEGER NOT NULL DEFAULT 0,   -- Chỉ quan sát
+  launched_by_hub INTEGER NOT NULL DEFAULT 0,
+  wake_mode   TEXT NOT NULL DEFAULT 'resume' CHECK (wake_mode IN ('resume','listen')),
+  cli_session_id TEXT,                      -- id phiên để resume (claude -p --resume)
+  pid         INTEGER,                      -- tiến trình Hub đang chạy cho lượt này, nếu có
+  status      TEXT NOT NULL DEFAULT 'waiting_role'
+              CHECK (status IN ('waiting_role','waiting','working','offline','removed')),
+  last_seen_at INTEGER,
+  read_upto_msg_id INTEGER,                 -- đã đọc tới tin nào
+  summary_seen_version INTEGER NOT NULL DEFAULT 0, -- chỉ gửi lại tóm tắt khi đã đổi
+  memory_seen_version  INTEGER NOT NULL DEFAULT 0,
+  turn_window_at INTEGER,                   -- đầu cửa sổ đếm lượt
+  turns_in_window INTEGER NOT NULL DEFAULT 0,
+  session_tokens INTEGER NOT NULL DEFAULT 0, -- ước lượng; vượt ngưỡng thì mở phiên mới
+  wake_after  INTEGER,                      -- gom tin: đánh thức sau thời điểm này
+  git_branch  TEXT,                         -- nhánh trong thư mục của phiên (worktree), Hub tự đọc
+  effort      TEXT,                         -- mức effort đã chọn khi Strix mở agent
+  joined_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+  UNIQUE (room_id, session_key)
 );
+CREATE INDEX idx_members_room ON members(room_id, status);
 
--- ===== 3. Message & tham chiếu chéo =====
 CREATE TABLE messages (
-  id              INTEGER PRIMARY KEY,           -- tăng dần = thứ tự trong task
-  task_id         INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  author_kind     TEXT NOT NULL CHECK (author_kind IN ('user','agent','system','tool')),
-  agent_config_id INTEGER REFERENCES agents_config(id),
-  role_id         INTEGER REFERENCES roles(id),  -- vai tại thời điểm nói (giữ lịch sử đổi vai)
-  model_id        TEXT REFERENCES models(id),    -- model tại thời điểm nói
-  role_is_temp    INTEGER NOT NULL DEFAULT 0,    -- đổi vai 1 lượt
-  kind            TEXT NOT NULL DEFAULT 'chat'
-                  CHECK (kind IN ('chat','handoff','role_change','model_change','snapshot','tool_call','tool_result')),
-  content         TEXT NOT NULL DEFAULT '',
-  content_json    TEXT,                          -- block có cấu trúc: diff, file, tool args
-  status          TEXT NOT NULL DEFAULT 'done'
-                  CHECK (status IN ('queued','thinking','streaming','done','error','cancelled','superseded')),
-  reply_to_id     INTEGER REFERENCES messages(id),
-  mentions_json   TEXT NOT NULL DEFAULT '[]',    -- [agent_config_id,...]
-  token_count     INTEGER,                       -- token của chính content
-  in_context      INTEGER NOT NULL DEFAULT 1,    -- 0 = user loại khỏi prompt
-  created_at      INTEGER NOT NULL DEFAULT (unixepoch()),
-  updated_at      INTEGER NOT NULL DEFAULT (unixepoch())
+  id          INTEGER PRIMARY KEY,
+  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  member_id   INTEGER REFERENCES members(id),  -- NULL = người dùng hoặc hệ thống
+  kind        TEXT NOT NULL DEFAULT 'chat'
+              CHECK (kind IN ('chat','event','handoff')),
+  role_name   TEXT,                         -- vai lúc gửi, giữ lịch sử đổi vai
+  to_role_id  INTEGER REFERENCES roles(id), -- nhắn riêng bằng @vai
+  reply_to_id INTEGER REFERENCES messages(id),
+  body        TEXT NOT NULL,
+  tokens      INTEGER,                      -- ước lượng; tin quá 1.500 bị trả lại
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
-CREATE INDEX idx_messages_task     ON messages(task_id, id);
-CREATE INDEX idx_messages_agent    ON messages(task_id, agent_config_id, id);
-CREATE INDEX idx_messages_live     ON messages(status) WHERE status IN ('queued','thinking','streaming');
+CREATE INDEX idx_messages_room ON messages(room_id, id);
 
-CREATE TABLE message_refs (                       -- trích dẫn chéo giữa agent
-  from_message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  to_message_id   INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  ref_kind        TEXT NOT NULL CHECK (ref_kind IN ('quote','reply','continues','supersedes')),
-  excerpt         TEXT,
-  PRIMARY KEY (from_message_id, to_message_id, ref_kind)
+-- Hộp thư: tin nào còn chờ giao cho thành viên nào
+CREATE TABLE inbox (
+  member_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  wake        INTEGER NOT NULL DEFAULT 1,   -- 0 = không đánh thức, chỉ đọc ở lượt sau
+  delivered_at INTEGER,
+  PRIMARY KEY (member_id, message_id)
 );
-CREATE INDEX idx_refs_to ON message_refs(to_message_id);
+CREATE INDEX idx_inbox_pending ON inbox(member_id) WHERE delivered_at IS NULL;
 
 CREATE TABLE handoffs (
-  id                INTEGER PRIMARY KEY,
-  task_id           INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  from_agent_id     INTEGER REFERENCES agents_config(id),  -- NULL = user
-  to_agent_id       INTEGER NOT NULL REFERENCES agents_config(id),
-  source_message_id INTEGER REFERENCES messages(id),
-  brief             TEXT NOT NULL,                -- yêu cầu ngắn cho agent nhận
-  status            TEXT NOT NULL DEFAULT 'proposed'
-                    CHECK (status IN ('proposed','approved','auto','rejected','completed')),
-  snapshot_id       INTEGER,                      -- snapshot dùng khi chuyển giao
-  created_at        INTEGER NOT NULL DEFAULT (unixepoch()),
-  resolved_at       INTEGER
-);
-CREATE INDEX idx_handoffs_task ON handoffs(task_id, created_at);
-
-CREATE TABLE agent_runs (                          -- mỗi lần gọi model
-  id                INTEGER PRIMARY KEY,
-  task_id           INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  message_id        INTEGER REFERENCES messages(id) ON DELETE SET NULL,
-  agent_config_id   INTEGER NOT NULL REFERENCES agents_config(id),
-  model_id          TEXT NOT NULL REFERENCES models(id),
-  snapshot_id       INTEGER,                      -- snapshot đã gửi
-  delta_from_msg_id INTEGER,                      -- delta bắt đầu từ message này
-  prompt_hash       TEXT,                         -- tận dụng prompt cache của provider
-  tokens_in         INTEGER, tokens_out INTEGER, tokens_cached INTEGER,
-  cost_usd          REAL,
-  latency_ms        INTEGER,
-  error             TEXT,
-  started_at        INTEGER NOT NULL DEFAULT (unixepoch()),
-  finished_at       INTEGER
-);
-CREATE INDEX idx_runs_task ON agent_runs(task_id, started_at DESC);
-
--- ===== 4. Shared context =====
-CREATE TABLE context_items (                       -- "facts" có cấu trúc, sửa được ở Inspector
-  id               INTEGER PRIMARY KEY,
-  project_id       INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  task_id          INTEGER REFERENCES tasks(id) ON DELETE CASCADE,  -- NULL = dùng chung cả project
-  kind             TEXT NOT NULL CHECK (kind IN ('goal','decision','constraint','file','question','note')),
-  key              TEXT,                          -- khóa logic để upsert, vd 'file:src/pay/index.ts'
-  content          TEXT NOT NULL,
-  file_path        TEXT,
-  file_hash        TEXT,                          -- phát hiện file đổi → đánh dấu stale
-  source_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
-  author_agent_id  INTEGER REFERENCES agents_config(id),
-  pinned           INTEGER NOT NULL DEFAULT 0,
-  excluded         INTEGER NOT NULL DEFAULT 0,    -- ⊘ loại khỏi prompt
-  priority         INTEGER NOT NULL DEFAULT 0,
-  token_count      INTEGER,
-  version          INTEGER NOT NULL DEFAULT 1,
-  superseded_by    INTEGER REFERENCES context_items(id),
-  created_at       INTEGER NOT NULL DEFAULT (unixepoch()),
-  updated_at       INTEGER NOT NULL DEFAULT (unixepoch())
-);
-CREATE UNIQUE INDEX uq_ctx_key ON context_items(project_id, IFNULL(task_id,0), key)
-  WHERE key IS NOT NULL AND superseded_by IS NULL;
-CREATE INDEX idx_ctx_active ON context_items(task_id, kind, priority DESC)
-  WHERE superseded_by IS NULL AND excluded = 0;
-
-CREATE TABLE context_snapshots (                   -- bản tóm tắt nén theo version
-  id                 INTEGER PRIMARY KEY,
-  task_id            INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  version            INTEGER NOT NULL,
-  parent_snapshot_id INTEGER REFERENCES context_snapshots(id),
-  summary            TEXT NOT NULL,               -- văn bản đưa vào prompt
-  summary_json       TEXT,                        -- {goal, decisions[], open_questions[], files[]}
-  diff_from_parent   TEXT,                        -- phần thay đổi so với version trước
-  covers_from_msg_id INTEGER REFERENCES messages(id),
-  covers_to_msg_id   INTEGER REFERENCES messages(id),  -- delta = messages.id > giá trị này
-  item_ids_json      TEXT NOT NULL DEFAULT '[]',  -- context_items có mặt trong snapshot
-  token_count        INTEGER NOT NULL,
-  created_by         TEXT NOT NULL CHECK (created_by IN ('auto','user','agent')),
-  summarizer_model_id TEXT REFERENCES models(id),
-  created_at         INTEGER NOT NULL DEFAULT (unixepoch()),
-  UNIQUE (task_id, version)
+  id          INTEGER PRIMARY KEY,
+  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  message_id  INTEGER NOT NULL REFERENCES messages(id),
+  from_member_id INTEGER REFERENCES members(id),
+  to_role_id  INTEGER NOT NULL REFERENCES roles(id),
+  brief       TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','approved','declined')),
+  decided_at  INTEGER
 );
 
--- ===== 5. Tìm kiếm FTS5 (external content, đồng bộ bằng trigger) =====
-CREATE VIRTUAL TABLE messages_fts USING fts5(
-  content, content='messages', content_rowid='id',
-  tokenize = 'unicode61 remove_diacritics 2'    -- tìm tiếng Việt có/không dấu
-);
-CREATE VIRTUAL TABLE context_fts USING fts5(
-  content, content='context_items', content_rowid='id',
-  tokenize = 'unicode61 remove_diacritics 2'
+-- Quyết định, ràng buộc, câu hỏi mở trong Tóm tắt phòng
+CREATE TABLE room_notes (
+  id          INTEGER PRIMARY KEY,
+  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('decision','constraint','question')),
+  text        TEXT NOT NULL,
+  member_id   INTEGER REFERENCES members(id),
+  resolved    INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
--- FTS chỉ chứa message đã chốt (done/error/cancelled): stream không ghi FTS từng chunk
+-- Yêu cầu quyền (ghi file, chạy lệnh) chờ người dùng duyệt
+CREATE TABLE approvals (
+  id          INTEGER PRIMARY KEY,
+  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  member_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  tool        TEXT NOT NULL,                -- vd Edit, Bash
+  target      TEXT NOT NULL,                -- đường dẫn file hoặc câu lệnh
+  reason      TEXT NOT NULL,                -- vì sao bị coi là nguy hiểm
+  status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','allowed','denied')),
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+  decided_at  INTEGER
+);
+CREATE INDEX idx_approvals_pending ON approvals(room_id) WHERE status = 'pending';
+
+-- Bản tin của thư ký cho người dùng, và câu trả lời khi bạn hỏi thư ký (agent không đọc)
+CREATE TABLE digests (
+  id          INTEGER PRIMARY KEY,
+  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('digest','answer')),
+  question    TEXT,                         -- câu bạn hỏi, khi kind = 'answer'
+  body        TEXT NOT NULL,
+  from_msg_id INTEGER,                      -- khoảng tin đã đọc để viết
+  upto_msg_id INTEGER,
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX idx_digests_room ON digests(room_id, id);
+
+-- Trí nhớ dự án: dùng chung cho mọi phòng của một thư mục, xuất ra .strix/context.md
+-- Agent chỉ đề xuất (proposed, remove_proposed); người dùng duyệt, hoặc chế độ Tự động duyệt khi đóng phòng
+CREATE TABLE project_memory (
+  id          INTEGER PRIMARY KEY,
+  project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('decision','constraint','fact')),
+  text        TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'proposed'
+              CHECK (status IN ('proposed','active','remove_proposed')),
+  source_room_id INTEGER REFERENCES rooms(id) ON DELETE SET NULL,      -- phòng sinh ra mục này
+  source_note_id INTEGER REFERENCES room_notes(id) ON DELETE SET NULL,
+  proposed_by INTEGER REFERENCES members(id) ON DELETE SET NULL,       -- NULL = người dùng
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
+  accepted_at INTEGER,
+  updated_at  INTEGER
+);
+CREATE INDEX idx_memory_project ON project_memory(project_id, status);
+
+-- File agent gửi vào phòng (hub_attach)
+CREATE TABLE attachments (
+  id          INTEGER PRIMARY KEY,
+  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  message_id  INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  member_id   INTEGER REFERENCES members(id) ON DELETE SET NULL,
+  path        TEXT NOT NULL,                -- tương đối với thư mục dự án, dấu '/'
+  name        TEXT NOT NULL,
+  mime        TEXT NOT NULL,
+  bytes       INTEGER NOT NULL,
+  sha256      TEXT NOT NULL,
+  note        TEXT,
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX idx_attachments_room ON attachments(room_id, id);
+
+-- Trạng thái git của thư mục dự án, Hub đọc mỗi 10 giây khi phòng hoạt động
+CREATE TABLE room_git (
+  room_id     INTEGER PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+  branch      TEXT,
+  upstream    TEXT,
+  ahead       INTEGER NOT NULL DEFAULT 0,
+  behind      INTEGER NOT NULL DEFAULT 0,
+  dirty       INTEGER NOT NULL DEFAULT 0,  -- số file đang sửa
+  repo        TEXT,                        -- owner/name từ remote origin trên GitHub
+  checked_at  INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+-- PR gắn với phòng (theo nhánh, agent nhắc tới, hoặc người dùng gắn)
+CREATE TABLE room_prs (
+  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  repo        TEXT NOT NULL,
+  number      INTEGER NOT NULL,
+  linked_by   TEXT NOT NULL CHECK (linked_by IN ('branch','agent','user')),
+  title       TEXT NOT NULL DEFAULT '',
+  url         TEXT NOT NULL DEFAULT '',
+  state       TEXT NOT NULL DEFAULT 'unknown',  -- open, draft, merged, closed, unknown
+  checks      TEXT NOT NULL DEFAULT 'none',     -- pass, fail, pending, none
+  failing     TEXT NOT NULL DEFAULT '',         -- tên các check lỗi, cách nhau dấu phẩy
+  review      TEXT NOT NULL DEFAULT '',         -- approved, changes_requested, review_required, ''
+  conflict    INTEGER NOT NULL DEFAULT 0,
+  additions   INTEGER NOT NULL DEFAULT 0,
+  deletions   INTEGER NOT NULL DEFAULT 0,
+  comments    INTEGER NOT NULL DEFAULT 0,
+  checked_at  INTEGER,
+  PRIMARY KEY (room_id, repo, number)
+);
+
+-- Token cục bộ Hub sinh khi cài, ghi sẵn vào cấu hình MCP các app
+CREATE TABLE settings (
+  key   TEXT PRIMARY KEY,                   -- 'local_token_hash', 'port', 'danger_patterns',
+                                            -- 'context_budget_tokens' (8000), 'closed_room_retention_days' (NULL = tắt),
+                                            -- 'approval_retention_days' (90), 'log_retention_days' (14), 'last_vacuum_at'
+  value TEXT NOT NULL
+);
+
+-- Tìm kiếm tiếng Việt có hoặc không dấu
+CREATE VIRTUAL TABLE messages_fts USING fts5(body, content='messages', content_rowid='id',
+  tokenize='unicode61 remove_diacritics 2');
 CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
-  UPDATE tasks SET last_message_id = new.id, updated_at = unixepoch() WHERE id = new.task_id;
+  INSERT INTO messages_fts(rowid, body) VALUES (new.id, new.body);
 END;
-CREATE TRIGGER messages_ai_fts AFTER INSERT ON messages
-WHEN new.status IN ('done','error','cancelled') BEGIN
-  INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
-END;
-CREATE TRIGGER messages_au_del AFTER UPDATE OF content, status ON messages
-WHEN old.status IN ('done','error','cancelled') BEGIN
-  INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
-END;
-CREATE TRIGGER messages_au_ins AFTER UPDATE OF content, status ON messages
-WHEN new.status IN ('done','error','cancelled') BEGIN
-  INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
-END;
-CREATE TRIGGER messages_ad AFTER DELETE ON messages
-WHEN old.status IN ('done','error','cancelled') BEGIN
-  INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, body) VALUES ('delete', old.id, old.body);
 END;
 
-CREATE TRIGGER ctx_ai AFTER INSERT ON context_items BEGIN
-  INSERT INTO context_fts(rowid, content) VALUES (new.id, new.content);
+-- hub_search: tìm trong trí nhớ dự án với cùng bộ tách từ
+CREATE VIRTUAL TABLE project_memory_fts USING fts5(text, content='project_memory', content_rowid='id',
+  tokenize='unicode61 remove_diacritics 2');
+CREATE TRIGGER project_memory_ai AFTER INSERT ON project_memory BEGIN
+  INSERT INTO project_memory_fts(rowid, text) VALUES (new.id, new.text);
 END;
-CREATE TRIGGER ctx_au AFTER UPDATE OF content ON context_items BEGIN
-  INSERT INTO context_fts(context_fts, rowid, content) VALUES ('delete', old.id, old.content);
-  INSERT INTO context_fts(rowid, content) VALUES (new.id, new.content);
+CREATE TRIGGER project_memory_ad AFTER DELETE ON project_memory BEGIN
+  INSERT INTO project_memory_fts(project_memory_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
-CREATE TRIGGER ctx_ad AFTER DELETE ON context_items BEGIN
-  INSERT INTO context_fts(context_fts, rowid, content) VALUES ('delete', old.id, old.content);
+CREATE TRIGGER project_memory_au AFTER UPDATE OF text ON project_memory BEGIN
+  INSERT INTO project_memory_fts(project_memory_fts, rowid, text) VALUES ('delete', old.id, old.text);
+  INSERT INTO project_memory_fts(rowid, text) VALUES (new.id, new.text);
 END;
-
--- ===== 6. View: cấu hình agent hiệu lực cho một task (Task override > Project) =====
-CREATE VIEW v_task_agents AS
-SELECT t.id AS task_id, ac.id AS agent_config_id,
-       COALESCE(ta.role_id, ac.role_id)                         AS role_id,
-       COALESCE(ta.model_id, ac.model_id)                       AS model_id,
-       COALESCE(ta.system_prompt, ac.system_prompt, r.default_prompt) AS system_prompt,
-       COALESCE(ta.params_json, ac.params_json)                 AS params_json,
-       CASE WHEN ta.id IS NULL THEN 'P' ELSE 'T' END            AS source,
-       ac.is_lead
-FROM tasks t
-JOIN agents_config ac ON ac.project_id = t.project_id AND ac.is_enabled = 1
-JOIN roles r ON r.id = COALESCE(
-       (SELECT role_id FROM task_agents x WHERE x.task_id = t.id AND x.agent_config_id = ac.id),
-       ac.role_id)
-LEFT JOIN task_agents ta ON ta.task_id = t.id AND ta.agent_config_id = ac.id
-WHERE COALESCE(ta.is_enabled, 1) = 1;

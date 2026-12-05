@@ -1,0 +1,78 @@
+import { useEffect, useState } from "react";
+import { hub, roleColor, type Env, type Member, type Role } from "../../lib/api";
+import { Icon } from "../../lib/icons";
+
+const STATUS: Record<string, string> = {
+  waiting_role: "Waiting for a role",
+  waiting: "Listening",
+  working: "Working",
+  offline: "Disconnected",
+  removed: "Left",
+};
+
+export default function Members(props: { members: Member[]; env: Env | null; onClose: () => void; onChanged: () => void }) {
+  const [invite, setInvite] = useState<string | null>(null);
+  const [roles, setRoles] = useState<Role[]>([]);
+  useEffect(() => { hub.roles().then(setRoles).catch(() => undefined); }, []);
+  const ROLES = roles.map((r) => r.name);
+  const [error, setError] = useState<string | null>(null);
+  const agents = props.members.filter((m) => m.app !== "secretary");
+  const branchOf = (id: number) => props.env?.members.find((m) => m.id === id)?.branch;
+
+  async function run(f: () => Promise<unknown>) {
+    setError(null);
+    try {
+      await f();
+      props.onChanged();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  return (
+    <div className="scrim" onClick={props.onClose}>
+      <div className="dialog" style={{ maxWidth: 560 }} role="dialog" aria-labelledby="mt" onClick={(e) => e.stopPropagation()}>
+        <div className="row"><h2 id="mt">Members</h2><button className="btn icon-btn" aria-label="Close" onClick={props.onClose}>{Icon.x()}</button></div>
+        {agents.length === 0 && <p className="muted">No agents yet. Use Add agent to invite one.</p>}
+        <ul className="list">
+          {agents.map((m) => (
+            <li key={m.id} className="row" style={{ alignItems: "flex-start", gap: 12 }}>
+              <span style={{ width: 8, height: 8, borderRadius: "50%", marginTop: 9, background: m.status === "offline" ? "var(--err)" : m.status === "working" ? "var(--accent)" : "var(--line)" }} />
+              <div className="grow">
+                <div><b style={{ color: roleColor(m.role) }}>{m.role ?? (m.observer ? "Observer" : "No role")}</b> <span className="muted">{m.label}</span></div>
+                <div className="small muted">
+                  {STATUS[m.status] ?? m.status}{branchOf(m.id) ? `, on ${branchOf(m.id)}` : ""}
+                  {m.launched && `, run by Strix${m.model ? `, ${m.model}` : ""}${m.effort ? `, ${m.effort}` : ""}`}
+                </div>
+              </div>
+              <select className="field" style={{ width: 140, padding: "6px 10px" }} aria-label={`Role for ${m.label}`}
+                value={m.role ?? (m.observer ? "__observer" : "")}
+                onChange={(e) => void run(() => hub.setRole(m.id, e.target.value === "__observer" ? null : e.target.value))}>
+                {!m.role && !m.observer && <option value="">Choose role</option>}
+                {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
+                <option value="__observer">Observer</option>
+              </select>
+              {m.launched ? (
+                <button className="btn icon-btn" title="Restart with a fresh session" aria-label={`Restart ${m.label}`}
+                  onClick={() => void run(() => hub.restart(m.id))}>{Icon.refresh(18)}</button>
+              ) : (
+                <button className="btn icon-btn" title="Replace with a new session" aria-label={`Replace ${m.label}`}
+                  onClick={() => void run(async () => setInvite((await hub.replace(m.id)).invite_text))}>{Icon.refresh(18)}</button>
+              )}
+              <button className="btn icon-btn" title="Remove from room" aria-label={`Remove ${m.label}`}
+                onClick={() => void run(() => hub.remove(m.id))}>{Icon.x(18)}</button>
+            </li>
+          ))}
+        </ul>
+        {invite && (
+          <div>
+            <p className="small muted">Paste this into the new session. It takes over the role; the old one leaves the room.</p>
+            <div className="snippet"><pre>{invite}</pre></div>
+            <button className="btn" onClick={() => void navigator.clipboard.writeText(invite)}>{Icon.copy(18)}Copy</button>
+          </div>
+        )}
+        {error && <p className="err small">{error}</p>}
+      </div>
+    </div>
+  );
+}

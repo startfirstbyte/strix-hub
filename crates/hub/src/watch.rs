@@ -1,0 +1,562 @@
+//! Theo dõi thư mục dự án của các phòng đang hoạt động: nhánh git, PR trên
+//! GitHub, và thay đổi file canvas.
+//!
+//! Một vòng chạy mỗi 10 giây. Git đọc bằng `git status`, PR bằng `gh` (nếu có),
+//! canvas bằng thời gian sửa file. Thay đổi PR đáng báo thành một dòng sự kiện
+//! trong phòng; thay đổi canvas chỉ tăng số phiên bản cho giao diện.
+
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Result, bail};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    git::{self, GitStatus, PrState},
+    hub::{CONTEXT_BUDGET_TOKENS, Hub, SecretaryCall, insert_event, room_id},
+    text,
+};
+
+/// Vòng theo dõi chạy mỗi chừng này.
+pub const TICK: Duration = Duration::from_secs(10);
+/// Kiểm tra PR định kỳ khi phòng hoạt động.
+pub const PR_EVERY: Duration = Duration::from_secs(120);
+/// Phòng có tin hoặc được mở trong chừng này giây là đang hoạt động.
+pub const ACTIVE_SECS: i64 = 3600;
+
+/// Lệnh git và gh tìm được trên máy.
+#[derive(Clone, Default)]
+pub struct Tools {
+    pub git: Option<PathBuf>,
+    pub gh: Option<PathBuf>,
+}
+
+impl Tools {
+    pub fn find() -> Self {
+        Self {
+            git: std::env::var_os("STRIX_GIT")
+                .map(PathBuf::from)
+                .or_else(|| git::find_program("git")),
+            gh: std::env::var_os("STRIX_GH")
+                .map(PathBuf::from)
+                .or_else(|| git::find_program("gh")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PrView {
+    pub repo: String,
+    pub number: i64,
+    pub linked_by: String,
+    pub title: String,
+    pub url: String,
+    pub state: String,
+    pub checks: String,
+    pub failing: String,
+    pub review: String,
+    pub conflict: bool,
+    pub additions: i64,
+    pub deletions: i64,
+    pub comments: i64,
+    pub checked_at: Option<i64>,
+}
+
+impl PrView {
+    fn state(&self) -> PrState {
+        PrState {
+            number: self.number,
+            title: self.title.clone(),
+            url: self.url.clone(),
+            state: self.state.clone(),
+            checks: self.checks.clone(),
+            failing: self.failing.clone(),
+            review: self.review.clone(),
+            conflict: self.conflict,
+            additions: self.additions,
+            deletions: self.deletions,
+            comments: self.comments,
+        }
+    }
+}
+
+/// Phòng đang hoạt động có thư mục dự án.
+pub struct ActiveRoom {
+    pub id: i64,
+    pub folder: PathBuf,
+}
+
+impl Hub {
+    /// Các phòng mở, có thư mục, có tin hoặc được mở trong một giờ qua.
+    pub fn active_rooms(&self) -> Result<Vec<ActiveRoom>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT r.id, p.folder FROM rooms r JOIN projects p ON p.id = r.project_id
+             WHERE r.status = 'open' AND (
+               COALESCE(r.last_opened_at, 0) > unixepoch() - ?1
+               OR r.created_at > unixepoch() - ?1
+               OR EXISTS(SELECT 1 FROM messages m WHERE m.room_id = r.id AND m.created_at > unixepoch() - ?1))",
+        )?;
+        let rows = stmt
+            .query_map([ACTIVE_SECS], |r| {
+                Ok(ActiveRoom {
+                    id: r.get(0)?,
+                    folder: PathBuf::from(r.get::<_, String>(1)?),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Thư mục riêng của các agent (worktree), khác thư mục dự án.
+    fn member_folders(&self, room: i64, project: &Path) -> Result<Vec<(i64, PathBuf)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, folder FROM members WHERE room_id = ?1 AND status != 'removed' AND folder IS NOT NULL AND folder != ''",
+        )?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map([room], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, f)| (id, PathBuf::from(f)))
+            .filter(|(_, f)| f.is_dir() && !same_dir(f, project))
+            .collect())
+    }
+
+    /// Lưu trạng thái git. Trả về true nếu nhánh đổi hoặc vừa push (cần xem lại PR).
+    pub fn save_git(&self, room: i64, s: &GitStatus, repo: Option<&str>) -> Result<bool> {
+        let conn = self.conn();
+        let old: Option<(Option<String>, i64, Option<String>)> = conn
+            .query_row(
+                "SELECT branch, ahead, repo FROM room_git WHERE room_id = ?1",
+                [room],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        conn.execute(
+            "INSERT INTO room_git(room_id, branch, upstream, ahead, behind, dirty, repo, checked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch())
+             ON CONFLICT(room_id) DO UPDATE SET branch=excluded.branch, upstream=excluded.upstream,
+               ahead=excluded.ahead, behind=excluded.behind, dirty=excluded.dirty,
+               repo=COALESCE(excluded.repo, room_git.repo), checked_at=excluded.checked_at",
+            params![room, s.branch, s.upstream, s.ahead, s.behind, s.dirty, repo],
+        )?;
+        Ok(match old {
+            None => true,
+            Some((branch, ahead, old_repo)) => {
+                branch != s.branch || s.ahead < ahead || (old_repo.is_none() && repo.is_some())
+            }
+        })
+    }
+
+    fn set_member_branch(&self, member: i64, branch: Option<&str>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE members SET git_branch = ?2 WHERE id = ?1",
+            params![member, branch],
+        )?;
+        Ok(())
+    }
+
+    /// Repo GitHub và nhánh của phòng, nếu đã biết.
+    fn room_repo(&self, room: i64) -> Result<(Option<String>, Option<String>)> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT repo, branch FROM room_git WHERE room_id = ?1",
+                [room],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((None, None)))
+    }
+
+    /// Gắn PR vào phòng. Trả về true nếu là PR mới với phòng.
+    pub fn link_pr(&self, room: i64, repo: &str, number: i64, by: &str) -> Result<bool> {
+        if number <= 0 || !repo.contains('/') {
+            bail!("PR cần repo dạng owner/name và số PR");
+        }
+        let n = self.conn().execute(
+            "INSERT OR IGNORE INTO room_prs(room_id, repo, number, linked_by) VALUES (?1, ?2, ?3, ?4)",
+            params![room, repo, number, by],
+        )?;
+        if n > 0 {
+            self.kick_git(room);
+        }
+        Ok(n > 0)
+    }
+
+    /// Gắn các PR được nhắc trong tin (link GitHub hoặc `PR #n`).
+    pub fn link_prs_from_text(&self, room: i64, body: &str, by: &str) -> Result<()> {
+        let refs = text::pr_refs(body);
+        if refs.is_empty() {
+            return Ok(());
+        }
+        let (room_repo, _) = self.room_repo(room)?;
+        for (repo, n) in refs {
+            if let Some(repo) = repo.or_else(|| room_repo.clone()) {
+                self.link_pr(room, &repo, n, by)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Người dùng gắn PR bằng số (repo của phòng) hoặc link.
+    pub fn link_pr_user(&self, code: &str, pr: &str) -> Result<String> {
+        let rid = room_id(&self.conn(), code)?;
+        let pr = pr.trim();
+        let (repo, n) = match text::pr_refs(pr).into_iter().next() {
+            Some(r) => r,
+            None => (None, pr.trim_start_matches('#').parse().unwrap_or(0)),
+        };
+        let repo = match repo.or(self.room_repo(rid)?.0) {
+            Some(r) => r,
+            None => bail!("chưa biết repo GitHub của phòng; gắn bằng link PR đầy đủ"),
+        };
+        self.link_pr(rid, &repo, n, "user")?;
+        Ok(format!("{repo}#{n}"))
+    }
+
+    pub fn room_prs(&self, room: i64) -> Result<Vec<PrView>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT repo, number, linked_by, title, url, state, checks, failing, review, conflict, additions, deletions, comments, checked_at
+             FROM room_prs WHERE room_id = ?1 ORDER BY state IN ('merged','closed'), number DESC",
+        )?;
+        let rows = stmt
+            .query_map([room], |r| {
+                Ok(PrView {
+                    repo: r.get(0)?,
+                    number: r.get(1)?,
+                    linked_by: r.get(2)?,
+                    title: r.get(3)?,
+                    url: r.get(4)?,
+                    state: r.get(5)?,
+                    checks: r.get(6)?,
+                    failing: r.get(7)?,
+                    review: r.get(8)?,
+                    conflict: r.get::<_, i64>(9)? != 0,
+                    additions: r.get(10)?,
+                    deletions: r.get(11)?,
+                    comments: r.get(12)?,
+                    checked_at: r.get(13)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Lưu trạng thái PR mới đọc; ghi một dòng sự kiện nếu có thay đổi đáng báo.
+    pub fn save_pr(
+        &self,
+        room: i64,
+        repo: &str,
+        p: &PrState,
+        linked_by: &str,
+    ) -> Result<Option<String>> {
+        let old = self
+            .room_prs(room)?
+            .into_iter()
+            .find(|v| v.repo == repo && v.number == p.number);
+        // PR gắn sẵn nhưng chưa đọc lần nào thì coi như mới.
+        let old_state = old
+            .as_ref()
+            .filter(|v| v.checked_at.is_some())
+            .map(PrView::state);
+        let change = git::pr_change(old_state.as_ref(), p);
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO room_prs(room_id, repo, number, linked_by, title, url, state, checks, failing, review, conflict, additions, deletions, comments, checked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, unixepoch())
+             ON CONFLICT(room_id, repo, number) DO UPDATE SET title=excluded.title, url=excluded.url, state=excluded.state,
+               checks=excluded.checks, failing=excluded.failing, review=excluded.review, conflict=excluded.conflict,
+               additions=excluded.additions, deletions=excluded.deletions, comments=excluded.comments, checked_at=excluded.checked_at",
+            params![room, repo, p.number, linked_by, p.title, p.url, p.state, p.checks, p.failing, p.review,
+                p.conflict as i64, p.additions, p.deletions, p.comments],
+        )?;
+        if let Some(text) = &change {
+            insert_event(&conn, room, text)?;
+            drop(conn);
+            self.call_secretary(SecretaryCall::Later(room));
+        }
+        Ok(change)
+    }
+
+    /// Yêu cầu kiểm tra git và PR của phòng ở vòng tới, không chờ 2 phút.
+    pub fn kick_git(&self, room: i64) {
+        self.git_kicked.lock().expect("git kicked").insert(room);
+        self.git_kick.notify_one();
+    }
+
+    /// Số phiên bản canvas của phòng (tăng khi file trong `canvas/` đổi).
+    pub fn canvas_version(&self, room: i64) -> i64 {
+        self.canvas
+            .lock()
+            .expect("canvas")
+            .get(&room)
+            .map(|v| v.1)
+            .unwrap_or(0)
+    }
+
+    fn note_canvas(&self, room: i64, fingerprint: u64) {
+        let mut map = self.canvas.lock().expect("canvas");
+        let e = map.entry(room).or_insert((fingerprint, 0));
+        if e.0 != fingerprint {
+            *e = (fingerprint, e.1 + 1);
+        }
+    }
+
+    /// Ước lượng phần cố định của gói bối cảnh (tóm tắt, ghi chú mở, trí nhớ dự án, hướng dẫn vai).
+    fn context_estimate(&self, room: i64) -> Result<usize> {
+        let conn = self.conn();
+        let mut parts: Vec<String> = vec![];
+        parts.push(conn.query_row(
+            "SELECT goal || ' ' || summary FROM rooms WHERE id=?1",
+            [room],
+            |r| r.get(0),
+        )?);
+        for sql in [
+            "SELECT text FROM room_notes WHERE room_id = ?1 AND resolved = 0",
+            "SELECT pm.text FROM project_memory pm JOIN rooms r ON r.project_id = pm.project_id WHERE r.id = ?1 AND pm.status = 'active'",
+            "SELECT DISTINCT ro.instructions FROM members m JOIN roles ro ON ro.id = m.role_id WHERE m.room_id = ?1 AND m.status != 'removed'",
+        ] {
+            let mut stmt = conn.prepare(sql)?;
+            let rows: Vec<String> = stmt
+                .query_map([room], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            parts.extend(rows);
+        }
+        Ok(parts.iter().map(|p| text::estimate_tokens(p)).sum())
+    }
+
+    /// Toàn bộ thông tin cho popover Environment and changes.
+    pub fn environment(&self, code: &str) -> Result<Value> {
+        let info = self.room_info(code)?;
+        let rid = info.id;
+        let git: Option<Value> = self
+            .conn()
+            .query_row(
+                "SELECT branch, upstream, ahead, behind, dirty, repo, checked_at FROM room_git WHERE room_id=?1",
+                [rid],
+                |r| {
+                    Ok(json!({
+                        "branch": r.get::<_, Option<String>>(0)?,
+                        "upstream": r.get::<_, Option<String>>(1)?,
+                        "ahead": r.get::<_, i64>(2)?,
+                        "behind": r.get::<_, i64>(3)?,
+                        "dirty": r.get::<_, i64>(4)?,
+                        "repo": r.get::<_, Option<String>>(5)?,
+                        "checked_at": r.get::<_, i64>(6)?,
+                    }))
+                },
+            )
+            .optional()?;
+        let members: Vec<Value> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT m.id, m.label, ro.name, m.status, m.folder, m.git_branch, m.app FROM members m
+                 LEFT JOIN roles ro ON ro.id = m.role_id WHERE m.room_id = ?1 AND m.status != 'removed' ORDER BY m.id",
+            )?;
+            stmt.query_map([rid], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "label": r.get::<_, String>(1)?,
+                    "role": r.get::<_, Option<String>>(2)?,
+                    "status": r.get::<_, String>(3)?,
+                    "folder": r.get::<_, Option<String>>(4)?,
+                    "branch": r.get::<_, Option<String>>(5)?,
+                    "app": r.get::<_, String>(6)?,
+                }))
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        let agents: Vec<&Value> = members.iter().filter(|m| m["app"] != "secretary").collect();
+        let connected = agents
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m["status"].as_str(),
+                    Some("waiting" | "working" | "waiting_role")
+                )
+            })
+            .count();
+        let secretary = members.iter().any(|m| m["app"] == "secretary");
+        let memory: i64 = self.conn().query_row(
+            "SELECT count(*) FROM project_memory pm JOIN rooms r ON r.project_id = pm.project_id WHERE r.id = ?1 AND pm.status = 'active'",
+            [rid],
+            |r| r.get(0),
+        )?;
+        Ok(json!({
+            "room": info.code,
+            "project": info.project,
+            "folder": info.folder,
+            "git": git,
+            "members": members,
+            "agents": agents.len(),
+            "agents_connected": connected,
+            "secretary": secretary,
+            "memory_items": memory,
+            "context": {"used": self.context_estimate(rid)?, "budget": CONTEXT_BUDGET_TOKENS},
+            "prs": self.room_prs(rid)?,
+            "canvas_version": self.canvas_version(rid),
+        }))
+    }
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// Dấu vân tay của `canvas/`: tên, cỡ, thời gian sửa của các file .html.
+pub fn canvas_fingerprint(folder: &Path) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (page, files) in crate::files::canvas_pages(folder) {
+        page.hash(&mut h);
+        for f in files {
+            f.file.hash(&mut h);
+            f.bytes.hash(&mut h);
+            f.modified.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Kiểm tra một phòng: git của thư mục dự án và của từng agent, PR nếu tới hạn, canvas.
+pub async fn check_room(
+    hub: &Hub,
+    tools: &Tools,
+    room: &ActiveRoom,
+    force_prs: bool,
+) -> Result<bool> {
+    let folder = room.folder.clone();
+    let fp = tokio::task::spawn_blocking({
+        let f = folder.clone();
+        move || canvas_fingerprint(&f)
+    })
+    .await?;
+    hub.note_canvas(room.id, fp);
+
+    let Some(gitp) = &tools.git else {
+        return Ok(false);
+    };
+    let Some(status) = git::status(gitp, &folder).await else {
+        return Ok(false);
+    };
+    let (known_repo, _) = hub.room_repo(room.id)?;
+    let repo = match known_repo {
+        Some(r) => Some(r),
+        None => git::github_repo(gitp, &folder).await,
+    };
+    let moved = hub.save_git(room.id, &status, repo.as_deref())?;
+    for (member, dir) in hub.member_folders(room.id, &folder)? {
+        let b = git::status(gitp, &dir).await.and_then(|s| s.branch);
+        hub.set_member_branch(member, b.as_deref())?;
+    }
+
+    let (Some(gh), Some(repo)) = (&tools.gh, repo) else {
+        return Ok(false);
+    };
+    if !(force_prs || moved) {
+        return Ok(false);
+    }
+    let mut seen: Vec<i64> = vec![];
+    if let Some(branch) = &status.branch {
+        for p in git::prs_for_branch(gh, &folder, &repo, branch).await? {
+            seen.push(p.number);
+            hub.save_pr(room.id, &repo, &p, "branch")?;
+        }
+    }
+    for v in hub.room_prs(room.id)? {
+        // PR đã đóng hay merge thì không hỏi lại.
+        if seen.contains(&v.number)
+            || (v.checked_at.is_some() && matches!(v.state.as_str(), "merged" | "closed"))
+        {
+            continue;
+        }
+        match git::pr(gh, &folder, &v.repo, v.number).await {
+            Ok(p) => {
+                hub.save_pr(room.id, &v.repo, &p, &v.linked_by)?;
+            }
+            Err(e) => tracing::debug!("đọc PR {}#{}: {e}", v.repo, v.number),
+        }
+    }
+    Ok(true)
+}
+
+/// Làm mới ngay một phòng (lệnh `strix env --refresh`, nút làm mới).
+///
+/// Git vẫn được lưu khi đọc PR lỗi (chưa đăng nhập `gh`, mất mạng); lỗi đó được
+/// trả về như một cảnh báo thay vì làm hỏng cả lần làm mới.
+pub async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result<Option<String>> {
+    let info = hub.room_info(code)?;
+    let Some(folder) = info.folder else {
+        bail!("phòng chưa có thư mục dự án");
+    };
+    let room = ActiveRoom {
+        id: info.id,
+        folder: PathBuf::from(folder),
+    };
+    Ok(check_room(hub, tools, &room, true)
+        .await
+        .err()
+        .map(|e| e.to_string()))
+}
+
+/// Vòng theo dõi chạy nền tới khi `ct` bị huỷ.
+pub async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
+    if tools.git.is_none() {
+        tracing::warn!("không tìm thấy lệnh git; bỏ qua theo dõi nhánh và PR");
+    } else if tools.gh.is_none() {
+        tracing::info!("không tìm thấy lệnh gh; bỏ qua trạng thái PR");
+    }
+    let mut last_pr: HashMap<i64, Instant> = HashMap::new();
+    let mut warned: HashMap<i64, String> = HashMap::new();
+    loop {
+        let rooms = match hub.active_rooms() {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("đọc phòng đang hoạt động: {e}");
+                vec![]
+            }
+        };
+        let kicked: Vec<i64> = hub.git_kicked.lock().expect("git kicked").drain().collect();
+        for room in &rooms {
+            let due = last_pr
+                .get(&room.id)
+                .is_none_or(|t| t.elapsed() >= PR_EVERY);
+            let force = due || kicked.contains(&room.id);
+            match check_room(&hub, &tools, room, force).await {
+                Ok(checked) => {
+                    if checked {
+                        last_pr.insert(room.id, Instant::now());
+                    }
+                    warned.remove(&room.id);
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if warned.get(&room.id) != Some(&msg) {
+                        tracing::warn!("theo dõi phòng {}: {msg}", room.id);
+                        warned.insert(room.id, msg);
+                    }
+                    last_pr.insert(room.id, Instant::now());
+                }
+            }
+        }
+        tokio::select! {
+            _ = ct.cancelled() => break,
+            _ = tokio::time::sleep(TICK) => {}
+            _ = hub.git_kick.notified() => {}
+        }
+    }
+}
