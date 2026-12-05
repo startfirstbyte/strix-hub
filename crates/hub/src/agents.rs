@@ -424,6 +424,13 @@ impl Hub {
 
     pub fn agent_job(&self, member_id: i64) -> Result<Option<AgentJob>> {
         let conn = self.conn();
+        // Agent Gemini CLI cũ chạy tiếp bằng agy: id phiên và model của Gemini CLI
+        // không dùng được với agy, nên chuyển hẳn sang antigravity và bỏ hai giá trị đó.
+        conn.execute(
+            "UPDATE members SET app = 'antigravity', cli_session_id = NULL, model = NULL
+             WHERE id = ?1 AND app = 'gemini_cli' AND launched_by_hub = 1",
+            [member_id],
+        )?;
         conn.query_row(
             "SELECT m.id, r.code, m.session_key, m.label, ro.name, m.app, m.model, m.effort, m.cli_session_id, m.folder, r.mode, m.status
              FROM members m JOIN rooms r ON r.id = m.room_id LEFT JOIN roles ro ON ro.id = m.role_id
@@ -1096,7 +1103,7 @@ mod tests {
         // Giả lập bản ghi cũ lưu app = 'gemini_cli' trong strix.db.
         hub.conn()
             .execute(
-                "UPDATE members SET app = 'gemini_cli', cli_session_id = 'old-g-sess' WHERE id = ?1",
+                "UPDATE members SET app = 'gemini_cli', cli_session_id = 'old-g-sess', model = 'pro' WHERE id = ?1",
                 [legacy_id],
             )
             .unwrap();
@@ -1110,9 +1117,28 @@ mod tests {
         assert_eq!(agy_job.provider, Provider::Antigravity);
         assert_eq!(agy_job.session, None);
 
+        // Phiên và model của Gemini CLI không được đưa sang agy.
         let legacy_job = hub.agent_job(legacy_id).unwrap().unwrap();
         assert_eq!(legacy_job.provider, Provider::Antigravity);
-        assert_eq!(legacy_job.session.as_deref(), Some("old-g-sess"));
+        assert_eq!(legacy_job.session, None);
+        assert_eq!(legacy_job.model, None);
+        let app: String = hub
+            .conn()
+            .query_row("SELECT app FROM members WHERE id = ?1", [legacy_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(app, "antigravity");
+
+        // Sau khi chuyển, id phiên agy mới được giữ cho các lượt sau.
+        hub.conn()
+            .execute(
+                "UPDATE members SET cli_session_id = 'agy-conv' WHERE id = ?1",
+                [legacy_id],
+            )
+            .unwrap();
+        assert_eq!(
+            hub.agent_job(legacy_id).unwrap().unwrap().session.as_deref(),
+            Some("agy-conv")
+        );
 
         hub.restart_agent(legacy_id).unwrap();
         assert_eq!(hub.agent_job(legacy_id).unwrap().unwrap().session, None);
