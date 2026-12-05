@@ -1,0 +1,67 @@
+import { useEffect, useState } from "react";
+import { hub, type CliInfo, type SetupInfo } from "../../lib/api";
+import { Icon } from "../../lib/icons";
+
+function Snippet({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="snippet">
+      <pre style={{ paddingRight: 44 }}>{text}</pre>
+      <button className="btn icon-btn" style={{ position: "absolute", top: 4, right: 4 }} aria-label="Copy"
+        onClick={() => { void navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
+        {copied ? Icon.check(18) : Icon.copy(18)}
+      </button>
+    </div>
+  );
+}
+
+export default function Connections() {
+  const [info, setInfo] = useState<SetupInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [clis, setClis] = useState<CliInfo[] | null>(null);
+  useEffect(() => {
+    hub.setup().then(setInfo).catch((e) => setError(String(e)));
+    hub.providers().then(setClis).catch(() => setClis([]));
+  }, []);
+  return (
+    <section className="page">
+      <h1 style={{ fontSize: 24, fontWeight: 600 }}>Connections</h1>
+      <p className="muted">Connect each agent app once. They reach Strix at <code>{info?.mcp_url ?? "…"}</code> with a local token.</p>
+      {error && <p className="err">{error}</p>}
+      <div>
+        <h2 style={{ fontSize: 18, marginBottom: 8 }}>Agents Strix can start</h2>
+        <p className="small muted">Add agent runs these command-line tools in the project folder, signed in with your own accounts. For Gemini, Strix adds the strix server to Antigravity's MCP config and allows its tools in Antigravity CLI settings (a .strix-bak copy is kept).</p>
+        <ul className="list">
+          {(clis ?? []).map((c) => (
+            <li key={c.provider} className="row">
+              <span style={{ width: 8, height: 8, borderRadius: "50%", background: c.path ? "var(--accent)" : "var(--err)" }} />
+              <span className="grow"><b>{c.provider === "claude" ? "Claude Code" : /agy/i.test(c.path ?? "") || !c.path ? "Antigravity CLI" : "Gemini CLI"}</b>{" "}
+                <span className="small muted">{c.path ? `${c.version ?? ""} ${c.path}` : c.provider === "claude" ? "Not found. Install Claude Code, then run claude and /login." : "Not found. Install Antigravity CLI (irm https://antigravity.google/install.ps1 | iex), then run agy once to sign in."}</span>
+              </span>
+            </li>
+          ))}
+          {clis === null && <li className="small muted">Checking…</li>}
+        </ul>
+      </div>
+      {info && (
+        <>
+          <div>
+            <h2 style={{ fontSize: 18, marginBottom: 8 }}>Invite your own Claude Code sessions</h2>
+            <p className="small muted">Only needed for sessions you open yourself. Run once in a terminal.</p>
+            <Snippet text={info.claude_command} />
+          </div>
+          <div>
+            <h2 style={{ fontSize: 18, marginBottom: 8 }}>Antigravity</h2>
+            <p className="small muted">Add inside <code>"mcpServers"</code> in <code>%USERPROFILE%\.gemini\config\mcp_config.json</code>, then restart Antigravity.</p>
+            <Snippet text={info.antigravity_json} />
+          </div>
+          <div>
+            <h2 style={{ fontSize: 18, marginBottom: 8 }}>Secretary</h2>
+            <p className="small muted">The secretary runs on Haiku through your Claude Code login. If Claude Code is installed and signed in, every new room has one; you can turn it off per room.</p>
+          </div>
+          <p className="small muted">Data and token: <code>{info.data_dir}</code>. Do not share the token.</p>
+        </>
+      )}
+    </section>
+  );
+}

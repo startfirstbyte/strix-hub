@@ -1,0 +1,376 @@
+//! API quản lý cho người dùng (giao diện Tauri sẽ gọi qua lệnh nội bộ; tạm thời
+//! dùng qua HTTP và lệnh `strix` trong terminal).
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::hub::Hub;
+
+pub fn router(hub: Arc<Hub>) -> Router {
+    Router::new()
+        .route("/rooms", get(list_rooms).post(create_room))
+        .route("/rooms/{code}", get(room))
+        .route("/rooms/{code}/messages", get(messages).post(say))
+        .route("/rooms/{code}/writer", post(set_writer))
+        .route("/rooms/{code}/digests", get(digests))
+        .route("/rooms/{code}/ask", post(ask))
+        .route("/rooms/{code}/env", get(env))
+        .route("/rooms/{code}/memo", get(memo))
+        .route("/rooms/{code}/env/refresh", post(refresh_env))
+        .route("/rooms/{code}/prs", post(link_pr))
+        .route("/rooms/{code}/secretary", post(set_secretary))
+        .route("/rooms/{code}/files", get(files))
+        .route("/files/{id}", get(file_content))
+        .route("/rooms/{code}/canvas", get(canvas))
+        .route("/rooms/{code}/canvas/comments", post(canvas_comment))
+        .route("/rooms/{code}/canvas/{page}/{file}", get(canvas_file))
+        .route("/rooms/{code}/agents", post(launch_agent))
+        .route("/providers", get(providers))
+        .route("/roles", get(roles).post(create_role))
+        .route("/roles/{id}", post(update_role))
+        .route("/members/{id}/restart", post(restart_agent))
+        .route("/members/{id}/role", post(assign_role))
+        .route("/members/{id}/remove", post(remove_member))
+        .route("/members/{id}/replace", post(replace_member))
+        .route("/handoffs/{id}", post(decide_handoff))
+        .route("/memory/{id}", post(decide_memory))
+        .with_state(hub)
+}
+
+struct ApiError(anyhow::Error);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": self.0.to_string()})),
+        )
+            .into_response()
+    }
+}
+
+impl<E: Into<anyhow::Error>> From<E> for ApiError {
+    fn from(e: E) -> Self {
+        Self(e.into())
+    }
+}
+
+type ApiResult = Result<Json<serde_json::Value>, ApiError>;
+
+#[derive(Deserialize)]
+struct NewRoom {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    goal: String,
+    folder: Option<String>,
+    #[serde(default = "review")]
+    mode: String,
+}
+
+fn review() -> String {
+    "review".into()
+}
+
+async fn create_room(State(h): State<Arc<Hub>>, Json(r): Json<NewRoom>) -> ApiResult {
+    Ok(Json(json!(h.create_room(
+        &r.name,
+        &r.goal,
+        r.folder.as_deref(),
+        &r.mode
+    )?)))
+}
+
+async fn list_rooms(State(h): State<Arc<Hub>>) -> ApiResult {
+    Ok(Json(json!(h.list_rooms()?)))
+}
+
+async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(json!({
+        "room": h.room_info(&code)?,
+        "members": h.members(&code)?,
+        "handoffs": h.handoffs(&code)?,
+    })))
+}
+
+#[derive(Deserialize)]
+struct After {
+    #[serde(default)]
+    after: i64,
+}
+
+async fn messages(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Query(a): Query<After>,
+) -> ApiResult {
+    Ok(Json(json!(h.messages(&code, a.after)?)))
+}
+
+#[derive(Deserialize)]
+struct Say {
+    text: String,
+}
+
+/// Ô nhắn của người dùng: không gọi `@vai` thì gửi cho thư ký, có thì gửi vào phòng.
+async fn say(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<Say>) -> ApiResult {
+    let (to, id) = h.user_message(&code, &s.text)?;
+    Ok(Json(json!({"to": to, "id": id})))
+}
+
+#[derive(Deserialize)]
+struct Writer {
+    member_id: i64,
+}
+
+async fn set_writer(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(w): Json<Writer>,
+) -> ApiResult {
+    h.set_writer(&code, w.member_id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn digests(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(json!(h.digests(&code)?)))
+}
+
+#[derive(Deserialize)]
+struct Role {
+    /// Tên vai; bỏ trống = Chỉ quan sát
+    role: Option<String>,
+}
+
+async fn assign_role(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(r): Json<Role>,
+) -> ApiResult {
+    h.assign_role(id, r.role.as_deref())?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    approve: bool,
+}
+
+async fn decide_handoff(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(d): Json<Decision>,
+) -> ApiResult {
+    h.decide_handoff(id, d.approve)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn decide_memory(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(d): Json<Decision>,
+) -> ApiResult {
+    h.decide_memory(id, d.approve)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn ask(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<Say>) -> ApiResult {
+    Ok(Json(json!({"id": h.ask(&code, &s.text)?})))
+}
+
+async fn remove_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    h.remove_member(id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn replace_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    Ok(Json(json!({"invite_text": h.replacement_invite(id)?})))
+}
+
+async fn env(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(h.environment(&code)?))
+}
+
+/// Đọc lại git và PR ngay (nút làm mới).
+async fn refresh_env(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    let warning = crate::watch::refresh_room(&h, &crate::watch::Tools::find(), &code).await?;
+    let mut env = h.environment(&code)?;
+    env["warning"] = json!(warning);
+    Ok(Json(env))
+}
+
+#[derive(Deserialize)]
+struct LinkPr {
+    /// Số PR (repo của phòng) hoặc link PR GitHub
+    pr: String,
+}
+
+async fn link_pr(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(l): Json<LinkPr>,
+) -> ApiResult {
+    Ok(Json(json!({"linked": h.link_pr_user(&code, &l.pr)?})))
+}
+
+#[derive(Deserialize)]
+struct OnOff {
+    on: bool,
+}
+
+async fn set_secretary(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(o): Json<OnOff>,
+) -> ApiResult {
+    h.set_secretary(&code, o.on)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn files(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(json!(h.attachments(&code)?)))
+}
+
+/// Header cho nội dung do agent viết: không cho chạy cùng origin, không đoán loại.
+pub const SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:";
+
+async fn file_content(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let (name, mime, bytes) = h.attachment_content(id)?;
+    let disposition = format!(
+        "inline; filename=\"{}\"",
+        name.replace(['"', '\\', '\r', '\n'], "_")
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+            (header::CONTENT_SECURITY_POLICY, SANDBOX_CSP.into()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn canvas(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(h.canvas(&code)?))
+}
+
+async fn canvas_file(
+    State(h): State<Arc<Hub>>,
+    Path((code, page, file)): Path<(String, String, String)>,
+) -> Result<Response, ApiError> {
+    let bytes = h.canvas_file(&code, &page, &file)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, SANDBOX_CSP),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct CanvasComment {
+    page: String,
+    file: String,
+    selector: Option<String>,
+    text: String,
+    /// Vai nhận comment; mặc định Designer
+    role: Option<String>,
+}
+
+async fn canvas_comment(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(c): Json<CanvasComment>,
+) -> ApiResult {
+    let id = h.canvas_comment(
+        &code,
+        &c.page,
+        &c.file,
+        c.selector.as_deref(),
+        &c.text,
+        c.role.as_deref(),
+    )?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn memo(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(h.memo(&code)?))
+}
+
+#[derive(Deserialize)]
+struct LaunchAgent {
+    provider: String,
+    role: String,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+async fn launch_agent(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(a): Json<LaunchAgent>,
+) -> ApiResult {
+    let p = crate::agents::Provider::parse(&a.provider)?;
+    let id = h.launch_agent(&code, p, &a.role, a.model.as_deref(), a.effort.as_deref())?;
+    Ok(Json(json!({"id": id})))
+}
+
+/// CLI của Claude và Gemini trên máy: đường dẫn, phiên bản, model gợi ý.
+async fn providers() -> ApiResult {
+    use crate::agents::{Provider, cli_info};
+    let (c, g) = tokio::join!(cli_info(Provider::Claude), cli_info(Provider::Gemini));
+    Ok(Json(json!([c, g])))
+}
+
+async fn roles(State(h): State<Arc<Hub>>) -> ApiResult {
+    Ok(Json(json!(h.roles()?)))
+}
+
+#[derive(Deserialize)]
+struct NewRole {
+    name: String,
+    instructions: String,
+}
+
+async fn create_role(State(h): State<Arc<Hub>>, Json(r): Json<NewRole>) -> ApiResult {
+    Ok(Json(
+        json!({"id": h.create_role(&r.name, &r.instructions)?}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct RoleText {
+    instructions: String,
+}
+
+async fn update_role(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(r): Json<RoleText>,
+) -> ApiResult {
+    h.update_role(id, &r.instructions)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn restart_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    h.restart_agent(id)?;
+    Ok(Json(json!({"ok": true})))
+}
