@@ -1,11 +1,11 @@
-//! Agent do Strix tự mở: Claude Code (`claude -p`), hoặc Gemini qua Antigravity CLI (`agy -p`,
-//! ưu tiên) hay Gemini CLI cũ (`gemini -p`)
+//! Agent do Strix tự mở: Claude Code (`claude -p`) hoặc Antigravity CLI (`agy -p`)
 //! chạy nền trong thư mục dự án, mỗi lượt một tiến trình, nối lại phiên cũ.
 //!
 //! Agent không giữ tiến trình giữa các lượt (không tốn RAM khi rảnh). Khi agent có
 //! tin đánh thức trong hộp thư, vòng chạy mở một lượt: agent gọi `hub_read`, làm
 //! việc của vai, báo bằng `hub_post`, rồi thoát. Phiên được nối lại bằng
-//! `--resume` nên agent nhớ những gì đã làm.
+//! `--resume` (Claude Code) hoặc `--conversation` (Antigravity) nên agent nhớ
+//! những gì đã làm.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -38,30 +38,29 @@ pub const TICK: Duration = Duration::from_secs(2);
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Claude,
-    Gemini,
+    Antigravity,
 }
 
 impl Provider {
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude_code" => Ok(Self::Claude),
-            "gemini" | "gemini_cli" => Ok(Self::Gemini),
-            _ => bail!("nhà cung cấp phải là claude hoặc gemini"),
+            "antigravity" | "agy" | "gemini" | "gemini_cli" => Ok(Self::Antigravity),
+            _ => bail!("nhà cung cấp phải là claude hoặc antigravity"),
         }
     }
 
     pub fn app(self) -> &'static str {
         match self {
             Self::Claude => "claude_code",
-            Self::Gemini => "gemini_cli",
+            Self::Antigravity => "antigravity",
         }
     }
 
     /// Mức effort hợp lệ của nhà cung cấp.
     pub fn efforts(self) -> &'static [&'static str] {
         match self {
-            Self::Claude => &["low", "medium", "high", "xhigh", "max"],
-            Self::Gemini => &["low", "medium", "high"],
+            Self::Claude | Self::Antigravity => &["low", "medium", "high", "xhigh", "max"],
         }
     }
 }
@@ -70,7 +69,7 @@ impl Provider {
 pub fn default_models(p: Provider) -> Vec<&'static str> {
     match p {
         Provider::Claude => vec!["sonnet", "opus", "haiku", "fable"],
-        Provider::Gemini => vec!["default"],
+        Provider::Antigravity => vec!["default"],
     }
 }
 
@@ -84,7 +83,8 @@ pub struct CliInfo {
 }
 
 /// Tìm Antigravity CLI `agy`: biến `STRIX_AGY_CMD`, PATH, rồi chỗ bộ cài đặt nó
-/// (`%LOCALAPPDATA%\\Antigravity` trên Windows, `~/.local/bin` trên Linux, macOS).
+/// (`%LOCALAPPDATA%\agy`, `%LOCALAPPDATA%\Antigravity`, `%LOCALAPPDATA%\Programs\Antigravity IDE\bin`
+/// trên Windows; `~/.gemini/antigravity/bin`, `~/.local/bin` trên mọi hệ điều hành).
 pub fn find_agy() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("STRIX_AGY_CMD") {
         return Some(PathBuf::from(p));
@@ -98,22 +98,19 @@ pub fn find_agy() -> Option<PathBuf> {
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     if let Some(d) = dirs::data_local_dir() {
+        dirs.push(d.join("agy"));
+        dirs.push(d.join("agy").join("bin"));
         dirs.push(d.join("Antigravity"));
         dirs.push(d.join("Antigravity").join("bin"));
+        dirs.push(d.join("Programs").join("Antigravity IDE").join("bin"));
     }
     if let Some(h) = dirs::home_dir() {
+        dirs.push(h.join(".gemini").join("antigravity").join("bin"));
         dirs.push(h.join(".local").join("bin"));
     }
     dirs.iter()
         .flat_map(|d| names.iter().map(move |n| d.join(n)))
         .find(|p| p.is_file())
-}
-
-/// Lệnh là Antigravity CLI (`agy`), không phải Gemini CLI.
-pub fn is_agy(program: &Path) -> bool {
-    program
-        .file_stem()
-        .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("agy"))
 }
 
 /// Tên model từ `agy models`: chữ đầu của mỗi dòng trông như một slug.
@@ -142,29 +139,10 @@ pub fn parse_model_list(out: &str) -> Vec<String> {
     v
 }
 
-/// Tìm `gemini` trên PATH (Windows: `gemini.cmd` khi cài bằng npm).
-pub fn find_gemini() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("STRIX_GEMINI_CMD") {
-        return Some(PathBuf::from(p));
-    }
-    let names: &[&str] = if cfg!(windows) {
-        &["gemini.exe", "gemini.cmd"]
-    } else {
-        &["gemini"]
-    };
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .unwrap_or_default()
-        .iter()
-        .flat_map(|d| names.iter().map(move |n| d.join(n)))
-        .find(|p| p.is_file())
-}
-
 pub fn find_cli(p: Provider) -> Option<PathBuf> {
     match p {
         Provider::Claude => runner::find_claude(),
-        // Gemini ưu tiên Antigravity CLI, không có thì dùng Gemini CLI cũ.
-        Provider::Gemini => find_agy().or_else(find_gemini),
+        Provider::Antigravity => find_agy(),
     }
 }
 
@@ -196,7 +174,7 @@ pub async fn cli_info(p: Provider) -> CliInfo {
                 .map(|l| l.trim().to_string());
         }
         // Antigravity CLI liệt kê được model của tài khoản: `agy models`.
-        if is_agy(prog) {
+        if p == Provider::Antigravity {
             let mut cmd = command(prog);
             cmd.arg("models").stdin(Stdio::null());
             if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(30), cmd.output()).await
@@ -237,25 +215,10 @@ pub struct AgentJob {
 #[derive(Debug, Clone)]
 pub struct AgentEngine {
     pub claude: Option<PathBuf>,
-    pub gemini: Option<PathBuf>,
+    pub antigravity: Option<PathBuf>,
     /// Cấu hình MCP cho Claude Code (giống thư ký).
     pub claude_mcp: PathBuf,
-    /// File system-defaults cho Gemini CLI, chứa máy chủ MCP `strix`.
-    pub gemini_defaults: PathBuf,
     pub timeout: Duration,
-}
-
-/// Ghi file system-defaults cho Gemini CLI: chỉ thêm máy chủ MCP `strix`, thấp
-/// nhất trong thứ tự ưu tiên nên không đè cấu hình của người dùng.
-pub fn write_gemini_defaults(path: &Path, port: u16, token: &str) -> Result<()> {
-    let cfg = json!({"mcpServers": {"strix": {
-        "httpUrl": format!("http://127.0.0.1:{port}/mcp"),
-        "headers": {"Authorization": format!("Bearer {token}")},
-        // Lượt chạy nền không có ai bấm duyệt: tin các công cụ của Strix.
-        "trust": true
-    }}});
-    std::fs::write(path, serde_json::to_vec_pretty(&cfg)?)?;
-    Ok(())
 }
 
 /// Thêm máy chủ MCP `strix` vào cấu hình MCP của Antigravity (nếu thiếu hoặc
@@ -263,7 +226,8 @@ pub fn write_gemini_defaults(path: &Path, port: u16, token: &str) -> Result<()> 
 pub fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
     let want = json!({
         "serverUrl": format!("http://127.0.0.1:{port}/mcp"),
-        "headers": {"Authorization": format!("Bearer {token}")}
+        "headers": {"Authorization": format!("Bearer {token}")},
+        "disabled": false
     });
     if !cfg.is_object() {
         *cfg = json!({});
@@ -277,7 +241,11 @@ pub fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
         *servers = json!({});
     }
     let cur = servers.get("strix");
-    if cur.is_some_and(|c| c["serverUrl"] == want["serverUrl"] && c["headers"] == want["headers"]) {
+    if cur.is_some_and(|c| {
+        c["serverUrl"] == want["serverUrl"]
+            && c["headers"] == want["headers"]
+            && c["disabled"] == want["disabled"]
+    }) {
         return false;
     }
     servers
@@ -413,10 +381,10 @@ impl Hub {
         )?;
         let label = format!("{} {}", crate::hub::app_display(app), n + 1);
         let key = format!("mk_{}", random_code(10));
-        // Claude Code nhận id phiên do mình đặt (UUID); Gemini CLI tự tạo, đọc ở lượt đầu.
+        // Claude Code nhận id phiên do mình đặt (UUID); Antigravity CLI tự tạo, đọc ở lượt đầu.
         let session = match provider {
             Provider::Claude => Some(uuid_v4()),
-            Provider::Gemini => None,
+            Provider::Antigravity => None,
         };
         conn.execute(
             "INSERT INTO members(room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
@@ -443,7 +411,7 @@ impl Hub {
         let mut stmt = conn.prepare(
             "SELECT DISTINCT m.id FROM members m JOIN inbox i ON i.member_id = m.id
              JOIN rooms r ON r.id = m.room_id
-             WHERE m.launched_by_hub = 1 AND m.app IN ('claude_code','gemini_cli')
+             WHERE m.launched_by_hub = 1 AND m.app IN ('claude_code','antigravity','gemini_cli')
                AND m.status IN ('waiting','offline') AND r.status = 'open'
                AND i.wake = 1 AND i.delivered_at IS NULL
                AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())",
@@ -469,7 +437,10 @@ impl Hub {
                         key: r.get(2)?,
                         label: r.get(3)?,
                         role: r.get::<_, Option<String>>(4)?.unwrap_or_else(|| "Observer".into()),
-                        provider: if r.get::<_, String>(5)? == "gemini_cli" { Provider::Gemini } else { Provider::Claude },
+                        provider: match r.get::<_, String>(5)?.as_str() {
+                            "antigravity" | "gemini_cli" => Provider::Antigravity,
+                            _ => Provider::Claude,
+                        },
                         model: r.get(6)?,
                         effort: r.get(7)?,
                         session: r.get(8)?,
@@ -698,41 +669,28 @@ fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Co
             cmd.current_dir(&job.folder);
             Ok(cmd)
         }
-        Provider::Gemini => {
-            let Some(prog) = &eng.gemini else {
-                bail!(
-                    "không tìm thấy agy (Antigravity CLI) hay gemini; cài một trong hai và đăng nhập"
-                );
+        Provider::Antigravity => {
+            let Some(prog) = &eng.antigravity else {
+                bail!("không tìm thấy lệnh agy (Antigravity CLI); cài Antigravity CLI và đăng nhập");
             };
             let mut cmd = command(prog);
-            if is_agy(prog) {
-                // agy nhận lời nhắc qua -p; ở chế độ text nó không đọc stdin.
-                cmd.args(["-p", &prompt(job)])
-                    .args(["--output-format", "json"])
-                    .args(["--mode", "accept-edits"])
-                    .args(["--print-timeout", &format!("{}s", eng.timeout.as_secs())])
-                    .stdin(Stdio::null());
-                if let Some(m) = &job.model {
-                    cmd.args(["--model", m]);
-                }
-                if let Some(e) = &job.effort {
-                    cmd.args(["--effort", e]);
-                }
-                if let Some(c) = &job.session {
-                    cmd.args(["--conversation", c]);
-                }
-            } else {
-                cmd.args(["-p", "Làm lượt của bạn theo hướng dẫn ở trên."])
-                    .args(["--output-format", "stream-json"])
-                    .args(["--approval-mode", "auto_edit"])
-                    .args(["--allowed-mcp-server-names", "strix"])
-                    .env("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", &eng.gemini_defaults);
-                if let Some(m) = &job.model {
-                    cmd.args(["-m", m]);
-                }
-                if let Some(s) = &job.session {
-                    cmd.args(["--resume", s]);
-                }
+            // agy nhận lời nhắc qua -p; ở chế độ text nó không đọc stdin.
+            cmd.args(["-p", &prompt(job)])
+                .args(["--output-format", "json"])
+                .args(["--mode", "accept-edits"])
+                .args(["--print-timeout", &format!("{}s", eng.timeout.as_secs())])
+                .stdin(Stdio::null());
+            if job.mode == "auto" {
+                cmd.arg("--dangerously-skip-permissions");
+            }
+            if let Some(m) = &job.model {
+                cmd.args(["--model", m]);
+            }
+            if let Some(e) = &job.effort {
+                cmd.args(["--effort", e]);
+            }
+            if let Some(c) = &job.session {
+                cmd.args(["--conversation", c]);
             }
             cmd.current_dir(&job.folder);
             Ok(cmd)
@@ -754,7 +712,7 @@ fn session_started(job: &AgentJob) -> bool {
         .any(|d| d.path().join(format!("{s}.jsonl")).is_file())
 }
 
-/// Kết quả một lượt: lỗi (nếu có) và id phiên Gemini mới (nếu có).
+/// Kết quả một lượt: lỗi (nếu có) và id phiên Antigravity mới (nếu có).
 fn parse_output(
     provider: Provider,
     ok: bool,
@@ -763,9 +721,13 @@ fn parse_output(
 ) -> (Option<String>, Option<String>) {
     let text = String::from_utf8_lossy(stdout);
     let first_err = || {
-        let raw =
-            String::from_utf8_lossy(if stderr.is_empty() { stdout } else { stderr }).to_string();
-        raw.lines()
+        let err_text = String::from_utf8_lossy(stderr);
+        let src = if err_text.trim().is_empty() {
+            text.as_ref()
+        } else {
+            err_text.as_ref()
+        };
+        src.lines()
             .map(str::trim)
             .find(|l| !l.is_empty())
             .unwrap_or("không rõ lỗi")
@@ -790,53 +752,46 @@ fn parse_output(
                 .unwrap_or_else(first_err);
             (Some(msg), None)
         }
-        Provider::Gemini => {
+        Provider::Antigravity => {
             // agy --output-format json: một object có conversation_id, status, error.
-            if let Ok(v) = serde_json::from_str::<Value>(text.trim())
-                && v.is_object()
-                && (v.get("conversation_id").is_some() || v.get("status").is_some())
-            {
-                let session = v["conversation_id"].as_str().map(String::from);
+            let parsed = serde_json::from_str::<Value>(text.trim())
+                .ok()
+                .or_else(|| {
+                    text.lines()
+                        .rev()
+                        .find_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+                })
+                .filter(Value::is_object);
+            if let Some(v) = parsed {
+                let session = v["conversation_id"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from);
                 let status = v["status"].as_str().unwrap_or("");
-                if ok
-                    && matches!(status, "SUCCESS" | "")
-                    && v.get("error").is_none_or(Value::is_null)
+                let has_error = v.get("error").is_some_and(|e| !e.is_null());
+                if ok && !has_error && (status.is_empty() || status.eq_ignore_ascii_case("success"))
                 {
                     return (None, session);
                 }
                 let msg = v["error"]["message"]
                     .as_str()
                     .or_else(|| v["error"].as_str())
+                    .or_else(|| v["message"].as_str())
+                    .filter(|m| !m.trim().is_empty())
                     .map(String::from)
                     .unwrap_or_else(|| {
-                        if status.is_empty() {
-                            first_err()
-                        } else {
+                        if !status.is_empty() && !status.eq_ignore_ascii_case("success") {
                             format!("agy trả về {status}")
+                        } else {
+                            first_err()
                         }
                     });
                 return (Some(msg), session);
             }
-            let mut session = None;
-            let mut error = None;
-            for line in text.lines() {
-                let Ok(v) = serde_json::from_str::<Value>(line) else {
-                    continue;
-                };
-                if v["type"] == "init" {
-                    session = v["session_id"].as_str().map(String::from);
-                }
-                if v["type"] == "error" || (v["type"] == "result" && v["status"] == "error") {
-                    error = v["error"]["message"]
-                        .as_str()
-                        .or_else(|| v["message"].as_str())
-                        .map(String::from);
-                }
-            }
-            if ok && error.is_none() {
-                (None, session)
+            if ok {
+                (None, None)
             } else {
-                (Some(error.unwrap_or_else(first_err)), session)
+                (Some(first_err()), None)
             }
         }
     }
@@ -954,20 +909,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_gemini_stream() {
-        let out = b"{\"type\":\"init\",\"session_id\":\"abc\"}\n{\"type\":\"message\"}\n{\"type\":\"result\",\"status\":\"success\"}\n";
-        assert_eq!(
-            parse_output(Provider::Gemini, true, out, b""),
-            (None, Some("abc".into()))
-        );
-        let bad = b"{\"type\":\"init\",\"session_id\":\"abc\"}\n{\"type\":\"error\",\"message\":\"quota\"}\n";
-        assert_eq!(
-            parse_output(Provider::Gemini, false, bad, b"").0.as_deref(),
-            Some("quota")
-        );
-    }
-
-    #[test]
     fn parses_claude_json() {
         assert_eq!(
             parse_output(
@@ -991,13 +932,29 @@ mod tests {
     fn parses_agy_envelope() {
         let ok = br#"{"conversation_id":"c-9","status":"SUCCESS","response":"done"}"#;
         assert_eq!(
-            parse_output(Provider::Gemini, true, ok, b""),
+            parse_output(Provider::Antigravity, true, ok, b""),
             (None, Some("c-9".into()))
         );
         let bad = br#"{"conversation_id":"c-9","status":"ERROR","error":{"message":"authentication required"}}"#;
         assert_eq!(
-            parse_output(Provider::Gemini, false, bad, b"").0.as_deref(),
-            Some("authentication required")
+            parse_output(Provider::Antigravity, false, bad, b""),
+            (Some("authentication required".into()), Some("c-9".into()))
+        );
+        let bad_str = br#"{"status":"ERROR","error":"quota exceeded"}"#;
+        assert_eq!(
+            parse_output(Provider::Antigravity, false, bad_str, b"")
+                .0
+                .as_deref(),
+            Some("quota exceeded")
+        );
+        let bad_status = br#"{"conversation_id":"c-10","status":"FAILED"}"#;
+        assert_eq!(
+            parse_output(Provider::Antigravity, false, bad_status, b""),
+            (Some("agy trả về FAILED".into()), Some("c-10".into()))
+        );
+        assert_eq!(
+            parse_output(Provider::Antigravity, false, b"", b"  \nagy failed to start\n"),
+            (Some("agy failed to start".into()), None)
         );
     }
 
@@ -1005,8 +962,12 @@ mod tests {
     fn merges_agy_config_without_losing_entries() {
         let mut mcp = json!({"mcpServers": {"github": {"command": "gh-mcp"}}});
         assert!(merge_agy_mcp(&mut mcp, 7777, "t1"));
+        assert_eq!(mcp["mcpServers"]["strix"]["disabled"], false);
         assert!(!merge_agy_mcp(&mut mcp, 7777, "t1"));
         assert_eq!(mcp["mcpServers"]["github"]["command"], "gh-mcp");
+        mcp["mcpServers"]["strix"]["disabled"] = json!(true);
+        assert!(merge_agy_mcp(&mut mcp, 7777, "t1"));
+        assert_eq!(mcp["mcpServers"]["strix"]["disabled"], false);
         assert!(merge_agy_mcp(&mut mcp, 7777, "t2"));
         let mut st = json!({"permissions": {"allow": ["command(git)"]}, "theme": "dark"});
         assert!(merge_agy_permissions(&mut st));
@@ -1028,6 +989,7 @@ mod tests {
             v["mcpServers"]["strix"]["serverUrl"],
             "http://127.0.0.1:7777/mcp"
         );
+        assert_eq!(v["mcpServers"]["strix"]["disabled"], false);
         ensure_agy_config(dir.path(), 7777, "tok2").unwrap();
         assert!(mcp.with_extension("json.strix-bak").exists());
         let st = dir.path().join(".gemini/antigravity-cli/settings.json");
@@ -1043,13 +1005,116 @@ mod tests {
             parse_model_list(out),
             vec!["gemini-3.5-pro", "gemini-3.5-flash", "claude-sonnet-5-5"]
         );
-        assert!(is_agy(Path::new("C:/x/agy.exe")));
-        assert!(!is_agy(Path::new("/usr/bin/gemini")));
     }
 
     #[test]
-    fn validates_effort() {
+    fn validates_provider_aliases_and_efforts() {
+        assert_eq!(Provider::parse("claude").unwrap(), Provider::Claude);
+        assert_eq!(Provider::parse("claude_code").unwrap(), Provider::Claude);
+        for alias in ["antigravity", "agy", "gemini", "gemini_cli"] {
+            assert_eq!(Provider::parse(alias).unwrap(), Provider::Antigravity);
+        }
+        let err = Provider::parse("other").unwrap_err().to_string();
+        assert!(err.contains("antigravity"), "{err}");
+        assert_eq!(Provider::Antigravity.app(), "antigravity");
+        assert_eq!(default_models(Provider::Antigravity), vec!["default"]);
         assert!(Provider::Claude.efforts().contains(&"xhigh"));
-        assert!(!Provider::Gemini.efforts().contains(&"max"));
+        assert!(Provider::Antigravity.efforts().contains(&"xhigh"));
+        assert!(Provider::Antigravity.efforts().contains(&"max"));
+    }
+
+    #[test]
+    fn build_command_antigravity_modes_and_missing_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = AgentJob {
+            member_id: 1,
+            room_code: "abcd".into(),
+            key: "mk_123".into(),
+            label: "Antigravity 1".into(),
+            role: "Designer".into(),
+            provider: Provider::Antigravity,
+            model: Some("gemini-3.5-pro".into()),
+            effort: Some("xhigh".into()),
+            session: Some("conv-1".into()),
+            folder: dir.path().to_path_buf(),
+            mode: "review".into(),
+        };
+        let missing = AgentEngine {
+            claude: None,
+            antigravity: None,
+            claude_mcp: dir.path().join("mcp.json"),
+            timeout: Duration::from_secs(30),
+        };
+        let err = build_command(&job, &missing).unwrap_err().to_string();
+        assert!(err.contains("agy"), "{err}");
+
+        let eng = AgentEngine {
+            claude: None,
+            antigravity: Some(PathBuf::from("agy")),
+            claude_mcp: dir.path().join("mcp.json"),
+            timeout: Duration::from_secs(30),
+        };
+        let cmd = build_command(&job, &eng).unwrap();
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.windows(2).any(|w| w == ["--output-format", "json"]));
+        assert!(args.windows(2).any(|w| w == ["--mode", "accept-edits"]));
+        assert!(args.windows(2).any(|w| w == ["--print-timeout", "30s"]));
+        assert!(args.windows(2).any(|w| w == ["--model", "gemini-3.5-pro"]));
+        assert!(args.windows(2).any(|w| w == ["--effort", "xhigh"]));
+        assert!(args.windows(2).any(|w| w == ["--conversation", "conv-1"]));
+        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
+
+        job.mode = "auto".into();
+        let cmd_auto = build_command(&job, &eng).unwrap();
+        let args_auto: Vec<String> = cmd_auto
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args_auto.windows(2).any(|w| w == ["--mode", "accept-edits"]));
+        assert!(!args_auto.windows(2).any(|w| w == ["--mode", "auto"]));
+        assert!(args_auto.iter().any(|a| a == "--dangerously-skip-permissions"));
+    }
+
+    #[test]
+    fn supports_legacy_gemini_cli_and_antigravity_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "kiểm tra tương thích", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let agy_id = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Designer", None, Some("max"))
+            .unwrap();
+        let legacy_id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        // Giả lập bản ghi cũ lưu app = 'gemini_cli' trong strix.db.
+        hub.conn()
+            .execute(
+                "UPDATE members SET app = 'gemini_cli', cli_session_id = 'old-g-sess' WHERE id = ?1",
+                [legacy_id],
+            )
+            .unwrap();
+        hub.post_user(&room.code, "@Designer @Coder bắt đầu").unwrap();
+
+        let ids = hub.agents_with_work().unwrap();
+        assert!(ids.contains(&agy_id));
+        assert!(ids.contains(&legacy_id));
+
+        let agy_job = hub.agent_job(agy_id).unwrap().unwrap();
+        assert_eq!(agy_job.provider, Provider::Antigravity);
+        assert_eq!(agy_job.session, None);
+
+        let legacy_job = hub.agent_job(legacy_id).unwrap().unwrap();
+        assert_eq!(legacy_job.provider, Provider::Antigravity);
+        assert_eq!(legacy_job.session.as_deref(), Some("old-g-sess"));
+
+        hub.restart_agent(legacy_id).unwrap();
+        assert_eq!(hub.agent_job(legacy_id).unwrap().unwrap().session, None);
     }
 }

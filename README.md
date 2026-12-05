@@ -40,7 +40,7 @@ Hub nhận ra agent bằng `member_key` mà `hub_join` trả về (mỗi công c
    .\target\release\strix.exe setup
    ```
 
-   Lệnh này in sẵn câu `claude mcp add ...` kèm token và đoạn cấu hình cho Antigravity. Chạy câu `claude mcp add` đó.
+   Lệnh này in sẵn câu `claude mcp add ...` cho Claude Code, câu `agy mcp add ...` và đoạn JSON cấu hình cho Antigravity kèm token. Chạy lệnh tương ứng cho app bạn dùng.
 4. Tạo phòng:
 
    ```
