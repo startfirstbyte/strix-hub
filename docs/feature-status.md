@@ -1,4 +1,4 @@
-# Đối chiếu docs/decisions.md với code (2026-12-05, nhánh feat/hub-core, gồm thay đổi chưa commit)
+# Đối chiếu docs/decisions.md với code (2026-12-05, nay thuộc PR #2, nhánh feat/antigravity-provider)
 
 Cách đọc: **Xong** = có code chạy được; **Một phần** = có nhưng thiếu ý trong quyết định; **Chưa** = không thấy trong code.
 Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mục docs ghi "có" mà tôi soát lại thấy khớp thì không liệt kê lại từng dòng (xem cuối file).
