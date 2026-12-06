@@ -21,7 +21,7 @@ pub const SERVER_INSTRUCTIONS: &str = "Strix là phòng họp cục bộ cho nhi
 - Gọi @vai để đánh thức đúng người. Tin không gọi tên chỉ được đọc ở lượt sau của họ.
 - Phiên mở trong cửa sổ: sau mỗi lượt làm việc, gọi hub_wait để nghe tiếp.
 - Gửi file (ảnh, tài liệu, bản vẽ) bằng hub_attach với đường dẫn; không dán nội dung file vào tin.
-- Thiết kế giao diện: viết HTML tự chứa vào .strix/canvas/<page>/<Tên>.html trong thư mục dự án, không tải script hay font từ mạng ngoài, rồi báo DONE kèm đường dẫn.
+- Thiết kế giao diện: viết HTML tự chứa vào .strix/canvas/<page>/<Tên>.html trong thư mục dự án, không tải script hay font từ mạng ngoài, rồi báo DONE kèm đường dẫn. Khai báo cỡ artboard thật ở đầu file bằng <meta name=\"strix:size\" content=\"1440x1024\"> (rộng x cao, px) để canvas hiện đủ thiết kế đúng tỉ lệ; thiếu thì canvas đoán: tên file có mobile/phone → 390x844, còn lại 1440x900. Canvas tự gom artboard theo loại Desktop/Tablet/Mobile dựa vào chiều rộng.
 - Nhắc PR bằng link hoặc PR #số; Hub tự theo dõi CI và review rồi báo vào phòng, không cần tự kiểm tra lại.
 - Bị từ chối quyền chạy lệnh hoặc sửa file: gọi hub_permission_request (công cụ, lệnh hoặc đường dẫn, lý do) thay vì chỉ báo BLOCKED, rồi dừng lượt; người dùng duyệt thì Hub đánh thức bạn.";
 

@@ -1,10 +1,32 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { canvasUrl, hub, type Canvas, type RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { usePoll } from "../../stores/poll";
 
 type Tool = "select" | "pan" | "comment";
+
+/** Cỡ artboard khi agent không khai báo `<meta name="strix:size">`: đoán theo tên file. */
+const MOBILE_NAME = /(^|[^a-z])(mobile|phone|iphone|android|ios)([^a-z]|$)/i;
+const DESKTOP = { w: 1440, h: 900 };
+const MOBILE = { w: 390, h: 844 };
+// Tách camelCase/PascalCase ("LoginMobile" -> "Login Mobile") trước khi tìm từ khóa.
+const defaultSize = (file: string) => (MOBILE_NAME.test(file.replace(/([a-z])([A-Z])/g, "$1 $2")) ? MOBILE : DESKTOP);
+
+type Kind = "Desktop" | "Tablet" | "Mobile";
+const KINDS: Kind[] = ["Desktop", "Tablet", "Mobile"];
+const kindOf = (w: number): Kind => (w <= 600 ? "Mobile" : w <= 1100 ? "Tablet" : "Desktop");
+const MIN_SCALE = 0.05;
+const MAX_SCALE = 4;
+/** Mỗi lần bấm nút hoặc phím +/- đổi tỉ lệ bấy nhiêu lần. */
+const ZOOM_STEP = 1.25;
+/** Chừa chỗ cho thanh công cụ nổi ở đáy khi fit. */
+const FIT_BOTTOM = 64;
+
+/** Giới hạn chiều cao tự đo, tránh nội dung dùng đơn vị vh làm iframe phình mãi. */
+const MAX_AUTO_H = 4000;
+
+const clampScale = (s: number) => Math.max(MIN_SCALE, Math.min(MAX_SCALE, s));
 
 /** Bảng canvas bên phải chat: mỗi artboard là một iframe sandbox nạp qua `strixcanvas://`. */
 export default function CanvasPanel(props: { code: string; version: number; full: boolean; onExpand: () => void; onClose: () => void }) {
@@ -15,8 +37,21 @@ export default function CanvasPanel(props: { code: string; version: number; full
   const [view, setView] = useState<"grid" | "one">("grid");
   const [one, setOne] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>("select");
-  const [zoom, setZoom] = useState(90);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  // Khung nhìn: s = tỉ lệ (1 = 100%), (x, y) = dịch chuyển của lớp artboard trong vùng canvas.
+  const [vp, setVp] = useState({ s: 1, x: 0, y: 0 });
+  const areaRef = useRef<HTMLDivElement>(null);
+  const boardsRef = useRef<HTMLDivElement>(null);
+  // true khi người dùng tự zoom/pan: ngừng tự fit cho tới khi bấm nút fit hoặc đổi page/artboard.
+  const touched = useRef(false);
+  // Artboard đang ở chế độ Play (tương tác được). Mặc định artboard chỉ để xem: iframe không nhận
+  // chuột/bàn phím nên chụm, vuốt, kéo luôn điều khiển canvas.
+  // Trang tĩnh (không script) có nút xem toàn màn hình; trang có script/handler (lật thẻ...) có nút Play.
+  const [live, setLive] = useState<Record<string, boolean>>({});
+  const [fullscreen, setFullscreen] = useState<string | null>(null);
+  const fullscreenRef = useRef(false);
+  fullscreenRef.current = fullscreen !== null;
+  // Chiều cao nội dung do iframe tự báo (khi agent không khai báo strix:size), theo "page/file".
+  const [auto, setAuto] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState(false);
   const [draft, setDraft] = useState<{ file: string; x: number; y: number } | null>(null);
   const [note, setNote] = useState("");
@@ -34,19 +69,166 @@ export default function CanvasPanel(props: { code: string; version: number; full
     if (!page && pages[0]) setPage(pages[0].name);
   }, [page, pages]);
 
-  // Shift+1: về artboard đầu tiên, zoom mặc định.
+  /** Co/giãn để toàn bộ artboard hiện ra vừa khít vùng canvas (không phóng to quá 100%). */
+  const fit = useCallback(() => {
+    const area = areaRef.current;
+    const layer = boardsRef.current;
+    if (!area || !layer) return;
+    const aw = area.clientWidth;
+    const ah = area.clientHeight - FIT_BOTTOM;
+    const bw = layer.offsetWidth;
+    const bh = layer.offsetHeight;
+    if (aw <= 0 || ah <= 0 || !bw || !bh) return;
+    const s = Math.max(MIN_SCALE, Math.min(1, aw / bw, ah / bh));
+    touched.current = false;
+    setVp({ s, x: (aw - bw * s) / 2, y: Math.max(0, (ah - bh * s) / 2) });
+  }, []);
+
+  /** Zoom bằng nút/phím: quanh tâm vùng canvas. */
+  const zoomBy = useCallback((factor: number) => {
+    const area = areaRef.current;
+    if (!area) return;
+    touched.current = true;
+    setVp((v) => zoomAt(v, v.s * factor, area.clientWidth / 2, area.clientHeight / 2));
+  }, []);
+
+  /** Zoom bằng wheel/pinch: quanh điểm (cx, cy) tính theo vùng canvas. */
+  const wheelZoom = useCallback((deltaY: number, cx: number, cy: number) => {
+    touched.current = true;
+    // Con lăn chuột + Ctrl gửi từng nấc ±100; touchpad chụm hai ngón gửi rất nhiều sự kiện nhỏ
+    // (vài đơn vị), nên cần hệ số lớn hơn mới thấy zoom theo ngón tay.
+    // Liên tục theo deltaY (không có ngưỡng nhảy): ~1% mỗi đơn vị, tối đa ~16% mỗi sự kiện.
+    const step = Math.max(-0.15, Math.min(0.15, -deltaY * 0.01));
+    setVp((v) => zoomAt(v, v.s * Math.exp(step), cx, cy));
+  }, []);
+
+  /** Ctrl/Cmd + `+`, `-`, `0`: phóng, thu, fit. Trả true nếu phím đã được xử lý. */
+  const zoomKey = useCallback((key: string) => {
+    if (key === "=" || key === "+") zoomBy(ZOOM_STEP);
+    else if (key === "-" || key === "_") zoomBy(1 / ZOOM_STEP);
+    else if (key === "0") fit();
+    else return false;
+    return true;
+  }, [zoomBy, fit]);
+
+  // Shift+1: fit lại; Ctrl/Cmd + `+`/`-`/`0`: zoom thay cho zoom cả trang của webview.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFullscreen(null);
+        return;
+      }
+      if (fullscreenRef.current) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && zoomKey(e.key)) {
+        e.preventDefault();
+        return;
+      }
       if (e.shiftKey && (e.key === "!" || e.code === "Digit1")) fit();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [fit, zoomKey]);
 
-  function fit() {
-    setZoom(90);
-    setPan({ x: 0, y: 0 });
-  }
+  // Chữ ký các artboard (tên + cỡ, không gồm giờ sửa) để chỉ fit lại khi bố cục đổi, không phải mỗi lần poll.
+  // Cỡ khai báo thì dùng nguyên; không thì lấy cỡ đoán theo tên, chỉ cao thêm nếu nội dung dài hơn.
+  const sizeOf = (b: { file: string; width: number | null; height: number | null }) => {
+    if (b.width && b.height) return { w: b.width, h: b.height };
+    const base = defaultSize(b.file);
+    return { w: base.w, h: Math.max(base.h, auto[`${current?.name}/${b.file}`] ?? 0) };
+  };
+  // Gom artboard theo loại màn hình (Desktop/Tablet/Mobile), mỗi nhóm xếp lưới gần vuông.
+  const groups = KINDS.map((kind) => ({ kind, items: boards.filter((b) => kindOf(sizeOf(b).w) === kind) })).filter((g) => g.items.length > 0);
+  const sig = boards.map((b) => `${b.file}:${sizeOf(b).w}x${sizeOf(b).h}`).join("|");
+
+  // Đổi page/chế độ xem/công cụ thì đóng khung toàn màn hình.
+  useEffect(() => {
+    setFullscreen(null);
+  }, [current?.name, view, one, tool]);
+
+  // Tự fit: toàn bộ artboard vừa khung nhìn, đúng tỉ lệ, không phải scroll.
+  useLayoutEffect(() => {
+    if (!touched.current) fit();
+  }, [fit, sig, view, one, current?.name]);
+
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    const ro = new ResizeObserver(() => {
+      if (!touched.current) fit();
+    });
+    ro.observe(area);
+    return () => ro.disconnect();
+  }, [fit]);
+
+  // Wheel: Ctrl/Cmd (hoặc pinch) = zoom quanh con trỏ, còn lại = pan. Phải gắn native, không passive.
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    const onWheel = (e: WheelEvent) => {
+      if (fullscreenRef.current) return;
+      e.preventDefault();
+      touched.current = true;
+      if (e.ctrlKey || e.metaKey) {
+        const r = area.getBoundingClientRect();
+        wheelZoom(e.deltaY, e.clientX - r.left, e.clientY - r.top);
+      } else {
+        setVp((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
+      }
+    };
+    area.addEventListener("wheel", onWheel, { passive: false });
+    return () => area.removeEventListener("wheel", onWheel);
+  }, [wheelZoom]);
+
+  // Artboard không khai báo cỡ: iframe tự đo nội dung và báo lên (xem SIZE_PROBE trong src-tauri).
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const data = e.data as {
+        strixSize?: { w: unknown; h: unknown; live?: unknown };
+        strixWheel?: { dy: unknown; x: unknown; y: unknown };
+        strixKey?: unknown;
+      } | null;
+      const frame = Array.from(areaRef.current?.querySelectorAll<HTMLIFrameElement>("iframe.board") ?? []).find(
+        (f) => f.contentWindow === e.source,
+      );
+      if (!frame || !data) return;
+      // Khung toàn màn hình: chỉ nhận Esc để đóng; zoom/đo cỡ thuộc về artboard trên canvas.
+      if (frame.closest(".fs-overlay")) {
+        if (data.strixKey === "Escape") setFullscreen(null);
+        return;
+      }
+      // Pinch / Ctrl+lăn / Ctrl +,-,0 xảy ra trong iframe: iframe nuốt sự kiện nên nó chuyển lên đây.
+      const wheel = data.strixWheel;
+      if (wheel && Number.isFinite(wheel.dy) && Number.isFinite(wheel.x) && Number.isFinite(wheel.y)) {
+        const fr = frame.getBoundingClientRect();
+        const ar = areaRef.current!.getBoundingClientRect();
+        const ratio = frame.offsetWidth > 0 ? fr.width / frame.offsetWidth : 1;
+        wheelZoom(wheel.dy as number, fr.left - ar.left + (wheel.x as number) * ratio, fr.top - ar.top + (wheel.y as number) * ratio);
+        return;
+      }
+      if (data.strixKey === "Escape") {
+        setFullscreen(null);
+        return;
+      }
+      if (typeof data.strixKey === "string") {
+        zoomKey(data.strixKey);
+        return;
+      }
+      const size = data.strixSize;
+      if (!size || typeof size.h !== "number" || !Number.isFinite(size.h)) return;
+      const key = `${frame.dataset.page}/${frame.dataset.file}`;
+      const h = Math.min(MAX_AUTO_H, Math.ceil(size.h));
+      // Giữ số đo cũ tới khi có số mới, để artboard không bị cắt ngắn tạm thời khi file vừa đổi.
+      setAuto((a) => (a[key] === h ? a : { ...a, [key]: h }));
+      if (typeof size.live === "boolean") {
+        const isLive = size.live;
+        setLive((l) => (l[key] === isLive ? l : { ...l, [key]: isLive }));
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [wheelZoom, zoomKey]);
 
   function say(msg: string) {
     setFlash(msg);
@@ -79,7 +261,8 @@ export default function CanvasPanel(props: { code: string; version: number; full
   }
 
   const folder = room.data?.room.folder;
-  const scale = zoom / 100;
+  const scale = vp.s;
+  const fsBoard = fullscreen && current ? current.boards.find((x) => x.file === fullscreen) : undefined;
 
   return (
     <section className="canvas" aria-label="Canvas">
@@ -92,7 +275,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
             <div className="menu" role="menu">
               {pages.map((p) => (
                 <button key={p.name} className="btn" role="menuitemradio" aria-checked={p.name === current?.name}
-                  onClick={() => { setPage(p.name); setOne(null); setMenu(false); fit(); }}>
+                  onClick={() => { touched.current = false; setPage(p.name); setOne(null); setDraft(null); setMenu(false); }}>
                   <span>{p.name}</span><span className="small muted">{p.boards.length}</span>
                 </button>
               ))}
@@ -101,12 +284,12 @@ export default function CanvasPanel(props: { code: string; version: number; full
           )}
         </div>
         <div className="seg" role="group" aria-label="View">
-          <button aria-pressed={view === "grid"} onClick={() => setView("grid")}>All</button>
-          <button aria-pressed={view === "one"} onClick={() => setView("one")}>One</button>
+          <button aria-pressed={view === "grid"} onClick={() => { touched.current = false; setView("grid"); }}>All</button>
+          <button aria-pressed={view === "one"} onClick={() => { touched.current = false; setView("one"); }}>One</button>
         </div>
         {view === "one" && current && (
           <select className="field" style={{ width: "auto", padding: "6px 10px" }} value={one ?? current.boards[0]?.file ?? ""}
-            onChange={(e) => setOne(e.target.value)} aria-label="Artboard">
+            onChange={(e) => { touched.current = false; setOne(e.target.value); }} aria-label="Artboard">
             {current.boards.map((b) => <option key={b.file}>{b.file}</option>)}
           </select>
         )}
@@ -127,11 +310,10 @@ export default function CanvasPanel(props: { code: string; version: number; full
           title={props.full ? "Show chat" : "Expand canvas"} onClick={props.onExpand}>{Icon.expand()}</button>
         <button className="btn icon-btn" aria-label="Close canvas" title="Close canvas" onClick={props.onClose}>{Icon.x()}</button>
       </div>
-      <div className="canvas-area"
+      <div className="canvas-area" ref={areaRef}
         style={{ cursor: tool === "pan" ? (drag.current ? "grabbing" : "grab") : undefined }}
-        onWheel={(e) => { if (e.ctrlKey) { e.preventDefault(); setZoom((z) => Math.max(30, Math.min(200, z - Math.sign(e.deltaY) * 10))); } else { setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY })); } }}
-        onPointerDown={(e) => { if (tool === "pan") { drag.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y }; (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } }}
-        onPointerMove={(e) => { const d = drag.current; if (d) setPan({ x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y }); }}
+        onPointerDown={(e) => { if (tool === "pan") { touched.current = true; drag.current = { x: e.clientX, y: e.clientY, px: vp.x, py: vp.y }; (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } }}
+        onPointerMove={(e) => { const d = drag.current; if (d) setVp((v) => ({ ...v, x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y })); }}
         onPointerUp={() => { drag.current = null; }}>
         {pages.length === 0 ? (
           <div className="empty">
@@ -139,12 +321,37 @@ export default function CanvasPanel(props: { code: string; version: number; full
             <p className="small">Agents write HTML into <code>.strix/canvas/&lt;page&gt;/&lt;Name&gt;.html</code> in the project folder. Ask the Designer to start.</p>
           </div>
         ) : (
-          <div className="boards" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})` }}>
-            {boards.map((b) => (
-              <div key={b.file}>
-                <div className="board-label"><b>{b.file.replace(/\.html$/i, "")}</b> {new Date(b.modified * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
-                <div className="board-wrap">
+          <div className="boards" ref={boardsRef} style={{ transform: `translate(${vp.x}px, ${vp.y}px) scale(${scale})` }}>
+            {groups.map((g) => (
+              <div key={g.kind} className="board-group">
+                <div className="group-title">{g.kind} <span>{g.items.length}</span></div>
+                <div className="board-grid" style={{ gridTemplateColumns: `repeat(${Math.ceil(Math.sqrt(g.items.length))}, max-content)` }}>
+            {g.items.map((b) => (
+              <div key={b.file} className="board-item">
+                {/* Tiêu đề + nút đồng bộ theo zoom, rộng bằng artboard (như Claude Design). */}
+                <div className="board-label" style={{ width: sizeOf(b).w, fontSize: Math.max(16, Math.round(sizeOf(b).w / 45)) }}>
+                  <b>{b.file.replace(/\.html$/i, "")}</b>
+                  <span className="muted">{new Date(b.modified * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                  <span className="grow" />
+                  {tool === "select" && (live[`${current?.name}/${b.file}`] === true ? (
+                    <button className="board-btn" title="Play: open full screen and interact"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => setFullscreen(b.file)}>
+                      ▷ Play
+                    </button>
+                  ) : live[`${current?.name}/${b.file}`] === false ? (
+                    <button className="board-btn" title="View full screen"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => setFullscreen(b.file)}>
+                      {Icon.expand(Math.max(16, Math.round(sizeOf(b).w / 45)))}
+                    </button>
+                  ) : null)}
+                </div>
+                <div className="board-wrap"
+                  onDoubleClick={() => { if (tool === "select") setFullscreen(b.file); }}>
                   <iframe className="board" title={b.file} sandbox="allow-scripts"
+                    data-file={b.file} data-page={current?.name}
+                    style={{ width: sizeOf(b).w, height: sizeOf(b).h, pointerEvents: "none" }}
                     src={canvasUrl(code, current!.name, b.file, version)} />
                   {tool !== "select" && (
                     <div className="shield" style={{ cursor: tool === "pan" ? "inherit" : "crosshair" }}
@@ -155,7 +362,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
                       }} />
                   )}
                   {draft?.file === b.file && (
-                    <form className="dialog" style={{ position: "absolute", left: draft.x + 12, top: draft.y, width: 280, padding: 12, boxShadow: "0 8px 24px rgba(31,43,40,.2)", zIndex: 2 }}
+                    <form className="dialog" style={{ position: "absolute", left: draft.x + 12, top: draft.y, width: 280, padding: 12, boxShadow: "0 8px 24px rgba(31,43,40,.2)", zIndex: 2, transform: `scale(${1 / scale})`, transformOrigin: "0 0" }}
                       onSubmit={(e) => { e.preventDefault(); void sendComment(); }}
                       onPointerDown={(e) => e.stopPropagation()}>
                       <div className="small muted">{b.file}, at {Math.round(draft.x)},{Math.round(draft.y)}</div>
@@ -169,13 +376,21 @@ export default function CanvasPanel(props: { code: string; version: number; full
                 </div>
               </div>
             ))}
+                </div>
+              </div>
+            ))}
           </div>
         )}
+        {fsBoard && current && (
+          <BoardFullscreen title={fsBoard.file.replace(/\.html$/i, "")} src={canvasUrl(code, current.name, fsBoard.file, version)}
+            size={sizeOf(fsBoard)}
+            onClose={() => setFullscreen(null)} />
+        )}
         <div className="toolbar" onPointerDown={(e) => e.stopPropagation()}>
-          <button className="btn icon-btn" aria-pressed={tool === "select"} aria-label="Select" title="Select: use the design" onClick={() => setTool("select")}>{Icon.select()}</button>
+          <button className="btn icon-btn" aria-pressed={tool === "select"} aria-label="Select" title="Select: double-click or Play to interact" onClick={() => setTool("select")}>{Icon.select()}</button>
           <button className="btn icon-btn" aria-pressed={tool === "pan"} aria-label="Pan" title="Pan" onClick={() => setTool("pan")}>{Icon.hand()}</button>
           <button className="btn icon-btn" aria-pressed={tool === "comment"} aria-label="Comment" title="Comment" onClick={() => setTool("comment")}>{Icon.comment()}</button>
-          <button className="btn icon-btn" aria-label="Back to artboards" title="Back to artboards (Shift+1)" onClick={fit}>{Icon.target()}</button>
+          <button className="btn icon-btn" aria-label="Fit to view" title="Fit to view (Shift+1)" onClick={fit}>{Icon.target()}</button>
           <span style={{ width: 1, height: 24, background: "var(--line)", margin: "0 4px" }} />
           {ask ? (
             <form className="row" onSubmit={(e) => { e.preventDefault(); void sendAsk(); }}>
@@ -188,12 +403,56 @@ export default function CanvasPanel(props: { code: string; version: number; full
           )}
         </div>
         <div className="zoom" onPointerDown={(e) => e.stopPropagation()}>
-          <button className="btn icon-btn" aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(30, z - 10))}>{Icon.minus(16)}</button>
-          <span className="small" style={{ minWidth: 44, textAlign: "center" }}>{zoom}%</span>
-          <button className="btn icon-btn" aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(200, z + 10))}>{Icon.plus(16)}</button>
+          <button className="btn icon-btn" aria-label="Zoom out" title="Zoom out (Ctrl -)" onClick={() => zoomBy(1 / ZOOM_STEP)}>{Icon.minus(16)}</button>
+          <button className="btn" style={{ minWidth: 52, padding: "4px 6px" }} aria-label="Fit to view" title="Fit to view (Ctrl+0)" onClick={fit}>{Math.round(vp.s * 100)}%</button>
+          <button className="btn icon-btn" aria-label="Zoom in" title="Zoom in (Ctrl +)" onClick={() => zoomBy(ZOOM_STEP)}>{Icon.plus(16)}</button>
         </div>
         {flash && <div className="event" style={{ position: "absolute", left: 16, bottom: 20, background: "var(--surface)", padding: "4px 10px", borderRadius: 8 }}>{flash}</div>}
       </div>
     </section>
+  );
+}
+
+/** Đổi tỉ lệ sang `next` sao cho điểm (cx, cy) trong vùng canvas đứng yên dưới con trỏ. */
+function zoomAt(v: { s: number; x: number; y: number }, next: number, cx: number, cy: number) {
+  const s = clampScale(next);
+  const k = s / v.s;
+  return { s, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k };
+}
+
+/** Xem một artboard toàn khung canvas: màn hình vừa khung thì co gọn, trang dài thì fit theo chiều rộng và cuộn dọc. */
+function BoardFullscreen(props: { title: string; src: string; size: { w: number; h: number }; onClose: () => void }) {
+  const stage = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+  useLayoutEffect(() => {
+    const el = stage.current;
+    if (!el) return;
+    const calc = () => {
+      const aw = Math.max(1, el.clientWidth - 48);
+      const ah = Math.max(1, el.clientHeight - 48);
+      const kw = aw / props.size.w;
+      const kh = ah / props.size.h;
+      // Trang dài (co theo chiều cao bị nhỏ dưới 55%) thì fit theo chiều rộng và cuộn dọc trong .fs-stage.
+      setK(Math.max(0.05, kh >= 0.55 ? Math.min(1, kw, kh) : Math.min(1, kw)));
+    };
+    calc();
+    const ro = new ResizeObserver(calc);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [props.size.w, props.size.h]);
+  return (
+    <div className="fs-overlay" onPointerDown={(e) => e.stopPropagation()}>
+      <div className="fs-bar">
+        <b>{props.title}</b>
+        <span className="grow" />
+        <button className="board-btn" onClick={props.onClose} title="Close (Esc)">{Icon.x(16)} Close</button>
+      </div>
+      <div className="fs-stage" ref={stage}>
+        <div className="fs-frame" style={{ width: props.size.w * k, height: props.size.h * k }}>
+          <iframe className="board" title={props.title} sandbox="allow-scripts" src={props.src}
+            style={{ width: props.size.w, height: props.size.h, transform: `scale(${k})`, transformOrigin: "0 0" }} />
+        </div>
+      </div>
+    </div>
   );
 }

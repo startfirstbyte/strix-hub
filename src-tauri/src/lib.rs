@@ -184,6 +184,21 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Script đo cỡ nội dung artboard: sau khi tải xong gửi `{strixSize: {w, h}}` lên cửa sổ cha (lúc 150 ms và 1,2 s để bắt nội dung dựng muộn).
+/// Canvas dùng nó để hiện đủ thiết kế khi agent không khai báo `strix:size`.
+/// Script cũng chuyển pinch/Ctrl+lăn và Ctrl +/-/0 trong iframe lên cửa sổ cha để canvas zoom.
+const SIZE_PROBE: &str = "<script id=\"strix-probe\">(function(){function live(){var s=document.scripts,i;for(i=0;i<s.length;i++){if(s[i].id!=='strix-probe')return true;}return !!document.querySelector('[onclick],[onchange],[oninput],[onsubmit],[onkeydown],[onpointerdown],[onmousedown]');}function send(){var d=document.documentElement,b=document.body;parent.postMessage({strixSize:{live:live(),w:Math.max(d.scrollWidth,b?b.scrollWidth:0),h:Math.max(d.scrollHeight,b?b.scrollHeight:0)}},'*');}addEventListener('load',function(){setTimeout(send,150);setTimeout(send,1200);});\naddEventListener('wheel',function(e){if(!(e.ctrlKey||e.metaKey))return;e.preventDefault();\nparent.postMessage({strixWheel:{dy:e.deltaY,x:e.clientX,y:e.clientY}},'*');},{passive:false});\naddEventListener('keydown',function(e){if(e.key==='Escape'){parent.postMessage({strixKey:'Escape'},'*');return;}if(!(e.ctrlKey||e.metaKey)||e.altKey)return;var k=e.key;\nif(k==='='||k==='+'||k==='-'||k==='_'||k==='0'){e.preventDefault();parent.postMessage({strixKey:k},'*');}});})();</script>";
+
+/// Chèn script đo trước `</body>` cuối cùng (không có thì nối vào cuối file).
+fn with_size_probe(mut html: Vec<u8>) -> Vec<u8> {
+    let at = html
+        .windows(7)
+        .rposition(|w| w.eq_ignore_ascii_case(b"</body>"))
+        .unwrap_or(html.len());
+    html.splice(at..at, SIZE_PROBE.bytes());
+    html
+}
+
 /// Trả artboard canvas: `strixcanvas://localhost/<mã phòng>/<page>/<file>`.
 fn canvas_response(path: &str) -> Response<Vec<u8>> {
     let parts: Vec<&str> = path.trim_start_matches('/').splitn(3, '/').collect();
@@ -199,16 +214,51 @@ fn canvas_response(path: &str) -> Response<Vec<u8>> {
     }
     let api_path = format!("/rooms/{}/canvas/{}/{}", parts[0], parts[1], parts[2]);
     match call_raw("GET", &api_path, None) {
-        Ok((200, ctype, bytes)) => Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", ctype)
-            .header("Content-Security-Policy", strix::api::SANDBOX_CSP)
-            .header("X-Content-Type-Options", "nosniff")
-            .header("Cache-Control", "no-store")
-            .body(bytes)
-            .expect("response"),
+        Ok((200, ctype, bytes)) => {
+            let bytes = if ctype.to_ascii_lowercase().starts_with("text/html") {
+                with_size_probe(bytes)
+            } else {
+                bytes
+            };
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("Content-Type", ctype)
+                .header("Content-Security-Policy", strix::api::SANDBOX_CSP)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "no-store")
+                .body(bytes)
+                .expect("response")
+        }
         Ok((_, _, bytes)) => error(StatusCode::NOT_FOUND, &String::from_utf8_lossy(&bytes)),
         Err(e) => error(StatusCode::BAD_GATEWAY, &e),
+    }
+}
+
+/// wry tắt `IsPinchZoomEnabled` của WebView2 khi zoom bằng phím tắt bị tắt (mặc định của Tauri). Khi
+/// đó WebView2 bỏ luôn cử chỉ chụm hai ngón trên touchpad, trang không nhận được sự kiện nào. Bật lại
+/// để trang nhận pinch dưới dạng wheel + Ctrl như Chrome; giao diện tự `preventDefault` nên cả trang
+/// không bị phóng to (xem `src/main.tsx` và canvas). Zoom trang bằng Ctrl +/-/lăn vẫn tắt.
+#[cfg(windows)]
+fn enable_pinch_events(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings5;
+    use windows::core::Interface;
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let done = window.with_webview(|webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let Ok(settings) = core.Settings() else {
+            return;
+        };
+        if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
+            let _ = settings5.SetIsPinchZoomEnabled(true);
+        }
+    });
+    if let Err(e) = done {
+        tracing::warn!("không bật được pinch của webview: {e}");
     }
 }
 
@@ -232,6 +282,11 @@ pub fn run() {
             std::thread::spawn(move || responder.respond(canvas_response(&path)));
         })
         .invoke_handler(tauri::generate_handler![api, api_file, setup_info])
+        .setup(|_app| {
+            #[cfg(windows)]
+            enable_pinch_events(_app.handle());
+            Ok(())
+        })
         .build(tauri::generate_context!())
         .expect("không mở được cửa sổ Strix");
     let stop = shutdown.clone();

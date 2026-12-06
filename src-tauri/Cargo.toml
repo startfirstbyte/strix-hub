@@ -26,3 +26,9 @@ tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "3", features = ["json"] }
+
+# Bật lại pinch của WebView2 để canvas nhận cử chỉ chụm (xem `enable_pinch_events`).
+# Phiên bản phải khớp với bản tauri đang kéo theo (xem Cargo.lock).
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = "0.62"
