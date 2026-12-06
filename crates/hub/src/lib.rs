@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod api;
 pub mod auth;
+pub mod context;
 pub mod db;
 pub mod files;
 pub mod git;
@@ -140,6 +141,8 @@ fn start_background(
     token: &str,
     ct: &CancellationToken,
 ) -> Result<()> {
+    // Trí nhớ dự án có thể đã đổi trước khi Hub biết ghi `.strix/context.md`.
+    hub.sync_all_project_contexts();
     tokio::spawn(runner::presence_loop(hub.clone(), ct.clone()));
     tokio::spawn(watch::watch_loop(
         hub.clone(),

@@ -735,6 +735,13 @@ impl Hub {
 
     /// Người dùng duyệt đề xuất trí nhớ.
     pub fn decide_memory(&self, memory_id: i64, accept: bool) -> Result<()> {
+        let project = self.decide_memory_inner(memory_id, accept)?;
+        // Trí nhớ đổi: ghi lại `.strix/context.md` (sau khi nhả khoá DB).
+        self.sync_project_context(project);
+        Ok(())
+    }
+
+    fn decide_memory_inner(&self, memory_id: i64, accept: bool) -> Result<i64> {
         let conn = self.conn();
         let (project, status): (i64, String) = conn
             .query_row(
@@ -763,7 +770,7 @@ impl Hub {
             "UPDATE projects SET memory_version = memory_version + 1 WHERE id=?1",
             [project],
         )?;
-        Ok(())
+        Ok(project)
     }
 
     pub fn digest(&self, key: &str, for_user: &str, for_agents: &str) -> Result<String> {
