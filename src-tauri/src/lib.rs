@@ -186,7 +186,8 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
 
 /// Script đo cỡ nội dung artboard: sau khi tải xong gửi `{strixSize: {w, h}}` lên cửa sổ cha (lúc 150 ms và 1,2 s để bắt nội dung dựng muộn).
 /// Canvas dùng nó để hiện đủ thiết kế khi agent không khai báo `strix:size`.
-const SIZE_PROBE: &str = "<script>(function(){function send(){var d=document.documentElement,b=document.body;parent.postMessage({strixSize:{w:Math.max(d.scrollWidth,b?b.scrollWidth:0),h:Math.max(d.scrollHeight,b?b.scrollHeight:0)}},'*');}addEventListener('load',function(){setTimeout(send,150);setTimeout(send,1200);});})();</script>";
+/// Script cũng chuyển pinch/Ctrl+lăn và Ctrl +/-/0 trong iframe lên cửa sổ cha để canvas zoom.
+const SIZE_PROBE: &str = "<script>(function(){function send(){var d=document.documentElement,b=document.body;parent.postMessage({strixSize:{w:Math.max(d.scrollWidth,b?b.scrollWidth:0),h:Math.max(d.scrollHeight,b?b.scrollHeight:0)}},'*');}addEventListener('load',function(){setTimeout(send,150);setTimeout(send,1200);});\naddEventListener('wheel',function(e){if(!(e.ctrlKey||e.metaKey))return;e.preventDefault();\nparent.postMessage({strixWheel:{dy:e.deltaY,x:e.clientX,y:e.clientY}},'*');},{passive:false});\naddEventListener('keydown',function(e){if(!(e.ctrlKey||e.metaKey)||e.altKey)return;var k=e.key;\nif(k==='='||k==='+'||k==='-'||k==='_'||k==='0'){e.preventDefault();parent.postMessage({strixKey:k},'*');}});})();</script>";
 
 /// Chèn script đo trước `</body>` cuối cùng (không có thì nối vào cuối file).
 fn with_size_probe(mut html: Vec<u8>) -> Vec<u8> {
@@ -233,6 +234,34 @@ fn canvas_response(path: &str) -> Response<Vec<u8>> {
     }
 }
 
+/// wry tắt `IsPinchZoomEnabled` của WebView2 khi zoom bằng phím tắt bị tắt (mặc định của Tauri). Khi
+/// đó WebView2 bỏ luôn cử chỉ chụm hai ngón trên touchpad, trang không nhận được sự kiện nào. Bật lại
+/// để trang nhận pinch dưới dạng wheel + Ctrl như Chrome; giao diện tự `preventDefault` nên cả trang
+/// không bị phóng to (xem `src/main.tsx` và canvas). Zoom trang bằng Ctrl +/-/lăn vẫn tắt.
+#[cfg(windows)]
+fn enable_pinch_events(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings5;
+    use windows::core::Interface;
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let done = window.with_webview(|webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let Ok(settings) = core.Settings() else {
+            return;
+        };
+        if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
+            let _ = settings5.SetIsPinchZoomEnabled(true);
+        }
+    });
+    if let Err(e) = done {
+        tracing::warn!("không bật được pinch của webview: {e}");
+    }
+}
+
 /// Bộ chạy ứng dụng.
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -253,6 +282,11 @@ pub fn run() {
             std::thread::spawn(move || responder.respond(canvas_response(&path)));
         })
         .invoke_handler(tauri::generate_handler![api, api_file, setup_info])
+        .setup(|_app| {
+            #[cfg(windows)]
+            enable_pinch_events(_app.handle());
+            Ok(())
+        })
         .build(tauri::generate_context!())
         .expect("không mở được cửa sổ Strix");
     let stop = shutdown.clone();

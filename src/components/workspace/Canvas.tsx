@@ -17,6 +17,8 @@ const KINDS: Kind[] = ["Desktop", "Tablet", "Mobile"];
 const kindOf = (w: number): Kind => (w <= 600 ? "Mobile" : w <= 1100 ? "Tablet" : "Desktop");
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 4;
+/** Mỗi lần bấm nút hoặc phím +/- đổi tỉ lệ bấy nhiêu lần. */
+const ZOOM_STEP = 1.25;
 /** Chừa chỗ cho thanh công cụ nổi ở đáy khi fit. */
 const FIT_BOTTOM = 64;
 
@@ -74,16 +76,47 @@ export default function CanvasPanel(props: { code: string; version: number; full
     setVp({ s, x: (aw - bw * s) / 2, y: Math.max(0, (ah - bh * s) / 2) });
   }, []);
 
-  // Shift+1: fit lại toàn bộ artboard.
+  /** Zoom bằng nút/phím: quanh tâm vùng canvas. */
+  const zoomBy = useCallback((factor: number) => {
+    const area = areaRef.current;
+    if (!area) return;
+    touched.current = true;
+    setVp((v) => zoomAt(v, v.s * factor, area.clientWidth / 2, area.clientHeight / 2));
+  }, []);
+
+  /** Zoom bằng wheel/pinch: quanh điểm (cx, cy) tính theo vùng canvas. */
+  const wheelZoom = useCallback((deltaY: number, cx: number, cy: number) => {
+    touched.current = true;
+    // Con lăn chuột + Ctrl gửi từng nấc ±100; touchpad chụm hai ngón gửi rất nhiều sự kiện nhỏ
+    // (vài đơn vị), nên cần hệ số lớn hơn mới thấy zoom theo ngón tay.
+    const dy = Math.max(-100, Math.min(100, deltaY));
+    const k = Math.abs(dy) >= 50 ? 0.0015 : 0.01;
+    setVp((v) => zoomAt(v, v.s * Math.exp(-dy * k), cx, cy));
+  }, []);
+
+  /** Ctrl/Cmd + `+`, `-`, `0`: phóng, thu, fit. Trả true nếu phím đã được xử lý. */
+  const zoomKey = useCallback((key: string) => {
+    if (key === "=" || key === "+") zoomBy(ZOOM_STEP);
+    else if (key === "-" || key === "_") zoomBy(1 / ZOOM_STEP);
+    else if (key === "0") fit();
+    else return false;
+    return true;
+  }, [zoomBy, fit]);
+
+  // Shift+1: fit lại; Ctrl/Cmd + `+`/`-`/`0`: zoom thay cho zoom cả trang của webview.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && zoomKey(e.key)) {
+        e.preventDefault();
+        return;
+      }
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if (e.shiftKey && (e.key === "!" || e.code === "Digit1")) fit();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [fit]);
+  }, [fit, zoomKey]);
 
   // Chữ ký các artboard (tên + cỡ, không gồm giờ sửa) để chỉ fit lại khi bố cục đổi, không phải mỗi lần poll.
   // Cỡ khai báo thì dùng nguyên; không thì lấy cỡ đoán theo tên, chỉ cao thêm nếu nội dung dài hơn.
@@ -120,26 +153,42 @@ export default function CanvasPanel(props: { code: string; version: number; full
       touched.current = true;
       if (e.ctrlKey || e.metaKey) {
         const r = area.getBoundingClientRect();
-        const cx = e.clientX - r.left;
-        const cy = e.clientY - r.top;
-        const dy = Math.max(-100, Math.min(100, e.deltaY));
-        setVp((v) => zoomAt(v, v.s * Math.exp(-dy * 0.0015), cx, cy));
+        wheelZoom(e.deltaY, e.clientX - r.left, e.clientY - r.top);
       } else {
         setVp((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
       }
     };
     area.addEventListener("wheel", onWheel, { passive: false });
     return () => area.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [wheelZoom]);
 
   // Artboard không khai báo cỡ: iframe tự đo nội dung và báo lên (xem SIZE_PROBE trong src-tauri).
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
-      const size = (e.data as { strixSize?: { w: unknown; h: unknown } } | null)?.strixSize;
-      if (!size || typeof size.h !== "number") return;
+      const data = e.data as {
+        strixSize?: { w: unknown; h: unknown };
+        strixWheel?: { dy: unknown; x: unknown; y: unknown };
+        strixKey?: unknown;
+      } | null;
       const frame = Array.from(areaRef.current?.querySelectorAll<HTMLIFrameElement>("iframe.board") ?? []).find(
         (f) => f.contentWindow === e.source,
       );
+      if (!frame || !data) return;
+      // Pinch / Ctrl+lăn / Ctrl +,-,0 xảy ra trong iframe: iframe nuốt sự kiện nên nó chuyển lên đây.
+      const wheel = data.strixWheel;
+      if (wheel && typeof wheel.dy === "number" && typeof wheel.x === "number" && typeof wheel.y === "number") {
+        const fr = frame.getBoundingClientRect();
+        const ar = areaRef.current!.getBoundingClientRect();
+        const ratio = frame.offsetWidth > 0 ? fr.width / frame.offsetWidth : 1;
+        wheelZoom(wheel.dy, fr.left - ar.left + wheel.x * ratio, fr.top - ar.top + wheel.y * ratio);
+        return;
+      }
+      if (typeof data.strixKey === "string") {
+        zoomKey(data.strixKey);
+        return;
+      }
+      const size = data.strixSize;
+      if (!size || typeof size.h !== "number") return;
       const file = frame?.dataset.file;
       const key = frame?.dataset.key;
       if (!file || !key) return;
@@ -155,15 +204,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, []);
-
-  /** Zoom bằng nút: quanh tâm vùng canvas. */
-  function zoomBy(factor: number) {
-    const area = areaRef.current;
-    if (!area) return;
-    touched.current = true;
-    setVp((v) => zoomAt(v, v.s * factor, area.clientWidth / 2, area.clientHeight / 2));
-  }
+  }, [wheelZoom, zoomKey]);
 
   function say(msg: string) {
     setFlash(msg);
@@ -313,9 +354,9 @@ export default function CanvasPanel(props: { code: string; version: number; full
           )}
         </div>
         <div className="zoom" onPointerDown={(e) => e.stopPropagation()}>
-          <button className="btn icon-btn" aria-label="Zoom out" onClick={() => zoomBy(1 / 1.25)}>{Icon.minus(16)}</button>
-          <button className="btn" style={{ minWidth: 52, padding: "4px 6px" }} aria-label="Fit to view" title="Fit to view" onClick={fit}>{Math.round(vp.s * 100)}%</button>
-          <button className="btn icon-btn" aria-label="Zoom in" onClick={() => zoomBy(1.25)}>{Icon.plus(16)}</button>
+          <button className="btn icon-btn" aria-label="Zoom out" title="Zoom out (Ctrl -)" onClick={() => zoomBy(1 / ZOOM_STEP)}>{Icon.minus(16)}</button>
+          <button className="btn" style={{ minWidth: 52, padding: "4px 6px" }} aria-label="Fit to view" title="Fit to view (Ctrl+0)" onClick={fit}>{Math.round(vp.s * 100)}%</button>
+          <button className="btn icon-btn" aria-label="Zoom in" title="Zoom in (Ctrl +)" onClick={() => zoomBy(ZOOM_STEP)}>{Icon.plus(16)}</button>
         </div>
         {flash && <div className="event" style={{ position: "absolute", left: 16, bottom: 20, background: "var(--surface)", padding: "4px 10px", borderRadius: 8 }}>{flash}</div>}
       </div>
