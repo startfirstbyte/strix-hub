@@ -9,12 +9,14 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
 /// Nâng từ v6 lên v7: agent do Strix tự mở.
 const MIGRATE_7: &str = include_str!("../../../db/migrations/007_launched_agents.sql");
+/// Nâng từ v7 lên v8: duyệt cấp quyền cho agent.
+const MIGRATE_8: &str = include_str!("../../../db/migrations/008_permissions.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -33,13 +35,17 @@ fn prepare(conn: Connection) -> Result<Connection> {
         conn.execute_batch(SCHEMA).context("tạo lược đồ")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
-    } else if version == 5 || version == 6 {
-        if version == 5 {
+    } else if (5..SCHEMA_VERSION).contains(&version) {
+        if version <= 5 {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_6};COMMIT;"))
                 .context("nâng lược đồ lên v6")?;
         }
-        conn.execute_batch(&format!("BEGIN;{MIGRATE_7};COMMIT;"))
-            .context("nâng lược đồ lên v7")?;
+        if version <= 6 {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_7};COMMIT;"))
+                .context("nâng lược đồ lên v7")?;
+        }
+        conn.execute_batch(&format!("BEGIN;{MIGRATE_8};COMMIT;"))
+            .context("nâng lược đồ lên v8")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
     } else if version != SCHEMA_VERSION {
@@ -95,7 +101,7 @@ const ROLES: &[RoleSeed] = &[
         icon: "pen",
         color: "rev",
         template: "designer",
-        instructions: "Bạn là Designer. Thiết kế giao diện bằng file HTML tự chứa trong canvas/<page>/<Tên>.html của thư mục dự án (mỗi thư mục con là một page, mỗi file là một artboard). Không tải script hay font từ mạng ngoài. Báo DONE kèm đường dẫn file. Comment của người dùng trên canvas đến dưới dạng tin có vị trí file và selector.",
+        instructions: "Bạn là Designer. Thiết kế giao diện bằng file HTML tự chứa trong .strix/canvas/<page>/<Tên>.html của thư mục dự án (mỗi thư mục con là một page, mỗi file là một artboard). Không tải script hay font từ mạng ngoài. Báo DONE kèm đường dẫn file. Comment của người dùng trên canvas đến dưới dạng tin có vị trí file và selector.",
     },
     RoleSeed {
         name: "Thư ký",
@@ -112,6 +118,15 @@ fn seed_roles(conn: &Connection) -> Result<()> {
     )?;
     for r in ROLES {
         stmt.execute(params![r.name, r.icon, r.color, r.template, r.instructions])?;
+    }
+    // Vai Designer mẫu của bản cũ trỏ tới canvas/ ở gốc dự án: chuyển sang .strix/canvas/
+    // nếu người dùng chưa sửa hướng dẫn.
+    if let Some(designer) = ROLES.iter().find(|r| r.name == "Designer") {
+        let old = designer.instructions.replace(".strix/canvas/", "canvas/");
+        conn.execute(
+            "UPDATE roles SET instructions = ?1 WHERE name = 'Designer' AND instructions = ?2",
+            params![designer.instructions, old],
+        )?;
     }
     Ok(())
 }
@@ -136,7 +151,9 @@ mod tests {
         {
             let conn = Connection::open(&path).unwrap();
             // Lược đồ v5 = lược đồ hiện tại trừ phần thêm ở v6.
+            // Git trên Windows (core.autocrlf) có thể checkout schema.sql với CRLF.
             let v5 = SCHEMA
+                .replace("\r\n", "\n")
                 .replace("  git_branch  TEXT,                         -- nhánh trong thư mục của phiên (worktree), Hub tự đọc\n", "")
                 .replace("  effort      TEXT,                         -- mức effort đã chọn khi Strix mở agent\n", "");
             let cut = v5.find("-- File agent gửi").unwrap();
@@ -152,6 +169,10 @@ mod tests {
         assert_eq!(v, SCHEMA_VERSION);
         conn.execute("UPDATE members SET git_branch = 'x'", [])
             .unwrap();
+        conn.query_row("SELECT count(*) FROM permission_rules", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap();
         let n: i64 = conn
             .query_row(
                 "SELECT count(*) FROM roles WHERE name = 'Designer'",
@@ -160,6 +181,80 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn migrates_v7_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v7.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // Lược đồ v7 = lược đồ hiện tại trừ hai bảng quyền thêm ở v8.
+            let v7 = SCHEMA.replace("\r\n", "\n");
+            let cut = v7.find("-- Yêu cầu cấp quyền của agent").unwrap();
+            let end = v7.find("-- Token cục bộ Hub").unwrap();
+            let v7 = format!("{}{}", &v7[..cut], &v7[end..]);
+            conn.execute_batch(&v7).unwrap();
+            conn.pragma_update(None, "user_version", 7).unwrap();
+            assert!(
+                conn.prepare("SELECT 1 FROM permission_requests").is_err(),
+                "lược đồ v7 giả lập không được có bảng quyền"
+            );
+        }
+        let conn = open(&path).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        for t in ["permission_requests", "permission_rules"] {
+            conn.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn upgrades_stock_designer_instructions_only() {
+        let conn = open_in_memory().unwrap();
+        let new: String = conn
+            .query_row(
+                "SELECT instructions FROM roles WHERE name='Designer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(new.contains(".strix/canvas/"));
+        let old = new.replace(".strix/canvas/", "canvas/");
+        conn.execute(
+            "UPDATE roles SET instructions=?1 WHERE name='Designer'",
+            [&old],
+        )
+        .unwrap();
+        seed_roles(&conn).unwrap();
+        let after: String = conn
+            .query_row(
+                "SELECT instructions FROM roles WHERE name='Designer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(after, new);
+        // Hướng dẫn người dùng đã sửa thì giữ nguyên.
+        conn.execute(
+            "UPDATE roles SET instructions='tuỳ chỉnh' WHERE name='Designer'",
+            [],
+        )
+        .unwrap();
+        seed_roles(&conn).unwrap();
+        let kept: String = conn
+            .query_row(
+                "SELECT instructions FROM roles WHERE name='Designer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, "tuỳ chỉnh");
     }
 
     #[test]

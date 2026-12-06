@@ -22,13 +22,16 @@ const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
   strix remove <id thành viên>      cho thành viên rời phòng
   strix writer <mã> <id thành viên> chọn người được ghi file
   strix approve|decline <id>        duyệt đề xuất giao việc
+  strix perms <mã>                  yêu cầu cấp quyền của agent đang chờ duyệt
+  strix allow <id> [once|always] [--rule <quy tắc>]  cho phép (mặc định once)
+  strix deny <id> [lý do]           từ chối yêu cầu cấp quyền
   strix memory <id> accept|reject   duyệt đề xuất trí nhớ dự án
   strix digest <mã>                 xem bản tin và câu trả lời của thư ký
   strix env <mã> [--refresh]        thư mục, nhánh git, agent, PR của phòng
   strix pr <mã> <số hoặc link PR>   gắn một PR vào phòng
   strix secretary <mã> on|off       bật hoặc tắt thư ký của phòng
   strix files <mã>                  file agent đã gửi vào phòng
-  strix canvas <mã>                 page và artboard trong canvas/
+  strix canvas <mã>                 page và artboard trong .strix/canvas/
 
 Biến môi trường: STRIX_HOME (thư mục dữ liệu), STRIX_PORT (mặc định 7777).";
 
@@ -177,6 +180,58 @@ fn main() -> Result<()> {
                 "POST",
                 &format!("/handoffs/{id}"),
                 Some(json!({"approve": *verb == "approve"})),
+            )?;
+            println!("ok");
+            Ok(())
+        }
+        ["perms", code] => {
+            let list = call("GET", &format!("/rooms/{code}/permissions"), None)?;
+            let mut n = 0;
+            for p in list.as_array().into_iter().flatten() {
+                if p["status"] != "pending" {
+                    continue;
+                }
+                n += 1;
+                println!(
+                    "#{} {} ({}): {}{}\n    rule: {}",
+                    p["id"],
+                    p["from"].as_str().unwrap_or("?"),
+                    p["role"].as_str().unwrap_or("chưa có vai"),
+                    p["command"].as_str().unwrap_or(""),
+                    if p["dangerous"] == true {
+                        "  [NGUY HIỂM: chỉ cho phép một lần]"
+                    } else {
+                        ""
+                    },
+                    p["rule"].as_str().unwrap_or("")
+                );
+            }
+            if n == 0 {
+                println!("không có yêu cầu quyền nào đang chờ");
+            }
+            Ok(())
+        }
+        ["allow", id, rest @ ..] => {
+            let scope = match rest.first().copied() {
+                None => "once",
+                Some(s @ ("once" | "always")) => s,
+                Some(s) if s.starts_with("--") => "once",
+                Some(_) => bail!("cách dùng: strix allow <id> [once|always] [--rule <quy tắc>]"),
+            };
+            call(
+                "POST",
+                &format!("/permissions/{id}"),
+                Some(json!({"decision": scope, "rule": flag(rest, "--rule")})),
+            )?;
+            println!("ok");
+            Ok(())
+        }
+        ["deny", id, words @ ..] => {
+            let note = words.join(" ");
+            call(
+                "POST",
+                &format!("/permissions/{id}"),
+                Some(json!({"decision": "deny", "note": (!note.is_empty()).then_some(note)})),
             )?;
             println!("ok");
             Ok(())

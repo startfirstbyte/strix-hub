@@ -10,10 +10,17 @@ const STATUS: Record<string, string> = {
   removed: "Left",
 };
 
-export default function Members(props: { members: Member[]; env: Env | null; onClose: () => void; onChanged: () => void }) {
+export default function Members(props: { code: string; members: Member[]; env: Env | null; onClose: () => void; onChanged: () => void }) {
   const [invite, setInvite] = useState<string | null>(null);
   const [roles, setRoles] = useState<Role[]>([]);
+  // Thành viên có yêu cầu quyền đang chờ: lấy một lần khi mở hộp thoại.
+  const [waiting, setWaiting] = useState<Set<number>>(new Set());
   useEffect(() => { hub.roles().then(setRoles).catch(() => undefined); }, []);
+  useEffect(() => {
+    hub.permissions(props.code)
+      .then((ps) => setWaiting(new Set(ps.filter((p) => p.status === "pending").map((p) => p.member_id))))
+      .catch(() => undefined);
+  }, [props.code]);
   const ROLES = roles.map((r) => r.name);
   const [error, setError] = useState<string | null>(null);
   const agents = props.members.filter((m) => m.app !== "secretary");
@@ -41,7 +48,7 @@ export default function Members(props: { members: Member[]; env: Env | null; onC
               <div className="grow">
                 <div><b style={{ color: roleColor(m.role) }}>{m.role ?? (m.observer ? "Observer" : "No role")}</b> <span className="muted">{m.label}</span></div>
                 <div className="small muted">
-                  {STATUS[m.status] ?? m.status}{branchOf(m.id) ? `, on ${branchOf(m.id)}` : ""}
+                  {waiting.has(m.id) ? "Waiting for permission" : STATUS[m.status] ?? m.status}{branchOf(m.id) ? `, on ${branchOf(m.id)}` : ""}
                   {m.launched && `, run by Strix${m.model ? `, ${m.model}` : ""}${m.effort ? `, ${m.effort}` : ""}`}
                 </div>
               </div>

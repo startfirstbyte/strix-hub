@@ -8,6 +8,7 @@ pub mod files;
 pub mod git;
 pub mod hub;
 pub mod mcp;
+pub mod permissions;
 pub mod runner;
 pub mod text;
 pub mod watch;
@@ -154,6 +155,8 @@ fn start_background(
     {
         tracing::warn!("chưa chuẩn bị được Antigravity CLI cho Strix: {e}");
     }
+    // Quy tắc quyền "một lần" của agy còn sót từ lần chạy trước (Hub tắt giữa lượt).
+    agents::cleanup_once_agy_rules(hub);
     tokio::spawn(agents::agent_loop(
         hub.clone(),
         agents::AgentEngine {

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
-import { hub, type Env, type Pr } from "../../lib/api";
+import { hub, type Env, type PermissionRule, type Pr } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 function prIcon(p: Pr) {
@@ -22,6 +22,7 @@ function ciDot(p: Pr): [string, string] {
 export default function EnvPopover(props: {
   code: string;
   env: Env | null;
+  projectId?: number | null;
   onReload: () => Promise<void> | void;
   onClose: () => void;
   onMembers: () => void;
@@ -33,6 +34,27 @@ export default function EnvPopover(props: {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [link, setLink] = useState("");
+  // Quy tắc quyền "always" đã lưu của dự án (không có project_id thì không lấy được).
+  const { projectId } = props;
+  const [rules, setRules] = useState<PermissionRule[]>([]);
+  const loadRules = useCallback(async () => {
+    if (projectId == null) { setRules([]); return; }
+    try {
+      setRules((await hub.permissionRules(projectId)).filter((r) => r.scope === "always"));
+    } catch (e) {
+      setMsg(String(e));
+    }
+  }, [projectId]);
+  useEffect(() => { void loadRules(); }, [loadRules]);
+
+  async function revoke(id: number) {
+    try {
+      await hub.revokePermissionRule(id);
+      await loadRules();
+    } catch (e) {
+      setMsg(String(e));
+    }
+  }
 
   const git = env?.git;
   const prs = (env?.prs ?? []).filter((p) => filter === "all" || p.linked_by !== "branch");
@@ -119,6 +141,20 @@ export default function EnvPopover(props: {
               <span className="grow" style={{ textAlign: "left" }}>Agents</span>
               <span className="small muted">{env.agents_connected} connected</span>
             </button>
+            <div className="hr" />
+            <div className="row" style={{ minHeight: 32 }}><h3 className="grow">Permissions</h3></div>
+            {rules.length === 0 && <p className="small muted">No saved rules</p>}
+            {rules.map((r) => (
+              <div key={r.id} className="env-row" style={{ gap: 8 }}>
+                <span className="grow" style={{ minWidth: 0 }}>
+                  <span className="mono" style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.rule}>{r.rule}</span>
+                  <span className="small muted">
+                    {r.provider === "antigravity" ? "Antigravity, applies to all Antigravity sessions on this computer" : "Claude"}
+                  </span>
+                </span>
+                <button className="btn" onClick={() => void revoke(r.id)} aria-label={`Revoke ${r.rule}`}>Revoke</button>
+              </div>
+            ))}
             <div className="hr" />
             <div className="row" style={{ minHeight: 32 }}>
               <h3 className="grow">Changes</h3>
