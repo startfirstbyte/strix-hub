@@ -71,25 +71,50 @@ const MIN_BOARD_PX: u32 = 120;
 const MAX_BOARD_PX: u32 = 8000;
 
 /// Đọc `<meta name="strix:size" content="RỘNGxCAO">` ở đầu file HTML; `name` và `content` đứng
-/// thứ tự nào cũng được.
+/// thứ tự nào cũng được. Bỏ qua comment HTML.
 pub fn board_size(head: &[u8]) -> Option<(u32, u32)> {
-    let text = String::from_utf8_lossy(head);
+    let text = strip_html_comments(&String::from_utf8_lossy(head));
     let mut from = 0;
     while let Some(i) = text[from..].find("strix:size") {
         let at = from + i;
         from = at + "strix:size".len();
         // Thẻ chứa vị trí này: từ `<` gần nhất phía trước tới `>` gần nhất phía sau.
-        let start = text[..at].rfind('<')?;
-        let end = at + text[at..].find('>')?;
-        if let Some(size) = size_from_tag(&text[start..end]) {
+        let (Some(start), Some(len)) = (text[..at].rfind('<'), text[at..].find('>')) else {
+            continue;
+        };
+        if let Some(size) = size_from_tag(&text[start..at + len]) {
             return Some(size);
         }
     }
     None
 }
 
+fn strip_html_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("<!--") {
+        out.push_str(&rest[..i]);
+        match rest[i..].find("-->") {
+            Some(j) => rest = &rest[i + j + 3..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Giá trị thuộc tính `content` (đúng tên, không khớp `data-content`), không phân biệt hoa thường.
 fn size_from_tag(tag: &str) -> Option<(u32, u32)> {
-    let after = &tag[tag.find("content")? + "content".len()..];
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    let after = loop {
+        let i = from + lower[from..].find("content")?;
+        from = i + "content".len();
+        let prev_ok = lower[..i].chars().next_back().is_some_and(|c| c.is_whitespace() || c == '"' || c == '\'');
+        if prev_ok && lower[from..].trim_start().starts_with('=') {
+            break &tag[from..];
+        }
+    };
     let value = after.trim_start().strip_prefix('=')?.trim_start();
     let value = value.trim_start_matches(['"', '\'']);
     let (w, h) = value.split_once(['x', 'X', '×'])?;
@@ -487,6 +512,10 @@ mod tests {
         late.extend(std::iter::repeat_n(b'a', 6000));
         late.extend_from_slice(b"</style><meta name=\"strix:size\" content=\"390x844\">");
         assert_eq!(board_size(&late), Some((390, 844)));
+        // meta trong comment không tính; data-content không phải content.
+        let commented = b"<!-- <meta name=\"strix:size\" content=\"999x999\"> --><meta name=\"strix:size\" content=\"390x844\">";
+        assert_eq!(board_size(commented), Some((390, 844)));
+        assert_eq!(board_size(b"<meta data-content=\"800x600\" name=\"strix:size\">"), None);
         assert_eq!(board_size(b"<meta name=\"strix:size\" content=\"50x50\">"), None);
         assert_eq!(board_size(b"<html></html>"), None);
     }
