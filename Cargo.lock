@@ -3751,6 +3751,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]
