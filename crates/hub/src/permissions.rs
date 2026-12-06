@@ -91,6 +91,29 @@ fn is_edit_tool(tool: &str) -> bool {
     matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
 }
 
+/// Công cụ chạy lệnh shell: quy tắc dạng `Tên(<lệnh>)`, qua cùng kiểm tra nguy hiểm.
+fn is_shell_tool(tool: &str) -> bool {
+    matches!(tool, "Bash" | "PowerShell")
+}
+
+/// Công cụ chỉ đọc hoặc chỉ điều phối (Skill, Task, Agent): được ghi quy tắc trần (không ngoặc)
+/// vì tự nó không chạy lệnh hay sửa file.
+fn is_read_only_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "Read" | "Glob" | "Grep" | "LS" | "NotebookRead" | "WebFetch" | "WebSearch" | "TodoWrite"
+            // Không tự chạy lệnh hay sửa file; việc bên trong vẫn qua quyền của chính nó.
+            | "Skill" | "Task" | "Agent"
+    )
+}
+
+/// Công cụ MCP cụ thể `mcp__<máy chủ>__<công cụ>`; `mcp__<máy chủ>` hoặc có `*` là cả máy chủ.
+fn is_specific_mcp_tool(name: &str) -> bool {
+    name.strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty() && !name.contains('*'))
+}
+
 /// Lệnh có dấu nối, chuyển hướng hoặc xuống dòng: không thể gói vào quy tắc tiền tố.
 fn is_compound(cmd: &str) -> bool {
     cmd.contains(['\n', '\r', ';', '|', '&', '`', '>', '<']) || cmd.contains("$(")
@@ -126,16 +149,18 @@ fn command_of(tool: &str, input: &Value) -> String {
 
 /// Quy tắc kiểu Claude đề xuất cho một lần bị chặn.
 ///
-/// Quy tắc không bao giờ rộng hơn lệnh gốc: Bash lấy hai từ đầu (`npx tsc:*`), lệnh
-/// một từ hoặc lệnh ghép thì khớp đúng nguyên lệnh, không bao giờ `Bash(*)`.
+/// Quy tắc không bao giờ rộng hơn lệnh gốc: Bash và PowerShell lấy hai từ đầu
+/// (`npx tsc:*`), lệnh một từ hoặc lệnh ghép thì khớp đúng nguyên lệnh, không bao giờ
+/// `Bash(*)`. Lệnh rỗng cho tên trần, mà tên trần của công cụ chạy lệnh là quá rộng nên
+/// bị `check_rule` từ chối.
 pub fn suggest_rule(tool: &str, input: &Value) -> String {
     let tool = tool.trim();
-    if tool == "Bash" {
+    if is_shell_tool(tool) {
         let cmd = str_field(input, &["command"]).trim();
         return if cmd.is_empty() {
-            "Bash".into()
+            tool.into()
         } else {
-            bash_rule(cmd)
+            shell_rule(tool, cmd)
         };
     }
     if is_edit_tool(tool) {
@@ -154,34 +179,36 @@ fn has_meta(word: &str) -> bool {
     word.contains(['*', '(', ')', '"', '\'', ','])
 }
 
-fn bash_rule(cmd: &str) -> String {
+fn shell_rule(tool: &str, cmd: &str) -> String {
     let words: Vec<&str> = cmd.split_whitespace().collect();
-    let exact = || format!("Bash({})", words.join(" "));
+    let exact = || format!("{tool}({})", words.join(" "));
     let rule = if is_compound(cmd) {
         // Giữ nguyên lệnh, không chuẩn hoá khoảng trắng.
-        format!("Bash({cmd})")
+        format!("{tool}({cmd})")
     } else {
         match words.as_slice() {
-            [] => "Bash".to_string(),
+            [] => tool.to_string(),
             [_] => exact(),
             [a, b, ..] if !has_meta(a) && !has_meta(b) && !b.starts_with('-') => {
-                format!("Bash({a} {b}:*)")
+                format!("{tool}({a} {b}:*)")
             }
             _ => exact(),
         }
     };
     if rule_too_broad(&rule) {
-        "Bash".into()
+        tool.into()
     } else {
         rule
     }
 }
 
-/// Quy tắc quá rộng: tên công cụ ghi trần (Bash, Edit...) hoặc phần trong ngoặc chỉ có wildcard.
+/// Quy tắc quá rộng: tên công cụ ghi trần, trừ công cụ chỉ đọc (WebFetch, WebSearch...) và
+/// công cụ MCP cụ thể; hoặc phần trong ngoặc chỉ có wildcard. Tên trần của công cụ chạy
+/// lệnh (Bash, PowerShell) hay sửa file (Edit, Write...) cho phép làm mọi thứ.
 fn rule_too_broad(rule: &str) -> bool {
     let r = rule.trim();
     match r.split_once('(') {
-        None => matches!(r, "" | "*" | "Bash" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit"),
+        None => !(is_read_only_tool(r) || is_specific_mcp_tool(r)),
         Some((name, rest)) => {
             let inner = rest.strip_suffix(')').unwrap_or(rest);
             name.trim().is_empty()
@@ -208,10 +235,20 @@ fn check_rule(rule: &str) -> Result<()> {
     Ok(())
 }
 
-/// Phần trong ngoặc của quy tắc `Bash(...)`, bỏ đuôi `:*`.
-fn bash_inner(rule: &str) -> Option<&str> {
-    let inner = rule.trim().strip_prefix("Bash(")?.strip_suffix(')')?.trim();
+/// Phần trong ngoặc của quy tắc `<tool>(...)`, bỏ đuôi `:*`.
+fn inner_of<'a>(rule: &'a str, prefix: &str) -> Option<&'a str> {
+    let inner = rule.trim().strip_prefix(prefix)?.strip_suffix(')')?.trim();
     Some(inner.strip_suffix(":*").unwrap_or(inner).trim())
+}
+
+/// Phần trong ngoặc của quy tắc `Bash(...)`.
+fn bash_inner(rule: &str) -> Option<&str> {
+    inner_of(rule, "Bash(")
+}
+
+/// Phần trong ngoặc của quy tắc `Bash(...)` hoặc `PowerShell(...)`: lệnh để soát nguy hiểm.
+fn shell_inner(rule: &str) -> Option<&str> {
+    bash_inner(rule).or_else(|| inner_of(rule, "PowerShell("))
 }
 
 /// Chuyển quy tắc Bash kiểu Claude sang quy tắc Antigravity (`command(<tên lệnh>)`).
@@ -692,7 +729,7 @@ impl Hub {
                 check_rule(&rule)?;
                 let agy = r.provider == "antigravity";
                 let mut dangerous = r.dangerous;
-                if let Some(inner) = bash_inner(&rule).or_else(|| agy_native(&rule))
+                if let Some(inner) = shell_inner(&rule).or_else(|| agy_native(&rule))
                     && is_dangerous("Bash", inner)
                 {
                     dangerous = true;
@@ -1017,6 +1054,131 @@ mod tests {
         );
         assert_eq!(suggest_rule("WebFetch", &json!({"url": "https://x"})), "WebFetch");
         assert_eq!(suggest_rule("mcp__x__y", &json!({})), "mcp__x__y");
+    }
+
+    #[test]
+    fn powershell_is_treated_like_bash() {
+        let ps = |c: &str| suggest_rule("PowerShell", &json!({ "command": c }));
+        assert_eq!(
+            ps("Get-ChildItem -Recurse"),
+            "PowerShell(Get-ChildItem -Recurse)"
+        );
+        assert_eq!(ps("git status --short"), "PowerShell(git status:*)");
+        assert_eq!(
+            ps("Remove-Item -Recurse x"),
+            "PowerShell(Remove-Item -Recurse x)"
+        );
+        assert_eq!(ps("Get-Date | Out-Null"), "PowerShell(Get-Date | Out-Null)");
+        // Không bao giờ ra tên trần dùng được: rỗng hoặc chỉ wildcard đều quá rộng.
+        for bad in ["", "*"] {
+            assert!(rule_too_broad(&ps(bad)), "{}", ps(bad));
+        }
+        assert!(rule_too_broad(&suggest_rule("PowerShell", &json!({}))));
+    }
+
+    #[test]
+    fn bare_rules_only_for_read_only_tools() {
+        for broad in [
+            "PowerShell",
+            "Bash",
+            "Edit",
+            "Write",
+            "MultiEdit",
+            "NotebookEdit",
+            "*",
+            "",
+            "powershell",
+            "UnknownTool",
+            "PowerShell(*)",
+            "PowerShell(:*)",
+            "Bash(*)",
+            "mcp__x",
+            "mcp__x__*",
+        ] {
+            assert!(rule_too_broad(broad), "phải quá rộng: {broad:?}");
+            assert!(
+                check_rule(broad).is_err(),
+                "check_rule phải từ chối: {broad:?}"
+            );
+        }
+        for ok in [
+            "WebFetch",
+            "WebSearch",
+            "Read",
+            "Grep",
+            "Glob",
+            "Skill",
+            "Task",
+            "mcp__strix__hub_read",
+            "PowerShell(git status:*)",
+            "Bash(npx tsc:*)",
+            "Edit(C:/a/b.rs)",
+        ] {
+            assert!(!rule_too_broad(ok), "không được coi là quá rộng: {ok}");
+            assert!(check_rule(ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn bare_powershell_cannot_be_approved() {
+        let (h, _code, a, _) = setup();
+        // Thẻ đề xuất cho PowerShell trần (lệnh rỗng) không duyệt được; sửa thành tên trần cũng không.
+        let ids = h
+            .add_permission_requests(
+                a,
+                &[Denial {
+                    tool_name: "PowerShell".into(),
+                    input: json!({}),
+                }],
+            )
+            .unwrap();
+        for d in ["once", "always"] {
+            assert!(h.decide_permission(ids[0], d, None, None).is_err());
+            assert!(
+                h.decide_permission(ids[0], d, Some("PowerShell"), None)
+                    .is_err()
+            );
+        }
+        assert_eq!(status_of(&h, ids[0]), "pending");
+        assert!(h.permission_rules(project_of(&h, a)).unwrap().is_empty());
+        assert!(h.turn_rules(a).unwrap().is_empty());
+    }
+
+    #[test]
+    fn powershell_request_is_approved_with_narrow_rule_and_danger_checked() {
+        let (h, code, a, _) = setup();
+        let ps = |cmd: &str| Denial {
+            tool_name: "PowerShell".into(),
+            input: json!({ "command": cmd }),
+        };
+        let ids = h
+            .add_permission_requests(
+                a,
+                &[
+                    ps("git status --short"),
+                    ps("Remove-Item -Recurse -Force x"),
+                ],
+            )
+            .unwrap();
+        let list = h.permission_requests(&code).unwrap();
+        assert_eq!(list[0].rule, "PowerShell(git status:*)");
+        assert!(!list[0].dangerous);
+        assert!(list[1].dangerous);
+        h.decide_permission(ids[0], "always", None, None).unwrap();
+        assert_eq!(h.turn_rules(a).unwrap()[0].rule, "PowerShell(git status:*)");
+        // Lệnh nguy hiểm: không Always, dù là quy tắc đề xuất hay do người dùng sửa.
+        assert!(h.decide_permission(ids[1], "always", None, None).is_err());
+        let ids2 = h.add_permission_requests(a, &[ps("ls")]).unwrap();
+        assert!(
+            h.decide_permission(
+                ids2[0],
+                "always",
+                Some("PowerShell(Remove-Item -Recurse x:*)"),
+                None
+            )
+            .is_err()
+        );
+        h.decide_permission(ids[1], "once", None, None).unwrap();
     }
 
     #[test]

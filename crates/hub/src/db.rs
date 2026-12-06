@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
@@ -17,6 +17,8 @@ const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql")
 const MIGRATE_7: &str = include_str!("../../../db/migrations/007_launched_agents.sql");
 /// Nâng từ v7 lên v8: duyệt cấp quyền cho agent.
 const MIGRATE_8: &str = include_str!("../../../db/migrations/008_permissions.sql");
+/// Nâng từ v8 lên v9: thu hồi quy tắc quyền trần (PowerShell...).
+const MIGRATE_9: &str = include_str!("../../../db/migrations/009_revoke_bare_tool_rules.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -44,8 +46,12 @@ fn prepare(conn: Connection) -> Result<Connection> {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_7};COMMIT;"))
                 .context("nâng lược đồ lên v7")?;
         }
-        conn.execute_batch(&format!("BEGIN;{MIGRATE_8};COMMIT;"))
-            .context("nâng lược đồ lên v8")?;
+        if version <= 7 {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_8};COMMIT;"))
+                .context("nâng lược đồ lên v8")?;
+        }
+        conn.execute_batch(&format!("BEGIN;{MIGRATE_9};COMMIT;"))
+            .context("nâng lược đồ lên v9")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
     } else if version != SCHEMA_VERSION {
@@ -212,6 +218,58 @@ mod tests {
             })
             .unwrap();
         }
+    }
+
+    #[test]
+    fn migrates_v8_database_revokes_bare_tool_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v8.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.pragma_update(None, "user_version", 8).unwrap();
+            conn.execute_batch(
+                "INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p'), (2, 'q', 'C:/q'), (3, 'r', 'C:/r');
+                 INSERT INTO rooms(id, code, project_id, name) VALUES (1, 'aaa', 1, 'mở'), (2, 'bbb', 2, 'khác'), (3, 'ccc', 3, 'đã đóng');
+                 INSERT INTO permission_rules(project_id, provider, rule, scope) VALUES
+                   (1, 'claude_code', 'PowerShell', 'always'),
+                   (1, 'claude_code', 'PowerShell', 'once'),
+                   (1, 'claude_code', 'PowerShell(git status:*)', 'always'),
+                   (1, 'claude_code', 'WebFetch', 'always'),
+                   (1, 'antigravity', 'command(git)', 'always'),
+                   (3, 'claude_code', 'PowerShell', 'always');",
+            )
+            .unwrap();
+            conn.execute("UPDATE rooms SET status='closed' WHERE id=3", [])
+                .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let rules: Vec<String> = conn
+            .prepare("SELECT rule FROM permission_rules ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rules,
+            ["PowerShell(git status:*)", "WebFetch", "command(git)"]
+        );
+        // Phòng mở của dự án bị ảnh hưởng được báo; dự án chỉ còn phòng đóng thì báo phòng đó.
+        let events: Vec<(i64, String)> = conn
+            .prepare("SELECT room_id, body FROM messages WHERE kind='event'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut rooms: Vec<i64> = events.iter().map(|e| e.0).collect();
+        rooms.sort();
+        assert_eq!(rooms, [1, 3], "{events:?}");
+        assert!(events.iter().all(|e| e.1.contains("PowerShell")), "{events:?}");
     }
 
     #[test]
