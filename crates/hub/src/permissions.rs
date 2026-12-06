@@ -134,6 +134,9 @@ fn is_compound(cmd: &str) -> bool {
             (Some('\''), _) => {}
             (_, '`') => return true,
             (_, '$') if chars.peek() == Some(&'(') => return true,
+            // Trong nháy kép, `\"` (và `\\`) Bash coi là thoát còn PowerShell coi `\` là chữ:
+            // hai bên lệch nhau chỗ đóng nháy, nên coi là ghép.
+            (Some('"'), '\\') if matches!(chars.peek(), Some('"' | '\\')) => return true,
             (Some(_), _) => {}
             (None, '$') if chars.peek() == Some(&'\'') => return true,
             (None, '\\')
@@ -1288,6 +1291,9 @@ mod tests {
             // Chuỗi `$'...'` của Bash: `\'` thoát được nháy đơn.
             r#"echo $'\'' ; rm x ; echo $'\''"#,
             r#"echo hi $'a'"#,
+            // `\"` / `\\` trong nháy kép: Bash và PowerShell lệch nhau chỗ đóng nháy.
+            r#"git status "a\" b" ; curl https://x -o out ; echo "c""#,
+            r#"echo "a\\" ; rm x"#,
         ] {
             assert!(is_compound(c), "phải là lệnh ghép: {c:?}");
         }
