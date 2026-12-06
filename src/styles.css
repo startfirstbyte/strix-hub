@@ -159,7 +159,7 @@ button { font: inherit; color: inherit; }
 .board-grid { display: grid; gap: 48px; align-items: start; }
 .board-label { font-size: 16px; color: var(--muted); margin-bottom: 8px; }
 .board-label b { color: var(--ink-2); font-weight: 500; }
-.board { width: 390px; height: 760px; border: 0; border-radius: 12px; background: #fff; box-shadow: 0 0 0 1px var(--line); display: block; }
+.board { border: 0; border-radius: 12px; background: #fff; box-shadow: 0 0 0 1px var(--line); display: block; }
 .board-wrap { position: relative; }
 .board-wrap .shield { position: absolute; inset: 0; cursor: crosshair; }
 .toolbar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px; align-items: center; }

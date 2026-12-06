@@ -184,12 +184,17 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Script đo cỡ nội dung artboard: sau khi tải xong gửi `{strixSize: {w, h}}` lên cửa sổ cha một lần.
+/// Script đo cỡ nội dung artboard: sau khi tải xong gửi `{strixSize: {w, h}}` lên cửa sổ cha (lúc 150 ms và 1,2 s để bắt nội dung dựng muộn).
 /// Canvas dùng nó để hiện đủ thiết kế khi agent không khai báo `strix:size`.
-const SIZE_PROBE: &str = "<script>(function(){var sent=0;function send(){if(sent)return;sent=1;var d=document.documentElement,b=document.body;parent.postMessage({strixSize:{w:Math.max(d.scrollWidth,b?b.scrollWidth:0),h:Math.max(d.scrollHeight,b?b.scrollHeight:0)}},'*');}addEventListener('load',function(){setTimeout(send,150);});})();</script>";
+const SIZE_PROBE: &str = "<script>(function(){function send(){var d=document.documentElement,b=document.body;parent.postMessage({strixSize:{w:Math.max(d.scrollWidth,b?b.scrollWidth:0),h:Math.max(d.scrollHeight,b?b.scrollHeight:0)}},'*');}addEventListener('load',function(){setTimeout(send,150);setTimeout(send,1200);});})();</script>";
 
+/// Chèn script đo trước `</body>` cuối cùng (không có thì nối vào cuối file).
 fn with_size_probe(mut html: Vec<u8>) -> Vec<u8> {
-    html.extend_from_slice(SIZE_PROBE.as_bytes());
+    let at = html
+        .windows(7)
+        .rposition(|w| w.eq_ignore_ascii_case(b"</body>"))
+        .unwrap_or(html.len());
+    html.splice(at..at, SIZE_PROBE.bytes());
     html
 }
 
