@@ -129,8 +129,8 @@ function PermissionCard(props: {
           )}
           {p.already_allowed.length > 0 && (
             <div className="small err">
-              Already allowed in this project, yet the command was still blocked:{" "}
-              <span className="mono">{p.already_allowed.join(", ")}</span>. The rule may not be taking effect; allowing it again may not help.
+              Already allowed in this project before this request, yet the command was still blocked:{" "}
+              <span className="mono">{p.already_allowed.join(", ")}</span>. Either it was approved while that turn was already running, or the rule is not taking effect (allowing it again won't help).
             </div>
           )}
           {p.once_only && (

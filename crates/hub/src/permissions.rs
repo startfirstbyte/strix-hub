@@ -1123,13 +1123,14 @@ impl Hub {
              WHERE room_id=?1 AND status='pending' AND created_at < unixepoch() - ?2",
             params![rid, REQUEST_TTL_SECS],
         )?;
-        let allowed = |provider: &str| -> Result<Vec<String>> {
+        // Quy tắc Always kèm lúc tạo: chỉ quy tắc có trước thẻ mới là dấu hiệu "có mà không hiệu lực".
+        let allowed = |provider: &str| -> Result<Vec<(String, i64)>> {
             Ok(conn
                 .prepare(
-                    "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
+                    "SELECT pr.rule, pr.created_at FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
                      WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
                 )?
-                .query_map(params![rid, provider], |r| r.get(0))?
+                .query_map(params![rid, provider], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?)
         };
         let (allowed_claude, allowed_agy) = (allowed("claude_code")?, allowed("antigravity")?);
@@ -1157,7 +1158,12 @@ impl Hub {
                 let agy_rule = (!agy_list.is_empty()).then(|| agy_list.join(", "));
                 let once_only = rules.iter().any(|o| literal_compound(&o.rule));
                 let status: String = r.get(9)?;
+                let created_at: i64 = r.get(11)?;
+                let before = |list: &[(String, i64)]| -> Vec<String> {
+                    list.iter().filter(|(_, at)| *at < created_at).map(|(x, _)| x.clone()).collect()
+                };
                 let already_allowed: Vec<String> = if status == "pending" {
+                    let (allowed_claude, allowed_agy) = (before(&allowed_claude), before(&allowed_agy));
                     rules
                         .iter()
                         .filter(|o| {
@@ -1188,7 +1194,7 @@ impl Hub {
                     already_allowed,
                     status,
                     note: r.get(10)?,
-                    created_at: r.get(11)?,
+                    created_at,
                     decided_at: r.get(12)?,
                 })
             })?
@@ -2450,7 +2456,17 @@ mod tests {
     fn pending_card_flags_rules_already_allowed() {
         let (h, code, a, _) = setup();
         let first = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap()[0];
+        // Thẻ có trước lúc duyệt: quy tắc duyệt sau không phải dấu hiệu "không hiệu lực".
+        let earlier = h
+            .add_permission_requests(a, &[bash("git add c.rs && cargo test")])
+            .unwrap()[0];
         h.decide_permission(first, "always", None, None).unwrap();
+        h.conn()
+            .execute("UPDATE permission_requests SET created_at = created_at - 60 WHERE id = ?1", [earlier])
+            .unwrap();
+        h.conn()
+            .execute("UPDATE permission_rules SET created_at = created_at - 30", [])
+            .unwrap();
         // Đã có `Bash(git add:*)` mà vẫn bị chặn: quy tắc không có hiệu lực, thẻ phải báo.
         let id = h.add_permission_requests(a, &[bash("git add b.rs")]).unwrap()[0];
         let other = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
@@ -2458,6 +2474,7 @@ mod tests {
         let view = |id: i64| list.iter().find(|v| v.id == id).unwrap();
         assert_eq!(view(id).already_allowed, vec!["Bash(git add:*)".to_string()]);
         assert!(view(other).already_allowed.is_empty());
+        assert!(view(earlier).already_allowed.is_empty(), "{:?}", view(earlier).already_allowed);
         // Thẻ đã quyết định thì không báo nữa.
         assert!(view(first).already_allowed.is_empty());
     }
