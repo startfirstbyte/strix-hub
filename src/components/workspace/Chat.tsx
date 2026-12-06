@@ -17,23 +17,38 @@ const PERM_VERB: Record<string, string> = {
   denied: "You denied",
 };
 
-/** Thẻ xin quyền: người dùng sửa quy tắc rồi chọn Allow once / Always / Deny. */
+/** Các quy tắc của một yêu cầu, gọn trên một dòng (dòng sự kiện). */
+const rulesText = (p: PermissionRequest) =>
+  p.rules.length ? p.rules.map((o) => o.rule).join(", ") : p.rule;
+
+/**
+ * Thẻ xin quyền: lệnh ghép được tách thành nhiều quy tắc, mỗi cái một ô chọn và ô sửa;
+ * người dùng chọn những quy tắc muốn cấp rồi bấm Allow once / Always / Deny.
+ */
 function PermissionCard(props: {
   p: PermissionRequest;
   onDecide: (id: number, decision: PermissionDecision, rule?: string, note?: string) => Promise<void>;
 }) {
   const { p } = props;
-  const [rule, setRule] = useState(p.rule);
+  const [rules, setRules] = useState(() =>
+    (p.rules.length ? p.rules : [{ rule: p.rule, agy_rule: p.agy_rule }]).map((o) => ({ ...o, on: true })),
+  );
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const agy = p.provider === "antigravity";
   // Lệnh nguy hiểm với Antigravity không bao giờ được ghi vào file cấu hình: chỉ còn Deny.
   const denyOnly = p.dangerous && agy;
+  const chosen = rules.filter((r) => r.on && r.rule.trim()).map((r) => r.rule.trim());
+  const many = rules.length > 1;
+
+  function patch(i: number, change: Partial<(typeof rules)[number]>) {
+    setRules((rs) => rs.map((r, j) => (j === i ? { ...r, ...change } : r)));
+  }
 
   async function go(decision: PermissionDecision) {
     setBusy(true);
     try {
-      await props.onDecide(p.id, decision, decision === "deny" ? undefined : rule.trim(), decision === "deny" ? note.trim() || undefined : undefined);
+      await props.onDecide(p.id, decision, decision === "deny" ? undefined : chosen.join("\n"), decision === "deny" ? note.trim() || undefined : undefined);
     } finally {
       setBusy(false);
     }
@@ -48,19 +63,45 @@ function PermissionCard(props: {
         <p className="small muted" style={{ margin: 0 }}>Run it yourself in a terminal if you trust it.</p>
       ) : (
         <>
-          <label className="small muted" htmlFor={`perm-rule-${p.id}`}>Rule</label>
-          <input id={`perm-rule-${p.id}`} className="field mono" value={rule} onChange={(e) => setRule(e.target.value)} />
-          {agy && p.agy_rule && (
-            <div className="small muted">Will be saved as <span className="mono">{p.agy_rule}</span> · applies to all Antigravity sessions on this computer</div>
+          <div className="small muted">
+            {many ? "Rules (one per command; untick any you don't want to grant)" : "Rule"}
+          </div>
+          {rules.map((r, i) => (
+            <div key={i} className="row" style={{ alignItems: "center", gap: 6 }}>
+              {many && (
+                <input
+                  type="checkbox"
+                  checked={r.on}
+                  aria-label={`Grant ${r.rule}`}
+                  onChange={(e) => patch(i, { on: e.target.checked })}
+                />
+              )}
+              <input
+                className="field mono"
+                style={{ flex: 1 }}
+                aria-label={many ? `Rule ${i + 1}` : "Rule"}
+                value={r.rule}
+                disabled={!r.on}
+                onChange={(e) => patch(i, { rule: e.target.value })}
+              />
+            </div>
+          ))}
+          {agy && rules.some((r) => r.on && r.agy_rule) && (
+            <div className="small muted">
+              Will be saved as <span className="mono">{rules.filter((r) => r.on && r.agy_rule).map((r) => r.agy_rule).join(", ")}</span> · applies to all Antigravity sessions on this computer
+            </div>
+          )}
+          {p.once_only && (
+            <div className="small muted">This command can't be split safely (loop or substitution), so it can only be allowed once.</div>
           )}
         </>
       )}
       <label className="sr" htmlFor={`perm-note-${p.id}`}>Reason for denying (optional)</label>
       <input id={`perm-note-${p.id}`} className="field" placeholder="Reason for denying (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
       <div className="row" style={{ flexWrap: "wrap" }}>
-        {!denyOnly && <button className="pri" disabled={busy || !rule.trim()} onClick={() => void go("once")}>Allow once</button>}
-        {!denyOnly && !p.dangerous && (
-          <button className="btn" disabled={busy || !rule.trim()} onClick={() => void go("always")}>Always allow in this project</button>
+        {!denyOnly && <button className="pri" disabled={busy || !chosen.length} onClick={() => void go("once")}>Allow once</button>}
+        {!denyOnly && !p.dangerous && !p.once_only && (
+          <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always")}>Always allow in this project</button>
         )}
         <button className="btn" disabled={busy} onClick={() => void go("deny")}>Deny</button>
       </div>
@@ -253,7 +294,7 @@ export default function Chat(props: {
               );
             }
             if (it.kind === "perm") {
-              return <div key={it.key} className="event">{PERM_VERB[it.p.status]}: <span className="mono">{it.p.rule}</span></div>;
+              return <div key={it.key} className="event">{PERM_VERB[it.p.status]}: <span className="mono">{rulesText(it.p)}</span></div>;
             }
             const m = it.m;
             if (m.kind === "event") return <div key={it.key} className="event">{m.body}</div>;
