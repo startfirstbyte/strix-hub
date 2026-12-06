@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
@@ -19,6 +19,8 @@ const MIGRATE_7: &str = include_str!("../../../db/migrations/007_launched_agents
 const MIGRATE_8: &str = include_str!("../../../db/migrations/008_permissions.sql");
 /// Nâng từ v8 lên v9: thu hồi quy tắc quyền trần (PowerShell...).
 const MIGRATE_9: &str = include_str!("../../../db/migrations/009_revoke_bare_tool_rules.sql");
+/// Nâng từ v9 lên v10: thu hồi quy tắc Always khớp tiền tố nguy hiểm (phần xoá nằm trong Rust).
+const MIGRATE_10: &str = include_str!("../../../db/migrations/010_revoke_risky_prefix_rules.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -50,8 +52,14 @@ fn prepare(conn: Connection) -> Result<Connection> {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_8};COMMIT;"))
                 .context("nâng lược đồ lên v8")?;
         }
-        conn.execute_batch(&format!("BEGIN;{MIGRATE_9};COMMIT;"))
-            .context("nâng lược đồ lên v9")?;
+        if version <= 8 {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_9};COMMIT;"))
+                .context("nâng lược đồ lên v9")?;
+        }
+        conn.execute_batch(&format!("BEGIN;{MIGRATE_10};COMMIT;"))
+            .context("nâng lược đồ lên v10")?;
+        crate::permissions::revoke_risky_prefix_rules(&conn)
+            .context("thu hồi quy tắc khớp tiền tố nguy hiểm")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
     } else if version != SCHEMA_VERSION {
@@ -328,5 +336,66 @@ mod tests {
             .query_row("SELECT value FROM settings WHERE key='k'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, "v");
+    }
+    #[test]
+    fn migrates_v9_database_revokes_risky_prefix_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v9.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.pragma_update(None, "user_version", 9).unwrap();
+            conn.execute_batch(
+                "INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p'), (2, 'q', 'C:/q');
+                 INSERT INTO rooms(id, code, project_id, name) VALUES (1, 'aaa', 1, 'mở'), (2, 'bbb', 2, 'đã đóng');
+                 INSERT INTO permission_rules(project_id, provider, rule, scope) VALUES
+                   (1, 'claude_code', 'Bash(git push:*)', 'always'),
+                   (1, 'claude_code', 'Bash(git status:*)', 'always'),
+                   (1, 'claude_code', 'Bash(git push origin main)', 'always'),
+                   (1, 'claude_code', 'PowerShell(Remove-Item:*)', 'always'),
+                   (1, 'claude_code', 'Bash(git:*)', 'once'),
+                   (1, 'antigravity', 'command(git)', 'always'),
+                   (2, 'claude_code', 'Bash(rm:*)', 'always');",
+            )
+            .unwrap();
+            conn.execute("UPDATE rooms SET status='closed' WHERE id=2", [])
+                .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let rules: Vec<String> = conn
+            .prepare("SELECT rule FROM permission_rules ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rules,
+            [
+                "Bash(git status:*)",
+                "Bash(git push origin main)",
+                "Bash(git:*)",
+                "command(git)"
+            ]
+        );
+        let events = |room: i64| -> Vec<String> {
+            conn.prepare("SELECT body FROM messages WHERE room_id = ?1 AND kind = 'event'")
+                .unwrap()
+                .query_map([room], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let e1 = events(1);
+        assert_eq!(e1.len(), 1, "{e1:?}");
+        assert!(e1[0].contains("Bash(git push:*)") && e1[0].contains("PowerShell(Remove-Item:*)"));
+        assert!(!e1[0].contains("git status"));
+        // Dự án không còn phòng mở: báo vào phòng mới nhất.
+        let e2 = events(2);
+        assert_eq!(e2.len(), 1, "{e2:?}");
+        assert!(e2[0].contains("Bash(rm:*)"));
     }
 }

@@ -281,6 +281,49 @@ fn wildcard_covers_risky(rule: &str) -> bool {
     })
 }
 
+/// Migration v10: xoá quy tắc "luôn cho phép" của Claude khớp theo tiền tố nguy hiểm đã lưu
+/// từ trước (`git push:*`...), báo vào các phòng còn mở của dự án (hoặc phòng mới nhất nếu
+/// không còn phòng mở) để agent xin lại từng lệnh cụ thể. Quy tắc Antigravity giữ nguyên:
+/// chúng nằm trong file cấu hình dùng chung cả máy.
+pub(crate) fn revoke_risky_prefix_rules(conn: &Connection) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let rules: Vec<(i64, i64, String)> = tx
+        .prepare(
+            "SELECT id, project_id, rule FROM permission_rules
+             WHERE provider = 'claude_code' AND scope = 'always' ORDER BY id",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut by_project: std::collections::BTreeMap<i64, Vec<String>> = Default::default();
+    for (id, project, rule) in rules {
+        if !wildcard_covers_risky(&rule) {
+            continue;
+        }
+        tx.execute("DELETE FROM permission_rules WHERE id = ?1", [id])?;
+        let list = by_project.entry(project).or_default();
+        if !list.contains(&rule) {
+            list.push(rule);
+        }
+    }
+    for (project, list) in by_project {
+        let body = format!(
+            "Strix đã thu hồi quy tắc quyền khớp theo tiền tố có biến thể nguy hiểm: {}.              Quy tắc này cho chạy cả `git push --force`, `rm -rf`...; agent sẽ xin lại từng lệnh cụ thể.",
+            list.join(", ")
+        );
+        tx.execute(
+            "INSERT INTO messages(room_id, kind, body)
+             SELECT id, 'event', ?2 FROM rooms
+             WHERE project_id = ?1
+               AND (status = 'open'
+                    OR (NOT EXISTS (SELECT 1 FROM rooms o WHERE o.project_id = ?1 AND o.status = 'open')
+                        AND id = (SELECT max(l.id) FROM rooms l WHERE l.project_id = ?1)))",
+            params![project, body],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn shell_rule(tool: &str, cmd: &str) -> String {
     let words: Vec<&str> = cmd.split_whitespace().collect();
     let exact = || format!("{tool}({})", words.join(" "));
@@ -846,7 +889,7 @@ impl Hub {
                 }
                 if decision == "always" && wildcard_covers_risky(&rule) {
                     bail!(
-                        "quy tắc \"{rule}\" khớp theo tiền tố mà tiền tố này có biến thể nguy hiểm (vd `git push --force`, `rm -rf`); chỉ được Allow once, hoặc ghi đúng nguyên lệnh không có `:*`"
+                        "quy tắc \"{rule}\" có wildcard (`*` hoặc `:*`) trên lệnh có biến thể nguy hiểm (vd `git push --force`, `rm -rf`); chỉ được Allow once. Always chỉ nhận quy tắc ghi đúng nguyên lệnh, không chứa `*`"
                     );
                 }
                 if dangerous && agy {
@@ -1592,12 +1635,17 @@ mod tests {
             let err = h
                 .decide_permission(id, "always", Some(rule), None)
                 .unwrap_err();
-            assert!(err.to_string().contains("tiền tố"), "{rule}: {err}");
+            assert!(err.to_string().contains("wildcard"), "{rule}: {err}");
             assert_eq!(status_of(&h, id), "pending", "{rule}");
         }
         h.decide_permission(id, "once", Some("Bash(git push:*)"), None)
             .unwrap();
         assert_eq!(status_of(&h, id), "approved_once");
+        // Lệnh có `*` thật (glob): đề xuất vẫn là nguyên lệnh nhưng chứa wildcard nên chỉ once.
+        let glob = h.add_permission_requests(a, &[bash("rm *.log")]).unwrap()[0];
+        let err = h.decide_permission(glob, "always", None, None).unwrap_err();
+        assert!(err.to_string().contains("Allow once"), "{err}");
+        h.decide_permission(glob, "once", None, None).unwrap();
     }
 
     #[test]
