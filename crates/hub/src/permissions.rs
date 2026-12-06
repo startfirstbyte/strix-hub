@@ -253,8 +253,10 @@ fn wildcard_covers_risky(rule: &str) -> bool {
     let Some(inner) = raw_inner(rule) else {
         return false;
     };
-    // `command(git)` của Antigravity khớp mọi lệnh tên `git`: coi như có `*` ở cuối.
-    let star = if rule.trim().starts_with("command(") {
+    // `command(git)` của Antigravity khớp mọi lệnh tên `git`: coi như có `*` ở cuối. Nó khớp
+    // đúng tên lệnh, không theo đầu tên, nên không bao giờ "gõ dở" (`command(r)` không phải `rm`).
+    let agy = rule.trim().starts_with("command(");
+    let star = if agy {
         Some(inner.len())
     } else {
         inner.find('*')
@@ -262,9 +264,13 @@ fn wildcard_covers_risky(rule: &str) -> bool {
     let Some(star) = star else {
         return false;
     };
-    let raw = &inner[..star];
+    // Chỉ xét đoạn lệnh chứa `*`: `cd dir && git push *` là `git push *` sau dấu nối.
+    let raw = inner[..star]
+        .rsplit([';', '|', '&', '\n', '\r', '`', '(', ')', '{', '}'])
+        .next()
+        .unwrap_or("");
     // `*` dính liền từ cuối (`git pus*`): từ đó mới gõ dở, có thể là đầu của `push`.
-    let partial = !raw.ends_with(|c: char| c == ':' || c.is_whitespace());
+    let partial = !agy && !raw.ends_with(|c: char| c == ':' || c.is_whitespace());
     let w = risky_words(raw.trim_end_matches(|c: char| c == ':' || c.is_whitespace()));
     if w.is_empty() {
         return true;
@@ -307,7 +313,7 @@ pub(crate) fn revoke_risky_prefix_rules(conn: &Connection) -> Result<()> {
     }
     for (project, list) in by_project {
         let body = format!(
-            "Strix đã thu hồi quy tắc quyền khớp theo tiền tố có biến thể nguy hiểm: {}.              Quy tắc này cho chạy cả `git push --force`, `rm -rf`...; agent sẽ xin lại từng lệnh cụ thể.",
+            "Strix đã thu hồi quy tắc quyền khớp theo tiền tố có biến thể nguy hiểm: {}. Quy tắc này cho chạy cả `git push --force`, `rm -rf`...; agent sẽ xin lại từng lệnh cụ thể.",
             list.join(", ")
         );
         tx.execute(
@@ -376,6 +382,9 @@ fn check_rule(rule: &str) -> Result<()> {
     }
     if rule.contains(',') {
         bail!("quy tắc không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)");
+    }
+    if rule.contains('(') && !rule.trim_end().ends_with(')') {
+        bail!("quy tắc \"{rule}\" thiếu dấu đóng ngoặc `)`");
     }
     if rule_too_broad(rule) {
         bail!("quy tắc \"{rule}\" quá rộng; hãy nêu rõ lệnh hoặc đường dẫn, vd Bash(npx tsc:*)");
@@ -1598,6 +1607,13 @@ mod tests {
             "PowerShell(remove-item -Recurse x:*)",
             "Bash(cargo:*)",
             "command(git)",
+            "command(rm)",
+            "command(npm)",
+            // Tiền tố nguy hiểm đứng sau dấu nối, trong đoạn chứa `*`.
+            "Bash(cd dir && git push *)",
+            "Bash(cd dir && rm *.log)",
+            "PowerShell(cd dir; Remove-Item *)",
+            "Bash(ls | xargs rm *)",
         ] {
             assert!(wildcard_covers_risky(r), "{r}");
         }
@@ -1613,6 +1629,12 @@ mod tests {
             "PowerShell(Get-ChildItem:*)",
             "Edit(src/*.rs)",
             "WebFetch",
+            // `command(...)` khớp đúng tên lệnh, không theo đầu tên.
+            "command(r)",
+            "command(g)",
+            "command(de)",
+            // Đoạn chứa `*` không phải lệnh nguy hiểm; đoạn trước là nguyên văn.
+            "Bash(git push origin main && ls *)",
         ] {
             assert!(!wildcard_covers_risky(r), "{r}");
         }
@@ -1646,6 +1668,15 @@ mod tests {
         let err = h.decide_permission(glob, "always", None, None).unwrap_err();
         assert!(err.to_string().contains("Allow once"), "{err}");
         h.decide_permission(glob, "once", None, None).unwrap();
+    }
+
+    #[test]
+    fn rule_without_closing_paren_is_refused() {
+        for bad in ["Bash(git push:*", "Bash(npx tsc:*", "PowerShell(git status:*"] {
+            let err = check_rule(bad).unwrap_err();
+            assert!(err.to_string().contains("đóng ngoặc"), "{bad}: {err}");
+        }
+        assert!(check_rule("Bash(npx tsc:*)").is_ok());
     }
 
     #[test]
