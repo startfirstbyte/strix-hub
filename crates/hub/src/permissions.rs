@@ -114,9 +114,31 @@ fn is_specific_mcp_tool(name: &str) -> bool {
         .is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty() && !name.contains('*'))
 }
 
-/// Lệnh có dấu nối, chuyển hướng hoặc xuống dòng: không thể gói vào quy tắc tiền tố.
+/// Lệnh có dấu nối, chuyển hướng hoặc xuống dòng nằm ngoài nháy: không thể gói vào quy tắc
+/// tiền tố. `git commit -m "<message>"` không phải lệnh ghép.
+///
+/// Trong nháy đơn mọi ký tự là chữ. Trong nháy kép `$(...)` và backtick vẫn chạy lệnh nên vẫn
+/// tính. Luôn nghiêng về phía "ghép" khi Bash và PowerShell hiểu khác nhau: ngoài nháy `\` thoát
+/// ký tự sau (Bash), trong nháy kép `\` không thoát gì (PowerShell); nháy không đóng là ghép.
 fn is_compound(cmd: &str) -> bool {
-    cmd.contains(['\n', '\r', ';', '|', '&', '`', '>', '<']) || cmd.contains("$(")
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => {}
+            (_, '`') => return true,
+            (_, '$') if chars.peek() == Some(&'(') => return true,
+            (Some(_), _) => {}
+            (None, '\\') => {
+                chars.next();
+            }
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\n' | '\r' | ';' | '|' | '&' | '>' | '<') => return true,
+            (None, _) => {}
+        }
+    }
+    quote.is_some()
 }
 
 fn str_field<'a>(input: &'a Value, names: &[&str]) -> &'a str {
@@ -332,7 +354,9 @@ pub(crate) fn revoke_risky_prefix_rules(conn: &Connection) -> Result<()> {
 
 fn shell_rule(tool: &str, cmd: &str) -> String {
     let words: Vec<&str> = cmd.split_whitespace().collect();
-    let exact = || format!("{tool}({})", words.join(" "));
+    // Giữ nguyên khoảng trắng: gộp lại sẽ đổi chuỗi trong nháy (`echo "a  b"`), quy tắc không
+    // còn khớp lệnh thật.
+    let exact = || format!("{tool}({})", cmd.trim());
     let rule = if is_compound(cmd) {
         // Giữ nguyên lệnh, không chuẩn hoá khoảng trắng.
         format!("{tool}({cmd})")
@@ -1216,6 +1240,56 @@ mod tests {
         );
         assert_eq!(suggest_rule("WebFetch", &json!({"url": "https://x"})), "WebFetch");
         assert_eq!(suggest_rule("mcp__x__y", &json!({})), "mcp__x__y");
+    }
+
+    #[test]
+    fn quoted_redirect_chars_are_not_compound() {
+        let b = |c: &str| suggest_rule("Bash", &json!({ "command": c }));
+        let ps = |c: &str| suggest_rule("PowerShell", &json!({ "command": c }));
+        // Ký tự nối / chuyển hướng nằm trong nháy chỉ là chữ.
+        assert_eq!(b(r#"git commit -m "<message>""#), "Bash(git commit:*)");
+        assert_eq!(b("git commit -m '<message>'"), "Bash(git commit:*)");
+        assert_eq!(b(r#"git commit -m "fix: a | b; c && d > e""#), "Bash(git commit:*)");
+        assert_eq!(b(r#"grep -n "a|b" src"#), "Bash(grep -n \"a|b\" src)");
+        assert_eq!(ps(r#"git commit -m "<message>""#), "PowerShell(git commit:*)");
+        // Quy tắc khớp nguyên lệnh giữ đúng khoảng trắng trong nháy.
+        assert_eq!(b(r#"echo "a  b""#), "Bash(echo \"a  b\")");
+        assert_eq!(b("rm  'a  b'"), "Bash(rm  'a  b')");
+        for c in [
+            "ls > out.txt",
+            "a && b",
+            "a; b",
+            "a | b",
+            "a\nb",
+            "cat < in",
+            // `$(...)` và backtick trong nháy kép vẫn chạy lệnh.
+            r#"git commit -m "$(whoami)""#,
+            "echo \"`whoami`\"",
+            // Nháy không đóng, hoặc nháy bị thoát nên dấu nối nằm ngoài nháy (Bash).
+            r#"echo "a; b"#,
+            r#"echo \"; rm -rf x #""#,
+            // PowerShell: `\` không thoát trong nháy kép nên `;` nằm ngoài nháy.
+            r#"echo "a\" ; rm x""#,
+        ] {
+            assert!(is_compound(c), "phải là lệnh ghép: {c:?}");
+        }
+        for c in [
+            r#"git commit -m "<message>""#,
+            "echo 'a; b | c'",
+            // Nháy đơn: backtick cũng chỉ là chữ.
+            "echo '`x`'",
+            r#"echo "a & b""#,
+            r#"echo a\;b"#,
+            "git status",
+        ] {
+            assert!(!is_compound(c), "không phải lệnh ghép: {c:?}");
+        }
+        // Antigravity: lệnh đơn có ký tự đặc biệt trong nháy chuyển được thành tên lệnh.
+        assert_eq!(
+            to_agy_rule(r#"Bash(git commit -m "<message>")"#).as_deref(),
+            Some("command(git)")
+        );
+        assert_eq!(to_agy_rule("Bash(echo \"$(whoami)\")"), None);
     }
 
     #[test]
