@@ -414,9 +414,10 @@ const SHELL_KEYWORDS: &[&str] = &[
 ];
 
 /// Token chuyển hướng (`>`, `2>&1`, `>out.txt`, `&>`, `<`, `2>$null`...): `Some(true)` khi còn
-/// cần token kế tiếp làm đích (`>` rồi `out.txt`), `Some(false)` khi đã đủ.
-fn redirect_token(tok: &str) -> Option<bool> {
-    let t = tok.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&' || c == '*');
+/// cần token kế tiếp làm đích (`>` rồi `out.txt`), `Some(false)` khi đã đủ. `*>` (mọi luồng)
+/// chỉ là chuyển hướng với PowerShell; với Bash `*` là glob.
+fn redirect_token(tok: &str, powershell: bool) -> Option<bool> {
+    let t = tok.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&' || (powershell && c == '*'));
     if !t.starts_with(['>', '<']) {
         return None;
     }
@@ -505,6 +506,9 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
             // PowerShell: `&` là toán tử gọi lệnh (`& "C:\x.exe" a`), bỏ nó thì quy tắc không
             // còn khớp lệnh thật; giữ nguyên văn.
             '&' if powershell => return None,
+            // Bash: `&` cuối lệnh (`sleep 5 &`) là chạy nền lệnh đó; bỏ nó thì quy tắc không còn
+            // khớp nguyên lệnh, nên giữ nguyên văn.
+            '&' if chars[i..].iter().all(|c| c.is_whitespace()) => return None,
             // Bash: chạy nền rồi sang lệnh kế.
             '&' => {
                 push_word(seg, &mut word);
@@ -512,8 +516,12 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
             }
             '<' if next == Some('<') => return None,
             '>' | '<' => {
-                // `echo hi>out`: `>` mở token mới, trừ khi đứng sau số fd (`2>`) hay `&`, `*`.
-                if !word.chars().all(|d| d.is_ascii_digit() || matches!(d, '&' | '*' | '>' | '<')) {
+                // `echo hi>out`: `>` mở token mới, trừ khi đứng sau số fd (`2>`), `&`, hay `*`
+                // của PowerShell (`*>`); với Bash `echo *>out` thì `*` là đối số.
+                if !word
+                    .chars()
+                    .all(|d| d.is_ascii_digit() || matches!(d, '&' | '>' | '<') || (powershell && d == '*'))
+                {
                     push_word(seg, &mut word);
                 }
                 word.push(c);
@@ -533,7 +541,7 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
         let mut kept: Vec<String> = vec![];
         let mut it = seg.into_iter();
         while let Some(tok) = it.next() {
-            match redirect_token(&tok) {
+            match redirect_token(&tok, powershell) {
                 Some(true) => {
                     it.next()?;
                 }
@@ -553,7 +561,19 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
 /// Các quy tắc đề xuất cho một lần bị chặn: lệnh ghép tách được thì mỗi đoạn một quy tắc
 /// (`cargo test 2>&1 | grep x` → `Bash(cargo test:*)`, `Bash(grep x:*)`), trùng thì gộp. Không
 /// tách được (vòng lặp, `$(...)`...) thì một quy tắc khớp nguyên văn như `suggest_rule`.
+///
+/// Rỗng khi quy tắc còn chứa ký tự điều khiển (lệnh nhiều dòng không tách được): quy tắc
+/// không được có xuống dòng (`check_rule`), và cột `rule` dùng xuống dòng để ngăn các quy tắc,
+/// nên không có quy tắc nào khớp được lệnh này; người dùng chỉ Từ chối được.
 pub fn suggest_rules(tool: &str, input: &Value) -> Vec<String> {
+    let rules = suggest_rules_raw(tool, input);
+    if rules.iter().any(|r| r.chars().any(char::is_control)) {
+        return vec![];
+    }
+    rules
+}
+
+fn suggest_rules_raw(tool: &str, input: &Value) -> Vec<String> {
     let tool = tool.trim();
     let whole = suggest_rule(tool, input);
     if !is_shell_tool(tool) {
@@ -2133,6 +2153,8 @@ mod tests {
             "echo hi >| out; ls",
             "ls >",
             "! grep x f && ls",
+            // `&` cuối lệnh: chạy nền chính lệnh đó, bỏ `&` thì không còn khớp nguyên lệnh.
+            "sleep 5 &",
         ] {
             let r = b(c);
             assert_eq!(r.len(), 1, "{c}: {r:?}");
@@ -2140,6 +2162,26 @@ mod tests {
             assert!(literal_compound(&r[0]), "{c}: {r:?}");
         }
         assert!(split_compound("echo \"a; b", false).is_none());
+        // Nhiều dòng mà không tách được: quy tắc không chứa được xuống dòng, nên không đề xuất
+        // quy tắc nào (cột `rule` dùng xuống dòng để ngăn các quy tắc).
+        for c in ["for f in a\ndo echo $f\ndone", "echo $(whoami)\nls", "echo \"a\nb\" && ls"] {
+            assert!(b(c).is_empty(), "{c:?}: {:?}", b(c));
+        }
+        assert_eq!(b("cd x\nls -la"), ["Bash(cd x:*)", "Bash(ls -la)"]);
+    }
+
+    #[test]
+    fn star_redirect_is_powershell_only() {
+        let b = |c: &str| suggest_rules("Bash", &json!({ "command": c }));
+        let ps = |c: &str| suggest_rules("PowerShell", &json!({ "command": c }));
+        // Bash: `*` là glob, là đối số của lệnh.
+        assert_eq!(split_compound("echo *>out.txt; ls", false).unwrap(), ["echo *", "ls"]);
+        assert_eq!(b("ls *>out.txt; pwd").len(), 2);
+        // PowerShell: `*>` chuyển hướng mọi luồng.
+        assert_eq!(
+            ps("Get-Date *>out.txt; Get-Location"),
+            ["PowerShell(Get-Date)", "PowerShell(Get-Location)"]
+        );
     }
 
     #[test]
