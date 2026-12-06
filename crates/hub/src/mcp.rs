@@ -21,8 +21,9 @@ pub const SERVER_INSTRUCTIONS: &str = "Strix là phòng họp cục bộ cho nhi
 - Gọi @vai để đánh thức đúng người. Tin không gọi tên chỉ được đọc ở lượt sau của họ.
 - Phiên mở trong cửa sổ: sau mỗi lượt làm việc, gọi hub_wait để nghe tiếp.
 - Gửi file (ảnh, tài liệu, bản vẽ) bằng hub_attach với đường dẫn; không dán nội dung file vào tin.
-- Thiết kế giao diện: viết HTML tự chứa vào canvas/<page>/<Tên>.html trong thư mục dự án, không tải script hay font từ mạng ngoài, rồi báo DONE kèm đường dẫn.
-- Nhắc PR bằng link hoặc PR #số; Hub tự theo dõi CI và review rồi báo vào phòng, không cần tự kiểm tra lại.";
+- Thiết kế giao diện: viết HTML tự chứa vào .strix/canvas/<page>/<Tên>.html trong thư mục dự án, không tải script hay font từ mạng ngoài, rồi báo DONE kèm đường dẫn.
+- Nhắc PR bằng link hoặc PR #số; Hub tự theo dõi CI và review rồi báo vào phòng, không cần tự kiểm tra lại.
+- Bị từ chối quyền chạy lệnh hoặc sửa file: gọi hub_permission_request (công cụ, lệnh hoặc đường dẫn, lý do) thay vì chỉ báo BLOCKED, rồi dừng lượt; người dùng duyệt thì Hub đánh thức bạn.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct JoinReq {
@@ -161,6 +162,17 @@ pub struct SetRoleReq {
     pub role: String,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PermissionReq {
+    pub member_key: String,
+    /// Công cụ bị từ chối, ví dụ Bash, Edit, Write
+    pub tool: String,
+    /// Lệnh đầy đủ (với Bash) hoặc đường dẫn file (với Edit, Write)
+    pub command: String,
+    /// Một câu: vì sao cần lệnh này
+    pub reason: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct HubMcp {
     hub: Arc<Hub>,
@@ -264,6 +276,27 @@ impl HubMcp {
     )]
     async fn hub_digest(&self, Parameters(r): Parameters<DigestReq>) -> Result<String, String> {
         out(self.hub.digest(&r.member_key, &r.for_user, &r.for_agents))
+    }
+
+    #[tool(
+        description = "Xin người dùng cấp quyền cho lệnh/công cụ bị từ chối. Gọi khi bị từ chối quyền thay vì chỉ báo BLOCKED; sau đó dừng lượt, Hub sẽ đánh thức bạn khi người dùng quyết định."
+    )]
+    async fn hub_permission_request(
+        &self,
+        Parameters(r): Parameters<PermissionReq>,
+    ) -> Result<String, String> {
+        // Thư ký không chạy lệnh nên không có việc xin quyền.
+        let secretary = self
+            .hub
+            .member(&r.member_key)
+            .map(|m| m.app == "secretary")
+            .map_err(|e| e.to_string())?;
+        if secretary {
+            return Err("thư ký không dùng hub_permission_request".into());
+        }
+        out(self
+            .hub
+            .request_permission(&r.member_key, &r.tool, &r.command, r.reason.as_deref()))
     }
 
     #[tool(

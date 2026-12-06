@@ -102,9 +102,9 @@ fn attachments_inside_and_outside_project() {
 fn canvas_comment_goes_to_designer() {
     let hub = hub();
     let proj = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(proj.path().join("canvas/checkout")).unwrap();
+    std::fs::create_dir_all(proj.path().join(".strix/canvas/checkout")).unwrap();
     std::fs::write(
-        proj.path().join("canvas/checkout/Main.html"),
+        proj.path().join(".strix/canvas/checkout/Main.html"),
         "<button class=pay>Pay</button>",
     )
     .unwrap();
@@ -138,7 +138,7 @@ fn canvas_comment_goes_to_designer() {
     let last = msgs.last().unwrap();
     assert_eq!(
         last.body,
-        "@Designer [canvas/checkout/Main.html, button.pay] cao 56px"
+        "@Designer [.strix/canvas/checkout/Main.html, button.pay] cao 56px"
     );
     // Chỉ Designer được đánh thức; Coder đọc ở lượt sau.
     let d = hub.read(&designer).unwrap();
@@ -305,8 +305,8 @@ async fn reads_git_branch_and_prs_with_gh() {
 
     // Canvas: thêm file thì số phiên bản tăng.
     let v0 = hub.canvas_version(room.id);
-    std::fs::create_dir_all(p.join("canvas/checkout")).unwrap();
-    std::fs::write(p.join("canvas/checkout/Main.html"), "<p>x</p>").unwrap();
+    std::fs::create_dir_all(p.join(".strix/canvas/checkout")).unwrap();
+    std::fs::write(p.join(".strix/canvas/checkout/Main.html"), "<p>x</p>").unwrap();
     watch::check_room(&hub, &tools, &active, false)
         .await
         .unwrap();

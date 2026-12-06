@@ -67,7 +67,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
 
   async function sendAsk() {
     if (!askText.trim()) return;
-    const where = current ? ` [canvas/${current.name}]` : "";
+    const where = current ? ` [.strix/canvas/${current.name}]` : "";
     try {
       await hub.say(code, `@Designer${where} ${askText.trim()}`);
       say("Sent to Designer");
@@ -96,7 +96,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
                   <span>{p.name}</span><span className="small muted">{p.boards.length}</span>
                 </button>
               ))}
-              <p className="small muted" style={{ padding: "6px 12px", margin: 0 }}>New page: ask the Designer to write into canvas/&lt;page&gt;/.</p>
+              <p className="small muted" style={{ padding: "6px 12px", margin: 0 }}>New page: ask the Designer to write into .strix/canvas/&lt;page&gt;/.</p>
             </div>
           )}
         </div>
@@ -112,8 +112,14 @@ export default function CanvasPanel(props: { code: string; version: number; full
         )}
         <span className="grow" />
         {folder && (
-          <button className="btn icon-btn" aria-label="Show in folder" title={`${folder}/canvas`}
-            onClick={() => void revealItemInDir(`${folder}${folder.includes("\\") ? "\\" : "/"}canvas`).catch((e) => say(String(e)))}>
+          <button className="btn icon-btn" aria-label="Show in folder" title={`${folder}/.strix/canvas`}
+            onClick={() => {
+              const sep = folder.includes("\\") ? "\\" : "/";
+              // Dự án cũ có thể còn canvas/ ở gốc: thử .strix/canvas trước, rồi canvas/.
+              void revealItemInDir(`${folder}${sep}.strix${sep}canvas`)
+                .catch(() => revealItemInDir(`${folder}${sep}canvas`))
+                .catch((e) => say(String(e)));
+            }}>
             {Icon.folder()}
           </button>
         )}
@@ -130,7 +136,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
         {pages.length === 0 ? (
           <div className="empty">
             <p>No designs yet.</p>
-            <p className="small">Agents write HTML into <code>canvas/&lt;page&gt;/&lt;Name&gt;.html</code> in the project folder. Ask the Designer to start.</p>
+            <p className="small">Agents write HTML into <code>.strix/canvas/&lt;page&gt;/&lt;Name&gt;.html</code> in the project folder. Ask the Designer to start.</p>
           </div>
         ) : (
           <div className="boards" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})` }}>

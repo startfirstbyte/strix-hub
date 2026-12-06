@@ -53,6 +53,9 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
               <button className="btn small" style={{ minHeight: 0, padding: "2px 6px" }} onClick={() => setDialog("members")}>
                 {agents.length} {agents.length === 1 ? "agent" : "agents"}
               </button>
+              {(info?.pending_permissions ?? 0) > 0 && (
+                <button className="chip" onClick={() => setTab("chat")}>{info?.pending_permissions} waiting for permission</button>
+              )}
             </div>
           </div>
           <div className="row" style={{ gap: 2, position: "relative" }}>
@@ -72,7 +75,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
               {Icon.addAgent()}
             </button>
             {envOpen && (
-              <EnvPopover code={code} env={env.data} onReload={env.reload} onClose={() => setEnvOpen(false)}
+              <EnvPopover code={code} env={env.data} projectId={env.data?.project_id ?? info?.project_id ?? null} onReload={env.reload} onClose={() => setEnvOpen(false)}
                 onMembers={() => { setEnvOpen(false); setDialog("members"); }}
                 onMemo={() => { setEnvOpen(false); setTab("memo"); }}
                 onRoles={() => { setEnvOpen(false); onOpenRoles(); }} />
@@ -95,7 +98,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
           onExpand={() => setCanvasFull(!canvasFull)} onClose={() => { setCanvasOpen(false); setCanvasFull(false); }} />
       )}
       {dialog === "members" && (
-        <Members members={room.data?.members ?? []} env={env.data} onClose={() => setDialog(null)}
+        <Members code={code} members={room.data?.members ?? []} env={env.data} onClose={() => setDialog(null)}
           onChanged={() => { void room.reload(); void env.reload(); }} />
       )}
       {dialog === "invite" && info && <AddAgent room={info} onClose={() => setDialog(null)} onAdded={() => void room.reload()} />}
