@@ -55,17 +55,36 @@ pub fn port() -> u16 {
         .unwrap_or(DEFAULT_PORT)
 }
 
-/// Cách nối Claude Code và Antigravity với Hub: (lệnh cho Claude Code, khối JSON cho Antigravity).
-pub fn connect_snippets(token: &str, port: u16) -> (String, String) {
+/// Lệnh và cấu hình mẫu để nối Claude Code và Antigravity với Hub.
+#[derive(Debug, Clone)]
+pub struct ConnectSnippets {
+    pub claude_command: String,
+    pub antigravity_command: String,
+    pub antigravity_json: String,
+}
+
+/// Cách nối Claude Code và Antigravity với Hub.
+pub fn connect_snippets(token: &str, port: u16) -> ConnectSnippets {
     let url = format!("http://127.0.0.1:{port}/mcp");
-    let claude = format!(
+    let claude_command = format!(
         "claude mcp add --scope user --transport http strix {url} --header \"Authorization: Bearer {token}\""
     );
-    let antigravity = serde_json::to_string_pretty(&serde_json::json!({
-        "strix": {"serverUrl": url, "headers": {"Authorization": format!("Bearer {token}")}}
+    let antigravity_command =
+        format!("agy mcp add --header \"Authorization: Bearer {token}\" strix {url}");
+    let antigravity_json = serde_json::to_string_pretty(&serde_json::json!({
+        "mcpServers": {
+            "strix": {
+                "serverUrl": url,
+                "headers": {"Authorization": format!("Bearer {token}")}
+            }
+        }
     }))
     .unwrap_or_default();
-    (claude, antigravity)
+    ConnectSnippets {
+        claude_command,
+        antigravity_command,
+        antigravity_json,
+    }
 }
 
 /// Dựng toàn bộ router: `/mcp` cho agent, `/api` cho người dùng, `/r/{code}` là link mời.
@@ -126,11 +145,9 @@ fn start_background(
         watch::Tools::find(),
         ct.clone(),
     ));
-    // Agent do Strix tự mở: chạy được khi có claude hoặc gemini trên máy.
+    // Agent do Strix tự mở: chạy được khi có claude hoặc agy trên máy.
     let claude_mcp = data_dir.join("agent-mcp.json");
     runner::write_mcp_config(&claude_mcp, port, token)?;
-    let gemini_defaults = data_dir.join("gemini-defaults.json");
-    agents::write_gemini_defaults(&gemini_defaults, port, token)?;
     if agents::find_agy().is_some()
         && let Some(home) = dirs::home_dir()
         && let Err(e) = agents::ensure_agy_config(&home, port, token)
@@ -141,9 +158,8 @@ fn start_background(
         hub.clone(),
         agents::AgentEngine {
             claude: runner::find_claude(),
-            gemini: agents::find_cli(agents::Provider::Gemini),
+            antigravity: agents::find_cli(agents::Provider::Antigravity),
             claude_mcp,
-            gemini_defaults,
             timeout: agents::TURN_TIMEOUT,
         },
         ct.clone(),
@@ -170,4 +186,31 @@ fn start_background(
         ct.clone(),
     ));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_snippets_builds_commands_and_valid_json() {
+        let s = connect_snippets("tok123", 7777);
+        assert_eq!(
+            s.claude_command,
+            "claude mcp add --scope user --transport http strix http://127.0.0.1:7777/mcp --header \"Authorization: Bearer tok123\""
+        );
+        assert_eq!(
+            s.antigravity_command,
+            "agy mcp add --header \"Authorization: Bearer tok123\" strix http://127.0.0.1:7777/mcp"
+        );
+        let v: serde_json::Value = serde_json::from_str(&s.antigravity_json).unwrap();
+        assert_eq!(
+            v["mcpServers"]["strix"]["serverUrl"],
+            "http://127.0.0.1:7777/mcp"
+        );
+        assert_eq!(
+            v["mcpServers"]["strix"]["headers"]["Authorization"],
+            "Bearer tok123"
+        );
+    }
 }

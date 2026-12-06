@@ -133,6 +133,7 @@ async fn api_file(path: String) -> Result<DataFile, String> {
 struct SetupInfo {
     mcp_url: String,
     claude_command: String,
+    antigravity_command: String,
     antigravity_json: String,
     data_dir: String,
 }
@@ -141,11 +142,12 @@ struct SetupInfo {
 #[tauri::command]
 fn setup_info() -> Result<SetupInfo, String> {
     let h = hub()?;
-    let (claude_command, antigravity_json) = strix::connect_snippets(&h.token, h.port);
+    let s = strix::connect_snippets(&h.token, h.port);
     Ok(SetupInfo {
         mcp_url: format!("http://127.0.0.1:{}/mcp", h.port),
-        claude_command,
-        antigravity_json,
+        claude_command: s.claude_command,
+        antigravity_command: s.antigravity_command,
+        antigravity_json: s.antigravity_json,
         data_dir: h.data_dir.display().to_string(),
     })
 }

@@ -27,7 +27,7 @@ export interface Member {
   effort: string | null;
 }
 
-export type Provider = "claude" | "gemini";
+export type Provider = "claude" | "antigravity";
 
 export interface CliInfo {
   provider: Provider;
@@ -54,10 +54,12 @@ export const EFFORTS: Record<Provider, { id: string; label: string }[]> = {
     { id: "xhigh", label: "XHigh" },
     { id: "max", label: "Max" },
   ],
-  gemini: [
+  antigravity: [
     { id: "low", label: "Low" },
     { id: "medium", label: "Med" },
     { id: "high", label: "High" },
+    { id: "xhigh", label: "XHigh" },
+    { id: "max", label: "Max" },
   ],
 };
 
@@ -169,6 +171,7 @@ export interface Memo {
 export interface SetupInfo {
   mcp_url: string;
   claude_command: string;
+  antigravity_command: string;
   antigravity_json: string;
   data_dir: string;
 }
