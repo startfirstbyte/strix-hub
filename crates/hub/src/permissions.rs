@@ -54,6 +54,9 @@ pub struct PermissionRequestView {
     pub dangerous: bool,
     /// Quy tắc khớp nguyên văn lệnh ghép không tách được: chỉ cho Allow once.
     pub once_only: bool,
+    /// Thẻ còn chờ mà quy tắc đề xuất đã được quy tắc Always của dự án bao phủ: lệnh vẫn bị
+    /// chặn tức là quy tắc đó không có hiệu lực (như P5), thẻ báo cho người dùng.
+    pub already_allowed: Vec<String>,
     pub status: String,
     pub note: Option<String>,
     pub created_at: i64,
@@ -898,6 +901,15 @@ fn provider_of(app: &str) -> &str {
     }
 }
 
+/// Các quy tắc trong tin vào phòng: mỗi cái cắt như lệnh ở tin xin quyền, nối bằng "`, `".
+fn rules_text(rules: &[String]) -> String {
+    rules
+        .iter()
+        .map(|r| one_line(r, EVENT_COMMAND_CHARS))
+        .collect::<Vec<_>>()
+        .join("`, `")
+}
+
 fn one_line(s: &str, max_chars: usize) -> String {
     let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= max_chars {
@@ -1111,6 +1123,17 @@ impl Hub {
              WHERE room_id=?1 AND status='pending' AND created_at < unixepoch() - ?2",
             params![rid, REQUEST_TTL_SECS],
         )?;
+        // Quy tắc Always kèm lúc tạo: chỉ quy tắc có trước thẻ mới là dấu hiệu "có mà không hiệu lực".
+        let allowed = |provider: &str| -> Result<Vec<(String, i64)>> {
+            Ok(conn
+                .prepare(
+                    "SELECT pr.rule, pr.created_at FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
+                     WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
+                )?
+                .query_map(params![rid, provider], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let (allowed_claude, allowed_agy) = (allowed("claude_code")?, allowed("antigravity")?);
         let mut stmt = conn.prepare(
             "SELECT * FROM (
                SELECT pr.id, pr.member_id, m.label, ro.name, pr.provider, pr.tool_name, pr.command, pr.rule,
@@ -1134,6 +1157,27 @@ impl Hub {
                 let agy_list: Vec<&str> = rules.iter().filter_map(|o| o.agy_rule.as_deref()).collect();
                 let agy_rule = (!agy_list.is_empty()).then(|| agy_list.join(", "));
                 let once_only = rules.iter().any(|o| literal_compound(&o.rule));
+                let status: String = r.get(9)?;
+                let created_at: i64 = r.get(11)?;
+                let before = |list: &[(String, i64)]| -> Vec<String> {
+                    list.iter().filter(|(_, at)| *at < created_at).map(|(x, _)| x.clone()).collect()
+                };
+                let already_allowed: Vec<String> = if status == "pending" {
+                    let (allowed_claude, allowed_agy) = (before(&allowed_claude), before(&allowed_agy));
+                    rules
+                        .iter()
+                        .filter(|o| {
+                            if agy {
+                                o.agy_rule.as_deref().is_some_and(|a| rule_covered(&allowed_agy, a))
+                            } else {
+                                rule_covered(&allowed_claude, &o.rule)
+                            }
+                        })
+                        .map(|o| o.rule.clone())
+                        .collect()
+                } else {
+                    vec![]
+                };
                 Ok(PermissionRequestView {
                     id: r.get(0)?,
                     member_id: r.get(1)?,
@@ -1147,9 +1191,10 @@ impl Hub {
                     rules,
                     dangerous: r.get::<_, i64>(8)? != 0,
                     once_only,
-                    status: r.get(9)?,
+                    already_allowed,
+                    status,
                     note: r.get(10)?,
-                    created_at: r.get(11)?,
+                    created_at,
                     decided_at: r.get(12)?,
                 })
             })?
@@ -1220,9 +1265,9 @@ impl Hub {
                     params![id, note],
                 )?;
                 let what = if r.rule.is_empty() {
-                    r.command.clone()
+                    one_line(&r.command, EVENT_COMMAND_CHARS)
                 } else {
-                    rules_of(&r.rule).join("`, `")
+                    rules_text(&rules_of(&r.rule))
                 };
                 let body = match note {
                     Some(n) => format!("Người dùng từ chối quyền `{what}`: {n}"),
@@ -1318,7 +1363,7 @@ impl Hub {
                     r.member_id,
                     &format!(
                         "Đã cấp quyền `{}`, chạy lại bước bị chặn. Quyền chỉ có hiệu lực ở lượt bắt đầu sau lúc cấp: nếu bạn thấy tin này giữa một lượt đang chạy (không phải lúc hub_read đầu lượt), đừng thử lại ngay mà gọi hub_status(done) rồi dừng; Strix sẽ gọi bạn lại.",
-                        stored.join("`, `")
+                        rules_text(&stored)
                     ),
                 )?;
             }
@@ -1479,7 +1524,7 @@ impl Hub {
             member_id,
             &format!(
                 "Quyền `{}` được cấp lúc lượt trước đang chạy, giờ đã có hiệu lực: chạy lại bước bị chặn.",
-                missed.join("`, `")
+                rules_text(&missed)
             ),
         )?;
         Ok(true)
@@ -2386,6 +2431,52 @@ mod tests {
             ps("Get-Date *>out.txt; Get-Location"),
             ["PowerShell(Get-Date)", "PowerShell(Get-Location)"]
         );
+    }
+
+    #[test]
+    fn decision_messages_cut_rules_like_request_events() {
+        let (h, _, a, _) = setup();
+        let branch = "feature/".to_string() + &"x".repeat(80);
+        let cmd = format!("git push origin {branch}");
+        let id = h.add_permission_requests(a, &[bash(&cmd)]).unwrap()[0];
+        h.decide_permission(id, "once", None, None).unwrap();
+        let brief = h.read(&key_of(&h, a)).unwrap();
+        let line = brief.lines().find(|l| l.contains("Đã cấp quyền")).unwrap();
+        // Như dòng "xin quyền": quy tắc dài bị cắt, có dấu "…".
+        assert!(line.contains("…`"), "{line}");
+        assert!(!line.contains(&branch), "{line}");
+        let id = h.add_permission_requests(a, &[bash(&format!("{cmd} -v"))]).unwrap()[0];
+        h.decide_permission(id, "deny", None, None).unwrap();
+        let brief = h.read(&key_of(&h, a)).unwrap();
+        let line = brief.lines().find(|l| l.contains("từ chối quyền")).unwrap();
+        assert!(line.contains("…`"), "{line}");
+    }
+
+    #[test]
+    fn pending_card_flags_rules_already_allowed() {
+        let (h, code, a, _) = setup();
+        let first = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap()[0];
+        // Thẻ có trước lúc duyệt: quy tắc duyệt sau không phải dấu hiệu "không hiệu lực".
+        let earlier = h
+            .add_permission_requests(a, &[bash("git add c.rs && cargo test")])
+            .unwrap()[0];
+        h.decide_permission(first, "always", None, None).unwrap();
+        h.conn()
+            .execute("UPDATE permission_requests SET created_at = created_at - 60 WHERE id = ?1", [earlier])
+            .unwrap();
+        h.conn()
+            .execute("UPDATE permission_rules SET created_at = created_at - 30", [])
+            .unwrap();
+        // Đã có `Bash(git add:*)` mà vẫn bị chặn: quy tắc không có hiệu lực, thẻ phải báo.
+        let id = h.add_permission_requests(a, &[bash("git add b.rs")]).unwrap()[0];
+        let other = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
+        let list = h.permission_requests(&code).unwrap();
+        let view = |id: i64| list.iter().find(|v| v.id == id).unwrap();
+        assert_eq!(view(id).already_allowed, vec!["Bash(git add:*)".to_string()]);
+        assert!(view(other).already_allowed.is_empty());
+        assert!(view(earlier).already_allowed.is_empty(), "{:?}", view(earlier).already_allowed);
+        // Thẻ đã quyết định thì không báo nữa.
+        assert!(view(first).already_allowed.is_empty());
     }
 
     #[test]
