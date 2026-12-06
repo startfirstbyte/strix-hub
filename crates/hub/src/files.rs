@@ -59,6 +59,82 @@ pub struct CanvasFile {
     pub bytes: u64,
     /// Giây kể từ epoch.
     pub modified: i64,
+    /// Cỡ artboard (px) khai báo bằng `<meta name="strix:size" content="1440x1140">`; không có thì
+    /// để `None` và giao diện tự đoán cỡ theo tên file.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+/// Số byte đầu của file artboard được quét tìm `<meta name="strix:size">`.
+const SIZE_SCAN_BYTES: usize = 16 * 1024;
+const MIN_BOARD_PX: u32 = 120;
+const MAX_BOARD_PX: u32 = 8000;
+
+/// Đọc `<meta name="strix:size" content="RỘNGxCAO">` ở đầu file HTML; `name` và `content` đứng
+/// thứ tự nào cũng được. Bỏ qua comment HTML.
+pub fn board_size(head: &[u8]) -> Option<(u32, u32)> {
+    let text = strip_html_comments(&String::from_utf8_lossy(head));
+    let mut from = 0;
+    while let Some(i) = text[from..].find("strix:size") {
+        let at = from + i;
+        from = at + "strix:size".len();
+        // Thẻ chứa vị trí này: từ `<` gần nhất phía trước tới `>` gần nhất phía sau.
+        let (Some(start), Some(len)) = (text[..at].rfind('<'), text[at..].find('>')) else {
+            continue;
+        };
+        if let Some(size) = size_from_tag(&text[start..at + len]) {
+            return Some(size);
+        }
+    }
+    None
+}
+
+fn strip_html_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("<!--") {
+        out.push_str(&rest[..i]);
+        match rest[i..].find("-->") {
+            Some(j) => rest = &rest[i + j + 3..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Giá trị thuộc tính `content` (đúng tên, không khớp `data-content`), không phân biệt hoa thường.
+fn size_from_tag(tag: &str) -> Option<(u32, u32)> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    let after = loop {
+        let i = from + lower[from..].find("content")?;
+        from = i + "content".len();
+        let prev_ok = lower[..i].chars().next_back().is_some_and(|c| c.is_whitespace() || c == '"' || c == '\'');
+        if prev_ok && lower[from..].trim_start().starts_with('=') {
+            break &tag[from..];
+        }
+    };
+    let value = after.trim_start().strip_prefix('=')?.trim_start();
+    let value = value.trim_start_matches(['"', '\'']);
+    let (w, h) = value.split_once(['x', 'X', '×'])?;
+    let num = |s: &str| {
+        let digits: String = s.trim().chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    };
+    let (w, h) = (num(w)?, num(h)?);
+    let ok = |n: u32| (MIN_BOARD_PX..=MAX_BOARD_PX).contains(&n);
+    (ok(w) && ok(h)).then_some((w, h))
+}
+
+fn read_head(path: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut buf = vec![0u8; SIZE_SCAN_BYTES];
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut buf))
+        .unwrap_or(0);
+    buf.truncate(n);
+    buf
 }
 
 /// Loại nội dung theo đuôi file.
@@ -116,10 +192,13 @@ pub fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
             if let Ok(meta) = f.metadata()
                 && meta.is_file()
             {
+                let size = board_size(&read_head(&f.path()));
                 files.push(CanvasFile {
                     file,
                     bytes: meta.len(),
                     modified: modified_secs(&meta),
+                    width: size.map(|s| s.0),
+                    height: size.map(|s| s.1),
                 });
             }
         }
@@ -420,6 +499,26 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_board_size_meta() {
+        let ok = br#"<head><meta name="strix:size" content="1440x1140"></head>"#;
+        assert_eq!(board_size(ok), Some((1440, 1140)));
+        // content đứng trước name vẫn nhận.
+        let swapped = b"<meta content='800 X 600' name='strix:size'>";
+        assert_eq!(board_size(swapped), Some((800, 600)));
+        // meta nằm sau khối <style> dài.
+        let mut late = b"<style>".to_vec();
+        late.extend(std::iter::repeat_n(b'a', 6000));
+        late.extend_from_slice(b"</style><meta name=\"strix:size\" content=\"390x844\">");
+        assert_eq!(board_size(&late), Some((390, 844)));
+        // meta trong comment không tính; data-content không phải content.
+        let commented = b"<!-- <meta name=\"strix:size\" content=\"999x999\"> --><meta name=\"strix:size\" content=\"390x844\">";
+        assert_eq!(board_size(commented), Some((390, 844)));
+        assert_eq!(board_size(b"<meta data-content=\"800x600\" name=\"strix:size\">"), None);
+        assert_eq!(board_size(b"<meta name=\"strix:size\" content=\"50x50\">"), None);
+        assert_eq!(board_size(b"<html></html>"), None);
+    }
 
     #[test]
     fn rejects_unsafe_segments() {
