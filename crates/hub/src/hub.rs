@@ -28,6 +28,10 @@ pub const CONTEXT_BUDGET_TOKENS: usize = 8000;
 pub const MAX_WAIT_SECS: u64 = 45;
 /// Phiên nghe trong cửa sổ quá chừng này giây không gọi Hub thì coi là mất kết nối.
 pub const OFFLINE_AFTER_SECS: i64 = 120;
+/// Yêu cầu quyền (mọi trạng thái) cũ hơn chừng này thì xoá. Quy tắc tạo từ yêu cầu vẫn giữ.
+pub const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
+/// Dòng inbox đã giao cũ hơn chừng này thì xoá: chỉ là sổ giao tin, tin vẫn còn trong `messages`.
+pub const DELIVERED_INBOX_RETENTION_SECS: i64 = 14 * 86_400;
 /// Yêu cầu của người dùng còn hiệu lực để thư ký giao việc trong chừng này giây.
 pub const REQUEST_TTL_SECS: i64 = 6 * 3600;
 
@@ -1348,6 +1352,22 @@ impl Hub {
             self.call_secretary(SecretaryCall::Now(*r));
         }
         Ok(rooms.len())
+    }
+
+    /// Dọn dữ liệu cũ theo quyết định lưu trữ: yêu cầu quyền sau 90 ngày, dòng inbox đã giao
+    /// sau 14 ngày. Không đụng nội dung trao đổi (`messages`, ghi chú, trí nhớ, tóm tắt).
+    /// Trả về (số yêu cầu quyền, số dòng inbox) đã xoá.
+    pub fn sweep_old_data(&self) -> Result<(usize, usize)> {
+        let conn = self.conn();
+        let requests = conn.execute(
+            "DELETE FROM permission_requests WHERE created_at < unixepoch() - ?1",
+            [PERMISSION_REQUEST_RETENTION_SECS],
+        )?;
+        let inbox = conn.execute(
+            "DELETE FROM inbox WHERE delivered_at IS NOT NULL AND delivered_at < unixepoch() - ?1",
+            [DELIVERED_INBOX_RETENTION_SECS],
+        )?;
+        Ok((requests, inbox))
     }
 
     /// Cho thành viên rời phòng. Biên bản giữ nguyên.

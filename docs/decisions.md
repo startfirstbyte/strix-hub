@@ -71,7 +71,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Quyền chỉ có hiệu lực ở lượt bắt đầu sau lúc duyệt (P5). Quy tắc của lượt được đọc lại ngay trước khi mở tiến trình (sau khi chờ chỗ chạy). Duyệt một thẻ mà agent còn thẻ khác đang chờ thì lượt kế lùi 5 giây (`members.wake_after`) để gom các lần duyệt; thẻ cuối thì chạy ngay. Yêu cầu đang chờ gộp theo (agent, công cụ, quy tắc). Quy tắc once bị tiêu ở lượt đầu tiên mang nó (Hub không biết lượt có chạy lệnh đó không). Tin cấp quyền dặn agent đang giữa lượt đừng thử lại mà dừng lượt; sau lượt, quy tắc cấp cho agent mà lượt không mang theo thì Hub gửi tin mới gọi lượt sau (nếu agent đã đọc tin cấp quyền giữa lượt). Lệnh nguy hiểm gộp vào thẻ thường thì thẻ chuyển đỏ. Thẻ chờ quá 24 giờ chưa quét không gộp yêu cầu mới và không làm lùi lượt. Log Hub ghi các quy tắc của mỗi lượt | có |
 | Tin quyền vào phòng (cấp, từ chối, gọi lại sau lượt) cắt mỗi quy tắc còn 60 ký tự như dòng "xin quyền" (P6). Thẻ đang chờ báo đỏ khi quy tắc đề xuất đã được quy tắc Always của dự án bao phủ: lệnh vẫn bị chặn tức là quy tắc đó không có hiệu lực. Tính lúc liệt kê thẻ (`already_allowed`), không đổi lược đồ | có |
 | Duyệt quyền trong lượt (giai đoạn 2, `--permission-prompt-tool`) | chưa |
-| Phạm vi Always theo vai thay vì theo dự án; dọn yêu cầu quyền sau 90 ngày | chưa |
+| Phạm vi Always theo vai thay vì theo dự án | chưa |
 
 ## Tin nhắn và tiết kiệm token
 
@@ -93,7 +93,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Năm lớp: tin chưa đọc, tóm tắt phòng, ghi chú phòng, trí nhớ dự án, lịch sử cũ (tìm bằng `hub_search`, FTS5 bỏ dấu) | có |
 | Trí nhớ dự án do agent đề xuất (`hub_remember`, `hub_forget`), người dùng duyệt | có |
 | Xuất trí nhớ dự án ra `.strix/context.md` trong thư mục dự án | chưa |
-| Chỉ Hub ghi database. Không tự xoá nội dung trao đổi; chỉ dọn inbox đã giao, yêu cầu quyền sau 90 ngày, log sau 14 ngày | có (inbox) / chưa |
+| Chỉ Hub ghi database. Không tự xoá nội dung trao đổi; chỉ dọn dòng inbox đã giao sau 14 ngày và yêu cầu quyền (mọi trạng thái) sau 90 ngày, lúc Hub khởi động rồi mỗi 6 giờ (`sweep_old_data`). Quy tắc tạo từ yêu cầu đã xoá vẫn giữ. Hub chưa lưu log ra file (log chỉ ra stdout), nên chưa có log để dọn | có |
 
 ## Thư ký
 
