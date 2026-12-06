@@ -33,8 +33,15 @@ pub enum Export {
     NoFolder,
 }
 
+/// Một lần xuất tại một thời điểm: hai lần duyệt song song không được chen nhau giữa lúc
+/// đọc `memory_file_hash` và lúc ghi file.
+static EXPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Hash nội dung, bỏ khác biệt CRLF/LF: git trên Windows (`core.autocrlf`) có thể đổi xuống
+/// dòng của file đã commit, không phải người dùng sửa.
 fn sha256(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+    hex::encode(Sha256::digest(text.as_bytes()))
 }
 
 /// Nội dung file: các mục đang dùng, nhóm theo loại, giữ mã `m<id>` như agent thấy.
@@ -83,6 +90,7 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("md.strix-tmp");
+    // File tạm sót lại từ lần Hub tắt giữa chừng bị ghi đè ở đây.
     std::fs::write(&tmp, content)?;
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
@@ -94,6 +102,7 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
 impl Hub {
     /// Xuất trí nhớ dự án ra `.strix/context.md`. Không giữ khoá DB lúc ghi file.
     pub fn export_project_context(&self, project_id: i64) -> Result<Export> {
+        let _export = EXPORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let found = {
             let conn = self.conn();
             let row: Option<(String, String, Option<String>)> = conn
@@ -232,6 +241,10 @@ mod tests {
         h.decide_memory(m2, true).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("## Ràng buộc") && text.contains(&format!("- m{m2} Không gọi mạng")), "{text}");
+        assert_eq!(h.export_project_context(project).unwrap(), Export::Unchanged);
+        // Git đổi xuống dòng sang CRLF (core.autocrlf): không phải sửa tay, vẫn ghi tiếp.
+        let crlf = std::fs::read_to_string(&path).unwrap().replace('\n', "\r\n");
+        std::fs::write(&path, crlf).unwrap();
         assert_eq!(h.export_project_context(project).unwrap(), Export::Unchanged);
 
         // Người dùng sửa tay: không ghi đè, kể cả khi trí nhớ đổi.
