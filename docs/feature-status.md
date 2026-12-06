@@ -37,7 +37,7 @@ Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mụ
 
 | Tính năng | Ghi chú |
 |---|---|
-| Xuất trí nhớ dự án ra `.strix/context.md` | Không có code nào ghi file này |
+| Xuất trí nhớ dự án ra `.strix/context.md` | Có: ghi khi trí nhớ đổi và lúc Hub khởi động, không ghi đè file sửa tay | context.rs |
 | Phiên quá lớn → mở phiên mới với gói bối cảnh thay vì `--resume` | Không thấy đo cỡ phiên trong agents.rs |
 | Thư ký tự nối lại / thay phiên agent mất kết nối | Thư ký chỉ được chạy ngay khi có người mất kết nối (hub.rs:37), không tự thay phiên |
 | Phiên cửa sổ quá 15 phút không gọi → gợi ý đóng, chuyển sang ngủ | Không có |
