@@ -1115,9 +1115,12 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
             let (hub, eng, sem, done) = (hub.clone(), eng.clone(), sem.clone(), done_tx.clone());
             tokio::spawn(async move {
                 let _permit = sem.acquire().await;
-                // Quy tắc lấy lúc xếp hàng có thể đã cũ sau khi chờ chỗ chạy.
-                hub.load_turn_rules(&mut job);
+                // Chốt hộp thư trước rồi mới đọc quy tắc (quy tắc lấy lúc xếp hàng có thể đã cũ
+                // sau khi chờ chỗ chạy): quyền duyệt sau mốc chốt thì tin "Đã cấp quyền" của nó
+                // chưa tính là đã giao, lượt sau vẫn được gọi; duyệt trước mốc thì quy tắc đã có
+                // trong lượt này.
                 let mark = hub.inbox_mark(id).unwrap_or(0);
+                hub.load_turn_rules(&mut job);
                 let result = run_agent_turn(&hub, &eng, &job, cancel).await;
                 if result.is_ok() {
                     let _ = hub.settle_inbox(id, mark);
