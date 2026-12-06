@@ -17,6 +17,9 @@ use crate::hub::{Hub, insert_event, member_by_id, room_id};
 pub const REQUEST_TTL_SECS: i64 = 24 * 3600;
 /// Giao diện chỉ lấy chừng này yêu cầu gần nhất của một phòng.
 const MAX_LISTED: i64 = 200;
+/// Duyệt một thẻ mà agent còn thẻ khác đang chờ: lượt kế lùi chừng này giây, để các lần duyệt
+/// liền nhau gom vào một lượt có đủ quy tắc.
+pub const PERMISSION_SETTLE_SECS: i64 = 5;
 /// Lệnh hiển thị dài hơn mức này (ký tự) thì cắt.
 const MAX_COMMAND_CHARS: usize = 2000;
 /// Tham số công cụ lưu tối đa chừng này byte.
@@ -1007,6 +1010,19 @@ impl Hub {
                 }
             }
             let rule = rules.join("\n");
+            // Lệnh khác chữ mà cùng quy tắc (`git add a` rồi `git add -- a`): một thẻ là đủ,
+            // duyệt nó là cả hai cùng chạy được.
+            if !rule.is_empty() {
+                let same_rule: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM permission_requests
+                     WHERE member_id=?1 AND tool_name=?2 AND rule=?3 AND status='pending')",
+                    params![member_id, tool, rule],
+                    |r| r.get(0),
+                )?;
+                if same_rule {
+                    continue;
+                }
+            }
             let dangerous = is_dangerous(tool, &command);
             let mut input_json = serde_json::to_string(&d.input)?;
             if input_json.len() > MAX_INPUT_JSON_BYTES {
@@ -1286,7 +1302,28 @@ impl Hub {
                     &tx,
                     r.room_id,
                     r.member_id,
-                    &format!("Đã cấp quyền `{}`, chạy lại bước bị chặn.", stored.join("`, `")),
+                    &format!(
+                        "Đã cấp quyền `{}`, chạy lại bước bị chặn. Quyền chỉ có hiệu lực ở lượt bắt đầu sau lúc cấp: nếu bạn thấy tin này giữa một lượt đang chạy (không phải lúc hub_read đầu lượt), đừng thử lại ngay mà gọi hub_status(done) rồi dừng; Strix sẽ gọi bạn lại.",
+                        stored.join("`, `")
+                    ),
+                )?;
+            }
+            // Còn thẻ khác của agent này đang chờ: lùi lượt kế một chút để người dùng duyệt nốt,
+            // lượt đó nhận đủ quy tắc. Hết thẻ thì bỏ lùi, chạy ngay.
+            let more: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM permission_requests WHERE member_id=?1 AND status='pending')",
+                [r.member_id],
+                |x| x.get(0),
+            )?;
+            if more {
+                tx.execute(
+                    "UPDATE members SET wake_after = max(COALESCE(wake_after, 0), unixepoch() + ?2) WHERE id=?1",
+                    params![r.member_id, PERMISSION_SETTLE_SECS],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE members SET wake_after = NULL WHERE id=?1 AND wake_after <= unixepoch() + ?2",
+                    params![r.member_id, PERMISSION_SETTLE_SECS],
                 )?;
             }
             tx.commit()?;
@@ -1809,6 +1846,42 @@ mod tests {
         assert_eq!(to_agy_rule("Bash(*)"), None);
         assert_eq!(to_agy_rule("Bash"), None);
         assert_eq!(to_agy_rule("Bash(cd x && ls)"), None);
+    }
+
+    #[test]
+    fn pending_requests_with_same_rule_are_merged() {
+        let (h, code, a, _) = setup();
+        // P5: `git add a` rồi `git add -- a` cùng ra `Bash(git add:*)`: một thẻ.
+        let first = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(h.add_permission_requests(a, &[bash("git add -- a.rs b.rs")]).unwrap().is_empty());
+        assert_eq!(h.permission_requests(&code).unwrap().len(), 1);
+        // Thẻ đã quyết định thì lần bị chặn sau vẫn ra thẻ mới.
+        h.decide_permission(first[0], "once", None, None).unwrap();
+        assert_eq!(h.add_permission_requests(a, &[bash("git add -- a.rs")]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn approving_with_more_cards_pending_delays_the_next_turn() {
+        let (h, _, a, _) = setup();
+        let wake_after = |h: &Hub| -> Option<i64> {
+            h.conn()
+                .query_row("SELECT wake_after FROM members WHERE id=?1", [a], |r| r.get(0))
+                .unwrap()
+        };
+        let ids = h
+            .add_permission_requests(a, &[bash("git switch -c x"), bash("git add a.rs"), bash("git commit -m y")])
+            .unwrap();
+        assert_eq!(ids.len(), 3);
+        let now: i64 = h.conn().query_row("SELECT unixepoch()", [], |r| r.get(0)).unwrap();
+        // Còn thẻ chờ: lượt kế lùi lại để gom các lần duyệt liền nhau.
+        h.decide_permission(ids[0], "always", None, None).unwrap();
+        assert!(wake_after(&h).is_some_and(|w| w >= now + PERMISSION_SETTLE_SECS), "{:?}", wake_after(&h));
+        h.decide_permission(ids[1], "deny", None, None).unwrap();
+        assert!(wake_after(&h).is_some());
+        // Thẻ cuối: chạy ngay.
+        h.decide_permission(ids[2], "once", None, None).unwrap();
+        assert_eq!(wake_after(&h), None);
     }
 
     #[test]
