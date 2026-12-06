@@ -92,7 +92,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Hub giữ sự thật; không dựa vào context riêng trong phiên của agent | có |
 | Năm lớp: tin chưa đọc, tóm tắt phòng, ghi chú phòng, trí nhớ dự án, lịch sử cũ (tìm bằng `hub_search`, FTS5 bỏ dấu) | có |
 | Trí nhớ dự án do agent đề xuất (`hub_remember`, `hub_forget`), người dùng duyệt | có |
-| Xuất trí nhớ dự án ra `.strix/context.md` trong thư mục dự án | chưa |
+| Xuất trí nhớ dự án (mục đang dùng, nhóm theo loại, giữ mã `m<id>`) ra `.strix/context.md` trong thư mục dự án, mỗi khi trí nhớ đổi và lúc Hub khởi động. File bị sửa tay hoặc có sẵn mà không do Strix ghi (so với `projects.memory_file_hash`) thì không ghi đè; xoá file để Strix ghi lại. Chưa có mục nào thì không tạo file. Strix không tự thêm file vào git hay `.gitignore` | có |
 | Chỉ Hub ghi database. Không tự xoá nội dung trao đổi; chỉ dọn dòng inbox đã giao sau 14 ngày và yêu cầu quyền (mọi trạng thái) sau 90 ngày, lúc Hub khởi động rồi mỗi 6 giờ (`sweep_old_data`). Quy tắc tạo từ yêu cầu đã xoá vẫn giữ. Hub chưa lưu log ra file (log chỉ ra stdout), nên chưa có log để dọn | có |
 
 ## Thư ký
