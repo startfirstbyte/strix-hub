@@ -118,8 +118,13 @@ fn is_specific_mcp_tool(name: &str) -> bool {
 /// tiền tố. `git commit -m "<message>"` không phải lệnh ghép.
 ///
 /// Trong nháy đơn mọi ký tự là chữ. Trong nháy kép `$(...)` và backtick vẫn chạy lệnh nên vẫn
-/// tính. Luôn nghiêng về phía "ghép" khi Bash và PowerShell hiểu khác nhau: ngoài nháy `\` thoát
-/// ký tự sau (Bash), trong nháy kép `\` không thoát gì (PowerShell); nháy không đóng là ghép.
+/// tính. Luôn nghiêng về phía "ghép" khi Bash và PowerShell hiểu khác nhau:
+/// - `\` ngoài nháy đứng trước dấu nối, chuyển hướng, xuống dòng hoặc nháy là ghép: Bash coi
+///   nó là ký tự thoát, PowerShell coi là chữ, nên không biết chắc đâu là ranh giới lệnh.
+///   `\` trước ký tự khác là chữ (đường dẫn Windows `C:\a\b`);
+/// - trong nháy kép `\` không thoát gì (PowerShell);
+/// - chuỗi `$'...'` của Bash (trong đó `\'` thoát được nháy) là ghép;
+/// - nháy không đóng là ghép.
 fn is_compound(cmd: &str) -> bool {
     let mut quote: Option<char> = None;
     let mut chars = cmd.chars().peekable();
@@ -130,8 +135,13 @@ fn is_compound(cmd: &str) -> bool {
             (_, '`') => return true,
             (_, '$') if chars.peek() == Some(&'(') => return true,
             (Some(_), _) => {}
-            (None, '\\') => {
-                chars.next();
+            (None, '$') if chars.peek() == Some(&'\'') => return true,
+            (None, '\\')
+                if chars.peek().is_some_and(|n| {
+                    matches!(n, '\n' | '\r' | ';' | '|' | '&' | '>' | '<' | '\'' | '"')
+                }) =>
+            {
+                return true;
             }
             (None, '\'' | '"') => quote = Some(c),
             (None, '\n' | '\r' | ';' | '|' | '&' | '>' | '<') => return true,
@@ -1270,6 +1280,14 @@ mod tests {
             r#"echo \"; rm -rf x #""#,
             // PowerShell: `\` không thoát trong nháy kép nên `;` nằm ngoài nháy.
             r#"echo "a\" ; rm x""#,
+            // `\` ngoài nháy trước dấu nối / xuống dòng: Bash thoát, PowerShell là chữ.
+            r#"echo a\;b"#,
+            "Get-Date \\\nSet-Content x y",
+            r#"echo a\|b"#,
+            r#"echo a\\;b"#,
+            // Chuỗi `$'...'` của Bash: `\'` thoát được nháy đơn.
+            r#"echo $'\'' ; rm x ; echo $'\''"#,
+            r#"echo hi $'a'"#,
         ] {
             assert!(is_compound(c), "phải là lệnh ghép: {c:?}");
         }
@@ -1279,8 +1297,10 @@ mod tests {
             // Nháy đơn: backtick cũng chỉ là chữ.
             "echo '`x`'",
             r#"echo "a & b""#,
-            r#"echo a\;b"#,
             "git status",
+            // `\` trước ký tự thường là chữ: đường dẫn Windows.
+            r#"Get-Content C:\Users\a\b.txt"#,
+            r#"type .\src\x.rs"#,
         ] {
             assert!(!is_compound(c), "không phải lệnh ghép: {c:?}");
         }
