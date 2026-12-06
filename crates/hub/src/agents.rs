@@ -483,7 +483,14 @@ impl Hub {
         let Some(mut job) = found else {
             return Ok(None);
         };
-        match self.turn_rules(member_id) {
+        self.load_turn_rules(&mut job);
+        Ok(Some(job))
+    }
+
+    /// Đọc lại quy tắc quyền cho lượt. Gọi ngay trước khi mở tiến trình: lượt có thể phải
+    /// chờ chỗ chạy (`MAX_PARALLEL`), và quy tắc người dùng duyệt trong lúc đó phải có mặt.
+    pub fn load_turn_rules(&self, job: &mut AgentJob) {
+        match self.turn_rules(job.member_id) {
             Ok(rules) => {
                 job.claude_rules = rules
                     .iter()
@@ -494,7 +501,6 @@ impl Hub {
             }
             Err(e) => tracing::warn!("{}: không đọc được quy tắc quyền: {e}", job.label),
         }
-        Ok(Some(job))
     }
 
     fn set_agent_status(&self, member_id: i64, status: &str, pid: Option<u32>) -> Result<()> {
@@ -983,6 +989,27 @@ fn release_turn_rules(hub: &Hub, job: &AgentJob, written: &[WrittenRule], starte
     }
 }
 
+/// Các quy tắc quyền của lượt, để ghi log khi soát vì sao một lệnh vẫn bị chặn: với Claude
+/// là đúng danh sách truyền cho `--allowedTools`; quy tắc một lần có `#id (once)`.
+fn rules_summary(job: &AgentJob) -> String {
+    let parts: Vec<String> = job
+        .turn_rules
+        .iter()
+        .map(|r| {
+            if r.scope == "once" {
+                format!("{} (once #{})", r.rule, r.id)
+            } else {
+                r.rule.clone()
+            }
+        })
+        .collect();
+    if parts.is_empty() {
+        "(không có)".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
 /// Chạy một lượt agent. Trả về lỗi nếu lượt hỏng.
 pub async fn run_agent_turn(
     hub: &Hub,
@@ -994,6 +1021,7 @@ pub async fn run_agent_turn(
         bail!("không thấy thư mục dự án {}", job.folder.display());
     }
     let cmd = build_command(job, eng)?;
+    tracing::info!("{}: lượt mới, quy tắc quyền: {}", job.label, rules_summary(job));
     let written = write_agy_rules(hub, job);
     let mut started = false;
     let result = run_spawned(hub, eng, job, cmd, cancel, &mut started).await;
@@ -1075,7 +1103,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
             {
                 continue;
             }
-            let Ok(Some(job)) = hub.agent_job(id) else {
+            let Ok(Some(mut job)) = hub.agent_job(id) else {
                 continue;
             };
             running.lock().expect("running").insert(id);
@@ -1087,10 +1115,21 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
             let (hub, eng, sem, done) = (hub.clone(), eng.clone(), sem.clone(), done_tx.clone());
             tokio::spawn(async move {
                 let _permit = sem.acquire().await;
+                // Chốt hộp thư trước rồi mới đọc quy tắc (quy tắc lấy lúc xếp hàng có thể đã cũ
+                // sau khi chờ chỗ chạy): quyền duyệt sau mốc chốt thì tin "Đã cấp quyền" của nó
+                // chưa tính là đã giao, lượt sau vẫn được gọi; duyệt trước mốc thì quy tắc đã có
+                // trong lượt này.
                 let mark = hub.inbox_mark(id).unwrap_or(0);
+                let rules_before = hub.max_rule_id().unwrap_or(i64::MAX);
+                hub.load_turn_rules(&mut job);
                 let result = run_agent_turn(&hub, &eng, &job, cancel).await;
                 if result.is_ok() {
                     let _ = hub.settle_inbox(id, mark);
+                }
+                // Quyền duyệt giữa lượt mà agent đã đọc tin (rồi dừng lượt như tin dặn): gọi lượt sau.
+                let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
+                if let Err(e) = hub.notify_rules_granted_mid_turn(id, rules_before, &loaded) {
+                    tracing::warn!("{}: {e}", job.label);
                 }
                 hub.agent_runs.lock().expect("agent runs").remove(&id);
                 let ok = result.is_ok();
@@ -1615,6 +1654,93 @@ mod tests {
         let job = hub.agent_job(id).unwrap().unwrap();
         assert_eq!(job.claude_rules, vec!["Bash(npx tsc:*)".to_string()]);
         assert_eq!(job.turn_rules.len(), 1);
+    }
+
+    #[test]
+    fn once_rule_approved_during_a_turn_survives_it() {
+        use crate::permissions::Denial;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "quyền", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        // Lượt đã dựng (hoặc đang chạy) trước khi người dùng duyệt.
+        let mut job = hub.agent_job(id).unwrap().unwrap();
+        let req = hub
+            .add_permission_requests(
+                id,
+                &[Denial {
+                    tool_name: "Bash".into(),
+                    input: json!({"command": "git add a.rs"}),
+                }],
+            )
+            .unwrap()[0];
+        hub.decide_permission(req, "once", None, None).unwrap();
+        // Lượt đó xong: quy tắc once nó không mang theo thì không bị tiêu.
+        release_turn_rules(&hub, &job, &[], true);
+        assert_eq!(hub.turn_rules(id).unwrap().len(), 1);
+        // Đọc lại quy tắc lúc mở tiến trình (sau khi chờ chỗ chạy): có quy tắc mới.
+        hub.load_turn_rules(&mut job);
+        assert_eq!(job.claude_rules, vec!["Bash(git add:*)".to_string()]);
+        assert!(rules_summary(&job).contains("Bash(git add:*) (once #"));
+        // Lượt mang nó chạy xong: tiêu.
+        release_turn_rules(&hub, &job, &[], true);
+        assert!(hub.turn_rules(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rule_approved_and_read_mid_turn_calls_the_next_turn() {
+        use crate::permissions::Denial;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "quyền", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let key: String = hub
+            .conn()
+            .query_row("SELECT session_key FROM members WHERE id=?1", [id], |r| r.get(0))
+            .unwrap();
+        let deny = |cmd: &str| Denial {
+            tool_name: "Bash".into(),
+            input: json!({"command": cmd}),
+        };
+        // Lượt bắt đầu như agent_loop: chốt hộp thư, mốc quy tắc, đọc quy tắc.
+        let mut job = hub.agent_job(id).unwrap().unwrap();
+        let mark = hub.inbox_mark(id).unwrap();
+        let before = hub.max_rule_id().unwrap();
+        hub.load_turn_rules(&mut job);
+        let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
+        // Giữa lượt: duyệt, agent hub_read thấy tin "Đã cấp quyền" rồi dừng lượt như tin dặn.
+        let req = hub.add_permission_requests(id, &[deny("git add a.rs")]).unwrap()[0];
+        hub.decide_permission(req, "always", None, None).unwrap();
+        assert!(hub.read(&key).unwrap().contains("Đã cấp quyền"));
+        hub.settle_inbox(id, mark).unwrap();
+        hub.set_agent_status(id, "waiting", None).unwrap();
+        assert!(!hub.agents_with_work().unwrap().contains(&id));
+        // Sau lượt: quy tắc lượt không mang theo → tin mới gọi lượt sau.
+        assert!(hub.notify_rules_granted_mid_turn(id, before, &loaded).unwrap());
+        assert!(hub.agents_with_work().unwrap().contains(&id));
+        // Đã có tin chờ giao: không gửi thêm.
+        assert!(!hub.notify_rules_granted_mid_turn(id, before, &loaded).unwrap());
+
+        // Lượt sau mang quy tắc đó: không gọi thêm lượt nào.
+        hub.read(&key).unwrap();
+        let before = hub.max_rule_id().unwrap();
+        let before_load = before - 1;
+        hub.load_turn_rules(&mut job);
+        let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
+        assert!(!hub.notify_rules_granted_mid_turn(id, before_load, &loaded).unwrap());
+        // Duyệt giữa lượt mà agent chưa đọc tin: tin đó còn chưa giao, tự gọi lượt sau.
+        let req = hub.add_permission_requests(id, &[deny("git commit -m x")]).unwrap()[0];
+        hub.decide_permission(req, "once", None, None).unwrap();
+        assert!(!hub.notify_rules_granted_mid_turn(id, before, &loaded).unwrap());
+        assert!(hub.agents_with_work().unwrap().contains(&id));
     }
 
     fn allow_of(path: &Path) -> Vec<String> {
