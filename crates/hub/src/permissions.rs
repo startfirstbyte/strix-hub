@@ -2436,9 +2436,13 @@ mod tests {
     #[test]
     fn sweep_old_data_drops_old_requests_and_delivered_inbox_only() {
         use crate::hub::{DELIVERED_INBOX_RETENTION_SECS, PERMISSION_REQUEST_RETENTION_SECS};
-        let (h, code, a, _) = setup();
+        let (h, code, a, b) = setup();
         let old = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap()[0];
         h.decide_permission(old, "always", None, None).unwrap();
+        // Tin đã giao gần đây (của thành viên khác) phải còn.
+        let rid = rid_of(&h, &code);
+        notify_member(&h.conn(), rid, b, "tin mới giao").unwrap();
+        h.read(&key_of(&h, b)).unwrap();
         let recent = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
         h.conn()
             .execute(
@@ -2455,7 +2459,6 @@ mod tests {
                 params![a, DELIVERED_INBOX_RETENTION_SECS + 60],
             )
             .unwrap();
-        let rid = rid_of(&h, &code);
         notify_member(&h.conn(), rid, a, "tin chưa giao").unwrap();
         let (requests, inbox) = h.sweep_old_data().unwrap();
         assert_eq!(requests, 1);
@@ -2473,6 +2476,11 @@ mod tests {
             .query_row("SELECT count(*) FROM inbox WHERE member_id=?1 AND delivered_at IS NULL", [a], |r| r.get(0))
             .unwrap();
         assert_eq!(pending, 1);
+        let recent_delivered: i64 = h
+            .conn()
+            .query_row("SELECT count(*) FROM inbox WHERE member_id=?1 AND delivered_at IS NOT NULL", [b], |r| r.get(0))
+            .unwrap();
+        assert!(recent_delivered >= 1);
         assert_eq!(h.sweep_old_data().unwrap(), (0, 0));
     }
 
