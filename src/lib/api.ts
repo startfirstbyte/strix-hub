@@ -194,6 +194,9 @@ export interface CanvasBoard {
   file: string;
   bytes: number;
   modified: number;
+  /** Cỡ khai báo bằng <meta name="strix:size" content="1440x1140">; null thì dùng khung điện thoại. */
+  width: number | null;
+  height: number | null;
 }
 
 export interface Canvas {
