@@ -184,6 +184,15 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Script đo cỡ nội dung artboard: sau khi tải xong gửi `{strixSize: {w, h}}` lên cửa sổ cha một lần.
+/// Canvas dùng nó để hiện đủ thiết kế khi agent không khai báo `strix:size`.
+const SIZE_PROBE: &str = "<script>(function(){var sent=0;function send(){if(sent)return;sent=1;var d=document.documentElement,b=document.body;parent.postMessage({strixSize:{w:Math.max(d.scrollWidth,b?b.scrollWidth:0),h:Math.max(d.scrollHeight,b?b.scrollHeight:0)}},'*');}addEventListener('load',function(){setTimeout(send,150);});})();</script>";
+
+fn with_size_probe(mut html: Vec<u8>) -> Vec<u8> {
+    html.extend_from_slice(SIZE_PROBE.as_bytes());
+    html
+}
+
 /// Trả artboard canvas: `strixcanvas://localhost/<mã phòng>/<page>/<file>`.
 fn canvas_response(path: &str) -> Response<Vec<u8>> {
     let parts: Vec<&str> = path.trim_start_matches('/').splitn(3, '/').collect();
@@ -199,14 +208,21 @@ fn canvas_response(path: &str) -> Response<Vec<u8>> {
     }
     let api_path = format!("/rooms/{}/canvas/{}/{}", parts[0], parts[1], parts[2]);
     match call_raw("GET", &api_path, None) {
-        Ok((200, ctype, bytes)) => Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", ctype)
-            .header("Content-Security-Policy", strix::api::SANDBOX_CSP)
-            .header("X-Content-Type-Options", "nosniff")
-            .header("Cache-Control", "no-store")
-            .body(bytes)
-            .expect("response"),
+        Ok((200, ctype, bytes)) => {
+            let bytes = if ctype.to_ascii_lowercase().starts_with("text/html") {
+                with_size_probe(bytes)
+            } else {
+                bytes
+            };
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("Content-Type", ctype)
+                .header("Content-Security-Policy", strix::api::SANDBOX_CSP)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "no-store")
+                .body(bytes)
+                .expect("response")
+        }
         Ok((_, _, bytes)) => error(StatusCode::NOT_FOUND, &String::from_utf8_lossy(&bytes)),
         Err(e) => error(StatusCode::BAD_GATEWAY, &e),
     }

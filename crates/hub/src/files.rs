@@ -59,6 +59,45 @@ pub struct CanvasFile {
     pub bytes: u64,
     /// Giây kể từ epoch.
     pub modified: i64,
+    /// Cỡ artboard (px) khai báo bằng `<meta name="strix:size" content="1440x1140">`; không có thì
+    /// giao diện dùng cỡ điện thoại mặc định.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+/// Số byte đầu của file artboard được quét tìm `<meta name="strix:size">`.
+const SIZE_SCAN_BYTES: usize = 4096;
+const MIN_BOARD_PX: u32 = 120;
+const MAX_BOARD_PX: u32 = 8000;
+
+/// Đọc `<meta name="strix:size" content="RỘNGxCAO">` ở đầu file HTML.
+pub fn board_size(head: &[u8]) -> Option<(u32, u32)> {
+    let text = String::from_utf8_lossy(head);
+    let at = text.find("strix:size")?;
+    let rest = &text[at..];
+    let tag_end = rest.find('>')?;
+    let tag = &rest[..tag_end];
+    let after = &tag[tag.find("content")? + "content".len()..];
+    let value = after.trim_start().strip_prefix('=')?.trim_start();
+    let value = value.trim_start_matches(['"', '\'']);
+    let (w, h) = value.split_once(['x', 'X', '×'])?;
+    let num = |s: &str| {
+        let digits: String = s.trim().chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    };
+    let (w, h) = (num(w)?, num(h)?);
+    let ok = |n: u32| (MIN_BOARD_PX..=MAX_BOARD_PX).contains(&n);
+    (ok(w) && ok(h)).then_some((w, h))
+}
+
+fn read_head(path: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut buf = vec![0u8; SIZE_SCAN_BYTES];
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut buf))
+        .unwrap_or(0);
+    buf.truncate(n);
+    buf
 }
 
 /// Loại nội dung theo đuôi file.
@@ -116,10 +155,13 @@ pub fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
             if let Ok(meta) = f.metadata()
                 && meta.is_file()
             {
+                let size = board_size(&read_head(&f.path()));
                 files.push(CanvasFile {
                     file,
                     bytes: meta.len(),
                     modified: modified_secs(&meta),
+                    width: size.map(|s| s.0),
+                    height: size.map(|s| s.1),
                 });
             }
         }
@@ -420,6 +462,17 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_board_size_meta() {
+        let ok = br#"<head><meta name="strix:size" content="1440x1140"></head>"#;
+        assert_eq!(board_size(ok), Some((1440, 1140)));
+        let single = b"<meta content='800 X 600' name='strix:size'>";
+        // content đứng trước name: không nhận, tránh đoán sai.
+        assert_eq!(board_size(single), None);
+        assert_eq!(board_size(b"<meta name=\"strix:size\" content=\"50x50\">"), None);
+        assert_eq!(board_size(b"<html></html>"), None);
+    }
 
     #[test]
     fn rejects_unsafe_segments() {

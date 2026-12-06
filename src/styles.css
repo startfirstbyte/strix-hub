@@ -152,8 +152,12 @@ button { font: inherit; color: inherit; }
   position: relative; flex: 1; min-height: 0; overflow: hidden; background-color: var(--ground);
   background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px;
 }
-.boards { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: flex; gap: 32px; padding: 32px; }
-.board-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.boards { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: flex; flex-direction: column; align-items: flex-start; gap: 96px; padding: 48px; }
+.board-group { display: flex; flex-direction: column; gap: 16px; }
+.group-title { font-size: 28px; font-weight: 600; color: var(--ink-2); }
+.group-title span { font-weight: 400; color: var(--muted); }
+.board-grid { display: grid; gap: 48px; align-items: start; }
+.board-label { font-size: 16px; color: var(--muted); margin-bottom: 8px; }
 .board-label b { color: var(--ink-2); font-weight: 500; }
 .board { width: 390px; height: 760px; border: 0; border-radius: 12px; background: #fff; box-shadow: 0 0 0 1px var(--line); display: block; }
 .board-wrap { position: relative; }
