@@ -179,12 +179,166 @@ fn has_meta(word: &str) -> bool {
     word.contains(['*', '(', ')', '"', '\'', ','])
 }
 
+/// Tiền tố lệnh có biến thể nguy hiểm: quy tắc khớp tiền tố (`git push:*`) cũng cho chạy
+/// `git push --force`, nên chỉ được khớp đúng nguyên lệnh. Viết thường; so khớp theo từ.
+/// Gồm các bí danh của `rm`/`Remove-Item` (`rmdir`, `rd`, `erase`, `ri`) vì PowerShell
+/// và cmd chạy được bằng tên đó.
+const RISKY_PREFIXES: &[&[&str]] = &[
+    &["git", "push"],
+    &["git", "reset"],
+    &["git", "clean"],
+    &["git", "checkout"],
+    &["git", "branch"],
+    &["git", "rebase"],
+    &["rm"],
+    &["rmdir"],
+    &["rd"],
+    &["del"],
+    &["erase"],
+    &["remove-item"],
+    &["ri"],
+    &["npm", "publish"],
+    &["cargo", "publish"],
+];
+
+/// Các từ của một đoạn lệnh, viết thường, để so với `RISKY_PREFIXES`: bỏ `sudo`/`env`...,
+/// đường dẫn và `.exe` của tên lệnh, tuỳ chọn toàn cục của git (`git -C dir push` → `git push`).
+fn risky_words(seg: &str) -> Vec<String> {
+    let mut w: Vec<String> = segment_words(seg)
+        .into_iter()
+        .map(str::to_lowercase)
+        .collect();
+    if let Some(first) = w.first_mut() {
+        let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
+        *first = base.strip_suffix(".exe").unwrap_or(base).to_string();
+    }
+    if w.first().is_some_and(|f| f == "git") {
+        let mut i = 1;
+        while i < w.len() {
+            if matches!(w[i].as_str(), "-c" | "--git-dir" | "--work-tree") {
+                i += 2;
+            } else if w[i].starts_with('-') {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        w.drain(1..i.min(w.len()));
+    }
+    w
+}
+
+/// Lệnh (đã biết là lệnh đơn) bắt đầu bằng một tiền tố có biến thể nguy hiểm.
+fn has_risky_prefix(cmd: &str) -> bool {
+    let w = risky_words(cmd);
+    RISKY_PREFIXES
+        .iter()
+        .any(|p| w.len() >= p.len() && w.iter().zip(p.iter()).all(|(a, b)| a == b))
+}
+
+/// Phần trong ngoặc của quy tắc `Bash(...)` / `PowerShell(...)` hoặc `command(...)`,
+/// giữ nguyên dấu `*`, `:*`.
+fn raw_inner(rule: &str) -> Option<&str> {
+    let r = rule.trim();
+    ["Bash(", "PowerShell(", "command("]
+        .iter()
+        .find_map(|p| r.strip_prefix(p)?.strip_suffix(')'))
+        .map(str::trim)
+}
+
+/// Quy tắc có wildcard mà phần cố định là một tiền tố nguy hiểm, hoặc ngắn hơn / dở dang so
+/// với nó (`git push:*`, `git push origin *`, `git:*`, `git pus*`, `rm:*`). Quy tắc kiểu này
+/// cho chạy cả biến thể nguy hiểm (`git push --force`), nên không được "luôn cho phép".
+fn wildcard_covers_risky(rule: &str) -> bool {
+    let Some(inner) = raw_inner(rule) else {
+        return false;
+    };
+    // `command(git)` của Antigravity khớp mọi lệnh tên `git`: coi như có `*` ở cuối. Nó khớp
+    // đúng tên lệnh, không theo đầu tên, nên không bao giờ "gõ dở" (`command(r)` không phải `rm`).
+    let agy = rule.trim().starts_with("command(");
+    let star = if agy {
+        Some(inner.len())
+    } else {
+        inner.find('*')
+    };
+    let Some(star) = star else {
+        return false;
+    };
+    // Chỉ xét đoạn lệnh chứa `*`: `cd dir && git push *` là `git push *` sau dấu nối.
+    let raw = inner[..star]
+        .rsplit([';', '|', '&', '\n', '\r', '`', '(', ')', '{', '}'])
+        .next()
+        .unwrap_or("");
+    // `*` dính liền từ cuối (`git pus*`): từ đó mới gõ dở, có thể là đầu của `push`.
+    let partial = !agy && !raw.ends_with(|c: char| c == ':' || c.is_whitespace());
+    let w = risky_words(raw.trim_end_matches(|c: char| c == ':' || c.is_whitespace()));
+    if w.is_empty() {
+        return true;
+    }
+    RISKY_PREFIXES.iter().any(|p| {
+        // Các từ trước từ cuối phải khớp đúng; từ cuối khớp đúng, hoặc là đầu của từ tiền tố.
+        let n = w.len().min(p.len());
+        let last_ok = if w.len() <= p.len() && partial {
+            p[n - 1].starts_with(w[n - 1].as_str())
+        } else {
+            p[n - 1] == w[n - 1]
+        };
+        w[..n - 1].iter().zip(p.iter()).all(|(a, b)| a == b) && last_ok
+    })
+}
+
+/// Migration v10: xoá quy tắc "luôn cho phép" của Claude khớp theo tiền tố nguy hiểm đã lưu
+/// từ trước (`git push:*`...), báo vào các phòng còn mở của dự án (hoặc phòng mới nhất nếu
+/// không còn phòng mở) để agent xin lại từng lệnh cụ thể. Quy tắc Antigravity giữ nguyên:
+/// chúng nằm trong file cấu hình dùng chung cả máy.
+pub(crate) fn revoke_risky_prefix_rules(conn: &Connection) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let rules: Vec<(i64, i64, String)> = tx
+        .prepare(
+            "SELECT id, project_id, rule FROM permission_rules
+             WHERE provider = 'claude_code' AND scope = 'always' ORDER BY id",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut by_project: std::collections::BTreeMap<i64, Vec<String>> = Default::default();
+    for (id, project, rule) in rules {
+        if !wildcard_covers_risky(&rule) {
+            continue;
+        }
+        tx.execute("DELETE FROM permission_rules WHERE id = ?1", [id])?;
+        let list = by_project.entry(project).or_default();
+        if !list.contains(&rule) {
+            list.push(rule);
+        }
+    }
+    for (project, list) in by_project {
+        let body = format!(
+            "Strix đã thu hồi quy tắc quyền khớp theo tiền tố có biến thể nguy hiểm: {}. Quy tắc này cho chạy cả `git push --force`, `rm -rf`...; agent sẽ xin lại từng lệnh cụ thể.",
+            list.join(", ")
+        );
+        tx.execute(
+            "INSERT INTO messages(room_id, kind, body)
+             SELECT id, 'event', ?2 FROM rooms
+             WHERE project_id = ?1
+               AND (status = 'open'
+                    OR (NOT EXISTS (SELECT 1 FROM rooms o WHERE o.project_id = ?1 AND o.status = 'open')
+                        AND id = (SELECT max(l.id) FROM rooms l WHERE l.project_id = ?1)))",
+            params![project, body],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn shell_rule(tool: &str, cmd: &str) -> String {
     let words: Vec<&str> = cmd.split_whitespace().collect();
     let exact = || format!("{tool}({})", words.join(" "));
     let rule = if is_compound(cmd) {
         // Giữ nguyên lệnh, không chuẩn hoá khoảng trắng.
         format!("{tool}({cmd})")
+    } else if has_risky_prefix(cmd) {
+        // `git push:*` cho cả `git push --force`: chỉ khớp đúng nguyên lệnh.
+        exact()
     } else {
         match words.as_slice() {
             [] => tool.to_string(),
@@ -228,6 +382,9 @@ fn check_rule(rule: &str) -> Result<()> {
     }
     if rule.contains(',') {
         bail!("quy tắc không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)");
+    }
+    if rule.contains('(') && !rule.trim_end().ends_with(')') {
+        bail!("quy tắc \"{rule}\" thiếu dấu đóng ngoặc `)`");
     }
     if rule_too_broad(rule) {
         bail!("quy tắc \"{rule}\" quá rộng; hãy nêu rõ lệnh hoặc đường dẫn, vd Bash(npx tsc:*)");
@@ -737,6 +894,11 @@ impl Hub {
                 if dangerous && decision == "always" {
                     bail!(
                         "lệnh nguy hiểm chỉ được cho phép một lần (Allow once), không thể luôn cho phép"
+                    );
+                }
+                if decision == "always" && wildcard_covers_risky(&rule) {
+                    bail!(
+                        "quy tắc \"{rule}\" có wildcard (`*` hoặc `:*`) trên lệnh có biến thể nguy hiểm (vd `git push --force`, `rm -rf`); chỉ được Allow once. Always chỉ nhận quy tắc ghi đúng nguyên lệnh, không chứa `*`"
                     );
                 }
                 if dangerous && agy {
@@ -1381,13 +1543,140 @@ mod tests {
         assert!(!h.has_wake(b).unwrap());
         let brief = h.read(&key_of(&h, a)).unwrap();
         assert!(
-            brief.contains("Người dùng từ chối quyền `Bash(npm publish:*)`: chưa tới lúc phát hành"),
+            brief.contains("Người dùng từ chối quyền `Bash(npm publish)`: chưa tới lúc phát hành"),
             "{brief}"
         );
         assert!(h.turn_rules(a).unwrap().is_empty());
         let list = h.permission_requests(&code).unwrap();
         assert_eq!(list[0].note.as_deref(), Some("chưa tới lúc phát hành"));
         assert!(list[0].decided_at.is_some());
+    }
+
+    #[test]
+    fn risky_prefixes_suggest_exact_rule_without_wildcard() {
+        let b = |c: &str| suggest_rule("Bash", &json!({ "command": c }));
+        let ps = |c: &str| suggest_rule("PowerShell", &json!({ "command": c }));
+        assert_eq!(b("git push origin main"), "Bash(git push origin main)");
+        assert_eq!(b("git push"), "Bash(git push)");
+        assert_eq!(b("git reset HEAD~1"), "Bash(git reset HEAD~1)");
+        assert_eq!(b("git clean -n"), "Bash(git clean -n)");
+        assert_eq!(b("git checkout main"), "Bash(git checkout main)");
+        assert_eq!(b("git branch -D x"), "Bash(git branch -D x)");
+        assert_eq!(b("git rebase main"), "Bash(git rebase main)");
+        assert_eq!(b("git -C sub push origin main"), "Bash(git -C sub push origin main)");
+        assert_eq!(b("rm foo.txt"), "Bash(rm foo.txt)");
+        assert_eq!(b("/bin/rm foo.txt"), "Bash(/bin/rm foo.txt)");
+        assert_eq!(b("sudo rm foo.txt"), "Bash(sudo rm foo.txt)");
+        assert_eq!(b("del foo.txt"), "Bash(del foo.txt)");
+        assert_eq!(b("npm publish --tag next"), "Bash(npm publish --tag next)");
+        assert_eq!(b("cargo publish"), "Bash(cargo publish)");
+        assert_eq!(ps("Remove-Item x.txt"), "PowerShell(Remove-Item x.txt)");
+        assert_eq!(ps("remove-item x.txt"), "PowerShell(remove-item x.txt)");
+        assert_eq!(ps("ri x.txt"), "PowerShell(ri x.txt)");
+        // Lệnh khác cùng chương trình vẫn lấy tiền tố như cũ.
+        assert_eq!(b("git status --short"), "Bash(git status:*)");
+        assert_eq!(b("git commit -m x"), "Bash(git commit:*)");
+        assert_eq!(b("git pull origin main"), "Bash(git pull:*)");
+        assert_eq!(b("cargo test -p x"), "Bash(cargo test:*)");
+        assert_eq!(b("npm test"), "Bash(npm test:*)");
+        assert_eq!(b("rmx foo"), "Bash(rmx foo:*)");
+        assert_eq!(b("git pushx origin"), "Bash(git pushx:*)");
+    }
+
+    #[test]
+    fn wildcard_over_risky_prefix_is_detected() {
+        for r in [
+            "Bash(git push:*)",
+            "Bash(git push *)",
+            "Bash(git push origin:*)",
+            "Bash(git push origin *)",
+            "Bash(git push*)",
+            "Bash(git pus*)",
+            "Bash(git:*)",
+            "Bash(git *)",
+            "Bash(git -C sub push:*)",
+            "Bash(GIT PUSH:*)",
+            "Bash(rm:*)",
+            "Bash(rm -rf:*)",
+            "Bash(sudo rm:*)",
+            "Bash(npm:*)",
+            "Bash(npm publish:*)",
+            "Bash(cargo publish:*)",
+            "Bash(git * --force)",
+            "PowerShell(Remove-Item:*)",
+            "PowerShell(remove-item -Recurse x:*)",
+            "Bash(cargo:*)",
+            "command(git)",
+            "command(rm)",
+            "command(npm)",
+            // Tiền tố nguy hiểm đứng sau dấu nối, trong đoạn chứa `*`.
+            "Bash(cd dir && git push *)",
+            "Bash(cd dir && rm *.log)",
+            "PowerShell(cd dir; Remove-Item *)",
+            "Bash(ls | xargs rm *)",
+        ] {
+            assert!(wildcard_covers_risky(r), "{r}");
+        }
+        for r in [
+            "Bash(git push origin main)",
+            "Bash(git status:*)",
+            "Bash(git commit:*)",
+            "Bash(git pull:*)",
+            "Bash(cargo test:*)",
+            "Bash(npm test:*)",
+            "Bash(rmx:*)",
+            "Bash(ls:*)",
+            "PowerShell(Get-ChildItem:*)",
+            "Edit(src/*.rs)",
+            "WebFetch",
+            // `command(...)` khớp đúng tên lệnh, không theo đầu tên.
+            "command(r)",
+            "command(g)",
+            "command(de)",
+            // Đoạn chứa `*` không phải lệnh nguy hiểm; đoạn trước là nguyên văn.
+            "Bash(git push origin main && ls *)",
+        ] {
+            assert!(!wildcard_covers_risky(r), "{r}");
+        }
+    }
+
+    #[test]
+    fn always_refuses_prefix_rule_over_risky_command() {
+        let (h, _code, a, _) = setup();
+        let id = h
+            .add_permission_requests(a, &[bash("git push origin main")])
+            .unwrap()[0];
+        // Đề xuất là đúng nguyên lệnh và Always được.
+        let ids2 = h
+            .add_permission_requests(a, &[bash("git push origin dev")])
+            .unwrap();
+        h.decide_permission(ids2[0], "always", None, None).unwrap();
+        assert_eq!(h.turn_rules(a).unwrap()[0].rule, "Bash(git push origin dev)");
+        // Người dùng sửa sang dạng tiền tố: Always bị từ chối, Allow once vẫn được.
+        for rule in ["Bash(git push:*)", "Bash(git push origin:*)", "Bash(git:*)", "Bash(git reset:*)"] {
+            let err = h
+                .decide_permission(id, "always", Some(rule), None)
+                .unwrap_err();
+            assert!(err.to_string().contains("wildcard"), "{rule}: {err}");
+            assert_eq!(status_of(&h, id), "pending", "{rule}");
+        }
+        h.decide_permission(id, "once", Some("Bash(git push:*)"), None)
+            .unwrap();
+        assert_eq!(status_of(&h, id), "approved_once");
+        // Lệnh có `*` thật (glob): đề xuất vẫn là nguyên lệnh nhưng chứa wildcard nên chỉ once.
+        let glob = h.add_permission_requests(a, &[bash("rm *.log")]).unwrap()[0];
+        let err = h.decide_permission(glob, "always", None, None).unwrap_err();
+        assert!(err.to_string().contains("Allow once"), "{err}");
+        h.decide_permission(glob, "once", None, None).unwrap();
+    }
+
+    #[test]
+    fn rule_without_closing_paren_is_refused() {
+        for bad in ["Bash(git push:*", "Bash(npx tsc:*", "PowerShell(git status:*"] {
+            let err = check_rule(bad).unwrap_err();
+            assert!(err.to_string().contains("đóng ngoặc"), "{bad}: {err}");
+        }
+        assert!(check_rule("Bash(npx tsc:*)").is_ok());
     }
 
     #[test]
