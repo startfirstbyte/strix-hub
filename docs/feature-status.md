@@ -29,7 +29,7 @@ Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mụ
 | Gom tin 20–30 s rồi đánh thức | Thư ký gom 20 s; **agent không gom** (tick 2 s, chạy ngay) | runner.rs:54, agents.rs:35 |
 | Trạng thái thành viên (đang làm, đang nghe, ngủ, mất kết nối, đã thoát, lỗi đánh thức) | Có waiting/working/offline/removed/waiting_role; **chưa tách "ngủ" và "lỗi đánh thức"** (lượt hỏng → offline) | Members.tsx:5, agents.rs:884 |
 | Ba cách xử lý mất kết nối | Thay phiên bằng lời mời, cho rời, Restart phiên mới (agent do Strix mở); **chưa "mở lại phiên cũ"** cho phiên tự mở | Members.tsx:56-62, hub.rs |
-| Dọn dữ liệu | Có dọn inbox; **chưa dọn yêu cầu quyền 90 ngày, log 14 ngày** | hub.rs:1619 |
+| Dọn dữ liệu | Dọn dòng inbox đã giao sau 14 ngày, yêu cầu quyền sau 90 ngày (lúc khởi động rồi mỗi 6 giờ); Hub chưa lưu log ra file | hub.rs `sweep_old_data`, runner.rs `presence_loop` |
 | Thư ký | Chỉ Claude Code (haiku); **chưa có Gemini/API key** | runner.rs |
 | Vai: thêm từ thư viện | Có vai mẫu, sửa và thêm vai tự viết; **chưa có thư viện vai** để chọn thêm | Roles.tsx, agents.rs:583 |
 
