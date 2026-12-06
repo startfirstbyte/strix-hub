@@ -2,14 +2,15 @@ import { useEffect, useState } from "react";
 import { EFFORTS, hub, type CliInfo, type Provider, type Role, type RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
-const MODELS_KEY = "strix.models";
+const MODELS_KEY = "strix.models.v2";
 
 /** Danh sách model lưu tạm trong máy; nút làm mới đọc lại từ CLI. */
 function cachedModels(): Record<Provider, CliInfo | undefined> {
   try {
-    return JSON.parse(localStorage.getItem(MODELS_KEY) ?? "{}");
+    const raw = JSON.parse(localStorage.getItem(MODELS_KEY) ?? "{}") as Partial<Record<Provider, CliInfo>>;
+    return { claude: raw?.claude, antigravity: raw?.antigravity };
   } catch {
-    return { claude: undefined, gemini: undefined };
+    return { claude: undefined, antigravity: undefined };
   }
 }
 
@@ -30,7 +31,10 @@ export default function AddAgent({ room, onClose, onAdded }: { room: RoomInfo; o
     setRefreshing(true);
     try {
       const list = await hub.providers();
-      const next = { claude: list.find((c) => c.provider === "claude"), gemini: list.find((c) => c.provider === "gemini") };
+      const next: Record<Provider, CliInfo | undefined> = {
+        claude: list.find((c) => c.provider === "claude"),
+        antigravity: list.find((c) => c.provider === "antigravity"),
+      };
       setClis(next);
       try { localStorage.setItem(MODELS_KEY, JSON.stringify(next)); } catch { /* bỏ qua */ }
     } catch (e) {
@@ -49,9 +53,9 @@ export default function AddAgent({ room, onClose, onAdded }: { room: RoomInfo; o
   const models = cli?.models ?? [];
   useEffect(() => {
     setModel(models[0] ?? "");
-    setEffort(provider === "claude" ? "high" : "high");
+    setEffort("high");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [provider, cli?.models.join(",")]);
+  }, [provider, cli?.models?.join(",")]);
 
   async function add() {
     setBusy(true);
@@ -80,7 +84,7 @@ export default function AddAgent({ room, onClose, onAdded }: { room: RoomInfo; o
               <span className="small muted">Provider</span>
               <div className="seg" role="group" aria-label="Provider">
                 <button aria-pressed={provider === "claude"} onClick={() => setProvider("claude")}>Claude</button>
-                <button aria-pressed={provider === "gemini"} onClick={() => setProvider("gemini")}>Gemini</button>
+                <button aria-pressed={provider === "antigravity"} onClick={() => setProvider("antigravity")}>Antigravity</button>
               </div>
               <label className="small muted" htmlFor="aa-role">Role</label>
               <select id="aa-role" className="field" style={{ padding: "8px 10px" }} value={role} onChange={(e) => setRole(e.target.value)}>

@@ -383,10 +383,15 @@ fn setup() -> Result<()> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir)?;
     let token = auth::load_or_create_token(&dir)?;
-    let (claude, antigravity) = strix::connect_snippets(&token, port());
-    println!("Claude Code, chạy một lần:\n  {claude}\n");
+    let s = strix::connect_snippets(&token, port());
+    println!("Claude Code, chạy một lần:\n  {}\n", s.claude_command);
     println!(
-        "Antigravity, thêm vào %USERPROFILE%\\.gemini\\config\\mcp_config.json trong \"mcpServers\":\n{antigravity}\n"
+        "Antigravity CLI, chạy một lần:\n  {}\n",
+        s.antigravity_command
+    );
+    println!(
+        "Hoặc thêm vào %USERPROFILE%\\.gemini\\config\\mcp_config.json:\n{}\n",
+        s.antigravity_json
     );
     println!(
         "Token nằm ở {}; đừng chia sẻ file này.",

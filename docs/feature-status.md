@@ -1,0 +1,57 @@
+# Đối chiếu docs/decisions.md với code (2026-12-05, nay thuộc PR #2, nhánh feat/antigravity-provider)
+
+Cách đọc: **Xong** = có code chạy được; **Một phần** = có nhưng thiếu ý trong quyết định; **Chưa** = không thấy trong code.
+Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mục docs ghi "có" mà tôi soát lại thấy khớp thì không liệt kê lại từng dòng (xem cuối file).
+
+## 1. Docs ghi "giao diện", thực tế đã làm xong (nên sửa cột Bản thành "có")
+
+| Tính năng | Trạng thái | File |
+|---|---|---|
+| Bảng màu Sương sớm / Sương đêm, Be Vietnam Pro, JetBrains Mono | Xong (theo `prefers-color-scheme`, chưa có nút chọn tay) | src/styles.css |
+| UI tiếng Anh, nút icon, "N agents" cạnh tên phòng | Xong | src/components/workspace/Room.tsx:54 |
+| Tab Chat / Memo; Chat có bản tin + trả lời thư ký xen tin agent, tin bạn bên phải | Xong | Room.tsx:82, Chat.tsx |
+| Memo: "You accepted", trí nhớ đề xuất, Files | Xong (chưa thấy mục riêng "trao đổi giữa agent") | Memo.tsx |
+| Thẻ file trong Chat, xem markdown Preview/Source, ảnh có zoom | Xong | Chat.tsx:128, inspector/FileViewer.tsx |
+| Canvas bảng bên phải, thu chat, nút mở trên header, phóng to, đóng | Xong | Room.tsx:47,66,93; Canvas.tsx |
+| Thanh canvas: chọn page, All/One, mở thư mục, Select/Pan/Comment, Shift+1, Ask Designer, zoom | Xong; **thiếu nút "chạy thử" riêng** (Select đóng vai trò dùng thử) | Canvas.tsx:89-186 |
+| Nút nhánh có chấm màu PR, popover Environment (thư mục, nhánh, Instructions, Memory, Secretary, Context, Agents, Changes, gắn PR tay) | Xong | Room.tsx:15-64, inspector/EnvPopover.tsx |
+| Iframe artboard `sandbox="allow-scripts"` | Xong | Canvas.tsx:141 |
+
+## 2. Một phần
+
+| Tính năng | Thiếu gì | File |
+|---|---|---|
+| Ô tạo phòng: menu thư mục "tìm, gần đây, mở thư mục" | Có gần đây (localStorage) và mở thư mục; **không có tìm** | workspace/Lobby.tsx |
+| Giao diện ↔ Hub bằng lệnh và sự kiện Tauri | Chỉ có lệnh `api`; **không có sự kiện**, UI poll 2–8 s (docs đã ghi rõ) | src-tauri/src/lib.rs, src/stores/poll.ts |
+| Hub ghi cấu hình MCP của app | Antigravity tự ghi; Claude Code chỉ **in lệnh** qua `strix setup` / màn Connections | agents.rs:261, Connections.tsx |
+| Chế độ Duyệt/Tự động | Chỉ duyệt **giao việc**; **chưa có danh sách thao tác nguy hiểm** và dải duyệt cho nó | hub.rs (handoff) |
+| Mỗi phòng một thành viên ghi file | Lưu `writer_member_id`, chuyển khi thay phiên; **chưa ép** (agent nào cũng sửa được) | hub.rs:427,1667 |
+| Gom tin 20–30 s rồi đánh thức | Thư ký gom 20 s; **agent không gom** (tick 2 s, chạy ngay) | runner.rs:54, agents.rs:35 |
+| Trạng thái thành viên (đang làm, đang nghe, ngủ, mất kết nối, đã thoát, lỗi đánh thức) | Có waiting/working/offline/removed/waiting_role; **chưa tách "ngủ" và "lỗi đánh thức"** (lượt hỏng → offline) | Members.tsx:5, agents.rs:884 |
+| Ba cách xử lý mất kết nối | Thay phiên bằng lời mời, cho rời, Restart phiên mới (agent do Strix mở); **chưa "mở lại phiên cũ"** cho phiên tự mở | Members.tsx:56-62, hub.rs |
+| Dọn dữ liệu | Có dọn inbox; **chưa dọn yêu cầu quyền 90 ngày, log 14 ngày** | hub.rs:1619 |
+| Thư ký | Chỉ Claude Code (haiku); **chưa có Gemini/API key** | runner.rs |
+| Vai: thêm từ thư viện | Có vai mẫu, sửa và thêm vai tự viết; **chưa có thư viện vai** để chọn thêm | Roles.tsx, agents.rs:583 |
+
+## 3. Chưa có
+
+| Tính năng | Ghi chú |
+|---|---|
+| Xuất trí nhớ dự án ra `.strix/context.md` | Không có code nào ghi file này |
+| Phiên quá lớn → mở phiên mới với gói bối cảnh thay vì `--resume` | Không thấy đo cỡ phiên trong agents.rs |
+| Thư ký tự nối lại / thay phiên agent mất kết nối | Thư ký chỉ được chạy ngay khi có người mất kết nối (hub.rs:37), không tự thay phiên |
+| Phiên cửa sổ quá 15 phút không gọi → gợi ý đóng, chuyển sang ngủ | Không có |
+| Job Object Windows (trần RAM, tắt Hub tắt hết tiến trình con) | Không có (bước 3 còn lại) |
+| RAM trống < 15% → tạm dừng đánh thức | Không có |
+| Ghim phòng, mục Gần đây, danh sách Dự án ở menu trái (bước 4) | Nav chỉ có danh sách phòng, Connections, Roles |
+| Ký số bộ cài (bước 5) | Chỉ có cấu hình NSIS/MSI |
+| `agy -p` treo khi không có terminal | Đã đặt `--print-timeout`; chưa kiểm tra trên Windows, chưa có ConPTY |
+
+## 4. Docs ghi "có", soát lại khớp code
+
+MCP Streamable HTTP 127.0.0.1:7777, token + chặn `Origin`, `member_key`, vào lại phòng; Claude `-p/--resume/--strict-mcp-config`, agy `--conversation`; tối đa 3 lượt agent / 2 lượt thư ký, lượt 20 phút, backoff 1→15 phút (agents.rs:31-35,849); tin ≤1.500 token, ngân sách bối cảnh 8.000 (hub.rs:24-26); giới hạn tin mỗi giờ (hub.rs:953); mất kết nối sau 120 s (hub.rs:30); git mỗi 10 s, PR mỗi 2 phút (watch.rs); đính kèm, `.strix/.gitignore`, 25 MB; canvas dò 10 s; Roles, popup chọn vai, Restart/Remove agent; thư ký bật/tắt, giao việc theo request_id.
+
+## Việc đề xuất
+
+1. Sửa cột "Bản" trong docs/decisions.md theo mục 1 (đổi "giao diện" thành "có") và ghi chú phần thiếu ở mục 2. Việc nhỏ, Architect hoặc Coder làm được.
+2. Ưu tiên làm tiếp (theo tác động): gom tin cho agent và trạng thái "lỗi đánh thức", ép một người ghi file, Job Object và canh RAM, `.strix/context.md`.

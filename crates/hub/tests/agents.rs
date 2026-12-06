@@ -1,4 +1,4 @@
-//! Agent do Strix tự mở, chạy bằng lệnh `claude` và `gemini` giả.
+//! Agent do Strix tự mở, chạy bằng lệnh `claude` và `agy` giả.
 #![cfg(unix)]
 
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
@@ -40,13 +40,13 @@ async fn launched_agents_run_when_woken() {
             log.display()
         ),
     );
-    let glog = dir.path().join("glog");
-    let gemini = fake(
+    let alog = dir.path().join("alog");
+    let agy = fake(
         dir.path(),
-        "gemini",
+        "agy",
         &format!(
-            "echo \"$@\" >> {0}; echo \"defaults=$GEMINI_CLI_SYSTEM_DEFAULTS_PATH\" >> {0}; cat > /dev/null; echo '{{\"type\":\"init\",\"session_id\":\"g-123\"}}'; echo '{{\"type\":\"result\",\"status\":\"success\"}}'",
-            glog.display()
+            "printf '%s\\n' \"$@\" >> {0}; echo '{{\"conversation_id\":\"g-123\",\"status\":\"SUCCESS\",\"response\":\"ok\"}}'",
+            alog.display()
         ),
     );
     let hub = Arc::new(Hub::new(
@@ -73,14 +73,14 @@ async fn launched_agents_run_when_woken() {
     let designer = hub
         .launch_agent(
             &room.code,
-            Provider::Gemini,
+            Provider::Antigravity,
             "Designer",
             Some("pro"),
             Some("low"),
         )
         .unwrap();
     assert!(
-        hub.launch_agent(&room.code, Provider::Gemini, "Designer", None, Some("max"))
+        hub.launch_agent(&room.code, Provider::Antigravity, "Designer", None, Some("ultra"))
             .is_err()
     );
 
@@ -89,9 +89,8 @@ async fn launched_agents_run_when_woken() {
         hub.clone(),
         AgentEngine {
             claude: Some(claude),
-            gemini: Some(gemini),
+            antigravity: Some(agy),
             claude_mcp: dir.path().join("mcp.json"),
-            gemini_defaults: dir.path().join("gemini.json"),
             timeout: Duration::from_secs(30),
         },
         ct.clone(),
@@ -103,7 +102,7 @@ async fn launched_agents_run_when_woken() {
 
     hub.post_user(&room.code, "@Coder @Designer bắt đầu")
         .unwrap();
-    wait_for(|| log.exists() && glog.exists()).await;
+    wait_for(|| log.exists() && alog.exists()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let seen = std::fs::read_to_string(&log).unwrap();
@@ -121,15 +120,20 @@ async fn launched_agents_run_when_woken() {
     );
     assert!(seen.contains("Bạn là Coder"), "{seen}");
 
-    let gseen = std::fs::read_to_string(&glog).unwrap();
-    assert!(
-        gseen.contains("--approval-mode auto_edit --allowed-mcp-server-names strix"),
-        "{gseen}"
-    );
-    assert!(gseen.contains("-m pro"), "{gseen}");
-    assert!(gseen.contains("defaults="), "{gseen}");
+    let aseen = std::fs::read_to_string(&alog).unwrap();
+    for want in [
+        "--output-format\njson",
+        "--mode\naccept-edits",
+        "--print-timeout\n30s",
+        "--model\npro",
+        "--effort\nlow",
+        "Bạn là Designer",
+    ] {
+        assert!(aseen.contains(want), "thiếu {want:?} trong {aseen}");
+    }
+    assert!(!aseen.contains("--dangerously-skip-permissions"), "{aseen}");
 
-    // Lượt xong: về chờ, Gemini nhớ id phiên, không chạy lại khi không có tin mới.
+    // Lượt xong: về chờ, Antigravity nhớ id phiên, không chạy lại khi không có tin mới.
     wait_for(|| {
         let ms = hub.members(&room.code).unwrap();
         ms.iter()
@@ -143,13 +147,13 @@ async fn launched_agents_run_when_woken() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!log.exists(), "không có tin mới thì không chạy lại");
 
-    // Lượt sau của Gemini nối lại phiên.
+    // Lượt sau của Antigravity nối lại phiên.
     hub.post_user(&room.code, "@Designer thêm màn Success")
         .unwrap();
     wait_for(|| {
-        std::fs::read_to_string(&glog)
+        std::fs::read_to_string(&alog)
             .unwrap()
-            .contains("--resume g-123")
+            .contains("--conversation\ng-123")
     })
     .await;
 
@@ -188,9 +192,8 @@ async fn failed_turn_reports_and_backs_off() {
         hub.clone(),
         AgentEngine {
             claude: Some(claude),
-            gemini: None,
+            antigravity: None,
             claude_mcp: dir.path().join("mcp.json"),
-            gemini_defaults: dir.path().join("gemini.json"),
             timeout: Duration::from_secs(30),
         },
         ct.clone(),
@@ -219,7 +222,7 @@ async fn failed_turn_reports_and_backs_off() {
 }
 
 #[tokio::test]
-async fn gemini_agents_run_through_agy() {
+async fn antigravity_agents_run_through_agy() {
     let dir = tempfile::tempdir().unwrap();
     let proj = tempfile::tempdir().unwrap();
     let log = dir.path().join("alog");
@@ -240,16 +243,16 @@ async fn gemini_agents_run_through_agy() {
             "",
             "màn checkout",
             Some(proj.path().to_str().unwrap()),
-            "review",
+            "auto",
         )
         .unwrap();
     let id = hub
         .launch_agent(
             &room.code,
-            Provider::Gemini,
+            Provider::Antigravity,
             "Designer",
             Some("gemini-3.5-pro"),
-            Some("medium"),
+            Some("max"),
         )
         .unwrap();
     let ct = CancellationToken::new();
@@ -257,9 +260,8 @@ async fn gemini_agents_run_through_agy() {
         hub.clone(),
         AgentEngine {
             claude: None,
-            gemini: Some(agy),
+            antigravity: Some(agy),
             claude_mcp: dir.path().join("mcp.json"),
-            gemini_defaults: dir.path().join("gemini.json"),
             timeout: Duration::from_secs(30),
         },
         ct.clone(),
@@ -271,12 +273,14 @@ async fn gemini_agents_run_through_agy() {
     for want in [
         "--output-format\njson",
         "--mode\naccept-edits",
+        "--dangerously-skip-permissions",
         "--model\ngemini-3.5-pro",
-        "--effort\nmedium",
+        "--effort\nmax",
         "Bạn là Designer",
     ] {
         assert!(seen.contains(want), "thiếu {want:?} trong {seen}");
     }
+    assert!(!seen.contains("--mode\nauto"), "{seen}");
     hub.post_user(&room.code, "@Designer thêm màn Success")
         .unwrap();
     wait_for(|| {
