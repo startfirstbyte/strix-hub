@@ -10,7 +10,8 @@ type Tool = "select" | "pan" | "comment";
 const MOBILE_NAME = /(^|[^a-z])(mobile|phone|iphone|android|ios)([^a-z]|$)/i;
 const DESKTOP = { w: 1440, h: 900 };
 const MOBILE = { w: 390, h: 844 };
-const defaultSize = (file: string) => (MOBILE_NAME.test(file) ? MOBILE : DESKTOP);
+// Tách camelCase/PascalCase ("LoginMobile" -> "Login Mobile") trước khi tìm từ khóa.
+const defaultSize = (file: string) => (MOBILE_NAME.test(file.replace(/([a-z])([A-Z])/g, "$1 $2")) ? MOBILE : DESKTOP);
 
 type Kind = "Desktop" | "Tablet" | "Mobile";
 const KINDS: Kind[] = ["Desktop", "Tablet", "Mobile"];
@@ -42,7 +43,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
   const boardsRef = useRef<HTMLDivElement>(null);
   // true khi người dùng tự zoom/pan: ngừng tự fit cho tới khi bấm nút fit hoặc đổi page/artboard.
   const touched = useRef(false);
-  // Chiều cao nội dung do iframe tự báo (khi agent không khai báo strix:size), theo "file@modified".
+  // Chiều cao nội dung do iframe tự báo (khi agent không khai báo strix:size), theo "page/file".
   const [auto, setAuto] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState(false);
   const [draft, setDraft] = useState<{ file: string; x: number; y: number } | null>(null);
@@ -89,9 +90,9 @@ export default function CanvasPanel(props: { code: string; version: number; full
     touched.current = true;
     // Con lăn chuột + Ctrl gửi từng nấc ±100; touchpad chụm hai ngón gửi rất nhiều sự kiện nhỏ
     // (vài đơn vị), nên cần hệ số lớn hơn mới thấy zoom theo ngón tay.
-    const dy = Math.max(-100, Math.min(100, deltaY));
-    const k = Math.abs(dy) >= 50 ? 0.0015 : 0.01;
-    setVp((v) => zoomAt(v, v.s * Math.exp(-dy * k), cx, cy));
+    // Liên tục theo deltaY (không có ngưỡng nhảy): ~1% mỗi đơn vị, tối đa ~16% mỗi sự kiện.
+    const step = Math.max(-0.15, Math.min(0.15, -deltaY * 0.01));
+    setVp((v) => zoomAt(v, v.s * Math.exp(step), cx, cy));
   }, []);
 
   /** Ctrl/Cmd + `+`, `-`, `0`: phóng, thu, fit. Trả true nếu phím đã được xử lý. */
@@ -106,12 +107,12 @@ export default function CanvasPanel(props: { code: string; version: number; full
   // Shift+1: fit lại; Ctrl/Cmd + `+`/`-`/`0`: zoom thay cho zoom cả trang của webview.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && zoomKey(e.key)) {
         e.preventDefault();
         return;
       }
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if (e.shiftKey && (e.key === "!" || e.code === "Digit1")) fit();
     };
     window.addEventListener("keydown", onKey);
@@ -120,10 +121,10 @@ export default function CanvasPanel(props: { code: string; version: number; full
 
   // Chữ ký các artboard (tên + cỡ, không gồm giờ sửa) để chỉ fit lại khi bố cục đổi, không phải mỗi lần poll.
   // Cỡ khai báo thì dùng nguyên; không thì lấy cỡ đoán theo tên, chỉ cao thêm nếu nội dung dài hơn.
-  const sizeOf = (b: { file: string; modified: number; width: number | null; height: number | null }) => {
+  const sizeOf = (b: { file: string; width: number | null; height: number | null }) => {
     if (b.width && b.height) return { w: b.width, h: b.height };
     const base = defaultSize(b.file);
-    return { w: base.w, h: Math.max(base.h, auto[`${b.file}@${b.modified}`] ?? 0) };
+    return { w: base.w, h: Math.max(base.h, auto[`${current?.name}/${b.file}`] ?? 0) };
   };
   // Gom artboard theo loại màn hình (Desktop/Tablet/Mobile), mỗi nhóm xếp lưới gần vuông.
   const groups = KINDS.map((kind) => ({ kind, items: boards.filter((b) => kindOf(sizeOf(b).w) === kind) })).filter((g) => g.items.length > 0);
@@ -176,11 +177,11 @@ export default function CanvasPanel(props: { code: string; version: number; full
       if (!frame || !data) return;
       // Pinch / Ctrl+lăn / Ctrl +,-,0 xảy ra trong iframe: iframe nuốt sự kiện nên nó chuyển lên đây.
       const wheel = data.strixWheel;
-      if (wheel && typeof wheel.dy === "number" && typeof wheel.x === "number" && typeof wheel.y === "number") {
+      if (wheel && Number.isFinite(wheel.dy) && Number.isFinite(wheel.x) && Number.isFinite(wheel.y)) {
         const fr = frame.getBoundingClientRect();
         const ar = areaRef.current!.getBoundingClientRect();
         const ratio = frame.offsetWidth > 0 ? fr.width / frame.offsetWidth : 1;
-        wheelZoom(wheel.dy, fr.left - ar.left + wheel.x * ratio, fr.top - ar.top + wheel.y * ratio);
+        wheelZoom(wheel.dy as number, fr.left - ar.left + (wheel.x as number) * ratio, fr.top - ar.top + (wheel.y as number) * ratio);
         return;
       }
       if (typeof data.strixKey === "string") {
@@ -188,19 +189,11 @@ export default function CanvasPanel(props: { code: string; version: number; full
         return;
       }
       const size = data.strixSize;
-      if (!size || typeof size.h !== "number") return;
-      const file = frame?.dataset.file;
-      const key = frame?.dataset.key;
-      if (!file || !key) return;
+      if (!size || typeof size.h !== "number" || !Number.isFinite(size.h)) return;
+      const key = `${frame.dataset.page}/${frame.dataset.file}`;
       const h = Math.min(MAX_AUTO_H, Math.ceil(size.h));
-      // Bỏ số đo cũ của cùng file (modified khác) để map không phình mãi.
-      setAuto((a) => {
-        if (a[key] === h) return a;
-        const next: Record<string, number> = {};
-        for (const [k, v] of Object.entries(a)) if (!k.startsWith(`${file}@`)) next[k] = v;
-        next[key] = h;
-        return next;
-      });
+      // Giữ số đo cũ tới khi có số mới, để artboard không bị cắt ngắn tạm thời khi file vừa đổi.
+      setAuto((a) => (a[key] === h ? a : { ...a, [key]: h }));
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -306,7 +299,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
                 <div className="board-label"><b>{b.file.replace(/\.html$/i, "")}</b> {new Date(b.modified * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
                 <div className="board-wrap">
                   <iframe className="board" title={b.file} sandbox="allow-scripts"
-                    data-file={b.file} data-key={`${b.file}@${b.modified}`}
+                    data-file={b.file} data-page={current?.name}
                     style={{ width: sizeOf(b).w, height: sizeOf(b).h }}
                     src={canvasUrl(code, current!.name, b.file, version)} />
                   {tool !== "select" && (
@@ -318,7 +311,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
                       }} />
                   )}
                   {draft?.file === b.file && (
-                    <form className="dialog" style={{ position: "absolute", left: draft.x + 12, top: draft.y, width: 280, padding: 12, boxShadow: "0 8px 24px rgba(31,43,40,.2)", zIndex: 2 }}
+                    <form className="dialog" style={{ position: "absolute", left: draft.x + 12, top: draft.y, width: 280, padding: 12, boxShadow: "0 8px 24px rgba(31,43,40,.2)", zIndex: 2, transform: `scale(${1 / scale})`, transformOrigin: "0 0" }}
                       onSubmit={(e) => { e.preventDefault(); void sendComment(); }}
                       onPointerDown={(e) => e.stopPropagation()}>
                       <div className="small muted">{b.file}, at {Math.round(draft.x)},{Math.round(draft.y)}</div>
