@@ -1,4 +1,4 @@
-//! Tệp đính kèm (`hub_attach`) và canvas thiết kế (`canvas/<page>/<Tên>.html`).
+//! Tệp đính kèm (`hub_attach`) và canvas thiết kế (`.strix/canvas/<page>/<Tên>.html`).
 //!
 //! Nội dung file không đi qua tin nhắn: tin chỉ mang đường dẫn, agent khác đọc
 //! thẳng từ ổ đĩa, giao diện lấy nội dung qua API.
@@ -25,7 +25,18 @@ pub const MAX_CANVAS_BYTES: u64 = 5 * 1024 * 1024;
 /// Thư mục trong dự án chứa file chép từ ngoài vào.
 pub const FILES_DIR: &str = ".strix/files";
 /// Thư mục canvas trong dự án.
-pub const CANVAS_DIR: &str = "canvas";
+pub const CANVAS_DIR: &str = ".strix/canvas";
+/// Thư mục canvas của bản cũ (ở gốc dự án), vẫn đọc nếu dự án chưa có `.strix/canvas`.
+pub const LEGACY_CANVAS_DIR: &str = "canvas";
+
+/// Thư mục canvas đang dùng của dự án: `.strix/canvas`, hoặc `canvas` cũ nếu chỉ có thư mục đó.
+pub fn canvas_dir_name(folder: &Path) -> &'static str {
+    if !folder.join(CANVAS_DIR).is_dir() && folder.join(LEGACY_CANVAS_DIR).is_dir() {
+        LEGACY_CANVAS_DIR
+    } else {
+        CANVAS_DIR
+    }
+}
 /// Vai nhận comment trên canvas khi người dùng không chọn vai.
 pub const DEFAULT_CANVAS_ROLE: &str = "Designer";
 
@@ -85,9 +96,9 @@ fn modified_secs(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-/// Các page trong `canvas/` (thư mục con) và artboard (file .html) của từng page, theo tên.
+/// Các page trong `.strix/canvas/` (thư mục con) và artboard (file .html) của từng page, theo tên.
 pub fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
-    let Ok(dirs) = std::fs::read_dir(folder.join(CANVAS_DIR)) else {
+    let Ok(dirs) = std::fs::read_dir(folder.join(canvas_dir_name(folder))) else {
         return vec![];
     };
     let mut pages = vec![];
@@ -124,9 +135,9 @@ pub fn read_canvas(folder: &Path, page: &str, file: &str) -> Result<Vec<u8>> {
     if !safe_segment(page) || !safe_segment(file) || !file.to_ascii_lowercase().ends_with(".html") {
         bail!("tên page hoặc file canvas không hợp lệ");
     }
-    let path = folder.join(CANVAS_DIR).join(page).join(file);
-    let meta =
-        std::fs::metadata(&path).with_context(|| format!("không có {CANVAS_DIR}/{page}/{file}"))?;
+    let dir = canvas_dir_name(folder);
+    let path = folder.join(dir).join(page).join(file);
+    let meta = std::fs::metadata(&path).with_context(|| format!("không có {dir}/{page}/{file}"))?;
     if meta.len() > MAX_CANVAS_BYTES {
         bail!("artboard lớn quá {} MB", MAX_CANVAS_BYTES / 1024 / 1024);
     }
@@ -324,7 +335,7 @@ impl Hub {
         Ok((name, mime, std::fs::read(full)?))
     }
 
-    /// Page và artboard trong `canvas/` của phòng.
+    /// Page và artboard trong `.strix/canvas/` của phòng.
     pub fn canvas(&self, code: &str) -> Result<serde_json::Value> {
         let rid = room_id(&self.conn(), code)?;
         let pages = match self.project_folder(rid)? {
@@ -366,9 +377,14 @@ impl Hub {
             .map(str::trim)
             .filter(|r| !r.is_empty())
             .unwrap_or(DEFAULT_CANVAS_ROLE);
+        let rid = room_id(&self.conn(), code)?;
+        let dir = match self.project_folder(rid)? {
+            Some(f) => canvas_dir_name(&f),
+            None => CANVAS_DIR,
+        };
         let place = match selector.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(s) => format!("{CANVAS_DIR}/{page}/{file}, {s}"),
-            None => format!("{CANVAS_DIR}/{page}/{file}"),
+            Some(s) => format!("{dir}/{page}/{file}, {s}"),
+            None => format!("{dir}/{page}/{file}"),
         };
         self.post_user(
             code,
@@ -416,7 +432,7 @@ mod tests {
     #[test]
     fn lists_canvas_pages() {
         let dir = tempfile::tempdir().unwrap();
-        let c = dir.path().join("canvas");
+        let c = dir.path().join(".strix/canvas");
         std::fs::create_dir_all(c.join("checkout")).unwrap();
         std::fs::create_dir_all(c.join(".hidden")).unwrap();
         std::fs::write(c.join("checkout/Main.html"), "<p>hi</p>").unwrap();
@@ -431,6 +447,20 @@ mod tests {
         );
         assert!(read_canvas(dir.path(), "..", "Main.html").is_err());
         assert!(read_canvas(dir.path(), "checkout", "notes.txt").is_err());
+    }
+
+    #[test]
+    fn falls_back_to_legacy_canvas_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("canvas/home");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("A.html"), "<p>old</p>").unwrap();
+        assert_eq!(canvas_dir_name(dir.path()), LEGACY_CANVAS_DIR);
+        assert_eq!(canvas_pages(dir.path())[0].0, "home");
+        // Có .strix/canvas thì dùng thư mục mới, bỏ qua canvas/ cũ.
+        std::fs::create_dir_all(dir.path().join(".strix/canvas/new")).unwrap();
+        assert_eq!(canvas_dir_name(dir.path()), CANVAS_DIR);
+        assert_eq!(canvas_pages(dir.path())[0].0, "new");
     }
 
     #[test]

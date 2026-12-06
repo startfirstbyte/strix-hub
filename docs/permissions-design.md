@@ -1,6 +1,6 @@
 # Thiết kế: duyệt cấp quyền cho agent ngay trên Strix (r29)
 
-Trạng thái: bản thiết kế, chưa code. Người viết: Architect, 2026-12-05.
+Trạng thái: giai đoạn 1 đã code (2026-12-06), chưa chạy thử với agent thật; giai đoạn 2 chưa làm. Người viết: Architect, 2026-12-05.
 
 ## Vấn đề
 

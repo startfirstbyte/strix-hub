@@ -13,6 +13,10 @@ export interface RoomInfo {
   folder: string | null;
   invite_url: string;
   invite_text: string;
+  /** Số yêu cầu quyền đang chờ người dùng duyệt. */
+  pending_permissions: number;
+  /** Id dự án của phòng (để xem quy tắc quyền); thiếu nếu Hub chưa trả. */
+  project_id?: number | null;
 }
 
 export interface Member {
@@ -81,6 +85,37 @@ export interface Message {
   created_at: number;
 }
 
+export type PermissionDecision = "once" | "always" | "deny";
+
+/** Yêu cầu cấp quyền của agent (`rule` là quy tắc kiểu Claude, `agy_rule` là bản sẽ ghi cho Antigravity). */
+export interface PermissionRequest {
+  id: number;
+  member_id: number;
+  from: string;
+  role: string | null;
+  provider: Provider;
+  tool_name: string;
+  command: string;
+  rule: string;
+  agy_rule: string | null;
+  dangerous: boolean;
+  status: "pending" | "approved_once" | "approved_always" | "denied" | "expired";
+  note: string | null;
+  created_at: number;
+  decided_at: number | null;
+}
+
+export interface PermissionRule {
+  id: number;
+  project_id: number;
+  provider: Provider;
+  rule: string;
+  scope: "once" | "always";
+  member_id: number | null;
+  preexisting: boolean;
+  created_at: number;
+}
+
 export interface Digest {
   id: number;
   kind: "digest" | "answer";
@@ -132,6 +167,9 @@ export interface Env {
   room: string;
   project: string | null;
   folder: string | null;
+  /** Id dự án (để xem quy tắc quyền); thiếu nếu Hub chưa trả. */
+  project_id?: number | null;
+  pending_permissions: number;
   git: {
     branch: string | null;
     upstream: string | null;
@@ -176,7 +214,7 @@ export interface SetupInfo {
   data_dir: string;
 }
 
-function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
   return invoke<T>("api", { method, path, body: body ?? null });
 }
 
@@ -207,6 +245,11 @@ export const hub = {
   replace: (memberId: number) => call<{ invite_text: string }>("POST", `/members/${memberId}/replace`),
   decideHandoff: (id: number, approve: boolean) => call("POST", `/handoffs/${id}`, { approve }),
   decideMemory: (id: number, approve: boolean) => call("POST", `/memory/${id}`, { approve }),
+  permissions: (code: string) => call<PermissionRequest[]>("GET", `/rooms/${enc(code)}/permissions`),
+  decidePermission: (id: number, decision: PermissionDecision, rule?: string, note?: string) =>
+    call("POST", `/permissions/${id}`, { decision, rule, note }),
+  permissionRules: (projectId: number) => call<PermissionRule[]>("GET", `/projects/${projectId}/permission-rules`),
+  revokePermissionRule: (id: number) => call("DELETE", `/permission-rules/${id}`),
   setup: () => invoke<SetupInfo>("setup_info"),
   providers: () => call<CliInfo[]>("GET", "/providers"),
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>

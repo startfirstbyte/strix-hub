@@ -104,16 +104,16 @@ Tìm lệnh: `STRIX_AGY_CMD`, `STRIX_GEMINI_CMD`, rồi PATH, `%LOCALAPPDATA%\An
 Mỗi 10 giây với phòng hoạt động trong 1 giờ qua:
 - Git: `git status --porcelain=v2 --branch` ở thư mục dự án và thư mục từng agent (nhánh, upstream, ahead/behind, số file sửa).
 - PR: `gh` với tài khoản đã đăng nhập; kiểm tra ngay khi thấy nhánh vừa push hoặc PR mới gắn, và mỗi 2 phút. PR gắn vào phòng theo ba cách: mở từ nhánh của phòng, được nhắc trong tin, gắn tay (`strix pr`). Trạng thái đổi (CI lỗi/qua, duyệt, yêu cầu sửa, conflict, merge, đóng) ghi một dòng sự kiện. Không có `gh` thì bỏ qua phần PR. Đường dẫn lệnh: `STRIX_GIT`, `STRIX_GH`.
-- Canvas: dấu vân tay các file trong `canvas/`; đổi thì tăng số phiên bản canvas của phòng để giao diện tải lại, không ghi thành tin.
+- Canvas: dấu vân tay các file trong `.strix/canvas/`; đổi thì tăng số phiên bản canvas của phòng để giao diện tải lại, không ghi thành tin.
 
 Phiên nghe quá 2 phút không gọi Hub bị đánh dấu mất kết nối (ghi sự kiện, tự trở lại khi gọi lại).
 
 ## 9. Tệp đính kèm và canvas (`files.rs`)
 
 - `hub_attach(path, note)` ghi tin `FILE <đường dẫn tương đối>` và một bản ghi `attachments` (tên, loại, cỡ, sha256). File nằm trong dự án giữ nguyên chỗ; file ngoài dự án được chép vào `.strix/files/`, và Hub ghi `.strix/.gitignore` riêng (không sửa `.gitignore` của dự án).
-- Canvas: `canvas/<page>/<Tên>.html` trong thư mục dự án; mỗi thư mục con là một page, mỗi file `.html` là một artboard, HTML tự chứa. Agent ghi bằng công cụ sửa file của nó, không qua Hub. Hub chỉ phục vụ file `.html`, từ chối tên page có `..`.
+- Canvas: `.strix/canvas/<page>/<Tên>.html` trong thư mục dự án (không nằm trong `.strix/.gitignore`, chỉ `files/` bị ignore; nếu chỉ có `canvas/` cũ ở gốc dự án thì Hub đọc thư mục đó); mỗi thư mục con là một page, mỗi file `.html` là một artboard, HTML tự chứa. Agent ghi bằng công cụ sửa file của nó, không qua Hub. Hub chỉ phục vụ file `.html`, từ chối tên page có `..`.
 - Hiển thị: giao thức `strixcanvas://` trả kèm CSP `sandbox` (`SANDBOX_CSP` trong `api.rs`), iframe `sandbox="allow-scripts"` không có `allow-same-origin`, không mạng ngoài. File đính kèm trả với `Content-Security-Policy: sandbox` và `nosniff`.
-- Comment trên canvas thành tin của người dùng gửi `@Designer` (mặc định), kèm `canvas/<page>/<file>` và toạ độ.
+- Comment trên canvas thành tin của người dùng gửi `@Designer` (mặc định), kèm `.strix/canvas/<page>/<file>` và toạ độ.
 
 ## 10. Bảo mật
 
@@ -166,6 +166,6 @@ Chưa làm:
 - Ghim phòng, trạng thái trên menu trái, prototype Play trong thiết kế.
 - Xuất trí nhớ dự án ra `.strix/context.md`; dọn yêu cầu quyền sau 90 ngày và log sau 14 ngày.
 - Ép quy tắc "mỗi phòng một người ghi file" (hiện chỉ lưu).
-- Ép quy ước `canvas/` (có thể thêm công cụ `hub_design_save`).
+- Ép quy ước `.strix/canvas/` (có thể thêm công cụ `hub_design_save`).
 - Effort cho nhánh dự phòng `gemini` cũ; thư ký bằng Gemini hoặc API key.
 - Ký số bộ cài.

@@ -44,7 +44,13 @@ export default function Nav(props: {
           <button key={r.code} className="nav-item"
             aria-current={view.kind === "room" && view.code === r.code ? "page" : undefined}
             onClick={() => onView({ kind: "room", code: r.code })}>
-            <span>{r.name}</span>
+            <span>
+              {r.name}
+              {r.pending_permissions > 0 && (
+                <span className="badge" title={`${r.pending_permissions} waiting for permission`}
+                  aria-label={`${r.pending_permissions} waiting for permission`}>{r.pending_permissions}</span>
+              )}
+            </span>
             <span className="sub">{r.project ?? "No folder"}</span>
           </button>
         ))}

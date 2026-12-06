@@ -1,16 +1,92 @@
 import { useEffect, useRef, useState } from "react";
-import { hub, roleColor, timeOf, type Attachment, type Digest, type Handoff, type Message } from "../../lib/api";
+import {
+  hub, roleColor, timeOf,
+  type Attachment, type Digest, type Handoff, type Message, type PermissionDecision, type PermissionRequest,
+} from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 type Item =
   | { kind: "msg"; at: number; key: string; m: Message }
-  | { kind: "digest"; at: number; key: string; d: Digest };
+  | { kind: "digest"; at: number; key: string; d: Digest }
+  | { kind: "perm"; at: number; key: string; p: PermissionRequest };
+
+/** Dòng sự kiện cho yêu cầu quyền đã quyết định. */
+const PERM_VERB: Record<string, string> = {
+  approved_once: "You allowed once",
+  approved_always: "You always allowed",
+  denied: "You denied",
+};
+
+/** Thẻ xin quyền: người dùng sửa quy tắc rồi chọn Allow once / Always / Deny. */
+function PermissionCard(props: {
+  p: PermissionRequest;
+  onDecide: (id: number, decision: PermissionDecision, rule?: string, note?: string) => Promise<void>;
+}) {
+  const { p } = props;
+  const [rule, setRule] = useState(p.rule);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const agy = p.provider === "antigravity";
+  // Lệnh nguy hiểm với Antigravity không bao giờ được ghi vào file cấu hình: chỉ còn Deny.
+  const denyOnly = p.dangerous && agy;
+
+  async function go(decision: PermissionDecision) {
+    setBusy(true);
+    try {
+      await props.onDecide(p.id, decision, decision === "deny" ? undefined : rule.trim(), decision === "deny" ? note.trim() || undefined : undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="strip" style={p.dangerous ? { border: "1px solid var(--err)" } : undefined} role="group" aria-label={`Permission request from ${p.from}`}>
+      <div><b>{p.from}</b>{p.role && <> ({p.role})</>} needs permission to run:</div>
+      {p.dangerous && <div className="err small"><b>Risky command</b></div>}
+      <pre className="perm-cmd mono">{p.command}</pre>
+      {denyOnly ? (
+        <p className="small muted" style={{ margin: 0 }}>Run it yourself in a terminal if you trust it.</p>
+      ) : (
+        <>
+          <label className="small muted" htmlFor={`perm-rule-${p.id}`}>Rule</label>
+          <input id={`perm-rule-${p.id}`} className="field mono" value={rule} onChange={(e) => setRule(e.target.value)} />
+          {agy && p.agy_rule && (
+            <div className="small muted">Will be saved as <span className="mono">{p.agy_rule}</span> · applies to all Antigravity sessions on this computer</div>
+          )}
+        </>
+      )}
+      <label className="sr" htmlFor={`perm-note-${p.id}`}>Reason for denying (optional)</label>
+      <input id={`perm-note-${p.id}`} className="field" placeholder="Reason for denying (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+      <div className="row" style={{ flexWrap: "wrap" }}>
+        {!denyOnly && <button className="pri" disabled={busy || !rule.trim()} onClick={() => void go("once")}>Allow once</button>}
+        {!denyOnly && !p.dangerous && (
+          <button className="btn" disabled={busy || !rule.trim()} onClick={() => void go("always")}>Always allow in this project</button>
+        )}
+        <button className="btn" disabled={busy} onClick={() => void go("deny")}>Deny</button>
+      </div>
+    </div>
+  );
+}
 
 /** Tin người dùng: Hub ghi tên "Bạn" cho tin không có thành viên gửi. */
 const isMine = (m: Message) => m.kind === "chat" && m.from === "Bạn";
 
 /** Nháp chưa gửi, lưu theo phòng để không mất khi chuyển tab hay rời màn hình chat. */
-const draftKey = (code: string) => `strix.draft.${code}`;
+const DRAFT_PREFIX = "strix.draft.";
+const draftKey = (code: string) => `${DRAFT_PREFIX}${code}`;
+
+/** Xoá nháp của các phòng không còn mở, và key danh sách model cũ (trước strix.models.v2). */
+export function pruneDrafts(openCodes: string[]) {
+  try {
+    const open = new Set(openCodes.map(draftKey));
+    const stale: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && ((k.startsWith(DRAFT_PREFIX) && !open.has(k)) || k === "strix.models")) stale.push(k);
+    }
+    stale.forEach((k) => localStorage.removeItem(k));
+  } catch { /* localStorage bị chặn: bỏ qua */ }
+}
 function loadDraft(code: string): string {
   try { return localStorage.getItem(draftKey(code)) ?? ""; } catch { return ""; }
 }
@@ -33,6 +109,7 @@ export default function Chat(props: {
   const { code } = props;
   const [messages, setMessages] = useState<Message[]>([]);
   const [digests, setDigests] = useState<Digest[]>([]);
+  const [perms, setPerms] = useState<PermissionRequest[]>([]);
   const [text, setText] = useState(() => loadDraft(code));
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -61,6 +138,7 @@ export default function Chat(props: {
     let alive = true;
     lastId.current = 0;
     setMessages([]);
+    setPerms([]);
     async function tick() {
       try {
         const fresh = await hub.messages(code, lastId.current);
@@ -74,6 +152,11 @@ export default function Chat(props: {
       } catch (e) {
         if (alive) setError(String(e));
       }
+      // Yêu cầu quyền lấy riêng: lỗi (Hub cũ chưa có endpoint) không làm hỏng dòng tin.
+      try {
+        const ps = await hub.permissions(code);
+        if (alive) setPerms(ps);
+      } catch { /* bỏ qua, lần sau thử lại */ }
     }
     void tick();
     const t = window.setInterval(() => void tick(), 2000);
@@ -88,11 +171,14 @@ export default function Chat(props: {
   const items: Item[] = [
     ...messages.filter((m) => m.kind !== "handoff" && !staleSecretaryError(m)).map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
     ...digests.map((d) => ({ kind: "digest" as const, at: d.created_at, key: `d${d.id}`, d })),
+    // Yêu cầu đã quyết định thành dòng sự kiện (bỏ expired); yêu cầu đang chờ hiện thành thẻ ở cuối.
+    ...perms.filter((p) => p.status in PERM_VERB).map((p) => ({ kind: "perm" as const, at: p.decided_at ?? p.created_at, key: `p${p.id}`, p })),
   ].sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
+  const pendingPerms = perms.filter((p) => p.status === "pending");
 
   useEffect(() => {
     if (stick.current) bottom.current?.scrollIntoView({ block: "end" });
-  }, [items.length]);
+  }, [items.length, pendingPerms.length]);
 
   async function send() {
     const t = text.trim();
@@ -120,6 +206,18 @@ export default function Chat(props: {
     try {
       await hub.decideHandoff(id, approve);
       props.onChanged();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  /** Lỗi từ Hub (ví dụ quy tắc quá rộng) hiện ở ô lỗi của composer; thành công thì tải lại ngay. */
+  async function decidePerm(id: number, decision: PermissionDecision, rule?: string, note?: string) {
+    setError(null);
+    try {
+      await hub.decidePermission(id, decision, rule, note);
+      props.onChanged();
+      setPerms(await hub.permissions(code));
     } catch (e) {
       setError(String(e));
     }
@@ -153,6 +251,9 @@ export default function Chat(props: {
                   </div>
                 </div>
               );
+            }
+            if (it.kind === "perm") {
+              return <div key={it.key} className="event">{PERM_VERB[it.p.status]}: <span className="mono">{it.p.rule}</span></div>;
             }
             const m = it.m;
             if (m.kind === "event") return <div key={it.key} className="event">{m.body}</div>;
@@ -191,6 +292,7 @@ export default function Chat(props: {
               </div>
             </div>
           ))}
+          {pendingPerms.map((p) => <PermissionCard key={p.id} p={p} onDecide={decidePerm} />)}
           <div ref={bottom} />
         </div>
       </div>
