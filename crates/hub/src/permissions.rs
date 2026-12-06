@@ -421,6 +421,8 @@ fn redirect_token(tok: &str) -> Option<bool> {
         return None;
     }
     let rest = t.trim_start_matches(['>', '<']);
+    // `>&1`, `2>&1`: nhân bản fd, đã đủ. `>& file` (Bash ghi cả stdout lẫn stderr): còn cần đích.
+    let rest = rest.strip_prefix('&').unwrap_or(rest);
     Some(rest.is_empty())
 }
 
@@ -435,8 +437,9 @@ fn push_word(seg: &mut Vec<String>, word: &mut String) {
 ///
 /// `None` khi không tách an toàn được: `$(...)`, backtick, `<(...)`, heredoc, nhóm `{}`/`()`,
 /// vòng lặp hay điều kiện, nháy không đóng, hoặc chỗ Bash và PowerShell hiểu khác nhau
-/// (`\` trước dấu nối hay nháy, `\"` trong nháy kép, `$'...'`), giống `is_compound`.
-fn split_compound(cmd: &str) -> Option<Vec<String>> {
+/// (`\` trước dấu nối hay nháy, `\"` trong nháy kép, `$'...'`), giống `is_compound`. Với
+/// PowerShell (`powershell`), `&` đơn là toán tử gọi lệnh nên cũng không tách.
+fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
     let chars: Vec<char> = cmd.chars().collect();
     let mut segs: Vec<Vec<String>> = vec![vec![]];
     let mut word = String::new();
@@ -499,6 +502,10 @@ fn split_compound(cmd: &str) -> Option<Vec<String>> {
             }
             // `&>file`, `2>&1`: thuộc token chuyển hướng.
             '&' if next == Some('>') || word.ends_with(['>', '<']) => word.push(c),
+            // PowerShell: `&` là toán tử gọi lệnh (`& "C:\x.exe" a`), bỏ nó thì quy tắc không
+            // còn khớp lệnh thật; giữ nguyên văn.
+            '&' if powershell => return None,
+            // Bash: chạy nền rồi sang lệnh kế.
             '&' => {
                 push_word(seg, &mut word);
                 segs.push(vec![]);
@@ -556,7 +563,7 @@ pub fn suggest_rules(tool: &str, input: &Value) -> Vec<String> {
     if !is_compound(cmd) {
         return vec![whole];
     }
-    let Some(segs) = split_compound(cmd) else {
+    let Some(segs) = split_compound(cmd, tool == "PowerShell") else {
         return vec![whole];
     };
     let mut rules: Vec<String> = vec![];
@@ -2072,6 +2079,21 @@ mod tests {
         assert_eq!(b("npm run build &> build.log"), ["Bash(npm run:*)"]);
         assert_eq!(b("sort < in.txt | uniq"), ["Bash(sort)", "Bash(uniq)"]);
         assert_eq!(b("echo hi>out.txt"), ["Bash(echo hi:*)"]);
+        // `>& file` ghi ra file: tên file là đích, không phải đối số; `>&2` là nhân bản fd.
+        assert_eq!(b("make >& build.log && ls"), ["Bash(make)", "Bash(ls)"]);
+        assert_eq!(b("echo oops >&2; ls"), ["Bash(echo oops:*)", "Bash(ls)"]);
+        // Bash: `&` đơn là chạy nền rồi sang lệnh kế.
+        assert_eq!(b("npm run dev & npm test"), ["Bash(npm run:*)", "Bash(npm test:*)"]);
+        // PowerShell: `&` là toán tử gọi lệnh, không tách.
+        for c in [r#"& "C:\tools\x.exe" --flag; Get-Date"#, "& $tool a | Out-Null"] {
+            let r = ps(c);
+            assert_eq!(r, [suggest_rule("PowerShell", &json!({ "command": c }))], "{c}");
+            assert!(literal_compound(&r[0]), "{c}");
+        }
+        assert_eq!(
+            ps("Get-Date 2>&1 && Get-Location"),
+            ["PowerShell(Get-Date)", "PowerShell(Get-Location)"]
+        );
         // Đoạn trùng gộp lại; chuỗi trong nháy giữ nguyên.
         assert_eq!(b("git add . && git add -A"), ["Bash(git add:*)"]);
         assert_eq!(
@@ -2117,7 +2139,7 @@ mod tests {
             assert_eq!(r[0], suggest_rule("Bash", &json!({ "command": c })), "{c}");
             assert!(literal_compound(&r[0]), "{c}: {r:?}");
         }
-        assert!(split_compound("echo \"a; b").is_none());
+        assert!(split_compound("echo \"a; b", false).is_none());
     }
 
     #[test]

@@ -30,12 +30,15 @@ function PermissionCard(props: {
   onDecide: (id: number, decision: PermissionDecision, rule?: string, note?: string) => Promise<void>;
 }) {
   const { p } = props;
-  const [rules, setRules] = useState(() =>
-    (p.rules.length ? p.rules : [{ rule: p.rule, agy_rule: p.agy_rule }]).map((o) => ({ ...o, on: true })),
-  );
+  const agy = p.provider === "antigravity";
+  const [rules, setRules] = useState(() => {
+    const opts = p.rules.length ? p.rules : [{ rule: p.rule, agy_rule: p.agy_rule }];
+    // Antigravity chỉ lưu được quy tắc có bản chuyển đổi: khi có nhiều quy tắc, bỏ chọn sẵn
+    // những cái không chuyển được (người dùng vẫn sửa được, vd thành `command(<tên>)`).
+    return opts.map((o) => ({ ...o, on: !agy || opts.length === 1 || !!o.agy_rule }));
+  });
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const agy = p.provider === "antigravity";
   // Lệnh nguy hiểm với Antigravity không bao giờ được ghi vào file cấu hình: chỉ còn Deny.
   const denyOnly = p.dangerous && agy;
   const chosen = rules.filter((r) => r.on && r.rule.trim()).map((r) => r.rule.trim());
@@ -84,6 +87,9 @@ function PermissionCard(props: {
                 disabled={!r.on}
                 onChange={(e) => patch(i, { rule: e.target.value })}
               />
+              {agy && !r.agy_rule && (
+                <span className="small err" title="Antigravity can only store command(<name>) rules">Not supported by Antigravity</span>
+              )}
             </div>
           ))}
           {agy && rules.some((r) => r.on && r.agy_rule) && (
