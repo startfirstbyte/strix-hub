@@ -60,23 +60,35 @@ pub struct CanvasFile {
     /// Giây kể từ epoch.
     pub modified: i64,
     /// Cỡ artboard (px) khai báo bằng `<meta name="strix:size" content="1440x1140">`; không có thì
-    /// giao diện dùng cỡ điện thoại mặc định.
+    /// để `None` và giao diện tự đoán cỡ theo tên file.
     pub width: Option<u32>,
     pub height: Option<u32>,
 }
 
 /// Số byte đầu của file artboard được quét tìm `<meta name="strix:size">`.
-const SIZE_SCAN_BYTES: usize = 4096;
+const SIZE_SCAN_BYTES: usize = 16 * 1024;
 const MIN_BOARD_PX: u32 = 120;
 const MAX_BOARD_PX: u32 = 8000;
 
-/// Đọc `<meta name="strix:size" content="RỘNGxCAO">` ở đầu file HTML.
+/// Đọc `<meta name="strix:size" content="RỘNGxCAO">` ở đầu file HTML; `name` và `content` đứng
+/// thứ tự nào cũng được.
 pub fn board_size(head: &[u8]) -> Option<(u32, u32)> {
     let text = String::from_utf8_lossy(head);
-    let at = text.find("strix:size")?;
-    let rest = &text[at..];
-    let tag_end = rest.find('>')?;
-    let tag = &rest[..tag_end];
+    let mut from = 0;
+    while let Some(i) = text[from..].find("strix:size") {
+        let at = from + i;
+        from = at + "strix:size".len();
+        // Thẻ chứa vị trí này: từ `<` gần nhất phía trước tới `>` gần nhất phía sau.
+        let start = text[..at].rfind('<')?;
+        let end = at + text[at..].find('>')?;
+        if let Some(size) = size_from_tag(&text[start..end]) {
+            return Some(size);
+        }
+    }
+    None
+}
+
+fn size_from_tag(tag: &str) -> Option<(u32, u32)> {
     let after = &tag[tag.find("content")? + "content".len()..];
     let value = after.trim_start().strip_prefix('=')?.trim_start();
     let value = value.trim_start_matches(['"', '\'']);
@@ -467,9 +479,14 @@ mod tests {
     fn reads_board_size_meta() {
         let ok = br#"<head><meta name="strix:size" content="1440x1140"></head>"#;
         assert_eq!(board_size(ok), Some((1440, 1140)));
-        let single = b"<meta content='800 X 600' name='strix:size'>";
-        // content đứng trước name: không nhận, tránh đoán sai.
-        assert_eq!(board_size(single), None);
+        // content đứng trước name vẫn nhận.
+        let swapped = b"<meta content='800 X 600' name='strix:size'>";
+        assert_eq!(board_size(swapped), Some((800, 600)));
+        // meta nằm sau khối <style> dài.
+        let mut late = b"<style>".to_vec();
+        late.extend(std::iter::repeat_n(b'a', 6000));
+        late.extend_from_slice(b"</style><meta name=\"strix:size\" content=\"390x844\">");
+        assert_eq!(board_size(&late), Some((390, 844)));
         assert_eq!(board_size(b"<meta name=\"strix:size\" content=\"50x50\">"), None);
         assert_eq!(board_size(b"<html></html>"), None);
     }

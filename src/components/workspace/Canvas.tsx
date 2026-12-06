@@ -7,7 +7,7 @@ import { usePoll } from "../../stores/poll";
 type Tool = "select" | "pan" | "comment";
 
 /** Cỡ artboard khi agent không khai báo `<meta name="strix:size">`: đoán theo tên file. */
-const MOBILE_NAME = /mobile|phone|iphone|android|ios/i;
+const MOBILE_NAME = /(^|[^a-z])(mobile|phone|iphone|android|ios)([^a-z]|$)/i;
 const DESKTOP = { w: 1440, h: 900 };
 const MOBILE = { w: 390, h: 844 };
 const defaultSize = (file: string) => (MOBILE_NAME.test(file) ? MOBILE : DESKTOP);
@@ -40,7 +40,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
   const boardsRef = useRef<HTMLDivElement>(null);
   // true khi người dùng tự zoom/pan: ngừng tự fit cho tới khi bấm nút fit hoặc đổi page/artboard.
   const touched = useRef(false);
-  // Cỡ nội dung do iframe tự báo (khi agent không khai báo strix:size), theo "file@version".
+  // Chiều cao nội dung do iframe tự báo (khi agent không khai báo strix:size), theo "file@modified".
   const [auto, setAuto] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState(false);
   const [draft, setDraft] = useState<{ file: string; x: number; y: number } | null>(null);
@@ -77,6 +77,8 @@ export default function CanvasPanel(props: { code: string; version: number; full
   // Shift+1: fit lại toàn bộ artboard.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if (e.shiftKey && (e.key === "!" || e.code === "Digit1")) fit();
     };
     window.addEventListener("keydown", onKey);
@@ -85,10 +87,10 @@ export default function CanvasPanel(props: { code: string; version: number; full
 
   // Chữ ký các artboard (tên + cỡ, không gồm giờ sửa) để chỉ fit lại khi bố cục đổi, không phải mỗi lần poll.
   // Cỡ khai báo thì dùng nguyên; không thì lấy cỡ đoán theo tên, chỉ cao thêm nếu nội dung dài hơn.
-  const sizeOf = (b: { file: string; width: number | null; height: number | null }) => {
+  const sizeOf = (b: { file: string; modified: number; width: number | null; height: number | null }) => {
     if (b.width && b.height) return { w: b.width, h: b.height };
     const base = defaultSize(b.file);
-    return { w: base.w, h: Math.max(base.h, auto[`${b.file}@${version}`] ?? 0) };
+    return { w: base.w, h: Math.max(base.h, auto[`${b.file}@${b.modified}`] ?? 0) };
   };
   // Gom artboard theo loại màn hình (Desktop/Tablet/Mobile), mỗi nhóm xếp lưới gần vuông.
   const groups = KINDS.map((kind) => ({ kind, items: boards.filter((b) => kindOf(sizeOf(b).w) === kind) })).filter((g) => g.items.length > 0);
@@ -142,7 +144,14 @@ export default function CanvasPanel(props: { code: string; version: number; full
       const key = frame?.dataset.key;
       if (!file || !key) return;
       const h = Math.min(MAX_AUTO_H, Math.ceil(size.h));
-      setAuto((a) => (a[key] === h ? a : { ...a, [key]: h }));
+      // Bỏ số đo cũ của cùng file (modified khác) để map không phình mãi.
+      setAuto((a) => {
+        if (a[key] === h) return a;
+        const next: Record<string, number> = {};
+        for (const [k, v] of Object.entries(a)) if (!k.startsWith(`${file}@`)) next[k] = v;
+        next[key] = h;
+        return next;
+      });
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -256,7 +265,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
                 <div className="board-label"><b>{b.file.replace(/\.html$/i, "")}</b> {new Date(b.modified * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
                 <div className="board-wrap">
                   <iframe className="board" title={b.file} sandbox="allow-scripts"
-                    data-file={b.file} data-key={`${b.file}@${version}`}
+                    data-file={b.file} data-key={`${b.file}@${b.modified}`}
                     style={{ width: sizeOf(b).w, height: sizeOf(b).h }}
                     src={canvasUrl(code, current!.name, b.file, version)} />
                   {tool !== "select" && (
