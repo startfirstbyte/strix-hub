@@ -296,7 +296,7 @@ impl Hub {
         self.git_kick.notify_one();
     }
 
-    /// Số phiên bản canvas của phòng (tăng khi file trong `canvas/` đổi).
+    /// Số phiên bản canvas của phòng (tăng khi file trong `.strix/canvas/` đổi).
     pub fn canvas_version(&self, room: i64) -> i64 {
         self.canvas
             .lock()
@@ -397,6 +397,7 @@ impl Hub {
         Ok(json!({
             "room": info.code,
             "project": info.project,
+            "project_id": info.project_id,
             "folder": info.folder,
             "git": git,
             "members": members,
@@ -407,6 +408,7 @@ impl Hub {
             "context": {"used": self.context_estimate(rid)?, "budget": CONTEXT_BUDGET_TOKENS},
             "prs": self.room_prs(rid)?,
             "canvas_version": self.canvas_version(rid),
+            "pending_permissions": self.pending_permission_count(rid)?,
         }))
     }
 }
@@ -418,7 +420,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Dấu vân tay của `canvas/`: tên, cỡ, thời gian sửa của các file .html.
+/// Dấu vân tay của `.strix/canvas/`: tên, cỡ, thời gian sửa của các file .html.
 pub fn canvas_fingerprint(folder: &Path) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for (page, files) in crate::files::canvas_pages(folder) {

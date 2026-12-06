@@ -66,6 +66,7 @@ async fn api(base: &str, method: &str, path: &str, body: Value) -> Value {
     let url = format!("{base}/api{path}");
     let auth = format!("Bearer {TOKEN}");
     let is_get = method == "GET";
+    let is_delete = method == "DELETE";
     tokio::task::spawn_blocking(move || {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -74,6 +75,12 @@ async fn api(base: &str, method: &str, path: &str, body: Value) -> Value {
         let mut resp = if is_get {
             agent
                 .get(&url)
+                .header("Authorization", &auth)
+                .call()
+                .unwrap()
+        } else if is_delete {
+            agent
+                .delete(&url)
                 .header("Authorization", &auth)
                 .call()
                 .unwrap()
@@ -198,6 +205,118 @@ async fn two_agents_meet_in_a_room() {
             .iter()
             .any(|m| m["body"] == "PLAN 1 PaymentService @Coder")
     );
+    ct.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn permission_requests_flow_through_api() {
+    let (base, ct) = start().await;
+    let room = api(&base, "POST", "/rooms", json!({"name": "Cấp quyền", "goal": "Thử quyền", "folder": "/tmp/perm-proj"})).await;
+    let code = room["code"].as_str().unwrap().to_string();
+    let project_id = room["project_id"].as_i64().expect("phòng có project_id");
+
+    let a = agent(&base).await;
+    let tools = a.list_all_tools().await.unwrap();
+    assert!(tools.iter().any(|t| t.name == "hub_permission_request"));
+    let k = key_of(
+        &call(
+            &a,
+            "hub_join",
+            json!({"room_url": room["invite_url"], "app": "claude_code"}),
+        )
+        .await,
+    );
+    let detail = api(&base, "GET", &format!("/rooms/{code}"), json!(null)).await;
+    let member_id = detail["members"][0]["id"].as_i64().unwrap();
+    api(
+        &base,
+        "POST",
+        &format!("/members/{member_id}/role"),
+        json!({"role": "Coder"}),
+    )
+    .await;
+
+    // Agent xin quyền, người dùng thấy yêu cầu đang chờ
+    let said = call(
+        &a,
+        "hub_permission_request",
+        json!({"member_key": k, "tool": "Bash", "command": "git commit -m xong", "reason": "lưu việc"}),
+    )
+    .await;
+    assert!(said.contains("yêu cầu #"), "{said}");
+    let list = api(&base, "GET", &format!("/rooms/{code}/permissions"), json!(null)).await;
+    let first = &list.as_array().unwrap()[0];
+    assert_eq!(first["status"], "pending");
+    assert_eq!(first["tool_name"], "Bash");
+    assert_eq!(first["command"], "git commit -m xong");
+    let id1 = first["id"].as_i64().unwrap();
+    let env = api(&base, "GET", &format!("/rooms/{code}/env"), json!(null)).await;
+    assert_eq!(env["pending_permissions"], 1);
+    assert_eq!(env["project_id"].as_i64(), Some(project_id));
+
+    // Allow once: đổi trạng thái, chưa có quy tắc "luôn"
+    api(
+        &base,
+        "POST",
+        &format!("/permissions/{id1}"),
+        json!({"decision": "once"}),
+    )
+    .await;
+    let list = api(&base, "GET", &format!("/rooms/{code}/permissions"), json!(null)).await;
+    assert_eq!(list[0]["status"], "approved_once");
+    let rules = api(
+        &base,
+        "GET",
+        &format!("/projects/{project_id}/permission-rules"),
+        json!(null),
+    )
+    .await;
+    assert!(rules.as_array().unwrap().is_empty(), "{rules}");
+
+    // Yêu cầu thứ hai: Allow always rồi thu hồi
+    call(
+        &a,
+        "hub_permission_request",
+        json!({"member_key": k, "tool": "Bash", "command": "cargo test"}),
+    )
+    .await;
+    let list = api(&base, "GET", &format!("/rooms/{code}/permissions"), json!(null)).await;
+    let id2 = list.as_array().unwrap().last().unwrap()["id"].as_i64().unwrap();
+    assert_ne!(id1, id2);
+    api(
+        &base,
+        "POST",
+        &format!("/permissions/{id2}"),
+        json!({"decision": "always"}),
+    )
+    .await;
+    let rules = api(
+        &base,
+        "GET",
+        &format!("/projects/{project_id}/permission-rules"),
+        json!(null),
+    )
+    .await;
+    let rules = rules.as_array().unwrap();
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert_eq!(rules[0]["scope"], "always");
+    let rule_id = rules[0]["id"].as_i64().unwrap();
+
+    api(
+        &base,
+        "DELETE",
+        &format!("/permission-rules/{rule_id}"),
+        json!(null),
+    )
+    .await;
+    let rules = api(
+        &base,
+        "GET",
+        &format!("/projects/{project_id}/permission-rules"),
+        json!(null),
+    )
+    .await;
+    assert!(rules.as_array().unwrap().is_empty(), "{rules}");
     ct.cancel();
 }
 

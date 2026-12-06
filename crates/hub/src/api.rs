@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -43,6 +43,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/members/{id}/replace", post(replace_member))
         .route("/handoffs/{id}", post(decide_handoff))
         .route("/memory/{id}", post(decide_memory))
+        .route("/rooms/{code}/permissions", get(permissions))
+        .route("/permissions/{id}", post(decide_permission))
+        .route("/projects/{id}/permission-rules", get(permission_rules))
+        .route("/permission-rules/{id}", delete(revoke_permission_rule))
         .with_state(hub)
 }
 
@@ -181,6 +185,45 @@ async fn decide_memory(
 ) -> ApiResult {
     h.decide_memory(id, d.approve)?;
     Ok(Json(json!({"ok": true})))
+}
+
+/// Các yêu cầu cấp quyền của agent trong phòng (đang chờ và đã quyết định).
+async fn permissions(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(json!(h.permission_requests(&code)?)))
+}
+
+#[derive(Deserialize)]
+struct PermissionDecision {
+    /// once, always hoặc deny
+    decision: String,
+    /// Quy tắc người dùng đã sửa; bỏ trống = dùng quy tắc đề xuất
+    rule: Option<String>,
+    note: Option<String>,
+}
+
+async fn decide_permission(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(d): Json<PermissionDecision>,
+) -> ApiResult {
+    h.decide_permission(id, &d.decision, d.rule.as_deref(), d.note.as_deref())?;
+    Ok(Json(json!({})))
+}
+
+/// Quy tắc "luôn cho phép" còn hiệu lực của dự án.
+async fn permission_rules(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    Ok(Json(json!(h.permission_rules(id)?)))
+}
+
+/// Thu hồi một quy tắc; quy tắc Strix đã ghi vào cấu hình Antigravity thì gỡ khỏi file đó.
+async fn revoke_permission_rule(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    let r = h.revoke_rule(id)?;
+    if r.provider == "antigravity" && !r.preexisting && r.written {
+        if let Err(e) = crate::agents::remove_agy_rule(&r.rule) {
+            tracing::warn!("không gỡ được quy tắc {} khỏi cấu hình Antigravity: {e}", r.rule);
+        }
+    }
+    Ok(Json(json!({})))
 }
 
 async fn ask(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<Say>) -> ApiResult {

@@ -79,9 +79,13 @@ pub struct RoomInfo {
     pub goal: String,
     pub mode: String,
     pub project: Option<String>,
+    /// Số của dự án (để lấy quy tắc cấp quyền theo dự án); None nếu phòng chưa có thư mục.
+    pub project_id: Option<i64>,
     pub folder: Option<String>,
     pub invite_url: String,
     pub invite_text: String,
+    /// Số yêu cầu cấp quyền của agent đang chờ người dùng duyệt.
+    pub pending_permissions: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -221,11 +225,11 @@ impl Hub {
 
     pub fn room_info(&self, code: &str) -> Result<RoomInfo> {
         let conn = self.conn();
-        let (id, name, goal, mode, project, folder) = conn
+        let (id, name, goal, mode, project, folder, project_id) = conn
             .query_row(
-                "SELECT r.id, r.name, r.goal, r.mode, p.name, p.folder FROM rooms r LEFT JOIN projects p ON p.id = r.project_id WHERE r.code = ?1",
+                "SELECT r.id, r.name, r.goal, r.mode, p.name, p.folder, r.project_id FROM rooms r LEFT JOIN projects p ON p.id = r.project_id WHERE r.code = ?1",
                 [code],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?)),
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<i64>>(6)?)),
             )
             .optional()?
             .ok_or_else(|| anyhow!("không có phòng {code}"))?;
@@ -233,6 +237,7 @@ impl Hub {
         let invite_text = format!(
             "Vào phòng họp Strix \"{name}\": gọi công cụ hub_join với room_url = {invite_url}, rồi làm theo hướng dẫn nó trả về."
         );
+        let pending_permissions = crate::permissions::pending_count(&conn, id)?;
         Ok(RoomInfo {
             id,
             code: code.to_string(),
@@ -240,9 +245,11 @@ impl Hub {
             goal,
             mode,
             project,
+            project_id,
             folder,
             invite_url,
             invite_text,
+            pending_permissions,
         })
     }
 
@@ -514,7 +521,7 @@ impl Hub {
         }
     }
 
-    fn has_wake(&self, member_id: i64) -> Result<bool> {
+    pub(crate) fn has_wake(&self, member_id: i64) -> Result<bool> {
         let conn = self.conn();
         Ok(conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM inbox WHERE member_id=?1 AND wake=1 AND delivered_at IS NULL)",

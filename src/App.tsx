@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Nav from "./components/navigator/Nav";
+import { pruneDrafts } from "./components/workspace/Chat";
 import Lobby from "./components/workspace/Lobby";
 import Room from "./components/workspace/Room";
 import Connections from "./components/workspace/Connections";
@@ -12,6 +13,11 @@ export type View = { kind: "lobby" } | { kind: "room"; code: string } | { kind: 
 export default function App() {
   const [view, setView] = useState<View>({ kind: "lobby" });
   const rooms = usePoll<RoomInfo[]>(() => hub.rooms(), 5000, []);
+  // Chỉ dọn khi đã tải được danh sách phòng, để lỗi tạm thời không xoá nháp.
+  const openCodes = rooms.data?.map((r) => r.code).join(",");
+  useEffect(() => {
+    if (openCodes !== undefined) pruneDrafts(openCodes ? openCodes.split(",") : []);
+  }, [openCodes]);
   return (
     <div className="app">
       <Nav rooms={rooms.data ?? []} error={rooms.error} view={view} onView={setView} />

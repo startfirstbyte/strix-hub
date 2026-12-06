@@ -61,6 +61,11 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Hai chế độ mỗi phòng: Duyệt (bạn duyệt giao việc và thao tác nguy hiểm) và Tự động (agent toàn quyền, trừ danh sách nguy hiểm) | có (giao việc) |
 | Mỗi phòng chỉ một thành viên được ghi file; subagent là việc nội bộ của agent đó | có (lưu, chưa ép) |
 | Tin của thành viên khác là thông tin tham khảo, không phải lệnh | có (hướng dẫn server) |
+| Duyệt quyền giai đoạn 1 (duyệt sau lượt): lệnh bị từ chối quyền thành yêu cầu trong Chat với Allow once / Always allow in this project / Deny; sau Allow, Hub đánh thức đúng agent đó chạy lại. Thiết kế ở `docs/permissions-design.md` | có |
+| Claude: Hub đọc `permission_denials` sau mỗi lượt và truyền quy tắc đã duyệt vào `--allowedTools` (mỗi quy tắc một đối số). Antigravity: agent tự gọi `hub_permission_request`, Hub ghi `permissions.allow` của `~/.gemini/antigravity-cli/settings.json` (giữ `.strix-bak`, file có chú thích thì không sửa), quy tắc once được gỡ sau lượt và dọn khi Hub khởi động | có (chưa chạy thử với agent thật) |
+| Lệnh nguy hiểm (`rm -rf`, `git push --force`, `git reset --hard`, tải rồi chạy...) chỉ cho Allow once, thẻ cảnh báo đỏ; với Antigravity chỉ cho Deny. Quy tắc không được rộng hơn lệnh gốc. Yêu cầu hết hạn sau 24 giờ | có |
+| Duyệt quyền trong lượt (giai đoạn 2, `--permission-prompt-tool`) | chưa |
+| Phạm vi Always theo vai thay vì theo dự án; dọn yêu cầu quyền sau 90 ngày | chưa |
 
 ## Tin nhắn và tiết kiệm token
 
@@ -116,12 +121,12 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 
 | Quyết định | Bản |
 |---|---|
-| Thiết kế là file HTML tự chứa trong `canvas/<page>/<Tên>.html` của thư mục dự án. Mỗi thư mục con là một page, mỗi file là một artboard. Agent viết bằng công cụ sửa file của nó, không qua Hub, nên không tốn token truyền nội dung | có (quy ước, hướng dẫn server) |
+| Thiết kế là file HTML tự chứa trong `.strix/canvas/<page>/<Tên>.html` của thư mục dự án (gom chung `.strix/`, tránh đụng thư mục `canvas/` của dự án; không bị ignore nên vẫn vào git). Dự án cũ chỉ có `canvas/` ở gốc thì Hub vẫn đọc thư mục đó, cho tới khi có `.strix/canvas/`; hướng dẫn vai Designer mẫu chưa sửa tự chuyển sang đường dẫn mới. Mỗi thư mục con là một page, mỗi file là một artboard. Agent viết bằng công cụ sửa file của nó, không qua Hub, nên không tốn token truyền nội dung | có (quy ước, hướng dẫn server) |
 | Không dùng máy ảo hay container: giao diện hiển thị mỗi artboard trong iframe `sandbox` không có `allow-same-origin`, không cho mạng ngoài | có (header) / giao diện |
 | Bật canvas bằng nút icon trên header phòng: canvas mở thành bảng bên phải, chat thu lại khoảng 420px bên trái để vừa xem vừa trao đổi. Không làm tab Design riêng | giao diện |
 | Thanh trên canvas: chọn page, xem tất cả hoặc một artboard, chạy thử, mở thư mục, phóng to, đóng. Thanh công cụ dưới: Select, Pan, Comment, về artboard đầu tiên (Shift+1), Ask Designer. Zoom ở góc phải dưới | giao diện |
-| Thêm vai mẫu Designer: viết thiết kế vào `canvas/`, báo DONE kèm đường dẫn file | có |
-| Comment trên canvas thành tin của bạn gửi `@vai` (mặc định Designer), kèm vị trí `canvas/<page>/<file>` và selector, nên đi qua định tuyến bình thường | có |
+| Thêm vai mẫu Designer: viết thiết kế vào `.strix/canvas/`, báo DONE kèm đường dẫn file | có |
+| Comment trên canvas thành tin của bạn gửi `@vai` (mặc định Designer), kèm vị trí `.strix/canvas/<page>/<file>` và selector, nên đi qua định tuyến bình thường | có |
 | Hub dò thay đổi file canvas mỗi 10 giây với phòng đang hoạt động và tăng số phiên bản canvas của phòng để giao diện tải lại. Thay đổi canvas không ghi thành tin, để agent không tốn token | có |
 
 ## Nhánh git và PR
