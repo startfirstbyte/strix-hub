@@ -87,7 +87,16 @@ export interface Message {
 
 export type PermissionDecision = "once" | "always" | "deny";
 
-/** Yêu cầu cấp quyền của agent (`rule` là quy tắc kiểu Claude, `agy_rule` là bản sẽ ghi cho Antigravity). */
+/** Một quy tắc đề xuất trên thẻ xin quyền (`agy_rule` là bản sẽ ghi cho Antigravity). */
+export interface PermissionRuleOption {
+  rule: string;
+  agy_rule: string | null;
+}
+
+/**
+ * Yêu cầu cấp quyền của agent. `rule` là các quy tắc kiểu Claude, mỗi dòng một cái (lệnh ghép
+ * được tách thành nhiều đoạn); `rules` là cùng danh sách đó, từng cái một.
+ */
 export interface PermissionRequest {
   id: number;
   member_id: number;
@@ -98,7 +107,10 @@ export interface PermissionRequest {
   command: string;
   rule: string;
   agy_rule: string | null;
+  rules: PermissionRuleOption[];
   dangerous: boolean;
+  /** Quy tắc khớp nguyên văn lệnh ghép không tách được: chỉ Allow once. */
+  once_only: boolean;
   status: "pending" | "approved_once" | "approved_always" | "denied" | "expired";
   note: string | null;
   created_at: number;
@@ -249,6 +261,7 @@ export const hub = {
   decideHandoff: (id: number, approve: boolean) => call("POST", `/handoffs/${id}`, { approve }),
   decideMemory: (id: number, approve: boolean) => call("POST", `/memory/${id}`, { approve }),
   permissions: (code: string) => call<PermissionRequest[]>("GET", `/rooms/${enc(code)}/permissions`),
+  /** `rule`: các quy tắc đã chọn, mỗi dòng một cái; bỏ trống = dùng quy tắc đề xuất. */
   decidePermission: (id: number, decision: PermissionDecision, rule?: string, note?: string) =>
     call("POST", `/permissions/${id}`, { decision, rule, note }),
   permissionRules: (projectId: number) => call<PermissionRule[]>("GET", `/projects/${projectId}/permission-rules`),
