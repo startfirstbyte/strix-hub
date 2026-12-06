@@ -42,15 +42,27 @@ pub struct PermissionRequestView {
     pub provider: String,
     pub tool_name: String,
     pub command: String,
-    /// Quy tắc đề xuất (hoặc quy tắc đã cấp), kiểu Claude.
+    /// Quy tắc đề xuất (hoặc đã cấp), kiểu Claude; nhiều quy tắc thì mỗi dòng một cái.
     pub rule: String,
-    /// Bản chuyển sang Antigravity, khi provider = antigravity và có tương đương.
+    /// Bản chuyển sang Antigravity của các quy tắc, nối bằng ", ", khi có tương đương.
     pub agy_rule: Option<String>,
+    /// Từng quy tắc (lệnh ghép tách thành nhiều đoạn), để thẻ hiện ô chọn cho mỗi cái.
+    pub rules: Vec<RuleOption>,
     pub dangerous: bool,
+    /// Quy tắc khớp nguyên văn lệnh ghép không tách được: chỉ cho Allow once.
+    pub once_only: bool,
     pub status: String,
     pub note: Option<String>,
     pub created_at: i64,
     pub decided_at: Option<i64>,
+}
+
+/// Một quy tắc đề xuất trên thẻ xin quyền.
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleOption {
+    pub rule: String,
+    /// Bản sẽ ghi cho Antigravity, khi provider = antigravity và có tương đương.
+    pub agy_rule: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -393,6 +405,242 @@ fn shell_rule(tool: &str, cmd: &str) -> String {
     }
 }
 
+// ------------------------------------------------------------- tách lệnh ghép
+
+/// Từ khoá điều khiển của shell: lệnh có chúng không tách an toàn được.
+const SHELL_KEYWORDS: &[&str] = &[
+    "for", "while", "until", "if", "then", "else", "elif", "fi", "case", "esac", "do", "done",
+    "function", "select", "foreach", "!",
+];
+
+/// Token chuyển hướng (`>`, `2>&1`, `>out.txt`, `&>`, `<`, `2>$null`...): `Some(true)` khi còn
+/// cần token kế tiếp làm đích (`>` rồi `out.txt`), `Some(false)` khi đã đủ. `*>` (mọi luồng)
+/// chỉ là chuyển hướng với PowerShell; với Bash `*` là glob.
+fn redirect_token(tok: &str, powershell: bool) -> Option<bool> {
+    let t = tok.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&' || (powershell && c == '*'));
+    if !t.starts_with(['>', '<']) {
+        return None;
+    }
+    let rest = t.trim_start_matches(['>', '<']);
+    // `>&1`, `2>&1`: nhân bản fd, đã đủ. `>& file` (Bash ghi cả stdout lẫn stderr): còn cần đích.
+    let rest = rest.strip_prefix('&').unwrap_or(rest);
+    Some(rest.is_empty())
+}
+
+fn push_word(seg: &mut Vec<String>, word: &mut String) {
+    if !word.is_empty() {
+        seg.push(std::mem::take(word));
+    }
+}
+
+/// Tách lệnh ghép thành các lệnh đơn: bỏ dấu nối (`;`, `|`, `||`, `&&`, `&`, xuống dòng) và
+/// token chuyển hướng (`2>&1`, `> file`); chuỗi trong nháy giữ nguyên.
+///
+/// `None` khi không tách an toàn được: `$(...)`, backtick, `<(...)`, heredoc, nhóm `{}`/`()`,
+/// vòng lặp hay điều kiện, nháy không đóng, hoặc chỗ Bash và PowerShell hiểu khác nhau
+/// (`\` trước dấu nối hay nháy, `\"` trong nháy kép, `$'...'`), giống `is_compound`. Với
+/// PowerShell (`powershell`), `&` đơn là toán tử gọi lệnh nên cũng không tách.
+fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut segs: Vec<Vec<String>> = vec![vec![]];
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        i += 1;
+        match quote {
+            Some('\'') => {
+                word.push(c);
+                if c == '\'' {
+                    quote = None;
+                }
+                continue;
+            }
+            Some(_) => {
+                if c == '`' || (c == '$' && next == Some('(')) || (c == '\\' && matches!(next, Some('"' | '\\'))) {
+                    return None;
+                }
+                word.push(c);
+                if c == '"' {
+                    quote = None;
+                }
+                continue;
+            }
+            None => {}
+        }
+        let seg = segs.last_mut().expect("luôn có ít nhất một đoạn");
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                word.push(c);
+            }
+            '`' | '(' | ')' | '{' | '}' => return None,
+            '$' if matches!(next, Some('(' | '\'')) => return None,
+            '\\' if next.is_some_and(|n| matches!(n, '\n' | '\r' | ';' | '|' | '&' | '>' | '<' | '\'' | '"')) => {
+                return None;
+            }
+            '\n' | '\r' | ';' => {
+                push_word(seg, &mut word);
+                segs.push(vec![]);
+            }
+            '|' => {
+                // `>|` (ghi đè noclobber) không phải ống nối.
+                if word.ends_with('>') {
+                    return None;
+                }
+                push_word(seg, &mut word);
+                if next == Some('|') {
+                    i += 1;
+                }
+                segs.push(vec![]);
+            }
+            '&' if next == Some('&') => {
+                push_word(seg, &mut word);
+                i += 1;
+                segs.push(vec![]);
+            }
+            // `&>file`, `2>&1`: thuộc token chuyển hướng.
+            '&' if next == Some('>') || word.ends_with(['>', '<']) => word.push(c),
+            // PowerShell: `&` là toán tử gọi lệnh (`& "C:\x.exe" a`), bỏ nó thì quy tắc không
+            // còn khớp lệnh thật; giữ nguyên văn.
+            '&' if powershell => return None,
+            // Bash: `&` cuối lệnh (`sleep 5 &`) là chạy nền lệnh đó; bỏ nó thì quy tắc không còn
+            // khớp nguyên lệnh, nên giữ nguyên văn.
+            '&' if chars[i..].iter().all(|c| c.is_whitespace()) => return None,
+            // Bash: chạy nền rồi sang lệnh kế.
+            '&' => {
+                push_word(seg, &mut word);
+                segs.push(vec![]);
+            }
+            '<' if next == Some('<') => return None,
+            '>' | '<' => {
+                // `echo hi>out`: `>` mở token mới, trừ khi đứng sau số fd (`2>`), `&`, hay `*`
+                // của PowerShell (`*>`); với Bash `echo *>out` thì `*` là đối số.
+                if !word
+                    .chars()
+                    .all(|d| d.is_ascii_digit() || matches!(d, '&' | '>' | '<') || (powershell && d == '*'))
+                {
+                    push_word(seg, &mut word);
+                }
+                word.push(c);
+            }
+            c if c.is_whitespace() => push_word(seg, &mut word),
+            c => word.push(c),
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if let Some(seg) = segs.last_mut() {
+        push_word(seg, &mut word);
+    }
+    let mut out = vec![];
+    for seg in segs {
+        let mut kept: Vec<String> = vec![];
+        let mut it = seg.into_iter();
+        while let Some(tok) = it.next() {
+            match redirect_token(&tok, powershell) {
+                Some(true) => {
+                    it.next()?;
+                }
+                Some(false) => {}
+                None => kept.push(tok),
+            }
+        }
+        let Some(first) = kept.first() else { continue };
+        if SHELL_KEYWORDS.contains(&first.to_lowercase().as_str()) {
+            return None;
+        }
+        out.push(kept.join(" "));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Các quy tắc đề xuất cho một lần bị chặn: lệnh ghép tách được thì mỗi đoạn một quy tắc
+/// (`cargo test 2>&1 | grep x` → `Bash(cargo test:*)`, `Bash(grep x:*)`), trùng thì gộp. Không
+/// tách được (vòng lặp, `$(...)`...) thì một quy tắc khớp nguyên văn như `suggest_rule`.
+///
+/// Rỗng khi quy tắc còn chứa ký tự điều khiển (lệnh nhiều dòng không tách được): quy tắc
+/// không được có xuống dòng (`check_rule`), và cột `rule` dùng xuống dòng để ngăn các quy tắc,
+/// nên không có quy tắc nào khớp được lệnh này; người dùng chỉ Từ chối được.
+pub fn suggest_rules(tool: &str, input: &Value) -> Vec<String> {
+    let rules = suggest_rules_raw(tool, input);
+    if rules.iter().any(|r| r.chars().any(char::is_control)) {
+        return vec![];
+    }
+    rules
+}
+
+fn suggest_rules_raw(tool: &str, input: &Value) -> Vec<String> {
+    let tool = tool.trim();
+    let whole = suggest_rule(tool, input);
+    if !is_shell_tool(tool) {
+        return vec![whole];
+    }
+    let cmd = str_field(input, &["command"]).trim();
+    if !is_compound(cmd) {
+        return vec![whole];
+    }
+    let Some(segs) = split_compound(cmd, tool == "PowerShell") else {
+        return vec![whole];
+    };
+    let mut rules: Vec<String> = vec![];
+    for s in &segs {
+        let r = shell_rule(tool, s);
+        // Đoạn cho ra quy tắc quá rộng (tên trần) hay vẫn còn ghép: thôi tách.
+        if rule_too_broad(&r) || shell_inner(&r).is_some_and(is_compound) {
+            return vec![whole];
+        }
+        if !rules.contains(&r) {
+            rules.push(r);
+        }
+    }
+    rules
+}
+
+/// Quy tắc đã có sẵn bao phủ `rule`: trùng hẳn, hoặc quy tắc tiền tố `T(P:*)` cùng công cụ mà
+/// lệnh của `rule` bắt đầu bằng `P` (theo từ).
+fn rule_covered(existing: &[String], rule: &str) -> bool {
+    existing.iter().any(|e| {
+        if e == rule {
+            return true;
+        }
+        let (Some((et, ei)), Some((rt, ri))) = (e.split_once('('), rule.split_once('(')) else {
+            return false;
+        };
+        let (Some(ei), Some(ri)) = (ei.strip_suffix(')'), ri.strip_suffix(')')) else {
+            return false;
+        };
+        let Some(prefix) = ei.strip_suffix(":*") else {
+            return false;
+        };
+        let ri = ri.strip_suffix(":*").unwrap_or(ri);
+        et == rt
+            && !prefix.trim().is_empty()
+            && !prefix.contains('*')
+            && (ri == prefix || ri.starts_with(&format!("{prefix} ")))
+    })
+}
+
+/// Tách cột `rule` (nhiều quy tắc, mỗi dòng một cái) thành danh sách, bỏ dòng trống và trùng.
+fn rules_of(stored: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for r in stored.split('\n').map(str::trim).filter(|r| !r.is_empty()) {
+        if !out.iter().any(|x| x == r) {
+            out.push(r.to_string());
+        }
+    }
+    out
+}
+
+/// Quy tắc khớp nguyên văn một lệnh ghép không tách được: chỉ cho Allow once, vì lần sau
+/// agent đổi một ký tự là không khớp nữa và lệnh ghép khó soát hết.
+fn literal_compound(rule: &str) -> bool {
+    shell_inner(rule).is_some_and(is_compound)
+}
+
 /// Quy tắc quá rộng: tên công cụ ghi trần, trừ công cụ chỉ đọc (WebFetch, WebSearch...) và
 /// công cụ MCP cụ thể; hoặc phần trong ngoặc chỉ có wildcard. Tên trần của công cụ chạy
 /// lệnh (Bash, PowerShell) hay sửa file (Edit, Write...) cho phép làm mọi thứ.
@@ -715,6 +963,14 @@ impl Hub {
         let tx = conn.unchecked_transaction()?;
         let m = member_by_id(&tx, member_id)?;
         let provider = provider_of(&m.app).to_string();
+        // Quy tắc Always đã có của dự án: đoạn lệnh đã được phép thì không đề xuất lại.
+        let allowed: Vec<String> = tx
+            .prepare(
+                "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
+                 WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
+            )?
+            .query_map(params![m.room_id, provider], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let mut ids = vec![];
         for d in denials {
             let tool = d.tool_name.trim();
@@ -734,7 +990,23 @@ impl Hub {
             if dup {
                 continue;
             }
-            let rule = suggest_rule(tool, &d.input);
+            let mut rules = suggest_rules(tool, &d.input);
+            if rules.len() > 1 {
+                let agy = provider == "antigravity";
+                let fresh: Vec<String> = rules
+                    .iter()
+                    .filter(|r| {
+                        let have = if agy { to_agy_rule(r) } else { Some(r.to_string()) };
+                        !have.is_some_and(|h| rule_covered(&allowed, &h))
+                    })
+                    .cloned()
+                    .collect();
+                // Mọi đoạn đều đã được phép mà vẫn bị chặn: giữ đủ để người dùng thấy.
+                if !fresh.is_empty() {
+                    rules = fresh;
+                }
+            }
+            let rule = rules.join("\n");
             let dangerous = is_dangerous(tool, &command);
             let mut input_json = serde_json::to_string(&d.input)?;
             if input_json.len() > MAX_INPUT_JSON_BYTES {
@@ -821,11 +1093,17 @@ impl Hub {
             .query_map(params![rid, MAX_LISTED], |r| {
                 let provider: String = r.get(4)?;
                 let rule: String = r.get(7)?;
-                let agy_rule = if provider == "antigravity" {
-                    to_agy_rule(&rule)
-                } else {
-                    None
-                };
+                let agy = provider == "antigravity";
+                let rules: Vec<RuleOption> = rules_of(&rule)
+                    .into_iter()
+                    .map(|x| RuleOption {
+                        agy_rule: if agy { to_agy_rule(&x) } else { None },
+                        rule: x,
+                    })
+                    .collect();
+                let agy_list: Vec<&str> = rules.iter().filter_map(|o| o.agy_rule.as_deref()).collect();
+                let agy_rule = (!agy_list.is_empty()).then(|| agy_list.join(", "));
+                let once_only = rules.iter().any(|o| literal_compound(&o.rule));
                 Ok(PermissionRequestView {
                     id: r.get(0)?,
                     member_id: r.get(1)?,
@@ -836,7 +1114,9 @@ impl Hub {
                     command: r.get(6)?,
                     rule,
                     agy_rule,
+                    rules,
                     dangerous: r.get::<_, i64>(8)? != 0,
+                    once_only,
                     status: r.get(9)?,
                     note: r.get(10)?,
                     created_at: r.get(11)?,
@@ -909,81 +1189,104 @@ impl Hub {
                     "UPDATE permission_requests SET status='denied', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
                     params![id, note],
                 )?;
-                let what = if r.rule.is_empty() { &r.command } else { &r.rule };
+                let what = if r.rule.is_empty() {
+                    r.command.clone()
+                } else {
+                    rules_of(&r.rule).join("`, `")
+                };
                 let body = match note {
                     Some(n) => format!("Người dùng từ chối quyền `{what}`: {n}"),
                     None => format!("Người dùng từ chối quyền `{what}`."),
                 };
                 notify_member(&tx, r.room_id, r.member_id, &body)?;
             } else {
-                let rule = match rule {
-                    Some(x) => x.trim().to_string(),
-                    None => r.rule.trim().to_string(),
-                };
-                check_rule(&rule)?;
+                // Nhiều quy tắc (lệnh ghép đã tách) nằm trên nhiều dòng; người dùng bỏ chọn
+                // hoặc sửa được từng cái.
+                let rules = rules_of(rule.unwrap_or(&r.rule));
+                if rules.is_empty() {
+                    bail!("chưa chọn quy tắc nào");
+                }
                 let agy = r.provider == "antigravity";
                 let mut dangerous = r.dangerous;
-                if let Some(inner) = shell_inner(&rule).or_else(|| agy_native(&rule))
-                    && is_dangerous("Bash", inner)
-                {
-                    dangerous = true;
+                for rule in &rules {
+                    check_rule(rule)?;
+                    if let Some(inner) = shell_inner(rule).or_else(|| agy_native(rule))
+                        && is_dangerous("Bash", inner)
+                    {
+                        dangerous = true;
+                    }
                 }
                 if dangerous && decision == "always" {
                     bail!(
                         "lệnh nguy hiểm chỉ được cho phép một lần (Allow once), không thể luôn cho phép"
                     );
                 }
-                if decision == "always" && wildcard_covers_risky(&rule) {
-                    bail!(
-                        "quy tắc \"{rule}\" có wildcard (`*` hoặc `:*`) trên lệnh có biến thể nguy hiểm (vd `git push --force`, `rm -rf`); chỉ được Allow once. Always chỉ nhận quy tắc ghi đúng nguyên lệnh, không chứa `*`"
-                    );
+                if decision == "always" {
+                    if let Some(rule) = rules.iter().find(|x| wildcard_covers_risky(x)) {
+                        bail!(
+                            "quy tắc \"{rule}\" có wildcard (`*` hoặc `:*`) trên lệnh có biến thể nguy hiểm (vd `git push --force`, `rm -rf`); chỉ được Allow once. Always chỉ nhận quy tắc ghi đúng nguyên lệnh, không chứa `*`"
+                        );
+                    }
+                    if let Some(rule) = rules.iter().find(|x| literal_compound(x)) {
+                        bail!(
+                            "quy tắc \"{rule}\" khớp nguyên văn một lệnh ghép không tách được (vòng lặp, `$(...)`...); chỉ được Allow once"
+                        );
+                    }
                 }
                 if dangerous && agy {
                     bail!(
                         "lệnh nguy hiểm không được ghi vào cấu hình Antigravity (dùng chung cả máy); chỉ Từ chối được. Hãy tự chạy lệnh này nếu cần"
                     );
                 }
-                let stored = if agy {
-                    match agy_native(&rule) {
-                        Some(name) => format!("command({name})"),
-                        None => to_agy_rule(&rule).ok_or_else(|| {
-                            anyhow!("Antigravity chưa hỗ trợ quy tắc này; chỉ Từ chối được")
-                        })?,
+                let mut stored: Vec<String> = vec![];
+                for rule in &rules {
+                    let s = if agy {
+                        match agy_native(rule) {
+                            Some(name) => format!("command({name})"),
+                            None => to_agy_rule(rule).ok_or_else(|| {
+                                anyhow!("Antigravity chưa hỗ trợ quy tắc \"{rule}\"; bỏ chọn nó hoặc Từ chối")
+                            })?,
+                        }
+                    } else {
+                        rule.clone()
+                    };
+                    if !stored.contains(&s) {
+                        stored.push(s);
                     }
-                } else {
-                    rule.clone()
-                };
+                }
                 let project = r.project_id.ok_or_else(|| {
                     anyhow!("phòng chưa có thư mục dự án nên không lưu được quy tắc")
                 })?;
                 let once = decision == "once";
                 let scope = if once { "once" } else { "always" };
-                let existing: Option<i64> = if once {
-                    None
-                } else {
-                    tx.query_row(
-                        "SELECT id FROM permission_rules WHERE project_id=?1 AND provider=?2 AND rule=?3 AND scope='always'",
-                        params![project, r.provider, stored],
-                        |x| x.get(0),
-                    )
-                    .optional()?
-                };
-                if existing.is_none() {
-                    tx.execute(
-                        "INSERT INTO permission_rules(project_id, provider, rule, scope, member_id, created_from_request)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![project, r.provider, stored, scope, once.then_some(r.member_id), id],
-                    )?;
+                for s in &stored {
+                    let existing: Option<i64> = if once {
+                        None
+                    } else {
+                        tx.query_row(
+                            "SELECT id FROM permission_rules WHERE project_id=?1 AND provider=?2 AND rule=?3 AND scope='always'",
+                            params![project, r.provider, s],
+                            |x| x.get(0),
+                        )
+                        .optional()?
+                    };
+                    if existing.is_none() {
+                        tx.execute(
+                            "INSERT INTO permission_rules(project_id, provider, rule, scope, member_id, created_from_request)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                            params![project, r.provider, s, scope, once.then_some(r.member_id), id],
+                        )?;
+                    }
                 }
                 tx.execute(
                     "UPDATE permission_requests SET status=?2, rule=?3, decided_note=?4, decided_at=unixepoch() WHERE id=?1",
-                    params![id, if once { "approved_once" } else { "approved_always" }, rule, note],
+                    params![id, if once { "approved_once" } else { "approved_always" }, rules.join("\n"), note],
                 )?;
                 notify_member(
                     &tx,
                     r.room_id,
                     r.member_id,
-                    &format!("Đã cấp quyền `{stored}`, chạy lại bước bị chặn."),
+                    &format!("Đã cấp quyền `{}`, chạy lại bước bị chặn.", stored.join("`, `")),
                 )?;
             }
             tx.commit()?;
@@ -1777,6 +2080,199 @@ mod tests {
             assert!(err.to_string().contains("đóng ngoặc"), "{bad}: {err}");
         }
         assert!(check_rule("Bash(npx tsc:*)").is_ok());
+    }
+
+    #[test]
+    fn compound_commands_split_into_one_rule_per_segment() {
+        let b = |c: &str| suggest_rules("Bash", &json!({ "command": c }));
+        let ps = |c: &str| suggest_rules("PowerShell", &json!({ "command": c }));
+        assert_eq!(
+            b("cargo test -p strix-hub 2>&1 | grep -n FAILED | head -20"),
+            ["Bash(cargo test:*)", "Bash(grep -n FAILED)", "Bash(head -20)"]
+        );
+        assert_eq!(b("cd src && npm test"), ["Bash(cd src:*)", "Bash(npm test:*)"]);
+        assert_eq!(b("git status; git diff --stat"), ["Bash(git status:*)", "Bash(git diff:*)"]);
+        assert_eq!(b("make || echo failed"), ["Bash(make)", "Bash(echo failed:*)"]);
+        // Chuyển hướng không thành quy tắc riêng; đích ghi file bị bỏ.
+        assert_eq!(b("ls -la > out.txt"), ["Bash(ls -la)"]);
+        assert_eq!(b("cargo build 2>/dev/null >> log.txt"), ["Bash(cargo build:*)"]);
+        assert_eq!(b("npm run build &> build.log"), ["Bash(npm run:*)"]);
+        assert_eq!(b("sort < in.txt | uniq"), ["Bash(sort)", "Bash(uniq)"]);
+        assert_eq!(b("echo hi>out.txt"), ["Bash(echo hi:*)"]);
+        // `>& file` ghi ra file: tên file là đích, không phải đối số; `>&2` là nhân bản fd.
+        assert_eq!(b("make >& build.log && ls"), ["Bash(make)", "Bash(ls)"]);
+        assert_eq!(b("echo oops >&2; ls"), ["Bash(echo oops:*)", "Bash(ls)"]);
+        // Bash: `&` đơn là chạy nền rồi sang lệnh kế.
+        assert_eq!(b("npm run dev & npm test"), ["Bash(npm run:*)", "Bash(npm test:*)"]);
+        // PowerShell: `&` là toán tử gọi lệnh, không tách.
+        for c in [r#"& "C:\tools\x.exe" --flag; Get-Date"#, "& $tool a | Out-Null"] {
+            let r = ps(c);
+            assert_eq!(r, [suggest_rule("PowerShell", &json!({ "command": c }))], "{c}");
+            assert!(literal_compound(&r[0]), "{c}");
+        }
+        assert_eq!(
+            ps("Get-Date 2>&1 && Get-Location"),
+            ["PowerShell(Get-Date)", "PowerShell(Get-Location)"]
+        );
+        // Đoạn trùng gộp lại; chuỗi trong nháy giữ nguyên.
+        assert_eq!(b("git add . && git add -A"), ["Bash(git add:*)"]);
+        assert_eq!(
+            b(r#"git commit -m "a | b" && git push origin main"#),
+            ["Bash(git commit:*)", "Bash(git push origin main)"]
+        );
+        // Tiền tố nguy hiểm trong đoạn vẫn chỉ khớp nguyên lệnh.
+        assert_eq!(b("cd x; rm foo.txt"), ["Bash(cd x:*)", "Bash(rm foo.txt)"]);
+        assert_eq!(
+            ps("Get-ChildItem -Recurse | Select-Object Name 2>$null"),
+            ["PowerShell(Get-ChildItem -Recurse)", "PowerShell(Select-Object Name:*)"]
+        );
+        // Lệnh đơn và công cụ khác: một quy tắc như cũ.
+        assert_eq!(b("npx tsc --noEmit"), ["Bash(npx tsc:*)"]);
+        assert_eq!(
+            suggest_rules("Edit", &json!({"file_path": "/a/b.rs"})),
+            ["Edit(/a/b.rs)"]
+        );
+    }
+
+    #[test]
+    fn unsplittable_compound_commands_stay_literal() {
+        let b = |c: &str| suggest_rules("Bash", &json!({ "command": c }));
+        for c in [
+            "for f in *.rs; do wc -l $f; done",
+            "while true; do sleep 1; done",
+            "if [ -f x ]; then cat x; fi",
+            "echo $(whoami) && ls",
+            "echo `date`; ls",
+            "diff <(ls a) <(ls b)",
+            "cat <<EOF | sh",
+            "(cd x && make)",
+            "{ ls; pwd; }",
+            "ls | ForEach-Object { $_.Name }",
+            r#"echo a\;b; ls"#,
+            "echo $'x' ; ls",
+            "echo hi >| out; ls",
+            "ls >",
+            "! grep x f && ls",
+            // `&` cuối lệnh: chạy nền chính lệnh đó, bỏ `&` thì không còn khớp nguyên lệnh.
+            "sleep 5 &",
+        ] {
+            let r = b(c);
+            assert_eq!(r.len(), 1, "{c}: {r:?}");
+            assert_eq!(r[0], suggest_rule("Bash", &json!({ "command": c })), "{c}");
+            assert!(literal_compound(&r[0]), "{c}: {r:?}");
+        }
+        assert!(split_compound("echo \"a; b", false).is_none());
+        // Nhiều dòng mà không tách được: quy tắc không chứa được xuống dòng, nên không đề xuất
+        // quy tắc nào (cột `rule` dùng xuống dòng để ngăn các quy tắc).
+        for c in ["for f in a\ndo echo $f\ndone", "echo $(whoami)\nls", "echo \"a\nb\" && ls"] {
+            assert!(b(c).is_empty(), "{c:?}: {:?}", b(c));
+        }
+        assert_eq!(b("cd x\nls -la"), ["Bash(cd x:*)", "Bash(ls -la)"]);
+    }
+
+    #[test]
+    fn star_redirect_is_powershell_only() {
+        let b = |c: &str| suggest_rules("Bash", &json!({ "command": c }));
+        let ps = |c: &str| suggest_rules("PowerShell", &json!({ "command": c }));
+        // Bash: `*` là glob, là đối số của lệnh.
+        assert_eq!(split_compound("echo *>out.txt; ls", false).unwrap(), ["echo *", "ls"]);
+        assert_eq!(b("ls *>out.txt; pwd").len(), 2);
+        // PowerShell: `*>` chuyển hướng mọi luồng.
+        assert_eq!(
+            ps("Get-Date *>out.txt; Get-Location"),
+            ["PowerShell(Get-Date)", "PowerShell(Get-Location)"]
+        );
+    }
+
+    #[test]
+    fn rule_covered_by_existing_prefix_rule() {
+        let have = vec!["Bash(cargo test:*)".to_string(), "Bash(git status)".to_string()];
+        assert!(rule_covered(&have, "Bash(cargo test:*)"));
+        assert!(rule_covered(&have, "Bash(cargo test -p x)"));
+        assert!(rule_covered(&have, "Bash(git status)"));
+        assert!(!rule_covered(&have, "Bash(cargo testx:*)"));
+        assert!(!rule_covered(&have, "Bash(cargo build:*)"));
+        assert!(!rule_covered(&have, "PowerShell(cargo test:*)"));
+        assert!(!rule_covered(&have, "Bash(git status --short)"));
+    }
+
+    #[test]
+    fn compound_request_shows_rules_and_approves_selected_ones() {
+        let (h, code, a, _) = setup();
+        // Dự án đã cho phép `grep`: không đề xuất lại.
+        let pre = h.add_permission_requests(a, &[bash("grep x f")]).unwrap()[0];
+        h.decide_permission(pre, "always", Some("Bash(grep:*)"), None).unwrap();
+        let id = h
+            .add_permission_requests(a, &[bash("cargo test 2>&1 | grep FAILED | head -5")])
+            .unwrap()[0];
+        let view = h.permission_requests(&code).unwrap().pop().unwrap();
+        assert_eq!(view.id, id);
+        let rules: Vec<&str> = view.rules.iter().map(|o| o.rule.as_str()).collect();
+        assert_eq!(rules, ["Bash(cargo test:*)", "Bash(head -5)"]);
+        assert_eq!(view.rule, "Bash(cargo test:*)\nBash(head -5)");
+        assert!(!view.once_only);
+        // Người dùng bỏ chọn `head -5`, Always phần còn lại.
+        h.decide_permission(id, "always", Some("Bash(cargo test:*)"), None).unwrap();
+        let stored: Vec<String> = h
+            .permission_rules(project_of(&h, a))
+            .unwrap()
+            .into_iter()
+            .map(|r| r.rule)
+            .collect();
+        assert_eq!(stored, ["Bash(grep:*)", "Bash(cargo test:*)"]);
+        assert!(h.read(&key_of(&h, a)).unwrap().contains("Đã cấp quyền `Bash(cargo test:*)`"));
+
+        // Chọn cả hai, Allow once: mỗi quy tắc một dòng trong permission_rules.
+        let id2 = h.add_permission_requests(a, &[bash("npm ci && npm test")]).unwrap()[0];
+        h.decide_permission(id2, "once", None, None).unwrap();
+        let once: Vec<String> = h.turn_rules(a).unwrap().into_iter().map(|r| r.rule).collect();
+        assert!(once.contains(&"Bash(npm ci:*)".to_string()), "{once:?}");
+        assert!(once.contains(&"Bash(npm test:*)".to_string()), "{once:?}");
+        assert!(
+            h.read(&key_of(&h, a))
+                .unwrap()
+                .contains("Đã cấp quyền `Bash(npm ci:*)`, `Bash(npm test:*)`")
+        );
+
+        // Không chọn gì: báo lỗi; một quy tắc sai thì cả yêu cầu không duyệt.
+        let id3 = h.add_permission_requests(a, &[bash("ls && pwd")]).unwrap()[0];
+        assert!(h.decide_permission(id3, "once", Some(" \n "), None).is_err());
+        assert!(
+            h.decide_permission(id3, "always", Some("Bash(ls)\nBash(*)"), None)
+                .is_err()
+        );
+        // Lệnh nguy hiểm ở một đoạn: cả thẻ chỉ Allow once.
+        let id4 = h.add_permission_requests(a, &[bash("cd x && rm -rf build")]).unwrap()[0];
+        assert!(h.permission_requests(&code).unwrap().pop().unwrap().dangerous);
+        assert!(h.decide_permission(id4, "always", None, None).is_err());
+        assert_eq!(status_of(&h, id3), "pending");
+    }
+
+    #[test]
+    fn literal_compound_rule_is_once_only() {
+        let (h, code, a, _) = setup();
+        let id = h
+            .add_permission_requests(a, &[bash("for f in a b; do echo $f; done")])
+            .unwrap()[0];
+        let view = h.permission_requests(&code).unwrap().pop().unwrap();
+        assert!(view.once_only);
+        assert_eq!(view.rules.len(), 1);
+        let err = h.decide_permission(id, "always", None, None).unwrap_err();
+        assert!(err.to_string().contains("Allow once"), "{err}");
+        h.decide_permission(id, "once", None, None).unwrap();
+        assert_eq!(status_of(&h, id), "approved_once");
+    }
+
+    #[test]
+    fn deny_message_lists_every_rule() {
+        let (h, _code, a, _) = setup();
+        let id = h.add_permission_requests(a, &[bash("npm ci && npm publish")]).unwrap()[0];
+        h.decide_permission(id, "deny", None, None).unwrap();
+        assert!(
+            h.read(&key_of(&h, a))
+                .unwrap()
+                .contains("Người dùng từ chối quyền `Bash(npm ci:*)`, `Bash(npm publish)`.")
+        );
     }
 
     #[test]

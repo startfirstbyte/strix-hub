@@ -203,7 +203,8 @@ fn main() -> Result<()> {
                     } else {
                         ""
                     },
-                    p["rule"].as_str().unwrap_or("")
+                    // Lệnh ghép đã tách: nhiều quy tắc, mỗi dòng một cái.
+                    p["rule"].as_str().unwrap_or("").replace('\n', ", ")
                 );
             }
             if n == 0 {
