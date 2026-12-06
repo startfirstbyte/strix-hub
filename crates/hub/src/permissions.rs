@@ -96,11 +96,14 @@ fn is_shell_tool(tool: &str) -> bool {
     matches!(tool, "Bash" | "PowerShell")
 }
 
-/// Công cụ chỉ đọc: được ghi quy tắc trần (không ngoặc) vì không sửa gì trên máy.
+/// Công cụ chỉ đọc hoặc chỉ điều phối (Skill, Task, Agent): được ghi quy tắc trần (không ngoặc)
+/// vì tự nó không chạy lệnh hay sửa file.
 fn is_read_only_tool(name: &str) -> bool {
     matches!(
         name,
         "Read" | "Glob" | "Grep" | "LS" | "NotebookRead" | "WebFetch" | "WebSearch" | "TodoWrite"
+            // Không tự chạy lệnh hay sửa file; việc bên trong vẫn qua quyền của chính nó.
+            | "Skill" | "Task" | "Agent"
     )
 }
 
@@ -224,9 +227,7 @@ fn check_rule(rule: &str) -> Result<()> {
         bail!("quy tắc không được có ký tự điều khiển hoặc xuống dòng");
     }
     if rule.contains(',') {
-        bail!(
-            "quy tắc không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)"
-        );
+        bail!("quy tắc không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)");
     }
     if rule_too_broad(rule) {
         bail!("quy tắc \"{rule}\" quá rộng; hãy nêu rõ lệnh hoặc đường dẫn, vd Bash(npx tsc:*)");
@@ -268,11 +269,7 @@ pub fn to_agy_rule(claude_rule: &str) -> Option<String> {
 
 /// Quy tắc dạng `command(<tên>)` người dùng nhập thẳng cho Antigravity.
 fn agy_native(rule: &str) -> Option<&str> {
-    let name = rule
-        .trim()
-        .strip_prefix("command(")?
-        .strip_suffix(')')?
-        .trim();
+    let name = rule.trim().strip_prefix("command(")?.strip_suffix(')')?.trim();
     (!name.is_empty() && !name.contains(char::is_whitespace) && !has_meta(name)).then_some(name)
 }
 
@@ -386,9 +383,7 @@ fn segment_dangerous(seg: &str) -> bool {
                     break;
                 }
             }
-            let Some(&sub) = args.get(i) else {
-                return false;
-            };
+            let Some(&sub) = args.get(i) else { return false };
             let rest = &args[i + 1..];
             match sub {
                 "push" => rest.iter().any(|a| {
@@ -493,14 +488,7 @@ fn normalize_tool(tool: &str, provider: &str) -> String {
     let low = t.to_ascii_lowercase();
     let shell = matches!(
         low.as_str(),
-        "bash"
-            | "shell"
-            | "sh"
-            | "command"
-            | "run_command"
-            | "run_shell_command"
-            | "terminal"
-            | "exec"
+        "bash" | "shell" | "sh" | "command" | "run_command" | "run_shell_command" | "terminal" | "exec"
     ) || (provider == "antigravity" && matches!(low.as_str(), "powershell" | "cmd"));
     if t.is_empty() || shell {
         "Bash".into()
@@ -727,11 +715,7 @@ impl Hub {
                     "UPDATE permission_requests SET status='denied', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
                     params![id, note],
                 )?;
-                let what = if r.rule.is_empty() {
-                    &r.command
-                } else {
-                    &r.rule
-                };
+                let what = if r.rule.is_empty() { &r.command } else { &r.rule };
                 let body = match note {
                     Some(n) => format!("Người dùng từ chối quyền `{what}`: {n}"),
                     None => format!("Người dùng từ chối quyền `{what}`."),
@@ -843,14 +827,7 @@ impl Hub {
             .query_row(
                 "SELECT provider, rule, preexisting, written FROM permission_rules WHERE id=?1",
                 [id],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get::<_, i64>(2)? != 0,
-                        r.get::<_, i64>(3)? != 0,
-                    ))
-                },
+                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get::<_, i64>(3)? != 0)),
             )
             .optional()?
             .ok_or_else(|| anyhow!("không có quy tắc #{id}"))?;
@@ -1075,10 +1052,7 @@ mod tests {
             suggest_rule("NotebookEdit", &json!({"notebook_path": "/n.ipynb"})),
             "Edit(/n.ipynb)"
         );
-        assert_eq!(
-            suggest_rule("WebFetch", &json!({"url": "https://x"})),
-            "WebFetch"
-        );
+        assert_eq!(suggest_rule("WebFetch", &json!({"url": "https://x"})), "WebFetch");
         assert_eq!(suggest_rule("mcp__x__y", &json!({})), "mcp__x__y");
     }
 
@@ -1114,7 +1088,7 @@ mod tests {
             "*",
             "",
             "powershell",
-            "Task",
+            "UnknownTool",
             "PowerShell(*)",
             "PowerShell(:*)",
             "Bash(*)",
@@ -1133,6 +1107,8 @@ mod tests {
             "Read",
             "Grep",
             "Glob",
+            "Skill",
+            "Task",
             "mcp__strix__hub_read",
             "PowerShell(git status:*)",
             "Bash(npx tsc:*)",
@@ -1261,10 +1237,7 @@ mod tests {
     fn claude_rule_converts_to_agy() {
         assert_eq!(to_agy_rule("Bash(npx tsc:*)"), Some("command(npx)".into()));
         assert_eq!(to_agy_rule("Bash(git)"), Some("command(git)".into()));
-        assert_eq!(
-            to_agy_rule("Bash(cargo test:*)"),
-            Some("command(cargo)".into())
-        );
+        assert_eq!(to_agy_rule("Bash(cargo test:*)"), Some("command(cargo)".into()));
         assert_eq!(to_agy_rule("Edit(/a/b.ts)"), None);
         assert_eq!(to_agy_rule("Write(/a)"), None);
         assert_eq!(to_agy_rule("WebFetch"), None);
@@ -1339,9 +1312,7 @@ mod tests {
     #[test]
     fn allow_once_writes_rule_and_wakes_only_that_agent() {
         let (h, code, a, b) = setup();
-        let id = h
-            .add_permission_requests(a, &[bash("npx tsc --noEmit")])
-            .unwrap()[0];
+        let id = h.add_permission_requests(a, &[bash("npx tsc --noEmit")]).unwrap()[0];
         h.decide_permission(id, "once", None, Some("ok")).unwrap();
         assert_eq!(status_of(&h, id), "approved_once");
         assert!(h.has_wake(a).unwrap());
@@ -1387,9 +1358,7 @@ mod tests {
             assert_eq!(t[0].rule, "Bash(git commit:*)");
         }
         // Duyệt lại cùng quy tắc không nhân đôi dòng.
-        let id2 = h
-            .add_permission_requests(b, &[bash("git commit -m y")])
-            .unwrap()[0];
+        let id2 = h.add_permission_requests(b, &[bash("git commit -m y")]).unwrap()[0];
         h.decide_permission(id2, "always", None, None).unwrap();
         assert_eq!(h.permission_rules(project).unwrap().len(), 1);
         // Thu hồi.
@@ -1404,9 +1373,7 @@ mod tests {
     #[test]
     fn deny_records_note_and_tells_agent() {
         let (h, code, a, b) = setup();
-        let id = h
-            .add_permission_requests(a, &[bash("npm publish")])
-            .unwrap()[0];
+        let id = h.add_permission_requests(a, &[bash("npm publish")]).unwrap()[0];
         h.decide_permission(id, "deny", None, Some("chưa tới lúc phát hành"))
             .unwrap();
         assert_eq!(status_of(&h, id), "denied");
@@ -1414,8 +1381,7 @@ mod tests {
         assert!(!h.has_wake(b).unwrap());
         let brief = h.read(&key_of(&h, a)).unwrap();
         assert!(
-            brief
-                .contains("Người dùng từ chối quyền `Bash(npm publish:*)`: chưa tới lúc phát hành"),
+            brief.contains("Người dùng từ chối quyền `Bash(npm publish:*)`: chưa tới lúc phát hành"),
             "{brief}"
         );
         assert!(h.turn_rules(a).unwrap().is_empty());
@@ -1429,17 +1395,7 @@ mod tests {
         let (h, _code, a, _) = setup();
         let id = h.add_permission_requests(a, &[bash("npx tsc")]).unwrap()[0];
         for bad in [
-            "Bash(*)",
-            "Bash",
-            "Bash(:*)",
-            "Bash( * )",
-            "Bash()",
-            "",
-            "  ",
-            "*",
-            "Edit",
-            "Write(**)",
-            "Bash(*:*)",
+            "Bash(*)", "Bash", "Bash(:*)", "Bash( * )", "Bash()", "", "  ", "*", "Edit", "Write(**)", "Bash(*:*)",
             "Bash(a,b)",
         ] {
             assert!(
@@ -1450,16 +1406,13 @@ mod tests {
         }
         assert_eq!(status_of(&h, id), "pending");
         assert!(h.turn_rules(a).unwrap().is_empty());
-        h.decide_permission(id, "once", Some("Bash(npx tsc:*)"), None)
-            .unwrap();
+        h.decide_permission(id, "once", Some("Bash(npx tsc:*)"), None).unwrap();
     }
 
     #[test]
     fn dangerous_cannot_be_always() {
         let (h, code, a, _) = setup();
-        let id = h
-            .add_permission_requests(a, &[bash("rm -rf dist")])
-            .unwrap()[0];
+        let id = h.add_permission_requests(a, &[bash("rm -rf dist")]).unwrap()[0];
         let view = &h.permission_requests(&code).unwrap()[0];
         assert!(view.dangerous);
         let err = h.decide_permission(id, "always", None, None).unwrap_err();
@@ -1467,10 +1420,7 @@ mod tests {
         assert_eq!(status_of(&h, id), "pending");
         // Sửa quy tắc sang dạng tiền tố nguy hiểm cũng không lọt.
         let id2 = h.add_permission_requests(a, &[bash("ls dist")]).unwrap()[0];
-        assert!(
-            h.decide_permission(id2, "always", Some("Bash(rm -rf:*)"), None)
-                .is_err()
-        );
+        assert!(h.decide_permission(id2, "always", Some("Bash(rm -rf:*)"), None).is_err());
         // Allow once thì được với Claude.
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(status_of(&h, id), "approved_once");
@@ -1484,16 +1434,12 @@ mod tests {
             .unwrap();
         let (_, agy) = join(&h, &room.code, "antigravity", "Coder");
         let (_, claude) = join(&h, &room.code, "claude_code", "Reviewer");
-        let rid = h
-            .add_permission_requests(agy, &[bash("rm -rf dist")])
-            .unwrap()[0];
+        let rid = h.add_permission_requests(agy, &[bash("rm -rf dist")]).unwrap()[0];
         assert!(h.decide_permission(rid, "once", None, None).is_err());
         assert!(h.decide_permission(rid, "always", None, None).is_err());
         h.decide_permission(rid, "deny", None, None).unwrap();
 
-        let id = h
-            .add_permission_requests(agy, &[bash("npx tsc --noEmit")])
-            .unwrap()[0];
+        let id = h.add_permission_requests(agy, &[bash("npx tsc --noEmit")]).unwrap()[0];
         let list = h.permission_requests(&room.code).unwrap();
         let v = list.iter().find(|v| v.id == id).unwrap();
         assert_eq!(v.provider, "antigravity");
@@ -1565,14 +1511,8 @@ mod tests {
         h.decide_permission(ib, "once", None, None).unwrap();
         let ta = h.turn_rules(a).unwrap();
         let tb = h.turn_rules(b).unwrap();
-        assert_eq!(
-            ta.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(),
-            ["Bash(npx tsc:*)"]
-        );
-        assert_eq!(
-            tb.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(),
-            ["Bash(cargo test:*)"]
-        );
+        assert_eq!(ta.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(), ["Bash(npx tsc:*)"]);
+        assert_eq!(tb.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(), ["Bash(cargo test:*)"]);
         h.mark_once_used(&[ta[0].id]).unwrap();
         assert!(h.turn_rules(a).unwrap().is_empty());
         assert_eq!(h.turn_rules(b).unwrap().len(), 1);
@@ -1644,9 +1584,7 @@ mod tests {
             .request_permission(&key, "bash", "npx tsc --noEmit", Some("kiểm tra kiểu"))
             .unwrap();
         assert!(out.contains("đã ghi yêu cầu #"), "{out}");
-        let again = h
-            .request_permission(&key, "Bash", "npx tsc --noEmit", None)
-            .unwrap();
+        let again = h.request_permission(&key, "Bash", "npx tsc --noEmit", None).unwrap();
         assert!(again.contains("đã có"), "{again}");
         assert!(h.request_permission(&key, "Bash", "  ", None).is_err());
         let list = h.permission_requests(&code).unwrap();

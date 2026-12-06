@@ -228,16 +228,19 @@ mod tests {
             let conn = open(&path).unwrap();
             conn.pragma_update(None, "user_version", 8).unwrap();
             conn.execute_batch(
-                "INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p'), (2, 'q', 'C:/q');
-                 INSERT INTO rooms(id, code, project_id, name) VALUES (1, 'aaa', 1, 'mở'), (2, 'bbb', 2, 'khác');
+                "INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p'), (2, 'q', 'C:/q'), (3, 'r', 'C:/r');
+                 INSERT INTO rooms(id, code, project_id, name) VALUES (1, 'aaa', 1, 'mở'), (2, 'bbb', 2, 'khác'), (3, 'ccc', 3, 'đã đóng');
                  INSERT INTO permission_rules(project_id, provider, rule, scope) VALUES
                    (1, 'claude_code', 'PowerShell', 'always'),
                    (1, 'claude_code', 'PowerShell', 'once'),
                    (1, 'claude_code', 'PowerShell(git status:*)', 'always'),
                    (1, 'claude_code', 'WebFetch', 'always'),
-                   (1, 'antigravity', 'command(git)', 'always');",
+                   (1, 'antigravity', 'command(git)', 'always'),
+                   (3, 'claude_code', 'PowerShell', 'always');",
             )
             .unwrap();
+            conn.execute("UPDATE rooms SET status='closed' WHERE id=3", [])
+                .unwrap();
         }
         let conn = open(&path).unwrap();
         let v: i64 = conn
@@ -255,7 +258,7 @@ mod tests {
             rules,
             ["PowerShell(git status:*)", "WebFetch", "command(git)"]
         );
-        // Chỉ phòng của dự án bị ảnh hưởng được báo, đúng một dòng.
+        // Phòng mở của dự án bị ảnh hưởng được báo; dự án chỉ còn phòng đóng thì báo phòng đó.
         let events: Vec<(i64, String)> = conn
             .prepare("SELECT room_id, body FROM messages WHERE kind='event'")
             .unwrap()
@@ -263,9 +266,10 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(events[0].0, 1);
-        assert!(events[0].1.contains("PowerShell"), "{events:?}");
+        let mut rooms: Vec<i64> = events.iter().map(|e| e.0).collect();
+        rooms.sort();
+        assert_eq!(rooms, [1, 3], "{events:?}");
+        assert!(events.iter().all(|e| e.1.contains("PowerShell")), "{events:?}");
     }
 
     #[test]
