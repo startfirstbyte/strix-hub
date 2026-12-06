@@ -48,6 +48,8 @@ export default function CanvasPanel(props: { code: string; version: number; full
   // Trang tĩnh (không script) có nút xem toàn màn hình; trang có script/handler (lật thẻ...) có nút Play.
   const [live, setLive] = useState<Record<string, boolean>>({});
   const [fullscreen, setFullscreen] = useState<string | null>(null);
+  const fullscreenRef = useRef(false);
+  fullscreenRef.current = fullscreen !== null;
   // Chiều cao nội dung do iframe tự báo (khi agent không khai báo strix:size), theo "page/file".
   const [auto, setAuto] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState(false);
@@ -112,7 +114,11 @@ export default function CanvasPanel(props: { code: string; version: number; full
   // Shift+1: fit lại; Ctrl/Cmd + `+`/`-`/`0`: zoom thay cho zoom cả trang của webview.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFullscreen(null);
+      if (e.key === "Escape") {
+        setFullscreen(null);
+        return;
+      }
+      if (fullscreenRef.current) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && zoomKey(e.key)) {
@@ -161,6 +167,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
     const area = areaRef.current;
     if (!area) return;
     const onWheel = (e: WheelEvent) => {
+      if (fullscreenRef.current) return;
       e.preventDefault();
       touched.current = true;
       if (e.ctrlKey || e.metaKey) {
@@ -255,6 +262,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
 
   const folder = room.data?.room.folder;
   const scale = vp.s;
+  const fsBoard = fullscreen && current ? current.boards.find((x) => x.file === fullscreen) : undefined;
 
   return (
     <section className="canvas" aria-label="Canvas">
@@ -267,7 +275,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
             <div className="menu" role="menu">
               {pages.map((p) => (
                 <button key={p.name} className="btn" role="menuitemradio" aria-checked={p.name === current?.name}
-                  onClick={() => { touched.current = false; setPage(p.name); setOne(null); setMenu(false); }}>
+                  onClick={() => { touched.current = false; setPage(p.name); setOne(null); setDraft(null); setMenu(false); }}>
                   <span>{p.name}</span><span className="small muted">{p.boards.length}</span>
                 </button>
               ))}
@@ -373,13 +381,13 @@ export default function CanvasPanel(props: { code: string; version: number; full
             ))}
           </div>
         )}
-        {fullscreen && current && (
-          <BoardFullscreen title={fullscreen.replace(/\.html$/i, "")} src={canvasUrl(code, current.name, fullscreen, version)}
-            size={sizeOf(current.boards.find((x) => x.file === fullscreen) ?? { file: fullscreen, width: null, height: null })}
+        {fsBoard && current && (
+          <BoardFullscreen title={fsBoard.file.replace(/\.html$/i, "")} src={canvasUrl(code, current.name, fsBoard.file, version)}
+            size={sizeOf(fsBoard)}
             onClose={() => setFullscreen(null)} />
         )}
         <div className="toolbar" onPointerDown={(e) => e.stopPropagation()}>
-          <button className="btn icon-btn" aria-pressed={tool === "select"} aria-label="Select" title="Select: use the design" onClick={() => setTool("select")}>{Icon.select()}</button>
+          <button className="btn icon-btn" aria-pressed={tool === "select"} aria-label="Select" title="Select: double-click or Play to interact" onClick={() => setTool("select")}>{Icon.select()}</button>
           <button className="btn icon-btn" aria-pressed={tool === "pan"} aria-label="Pan" title="Pan" onClick={() => setTool("pan")}>{Icon.hand()}</button>
           <button className="btn icon-btn" aria-pressed={tool === "comment"} aria-label="Comment" title="Comment" onClick={() => setTool("comment")}>{Icon.comment()}</button>
           <button className="btn icon-btn" aria-label="Fit to view" title="Fit to view (Shift+1)" onClick={fit}>{Icon.target()}</button>
@@ -412,14 +420,21 @@ function zoomAt(v: { s: number; x: number; y: number }, next: number, cx: number
   return { s, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k };
 }
 
-/** Xem một artboard tĩnh toàn khung canvas, co vừa khung theo đúng tỉ lệ. */
+/** Xem một artboard toàn khung canvas: màn hình vừa khung thì co gọn, trang dài thì fit theo chiều rộng và cuộn dọc. */
 function BoardFullscreen(props: { title: string; src: string; size: { w: number; h: number }; onClose: () => void }) {
   const stage = useRef<HTMLDivElement>(null);
   const [k, setK] = useState(1);
   useLayoutEffect(() => {
     const el = stage.current;
     if (!el) return;
-    const calc = () => setK(Math.max(0.05, Math.min(1, el.clientWidth / props.size.w, el.clientHeight / props.size.h)));
+    const calc = () => {
+      const aw = Math.max(1, el.clientWidth - 48);
+      const ah = Math.max(1, el.clientHeight - 48);
+      const kw = aw / props.size.w;
+      const kh = ah / props.size.h;
+      // Trang dài (co theo chiều cao bị nhỏ dưới 55%) thì fit theo chiều rộng và cuộn dọc trong .fs-stage.
+      setK(Math.max(0.05, kh >= 0.55 ? Math.min(1, kw, kh) : Math.min(1, kw)));
+    };
     calc();
     const ro = new ResizeObserver(calc);
     ro.observe(el);
@@ -433,8 +448,10 @@ function BoardFullscreen(props: { title: string; src: string; size: { w: number;
         <button className="board-btn" onClick={props.onClose} title="Close (Esc)">{Icon.x(16)} Close</button>
       </div>
       <div className="fs-stage" ref={stage}>
-        <iframe className="board" title={props.title} sandbox="allow-scripts" src={props.src}
-          style={{ width: props.size.w, height: props.size.h, marginLeft: -props.size.w / 2, marginTop: -props.size.h / 2, transform: `scale(${k})` }} />
+        <div className="fs-frame" style={{ width: props.size.w * k, height: props.size.h * k }}>
+          <iframe className="board" title={props.title} sandbox="allow-scripts" src={props.src}
+            style={{ width: props.size.w, height: props.size.h, transform: `scale(${k})`, transformOrigin: "0 0" }} />
+        </div>
       </div>
     </div>
   );
