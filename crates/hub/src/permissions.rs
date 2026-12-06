@@ -2434,6 +2434,49 @@ mod tests {
     }
 
     #[test]
+    fn sweep_old_data_drops_old_requests_and_delivered_inbox_only() {
+        use crate::hub::{DELIVERED_INBOX_RETENTION_SECS, PERMISSION_REQUEST_RETENTION_SECS};
+        let (h, code, a, _) = setup();
+        let old = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap()[0];
+        h.decide_permission(old, "always", None, None).unwrap();
+        let recent = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
+        h.conn()
+            .execute(
+                "UPDATE permission_requests SET created_at = unixepoch() - ?2 WHERE id = ?1",
+                params![old, PERMISSION_REQUEST_RETENTION_SECS + 60],
+            )
+            .unwrap();
+        // Tin cấp quyền đã giao từ lâu; một tin khác chưa giao (dù cũ) phải còn.
+        h.read(&key_of(&h, a)).unwrap();
+        let msgs_before: i64 = h.conn().query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+        h.conn()
+            .execute(
+                "UPDATE inbox SET delivered_at = unixepoch() - ?2 WHERE member_id = ?1",
+                params![a, DELIVERED_INBOX_RETENTION_SECS + 60],
+            )
+            .unwrap();
+        let rid = rid_of(&h, &code);
+        notify_member(&h.conn(), rid, a, "tin chưa giao").unwrap();
+        let (requests, inbox) = h.sweep_old_data().unwrap();
+        assert_eq!(requests, 1);
+        assert!(inbox >= 1, "{inbox}");
+        let ids: Vec<i64> = h.permission_requests(&code).unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![recent]);
+        // Quy tắc Always tạo từ yêu cầu đã xoá vẫn còn, chỉ mất liên kết.
+        let rules = h.turn_rules(a).unwrap();
+        assert_eq!(rules.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(), ["Bash(git add:*)"]);
+        // Nội dung trao đổi giữ nguyên; tin chưa giao vẫn chờ.
+        let msgs_after: i64 = h.conn().query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+        assert_eq!(msgs_after, msgs_before + 1);
+        let pending: i64 = h
+            .conn()
+            .query_row("SELECT count(*) FROM inbox WHERE member_id=?1 AND delivered_at IS NULL", [a], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pending, 1);
+        assert_eq!(h.sweep_old_data().unwrap(), (0, 0));
+    }
+
+    #[test]
     fn decision_messages_cut_rules_like_request_events() {
         let (h, _, a, _) = setup();
         let branch = "feature/".to_string() + &"x".repeat(80);
