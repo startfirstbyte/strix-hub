@@ -986,8 +986,9 @@ impl Hub {
                 .collect();
             let dup: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM permission_requests
-                 WHERE member_id=?1 AND tool_name=?2 AND command=?3 AND status='pending')",
-                params![member_id, tool, command],
+                 WHERE member_id=?1 AND tool_name=?2 AND command=?3 AND status='pending'
+                   AND created_at >= unixepoch() - ?4)",
+                params![member_id, tool, command, REQUEST_TTL_SECS],
                 |r| r.get(0),
             )?;
             if dup {
@@ -1022,8 +1023,9 @@ impl Hub {
                     .query_row(
                         "SELECT id, dangerous FROM permission_requests
                          WHERE member_id=?1 AND tool_name=?2 AND rule=?3 AND status='pending'
+                           AND created_at >= unixepoch() - ?4
                          ORDER BY id LIMIT 1",
-                        params![member_id, tool, rule],
+                        params![member_id, tool, rule, REQUEST_TTL_SECS],
                         |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
                     )
                     .optional()?;
@@ -1323,8 +1325,9 @@ impl Hub {
             // Còn thẻ khác của agent này đang chờ: lùi lượt kế một chút để người dùng duyệt nốt,
             // lượt đó nhận đủ quy tắc. Hết thẻ thì bỏ lùi, chạy ngay.
             let more: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM permission_requests WHERE member_id=?1 AND status='pending')",
-                [r.member_id],
+                "SELECT EXISTS(SELECT 1 FROM permission_requests WHERE member_id=?1 AND status='pending'
+                   AND created_at >= unixepoch() - ?2)",
+                params![r.member_id, REQUEST_TTL_SECS],
                 |x| x.get(0),
             )?;
             if more {
@@ -1429,6 +1432,57 @@ impl Hub {
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// Id quy tắc lớn nhất hiện có. Lấy ngay trước khi đọc quy tắc cho lượt, để sau lượt
+    /// biết quy tắc nào được cấp trong lúc lượt chạy (`notify_rules_granted_mid_turn`).
+    pub fn max_rule_id(&self) -> Result<i64> {
+        Ok(self
+            .conn()
+            .query_row("SELECT COALESCE(max(id), 0) FROM permission_rules", [], |r| r.get(0))?)
+    }
+
+    /// Sau một lượt: quy tắc cấp cho agent (id > `after`) mà lượt không mang theo (`loaded`)
+    /// thì chỉ có hiệu lực ở lượt sau. Nếu agent đã đọc tin "Đã cấp quyền" giữa lượt (hub_read
+    /// đánh dấu đã giao) thì không còn tin nào gọi lượt sau: gửi một tin mới để gọi. Còn tin
+    /// đánh thức chưa giao thì lượt sau đã có, không gửi thêm. Trả true nếu đã gửi.
+    pub fn notify_rules_granted_mid_turn(&self, member_id: i64, after: i64, loaded: &[i64]) -> Result<bool> {
+        let conn = self.conn();
+        let missed: Vec<String> = conn
+            .prepare(
+                "SELECT pr.id, pr.rule FROM permission_rules pr
+                 JOIN permission_requests q ON q.id = pr.created_from_request
+                 WHERE q.member_id = ?1 AND pr.id > ?2 AND (pr.scope = 'always' OR pr.used = 0)
+                 ORDER BY pr.id",
+            )?
+            .query_map(params![member_id, after], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|(id, _)| !loaded.contains(id))
+            .map(|(_, rule)| rule)
+            .collect();
+        if missed.is_empty() {
+            return Ok(false);
+        }
+        let waiting: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE member_id=?1 AND wake=1 AND delivered_at IS NULL)",
+            [member_id],
+            |r| r.get(0),
+        )?;
+        if waiting {
+            return Ok(false);
+        }
+        let m = member_by_id(&conn, member_id)?;
+        notify_member(
+            &conn,
+            m.room_id,
+            member_id,
+            &format!(
+                "Quyền `{}` được cấp lúc lượt trước đang chạy, giờ đã có hiệu lực: chạy lại bước bị chặn.",
+                missed.join("`, `")
+            ),
+        )?;
+        Ok(true)
     }
 
     /// Đánh dấu các quy tắc "một lần" đã dùng xong.
@@ -1871,6 +1925,35 @@ mod tests {
         // Thẻ đã quyết định thì lần bị chặn sau vẫn ra thẻ mới.
         h.decide_permission(first[0], "once", None, None).unwrap();
         assert_eq!(h.add_permission_requests(a, &[bash("git add -- a.rs")]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stale_pending_cards_neither_absorb_requests_nor_delay_turns() {
+        let (h, _, a, _) = setup();
+        let old = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap();
+        // Thẻ chờ quá hạn nhưng chưa ai quét sang expired.
+        h.conn()
+            .execute(
+                "UPDATE permission_requests SET created_at = unixepoch() - ?2 WHERE id = ?1",
+                params![old[0], REQUEST_TTL_SECS + 60],
+            )
+            .unwrap();
+        // Cùng lệnh, cùng quy tắc: vẫn ra thẻ mới thay vì gộp vào thẻ quá hạn.
+        assert_eq!(h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap().len(), 1);
+        let fresh = h.add_permission_requests(a, &[bash("git -C x status")]).unwrap();
+        h.conn()
+            .execute(
+                "UPDATE permission_requests SET created_at = unixepoch() - ?2 WHERE id != ?1 AND status='pending'",
+                params![fresh[0], REQUEST_TTL_SECS + 60],
+            )
+            .unwrap();
+        // Chỉ còn thẻ quá hạn: duyệt thẻ cuối thì không lùi lượt.
+        h.decide_permission(fresh[0], "once", None, None).unwrap();
+        let wake_after: Option<i64> = h
+            .conn()
+            .query_row("SELECT wake_after FROM members WHERE id=?1", [a], |r| r.get(0))
+            .unwrap();
+        assert_eq!(wake_after, None);
     }
 
     #[test]
