@@ -81,6 +81,9 @@ pub struct PermissionRuleView {
     pub rule: String,
     pub scope: String,
     pub member_id: Option<i64>,
+    /// Quy tắc Always chỉ cho một vai; `None` = mọi agent của dự án.
+    pub role_id: Option<i64>,
+    pub role: Option<String>,
     pub preexisting: bool,
     pub created_at: i64,
 }
@@ -977,6 +980,8 @@ struct RequestRow {
     status: String,
     stale: bool,
     project_id: Option<i64>,
+    role_id: Option<i64>,
+    role: Option<String>,
 }
 
 impl Hub {
@@ -1027,13 +1032,15 @@ impl Hub {
         let tx = conn.unchecked_transaction()?;
         let m = member_by_id(&tx, member_id)?;
         let provider = provider_of(&m.app).to_string();
-        // Quy tắc Always đã có của dự án: đoạn lệnh đã được phép thì không đề xuất lại.
+        // Quy tắc Always đã có của dự án (cả dự án hoặc vai của agent này): đoạn lệnh đã
+        // được phép thì không đề xuất lại.
         let allowed: Vec<String> = tx
             .prepare(
                 "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
-                 WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
+                 WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'
+                   AND (pr.role_id IS NULL OR pr.role_id = ?3)",
             )?
-            .query_map(params![m.room_id, provider], |r| r.get(0))?
+            .query_map(params![m.room_id, provider, m.role_id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let mut ids = vec![];
         for d in denials {
@@ -1212,9 +1219,10 @@ impl Hub {
                 .conn()
                 .prepare(
                     "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
-                     WHERE rm.id = ?1 AND pr.provider = 'claude_code' AND pr.scope = 'always'",
+                     WHERE rm.id = ?1 AND pr.provider = 'claude_code' AND pr.scope = 'always'
+                       AND (pr.role_id IS NULL OR pr.role_id = ?2)",
                 )?
-                .query_map([m.room_id], |r| r.get(0))?
+                .query_map(params![m.room_id, m.role_id], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             let rules = suggest_rules(tool, input);
             if !rules.is_empty() && rules.iter().all(|r| rule_covered(&allowed, r)) {
@@ -1282,20 +1290,22 @@ impl Hub {
             params![rid, REQUEST_TTL_SECS],
         )?;
         // Quy tắc Always kèm lúc tạo: chỉ quy tắc có trước thẻ mới là dấu hiệu "có mà không hiệu lực".
-        let allowed = |provider: &str| -> Result<Vec<(String, i64)>> {
+        // Kèm vai: quy tắc theo vai chỉ tính cho thẻ của agent giữ vai đó.
+        type Allowed = Vec<(String, i64, Option<i64>)>;
+        let allowed = |provider: &str| -> Result<Allowed> {
             Ok(conn
                 .prepare(
-                    "SELECT pr.rule, pr.created_at FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
+                    "SELECT pr.rule, pr.created_at, pr.role_id FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
                      WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
                 )?
-                .query_map(params![rid, provider], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map(params![rid, provider], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?)
         };
         let (allowed_claude, allowed_agy) = (allowed("claude_code")?, allowed("antigravity")?);
         let mut stmt = conn.prepare(
             "SELECT * FROM (
                SELECT pr.id, pr.member_id, m.label, ro.name, pr.provider, pr.tool_name, pr.command, pr.rule,
-                      pr.dangerous, pr.status, pr.decided_note, pr.created_at, pr.decided_at
+                      pr.dangerous, pr.status, pr.decided_note, pr.created_at, pr.decided_at, m.role_id
                FROM permission_requests pr JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
                WHERE pr.room_id = ?1 ORDER BY pr.id DESC LIMIT ?2
              ) ORDER BY id",
@@ -1317,8 +1327,12 @@ impl Hub {
                 let once_only = rules.iter().any(|o| literal_compound(&o.rule));
                 let status: String = r.get(9)?;
                 let created_at: i64 = r.get(11)?;
-                let before = |list: &[(String, i64)]| -> Vec<String> {
-                    list.iter().filter(|(_, at)| *at < created_at).map(|(x, _)| x.clone()).collect()
+                let role_id: Option<i64> = r.get(13)?;
+                let before = |list: &Allowed| -> Vec<String> {
+                    list.iter()
+                        .filter(|(_, at, role)| *at < created_at && (role.is_none() || *role == role_id))
+                        .map(|(x, _, _)| x.clone())
+                        .collect()
                 };
                 let already_allowed: Vec<String> = if status == "pending" {
                     let (allowed_claude, allowed_agy) = (before(&allowed_claude), before(&allowed_agy));
@@ -1365,11 +1379,13 @@ impl Hub {
         pending_count(&self.conn(), room_id)
     }
 
-    /// Người dùng quyết định một yêu cầu: `once`, `always` hoặc `deny`.
+    /// Người dùng quyết định một yêu cầu: `once`, `always`, `always_role` hoặc `deny`.
     ///
+    /// `always_role` giống `always` nhưng quy tắc chỉ dùng cho agent đang giữ vai của
+    /// agent xin quyền (chỉ Claude: Antigravity ghi quy tắc vào file dùng chung cả máy).
     /// `rule` mặc định là quy tắc đề xuất; người dùng sửa được nhưng không được rộng
-    /// quá. Lệnh nguy hiểm không được `always`, và với Antigravity (file cấu hình dùng
-    /// chung cả máy) chỉ được `deny`. Sau khi quyết định, đánh thức đúng agent đó.
+    /// quá. Lệnh nguy hiểm không được Always, và với Antigravity chỉ được `deny`. Sau khi
+    /// quyết định, đánh thức đúng agent đó.
     pub fn decide_permission(
         &self,
         id: i64,
@@ -1377,9 +1393,11 @@ impl Hub {
         rule: Option<&str>,
         note: Option<&str>,
     ) -> Result<()> {
-        if !matches!(decision, "once" | "always" | "deny") {
-            bail!("quyết định phải là once, always hoặc deny");
+        if !matches!(decision, "once" | "always" | "always_role" | "deny") {
+            bail!("quyết định phải là once, always, always_role hoặc deny");
         }
+        let for_role = decision == "always_role";
+        let always = decision == "always" || for_role;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
         // Claude Code đang chờ câu trả lời giữa lượt (`ask_permission_in_turn`): trả thẳng cho
         // lượt đó, không đánh thức agent gọi lượt mới.
@@ -1390,8 +1408,10 @@ impl Hub {
             let r = tx
                 .query_row(
                     "SELECT pr.room_id, pr.member_id, pr.provider, pr.command, pr.rule, pr.dangerous, pr.status,
-                            pr.created_at < unixepoch() - ?2, rm.project_id
-                     FROM permission_requests pr JOIN rooms rm ON rm.id = pr.room_id WHERE pr.id = ?1",
+                            pr.created_at < unixepoch() - ?2, rm.project_id, m.role_id, ro.name
+                     FROM permission_requests pr JOIN rooms rm ON rm.id = pr.room_id
+                     JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
+                     WHERE pr.id = ?1",
                     params![id, REQUEST_TTL_SECS],
                     |r| {
                         Ok(RequestRow {
@@ -1404,6 +1424,8 @@ impl Hub {
                             status: r.get(6)?,
                             stale: r.get::<_, i64>(7)? != 0,
                             project_id: r.get(8)?,
+                            role_id: r.get(9)?,
+                            role: r.get(10)?,
                         })
                     },
                 )
@@ -1461,12 +1483,12 @@ impl Hub {
                         dangerous = true;
                     }
                 }
-                if dangerous && decision == "always" {
+                if dangerous && always {
                     bail!(
                         "lệnh nguy hiểm chỉ được cho phép một lần (Allow once), không thể luôn cho phép"
                     );
                 }
-                if decision == "always" {
+                if always {
                     if let Some(rule) = rules.iter().find(|x| wildcard_covers_risky(x)) {
                         bail!(
                             "quy tắc \"{rule}\" có wildcard (`*` hoặc `:*`) trên lệnh có biến thể nguy hiểm (vd `git push --force`, `rm -rf`); chỉ được Allow once. Always chỉ nhận quy tắc ghi đúng nguyên lệnh, không chứa `*`"
@@ -1478,6 +1500,18 @@ impl Hub {
                         );
                     }
                 }
+                if for_role && agy {
+                    bail!(
+                        "Antigravity ghi quy tắc vào file cấu hình dùng chung cả máy nên không giới hạn theo vai được; chọn Always cho cả dự án hoặc Allow once"
+                    );
+                }
+                let role_id = if for_role {
+                    Some(r.role_id.ok_or_else(|| {
+                        anyhow!("agent chưa có vai nên không cấp Always theo vai được; giao vai trước hoặc chọn Always cho cả dự án")
+                    })?)
+                } else {
+                    None
+                };
                 if dangerous && agy {
                     bail!(
                         "lệnh nguy hiểm không được ghi vào cấu hình Antigravity (dùng chung cả máy); chỉ Từ chối được. Hãy tự chạy lệnh này nếu cần"
@@ -1504,22 +1538,29 @@ impl Hub {
                 })?;
                 let once = decision == "once";
                 let scope = if once { "once" } else { "always" };
+                let role_suffix = match (&r.role, for_role) {
+                    (Some(name), true) => format!(" (luôn cho phép với vai {name})"),
+                    _ => String::new(),
+                };
                 for s in &stored {
+                    // Đã có cùng quy tắc cho cả dự án, hoặc cho đúng vai này: không thêm dòng.
+                    // Quy tắc theo vai không thay được quy tắc cả dự án.
                     let existing: Option<i64> = if once {
                         None
                     } else {
                         tx.query_row(
-                            "SELECT id FROM permission_rules WHERE project_id=?1 AND provider=?2 AND rule=?3 AND scope='always'",
-                            params![project, r.provider, s],
+                            "SELECT id FROM permission_rules WHERE project_id=?1 AND provider=?2 AND rule=?3 AND scope='always'
+                               AND (role_id IS NULL OR role_id = ?4)",
+                            params![project, r.provider, s, role_id],
                             |x| x.get(0),
                         )
                         .optional()?
                     };
                     if existing.is_none() {
                         tx.execute(
-                            "INSERT INTO permission_rules(project_id, provider, rule, scope, member_id, created_from_request)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                            params![project, r.provider, s, scope, once.then_some(r.member_id), id],
+                            "INSERT INTO permission_rules(project_id, provider, rule, scope, member_id, role_id, created_from_request)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                            params![project, r.provider, s, scope, once.then_some(r.member_id), role_id, id],
                         )?;
                     }
                 }
@@ -1537,7 +1578,11 @@ impl Hub {
                     insert_event(
                         &tx,
                         r.room_id,
-                        &format!("Đã cấp quyền `{}` ngay trong lượt đang chạy.", rules_text(&stored)),
+                        &format!(
+                            "Đã cấp quyền `{}`{} ngay trong lượt đang chạy.",
+                            rules_text(&stored),
+                            role_suffix
+                        ),
                     )?;
                     if !once {
                         self.answered_in_turn
@@ -1552,7 +1597,7 @@ impl Hub {
                         r.room_id,
                         r.member_id,
                         &format!(
-                            "Đã cấp quyền `{}`, chạy lại bước bị chặn. Quyền chỉ có hiệu lực ở lượt bắt đầu sau lúc cấp: nếu bạn thấy tin này giữa một lượt đang chạy (không phải lúc hub_read đầu lượt), đừng thử lại ngay mà gọi hub_status(done) rồi dừng; Strix sẽ gọi bạn lại.",
+                            "Đã cấp quyền `{}`{role_suffix}, chạy lại bước bị chặn. Quyền chỉ có hiệu lực ở lượt bắt đầu sau lúc cấp: nếu bạn thấy tin này giữa một lượt đang chạy (không phải lúc hub_read đầu lượt), đừng thử lại ngay mà gọi hub_status(done) rồi dừng; Strix sẽ gọi bạn lại.",
                             rules_text(&stored)
                         ),
                     )?;
@@ -1593,8 +1638,10 @@ impl Hub {
     pub fn permission_rules(&self, project_id: i64) -> Result<Vec<PermissionRuleView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, project_id, provider, rule, scope, member_id, preexisting, created_at
-             FROM permission_rules WHERE project_id=?1 AND scope='always' ORDER BY id",
+            "SELECT pr.id, pr.project_id, pr.provider, pr.rule, pr.scope, pr.member_id, pr.preexisting, pr.created_at,
+                    pr.role_id, ro.name
+             FROM permission_rules pr LEFT JOIN roles ro ON ro.id = pr.role_id
+             WHERE pr.project_id=?1 AND pr.scope='always' ORDER BY pr.id",
         )?;
         let rows = stmt
             .query_map([project_id], |r| {
@@ -1607,6 +1654,8 @@ impl Hub {
                     member_id: r.get(5)?,
                     preexisting: r.get::<_, i64>(6)? != 0,
                     created_at: r.get(7)?,
+                    role_id: r.get(8)?,
+                    role: r.get(9)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -1642,26 +1691,29 @@ impl Hub {
         })
     }
 
-    /// Quy tắc dùng cho lượt kế của agent: mọi quy tắc "luôn" của dự án phòng đó theo
-    /// provider của agent, cộng quy tắc "một lần" chưa dùng của đúng agent này.
+    /// Quy tắc dùng cho lượt kế của agent: quy tắc "luôn" của dự án phòng đó theo provider
+    /// của agent (cả dự án, hoặc theo đúng vai agent đang giữ), cộng quy tắc "một lần" chưa
+    /// dùng của đúng agent này.
     pub fn turn_rules(&self, member_id: i64) -> Result<Vec<TurnRule>> {
         let conn = self.conn();
-        let (provider, project): (String, Option<i64>) = conn
+        let (provider, project, role): (String, Option<i64>, Option<i64>) = conn
             .query_row(
-                "SELECT m.app, r.project_id FROM members m JOIN rooms r ON r.id = m.room_id WHERE m.id=?1",
+                "SELECT m.app, r.project_id, m.role_id FROM members m JOIN rooms r ON r.id = m.room_id WHERE m.id=?1",
                 [member_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get(1)?)),
+                |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
             .ok_or_else(|| anyhow!("không có thành viên {member_id}"))?;
         let provider = provider_of(&provider);
         let mut stmt = conn.prepare(
             "SELECT id, provider, rule, scope, preexisting, written FROM permission_rules
-             WHERE provider = ?1 AND ((scope = 'always' AND project_id = ?2) OR (scope = 'once' AND used = 0 AND member_id = ?3))
+             WHERE provider = ?1
+               AND ((scope = 'always' AND project_id = ?2 AND (role_id IS NULL OR role_id = ?4))
+                    OR (scope = 'once' AND used = 0 AND member_id = ?3))
              ORDER BY id",
         )?;
         let rows = stmt
-            .query_map(params![provider, project, member_id], |r| {
+            .query_map(params![provider, project, member_id, role], |r| {
                 Ok(TurnRule {
                     id: r.get(0)?,
                     provider: r.get(1)?,
@@ -2387,6 +2439,79 @@ mod tests {
         assert!(!rev.written && !rev.preexisting);
         assert!(h.turn_rules(a).unwrap().is_empty());
         assert!(h.revoke_rule(rules[0].id).is_err());
+    }
+
+    #[test]
+    fn always_for_role_applies_only_to_agents_holding_that_role() {
+        let (h, code, a, b) = setup();
+        let (_, c) = join(&h, &code, "claude_code", "Coder");
+        let project = project_of(&h, a);
+        let id = h.add_permission_requests(a, &[bash("git commit -m x")]).unwrap()[0];
+        h.decide_permission(id, "always_role", None, None).unwrap();
+        assert_eq!(status_of(&h, id), "approved_always");
+        let rules = h.permission_rules(project).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].role.as_deref(), Some("Coder"));
+        assert!(rules[0].role_id.is_some());
+        // Coder nào cũng dùng được, Reviewer thì không.
+        for m in [a, c] {
+            assert_eq!(h.turn_rules(m).unwrap().len(), 1, "member {m}");
+        }
+        assert!(h.turn_rules(b).unwrap().is_empty());
+        // Tin cấp quyền nói rõ vai.
+        let said: String = h
+            .conn()
+            .query_row(
+                "SELECT m.body FROM messages m JOIN inbox i ON i.message_id = m.id WHERE i.member_id=?1 ORDER BY m.id DESC LIMIT 1",
+                [a],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(said.contains("vai Coder"), "{said}");
+        // Reviewer xin cùng lệnh vẫn ra thẻ đề xuất quy tắc như thường.
+        let idb = h.add_permission_requests(b, &[bash("git commit -m y")]).unwrap()[0];
+        let cards = h.permission_requests(&code).unwrap();
+        let card = cards.iter().find(|p| p.id == idb).unwrap();
+        assert_eq!(card.rule, "Bash(git commit:*)");
+        // Duyệt cho cả dự án: thêm dòng mới, Reviewer cũng có.
+        h.decide_permission(idb, "always", None, None).unwrap();
+        assert_eq!(h.permission_rules(project).unwrap().len(), 2);
+        assert!(!h.turn_rules(b).unwrap().is_empty());
+        // Đã có cho cả dự án thì cấp theo vai không thêm dòng.
+        let idc = h.add_permission_requests(c, &[bash("git commit -m z")]).unwrap()[0];
+        h.decide_permission(idc, "always_role", Some("Bash(git commit:*)"), None)
+            .unwrap();
+        assert_eq!(h.permission_rules(project).unwrap().len(), 2);
+        // Đổi vai thì mất quy tắc của vai cũ ở lượt sau.
+        h.revoke_rule(h.permission_rules(project).unwrap()[1].id).unwrap();
+        h.assign_role(a, Some("Reviewer")).unwrap();
+        assert!(h.turn_rules(a).unwrap().is_empty());
+        assert_eq!(h.turn_rules(c).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn always_for_role_needs_claude_and_a_role() {
+        let (h, code, a, _b) = setup();
+        let (_, g) = join(&h, &code, "antigravity", "Coder");
+        let id = h.add_permission_requests(g, &[bash("npm test")]).unwrap()[0];
+        let e = h
+            .decide_permission(id, "always_role", None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("Antigravity"), "{e}");
+        assert_eq!(status_of(&h, id), "pending");
+        h.assign_role(a, None).unwrap();
+        let id = h.add_permission_requests(a, &[bash("npm test")]).unwrap()[0];
+        let e = h
+            .decide_permission(id, "always_role", None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("chưa có vai"), "{e}");
+        assert_eq!(status_of(&h, id), "pending");
+        // Lệnh nguy hiểm vẫn chỉ Allow once.
+        let (_, d) = join(&h, &code, "claude_code", "Coder");
+        let id = h.add_permission_requests(d, &[bash("rm -rf build")]).unwrap()[0];
+        assert!(h.decide_permission(id, "always_role", None, None).is_err());
     }
 
     #[test]
@@ -3210,6 +3335,20 @@ mod tests {
         assert_eq!(h.add_turn_denials(a, &[bash("npx tsc --noEmit")], turn_started).unwrap().len(), 1);
         let pending = h.permission_requests(&code).unwrap().into_iter().filter(|r| r.status == "pending").count();
         assert_eq!(pending, 1);
+    }
+
+    #[tokio::test]
+    async fn in_turn_check_honours_role_scoped_rules() {
+        let (h, code, a, b) = setup();
+        let h = std::sync::Arc::new(h);
+        let id = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
+        h.decide_permission(id, "always_role", None, None).unwrap();
+        // Coder thứ hai được cho ngay, không thẻ mới.
+        let (kc, _) = join(&h, &code, "claude_code", "Coder");
+        assert!(matches!(ask(&h, &kc, "cargo build --release", 10).await.unwrap(), PromptOutcome::Allow));
+        // Reviewer thì phải hỏi (hết hạn chờ, trả từ chối).
+        let kb = key_of(&h, b);
+        assert!(matches!(ask(&h, &kb, "cargo build --release", 10).await.unwrap(), PromptOutcome::Deny(_)));
     }
 
     #[tokio::test]

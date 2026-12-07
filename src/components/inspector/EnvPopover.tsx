@@ -149,7 +149,9 @@ export default function EnvPopover(props: {
                 <span className="grow" style={{ minWidth: 0 }}>
                   <span className="mono" style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.rule}>{r.rule}</span>
                   <span className="small muted">
-                    {r.provider === "antigravity" ? "Antigravity, applies to all Antigravity sessions on this computer" : "Claude"}
+                    {r.provider === "antigravity"
+                      ? "Antigravity, applies to all Antigravity sessions on this computer"
+                      : r.role ? `Claude, only agents with the ${r.role} role` : "Claude, all agents in this project"}
                   </span>
                 </span>
                 <button className="btn" onClick={() => void revoke(r.id)} aria-label={`Revoke ${r.rule}`}>Revoke</button>

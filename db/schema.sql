@@ -248,7 +248,8 @@ CREATE TABLE permission_requests (
 );
 CREATE INDEX idx_permreq_room ON permission_requests(room_id, status);
 
--- Quy tắc đã duyệt. "always" dùng cho mọi agent của dự án; "once" chỉ cho lượt kế của một agent
+-- Quy tắc đã duyệt. "always" dùng cho mọi agent của dự án (hoặc chỉ agent giữ vai role_id);
+-- "once" chỉ cho lượt kế của một agent
 CREATE TABLE permission_rules (
   id          INTEGER PRIMARY KEY,
   project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -256,6 +257,7 @@ CREATE TABLE permission_rules (
   rule        TEXT NOT NULL,                -- đúng chuỗi dùng với provider; với antigravity là chuỗi ghi vào settings.json
   scope       TEXT NOT NULL CHECK (scope IN ('once','always')),
   member_id   INTEGER REFERENCES members(id) ON DELETE SET NULL,  -- agent được dùng, khi scope = 'once'
+  role_id     INTEGER REFERENCES roles(id) ON DELETE CASCADE,     -- scope = 'always': NULL = cả dự án, có = chỉ vai này
   preexisting INTEGER NOT NULL DEFAULT 0,   -- quy tắc đã có sẵn trong file agy trước khi Strix ghi: không bao giờ xoá
   written     INTEGER NOT NULL DEFAULT 0,   -- antigravity: đang nằm trong settings.json
   used        INTEGER NOT NULL DEFAULT 0,   -- scope = 'once': đã dùng xong

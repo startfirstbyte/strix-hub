@@ -85,7 +85,8 @@ export interface Message {
   created_at: number;
 }
 
-export type PermissionDecision = "once" | "always" | "deny";
+/** `always_role`: luôn cho phép, nhưng chỉ với agent đang giữ vai của agent xin quyền (chỉ Claude). */
+export type PermissionDecision = "once" | "always" | "always_role" | "deny";
 
 /** Một quy tắc đề xuất trên thẻ xin quyền (`agy_rule` là bản sẽ ghi cho Antigravity). */
 export interface PermissionRuleOption {
@@ -126,6 +127,9 @@ export interface PermissionRule {
   rule: string;
   scope: "once" | "always";
   member_id: number | null;
+  /** Quy tắc chỉ cho một vai; null = mọi agent của dự án. */
+  role_id: number | null;
+  role: string | null;
   preexisting: boolean;
   created_at: number;
 }
