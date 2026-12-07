@@ -34,6 +34,20 @@ pub const TURN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 pub const MAX_PARALLEL: usize = 3;
 /// Công cụ sửa file của Claude Code, bị chặn với agent không phải người ghi ở chế độ Tự động.
 pub const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+/// Quy tắc kiểu Claude cho công cụ sửa file (`Edit(...)`, `Write` trần...) mà không chỉ
+/// nhắm vào `.strix/`.
+fn is_write_rule_outside_strix(rule: &str) -> bool {
+    let Some(tool) = WRITE_TOOLS
+        .iter()
+        .find(|t| rule == **t || rule.starts_with(&format!("{t}(")))
+    else {
+        return false;
+    };
+    let inner = rule[tool.len()..].trim_start_matches('(').trim_end_matches(')').trim();
+    let inner = inner.trim_start_matches("./");
+    !(inner.starts_with(".strix/") && !inner.contains(".."))
+}
+
 /// Vòng chạy kiểm tra hộp thư mỗi chừng này.
 pub const TICK: Duration = Duration::from_secs(2);
 /// Tin của agent khác chỉ đánh thức sau chừng này giây, để các tin tới gần nhau được giao
@@ -887,6 +901,11 @@ fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Co
             let mut allowed: Vec<&str> = vec!["mcp__strix"];
             for r in &job.claude_rules {
                 let r = r.trim();
+                // Không phải người ghi: quy tắc sửa file đã duyệt (Always của dự án) sẽ cho Claude
+                // sửa mà không hỏi Hub, nên bỏ, trừ quy tắc chỉ nhắm `.strix/`.
+                if !job.can_write && is_write_rule_outside_strix(r) {
+                    continue;
+                }
                 if !r.is_empty() && !allowed.contains(&r) {
                     allowed.push(r);
                 }
@@ -1903,13 +1922,25 @@ dòng hỏng
         assert!(a.windows(2).any(|w| w == ["--permission-mode", "default"]), "{a:?}");
         assert!(!a.iter().any(|x| x == "--disallowedTools"));
         assert!(prompt(&job).contains("không phải người được ghi file"));
+        // Quy tắc sửa file đã duyệt không đi kèm (trừ .strix/), quy tắc khác vẫn có.
+        job.claude_rules = vec![
+            "Edit(src/main.rs)".into(),
+            "Write".into(),
+            "Write(.strix/canvas/**)".into(),
+            "Bash(cargo test:*)".into(),
+        ];
+        let a = args(&job);
+        assert!(!a.iter().any(|x| x == "Edit(src/main.rs)" || x == "Write"), "{a:?}");
+        assert!(a.iter().any(|x| x == "Write(.strix/canvas/**)"));
+        assert!(a.iter().any(|x| x == "Bash(cargo test:*)"));
         // Tự động: chặn hẳn công cụ sửa file.
         job.mode = "auto".into();
         let a = args(&job);
         let i = a.iter().position(|x| x == "--disallowedTools").expect("có --disallowedTools");
         assert_eq!(&a[i + 1..i + 5], WRITE_TOOLS.map(String::from).as_slice());
-        // Người ghi: như cũ.
+        // Người ghi: như cũ, mang đủ quy tắc.
         job.can_write = true;
+        assert!(args(&job).iter().any(|x| x == "Edit(src/main.rs)"));
         assert!(!args(&job).iter().any(|x| x == "--disallowedTools"));
         job.mode = "review".into();
         assert!(args(&job).windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
