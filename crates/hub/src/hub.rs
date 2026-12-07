@@ -415,7 +415,7 @@ impl Hub {
             None => {
                 conn.execute("UPDATE members SET role_id=NULL, observer=1, status='waiting', summary_seen_version=-1 WHERE id=?1", [member_id])?;
                 // Người chỉ quan sát không ghi file: bỏ chọn người ghi nếu là họ.
-                conn.execute("UPDATE rooms SET writer_member_id=NULL WHERE writer_member_id=?1", [member_id])?;
+                clear_writer(&conn, m.room_id, member_id)?;
                 insert_event(&conn, m.room_id, &format!("{} chỉ quan sát.", m.label))?;
             }
             Some(name) => {
@@ -437,7 +437,7 @@ impl Hub {
                         "UPDATE rooms SET secretary_member_id=?2 WHERE id=?1",
                         params![m.room_id, member_id],
                     )?;
-                    conn.execute("UPDATE rooms SET writer_member_id=NULL WHERE writer_member_id=?1", [member_id])?;
+                    clear_writer(&conn, m.room_id, member_id)?;
                 }
                 let msg = insert_event(&conn, m.room_id, &format!("{} nhận vai {name}.", m.label))?;
                 conn.execute(
@@ -1188,6 +1188,27 @@ fn load_messages(
         })?
         .collect::<Result<_, _>>()?;
     Ok(rows)
+}
+
+/// `member_id` thôi làm người ghi file (chuyển sang quan sát hoặc thư ký): bỏ chọn người
+/// ghi, báo trong phòng và gửi lại phần đầu gói bối cảnh cho mọi người như `set_writer`.
+fn clear_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<()> {
+    let n = conn.execute(
+        "UPDATE rooms SET writer_member_id=NULL WHERE id=?1 AND writer_member_id=?2",
+        params![room_id, member_id],
+    )?;
+    if n > 0 {
+        insert_event(
+            conn,
+            room_id,
+            "Phòng không còn người ghi file riêng: mọi thành viên đều được ghi file (agent đang chạy dở áp dụng từ lượt sau).",
+        )?;
+        conn.execute(
+            "UPDATE members SET summary_seen_version = -1 WHERE room_id = ?1 AND status != 'removed'",
+            [room_id],
+        )?;
+    }
+    Ok(())
 }
 
 /// Dựng gói bối cảnh cho thành viên rồi đánh dấu đã đọc.
