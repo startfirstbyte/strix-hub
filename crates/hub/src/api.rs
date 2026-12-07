@@ -21,6 +21,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}", get(room))
         .route("/rooms/{code}/messages", get(messages).post(say))
         .route("/rooms/{code}/writer", post(set_writer))
+        .route("/rooms/{code}/pin", post(set_pinned))
         .route("/rooms/{code}/digests", get(digests))
         .route("/rooms/{code}/ask", post(ask))
         .route("/rooms/{code}/env", get(env))
@@ -147,6 +148,20 @@ async fn set_writer(
     Json(w): Json<Writer>,
 ) -> ApiResult {
     h.set_writer(&code, w.member_id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct Pin {
+    pinned: bool,
+}
+
+async fn set_pinned(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(p): Json<Pin>,
+) -> ApiResult {
+    h.set_pinned(&code, p.pinned)?;
     Ok(Json(json!({"ok": true})))
 }
 

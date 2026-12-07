@@ -106,6 +106,8 @@ pub struct RoomInfo {
     pub invite_text: String,
     /// Số yêu cầu cấp quyền của agent đang chờ người dùng duyệt.
     pub pending_permissions: i64,
+    /// Người dùng đã ghim phòng lên đầu menu trái.
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -256,11 +258,11 @@ impl Hub {
 
     pub fn room_info(&self, code: &str) -> Result<RoomInfo> {
         let conn = self.conn();
-        let (id, name, goal, mode, project, folder, project_id) = conn
+        let (id, name, goal, mode, project, folder, project_id, pinned) = conn
             .query_row(
-                "SELECT r.id, r.name, r.goal, r.mode, p.name, p.folder, r.project_id FROM rooms r LEFT JOIN projects p ON p.id = r.project_id WHERE r.code = ?1",
+                "SELECT r.id, r.name, r.goal, r.mode, p.name, p.folder, r.project_id, r.pinned FROM rooms r LEFT JOIN projects p ON p.id = r.project_id WHERE r.code = ?1",
                 [code],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<i64>>(6)?)),
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<i64>>(6)?, r.get::<_, bool>(7)?)),
             )
             .optional()?
             .ok_or_else(|| anyhow!("không có phòng {code}"))?;
@@ -281,17 +283,37 @@ impl Hub {
             invite_url,
             invite_text,
             pending_permissions,
+            pinned,
         })
     }
 
+    /// Các phòng đang mở: phòng ghim trước, rồi theo hoạt động mới nhất
+    /// (tin cuối trong phòng, hoặc lần người dùng tạo/nhắn).
     pub fn list_rooms(&self) -> Result<Vec<RoomInfo>> {
         let codes: Vec<String> = {
             let conn = self.conn();
-            let mut stmt = conn.prepare("SELECT code FROM rooms WHERE status='open' ORDER BY pinned DESC, last_opened_at DESC")?;
+            let mut stmt = conn.prepare(
+                "SELECT code FROM rooms r WHERE status='open' ORDER BY pinned DESC,
+                   MAX(COALESCE(last_opened_at, created_at),
+                       COALESCE((SELECT created_at FROM messages WHERE room_id = r.id ORDER BY id DESC LIMIT 1), 0)) DESC,
+                   id DESC",
+            )?;
             stmt.query_map([], |r| r.get(0))?
                 .collect::<Result<_, _>>()?
         };
         codes.iter().map(|c| self.room_info(c)).collect()
+    }
+
+    /// Ghim hoặc bỏ ghim phòng. Chỉ người dùng làm (API), agent không có công cụ này.
+    pub fn set_pinned(&self, code: &str, pinned: bool) -> Result<()> {
+        let n = self.conn().execute(
+            "UPDATE rooms SET pinned = ?2 WHERE code = ?1 AND status = 'open'",
+            params![code, pinned],
+        )?;
+        if n == 0 {
+            bail!("không có phòng đang mở {code}");
+        }
+        Ok(())
     }
 
     pub fn members(&self, code: &str) -> Result<Vec<MemberView>> {
@@ -2000,6 +2022,46 @@ mod tests {
 
     fn id_of(h: &Hub, key: &str) -> i64 {
         h.member(key).unwrap().id
+    }
+
+    #[test]
+    fn pin_and_recent_order() {
+        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://x");
+        let a = h.create_room("a", "", None, "review").unwrap().code;
+        let b = h.create_room("b", "", None, "review").unwrap().code;
+        let c = h.create_room("c", "", None, "review").unwrap().code;
+        h.conn()
+            .execute_batch("UPDATE rooms SET last_opened_at = id * 100, created_at = id * 100")
+            .unwrap();
+        let order = || -> Vec<(String, bool)> {
+            h.list_rooms().unwrap().into_iter().map(|r| (r.name, r.pinned)).collect()
+        };
+        let names = || -> String { order().into_iter().map(|r| r.0).collect() };
+        assert_eq!(names(), "cba");
+
+        // Tin mới (kể cả không phải của người dùng) đưa phòng lên đầu.
+        h.conn()
+            .execute(
+                "INSERT INTO messages(room_id, kind, body, created_at)
+                 SELECT id, 'event', 'x', 1000 FROM rooms WHERE code = ?1",
+                [&a],
+            )
+            .unwrap();
+        assert_eq!(names(), "acb");
+
+        h.set_pinned(&b, true).unwrap();
+        assert_eq!(names(), "bac");
+        assert!(order()[0].1);
+        h.set_pinned(&b, false).unwrap();
+        assert_eq!(names(), "acb");
+
+        // Phòng đã đóng không hiện và không ghim được; mã sai cũng báo lỗi.
+        h.conn()
+            .execute("UPDATE rooms SET status = 'closed' WHERE code = ?1", [&c])
+            .unwrap();
+        assert!(h.set_pinned(&c, true).is_err());
+        assert!(h.set_pinned("zzzz", true).is_err());
+        assert_eq!(names(), "ab");
     }
 
     #[test]

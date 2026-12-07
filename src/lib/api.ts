@@ -17,6 +17,8 @@ export interface RoomInfo {
   pending_permissions: number;
   /** Id dự án của phòng (để xem quy tắc quyền); thiếu nếu Hub chưa trả. */
   project_id?: number | null;
+  /** Người dùng đã ghim phòng lên đầu menu trái. */
+  pinned: boolean;
 }
 
 export interface Member {
@@ -267,6 +269,7 @@ export const hub = {
     call<RoomInfo>("POST", "/rooms", { goal, folder, mode }),
   room: (code: string) =>
     call<{ room: RoomInfo; members: Member[]; handoffs: Handoff[]; memory_pause?: MemoryPause | null }>("GET", `/rooms/${enc(code)}`),
+  setPinned: (code: string, pinned: boolean) => call("POST", `/rooms/${enc(code)}/pin`, { pinned }),
   messages: (code: string, after: number) =>
     call<Message[]>("GET", `/rooms/${enc(code)}/messages?after=${after}`),
   say: (code: string, text: string) =>
