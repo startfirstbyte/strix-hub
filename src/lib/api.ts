@@ -37,6 +37,12 @@ export interface Member {
   asleep: boolean;
 }
 
+/** Máy thiếu RAM: Strix tạm dừng mở lượt mới tới khi RAM trống đạt `resume_percent`. */
+export interface MemoryPause {
+  free_percent: number;
+  resume_percent: number;
+}
+
 export type Provider = "claude" | "antigravity";
 
 export interface CliInfo {
@@ -252,7 +258,7 @@ export const hub = {
   createRoom: (goal: string, folder: string | null, mode: Mode) =>
     call<RoomInfo>("POST", "/rooms", { goal, folder, mode }),
   room: (code: string) =>
-    call<{ room: RoomInfo; members: Member[]; handoffs: Handoff[] }>("GET", `/rooms/${enc(code)}`),
+    call<{ room: RoomInfo; members: Member[]; handoffs: Handoff[]; memory_pause?: MemoryPause | null }>("GET", `/rooms/${enc(code)}`),
   messages: (code: string, after: number) =>
     call<Message[]>("GET", `/rooms/${enc(code)}/messages?after=${after}`),
   say: (code: string, text: string) =>

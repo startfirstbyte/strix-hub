@@ -19,6 +19,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    agents,
     hub::{Hub, SecretaryCall},
     proctree,
 };
@@ -205,7 +206,8 @@ pub async fn run_loop(
     ct: CancellationToken,
 ) {
     let sem = Arc::new(Semaphore::new(cfg.max_parallel.max(1)));
-    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(i64, bool)>();
+    // `None`: lượt chưa chạy vì thiếu RAM.
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(i64, Option<bool>)>();
     let last_error: Arc<Mutex<HashMap<i64, String>>> = Arc::default();
     let mut due: HashMap<i64, Instant> = HashMap::new();
     let mut running: HashSet<i64> = HashSet::new();
@@ -223,14 +225,20 @@ pub async fn run_loop(
             },
             Some((r, ok)) = done_rx.recv() => {
                 running.remove(&r);
-                if ok {
-                    cooldown.remove(&r);
-                    if hub.secretary_has_work(r).unwrap_or(false) {
-                        due.entry(r).or_insert_with(|| Instant::now() + cfg.debounce);
+                match ok {
+                    Some(true) => {
+                        cooldown.remove(&r);
+                        if hub.secretary_has_work(r).unwrap_or(false) {
+                            due.entry(r).or_insert_with(|| Instant::now() + cfg.debounce);
+                        }
                     }
-                } else {
-                    let n = cooldown.get(&r).map(|c| c.0).unwrap_or(0) + 1;
-                    cooldown.insert(r, (n, Instant::now() + backoff(n)));
+                    Some(false) => {
+                        let n = cooldown.get(&r).map(|c| c.0).unwrap_or(0) + 1;
+                        cooldown.insert(r, (n, Instant::now() + backoff(n)));
+                    }
+                    None => {
+                        due.entry(r).or_insert_with(|| Instant::now() + agents::TICK);
+                    }
                 }
             }
             _ = async { tokio::time::sleep_until(next.unwrap_or_else(Instant::now)).await }, if next.is_some() => {
@@ -245,10 +253,21 @@ pub async fn run_loop(
                     if !hub.secretary_has_work(r).unwrap_or(false) {
                         continue;
                     }
+                    // Thiếu RAM (#22): giữ phòng trong hàng chờ, xem lại sau một nhịp.
+                    if hub.memory_low() {
+                        hub.note_memory_hold(r);
+                        due.insert(r, now + agents::TICK);
+                        continue;
+                    }
                     running.insert(r);
                     let (hub, cfg, sem, done, errs) = (hub.clone(), cfg.clone(), sem.clone(), done_tx.clone(), last_error.clone());
                     tokio::spawn(async move {
                         let _permit = sem.acquire().await;
+                        // RAM có thể đã cạn trong lúc chờ chỗ chạy.
+                        if hub.memory_low() {
+                            let _ = done.send((r, None));
+                            return;
+                        }
                         let result = run_turn(&hub, &cfg, r).await;
                         let ok = result.is_ok();
                         let mut errs = errs.lock().expect("errors");
@@ -268,7 +287,7 @@ pub async fn run_loop(
                             }
                         }
                         drop(errs);
-                        let _ = done.send((r, ok));
+                        let _ = done.send((r, Some(ok)));
                     });
                 }
                 // Phòng đang chạy mà đến hạn: lùi lại một chút, xét lại sau khi lượt hiện tại xong.
