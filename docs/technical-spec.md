@@ -79,13 +79,13 @@ Dùng cho giao diện (qua lệnh Tauri `api`, vì Hub từ chối request có `
 | Môi trường | `GET …/env`, `POST …/env/refresh`, `POST …/prs`, `POST …/secretary` |
 | Tệp | `GET …/files`, `GET /files/{id}` |
 | Canvas | `GET …/canvas`, `POST …/canvas/comments`, `GET …/canvas/{page}/{file}` |
-| Agent | `POST …/agents`, `GET /providers`, `POST /members/{id}/restart`, `/role`, `/remove`, `/replace` |
+| Agent | `POST …/agents`, `GET /providers`, `POST /members/{id}/restart`, `/resume`, `/role`, `/remove`, `/replace` |
 | Vai | `GET/POST /roles`, `POST /roles/{id}` |
 | Duyệt | `POST /handoffs/{id}`, `POST /memory/{id}` |
 
 ## 6. Agent do Strix mở (`agents.rs`)
 
-Mỗi lượt một tiến trình rồi thoát (lúc rảnh không tốn RAM). Một lượt được mở khi agent có tin đánh thức. Tối đa 3 lượt song song, mỗi lượt tối đa 20 phút. Sau lượt, tin có từ trước coi như đã giao. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút. Xoá agent dừng lượt đang chạy; Restart mở lại với phiên mới.
+Mỗi lượt một tiến trình rồi thoát (lúc rảnh không tốn RAM). Một lượt được mở khi agent có tin đánh thức. Tối đa 3 lượt song song, mỗi lượt tối đa 20 phút. Sau lượt, tin có từ trước coi như đã giao. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút. Xoá agent dừng lượt đang chạy; Restart mở lại với phiên mới; Resume chạy tiếp phiên cũ ngay, không đợi hết thời gian chờ.
 
 **Claude:** `claude -p --output-format json --model <m> --effort <low|medium|high|xhigh|max>`, `--session-id` ở lượt đầu, `--resume` ở lượt sau, `--strict-mcp-config --mcp-config`, `--allowedTools mcp__strix`, `--permission-mode acceptEdits` (phòng Duyệt) hoặc `auto` (phòng Tự động).
 

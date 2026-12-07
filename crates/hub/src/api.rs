@@ -38,6 +38,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/roles", get(roles).post(create_role))
         .route("/roles/{id}", post(update_role))
         .route("/members/{id}/restart", post(restart_agent))
+        .route("/members/{id}/resume", post(resume_agent))
         .route("/members/{id}/role", post(assign_role))
         .route("/members/{id}/remove", post(remove_member))
         .route("/members/{id}/replace", post(replace_member))
@@ -237,6 +238,11 @@ async fn ask(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<
 async fn remove_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     h.remove_member(id)?;
     Ok(Json(json!({"ok": true})))
+}
+
+/// Mở lại phiên cũ: agent Strix mở chạy tiếp phiên; agent cửa sổ nhận lời nhắn để vào lại.
+async fn resume_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    Ok(Json(json!({"ok": true, "rejoin_text": h.resume_agent(id)?})))
 }
 
 async fn replace_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {

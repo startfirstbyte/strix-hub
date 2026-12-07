@@ -57,6 +57,8 @@ pub struct Hub {
     pub(crate) git_kick: Notify,
     /// Lượt agent đang chạy, để dừng khi agent bị xoá khỏi phòng.
     pub(crate) agent_runs: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
+    /// Agent vừa được người dùng mở lại: vòng agent bỏ thời gian chờ thử lại của nó.
+    pub(crate) wake_now: Mutex<std::collections::HashSet<i64>>,
     /// Lần Claude Code đang chờ người dùng quyết định một thẻ quyền giữa lượt: id thẻ →
     /// (thành viên, nơi gửi quyết định).
     pub(crate) prompt_waiters: Mutex<HashMap<i64, (i64, crate::permissions::PromptWaiter)>>,
@@ -156,6 +158,7 @@ impl Hub {
             git_kicked: Mutex::new(Default::default()),
             git_kick: Notify::new(),
             agent_runs: Mutex::new(HashMap::new()),
+            wake_now: Mutex::new(Default::default()),
             prompt_waiters: Mutex::new(HashMap::new()),
             answered_in_turn: Mutex::new(Default::default()),
         }
@@ -1685,6 +1688,7 @@ impl Hub {
             }
             crate::agents::restart_in(&tx, member_id)?;
             tx.commit()?;
+            self.wake_now.lock().expect("wake now").insert(member_id);
             return Ok(format!(
                 "đã mở lại {} với phiên mới; nó đọc lại bối cảnh phòng ở lượt sau.",
                 t.label
@@ -2189,6 +2193,70 @@ mod tests {
         let ms = h.members(&room.code).unwrap();
         let rv = ms.iter().find(|m| m.role.as_deref() == Some("Reviewer")).unwrap();
         assert_eq!(rv.app, "antigravity");
+    }
+
+    #[test]
+    fn resume_keeps_the_old_session() {
+        let h = hub();
+        let room = h.create_room("R", "", Some("/tmp/shop"), "review").unwrap();
+        let lid = h
+            .launch_agent(&room.code, crate::agents::Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let session: Option<String> = h
+            .conn()
+            .query_row("SELECT cli_session_id FROM members WHERE id = ?1", [lid], |r| r.get(0))
+            .unwrap();
+        assert!(session.is_some());
+        h.conn()
+            .execute("UPDATE members SET wake_error = 'hết hạn mức', wake_error_at = 1 WHERE id = ?1", [lid])
+            .unwrap();
+        let run = tokio_util::sync::CancellationToken::new();
+        h.agent_runs.lock().unwrap().insert(lid, run.clone());
+
+        // Agent Strix mở: dừng lượt đang chạy, xoá lỗi, giữ phiên, chạy lại ngay.
+        assert_eq!(h.resume_agent(lid).unwrap(), None);
+        assert!(run.is_cancelled());
+        let (after, err): (Option<String>, Option<String>) = h
+            .conn()
+            .query_row("SELECT cli_session_id, wake_error FROM members WHERE id = ?1", [lid], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(after, session);
+        assert!(err.is_none());
+        assert!(h.wake_now.lock().unwrap().contains(&lid));
+        let events: String = h
+            .conn()
+            .query_row("SELECT group_concat(body, '|') FROM messages WHERE room_id = ?1", [room.id], |r| r.get(0))
+            .unwrap();
+        assert!(events.contains("tiếp tục phiên cũ"), "{events}");
+
+        // Agent cửa sổ: nhận lời nhắn có member_key, dán vào là vào lại đúng thành viên cũ.
+        let w = join(&h, &room.code, "antigravity");
+        let wid = id_of(&h, &w);
+        h.assign_role(wid, Some("Tester")).unwrap();
+        h.conn()
+            .execute("UPDATE members SET status = 'offline' WHERE id = ?1", [wid])
+            .unwrap();
+        let text = h.resume_agent(wid).unwrap().unwrap();
+        assert!(text.contains(&w), "{text}");
+        let url = text.split("room_url = ").nth(1).unwrap().split(' ').next().unwrap();
+        h.join(JoinArgs {
+            room: url,
+            app: "antigravity",
+            label: None,
+            model: None,
+            folder: None,
+            member_key: Some(&w),
+        })
+        .unwrap();
+        let m = h.members(&room.code).unwrap().into_iter().find(|m| m.id == wid).unwrap();
+        assert_eq!(m.status, "waiting");
+        assert_eq!(m.role.as_deref(), Some("Tester"));
+
+        // Đã rời phòng thì không mở lại.
+        h.remove_member(wid).unwrap();
+        assert!(h.resume_agent(wid).is_err());
     }
 
     #[test]
