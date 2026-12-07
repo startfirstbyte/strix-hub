@@ -24,7 +24,7 @@ npm run build                         # frontend only: tsc --noEmit + vite build
 
 `crates/hub/tests/agents.rs` and `tests/runner.rs` are `#![cfg(unix)]` (they use fake `claude`/`agy` shell scripts), so they are silently skipped on Windows.
 
-Env vars: `STRIX_HOME` (data dir, default `%LOCALAPPDATA%\Strix`, holds `strix.db` and `token`), `STRIX_PORT` (7777), `STRIX_SECRETARY=off`, and command overrides `STRIX_SECRETARY_CMD` (claude), `STRIX_AGY_CMD`, `STRIX_GIT`, `STRIX_GH`.
+Env vars: `STRIX_HOME` (data dir, default `%LOCALAPPDATA%\Strix`, holds `strix.db` and `token`), `STRIX_PORT` (7777), `STRIX_SECRETARY=off`, `STRIX_MEM_LIMIT_MB` (Windows only: memory cap per process in agent/secretary turns, default 8192, `off`/`0` removes the cap), and command overrides `STRIX_SECRETARY_CMD` (claude), `STRIX_AGY_CMD`, `STRIX_GIT`, `STRIX_GH`.
 
 ## Architecture
 
@@ -39,6 +39,7 @@ Cargo workspace with two crates plus a React frontend:
 - **Background loops** (all take a `CancellationToken`):
   - `runner.rs` — `presence_loop` (members silent >2 min marked disconnected) and the secretary `run_loop`, which runs `claude -p --model haiku` with no built-in tools and a strict MCP config containing only Strix (`secretary-mcp.json` in the data dir).
   - `agents.rs` — `agent_loop` for agents Strix launches itself: one process per turn (no resident process), started when the agent has a waking inbox message; Claude resumes via `--session-id`/`--resume`, Antigravity via `agy -p ... --conversation`. Limits: `MAX_PARALLEL` 3 turns, `TURN_TIMEOUT` 20 min, exponential backoff on failed turns. It also patches `~/.gemini/...` config to register Strix for `agy`.
+  - `proctree.rs` — every agent/secretary turn is spawned through it. On Windows each turn gets its own Job Object (kill-on-close plus the per-process memory cap), so ending the turn or the Hub kills the whole process tree, including anything the agent left running.
   - `watch.rs` — every 10 s for active rooms: git branches (`git.rs`), PRs via `gh`, canvas file mtimes; PR state changes become room events.
 - **Agent identity is `member_key`** returned by `hub_join`, passed to every other tool — not the MCP session (the MCP 2026-07-28 spec has no sessions).
 - **Database**: `db/schema.sql` is embedded via `include_str!` for fresh DBs; `db.rs::prepare` upgrades older DBs with `db/migrations/NNN_*.sql` keyed on `PRAGMA user_version`. A schema change means: edit `schema.sql`, add a migration file, bump `SCHEMA_VERSION`, and extend the upgrade chain in `prepare`. Default roles are seeded in `db.rs`.
