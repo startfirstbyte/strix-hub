@@ -1,6 +1,6 @@
 # Thiết kế: duyệt cấp quyền cho agent ngay trên Strix (r29)
 
-Trạng thái: giai đoạn 1 đã code (2026-12-06), chưa chạy thử với agent thật; giai đoạn 2 chưa làm. Người viết: Architect, 2026-12-05.
+Trạng thái: giai đoạn 1 đã code (2026-12-06); giai đoạn 2 đã code (2026-12-07, issue #11), xem mục "Luồng giai đoạn 2". Người viết: Architect, 2026-12-05.
 
 ## Vấn đề
 
@@ -10,7 +10,7 @@ Agent do Strix mở chạy `claude -p` / `agy -p` không có người ngồi tr�
 
 **Giai đoạn 1 (làm trước): duyệt sau lượt, chạy lại lượt.** Không chặn tiến trình, hợp với mô hình "mỗi lượt một tiến trình rồi thoát" đang có.
 
-**Giai đoạn 2 (sau): duyệt trong lượt cho Claude** bằng `--permission-prompt-tool mcp__strix__hub_permission`: Claude Code gọi công cụ MCP này mỗi khi cần quyền, Hub giữ request tới khi người dùng bấm, trả `{"behavior":"allow","updatedInput":...}` hoặc `{"behavior":"deny","message":...}`.
+**Giai đoạn 2 (đã làm 2026-12-07): duyệt trong lượt cho Claude** bằng `--permission-prompt-tool mcp__strix__hub_permission`: Claude Code gọi công cụ MCP này mỗi khi cần quyền, Hub giữ request tới khi người dùng bấm, trả `{"behavior":"allow","updatedInput":...}` hoặc `{"behavior":"deny","message":...}`.
 
 Lý do làm giai đoạn 1 trước: request bị giữ chiếm một trong 3 suất lượt (agents.rs `MAX_PARALLEL`) và đồng hồ 20 phút (`TURN_TIMEOUT`) trong lúc người dùng vắng; còn phải lo hạn chờ công cụ MCP của Claude Code và việc nhận ra agent nào đang hỏi (input của prompt tool không có `member_key`). Giai đoạn 1 không gặp mấy chuyện đó, đổi lại tốn thêm một lượt chạy lại.
 
@@ -78,6 +78,18 @@ Chế độ Tự động: Claude chạy `--permission-mode auto`, agy chạy `--
 
 ### docs
 - decisions.md: thêm mục "Quyền" khi thiết kế được duyệt.
+
+## Luồng giai đoạn 2
+
+1. Mỗi lượt Claude, Hub ghi `agent-mcp-<member_id>.json` (cấu hình MCP chung cộng header `x-strix-member: <member_key>`) và chạy `claude` với `--permission-prompt-tool mcp__strix__hub_permission`.
+2. Claude Code cần quyền thì gọi `hub_permission(tool_name, input)`. Hub đọc `member_key` từ header.
+   - Lệnh không nguy hiểm mà quy tắc Always của dự án đã bao phủ (được duyệt sau lúc lượt bắt đầu): cho luôn, không tạo thẻ.
+   - Còn lại: ghi thẻ quyền như giai đoạn 1 (hoặc gom vào thẻ đang chờ cùng lệnh, cùng quy tắc) rồi giữ lần gọi.
+3. Người dùng bấm trong 5 phút (`PERMISSION_PROMPT_WAIT`): Hub trả thẳng `allow` (kèm `updatedInput` nguyên bản) hoặc `deny` kèm ghi chú. Quyền một lần được đánh dấu đã dùng; không ghi tin đánh thức, chỉ ghi dòng sự kiện vào phòng; sau lượt không gửi tin "được cấp lúc lượt trước đang chạy".
+4. Quá 5 phút: trả `deny` dặn agent gọi `hub_status(done)` rồi dừng lượt. Thẻ vẫn mở; duyệt sau thì đi đường giai đoạn 1 (đánh thức, lượt mới mang quy tắc).
+5. Claude Code mặc định đẩy lời gọi MCP quá 2 phút ra nền và ở chế độ `-p` thì mất kết quả, nên Hub đặt `MCP_TOOL_TIMEOUT` và `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` bằng 6 phút cho tiến trình agent.
+
+Đánh đổi đã chấp nhận: lượt đang chờ chiếm một trong 3 suất chạy và đồng hồ 20 phút, tối đa 5 phút mỗi lần hỏi. Không đo trước độ trễ duyệt vì hạn chờ giữ trường hợp xấu nhất bằng giai đoạn 1. Antigravity không có cơ chế tương tự nên vẫn theo giai đoạn 1.
 
 ## Đã phản biện
 

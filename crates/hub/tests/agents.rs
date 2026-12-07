@@ -90,7 +90,7 @@ async fn launched_agents_run_when_woken() {
         AgentEngine {
             claude: Some(claude),
             antigravity: Some(agy),
-            claude_mcp: dir.path().join("mcp.json"),
+            claude_mcp: claude_mcp(&dir),
             timeout: Duration::from_secs(30),
         },
         ct.clone(),
@@ -193,7 +193,7 @@ async fn failed_turn_reports_and_backs_off() {
         AgentEngine {
             claude: Some(claude),
             antigravity: None,
-            claude_mcp: dir.path().join("mcp.json"),
+            claude_mcp: claude_mcp(&dir),
             timeout: Duration::from_secs(30),
         },
         ct.clone(),
@@ -290,4 +290,11 @@ async fn antigravity_agents_run_through_agy() {
     })
     .await;
     ct.cancel();
+}
+
+/// Cấu hình MCP chung cho agent Claude: mỗi lượt Hub đọc nó để ghi cấu hình riêng.
+fn claude_mcp(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    let path = dir.path().join("mcp.json");
+    strix::runner::write_mcp_config(&path, 7777, "tok").unwrap();
+    path
 }

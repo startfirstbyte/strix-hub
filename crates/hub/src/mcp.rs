@@ -7,11 +7,13 @@ use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{ServerCapabilities, ServerConfig},
+    service::{RequestContext, RoleServer},
     schemars, tool, tool_handler, tool_router,
 };
 use serde::Deserialize;
 
 use crate::hub::{Hub, JoinArgs, MAX_WAIT_SECS};
+use crate::permissions::{PERMISSION_PROMPT_WAIT, PromptOutcome};
 
 pub const SERVER_INSTRUCTIONS: &str = "Strix là phòng họp cục bộ cho nhiều agent.
 - Vào phòng: gọi hub_join với link lời mời người dùng đưa. Giữ member_key nó trả về và truyền vào mọi công cụ khác.
@@ -173,6 +175,20 @@ pub struct PermissionReq {
     pub reason: Option<String>,
 }
 
+/// Header HTTP mang `member_key` của agent trong cấu hình MCP riêng mỗi lượt: input của
+/// `--permission-prompt-tool` không có `member_key`.
+pub const MEMBER_HEADER: &str = "x-strix-member";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PromptReq {
+    /// Tên công cụ cần quyền, ví dụ Bash
+    pub tool_name: String,
+    /// Tham số của lần gọi công cụ
+    #[serde(default)]
+    pub input: serde_json::Value,
+    pub tool_use_id: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct HubMcp {
     hub: Arc<Hub>,
@@ -300,6 +316,33 @@ impl HubMcp {
     }
 
     #[tool(
+        description = "Chỉ dành cho Claude Code (--permission-prompt-tool) do Strix mở; agent đừng tự gọi, hãy dùng hub_permission_request."
+    )]
+    async fn hub_permission(
+        &self,
+        Parameters(r): Parameters<PromptReq>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<String, String> {
+        let key = ctx
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|p| p.headers.get(MEMBER_HEADER))
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let outcome = match key {
+            None => PromptOutcome::Deny(
+                "Strix không biết agent nào đang hỏi; gọi hub_permission_request rồi dừng lượt.".into(),
+            ),
+            Some(key) => self
+                .hub
+                .ask_permission_in_turn(&key, &r.tool_name, &r.input, PERMISSION_PROMPT_WAIT)
+                .await
+                .unwrap_or_else(|e| PromptOutcome::Deny(e.to_string())),
+        };
+        Ok(prompt_answer(&outcome, &r.input))
+    }
+
+    #[tool(
         description = "Danh sách thành viên phòng kèm vai và trạng thái (đang làm, đang chờ, mất kết nối)."
     )]
     async fn hub_members(&self, Parameters(r): Parameters<KeyReq>) -> Result<String, String> {
@@ -339,6 +382,15 @@ impl HubMcp {
             .hub
             .set_role_for_user(&r.member_key, r.request_id, r.member_id, &r.role))
     }
+}
+
+/// Câu trả lời cho Claude Code theo định dạng của `--permission-prompt-tool`.
+fn prompt_answer(outcome: &PromptOutcome, input: &serde_json::Value) -> String {
+    match outcome {
+        PromptOutcome::Allow => serde_json::json!({"behavior": "allow", "updatedInput": input}),
+        PromptOutcome::Deny(message) => serde_json::json!({"behavior": "deny", "message": message}),
+    }
+    .to_string()
 }
 
 #[tool_handler(router = self.tool_router)]
