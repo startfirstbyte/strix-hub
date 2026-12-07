@@ -13,7 +13,7 @@ export default function Roles() {
 
   async function load(select?: number) {
     try {
-      const [rs, lib] = await Promise.all([hub.roles(), hub.roleLibrary()]);
+      const [rs, lib] = await Promise.all([hub.roles(), hub.roleLibrary().catch(() => [])]);
       setRoles(rs);
       setLibrary(lib);
       const r = rs.find((x) => x.id === (select ?? sel)) ?? rs[0];
