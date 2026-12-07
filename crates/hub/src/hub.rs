@@ -602,9 +602,11 @@ impl Hub {
                               AND created_at > unixepoch() - ?3)
                AND NOT EXISTS(SELECT 1 FROM messages q WHERE q.member_id = ?1 AND q.created_at > unixepoch() - ?4
                               AND (q.body LIKE 'ASK%' OR q.body LIKE 'BLOCKED%'
-                                   OR EXISTS(SELECT 1 FROM inbox i WHERE i.message_id = q.id AND i.wake = 1 AND i.member_id != ?1)
-                                   OR EXISTS(SELECT 1 FROM handoffs a WHERE a.message_id = q.id AND a.status = 'approved'))
+                                   OR EXISTS(SELECT 1 FROM inbox i WHERE i.message_id = q.id AND i.wake = 1 AND i.member_id != ?1))
                               AND NOT EXISTS(SELECT 1 FROM inbox r WHERE r.member_id = ?1 AND r.wake = 1 AND r.message_id > q.id))
+               AND NOT EXISTS(SELECT 1 FROM handoffs d WHERE d.from_member_id = ?1 AND d.status = 'approved' AND d.decided_at > unixepoch() - ?4
+                              AND NOT EXISTS(SELECT 1 FROM inbox r JOIN messages x ON x.id = r.message_id
+                                             WHERE r.member_id = ?1 AND r.wake = 1 AND x.created_at > d.decided_at))
                AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.room_id = members.room_id AND h.status = 'proposed'
                               AND (h.from_member_id = ?1 OR h.to_role_id = members.role_id))",
             params![
@@ -2341,6 +2343,33 @@ mod tests {
         h.read(&from).unwrap();
         h.post_agent(&from, "@Reviewer còn đó không", None).unwrap();
         age(REPLY_WAIT_SECS + 60);
+        idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&from, 1).await.unwrap().contains("Ngừng nghe"));
+    }
+
+    #[tokio::test]
+    async fn late_approved_handoff_waits_from_the_decision() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let from = join(&h, &room.code, "claude_code");
+        let to = join(&h, &room.code, "claude_code");
+        let (fid, tid) = (id_of(&h, &from), id_of(&h, &to));
+        h.assign_role(fid, Some("Coder")).unwrap();
+        h.assign_role(tid, Some("Reviewer")).unwrap();
+        h.read(&from).unwrap();
+        h.handoff(&from, "Reviewer", "soát").unwrap();
+        // Đề xuất từ lâu, vừa mới được duyệt: bên giao vẫn chờ kết quả.
+        h.conn()
+            .execute("UPDATE messages SET created_at = unixepoch() - ?1", [REPLY_WAIT_SECS + 600])
+            .unwrap();
+        let hid: i64 = h.conn().query_row("SELECT id FROM handoffs", [], |r| r.get(0)).unwrap();
+        h.decide_handoff(hid, true).unwrap();
+        idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&from, 1).await.unwrap().contains("Chưa có tin"));
+        // Duyệt đã quá lâu mà không có trả lời thì ngủ.
+        h.conn()
+            .execute("UPDATE handoffs SET decided_at = unixepoch() - ?1", [REPLY_WAIT_SECS + 60])
+            .unwrap();
         idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
         assert!(h.wait(&from, 1).await.unwrap().contains("Ngừng nghe"));
     }
