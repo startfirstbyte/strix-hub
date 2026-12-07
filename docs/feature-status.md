@@ -25,7 +25,7 @@ Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mụ
 | Giao diện ↔ Hub bằng lệnh và sự kiện Tauri | Chỉ có lệnh `api`; **không có sự kiện**, UI poll 2–8 s (docs đã ghi rõ) | src-tauri/src/lib.rs, src/stores/poll.ts |
 | Hub ghi cấu hình MCP của app | Antigravity tự ghi; Claude Code chỉ **in lệnh** qua `strix setup` / màn Connections | agents.rs:261, Connections.tsx |
 | Chế độ Duyệt/Tự động | Chỉ duyệt **giao việc**; **chưa có danh sách thao tác nguy hiểm** và dải duyệt cho nó | hub.rs (handoff) |
-| Mỗi phòng một thành viên ghi file | Có (#17): chọn người ghi thì agent Strix mở khác chỉ sửa được trong `.strix/` (qua Hub hoặc chặn công cụ sửa file); agent cửa sổ chỉ được báo | permissions.rs `in_strix_dir`, agents.rs `can_write` |
+| Mỗi phòng một thành viên ghi file | Có (#17): chọn người ghi thì agent Strix mở khác chỉ sửa được trong `.strix/` (qua Hub hoặc chặn công cụ sửa file); Antigravity và agent cửa sổ chỉ được dặn | permissions.rs `in_strix_dir`, agents.rs `can_write` |
 | Gom tin 20–30 s rồi đánh thức | Thư ký gom 20 s; agent gom tin của agent khác 20 s, tin người dùng/Hub chạy ngay (#16) | runner.rs:54, agents.rs `AGENT_BATCH_SECS` |
 | Trạng thái thành viên (đang làm, đang nghe, ngủ, mất kết nối, đã thoát, lỗi đánh thức) | Có đủ: agent Strix mở ngủ giữa lượt, lượt hỏng ghi `wake_error` ("Wake failed") thay vì offline (#16) | Members.tsx, agents.rs `finish_agent_turn` |
 | Ba cách xử lý mất kết nối | Thay phiên bằng lời mời, cho rời, Restart phiên mới (agent do Strix mở); **chưa "mở lại phiên cũ"** cho phiên tự mở | Members.tsx:56-62, hub.rs |

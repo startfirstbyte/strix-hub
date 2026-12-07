@@ -414,6 +414,8 @@ impl Hub {
         match role {
             None => {
                 conn.execute("UPDATE members SET role_id=NULL, observer=1, status='waiting', summary_seen_version=-1 WHERE id=?1", [member_id])?;
+                // Người chỉ quan sát không ghi file: bỏ chọn người ghi nếu là họ.
+                conn.execute("UPDATE rooms SET writer_member_id=NULL WHERE writer_member_id=?1", [member_id])?;
                 insert_event(&conn, m.room_id, &format!("{} chỉ quan sát.", m.label))?;
             }
             Some(name) => {
@@ -435,6 +437,7 @@ impl Hub {
                         "UPDATE rooms SET secretary_member_id=?2 WHERE id=?1",
                         params![m.room_id, member_id],
                     )?;
+                    conn.execute("UPDATE rooms SET writer_member_id=NULL WHERE writer_member_id=?1", [member_id])?;
                 }
                 let msg = insert_event(&conn, m.room_id, &format!("{} nhận vai {name}.", m.label))?;
                 conn.execute(
@@ -459,12 +462,15 @@ impl Hub {
                 if m.room_id != rid || m.status == "removed" {
                     bail!("thành viên không ở phòng này");
                 }
+                if m.observer || m.app == "secretary" {
+                    bail!("thư ký và thành viên chỉ quan sát không làm người ghi file được");
+                }
                 format!(
-                    "{} là người duy nhất được ghi file; thành viên khác chỉ đọc và đề xuất (vẫn viết được trong .strix/).",
+                    "{} là người duy nhất được ghi file; thành viên khác chỉ đọc và đề xuất. Agent đang chạy dở áp dụng từ lượt sau.",
                     m.label
                 )
             }
-            None => "Mọi thành viên đều được ghi file.".to_string(),
+            None => "Mọi thành viên đều được ghi file (agent đang chạy dở áp dụng từ lượt sau).".to_string(),
         };
         conn.execute(
             "UPDATE rooms SET writer_member_id=?2 WHERE id=?1",
@@ -1191,7 +1197,7 @@ fn load_messages(
 #[allow(clippy::type_complexity)]
 fn briefing(conn: &Connection, m: &Member, joined: bool) -> Result<String> {
     let full = m.summary_seen < 0;
-    let (code, name, goal, mode, summary, summary_version, writer, project_id, memory_version): (
+    let (code, name, goal, mode, summary, summary_version, writer, project_id, memory_version, is_writer): (
         String,
         String,
         String,
@@ -1201,11 +1207,14 @@ fn briefing(conn: &Connection, m: &Member, joined: bool) -> Result<String> {
         Option<String>,
         Option<i64>,
         Option<i64>,
+        bool,
     ) = conn.query_row(
-        "SELECT r.code, r.name, r.goal, r.mode, r.summary, r.summary_version, w.label, r.project_id, p.memory_version
+        "SELECT r.code, r.name, r.goal, r.mode, r.summary, r.summary_version,
+                CASE WHEN r.writer_member_id = ?2 THEN NULL ELSE w.label END, r.project_id, p.memory_version,
+                r.writer_member_id IS ?2
          FROM rooms r LEFT JOIN members w ON w.id = r.writer_member_id LEFT JOIN projects p ON p.id = r.project_id WHERE r.id=?1",
-        [m.room_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+        params![m.room_id, m.id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
     )?;
     let memory_version = memory_version.unwrap_or(0);
     let mut out = String::new();
@@ -1229,9 +1238,9 @@ fn briefing(conn: &Connection, m: &Member, joined: bool) -> Result<String> {
             m.key
         ));
         match writer.as_deref() {
-            Some(w) if w == m.label => out.push_str("Người được ghi file: bạn\n"),
+            _ if is_writer => out.push_str("Người được ghi file: bạn\n"),
             Some(w) => out.push_str(&format!(
-                "Người được ghi file: {w}. Bạn không sửa file dự án (chỉ viết trong .strix/); gửi thay đổi cần làm cho {w}.\n"
+                "Người được ghi file: {w}. Bạn không sửa file dự án; gửi thay đổi cần làm cho {w}.\n"
             )),
             None => out.push_str("Người được ghi file: chưa chọn (ai cũng được ghi)\n"),
         }

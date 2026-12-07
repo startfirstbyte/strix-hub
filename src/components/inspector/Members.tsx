@@ -51,7 +51,7 @@ export default function Members(props: { code: string; members: Member[]; env: E
         {agents.length > 0 && (
           <p className="small muted" style={{ margin: 0 }}>
             {writer
-              ? <>Only <b>{writer.label}</b> edits project files; others read and propose (they can still write in .strix/).{" "}
+              ? <>Only <b>{writer.label}</b> edits project files; others read and propose. An agent mid-turn switches on its next turn.{" "}
                   <button className="btn" style={{ padding: "2px 8px" }} onClick={() => void run(() => hub.setWriter(props.code, null))}>Let everyone edit</button></>
               : "Every agent can edit files. Pick one writer with the pencil button to keep edits in one place."}
           </p>
@@ -79,10 +79,12 @@ export default function Members(props: { code: string; members: Member[]; env: E
                 {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
                 <option value="__observer">Observer</option>
               </select>
-              <button className={m.writer ? "pri icon-btn" : "btn icon-btn"} aria-pressed={m.writer}
-                title={m.writer ? "Only this agent edits files" : "Make the only agent that edits files"}
-                aria-label={m.writer ? `${m.label} is the writer` : `Make ${m.label} the writer`}
-                onClick={() => void run(() => hub.setWriter(props.code, m.writer ? null : m.id))}>{Icon.edit(18)}</button>
+              {!m.observer && (
+                <button className={m.writer ? "pri icon-btn" : "btn icon-btn"} aria-pressed={m.writer}
+                  title={m.writer ? "Only this agent edits files" : "Make the only agent that edits files"}
+                  aria-label={m.writer ? `${m.label} is the writer` : `Make ${m.label} the writer`}
+                  onClick={() => void run(() => hub.setWriter(props.code, m.writer ? null : m.id))}>{Icon.edit(18)}</button>
+              )}
               {m.launched ? (
                 <button className="btn icon-btn" title="Restart with a fresh session" aria-label={`Restart ${m.label}`}
                   onClick={() => void run(() => hub.restart(m.id))}>{Icon.refresh(18)}</button>
