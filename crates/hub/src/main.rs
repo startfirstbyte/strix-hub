@@ -20,7 +20,7 @@ const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
   strix ask <mã> <câu hỏi>          hỏi thư ký (chỉ bạn thấy câu trả lời)
   strix replace <id thành viên>     in lời mời thay phiên: phiên mới nhận vai, phiên cũ rời phòng
   strix remove <id thành viên>      cho thành viên rời phòng
-  strix writer <mã> <id thành viên> chọn người được ghi file
+  strix writer <mã> <id|none>       chọn người duy nhất được ghi file (none = ai cũng ghi)
   strix approve|decline <id>        duyệt đề xuất giao việc
   strix perms <mã>                  yêu cầu cấp quyền của agent đang chờ duyệt
   strix allow <id> [once|always|role] [--rule <quy tắc>]  cho phép (mặc định once; role = luôn, chỉ vai đó)
@@ -167,10 +167,14 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["writer", code, id] => {
+            let member: Option<i64> = match *id {
+                "none" => None,
+                id => Some(id.parse()?),
+            };
             call(
                 "POST",
                 &format!("/rooms/{code}/writer"),
-                Some(json!({"member_id": id.parse::<i64>()?})),
+                Some(json!({"member_id": member})),
             )?;
             println!("ok");
             Ok(())

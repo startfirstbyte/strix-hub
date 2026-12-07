@@ -122,6 +122,8 @@ pub struct MemberView {
     pub effort: Option<String>,
     /// Agent Strix mở: lượt gần nhất hỏng vì lỗi này (đang ngủ chờ thử lại); `None` = bình thường.
     pub wake_error: Option<String>,
+    /// Người duy nhất được ghi file của phòng.
+    pub writer: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -279,7 +281,7 @@ impl Hub {
     pub fn members(&self, code: &str) -> Result<Vec<MemberView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error FROM members m JOIN rooms r ON r.id = m.room_id
+            "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error, r.writer_member_id IS m.id FROM members m JOIN rooms r ON r.id = m.room_id
              LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
         )?;
         let rows = stmt
@@ -295,6 +297,7 @@ impl Hub {
                     model: r.get(7)?,
                     effort: r.get(8)?,
                     wake_error: r.get(9)?,
+                    writer: r.get(10)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -445,21 +448,33 @@ impl Hub {
         Ok(())
     }
 
-    pub fn set_writer(&self, code: &str, member_id: i64) -> Result<()> {
+    /// Chọn người duy nhất được ghi file của phòng; `None` = ai cũng được ghi. Agent Strix
+    /// mở khác bị chặn sửa file ngoài `.strix/` từ lượt sau; agent nối từ cửa sổ chỉ được báo.
+    pub fn set_writer(&self, code: &str, member_id: Option<i64>) -> Result<()> {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
-        let m = member_by_id(&conn, member_id)?;
-        if m.room_id != rid {
-            bail!("thành viên không ở phòng này");
-        }
+        let text = match member_id {
+            Some(id) => {
+                let m = member_by_id(&conn, id)?;
+                if m.room_id != rid || m.status == "removed" {
+                    bail!("thành viên không ở phòng này");
+                }
+                format!(
+                    "{} là người duy nhất được ghi file; thành viên khác chỉ đọc và đề xuất (vẫn viết được trong .strix/).",
+                    m.label
+                )
+            }
+            None => "Mọi thành viên đều được ghi file.".to_string(),
+        };
         conn.execute(
             "UPDATE rooms SET writer_member_id=?2 WHERE id=?1",
             params![rid, member_id],
         )?;
-        insert_event(
-            &conn,
-            rid,
-            &format!("{} là người duy nhất được ghi file.", m.label),
+        insert_event(&conn, rid, &text)?;
+        // Mọi người cần biết luật mới ở lượt sau: gửi lại phần đầu gói bối cảnh.
+        conn.execute(
+            "UPDATE members SET summary_seen_version = -1 WHERE room_id = ?1 AND status != 'removed'",
+            [rid],
         )?;
         Ok(())
     }
@@ -1213,10 +1228,13 @@ fn briefing(conn: &Connection, m: &Member, joined: bool) -> Result<String> {
             m.label,
             m.key
         ));
-        out.push_str(&format!(
-            "Người được ghi file: {}\n",
-            writer.as_deref().unwrap_or("chưa chọn")
-        ));
+        match writer.as_deref() {
+            Some(w) if w == m.label => out.push_str("Người được ghi file: bạn\n"),
+            Some(w) => out.push_str(&format!(
+                "Người được ghi file: {w}. Bạn không sửa file dự án (chỉ viết trong .strix/); gửi thay đổi cần làm cho {w}.\n"
+            )),
+            None => out.push_str("Người được ghi file: chưa chọn (ai cũng được ghi)\n"),
+        }
         let mut stmt = conn.prepare(
             "SELECT mb.label, ro.name, mb.observer FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
              WHERE mb.room_id=?1 AND mb.status != 'removed' AND mb.id != ?2 ORDER BY mb.id",
@@ -1951,7 +1969,7 @@ mod tests {
         let old = join(&h, &room.code, "claude_code");
         let old_id = id_of(&h, &old);
         h.assign_role(old_id, Some("Coder")).unwrap();
-        h.set_writer(&room.code, old_id).unwrap();
+        h.set_writer(&room.code, Some(old_id)).unwrap();
         let invite = h.replacement_invite(old_id).unwrap();
         let link = invite
             .split("room_url = ")
@@ -1999,7 +2017,7 @@ mod tests {
         let room = h.create_room("R", "", None, "review").unwrap();
         let k = join(&h, &room.code, "claude_code");
         let id = id_of(&h, &k);
-        h.set_writer(&room.code, id).unwrap();
+        h.set_writer(&room.code, Some(id)).unwrap();
         h.remove_member(id).unwrap();
         assert!(h.members(&room.code).unwrap().is_empty());
         assert!(h.remove_member(id).is_err());

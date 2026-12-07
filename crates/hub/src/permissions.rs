@@ -114,6 +114,55 @@ fn is_edit_tool(tool: &str) -> bool {
     matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
 }
 
+/// Đường dẫn file mà một công cụ sửa file nhắm tới.
+fn edit_path(input: &Value) -> &str {
+    str_field(input, &["file_path", "path", "notebook_path"])
+}
+
+/// `path` nằm trong `.strix/` của thư mục `folder` (canvas, đính kèm): agent không phải
+/// người ghi vẫn được viết ở đây. Đường dẫn tương đối tính từ `folder`; có `..` thì không tính.
+fn in_strix_dir(folder: Option<&str>, path: &str) -> bool {
+    let norm = |s: &str| {
+        let s = s.trim().replace('\\', "/");
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    };
+    let path = norm(path);
+    if path.is_empty() || path.split('/').any(|c| c == "..") {
+        return false;
+    }
+    let rel = match folder.map(norm).filter(|f| !f.is_empty()) {
+        Some(f) => {
+            let f = f.trim_end_matches('/').to_string();
+            match path.strip_prefix(&format!("{f}/")) {
+                Some(r) => r.to_string(),
+                None if path.starts_with('/') || path.get(1..2) == Some(":") => return false,
+                None => path.trim_start_matches("./").to_string(),
+            }
+        }
+        None => path.trim_start_matches("./").to_string(),
+    };
+    rel.starts_with(".strix/")
+}
+
+/// Người ghi file của phòng khi đã chọn và không phải `member_id`: trả nhãn người ghi.
+fn other_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT w.label FROM rooms r JOIN members w ON w.id = r.writer_member_id
+             WHERE r.id = ?1 AND r.writer_member_id != ?2",
+            params![room_id, member_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Lời từ chối khi agent không phải người ghi file định sửa file ngoài `.strix/`.
+fn not_writer_message(writer: &str) -> String {
+    format!(
+        "Chỉ {writer} được ghi file trong phòng này. Đừng sửa file dự án: gửi thay đổi cần làm cho {writer} qua hub_post hoặc hub_handoff. Bạn vẫn được viết trong .strix/ (canvas, đính kèm)."
+    )
+}
+
 /// Công cụ chạy lệnh shell: quy tắc dạng `Tên(<lệnh>)`, qua cùng kiểm tra nguy hiểm.
 fn is_shell_tool(tool: &str) -> bool {
     matches!(tool, "Bash" | "PowerShell")
@@ -1042,10 +1091,18 @@ impl Hub {
             )?
             .query_map(params![m.room_id, provider, m.role_id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        // Không phải người ghi file: lần sửa file bị chặn không thành thẻ (người dùng duyệt
+        // cũng vô ích); agent đã được báo ai là người ghi.
+        let writer = other_writer(&tx, m.room_id, member_id)?;
+        let folder: Option<String> =
+            tx.query_row("SELECT folder FROM members WHERE id=?1", [member_id], |r| r.get(0))?;
         let mut ids = vec![];
         for d in denials {
             let tool = d.tool_name.trim();
             if tool.is_empty() {
+                continue;
+            }
+            if writer.is_some() && is_edit_tool(tool) && !in_strix_dir(folder.as_deref(), edit_path(&d.input)) {
                 continue;
             }
             let command: String = command_of(tool, &d.input)
@@ -1158,6 +1215,12 @@ impl Hub {
         if let Some(r) = reason {
             input["reason"] = json!(r);
         }
+        if is_edit_tool(&tool) {
+            let conn = self.conn();
+            if let Some(w) = other_writer(&conn, m.room_id, m.id)? {
+                bail!("{}", not_writer_message(&w));
+            }
+        }
         let denial = Denial {
             tool_name: tool.clone(),
             input,
@@ -1212,6 +1275,19 @@ impl Hub {
         let tool = tool.trim();
         if tool.is_empty() {
             bail!("thiếu tool_name");
+        }
+        // Phòng đã chọn người ghi file: agent khác chỉ được sửa trong `.strix/`, Hub quyết luôn.
+        if is_edit_tool(tool) {
+            let conn = self.conn();
+            if let Some(w) = other_writer(&conn, m.room_id, m.id)? {
+                let folder: Option<String> =
+                    conn.query_row("SELECT folder FROM members WHERE id=?1", [m.id], |r| r.get(0))?;
+                return Ok(if in_strix_dir(folder.as_deref(), edit_path(input)) {
+                    PromptOutcome::Allow
+                } else {
+                    PromptOutcome::Deny(not_writer_message(&w))
+                });
+            }
         }
         let command = command_of(tool, input);
         if !is_dangerous(tool, &command) {
@@ -3349,6 +3425,62 @@ mod tests {
         // Reviewer thì phải hỏi (hết hạn chờ, trả từ chối).
         let kb = key_of(&h, b);
         assert!(matches!(ask(&h, &kb, "cargo build --release", 10).await.unwrap(), PromptOutcome::Deny(_)));
+    }
+
+    #[test]
+    fn strix_dir_paths() {
+        let f = Some("C:/code/app");
+        assert!(in_strix_dir(f, "C:/code/app/.strix/canvas/home/A.html"));
+        assert!(in_strix_dir(f, r"C:\code\app\.strix\canvas\A.html"));
+        assert!(in_strix_dir(f, ".strix/files/x.png"));
+        assert!(in_strix_dir(f, "./.strix/x"));
+        assert!(!in_strix_dir(f, "C:/code/app/src/main.rs"));
+        assert!(!in_strix_dir(f, "C:/code/other/.strix/x"));
+        assert!(!in_strix_dir(f, ".strix/../src/main.rs"));
+        assert!(!in_strix_dir(f, "src/.strix/x"));
+        assert!(!in_strix_dir(f, ""));
+        assert!(in_strix_dir(None, ".strix/x"));
+    }
+
+    #[tokio::test]
+    async fn only_the_writer_edits_files() {
+        let (h, code, a, b) = setup();
+        let h = std::sync::Arc::new(h);
+        let (ka, kb) = (key_of(&h, a), key_of(&h, b));
+        let edit = |p: &str| json!({"file_path": p, "old_string": "a", "new_string": "b"});
+        let wait = std::time::Duration::from_millis(10);
+        h.set_writer(&code, Some(b)).unwrap();
+        // Không phải người ghi: sửa file dự án bị từ chối ngay, kèm tên người ghi; không ra thẻ.
+        match h.ask_permission_in_turn(&ka, "Edit", &edit("src/x.rs"), wait).await.unwrap() {
+            PromptOutcome::Deny(msg) => assert!(msg.contains("Chỉ ") && msg.contains("hub_handoff"), "{msg}"),
+            o => panic!("{o:?}"),
+        }
+        // Trong .strix/ thì được.
+        assert!(matches!(
+            h.ask_permission_in_turn(&ka, "Write", &edit(".strix/canvas/home/A.html"), wait).await.unwrap(),
+            PromptOutcome::Allow
+        ));
+        assert!(h.add_permission_requests(a, &[Denial { tool_name: "Edit".into(), input: edit("src/x.rs") }]).unwrap().is_empty());
+        let e = h.request_permission(&ka, "Edit", "src/x.rs", None).unwrap_err().to_string();
+        assert!(e.contains("được ghi file"), "{e}");
+        // Lệnh shell vẫn đi đường thẻ như thường.
+        assert_eq!(h.add_permission_requests(a, &[bash("cargo test")]).unwrap().len(), 1);
+        // Người ghi: không bị chặn (ra thẻ khi chưa được phép).
+        assert!(matches!(
+            h.ask_permission_in_turn(&kb, "Edit", &edit("src/y.rs"), wait).await.unwrap(),
+            PromptOutcome::Deny(m) if m.contains("chưa duyệt")
+        ));
+        // Bỏ người ghi: ai cũng được xin.
+        h.set_writer(&code, None).unwrap();
+        assert_eq!(
+            h.add_permission_requests(a, &[Denial { tool_name: "Edit".into(), input: edit("src/x.rs") }]).unwrap().len(),
+            1
+        );
+        // Gói bối cảnh lượt sau báo luật ghi file.
+        h.set_writer(&code, Some(b)).unwrap();
+        let pack = h.read(&ka).unwrap();
+        assert!(pack.contains("Bạn không sửa file dự án"), "{pack}");
+        assert!(h.read(&kb).unwrap().contains("Người được ghi file: bạn"));
     }
 
     #[tokio::test]

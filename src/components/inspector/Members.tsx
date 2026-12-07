@@ -30,6 +30,7 @@ export default function Members(props: { code: string; members: Member[]; env: E
   const ROLES = roles.map((r) => r.name);
   const [error, setError] = useState<string | null>(null);
   const agents = props.members.filter((m) => m.app !== "secretary");
+  const writer = agents.find((m) => m.writer);
   const branchOf = (id: number) => props.env?.members.find((m) => m.id === id)?.branch;
 
   async function run(f: () => Promise<unknown>) {
@@ -47,6 +48,14 @@ export default function Members(props: { code: string; members: Member[]; env: E
       <div className="dialog" style={{ maxWidth: 560 }} role="dialog" aria-labelledby="mt" onClick={(e) => e.stopPropagation()}>
         <div className="row"><h2 id="mt">Members</h2><button className="btn icon-btn" aria-label="Close" onClick={props.onClose}>{Icon.x()}</button></div>
         {agents.length === 0 && <p className="muted">No agents yet. Use Add agent to invite one.</p>}
+        {agents.length > 0 && (
+          <p className="small muted" style={{ margin: 0 }}>
+            {writer
+              ? <>Only <b>{writer.label}</b> edits project files; others read and propose (they can still write in .strix/).{" "}
+                  <button className="btn" style={{ padding: "2px 8px" }} onClick={() => void run(() => hub.setWriter(props.code, null))}>Let everyone edit</button></>
+              : "Every agent can edit files. Pick one writer with the pencil button to keep edits in one place."}
+          </p>
+        )}
         <ul className="list">
           {agents.map((m) => (
             <li key={m.id} className="row" style={{ alignItems: "flex-start", gap: 12 }}>
@@ -70,6 +79,10 @@ export default function Members(props: { code: string; members: Member[]; env: E
                 {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
                 <option value="__observer">Observer</option>
               </select>
+              <button className={m.writer ? "pri icon-btn" : "btn icon-btn"} aria-pressed={m.writer}
+                title={m.writer ? "Only this agent edits files" : "Make the only agent that edits files"}
+                aria-label={m.writer ? `${m.label} is the writer` : `Make ${m.label} the writer`}
+                onClick={() => void run(() => hub.setWriter(props.code, m.writer ? null : m.id))}>{Icon.edit(18)}</button>
               {m.launched ? (
                 <button className="btn icon-btn" title="Restart with a fresh session" aria-label={`Restart ${m.label}`}
                   onClick={() => void run(() => hub.restart(m.id))}>{Icon.refresh(18)}</button>
