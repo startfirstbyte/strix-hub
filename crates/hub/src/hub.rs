@@ -71,6 +71,8 @@ pub struct Hub {
     pub(crate) prompt_waiters: Mutex<HashMap<i64, (i64, crate::permissions::PromptWaiter)>>,
     /// Thẻ quyền đã được duyệt thẳng cho lượt đang chờ: sau lượt không cần tin gọi lại.
     pub(crate) answered_in_turn: Mutex<std::collections::HashSet<i64>>,
+    /// Canh RAM trống: thiếu thì không mở lượt mới (xem `memguard.rs`).
+    pub(crate) memory: Mutex<crate::memguard::MemoryGuard>,
 }
 
 #[derive(Debug, Clone)]
@@ -171,6 +173,7 @@ impl Hub {
             resumed_at: Mutex::new(HashMap::new()),
             prompt_waiters: Mutex::new(HashMap::new()),
             answered_in_turn: Mutex::new(Default::default()),
+            memory: Mutex::new(crate::memguard::MemoryGuard::off()),
         }
     }
 

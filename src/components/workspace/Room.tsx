@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { hub, type Attachment, type Env, type Handoff, type Member, type RoomInfo } from "../../lib/api";
+import { hub, type Attachment, type Env, type Handoff, type Member, type MemoryPause, type RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { usePoll } from "../../stores/poll";
 import Chat from "./Chat";
@@ -27,11 +27,12 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const [dialog, setDialog] = useState<null | "members" | "invite">(null);
   const [file, setFile] = useState<Attachment | null>(null);
 
-  const room = usePoll<{ room: RoomInfo; members: Member[]; handoffs: Handoff[] }>(() => hub.room(code), 3000, [code]);
+  const room = usePoll<{ room: RoomInfo; members: Member[]; handoffs: Handoff[]; memory_pause?: MemoryPause | null }>(() => hub.room(code), 3000, [code]);
   const env = usePoll<Env>(() => hub.env(code), 8000, [code]);
   const files = usePoll<Attachment[]>(() => hub.files(code), 5000, [code]);
 
   const info = room.data?.room;
+  const lowMemory = room.data?.memory_pause;
   const agents = (room.data?.members ?? []).filter((m) => m.app !== "secretary");
   const hasSecretary = (room.data?.members ?? []).some((m) => m.app === "secretary");
   const dot = prDot(env.data);
@@ -82,6 +83,11 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
             )}
           </div>
         </header>
+        {lowMemory && (
+          <div className="strip small" role="status" style={{ margin: "0 32px 8px" }}>
+            Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
+          </div>
+        )}
         <div className="tabs" role="tablist">
           <button className="tab" role="tab" aria-selected={tab === "chat"} onClick={() => setTab("chat")}>Chat</button>
           <button className="tab" role="tab" aria-selected={tab === "memo"} onClick={() => setTab("memo")}>Memo</button>

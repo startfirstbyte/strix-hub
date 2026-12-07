@@ -9,6 +9,7 @@ pub mod files;
 pub mod git;
 pub mod hub;
 pub mod mcp;
+pub mod memguard;
 pub mod permissions;
 pub mod proctree;
 pub mod runner;
@@ -144,6 +145,8 @@ fn start_background(
 ) -> Result<()> {
     // Trí nhớ dự án có thể đã đổi trước khi Hub biết ghi `.strix/context.md`.
     hub.sync_all_project_contexts();
+    // Đặt trước các vòng chạy: thiếu RAM thì chúng không mở lượt mới.
+    hub.guard_memory(memguard::MemoryGuard::from_env());
     tokio::spawn(runner::presence_loop(hub.clone(), ct.clone()));
     tokio::spawn(watch::watch_loop(
         hub.clone(),
