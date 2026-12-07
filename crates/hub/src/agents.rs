@@ -1362,7 +1362,10 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 let mark = hub.inbox_mark(id).unwrap_or(0);
                 let rules_before = hub.max_rule_id().unwrap_or(i64::MAX);
                 hub.load_turn_rules(&mut job);
+                let stopped = cancel.clone();
                 let result = run_agent_turn(&hub, &eng, &job, cancel).await;
+                // Bị dừng (Restart, xoá khỏi phòng): không phải lỗi đánh thức, không lùi lượt sau.
+                let stopped = stopped.is_cancelled();
                 // Tiến trình đã thoát: không còn ai nhận câu trả lời quyền giữa lượt.
                 hub.drop_prompt_waits(id);
                 if result.is_ok() {
@@ -1374,10 +1377,10 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                     tracing::warn!("{}: {e}", job.label);
                 }
                 hub.agent_runs.lock().expect("agent runs").remove(&id);
-                let ok = result.is_ok();
-                let err = result.as_ref().err().map(|e| e.to_string());
+                let ok = result.is_ok() || stopped;
+                let err = result.as_ref().err().filter(|_| !stopped).map(|e| e.to_string());
                 let _ = hub.finish_agent_turn(id, err.as_deref());
-                if let Err(e) = result {
+                if let Some(e) = err {
                     tracing::warn!("{}: {e}", job.label);
                     let _ = hub.agent_event(id, &format!("{} chưa chạy được: {e}", job.label));
                 }
