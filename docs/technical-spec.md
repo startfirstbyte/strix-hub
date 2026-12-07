@@ -43,14 +43,14 @@ Hub lắng nghe `127.0.0.1:7777` (đổi bằng `STRIX_PORT`). Nếu cổng đã
 | `crates/hub/src/git.rs`, `files.rs`, `text.rs` | đọc git/`gh`; tệp đính kèm và canvas; tách `PR #n`, đếm token |
 | `crates/hub/src/main.rs` | lệnh `strix …` |
 | `crates/hub/tests` | `e2e.rs`, `runner.rs`, `watch.rs`, `agents.rs` |
-| `db/schema.sql`, `db/migrations` | lược đồ hiện tại (v7), migration 006, 007 |
+| `db/schema.sql`, `db/migrations` | lược đồ hiện tại (v13), migration 006 đến 013 |
 | `src-tauri` | package `strix-app`: Hub trong tiến trình, lệnh `api`, `api_file`, `setup_info`, giao thức `strixcanvas://` |
 | `src` | React: `App.tsx`, `lib/api.ts`, `stores/poll.ts`, `components/{navigator,workspace,inspector}` |
 | `docs` | tài liệu này, `decisions.md` |
 
 ## 3. Dữ liệu
 
-SQLite (rusqlite), file trong `%LOCALAPPDATA%\Strix` (đổi bằng `STRIX_HOME`). Thư mục cũ `AgentHub` được tự chuyển sang khi chạy lần đầu. Chỉ Hub ghi database. Phiên bản lược đồ hiện tại **7**; `db.rs` tự migrate từ 5 và 6.
+SQLite (rusqlite), file trong `%LOCALAPPDATA%\Strix` (đổi bằng `STRIX_HOME`). Thư mục cũ `AgentHub` được tự chuyển sang khi chạy lần đầu. Chỉ Hub ghi database. Phiên bản lược đồ hiện tại **13**; `db.rs` tự migrate từ bản 5 trở lên.
 
 Bảng: `app_connections`, `projects`, `roles`, `rooms`, `members` (có `git_branch`, `effort`), `messages` (+ `messages_fts`), `inbox`, `handoffs`, `room_notes`, `approvals`, `digests`, `project_memory` (+ `project_memory_fts`), `attachments`, `room_git`, `room_prs`, `settings`. FTS5 bỏ dấu cho tìm kiếm tiếng Việt.
 
@@ -87,13 +87,11 @@ Dùng cho giao diện (qua lệnh Tauri `api`, vì Hub từ chối request có `
 
 Mỗi lượt một tiến trình rồi thoát (lúc rảnh không tốn RAM). Một lượt được mở khi agent có tin đánh thức. Tối đa 3 lượt song song, mỗi lượt tối đa 20 phút. Sau lượt, tin có từ trước coi như đã giao. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút. Xoá agent dừng lượt đang chạy; Restart mở lại với phiên mới; Resume chạy tiếp phiên cũ ngay, không đợi hết thời gian chờ.
 
-**Claude:** `claude -p --output-format json --model <m> --effort <low|medium|high|xhigh|max>`, `--session-id` ở lượt đầu, `--resume` ở lượt sau, `--strict-mcp-config --mcp-config`, `--allowedTools mcp__strix`, `--permission-mode acceptEdits` (phòng Duyệt) hoặc `auto` (phòng Tự động).
+**Claude:** `claude -p --output-format json --model <m> --effort <low|medium|high|xhigh|max>`, `--session-id` ở lượt đầu, `--resume` ở lượt sau, `--strict-mcp-config --mcp-config`, `--allowedTools mcp__strix`, `--permission-mode acceptEdits` (phòng Duyệt) hoặc `auto` (phòng Tự động); không phải người ghi file ở phòng Duyệt thì `default`. `--permission-prompt-tool mcp__strix__hub_permission` để hỏi quyền giữa lượt.
 
-**Gemini qua Antigravity:** `agy -p <lời nhắc> --output-format json --mode accept-edits --print-timeout <s> --model <m> --effort <low|medium|high> --conversation <id>`. Kết quả là JSON có `conversation_id`, `status`, `response`, `error`. Danh sách model lấy từ `agy models`. Khi khởi động, Strix sửa hai file của Antigravity (giữ `.strix-bak` lần đầu, bỏ qua nếu file không phải JSON thuần): thêm máy chủ `strix` vào `~/.gemini/config/mcp_config.json` và quy tắc `mcp(strix/*)` vào `permissions.allow` của `~/.gemini/antigravity-cli/settings.json`.
+**Gemini qua Antigravity:** `agy -p <lời nhắc> --output-format json --mode accept-edits --print-timeout <s> --model <m> --effort <low|medium|high|xhigh|max> --conversation <id>` (phòng Tự động thêm `--dangerously-skip-permissions`). Kết quả là JSON có `conversation_id`, `status`, `response`, `error`. Danh sách model lấy từ `agy models`. Khi khởi động, Strix sửa hai file của Antigravity (giữ `.strix-bak` lần đầu, bỏ qua nếu file không phải JSON thuần): thêm máy chủ `strix` vào `~/.gemini/config/mcp_config.json` và quy tắc `mcp(strix/*)` vào `permissions.allow` của `~/.gemini/antigravity-cli/settings.json`.
 
-**Dự phòng:** máy không có `agy` thì dùng `gemini -p --output-format stream-json --approval-mode auto_edit`, cấu hình MCP trong `GEMINI_CLI_SYSTEM_DEFAULTS_PATH`. Nhánh này chưa truyền effort.
-
-Tìm lệnh: `STRIX_AGY_CMD`, `STRIX_GEMINI_CMD`, rồi PATH, `%LOCALAPPDATA%\Antigravity`, `~/.local/bin`.
+Tìm lệnh: `STRIX_AGY_CMD`, rồi PATH, `%LOCALAPPDATA%\Antigravity`, `~/.local/bin`.
 
 ## 7. Thư ký (`runner.rs`)
 
@@ -121,7 +119,7 @@ Phiên nghe quá 2 phút không gọi Hub bị đánh dấu mất kết nối (g
 - Hub chỉ nghe `127.0.0.1`.
 - Nội dung do agent viết (HTML, markdown) chỉ hiển thị trong iframe sandbox.
 - Strix không giữ mật khẩu hay token GitHub/Claude; dùng đăng nhập sẵn của `claude`, `agy`, `gh`.
-- Không dùng `--dangerously-skip-permissions`.
+- `--dangerously-skip-permissions` chỉ dùng cho agent Antigravity ở phòng Tự động.
 
 ## 11. CLI `strix`
 
@@ -147,25 +145,25 @@ cargo clippy --all-targets # sạch
 npm run build              # tsc --noEmit && vite build
 ```
 
-Biến môi trường: `STRIX_PORT`, `STRIX_HOME`, `STRIX_SECRETARY`, `STRIX_SECRETARY_CMD`, `STRIX_AGY_CMD`, `STRIX_GEMINI_CMD`, `STRIX_GIT`, `STRIX_GH`.
+Biến môi trường: `STRIX_PORT`, `STRIX_HOME`, `STRIX_SECRETARY`, `STRIX_SECRETARY_CMD`, `STRIX_AGY_CMD`, `STRIX_GIT`, `STRIX_GH`, `STRIX_SESSION_TOKENS`, `STRIX_MEM_LIMIT_MB`, `STRIX_MEM_MIN_FREE_PCT`.
 
 Test dùng CLI giả (claude/agy giả) nên chạy không cần đăng nhập thật.
 
 ## 14. Trạng thái và việc còn lại
 
-Đã có: Hub, MCP, SQLite, CLI, thư ký, tệp đính kèm, canvas, git/PR, app Tauri, agent Claude và Gemini do Strix mở, màn Roles, popup thêm agent, tham gia bằng vai.
+Đã có: Hub, MCP, SQLite, CLI, thư ký, tệp đính kèm, canvas, git/PR, app Tauri, agent Claude và Gemini do Strix mở, màn Roles và thư viện vai, popup thêm agent, tham gia bằng vai, duyệt quyền, một người ghi file mỗi phòng, thư ký nối lại agent theo yêu cầu và Resume phiên cũ, mở phiên mới khi phiên quá lớn, Job Object và canh RAM trên Windows, xuất trí nhớ ra `.strix/context.md`, dọn inbox đã giao sau 14 ngày và yêu cầu quyền sau 90 ngày, ghim phòng, Gần đây và Dự án ở menu trái, nút Run trên canvas.
 
 Chưa kiểm chứng:
-- Claude và `agy` thật trên Windows chưa được chạy thử. `agy -p` có báo lỗi treo khi không có terminal (google-antigravity/antigravity-cli#318); nếu agent Gemini hết hạn lượt mà không trả lời thì cần chạy `agy` qua ConPTY.
+- Claude và `agy` thật trên Windows mới thử một phần (xem [`decisions.md`](decisions.md)); lượt `agy` dài chưa thử.
 - File exe Windows chưa build được trong môi trường phát triển Linux; người dùng build trên máy Windows.
 
 Chưa làm:
-- Job Object trên Windows (trần RAM mỗi tiến trình, tắt Hub thì tắt hết tiến trình con) và tạm dừng đánh thức khi RAM trống dưới khoảng 15%.
-- Phiên quá lớn thì mở phiên mới với gói bối cảnh thay vì `--resume`.
-- Thư ký tự nối lại hoặc thay phiên agent mất kết nối; mở lại phiên cũ.
-- Trạng thái trên menu trái, prototype Play trong thiết kế.
-- Xuất trí nhớ dự án ra `.strix/context.md`; dọn yêu cầu quyền sau 90 ngày và log sau 14 ngày.
-- Ép quy tắc "mỗi phòng một người ghi file" (hiện chỉ lưu).
-- Ép quy ước `.strix/canvas/` (có thể thêm công cụ `hub_design_save`).
-- Effort cho nhánh dự phòng `gemini` cũ; thư ký bằng Gemini hoặc API key.
-- Ký số bộ cài.
+- Hub tự ghi cấu hình MCP cho Claude Code, hiện chỉ in lệnh (#27).
+- Thư ký bằng Gemini hoặc API key (#24).
+- Ký số bộ cài (#29).
+- Chế độ Tự động chưa ép danh sách thao tác nguy hiểm của Strix.
+- Đọc `denied_actions` trong kết quả của `agy`.
+- Trạng thái trên menu trái (hiện chỉ có số yêu cầu quyền đang chờ).
+- Ép quy ước `.strix/canvas/` (có thể thêm công cụ `hub_design_save`); comment canvas chưa kèm selector.
+- Ghi log Hub ra file (log chỉ ra stdout).
+- Sự kiện Tauri (giao diện vẫn hỏi lại định kỳ).
