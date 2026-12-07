@@ -13,7 +13,7 @@ Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mụ
 | Memo: "You accepted", trí nhớ đề xuất, Files | Xong (chưa thấy mục riêng "trao đổi giữa agent") | Memo.tsx |
 | Thẻ file trong Chat, xem markdown Preview/Source, ảnh có zoom | Xong | Chat.tsx:128, inspector/FileViewer.tsx |
 | Canvas bảng bên phải, thu chat, nút mở trên header, phóng to, đóng | Xong | Room.tsx:47,66,93; Canvas.tsx |
-| Thanh canvas: chọn page, All/One, mở thư mục, Select/Pan/Comment, Shift+1, Ask Designer, zoom | Xong; **thiếu nút "chạy thử" riêng** (Select đóng vai trò dùng thử) | Canvas.tsx:89-186 |
+| Thanh canvas: chọn page, All/One, mở thư mục, Select/Pan/Comment, Shift+1, Ask Designer, zoom | Xong; nút "chạy thử" riêng (Run/Stop) trên thanh canvas, Select chỉ chọn artboard cho Run (#26) | Canvas.tsx |
 | Nút nhánh có chấm màu PR, popover Environment (thư mục, nhánh, Instructions, Memory, Secretary, Context, Agents, Changes, gắn PR tay) | Xong | Room.tsx:15-64, inspector/EnvPopover.tsx |
 | Iframe artboard `sandbox="allow-scripts"` | Xong | Canvas.tsx:141 |
 
@@ -21,7 +21,7 @@ Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mụ
 
 | Tính năng | Thiếu gì | File |
 |---|---|---|
-| Ô tạo phòng: menu thư mục "tìm, gần đây, mở thư mục" | Có gần đây (localStorage) và mở thư mục; **không có tìm** | workspace/Lobby.tsx |
+| Ô tạo phòng: menu thư mục "tìm, gần đây, mở thư mục" | Có đủ (#26): ô tìm lọc thư mục gần đây (localStorage, tối đa 6) theo tên hoặc đường dẫn, và mở thư mục | workspace/Lobby.tsx |
 | Giao diện ↔ Hub bằng lệnh và sự kiện Tauri | Chỉ có lệnh `api`; **không có sự kiện**, UI poll 2–8 s (docs đã ghi rõ) | src-tauri/src/lib.rs, src/stores/poll.ts |
 | Hub ghi cấu hình MCP của app | Antigravity tự ghi; Claude Code chỉ **in lệnh** qua `strix setup` / màn Connections | agents.rs:261, Connections.tsx |
 | Chế độ Duyệt/Tự động | Chỉ duyệt **giao việc**; **chưa có danh sách thao tác nguy hiểm** và dải duyệt cho nó | hub.rs (handoff) |
