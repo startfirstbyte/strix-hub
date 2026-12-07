@@ -20,6 +20,8 @@ const MAX_LISTED: i64 = 200;
 /// Duyệt một thẻ mà agent còn thẻ khác đang chờ: lượt kế lùi chừng này giây, để các lần duyệt
 /// liền nhau gom vào một lượt có đủ quy tắc.
 pub const PERMISSION_SETTLE_SECS: i64 = 5;
+/// Claude Code hỏi quyền giữa lượt: giữ lần hỏi tối đa chừng này rồi trả từ chối (thẻ vẫn mở).
+pub const PERMISSION_PROMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// Lệnh hiển thị dài hơn mức này (ký tự) thì cắt.
 const MAX_COMMAND_CHARS: usize = 2000;
 /// Tham số công cụ lưu tối đa chừng này byte.
@@ -929,6 +931,17 @@ pub(crate) fn pending_count(conn: &Connection, room_id: i64) -> Result<i64> {
     )?)
 }
 
+/// Câu trả lời cho một lần Claude Code hỏi quyền giữa lượt (`--permission-prompt-tool`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptOutcome {
+    Allow,
+    /// Lời nhắn trả cho Claude Code.
+    Deny(String),
+}
+
+/// Nơi `decide_permission` gửi quyết định cho lượt đang chờ một thẻ quyền.
+pub(crate) type PromptWaiter = tokio::sync::watch::Sender<Option<PromptOutcome>>;
+
 /// Ghi một dòng sự kiện vào phòng và để nó đánh thức riêng một thành viên.
 fn notify_member(conn: &Connection, room_id: i64, member_id: i64, body: &str) -> Result<()> {
     let msg = insert_event(conn, room_id, body)?;
@@ -971,6 +984,17 @@ impl Hub {
     /// cụ và lệnh còn chờ duyệt) bị bỏ qua. Mỗi yêu cầu mới có một dòng sự kiện ngắn
     /// trong phòng; không đánh thức agent nào. Trả id các yêu cầu mới tạo.
     pub fn add_permission_requests(&self, member_id: i64, denials: &[Denial]) -> Result<Vec<i64>> {
+        Ok(self
+            .add_requests(member_id, denials)?
+            .into_iter()
+            .filter(|(_, new)| *new)
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    /// Như `add_permission_requests`, nhưng trả cả thẻ đang chờ đã gom lần bị chặn này
+    /// (trùng lệnh hoặc cùng quy tắc): `(id thẻ, có phải thẻ mới)`, theo thứ tự `denials`.
+    fn add_requests(&self, member_id: i64, denials: &[Denial]) -> Result<Vec<(i64, bool)>> {
         if denials.is_empty() {
             return Ok(vec![]);
         }
@@ -996,14 +1020,18 @@ impl Hub {
                 .chars()
                 .take(MAX_COMMAND_CHARS)
                 .collect();
-            let dup: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM permission_requests
-                 WHERE member_id=?1 AND tool_name=?2 AND command=?3 AND status='pending'
-                   AND created_at >= unixepoch() - ?4)",
-                params![member_id, tool, command, REQUEST_TTL_SECS],
-                |r| r.get(0),
-            )?;
-            if dup {
+            let dup: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM permission_requests
+                     WHERE member_id=?1 AND tool_name=?2 AND command=?3 AND status='pending'
+                       AND created_at >= unixepoch() - ?4
+                     ORDER BY id LIMIT 1",
+                    params![member_id, tool, command, REQUEST_TTL_SECS],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = dup {
+                ids.push((id, false));
                 continue;
             }
             let mut rules = suggest_rules(tool, &d.input);
@@ -1051,6 +1079,7 @@ impl Hub {
                             params![command, input_json, id],
                         )?;
                     }
+                    ids.push((id, false));
                     continue;
                 }
             }
@@ -1059,7 +1088,7 @@ impl Hub {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![m.room_id, member_id, provider, tool, input_json, command, rule, dangerous as i64],
             )?;
-            ids.push(tx.last_insert_rowid());
+            ids.push((tx.last_insert_rowid(), true));
             insert_event(
                 &tx,
                 m.room_id,
@@ -1111,6 +1140,100 @@ impl Hub {
                     .into(),
             ),
         }
+    }
+
+    /// Lấy nơi chờ của thẻ `id` nếu còn lượt đang chờ nó. Đã lấy thì lần chờ đó không tự
+    /// hết hạn được nữa mà chờ quyết định này.
+    fn claim_prompt_waiter(&self, id: i64) -> Option<PromptWaiter> {
+        let mut waiters = self.prompt_waiters.lock().expect("prompt_waiters");
+        match waiters.remove(&id) {
+            Some(tx) if tx.receiver_count() > 0 => Some(tx),
+            _ => None,
+        }
+    }
+
+    /// Công cụ MCP `hub_permission`: Claude Code gọi giữa lượt (`--permission-prompt-tool`)
+    /// khi một công cụ cần quyền. Quy tắc Always đã có bao phủ thì cho luôn; không thì ghi
+    /// (hoặc gom vào) thẻ quyền và giữ lần gọi tới khi người dùng bấm, tối đa `wait`. Quá
+    /// hạn thì từ chối, thẻ vẫn mở: người dùng duyệt sau thì Hub đánh thức agent như giai
+    /// đoạn 1.
+    pub async fn ask_permission_in_turn(
+        &self,
+        key: &str,
+        tool: &str,
+        input: &Value,
+        wait: std::time::Duration,
+    ) -> Result<PromptOutcome> {
+        let m = self.member(key)?;
+        if provider_of(&m.app) != "claude_code" {
+            bail!("chỉ agent Claude Code do Strix mở mới hỏi quyền qua hub_permission");
+        }
+        let tool = tool.trim();
+        if tool.is_empty() {
+            bail!("thiếu tool_name");
+        }
+        let command = command_of(tool, input);
+        if !is_dangerous(tool, &command) {
+            let allowed: Vec<String> = self
+                .conn()
+                .prepare(
+                    "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
+                     WHERE rm.id = ?1 AND pr.provider = 'claude_code' AND pr.scope = 'always'",
+                )?
+                .query_map([m.room_id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let rules = suggest_rules(tool, input);
+            if !rules.is_empty() && rules.iter().all(|r| rule_covered(&allowed, r)) {
+                return Ok(PromptOutcome::Allow);
+            }
+        }
+        let denial = Denial {
+            tool_name: tool.to_string(),
+            input: input.clone(),
+        };
+        let Some(&(id, _)) = self.add_requests(m.id, &[denial])?.first() else {
+            bail!("không ghi được yêu cầu quyền");
+        };
+        let mut rx = {
+            let mut waiters = self.prompt_waiters.lock().expect("prompt_waiters");
+            waiters
+                .entry(id)
+                .or_insert_with(|| tokio::sync::watch::channel(None).0)
+                .subscribe()
+        };
+        let got = tokio::time::timeout(wait, rx.wait_for(Option::is_some))
+            .await
+            .map(|r| r.map(|v| v.clone()));
+        if let Ok(Ok(Some(v))) = got {
+            return Ok(v);
+        }
+        let fallback = PromptOutcome::Deny(format!(
+            "Người dùng chưa duyệt yêu cầu quyền #{id} trong {} phút; yêu cầu vẫn mở. Đừng thử lại lệnh này: gọi hub_status(done) rồi dừng lượt, Strix sẽ gọi bạn lại khi người dùng duyệt.",
+            wait.as_secs().div_ceil(60)
+        ));
+        if got.is_ok() {
+            // Quyết định đã nhận lần chờ này nhưng không gửi được (lỗi khi ghi): xử như quá hạn.
+            return Ok(fallback);
+        }
+        // Quá hạn. Nếu chưa ai lấy nơi chờ thì bỏ nó (khi không còn lần chờ nào khác), để
+        // quyết định sau này đi đường giai đoạn 1; đã bị lấy thì quyết định sắp tới, chờ nốt.
+        let claimed = {
+            let mut waiters = self.prompt_waiters.lock().expect("prompt_waiters");
+            match waiters.get(&id) {
+                Some(tx) => {
+                    if tx.receiver_count() <= 1 {
+                        waiters.remove(&id);
+                    }
+                    false
+                }
+                None => true,
+            }
+        };
+        if claimed && let Ok(v) = rx.wait_for(Option::is_some).await {
+            let v = v.clone();
+            return Ok(v.expect("đã có quyết định"));
+        }
+        Ok(fallback)
     }
 
     /// Các yêu cầu quyền của phòng, id tăng dần (tối đa 200 gần nhất). Yêu cầu chờ quá
@@ -1223,6 +1346,9 @@ impl Hub {
             bail!("quyết định phải là once, always hoặc deny");
         }
         let note = note.map(str::trim).filter(|n| !n.is_empty());
+        // Claude Code đang chờ câu trả lời giữa lượt (`ask_permission_in_turn`): trả thẳng cho
+        // lượt đó, không đánh thức agent gọi lượt mới.
+        let mut answer: Option<(PromptWaiter, PromptOutcome)> = None;
         let member = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
@@ -1273,7 +1399,16 @@ impl Hub {
                     Some(n) => format!("Người dùng từ chối quyền `{what}`: {n}"),
                     None => format!("Người dùng từ chối quyền `{what}`."),
                 };
-                notify_member(&tx, r.room_id, r.member_id, &body)?;
+                if let Some(w) = self.claim_prompt_waiter(id) {
+                    insert_event(&tx, r.room_id, &body)?;
+                    let reason = match note {
+                        Some(n) => format!("Người dùng từ chối: {n}"),
+                        None => "Người dùng từ chối quyền này.".into(),
+                    };
+                    answer = Some((w, PromptOutcome::Deny(reason)));
+                } else {
+                    notify_member(&tx, r.room_id, r.member_id, &body)?;
+                }
             } else {
                 // Nhiều quy tắc (lệnh ghép đã tách) nằm trên nhiều dòng; người dùng bỏ chọn
                 // hoặc sửa được từng cái.
@@ -1357,15 +1492,34 @@ impl Hub {
                     "UPDATE permission_requests SET status=?2, rule=?3, decided_note=?4, decided_at=unixepoch() WHERE id=?1",
                     params![id, if once { "approved_once" } else { "approved_always" }, rules.join("\n"), note],
                 )?;
-                notify_member(
-                    &tx,
-                    r.room_id,
-                    r.member_id,
-                    &format!(
-                        "Đã cấp quyền `{}`, chạy lại bước bị chặn. Quyền chỉ có hiệu lực ở lượt bắt đầu sau lúc cấp: nếu bạn thấy tin này giữa một lượt đang chạy (không phải lúc hub_read đầu lượt), đừng thử lại ngay mà gọi hub_status(done) rồi dừng; Strix sẽ gọi bạn lại.",
-                        rules_text(&stored)
-                    ),
-                )?;
+                if let Some(w) = self.claim_prompt_waiter(id) {
+                    // Lần chạy đang chờ dùng luôn quyền một lần này; quyền Always thì lượt
+                    // sau mang theo như thường, không cần tin gọi lại.
+                    tx.execute(
+                        "UPDATE permission_rules SET used=1 WHERE created_from_request=?1 AND scope='once'",
+                        [id],
+                    )?;
+                    insert_event(
+                        &tx,
+                        r.room_id,
+                        &format!("Đã cấp quyền `{}` ngay trong lượt đang chạy.", rules_text(&stored)),
+                    )?;
+                    self.answered_in_turn
+                        .lock()
+                        .expect("answered_in_turn")
+                        .insert(id);
+                    answer = Some((w, PromptOutcome::Allow));
+                } else {
+                    notify_member(
+                        &tx,
+                        r.room_id,
+                        r.member_id,
+                        &format!(
+                            "Đã cấp quyền `{}`, chạy lại bước bị chặn. Quyền chỉ có hiệu lực ở lượt bắt đầu sau lúc cấp: nếu bạn thấy tin này giữa một lượt đang chạy (không phải lúc hub_read đầu lượt), đừng thử lại ngay mà gọi hub_status(done) rồi dừng; Strix sẽ gọi bạn lại.",
+                            rules_text(&stored)
+                        ),
+                    )?;
+                }
             }
             // Còn thẻ khác của agent này đang chờ: lùi lượt kế một chút để người dùng duyệt nốt,
             // lượt đó nhận đủ quy tắc. Hết thẻ thì bỏ lùi, chạy ngay.
@@ -1389,7 +1543,12 @@ impl Hub {
             tx.commit()?;
             r.member_id
         };
-        self.wake(&[member]);
+        match answer {
+            Some((w, outcome)) => {
+                let _ = w.send(Some(outcome));
+            }
+            None => self.wake(&[member]),
+        }
         Ok(())
     }
 
@@ -1493,18 +1652,27 @@ impl Hub {
     /// đánh thức chưa giao thì lượt sau đã có, không gửi thêm. Trả true nếu đã gửi.
     pub fn notify_rules_granted_mid_turn(&self, member_id: i64, after: i64, loaded: &[i64]) -> Result<bool> {
         let conn = self.conn();
-        let missed: Vec<String> = conn
+        let rows: Vec<(i64, String, i64)> = conn
             .prepare(
-                "SELECT pr.id, pr.rule FROM permission_rules pr
+                "SELECT pr.id, pr.rule, q.id FROM permission_rules pr
                  JOIN permission_requests q ON q.id = pr.created_from_request
                  WHERE q.member_id = ?1 AND pr.id > ?2 AND (pr.scope = 'always' OR pr.used = 0)
                  ORDER BY pr.id",
             )?
-            .query_map(params![member_id, after], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+            .query_map(params![member_id, after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        // Quyền đã trả thẳng cho lượt đang chờ (duyệt trong lượt) thì lượt đó đã dùng rồi.
+        let in_turn: Vec<i64> = {
+            let mut answered = self.answered_in_turn.lock().expect("answered_in_turn");
+            rows.iter()
+                .map(|(_, _, q)| *q)
+                .filter(|q| answered.remove(q))
+                .collect()
+        };
+        let missed: Vec<String> = rows
             .into_iter()
-            .filter(|(id, _)| !loaded.contains(id))
-            .map(|(_, rule)| rule)
+            .filter(|(id, _, q)| !loaded.contains(id) && !in_turn.contains(q))
+            .map(|(_, rule, _)| rule)
             .collect();
         if missed.is_empty() {
             return Ok(false);
@@ -2853,5 +3021,134 @@ mod tests {
         let id = h.add_permission_requests(a, &[bash("npx tsc")]).unwrap()[0];
         assert!(h.decide_permission(id, "once", None, None).is_err());
         h.decide_permission(id, "deny", None, None).unwrap();
+    }
+
+    fn wake_count(h: &Hub, member: i64) -> i64 {
+        h.conn()
+            .query_row(
+                "SELECT count(*) FROM inbox WHERE member_id=?1 AND wake=1 AND delivered_at IS NULL",
+                [member],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Chờ thẻ quyền đang chờ của agent xuất hiện (lần hỏi giữa lượt chạy ở task khác).
+    async fn pending_card(h: &Hub, member: i64) -> i64 {
+        for _ in 0..200 {
+            let id: Option<i64> = h
+                .conn()
+                .query_row(
+                    "SELECT id FROM permission_requests WHERE member_id=?1 AND status='pending'",
+                    [member],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap();
+            if let Some(id) = id {
+                return id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("không thấy thẻ quyền");
+    }
+
+    fn ask(
+        h: &std::sync::Arc<Hub>,
+        key: &str,
+        cmd: &str,
+        wait_ms: u64,
+    ) -> tokio::task::JoinHandle<PromptOutcome> {
+        let (h, key, cmd) = (h.clone(), key.to_string(), cmd.to_string());
+        tokio::spawn(async move {
+            h.ask_permission_in_turn(
+                &key,
+                "Bash",
+                &json!({"command": cmd}),
+                std::time::Duration::from_millis(wait_ms),
+            )
+            .await
+            .unwrap()
+        })
+    }
+
+    #[tokio::test]
+    async fn in_turn_approval_answers_the_waiting_call_without_a_new_turn() {
+        let (h, _code, a, _) = setup();
+        let h = std::sync::Arc::new(h);
+        let key = key_of(&h, a);
+        let before = h.max_rule_id().unwrap();
+        let wakes = wake_count(&h, a);
+
+        // Một lần: lần hỏi đang chờ được cho phép, quy tắc dùng luôn, không gọi lượt mới.
+        let call = ask(&h, &key, "npx tsc --noEmit", 10_000);
+        let id = pending_card(&h, a).await;
+        h.decide_permission(id, "once", None, None).unwrap();
+        assert_eq!(call.await.unwrap(), PromptOutcome::Allow);
+        assert_eq!(status_of(&h, id), "approved_once");
+        assert_eq!(wake_count(&h, a), wakes);
+        assert!(h.turn_rules(a).unwrap().is_empty(), "quyền một lần đã dùng");
+
+        // Always: cũng trả thẳng; lượt sau mang quy tắc theo như thường.
+        let call = ask(&h, &key, "cargo fmt --check", 10_000);
+        let id = pending_card(&h, a).await;
+        h.decide_permission(id, "always", None, None).unwrap();
+        assert_eq!(call.await.unwrap(), PromptOutcome::Allow);
+        assert_eq!(wake_count(&h, a), wakes);
+        assert_eq!(h.turn_rules(a).unwrap().len(), 1);
+        // Sau lượt: không có tin "được cấp lúc lượt trước đang chạy".
+        assert!(!h.notify_rules_granted_mid_turn(a, before, &[]).unwrap());
+
+        // Quy tắc Always đã có bao phủ: cho luôn, không tạo thẻ.
+        let n = h.conn().query_row("SELECT count(*) FROM permission_requests", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(ask(&h, &key, "cargo fmt --check", 10).await.unwrap(), PromptOutcome::Allow);
+        let n2 = h.conn().query_row("SELECT count(*) FROM permission_requests", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(n, n2);
+    }
+
+    #[tokio::test]
+    async fn in_turn_denial_returns_the_note() {
+        let (h, _code, a, _) = setup();
+        let h = std::sync::Arc::new(h);
+        let key = key_of(&h, a);
+        let wakes = wake_count(&h, a);
+        let call = ask(&h, &key, "npm publish", 10_000);
+        let id = pending_card(&h, a).await;
+        h.decide_permission(id, "deny", None, Some("chưa phát hành")).unwrap();
+        match call.await.unwrap() {
+            PromptOutcome::Deny(m) => assert!(m.contains("chưa phát hành"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(wake_count(&h, a), wakes);
+    }
+
+    #[tokio::test]
+    async fn unanswered_prompt_falls_back_to_waking_the_agent_later() {
+        let (h, _code, a, _) = setup();
+        let h = std::sync::Arc::new(h);
+        let key = key_of(&h, a);
+        let wakes = wake_count(&h, a);
+        let out = ask(&h, &key, "npx tsc --noEmit", 50).await.unwrap();
+        let id = pending_card(&h, a).await;
+        match out {
+            PromptOutcome::Deny(m) => assert!(m.contains(&format!("#{id}")) && m.contains("hub_status(done)"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(h.prompt_waiters.lock().unwrap().is_empty());
+        // Người dùng duyệt sau: như giai đoạn 1, Hub đánh thức agent cho lượt mới.
+        h.decide_permission(id, "always", None, None).unwrap();
+        assert_eq!(wake_count(&h, a), wakes + 1);
+        assert_eq!(h.turn_rules(a).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_claude_agents_ask_in_turn() {
+        let h = hub();
+        let room = h.create_room("Q", "thử", Some("C:/code/q"), "review").unwrap();
+        let (key, _) = join(&h, &room.code, "antigravity", "Coder");
+        let r = h
+            .ask_permission_in_turn(&key, "Bash", &json!({"command": "ls"}), std::time::Duration::from_millis(10))
+            .await;
+        assert!(r.is_err());
     }
 }
