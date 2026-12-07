@@ -52,6 +52,14 @@ export interface CliInfo {
   models: string[];
 }
 
+export interface LibraryRole {
+  id: string;
+  name: string;
+  summary: string;
+  instructions: string;
+  added: boolean;
+}
+
 export interface Role {
   id: number;
   name: string;
@@ -295,6 +303,8 @@ export const hub = {
   resume: (memberId: number) => call<{ rejoin_text: string | null }>("POST", `/members/${memberId}/resume`),
   roles: () => call<Role[]>("GET", "/roles"),
   createRole: (name: string, instructions: string) => call<{ id: number }>("POST", "/roles", { name, instructions }),
+  roleLibrary: () => call<LibraryRole[]>("GET", "/roles/library"),
+  addLibraryRole: (id: string) => call<{ id: number }>("POST", "/roles/library", { id }),
   updateRole: (id: number, instructions: string) => call("POST", `/roles/${id}`, { instructions }),
   file: (id: number) =>
     invoke<{ mime: string; text: string | null; data_url: string | null }>("api_file", { path: `/files/${id}` }),
@@ -315,6 +325,11 @@ export const ROLE_COLOR: Record<string, string> = {
   Reviewer: "var(--rev)",
   Designer: "var(--rev)",
   Tester: "var(--test)",
+  Debugger: "var(--test)",
+  Security: "var(--rev)",
+  DevOps: "var(--arch)",
+  Writer: "var(--coder)",
+  Researcher: "var(--arch)",
 };
 
 export function roleColor(role: string | null | undefined): string {
