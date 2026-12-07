@@ -3523,6 +3523,10 @@ mod tests {
         let pack = h.read(&ka).unwrap();
         assert!(pack.contains("Bạn không sửa file dự án"), "{pack}");
         assert!(h.read(&kb).unwrap().contains("Người được ghi file: bạn"));
+        // Người ghi chuyển sang chỉ quan sát: bỏ người ghi, cả phòng được báo lại.
+        h.assign_role(b, None).unwrap();
+        assert!(h.read(&ka).unwrap().contains("Người được ghi file: chưa chọn"));
+        assert!(h.set_writer(&code, Some(b)).is_err());
     }
 
     #[tokio::test]

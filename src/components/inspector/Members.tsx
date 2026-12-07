@@ -51,7 +51,7 @@ export default function Members(props: { code: string; members: Member[]; env: E
         {agents.length > 0 && (
           <p className="small muted" style={{ margin: 0 }}>
             {writer
-              ? <>Only <b>{writer.label}</b> edits project files; others read and propose. An agent mid-turn switches on its next turn.{" "}
+              ? <>Only <b>{writer.label}</b> edits project files; others read and propose. Claude agents Strix launched are blocked from other edits; Antigravity agents and agents joined from a window are only told. An agent mid-turn switches on its next turn.{" "}
                   <button className="btn" style={{ padding: "2px 8px" }} onClick={() => void run(() => hub.setWriter(props.code, null))}>Let everyone edit</button></>
               : "Every agent can edit files. Pick one writer with the pencil button to keep edits in one place."}
           </p>
