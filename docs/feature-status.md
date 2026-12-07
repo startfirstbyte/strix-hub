@@ -29,6 +29,7 @@ Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mụ
 | Gom tin 20–30 s rồi đánh thức | Thư ký gom 20 s; agent gom tin của agent khác 20 s, tin người dùng/Hub chạy ngay (#16) | runner.rs:54, agents.rs `AGENT_BATCH_SECS` |
 | Trạng thái thành viên (đang làm, đang nghe, ngủ, mất kết nối, đã thoát, lỗi đánh thức) | Có đủ: agent Strix mở ngủ giữa lượt, lượt hỏng ghi `wake_error` ("Wake failed") thay vì offline (#16) | Members.tsx, agents.rs `finish_agent_turn` |
 | Ba cách xử lý mất kết nối | Thay phiên bằng lời mời, cho rời, Restart phiên mới (agent do Strix mở); **chưa "mở lại phiên cũ"** cho phiên tự mở | Members.tsx:56-62, hub.rs |
+| Thư ký nối lại / thay phiên agent mất kết nối | Có (#18), theo yêu cầu của người dùng: `hub_reconnect` mở lại agent Strix mở hoặc mở agent cùng vai thay agent cửa sổ đã mất kết nối; tự thấy thì chỉ báo trong bản tin | hub.rs `reconnect_for_user`, runner.rs |
 | Dọn dữ liệu | Dọn dòng inbox đã giao sau 14 ngày, yêu cầu quyền sau 90 ngày (lúc khởi động rồi mỗi 6 giờ); Hub chưa lưu log ra file | hub.rs `sweep_old_data`, runner.rs `presence_loop` |
 | Thư ký | Chỉ Claude Code (haiku); **chưa có Gemini/API key** | runner.rs |
 | Vai: thêm từ thư viện | Có vai mẫu, sửa và thêm vai tự viết; **chưa có thư viện vai** để chọn thêm | Roles.tsx, agents.rs:583 |
@@ -39,7 +40,6 @@ Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mụ
 |---|---|
 | Xuất trí nhớ dự án ra `.strix/context.md` | Có: ghi khi trí nhớ đổi và lúc Hub khởi động, không ghi đè file sửa tay | context.rs |
 | Phiên quá lớn → mở phiên mới với gói bối cảnh thay vì `--resume` | Không thấy đo cỡ phiên trong agents.rs |
-| Thư ký tự nối lại / thay phiên agent mất kết nối | Thư ký chỉ được chạy ngay khi có người mất kết nối (hub.rs:37), không tự thay phiên |
 | Phiên cửa sổ quá 15 phút không gọi → gợi ý đóng, chuyển sang ngủ | Không có |
 | Job Object Windows (trần RAM, tắt Hub tắt hết tiến trình con) | Không có (bước 3 còn lại) |
 | RAM trống < 15% → tạm dừng đánh thức | Không có |

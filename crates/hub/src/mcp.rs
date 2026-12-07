@@ -165,6 +165,15 @@ pub struct SetRoleReq {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ReconnectReq {
+    pub member_key: String,
+    /// Số yêu cầu của người dùng, ví dụ 12 cho r12
+    pub request_id: i64,
+    /// Số thành viên cần nối lại, lấy từ hub_members
+    pub member_id: i64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PermissionReq {
     pub member_key: String,
     /// Công cụ bị từ chối, ví dụ Bash, Edit, Write
@@ -381,6 +390,15 @@ impl HubMcp {
         out(self
             .hub
             .set_role_for_user(&r.member_key, r.request_id, r.member_id, &r.role))
+    }
+
+    #[tool(
+        description = "Chỉ thư ký: nối lại hoặc thay agent mất kết nối thay người dùng, kèm số yêu cầu của người dùng. Agent Strix mở thì mở lại với phiên mới; agent nối từ cửa sổ đã mất kết nối thì Strix mở agent cùng vai thay nó."
+    )]
+    async fn hub_reconnect(&self, Parameters(r): Parameters<ReconnectReq>) -> Result<String, String> {
+        out(self
+            .hub
+            .reconnect_for_user(&r.member_key, r.request_id, r.member_id))
     }
 }
 

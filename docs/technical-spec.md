@@ -63,7 +63,7 @@ Streamable HTTP, bản MCP 2026-07-28 (không còn phiên; request cần `_meta`
 Agent được nhận ra bằng `member_key` do `hub_join` trả về; mọi công cụ khác đều cần nó.
 
 - Agent: `hub_join`, `hub_wait` (tối đa 45 giây), `hub_read`, `hub_post`, `hub_handoff`, `hub_note`, `hub_status`, `hub_search`, `hub_remember`, `hub_forget`, `hub_members`, `hub_attach`.
-- Chỉ thư ký: `hub_requests`, `hub_answer`, `hub_assign`, `hub_set_role`, `hub_digest`.
+- Chỉ thư ký: `hub_requests`, `hub_answer`, `hub_assign`, `hub_set_role`, `hub_reconnect`, `hub_digest`.
 
 Giới hạn: tin tối đa khoảng 1.500 token; 30 lượt gửi/giờ/agent (mặc định); file đính kèm tối đa 25 MB; file canvas tối đa 5 MB. Gói bối cảnh khi vào phòng hoặc được đánh thức nằm trong ngân sách 8.000 token.
 

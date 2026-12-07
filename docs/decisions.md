@@ -111,7 +111,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Thư ký không bao giờ duyệt thao tác nguy hiểm, không duyệt đề xuất của chính mình, không cho agent rời phòng | có |
 | Tối đa 2 lượt thư ký chạy cùng lúc trên máy | có |
 | Bật tắt thư ký cho từng phòng (popover Environment, `strix secretary`). Tắt thì tin không `@` đi thẳng vào phòng | có |
-| Thư ký tự nối lại hoặc thay phiên agent mất kết nối | bước 3 |
+| Thư ký nối lại hoặc thay phiên agent mất kết nối (#18), chỉ khi người dùng yêu cầu: công cụ `hub_reconnect(request_id, member_id)`. Agent Strix mở thì mở lại với phiên mới (như nút Restart, xoá lỗi đánh thức). Agent nối từ cửa sổ đã mất kết nối thì Strix mở agent cùng app (Antigravity giữ Antigravity, còn lại là Claude), cùng vai thay nó; vai, quyền ghi file chuyển sang, phiên cũ rời phòng như khi thay bằng lời mời. Agent cửa sổ còn kết nối, thư ký, người chỉ quan sát và agent chưa có vai thì từ chối. Tự thấy agent mất kết nối hay lượt hỏng thì thư ký chỉ ghi vào mục Cần bạn của bản tin, không tự nối lại. `hub_members` ghi rõ agent Strix mở hay nối từ cửa sổ và lỗi lượt gần nhất | có |
 
 ## Tệp đính kèm
 
@@ -154,7 +154,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Trạng thái: đang làm, đang nghe, ngủ, mất kết nối, đã thoát, lỗi đánh thức. Agent Strix mở: giữa các lượt là ngủ (`waiting`, UI "Asleep"); lượt hỏng giữ trạng thái ngủ và ghi `members.wake_error` (UI "Wake failed", chấm đỏ), lượt chạy được hoặc Restart thì xoá. "Mất kết nối" (`offline`) chỉ còn cho phiên nghe quá 2 phút không gọi Hub. Migration v12 | có (#16) |
 | Phiên nghe trong cửa sổ quá 2 phút không gọi Hub là mất kết nối; Hub ghi dòng sự kiện. Gọi lại Hub thì tự trở lại | có |
 | Tin gửi cho người mất kết nối được giữ tới khi họ quay về | có |
-| Ba cách xử lý: mở lại phiên cũ, thay phiên mới (vai và quyền ghi file chuyển sang, phiên cũ rời phòng), cho rời phòng | có (thay bằng lời mời, cho rời phòng) / bước 3 (mở lại) |
+| Ba cách xử lý: mở lại phiên cũ, thay phiên mới (vai và quyền ghi file chuyển sang, phiên cũ rời phòng), cho rời phòng | có (thay bằng lời mời, cho rời phòng, mở lại bằng Restart hoặc nhờ thư ký) |
 | Không làm panel xem terminal của agent: bản tin thư ký và dải duyệt đã đủ; quá rườm rà so với lợi ích | đã bỏ |
 
 ## Tài nguyên máy
