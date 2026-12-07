@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
@@ -23,6 +23,8 @@ const MIGRATE_9: &str = include_str!("../../../db/migrations/009_revoke_bare_too
 const MIGRATE_10: &str = include_str!("../../../db/migrations/010_revoke_risky_prefix_rules.sql");
 /// Nâng từ v10 lên v11: quy tắc Always theo vai.
 const MIGRATE_11: &str = include_str!("../../../db/migrations/011_role_scoped_rules.sql");
+/// Nâng từ v11 lên v12: lỗi đánh thức của agent tách khỏi trạng thái mất kết nối.
+const MIGRATE_12: &str = include_str!("../../../db/migrations/012_wake_error.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -31,6 +33,14 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 pub fn open_in_memory() -> Result<Connection> {
     prepare(Connection::open_in_memory()?)
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        params![table, column],
+        |r| r.get(0),
+    )?)
 }
 
 fn prepare(conn: Connection) -> Result<Connection> {
@@ -65,14 +75,13 @@ fn prepare(conn: Connection) -> Result<Connection> {
                 .context("thu hồi quy tắc khớp tiền tố nguy hiểm")?;
         }
         // Test dựng lược đồ cũ từ schema.sql hiện tại nên cột có thể đã có sẵn.
-        let has_role_id: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('permission_rules') WHERE name = 'role_id')",
-            [],
-            |r| r.get(0),
-        )?;
-        if !has_role_id {
+        if !has_column(&conn, "permission_rules", "role_id")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_11};COMMIT;"))
                 .context("nâng lược đồ lên v11")?;
+        }
+        if !has_column(&conn, "members", "wake_error")? {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_12};COMMIT;"))
+                .context("nâng lược đồ lên v12")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
@@ -351,6 +360,28 @@ mod tests {
             .unwrap();
         assert_eq!(v, "v");
     }
+    #[test]
+    fn migrates_v11_database_adds_wake_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v11.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE members DROP COLUMN wake_error;
+                 ALTER TABLE members DROP COLUMN wake_error_at;",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 11).unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        assert!(has_column(&conn, "members", "wake_error").unwrap());
+        assert!(has_column(&conn, "members", "wake_error_at").unwrap());
+    }
+
     #[test]
     fn migrates_v10_database_adds_role_scope() {
         let dir = tempfile::tempdir().unwrap();
