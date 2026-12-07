@@ -5,7 +5,16 @@
 //!
 //! Hệ khác Windows: không làm gì thêm, vẫn như `Command::spawn`.
 
-use tokio::process::{Child, Command};
+use std::{process::Output, time::Duration};
+
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    process::{Child, Command},
+    time::Instant,
+};
+
+/// Tiến trình chính đã thoát và job đã đóng: chờ đọc nốt output tối đa chừng này.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Biến đặt trần bộ nhớ mỗi tiến trình, tính bằng MB; `off` hoặc `0` là bỏ trần.
 pub const MEM_LIMIT_ENV: &str = "STRIX_MEM_LIMIT_MB";
@@ -15,6 +24,7 @@ pub const MEM_LIMIT_ENV: &str = "STRIX_MEM_LIMIT_MB";
 pub const DEFAULT_MEM_LIMIT_MB: u64 = 8 * 1024;
 
 /// Đọc giá trị của [`MEM_LIMIT_ENV`]; `None` là không đặt trần.
+#[cfg(any(windows, test))]
 fn parse_mem_limit(value: Option<&str>) -> Option<u64> {
     let v = value.map(str::trim).unwrap_or("");
     if v.is_empty() {
@@ -42,6 +52,14 @@ pub struct ProcessTree {
 }
 
 impl ProcessTree {
+    /// Có job giữ cả cây: bỏ giá trị này thì tiến trình còn sót chắc chắn bị tắt.
+    fn has_job(&self) -> bool {
+        #[cfg(windows)]
+        return self.job.is_some();
+        #[cfg(not(windows))]
+        false
+    }
+
     /// Câu giải thích nếu trong cây đã có tiến trình bị từ chối cấp thêm bộ nhớ vì
     /// chạm trần.
     pub fn memory_limit_note(&mut self) -> Option<String> {
@@ -70,6 +88,92 @@ pub fn spawn(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
     {
         Ok((cmd.spawn()?, ProcessTree {}))
     }
+}
+
+/// Kết quả chờ một lượt.
+pub struct Finished {
+    /// `None` là quá giờ.
+    pub output: Option<Output>,
+    /// Xem [`ProcessTree::memory_limit_note`].
+    pub memory_note: Option<String>,
+}
+
+/// Đọc tới hết ống, dồn vào `buf`. Bị bỏ giữa chừng thì phần đã đọc vẫn còn.
+async fn drain(pipe: Option<impl AsyncRead + Unpin>, buf: &mut Vec<u8>) {
+    let Some(mut pipe) = pipe else {
+        return;
+    };
+    loop {
+        buf.reserve(8 * 1024);
+        if !matches!(pipe.read_buf(buf).await, Ok(n) if n > 0) {
+            return;
+        }
+    }
+}
+
+/// Ghi `input` vào stdin (nếu có), chờ tiến trình chính thoát tối đa `timeout`, trong lúc
+/// đó vẫn đọc stdout/stderr để nó không nghẽn vì ống đầy.
+///
+/// Không chờ ống đóng rồi mới tính là xong: tiến trình cháu kế thừa ống có thể sống lâu
+/// hơn tiến trình chính. Có job thì tắt cả cây ngay khi tiến trình chính thoát rồi đọc
+/// nốt; không có job thì chờ ống đóng tới hết hạn của lượt và dùng phần đã đọc được.
+/// Quá giờ hoặc bỏ future này giữa chừng thì `tree` bị bỏ theo (cần `kill_on_drop` để
+/// tiến trình chính cũng tắt khi không có job).
+pub async fn wait(
+    mut child: Child,
+    mut tree: ProcessTree,
+    input: Vec<u8>,
+    timeout: Duration,
+) -> std::io::Result<Finished> {
+    let deadline = Instant::now() + timeout;
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut pipes = Box::pin(async {
+        let feed = async move {
+            if let Some(mut stdin) = stdin {
+                // Lệnh có thể thoát trước khi đọc hết lời nhắc; lỗi đó hiện ở kết quả.
+                let _ = stdin.write_all(&input).await;
+            }
+        };
+        tokio::join!(feed, drain(stdout, &mut out), drain(stderr, &mut err));
+    });
+    let mut closed = false;
+    let status = tokio::time::timeout_at(deadline, async {
+        loop {
+            tokio::select! {
+                status = child.wait() => break status,
+                _ = &mut pipes, if !closed => closed = true,
+            }
+        }
+    })
+    .await;
+    // Đọc trước khi đóng job.
+    let memory_note = tree.memory_limit_note();
+    let Ok(status) = status else {
+        return Ok(Finished {
+            output: None,
+            memory_note,
+        });
+    };
+    let status = status?;
+    let until = if tree.has_job() {
+        Instant::now() + DRAIN_TIMEOUT
+    } else {
+        deadline
+    };
+    drop(tree);
+    if !closed {
+        let _ = tokio::time::timeout_at(until, &mut pipes).await;
+    }
+    drop(pipes);
+    Ok(Finished {
+        output: Some(Output {
+            status,
+            stdout: out,
+            stderr: err,
+        }),
+        memory_note,
+    })
 }
 
 #[cfg(windows)]
@@ -331,7 +435,7 @@ mod tests {
             },
         };
 
-        use super::super::{ProcessTree, win};
+        use super::super::{ProcessTree, wait, win};
 
         fn limits(job: &win::Job) -> JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -396,6 +500,44 @@ mod tests {
                 limits(&open).BasicLimitInformation.LimitFlags,
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             );
+        }
+
+        /// Không có job (tạo hay gán hỏng) mà tiến trình cháu giữ ống: chờ tới hết hạn
+        /// rồi vẫn trả phần đã đọc, không báo quá giờ.
+        #[tokio::test]
+        async fn without_a_job_output_survives_a_lingering_grandchild() {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/c", "echo truoc& start /b ping -n 12 127.0.0.1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            let child = cmd.spawn().unwrap();
+            let tree = ProcessTree { job: None };
+            let done = wait(child, tree, Vec::new(), Duration::from_secs(8))
+                .await
+                .unwrap();
+            let out = done.output.expect("tiến trình chính đã thoát");
+            assert!(out.status.success());
+            assert!(String::from_utf8_lossy(&out.stdout).contains("truoc"));
+        }
+
+        /// Nhiều hơn bộ đệm của ống ở cả stdin lẫn stdout: không được nghẽn.
+        #[tokio::test]
+        async fn large_input_and_output_do_not_deadlock() {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/c", "findstr x"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            let (child, tree) = win::spawn(&mut cmd, Some(512)).unwrap();
+            let input = "xxxxxxxxxxxxxxxx\r\n".repeat(50_000).into_bytes();
+            let len = input.len();
+            let done = wait(child, tree, input, Duration::from_secs(60))
+                .await
+                .unwrap();
+            assert_eq!(done.output.expect("không quá giờ").stdout.len(), len);
         }
 
         #[tokio::test]

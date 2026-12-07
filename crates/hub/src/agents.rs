@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::{io::AsyncWriteExt, sync::Semaphore};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -1429,19 +1429,21 @@ async fn run_spawned(
         .unwrap_or(0);
     // `tree` bị bỏ (xong, quá giờ, Restart/Resume/xoá, Hub tắt) là cả cây tiến trình của
     // lượt tắt theo.
-    let (mut child, mut tree) = proctree::spawn(&mut cmd)
+    let (child, tree) = proctree::spawn(&mut cmd)
         .with_context(|| format!("không mở được {}", job.provider.app()))?;
     *started = true;
     hub.set_agent_status(job.member_id, "working", child.id())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt(job).as_bytes()).await;
-    }
-    let out = tokio::select! {
-        r = tokio::time::timeout(eng.timeout, child.wait_with_output()) => match r {
-            Ok(r) => r?,
-            Err(_) => bail!("quá {} phút, đã dừng lượt", eng.timeout.as_secs() / 60),
-        },
+    let done = tokio::select! {
+        r = proctree::wait(child, tree, prompt(job).into_bytes(), eng.timeout) => r?,
         _ = cancel.cancelled() => bail!("đã dừng"),
+    };
+    let memory = done.memory_note;
+    let Some(out) = done.output else {
+        let mins = eng.timeout.as_secs() / 60;
+        match memory {
+            Some(note) => bail!("quá {mins} phút, đã dừng lượt. {note}"),
+            None => bail!("quá {mins} phút, đã dừng lượt"),
+        }
     };
     // Lệnh bị từ chối quyền thành yêu cầu để người dùng duyệt, kể cả khi lượt thành công.
     if job.provider == Provider::Claude {
@@ -1462,7 +1464,6 @@ async fn run_spawned(
     {
         tracing::warn!("{}: không ghi được cỡ phiên: {e}", job.label);
     }
-    let memory = tree.memory_limit_note();
     match (error, memory) {
         (Some(e), Some(note)) => bail!("{}. {note}", runner::explain(&e)),
         (Some(e), None) => bail!("{}", runner::explain(&e)),
