@@ -154,7 +154,8 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Trạng thái: đang làm, đang nghe, ngủ, mất kết nối, đã thoát, lỗi đánh thức. Agent Strix mở: giữa các lượt là ngủ (`waiting`, UI "Asleep"); lượt hỏng giữ trạng thái ngủ và ghi `members.wake_error` (UI "Wake failed", chấm đỏ), lượt chạy được hoặc Restart thì xoá. "Mất kết nối" (`offline`) chỉ còn cho phiên nghe quá 2 phút không gọi Hub. Migration v12 | có (#16) |
 | Phiên nghe trong cửa sổ quá 2 phút không gọi Hub là mất kết nối; Hub ghi dòng sự kiện. Gọi lại Hub thì tự trở lại | có |
 | Tin gửi cho người mất kết nối được giữ tới khi họ quay về | có |
-| Ba cách xử lý: mở lại phiên cũ, thay phiên mới (vai và quyền ghi file chuyển sang, phiên cũ rời phòng), cho rời phòng | có (thay bằng lời mời, cho rời phòng, mở lại bằng Restart hoặc nhờ thư ký) |
+| Ba cách xử lý: mở lại phiên cũ, thay phiên mới (vai và quyền ghi file chuyển sang, phiên cũ rời phòng), cho rời phòng | có (thay bằng lời mời, cho rời phòng, mở lại phiên cũ bằng Resume, mở phiên mới bằng Restart hoặc nhờ thư ký) |
+| Mở lại phiên cũ (#19), nút Resume (`POST /members/{id}/resume`), hiện khi agent mất kết nối hoặc lượt hỏng. Agent Strix mở: dừng lượt đang chạy nếu có, xoá lỗi đánh thức và thời gian chờ thử lại, giữ id phiên nên lượt sau chạy `--resume`/`--conversation` và nhớ việc đang làm; dòng sự kiện "được mở lại" đánh thức agent nên nó chạy ngay, kể cả khi không còn tin chờ. Lượt bắt đầu trước lần mở lại mà hỏng thì không ghi lỗi, không lùi lượt sau. Chưa có phiên thì lượt sau mở phiên mới. Agent nối từ cửa sổ: Strix không mở được cửa sổ đó, nên đưa lời nhắn có `room_url` và `member_key` để dán vào cửa sổ cũ (hoặc mới); agent vào lại đúng thành viên cũ, giữ vai và tin đang giữ. Restart và Resume đều bỏ thời gian chờ thử lại trong vòng agent | có |
 | Không làm panel xem terminal của agent: bản tin thư ký và dải duyệt đã đủ; quá rườm rà so với lợi ích | đã bỏ |
 
 ## Tài nguyên máy
