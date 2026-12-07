@@ -43,7 +43,7 @@ Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mụ
 | Phiên cửa sổ quá 15 phút không gọi → gợi ý đóng, chuyển sang ngủ | Có (#20): `hub_wait` bảo ngừng nghe, thành viên ngủ (hub.rs `sleep_if_idle`) |
 | Job Object Windows (trần RAM, tắt Hub tắt hết tiến trình con) | Không có (bước 3 còn lại) |
 | RAM trống < 15% → tạm dừng đánh thức | Không có |
-| Ghim phòng, mục Gần đây, danh sách Dự án ở menu trái (bước 4) | Nav chỉ có danh sách phòng, Connections, Roles |
+| Ghim phòng, mục Gần đây, danh sách Dự án ở menu trái (bước 4) | Có (#28): navigator/Nav.tsx, `POST /api/rooms/{code}/pin` |
 | Ký số bộ cài (bước 5) | Chỉ có cấu hình NSIS/MSI |
 | `agy -p` treo khi không có terminal | Đã đặt `--print-timeout`; chưa kiểm tra trên Windows, chưa có ConPTY |
 

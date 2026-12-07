@@ -12,6 +12,7 @@ function I({ children, size = 20 }: { children: ReactNode; size?: number }) {
 
 export const Icon = {
   plus: (s?: number) => <I size={s}><path d="M12 5v14M5 12h14" /></I>,
+  pin: (s?: number) => <I size={s}><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6" /></I>,
   folder: (s?: number) => <I size={s}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></I>,
   branch: (s?: number) => <I size={s}><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="7" r="2" /><path d="M6 7v10M18 9c0 5-6 4-12 8" /></I>,
   canvas: (s?: number) => <I size={s}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M14 4v16" /><path d="M17 8h1M17 11h1" /></I>,

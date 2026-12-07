@@ -321,6 +321,26 @@ async fn permission_requests_flow_through_api() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn user_pins_a_room_through_the_api_only() {
+    let (base, ct) = start().await;
+    let old = api(&base, "POST", "/rooms", json!({"name": "cũ"})).await;
+    api(&base, "POST", "/rooms", json!({"name": "mới"})).await;
+    let code = old["code"].as_str().unwrap();
+    assert_eq!(old["pinned"], false);
+
+    api(&base, "POST", &format!("/rooms/{code}/pin"), json!({"pinned": true})).await;
+    let rooms = api(&base, "GET", "/rooms", json!(null)).await;
+    assert_eq!(rooms[0]["code"], code, "{rooms}");
+    assert_eq!(rooms[0]["pinned"], true, "{rooms}");
+
+    // Agent không có công cụ ghim.
+    let a = agent(&base).await;
+    let tools = a.list_all_tools().await.unwrap();
+    assert!(tools.iter().all(|t| !t.name.contains("pin")), "{tools:?}");
+    ct.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn requests_without_token_or_from_browser_are_refused() {
     let (base, ct) = start().await;
     let url = format!("{base}/api/rooms");

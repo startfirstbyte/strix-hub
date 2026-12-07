@@ -56,6 +56,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Thêm agent: popup gọn trong phòng, chọn nhà cung cấp (Claude hoặc Antigravity), vai, model và mức effort (Low, Med, High, XHigh, Max cho cả hai). Vẫn có lựa chọn "Invite a session instead" cho phiên bạn tự mở | có |
 | Danh sách model: Claude dùng bí danh luôn trỏ bản mới nhất (sonnet, opus, haiku, fable); Antigravity đọc từ `agy models` (mặc định `default`). Nút làm mới đọc lại CLI và phiên bản của nó; danh sách lưu trong máy | có |
 | Dự án là một thư mục; dự án được tạo khi chọn thư mục lúc tạo phòng. Bỏ mục "Thêm dự án từ thư mục" ở menu trái | có |
+| Menu trái (#28): Pinned (phòng đã ghim, chỉ hiện khi có), Recent (các phòng còn lại, hoạt động mới nhất trước: tin cuối trong phòng hoặc lần người dùng mở/nhắn), Projects (dự án của các phòng đang mở, xếp theo tên; mở ra thấy các phòng, gồm cả phòng đã ghim). Ghim bằng nút ghim cạnh tên phòng; chỉ người dùng ghim (`POST /api/rooms/{code}/pin`), không có công cụ MCP. Dùng cột `rooms.pinned` có sẵn, không đổi lược đồ. Phòng đã đóng không hiện và không ghim được. Trạng thái mở/đóng dự án chỉ giữ trong phiên app | có (#28) |
 | Vai mẫu: Architect, Coder, Reviewer, Tester, Thư ký; thêm vai từ thư viện hoặc tự viết. Thư viện (#25) là dữ liệu trong Hub: Debugger, Security, DevOps, Writer, Researcher; chỉ người dùng thêm (`GET`/`POST /roles/library`), vai trùng tên (không phân biệt hoa thường) hiện đã thêm; thêm rồi thì sửa như vai khác | có (#25) |
 | Agent mới vào giữa cuộc họp chờ người dùng chọn vai | có |
 | Hai chế độ mỗi phòng: Duyệt (bạn duyệt giao việc và thao tác nguy hiểm) và Tự động (agent toàn quyền, trừ danh sách nguy hiểm) | có (giao việc) |
@@ -174,5 +175,5 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 1. Hub, máy chủ MCP, SQLite, lệnh `strix`, trạng thái kết nối, thay phiên, thư ký, tệp đính kèm, canvas, nhánh git và PR (đã xong).
 2. Giao diện Tauri: Phòng mới, Phòng họp (Chat, Memo, canvas bên cạnh), Thành viên, Vai, Kết nối (đã có).
 3. Strix tự mở agent Claude và Antigravity, đánh thức bằng `--resume` / `--conversation` (đã xong). Job Object trên Windows (đã xong). Canh RAM trên Windows (đã xong).
-4. Vai trò (đã có màn Roles), ghim, gần đây, dự án.
+4. Vai trò (đã có màn Roles), ghim, gần đây, dự án ở menu trái (đã xong, #28).
 5. Trình cài đặt và ký số.
