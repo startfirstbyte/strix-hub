@@ -427,3 +427,43 @@ async fn restart_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiRes
     h.restart_agent(id)?;
     Ok(Json(json!({"ok": true})))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resume_route_returns_rejoin_text_for_window_agents() {
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777"));
+        let room = hub.create_room("", "mở lại", None, "review").unwrap();
+        let out = hub
+            .join(crate::hub::JoinArgs {
+                room: &room.code,
+                app: "antigravity",
+                label: None,
+                model: None,
+                folder: None,
+                member_key: None,
+            })
+            .unwrap();
+        let key = out.split("member_key = ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+        let id = hub.member(&key).unwrap().id;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+        let body: serde_json::Value = tokio::task::spawn_blocking(move || {
+            ureq::post(&format!("http://{addr}/members/{id}/resume"))
+                .send_empty()
+                .unwrap()
+                .body_mut()
+                .read_json()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        let text = body["rejoin_text"].as_str().unwrap();
+        assert!(text.contains(&key), "{text}");
+        assert!(text.contains(&format!("/r/{}", room.code)), "{text}");
+    }
+}
+
