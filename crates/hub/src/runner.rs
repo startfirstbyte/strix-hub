@@ -13,7 +13,6 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use tokio::{
-    io::AsyncWriteExt,
     sync::{Semaphore, mpsc},
     time::Instant,
 };
@@ -129,22 +128,23 @@ pub async fn run_turn(hub: &Hub, cfg: &EngineConfig, room_id: i64) -> Result<()>
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     // `tree` bị bỏ (xong, quá giờ, Hub tắt) là cả cây tiến trình của lượt tắt theo.
-    let (mut child, mut tree) = proctree::spawn(&mut cmd)
+    let (child, tree) = proctree::spawn(&mut cmd)
         .with_context(|| format!("không mở được {}", cfg.program.display()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // Lệnh có thể thoát trước khi đọc hết lời nhắc; lỗi đó hiện ở kết quả bên dưới.
-        let _ = stdin.write_all(prompt(&code, &key).as_bytes()).await;
-    }
-    let out = tokio::time::timeout(cfg.timeout, child.wait_with_output())
-        .await
-        .map_err(|_| anyhow::anyhow!("quá {} giây", cfg.timeout.as_secs()))??;
+    let done = proctree::wait(child, tree, prompt(&code, &key).into_bytes(), cfg.timeout).await?;
+    let memory = done.memory_note;
+    let Some(out) = done.output else {
+        let secs = cfg.timeout.as_secs();
+        match memory {
+            Some(note) => bail!("quá {secs} giây. {note}"),
+            None => bail!("quá {secs} giây"),
+        }
+    };
     // `--output-format json` trả về một object có `is_error` và `result`.
     let parsed: Option<serde_json::Value> = serde_json::from_slice(&out.stdout).ok();
     let is_error = parsed
         .as_ref()
         .and_then(|v| v["is_error"].as_bool())
         .unwrap_or(false);
-    let memory = tree.memory_limit_note();
     if out.status.success() && !is_error {
         if let Some(note) = memory {
             tracing::warn!("thư ký phòng {code}: {note}");
