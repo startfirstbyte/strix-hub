@@ -57,8 +57,9 @@ pub struct Hub {
     pub(crate) git_kick: Notify,
     /// Lượt agent đang chạy, để dừng khi agent bị xoá khỏi phòng.
     pub(crate) agent_runs: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
-    /// Lần Claude Code đang chờ người dùng quyết định một thẻ quyền giữa lượt, theo id thẻ.
-    pub(crate) prompt_waiters: Mutex<HashMap<i64, crate::permissions::PromptWaiter>>,
+    /// Lần Claude Code đang chờ người dùng quyết định một thẻ quyền giữa lượt: id thẻ →
+    /// (thành viên, nơi gửi quyết định).
+    pub(crate) prompt_waiters: Mutex<HashMap<i64, (i64, crate::permissions::PromptWaiter)>>,
     /// Thẻ quyền đã được duyệt thẳng cho lượt đang chờ: sau lượt không cần tin gọi lại.
     pub(crate) answered_in_turn: Mutex<std::collections::HashSet<i64>>,
 }

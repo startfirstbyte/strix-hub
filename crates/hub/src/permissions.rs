@@ -1147,9 +1147,18 @@ impl Hub {
     fn claim_prompt_waiter(&self, id: i64) -> Option<PromptWaiter> {
         let mut waiters = self.prompt_waiters.lock().expect("prompt_waiters");
         match waiters.remove(&id) {
-            Some(tx) if tx.receiver_count() > 0 => Some(tx),
+            Some((_, tx)) if tx.receiver_count() > 0 => Some(tx),
             _ => None,
         }
+    }
+
+    /// Lượt của agent đã xong: bỏ các lần chờ quyền của nó (tiến trình đã thoát hay bị dừng
+    /// mà lần gọi chưa hết hạn). Quyết định đến sau đó đi đường giai đoạn 1, đánh thức agent.
+    pub fn drop_prompt_waits(&self, member_id: i64) {
+        self.prompt_waiters
+            .lock()
+            .expect("prompt_waiters")
+            .retain(|_, (m, _)| *m != member_id);
     }
 
     /// Công cụ MCP `hub_permission`: Claude Code gọi giữa lượt (`--permission-prompt-tool`)
@@ -1198,7 +1207,8 @@ impl Hub {
             let mut waiters = self.prompt_waiters.lock().expect("prompt_waiters");
             waiters
                 .entry(id)
-                .or_insert_with(|| tokio::sync::watch::channel(None).0)
+                .or_insert_with(|| (m.id, tokio::sync::watch::channel(None).0))
+                .1
                 .subscribe()
         };
         let got = tokio::time::timeout(wait, rx.wait_for(Option::is_some))
@@ -1220,7 +1230,7 @@ impl Hub {
         let claimed = {
             let mut waiters = self.prompt_waiters.lock().expect("prompt_waiters");
             match waiters.get(&id) {
-                Some(tx) => {
+                Some((_, tx)) => {
                     if tx.receiver_count() <= 1 {
                         waiters.remove(&id);
                     }
@@ -3139,6 +3149,22 @@ mod tests {
         h.decide_permission(id, "always", None, None).unwrap();
         assert_eq!(wake_count(&h, a), wakes + 1);
         assert_eq!(h.turn_rules(a).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn approval_after_the_turn_ended_wakes_the_agent() {
+        let (h, _code, a, _) = setup();
+        let h = std::sync::Arc::new(h);
+        let key = key_of(&h, a);
+        let wakes = wake_count(&h, a);
+        let call = ask(&h, &key, "npx tsc --noEmit", 60_000);
+        let id = pending_card(&h, a).await;
+        // Tiến trình agent thoát (bị dừng, quá giờ) khi lần hỏi chưa hết hạn.
+        h.drop_prompt_waits(a);
+        assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
+        h.decide_permission(id, "once", None, None).unwrap();
+        assert_eq!(wake_count(&h, a), wakes + 1);
+        assert_eq!(h.turn_rules(a).unwrap().len(), 1, "quyền một lần còn cho lượt sau");
     }
 
     #[tokio::test]
