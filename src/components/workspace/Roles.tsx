@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { hub, roleColor, type Role } from "../../lib/api";
+import { hub, roleColor, type LibraryRole, type Role } from "../../lib/api";
 
 /** Màn Roles: xem và sửa hướng dẫn của từng vai, thêm vai mới. */
 export default function Roles() {
   const [roles, setRoles] = useState<Role[]>([]);
+  const [library, setLibrary] = useState<LibraryRole[]>([]);
   const [sel, setSel] = useState<number | null>(null);
   const [text, setText] = useState("");
   const [saved, setSaved] = useState(false);
@@ -12,8 +13,9 @@ export default function Roles() {
 
   async function load(select?: number) {
     try {
-      const rs = await hub.roles();
+      const [rs, lib] = await Promise.all([hub.roles(), hub.roleLibrary().catch(() => [])]);
       setRoles(rs);
+      setLibrary(lib);
       const r = rs.find((x) => x.id === (select ?? sel)) ?? rs[0];
       if (r) { setSel(r.id); setText(r.instructions); }
     } catch (e) {
@@ -49,6 +51,16 @@ export default function Roles() {
     }
   }
 
+  async function addFromLibrary(libraryId: string) {
+    setError(null);
+    try {
+      const { id } = await hub.addLibraryRole(libraryId);
+      await load(id);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   return (
     <section className="page" style={{ maxWidth: 1000 }}>
       <h1 style={{ fontSize: 24, fontWeight: 600 }}>Roles</h1>
@@ -66,6 +78,18 @@ export default function Roles() {
             <input className="field" style={{ padding: "6px 10px" }} placeholder="New role name" value={newName} onChange={(e) => setNewName(e.target.value)} />
             <button className="btn" disabled={!newName.trim()}>Add</button>
           </form>
+          <h2 style={{ fontSize: 15, margin: "24px 0 8px" }}>Library</h2>
+          {library.map((r) => (
+            <div key={r.id} className="row" style={{ alignItems: "flex-start", marginBottom: 12 }} title={r.instructions}>
+              <div className="grow">
+                <div style={{ color: roleColor(r.name), fontWeight: 500 }}>{r.name}</div>
+                <div className="small muted">{r.summary}</div>
+              </div>
+              {r.added
+                ? <span className="small muted">Added</span>
+                : <button className="btn" aria-label={`Add ${r.name}`} onClick={() => void addFromLibrary(r.id)}>Add</button>}
+            </div>
+          ))}
         </div>
         {current && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
