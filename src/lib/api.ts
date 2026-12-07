@@ -33,6 +33,8 @@ export interface Member {
   wake_error: string | null;
   /** Người duy nhất được ghi file của phòng. */
   writer: boolean;
+  /** Phiên cửa sổ đã ngừng nghe vì lâu không có việc: đang ngủ, tin được giữ. */
+  asleep: boolean;
 }
 
 export type Provider = "claude" | "antigravity";

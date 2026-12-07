@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
@@ -25,6 +25,8 @@ const MIGRATE_10: &str = include_str!("../../../db/migrations/010_revoke_risky_p
 const MIGRATE_11: &str = include_str!("../../../db/migrations/011_role_scoped_rules.sql");
 /// Nâng từ v11 lên v12: lỗi đánh thức của agent tách khỏi trạng thái mất kết nối.
 const MIGRATE_12: &str = include_str!("../../../db/migrations/012_wake_error.sql");
+/// Nâng từ v12 lên v13: phiên cửa sổ ngủ khi nghe quá lâu không có việc.
+const MIGRATE_13: &str = include_str!("../../../db/migrations/013_idle_window.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -82,6 +84,10 @@ fn prepare(conn: Connection) -> Result<Connection> {
         if !has_column(&conn, "members", "wake_error")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_12};COMMIT;"))
                 .context("nâng lược đồ lên v12")?;
+        }
+        if !has_column(&conn, "members", "slept_at")? {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_13};COMMIT;"))
+                .context("nâng lược đồ lên v13")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
@@ -380,6 +386,28 @@ mod tests {
         assert_eq!(v, SCHEMA_VERSION);
         assert!(has_column(&conn, "members", "wake_error").unwrap());
         assert!(has_column(&conn, "members", "wake_error_at").unwrap());
+    }
+
+    #[test]
+    fn migrates_v12_database_adds_idle_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v12.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE members DROP COLUMN idle_since;
+                 ALTER TABLE members DROP COLUMN slept_at;",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 12).unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        assert!(has_column(&conn, "members", "idle_since").unwrap());
+        assert!(has_column(&conn, "members", "slept_at").unwrap());
     }
 
     #[test]
