@@ -413,50 +413,7 @@ impl Hub {
             .filter(|m| !m.is_empty() && *m != "default");
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
-        let folder: Option<String> = conn.query_row(
-            "SELECT p.folder FROM rooms r JOIN projects p ON p.id = r.project_id WHERE r.id = ?1",
-            [rid],
-            |r| r.get(0),
-        )?;
-        let Some(folder) = folder else {
-            bail!("phòng chưa có thư mục dự án; agent cần một thư mục để làm việc");
-        };
-        let role_id: i64 = conn
-            .query_row("SELECT id FROM roles WHERE name = ?1", [role.trim()], |r| {
-                r.get(0)
-            })
-            .optional()?
-            .ok_or_else(|| anyhow::anyhow!("không có vai {role}"))?;
-        let app = provider.app();
-        let n: i64 = conn.query_row(
-            "SELECT count(*) FROM members WHERE room_id=?1 AND app=?2",
-            params![rid, app],
-            |r| r.get(0),
-        )?;
-        let label = format!("{} {}", crate::hub::app_display(app), n + 1);
-        let key = format!("mk_{}", random_code(10));
-        // Claude Code nhận id phiên do mình đặt (UUID); Antigravity CLI tự tạo, đọc ở lượt đầu.
-        let session = match provider {
-            Provider::Claude => Some(uuid_v4()),
-            Provider::Antigravity => None,
-        };
-        conn.execute(
-            "INSERT INTO members(room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
-            params![rid, app, label, model, effort, folder, key, role_id, session],
-        )?;
-        let id = conn.last_insert_rowid();
-        let detail = [
-            Some(role.trim().to_string()),
-            model.map(String::from),
-            effort.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(", ");
-        insert_event(&conn, rid, &format!("Strix đã mở {label} ({detail})."))?;
-        Ok(id)
+        insert_launched_agent(&conn, rid, provider, role, model, effort.as_deref())
     }
 
     /// Agent Strix mở có tin đánh thức chưa đọc, đã tới hạn.
@@ -781,6 +738,62 @@ fn start_fresh_session(
         params![member_id, session],
     )?;
     Ok(())
+}
+
+/// Thêm một agent Strix mở vào phòng `rid` (đã kiểm tra effort, model). Dùng chung cho
+/// màn Add agent và việc thư ký thay agent mất kết nối (chạy trong cùng giao dịch).
+pub(crate) fn insert_launched_agent(
+    conn: &rusqlite::Connection,
+    rid: i64,
+    provider: Provider,
+    role: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<i64> {
+    let folder: Option<String> = conn.query_row(
+        "SELECT p.folder FROM rooms r JOIN projects p ON p.id = r.project_id WHERE r.id = ?1",
+        [rid],
+        |r| r.get(0),
+    )?;
+    let Some(folder) = folder else {
+        bail!("phòng chưa có thư mục dự án; agent cần một thư mục để làm việc");
+    };
+    let role_id: i64 = conn
+        .query_row("SELECT id FROM roles WHERE name = ?1", [role.trim()], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .ok_or_else(|| anyhow::anyhow!("không có vai {role}"))?;
+    let app = provider.app();
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM members WHERE room_id=?1 AND app=?2",
+        params![rid, app],
+        |r| r.get(0),
+    )?;
+    let label = format!("{} {}", crate::hub::app_display(app), n + 1);
+    let key = format!("mk_{}", random_code(10));
+    // Claude Code nhận id phiên do mình đặt (UUID); Antigravity CLI tự tạo, đọc ở lượt đầu.
+    let session = match provider {
+        Provider::Claude => Some(uuid_v4()),
+        Provider::Antigravity => None,
+    };
+    conn.execute(
+        "INSERT INTO members(room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
+        params![rid, app, label, model, effort, folder, key, role_id, session],
+    )?;
+    let id = conn.last_insert_rowid();
+    let detail = [
+        Some(role.trim().to_string()),
+        model.map(String::from),
+        effort.map(String::from),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ");
+    insert_event(conn, rid, &format!("Strix đã mở {label} ({detail})."))?;
+    Ok(id)
 }
 
 /// UUID v4 ngẫu nhiên cho `claude --session-id`.
