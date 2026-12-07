@@ -627,9 +627,19 @@ impl Hub {
     /// Cho agent Strix mở chạy lại từ đầu phiên mới (nút Restart ở màn Members).
     pub fn restart_agent(&self, member_id: i64) -> Result<()> {
         self.stop_agent(member_id);
-        restart_in(&self.conn(), member_id)?;
+        self.mark_resumed(member_id);
+        restart_in(&self.conn(), member_id)
+    }
+
+    /// Ghi người dùng vừa mở lại agent: vòng agent bỏ thời gian chờ thử lại, và lượt bắt
+    /// đầu trước lúc này mà hỏng (kể cả lượt đang kết thúc dở) không ghi đè trạng thái mới.
+    /// Gọi trước khi xoá lỗi trong DB: lượt kết thúc giữ khoá này khi ghi lỗi.
+    pub(crate) fn mark_resumed(&self, member_id: i64) {
+        self.resumed_at
+            .lock()
+            .expect("resumed at")
+            .insert(member_id, Instant::now());
         self.wake_now.lock().expect("wake now").insert(member_id);
-        Ok(())
     }
 
     /// Mở lại phiên cũ (#19). Agent Strix mở: dừng lượt đang chạy (nếu có), xoá lỗi đánh
@@ -663,6 +673,7 @@ impl Hub {
             )));
         }
         self.stop_agent(member_id);
+        self.mark_resumed(member_id);
         let conn = self.conn();
         conn.execute(
             "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
@@ -677,11 +688,15 @@ impl Hub {
         let text = if session.is_some() {
             format!("{} được mở lại, tiếp tục phiên cũ.", m.label)
         } else {
-            format!("{} được mở lại; chưa có phiên cũ nên lượt sau mở phiên mới.", m.label)
+            format!("{} được mở lại; chưa có phiên cũ nên lượt này mở phiên mới.", m.label)
         };
-        insert_event(&conn, m.room_id, &text)?;
-        drop(conn);
-        self.wake_now.lock().expect("wake now").insert(member_id);
+        let msg = insert_event(&conn, m.room_id, &text)?;
+        // Đánh thức agent bằng chính dòng này, để nó chạy một lượt và làm tiếp ngay cả khi
+        // không còn tin nào chờ.
+        conn.execute(
+            "INSERT OR IGNORE INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
+            params![member_id, msg],
+        )?;
         Ok(None)
     }
 }
@@ -1475,6 +1490,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 .insert(id, cancel.clone());
             let (hub, eng, sem, done) = (hub.clone(), eng.clone(), sem.clone(), done_tx.clone());
             tokio::spawn(async move {
+                let started = Instant::now();
                 let _permit = sem.acquire().await;
                 // Chốt hộp thư trước rồi mới đọc quy tắc (quy tắc lấy lúc xếp hàng có thể đã cũ
                 // sau khi chờ chỗ chạy): quyền duyệt sau mốc chốt thì tin "Đã cấp quyền" của nó
@@ -1487,10 +1503,8 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 let mark = hub.inbox_mark(id).unwrap_or(0);
                 let rules_before = hub.max_rule_id().unwrap_or(i64::MAX);
                 hub.load_turn_rules(&mut job);
-                let stopped = cancel.clone();
+                let cancelled = cancel.clone();
                 let result = run_agent_turn(&hub, &eng, &job, cancel).await;
-                // Bị dừng (Restart, xoá khỏi phòng): không phải lỗi đánh thức, không lùi lượt sau.
-                let stopped = stopped.is_cancelled();
                 // Tiến trình đã thoát: không còn ai nhận câu trả lời quyền giữa lượt.
                 hub.drop_prompt_waits(id);
                 if result.is_ok() {
@@ -1502,9 +1516,16 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                     tracing::warn!("{}: {e}", job.label);
                 }
                 hub.agent_runs.lock().expect("agent runs").remove(&id);
+                // Bị dừng (Restart, Resume, xoá khỏi phòng) hoặc người dùng đã mở lại agent sau
+                // khi lượt bắt đầu: không phải lỗi đánh thức, không lùi lượt sau. Giữ khoá
+                // `resumed_at` tới khi ghi xong, để lần mở lại không chen vào giữa.
+                let resumed = hub.resumed_at.lock().expect("resumed at");
+                let stopped = cancelled.is_cancelled()
+                    || resumed.get(&id).is_some_and(|t| *t >= started);
                 let ok = result.is_ok() || stopped;
                 let err = result.as_ref().err().filter(|_| !stopped).map(|e| e.to_string());
                 let _ = hub.finish_agent_turn(id, err.as_deref());
+                drop(resumed);
                 if let Some(e) = err {
                     tracing::warn!("{}: {e}", job.label);
                     let _ = hub.agent_event(id, &format!("{} chưa chạy được: {e}", job.label));

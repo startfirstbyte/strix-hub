@@ -59,6 +59,9 @@ pub struct Hub {
     pub(crate) agent_runs: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
     /// Agent vừa được người dùng mở lại: vòng agent bỏ thời gian chờ thử lại của nó.
     pub(crate) wake_now: Mutex<std::collections::HashSet<i64>>,
+    /// Lần người dùng mở lại (Resume, Restart) gần nhất của từng agent: lượt bắt đầu trước
+    /// mốc này mà hỏng thì không ghi lỗi, không lùi lượt sau.
+    pub(crate) resumed_at: Mutex<HashMap<i64, std::time::Instant>>,
     /// Lần Claude Code đang chờ người dùng quyết định một thẻ quyền giữa lượt: id thẻ →
     /// (thành viên, nơi gửi quyết định).
     pub(crate) prompt_waiters: Mutex<HashMap<i64, (i64, crate::permissions::PromptWaiter)>>,
@@ -159,6 +162,7 @@ impl Hub {
             git_kick: Notify::new(),
             agent_runs: Mutex::new(HashMap::new()),
             wake_now: Mutex::new(Default::default()),
+            resumed_at: Mutex::new(HashMap::new()),
             prompt_waiters: Mutex::new(HashMap::new()),
             answered_in_turn: Mutex::new(Default::default()),
         }
@@ -1688,7 +1692,9 @@ impl Hub {
             }
             crate::agents::restart_in(&tx, member_id)?;
             tx.commit()?;
-            self.wake_now.lock().expect("wake now").insert(member_id);
+            // Nhả khoá DB trước: lượt agent giữ `resumed_at` rồi mới lấy khoá DB.
+            drop(conn);
+            self.mark_resumed(member_id);
             return Ok(format!(
                 "đã mở lại {} với phiên mới; nó đọc lại bối cảnh phòng ở lượt sau.",
                 t.label
@@ -2257,6 +2263,35 @@ mod tests {
         // Đã rời phòng thì không mở lại.
         h.remove_member(wid).unwrap();
         assert!(h.resume_agent(wid).is_err());
+
+        // Agent chưa có phiên: vẫn mở lại, báo lượt này mở phiên mới, và được đánh thức dù
+        // không còn tin nào chờ.
+        let aid = h
+            .launch_agent(&room.code, crate::agents::Provider::Antigravity, "Reviewer", None, None)
+            .unwrap();
+        h.conn()
+            .execute("UPDATE members SET cli_session_id = NULL WHERE id = ?1", [aid])
+            .unwrap();
+        h.conn()
+            .execute("UPDATE inbox SET delivered_at = unixepoch() WHERE member_id = ?1", [aid])
+            .unwrap();
+        assert!(!h.has_wake(aid).unwrap());
+        assert_eq!(h.resume_agent(aid).unwrap(), None);
+        assert!(h.has_wake(aid).unwrap());
+        let last: String = h
+            .conn()
+            .query_row("SELECT body FROM messages WHERE room_id = ?1 ORDER BY id DESC LIMIT 1", [room.id], |r| r.get(0))
+            .unwrap();
+        assert!(last.contains("chưa có phiên cũ"), "{last}");
+
+        // Thư ký không cần mở lại.
+        let (_, sk) = {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            h.enable_secretary(tx);
+            h.set_secretary(&room.code, true).unwrap();
+            h.secretary_job(room.id).unwrap().unwrap()
+        };
+        assert!(h.resume_agent(id_of(&h, &sk)).is_err());
     }
 
     #[test]
