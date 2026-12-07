@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import type { View } from "../../App";
 import type { RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
@@ -15,13 +16,85 @@ function Owl() {
   );
 }
 
+/** Một dòng phòng: nút mở phòng và nút ghim đứng cạnh nhau (không lồng nút). */
+function RoomRow(props: {
+  room: RoomInfo;
+  current: boolean;
+  sub?: string;
+  pinRef?: (el: HTMLButtonElement | null) => void;
+  onOpen: () => void;
+  onPin: () => void;
+}) {
+  const r = props.room;
+  const label = `${r.pinned ? "Unpin" : "Pin"} ${r.name}`;
+  return (
+    <div className="nav-row">
+      <button className="nav-item" aria-current={props.current ? "page" : undefined} onClick={props.onOpen}>
+        <span>
+          {r.name}
+          {r.pending_permissions > 0 && (
+            <span className="badge" title={`${r.pending_permissions} waiting for permission`}
+              aria-label={`${r.pending_permissions} waiting for permission`}>{r.pending_permissions}</span>
+          )}
+        </span>
+        {props.sub && <span className="sub">{props.sub}</span>}
+      </button>
+      <button ref={props.pinRef} className="nav-pin" aria-pressed={r.pinned} aria-label={label} title={label}
+        onClick={props.onPin}>
+        {Icon.pin(16)}
+      </button>
+    </div>
+  );
+}
+
+/** Dự án suy ra từ các phòng đang mở (phòng đã đóng không hiện ở menu). */
+function byProject(rooms: RoomInfo[]) {
+  const projects = new Map<number, { id: number; name: string; folder: string; rooms: RoomInfo[] }>();
+  for (const r of rooms) {
+    if (r.project_id == null) continue;
+    const p = projects.get(r.project_id) ?? { id: r.project_id, name: r.project ?? "", folder: r.folder ?? "", rooms: [] };
+    p.rooms.push(r);
+    projects.set(p.id, p);
+  }
+  // Theo tên để danh sách không nhảy chỗ mỗi lần phòng có tin.
+  return [...projects.values()].sort((a, b) => a.name.localeCompare(b.name) || a.folder.localeCompare(b.folder));
+}
+
 export default function Nav(props: {
   rooms: RoomInfo[];
   error: string | null;
   view: View;
   onView: (v: View) => void;
+  onPin: (code: string, pinned: boolean) => Promise<void>;
 }) {
   const { rooms, view, onView } = props;
+  const [expanded, setExpanded] = useState<number[]>([]);
+  const [pinError, setPinError] = useState<string | null>(null);
+  // Ghim làm dòng đổi mục (Pinned <-> Recent): trả focus bàn phím về nút ghim của nó.
+  const refocus = useRef<{ code: string; pinned: boolean } | null>(null);
+  const pinButtons = useRef(new Map<string, HTMLButtonElement>());
+  useEffect(() => {
+    const want = refocus.current;
+    if (!want || rooms.find((r) => r.code === want.code)?.pinned !== want.pinned) return;
+    refocus.current = null;
+    if (document.activeElement === document.body) pinButtons.current.get(want.code)?.focus();
+  }, [rooms]);
+
+  const pin = (r: RoomInfo, moves: boolean) => {
+    setPinError(null);
+    if (moves) refocus.current = { code: r.code, pinned: !r.pinned };
+    props.onPin(r.code, !r.pinned).catch((e) => setPinError(String(e)));
+  };
+  const row = (r: RoomInfo, sub: string | undefined, main: boolean) => (
+    <RoomRow key={r.code} room={r} sub={sub}
+      current={view.kind === "room" && view.code === r.code}
+      pinRef={main ? (el) => { if (el) pinButtons.current.set(r.code, el); else pinButtons.current.delete(r.code); } : undefined}
+      onOpen={() => onView({ kind: "room", code: r.code })}
+      onPin={() => pin(r, main)} />
+  );
+  const pinned = rooms.filter((r) => r.pinned);
+  const recent = rooms.filter((r) => !r.pinned);
+  const projects = byProject(rooms);
   return (
     <nav className="nav" aria-label="Rooms">
       <div className="brand"><Owl />Strix</div>
@@ -36,25 +109,38 @@ export default function Nav(props: {
           {Icon.addAgent()}Roles
         </button>
       </div>
-      <div>
-        <h2>Rooms</h2>
-        {props.error && <p className="small err" style={{ padding: "0 12px" }}>Hub not reachable: {props.error}</p>}
-        {rooms.length === 0 && !props.error && <p className="small muted" style={{ padding: "0 12px" }}>No rooms yet.</p>}
-        {rooms.map((r) => (
-          <button key={r.code} className="nav-item"
-            aria-current={view.kind === "room" && view.code === r.code ? "page" : undefined}
-            onClick={() => onView({ kind: "room", code: r.code })}>
-            <span>
-              {r.name}
-              {r.pending_permissions > 0 && (
-                <span className="badge" title={`${r.pending_permissions} waiting for permission`}
-                  aria-label={`${r.pending_permissions} waiting for permission`}>{r.pending_permissions}</span>
-              )}
-            </span>
-            <span className="sub">{r.project ?? "No folder"}</span>
-          </button>
-        ))}
-      </div>
+      {props.error && <p className="small err" style={{ padding: "0 12px" }}>Hub not reachable: {props.error}</p>}
+      {pinError && <p className="small err" role="alert" style={{ padding: "0 12px" }}>Could not pin: {pinError}</p>}
+      {rooms.length === 0 && !props.error && <p className="small muted" style={{ padding: "0 12px" }}>No rooms yet.</p>}
+      {pinned.length > 0 && (
+        <div>
+          <h2>Pinned</h2>
+          {pinned.map((r) => row(r, r.project ?? "No folder", true))}
+        </div>
+      )}
+      {recent.length > 0 && (
+        <div>
+          <h2>Recent</h2>
+          {recent.map((r) => row(r, r.project ?? "No folder", true))}
+        </div>
+      )}
+      {projects.length > 0 && (
+        <div>
+          <h2>Projects</h2>
+          {projects.map((p) => {
+            const open = expanded.includes(p.id);
+            return (
+              <div key={p.id}>
+                <button className="nav-project" aria-expanded={open} title={p.folder}
+                  onClick={() => setExpanded(open ? expanded.filter((id) => id !== p.id) : [...expanded, p.id])}>
+                  {Icon.chevronDown(16)}{Icon.folder(16)}<span>{p.name}</span>
+                </button>
+                {open && <div className="nav-sub">{p.rooms.map((r) => row(r, undefined, false))}</div>}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </nav>
   );
 }

@@ -76,6 +76,23 @@ button { font: inherit; color: inherit; }
 .nav-item:hover { background: var(--sunk); }
 .nav-item[aria-current="page"] { background: var(--surface); }
 .nav-item .sub { font-size: 13px; color: var(--muted); }
+.nav-row { display: flex; align-items: center; gap: 2px; }
+.nav-row .nav-item { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.nav-pin {
+  flex: none; display: inline-flex; border: 0; background: none; padding: 6px; border-radius: 8px;
+  cursor: pointer; color: var(--muted); opacity: 0;
+}
+.nav-pin:hover { background: var(--sunk); color: var(--ink); }
+/* Ẩn bằng opacity để nút vẫn nhận Tab. */
+.nav-row:hover .nav-pin, .nav-row:focus-within .nav-pin, .nav-pin[aria-pressed="true"] { opacity: 1; }
+.nav-pin[aria-pressed="true"] { color: var(--accent); }
+.nav-project {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; text-align: left; border: 0;
+  background: none; padding: 6px 12px; border-radius: 8px; cursor: pointer; color: var(--ink); overflow-wrap: anywhere;
+}
+.nav-project:hover { background: var(--sunk); }
+.nav-project[aria-expanded="false"] svg:first-child { transform: rotate(-90deg); }
+.nav-sub { padding-left: 24px; }
 .main { flex: 1; min-width: 0; display: flex; }
 
 /* Phòng */
