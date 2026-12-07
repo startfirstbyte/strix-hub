@@ -194,7 +194,7 @@ async fn permissions(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> Api
 
 #[derive(Deserialize)]
 struct PermissionDecision {
-    /// once, always hoặc deny
+    /// once, always, always_role hoặc deny
     decision: String,
     /// Quy tắc người dùng đã sửa; bỏ trống = dùng quy tắc đề xuất
     rule: Option<String>,
@@ -220,7 +220,10 @@ async fn revoke_permission_rule(State(h): State<Arc<Hub>>, Path(id): Path<i64>) 
     let r = h.revoke_rule(id)?;
     if r.provider == "antigravity" && !r.preexisting && r.written {
         if let Err(e) = crate::agents::remove_agy_rule(&r.rule) {
-            tracing::warn!("không gỡ được quy tắc {} khỏi cấu hình Antigravity: {e}", r.rule);
+            tracing::warn!(
+                "không gỡ được quy tắc {} khỏi cấu hình Antigravity: {e}",
+                r.rule
+            );
         }
     }
     Ok(Json(json!({})))

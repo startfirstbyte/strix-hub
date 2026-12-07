@@ -145,6 +145,13 @@ function PermissionCard(props: {
         {!denyOnly && !noRule && !p.dangerous && !p.once_only && (
           <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always")}>Always allow in this project</button>
         )}
+        {/* Theo vai chỉ có với Claude: Antigravity ghi quy tắc vào file dùng chung cả máy. */}
+        {!denyOnly && !noRule && !p.dangerous && !p.once_only && !agy && p.role && (
+          <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always_role")}
+            title={`Only agents with the ${p.role} role get this rule`}>
+            Always allow for {p.role}
+          </button>
+        )}
         <button className="btn" disabled={busy} onClick={() => void go("deny")}>Deny</button>
       </div>
     </div>
