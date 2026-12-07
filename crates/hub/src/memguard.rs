@@ -203,13 +203,23 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
+    use std::{
+        path::{Path, PathBuf},
+        sync::{
+            Arc,
+            atomic::{AtomicU64, AtomicUsize, Ordering},
+        },
+        time::Duration,
     };
 
+    use tokio_util::sync::CancellationToken;
+
     use super::*;
-    use crate::db;
+    use crate::{
+        agents::{AgentEngine, MAX_PARALLEL, Provider, TICK, agent_loop},
+        db,
+        runner::{EngineConfig, run_loop, write_mcp_config},
+    };
 
     /// Máy giả có 100 đơn vị RAM; `free` chỉnh được trong lúc test.
     fn guard(min: Option<u8>, free: &Arc<AtomicU64>) -> MemoryGuard {
@@ -304,6 +314,234 @@ mod tests {
             .query_row("SELECT count(*) FROM inbox", [], |r| r.get(0))
             .unwrap();
         assert_eq!(inbox, 0);
+    }
+
+    /// Lệnh giả thay claude: mỗi lần chạy tạo thư mục `run<n>` (ghi lời nhắc vào đó), chờ
+    /// tới khi có file `go` rồi báo thành công.
+    fn gated_cli(dir: &Path) -> PathBuf {
+        #[cfg(windows)]
+        let (name, body) = (
+            "claude.cmd",
+            [
+                "@echo off",
+                "set n=0",
+                ":next",
+                "set /a n+=1",
+                "mkdir \"%~dp0run%n%\" 2>nul || goto next",
+                "\"%SystemRoot%\\System32\\sort.exe\" > \"%~dp0run%n%\\prompt\"",
+                ":cho",
+                "if exist \"%~dp0go\" goto xong",
+                "\"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul",
+                "goto cho",
+                ":xong",
+                "echo {\"is_error\":false,\"result\":\"ok\"}",
+                "",
+            ]
+            .join("\r\n"),
+        );
+        #[cfg(not(windows))]
+        let (name, body) = (
+            "claude",
+            [
+                "#!/bin/sh",
+                "d=$(dirname \"$0\")",
+                "n=1",
+                "while ! mkdir \"$d/run$n\" 2>/dev/null; do n=$((n+1)); done",
+                "cat > \"$d/run$n/prompt\"",
+                "while [ ! -f \"$d/go\" ]; do sleep 0.1; done",
+                "echo '{\"is_error\":false,\"result\":\"ok\"}'",
+                "",
+            ]
+            .join("\n"),
+        );
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
+    /// Lời nhắc của các lần lệnh giả đã chạy.
+    fn runs(dir: &Path) -> Vec<String> {
+        (1..)
+            .map(|n| dir.join(format!("run{n}")))
+            .take_while(|p| p.is_dir())
+            .map(|p| String::from_utf8_lossy(&std::fs::read(p.join("prompt")).unwrap_or_default()).into())
+            .collect()
+    }
+
+    /// Mỗi phòng đúng một lần chạy (lời nhắc có mã phòng).
+    fn assert_ran_once_each(dir: &Path, codes: &[String]) {
+        let prompts = runs(dir);
+        assert_eq!(prompts.len(), codes.len());
+        for code in codes {
+            let n = prompts.iter().filter(|p| p.contains(code.as_str())).count();
+            assert_eq!(n, 1, "phòng {code}");
+        }
+    }
+
+    fn lines(hub: &Hub, code: &str, part: &str) -> usize {
+        hub.messages(code, 0)
+            .unwrap()
+            .iter()
+            .filter(|m| m.body.contains(part))
+            .count()
+    }
+
+    /// Chờ rộng tay: máy đang bận mở tiến trình có thể chậm.
+    async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+        while !f() {
+            assert!(tokio::time::Instant::now() < deadline, "hết giờ chờ: {what}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    // Runtime một luồng (mặc định của `tokio::test`): vòng agent xếp xong cả đợt lượt rồi
+    // lượt đầu tiên mới chạy, nên chắc chắn có lượt đang chờ chỗ khi RAM tụt.
+    #[tokio::test]
+    async fn queued_agent_turns_are_put_back_when_memory_drops() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::new(
+            db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let free = Arc::new(AtomicU64::new(50));
+        hub.guard_memory(guard(Some(15), &free));
+        let total = MAX_PARALLEL + 2;
+        let codes: Vec<String> = (0..total)
+            .map(|_| {
+                let room = hub
+                    .create_room("", "việc", Some(dir.path().to_str().unwrap()), "auto")
+                    .unwrap();
+                hub.launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+                    .unwrap();
+                hub.post_user(&room.code, "@Coder làm đi").unwrap();
+                room.code
+            })
+            .collect();
+        // Không có id phiên thì Strix không tìm transcript trong `~/.claude`.
+        hub.conn()
+            .execute("UPDATE members SET cli_session_id = NULL", [])
+            .unwrap();
+        let claude_mcp = dir.path().join("mcp.json");
+        write_mcp_config(&claude_mcp, 7777, "tok").unwrap();
+        let ct = CancellationToken::new();
+        tokio::spawn(agent_loop(
+            hub.clone(),
+            AgentEngine {
+                claude: Some(gated_cli(dir.path())),
+                antigravity: None,
+                claude_mcp,
+                timeout: Duration::from_secs(300),
+            },
+            ct.clone(),
+        ));
+        wait_for("đủ lượt chạy", || runs(dir.path()).len() == MAX_PARALLEL).await;
+        assert_eq!(hub.agent_runs.lock().unwrap().len(), total, "có lượt đang chờ chỗ");
+
+        free.store(5, Ordering::SeqCst);
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        let held = || {
+            codes
+                .iter()
+                .filter(|c| lines(&hub, c, "Máy còn ít RAM") == 1)
+                .count()
+        };
+        let idle = || {
+            codes
+                .iter()
+                .all(|c| hub.members(c).unwrap().iter().all(|m| m.status == "waiting"))
+        };
+        // Chỉ báo được khi lượt bị bỏ đã rời danh sách đang chạy của vòng agent.
+        wait_for("lượt chờ chỗ được trả về hàng chờ", || {
+            held() == total - MAX_PARALLEL && idle()
+        })
+        .await;
+        assert!(hub.agent_runs.lock().unwrap().is_empty());
+        assert_eq!(runs(dir.path()).len(), MAX_PARALLEL);
+        assert_eq!(hub.agents_with_work().unwrap().len(), total - MAX_PARALLEL);
+
+        free.store(50, Ordering::SeqCst);
+        wait_for("lượt bị giữ được chạy", || {
+            runs(dir.path()).len() == total && idle() && hub.agent_runs.lock().unwrap().is_empty()
+        })
+        .await;
+        // Thêm vài nhịp: không ai chạy lần nữa.
+        tokio::time::sleep(TICK * 2 + Duration::from_millis(500)).await;
+        assert_ran_once_each(dir.path(), &codes);
+        assert!(hub.agents_with_work().unwrap().is_empty());
+        for code in &codes {
+            assert_eq!(lines(&hub, code, "chưa chạy được"), 0);
+            assert!(hub.members(code).unwrap().iter().all(|m| m.wake_error.is_none()));
+        }
+        ct.cancel();
+    }
+
+    #[tokio::test]
+    async fn queued_secretary_turns_are_put_back_when_memory_drops() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::new(
+            db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let free = Arc::new(AtomicU64::new(50));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (level, count) = (free.clone(), reads.clone());
+        hub.guard_memory(MemoryGuard::new(Some(15), move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Some(MemoryStatus {
+                available: level.load(Ordering::SeqCst),
+                total: 100,
+            })
+        }));
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        hub.enable_secretary(tx);
+        let mut cfg = EngineConfig::new(gated_cli(dir.path()), dir.path().join("mcp.json"));
+        cfg.timeout = Duration::from_secs(300);
+        // Lệnh giả không trả lời yêu cầu: đặt thật dài để phòng đã chạy không tự chạy lại.
+        cfg.debounce = Duration::from_secs(3600);
+        let parallel = cfg.max_parallel;
+        let total = parallel + 2;
+        let codes: Vec<String> = (0..total)
+            .map(|_| {
+                let room = hub.create_room("", "việc thử", None, "review").unwrap();
+                hub.ask(&room.code, "tóm tắt giúp mình").unwrap();
+                room.code
+            })
+            .collect();
+        let ct = CancellationToken::new();
+        tokio::spawn(run_loop(hub.clone(), cfg, rx, ct.clone()));
+        // Mỗi phòng đọc RAM một lần trước khi xếp lượt, mỗi lượt được chỗ đọc thêm một lần:
+        // đủ chừng này là mọi phòng đã xếp lượt.
+        wait_for("mọi phòng đã xếp lượt", || {
+            reads.load(Ordering::SeqCst) >= total + parallel && runs(dir.path()).len() == parallel
+        })
+        .await;
+
+        free.store(5, Ordering::SeqCst);
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        wait_for("lượt chờ chỗ được trả về hàng chờ", || {
+            codes
+                .iter()
+                .filter(|c| lines(&hub, c, "Máy còn ít RAM") == 1)
+                .count()
+                == total - parallel
+        })
+        .await;
+        assert_eq!(runs(dir.path()).len(), parallel);
+
+        free.store(50, Ordering::SeqCst);
+        wait_for("phòng bị giữ được chạy", || runs(dir.path()).len() == total).await;
+        tokio::time::sleep(TICK * 2 + Duration::from_millis(500)).await;
+        assert_ran_once_each(dir.path(), &codes);
+        for code in &codes {
+            assert_eq!(lines(&hub, code, "Thư ký chưa chạy được"), 0);
+        }
+        ct.cancel();
     }
 
     #[cfg(windows)]
