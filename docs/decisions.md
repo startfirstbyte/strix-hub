@@ -52,7 +52,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 
 | Quyết định | Bản |
 |---|---|
-| Tạo phòng bằng một ô soạn việc giống ô tạo việc của app Claude: mô tả việc, menu thư mục (tìm, gần đây, mở thư mục) và chế độ. Không chọn đội agent, không có ô tên phòng: tên lấy từ việc, thư ký có thể đặt lại. Agent được thêm sau khi vào phòng | có (tên lấy từ việc) / giao diện |
+| Tạo phòng bằng một ô soạn việc giống ô tạo việc của app Claude: mô tả việc, menu thư mục (tìm, gần đây, mở thư mục) và chế độ. Không chọn đội agent, không có ô tên phòng: tên lấy từ việc, thư ký có thể đặt lại. Agent được thêm sau khi vào phòng. Ô tìm lọc thư mục gần đây theo tên hoặc đường dẫn, Enter chọn kết quả đầu, Esc đóng (#26) | có (tên lấy từ việc; ô tìm thư mục #26) |
 | Thêm agent: popup gọn trong phòng, chọn nhà cung cấp (Claude hoặc Antigravity), vai, model và mức effort (Low, Med, High, XHigh, Max cho cả hai). Vẫn có lựa chọn "Invite a session instead" cho phiên bạn tự mở | có |
 | Danh sách model: Claude dùng bí danh luôn trỏ bản mới nhất (sonnet, opus, haiku, fable); Antigravity đọc từ `agy models` (mặc định `default`). Nút làm mới đọc lại CLI và phiên bản của nó; danh sách lưu trong máy | có |
 | Dự án là một thư mục; dự án được tạo khi chọn thư mục lúc tạo phòng. Bỏ mục "Thêm dự án từ thư mục" ở menu trái | có |
@@ -130,7 +130,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Thiết kế là file HTML tự chứa trong `.strix/canvas/<page>/<Tên>.html` của thư mục dự án (gom chung `.strix/`, tránh đụng thư mục `canvas/` của dự án; không bị ignore nên vẫn vào git). Dự án cũ chỉ có `canvas/` ở gốc thì Hub vẫn đọc thư mục đó, cho tới khi có `.strix/canvas/`; hướng dẫn vai Designer mẫu chưa sửa tự chuyển sang đường dẫn mới. Mỗi thư mục con là một page, mỗi file là một artboard. Agent viết bằng công cụ sửa file của nó, không qua Hub, nên không tốn token truyền nội dung | có (quy ước, hướng dẫn server) |
 | Không dùng máy ảo hay container: giao diện hiển thị mỗi artboard trong iframe `sandbox` không có `allow-same-origin`, không cho mạng ngoài | có (header) / giao diện |
 | Bật canvas bằng nút icon trên header phòng: canvas mở thành bảng bên phải, chat thu lại khoảng 420px bên trái để vừa xem vừa trao đổi. Không làm tab Design riêng | giao diện |
-| Thanh trên canvas: chọn page, xem tất cả hoặc một artboard, chạy thử, mở thư mục, phóng to, đóng. Thanh công cụ dưới: Select, Pan, Comment, về artboard đầu tiên (Shift+1), Ask Designer. Zoom ở góc phải dưới | giao diện |
+| Thanh trên canvas: chọn page, xem tất cả hoặc một artboard, chạy thử, mở thư mục, phóng to, đóng. Thanh công cụ dưới: Select, Pan, Comment, về artboard đầu tiên (Shift+1), Ask Designer. Zoom ở góc phải dưới. Chạy thử là nút Run/Stop (#26): mở artboard đang chọn (Select bấm vào artboard để chọn; mặc định cái đầu của page) toàn khung canvas để tương tác, cùng iframe `sandbox="allow-scripts"`; Stop hoặc Esc để thoát. Nút Play/phóng to trên từng artboard và bấm đúp vẫn là lối tắt | có (#26) |
 | Thêm vai mẫu Designer: viết thiết kế vào `.strix/canvas/`, báo DONE kèm đường dẫn file | có |
 | Comment trên canvas thành tin của bạn gửi `@vai` (mặc định Designer), kèm vị trí `.strix/canvas/<page>/<file>` và selector, nên đi qua định tuyến bình thường | có |
 | Hub dò thay đổi file canvas mỗi 10 giây với phòng đang hoạt động và tăng số phiên bản canvas của phòng để giao diện tải lại. Thay đổi canvas không ghi thành tin, để agent không tốn token | có |

@@ -261,6 +261,8 @@ export default function CanvasPanel(props: { code: string; version: number; full
   }
 
   const folder = room.data?.room.folder;
+  // Artboard mà nút Run chạy: cái đang chọn (bấm bằng Select, hoặc chọn ở chế độ One), mặc định cái đầu.
+  const target = current?.boards.find((x) => x.file === one) ?? current?.boards[0];
   const scale = vp.s;
   const fsBoard = fullscreen && current ? current.boards.find((x) => x.file === fullscreen) : undefined;
 
@@ -294,6 +296,11 @@ export default function CanvasPanel(props: { code: string; version: number; full
           </select>
         )}
         <span className="grow" />
+        <button className="btn" aria-pressed={!!fsBoard} disabled={!target}
+          title={fsBoard ? "Stop (Esc)" : target ? `Run ${target.file}: try it interactively` : "No artboard to run"}
+          onClick={() => setFullscreen(fsBoard ? null : target!.file)}>
+          {fsBoard ? <>{Icon.stop(16)} Stop</> : <>{Icon.play(16)} Run</>}
+        </button>
         {folder && (
           <button className="btn icon-btn" aria-label="Show in folder" title={`${folder}/.strix/canvas`}
             onClick={() => {
@@ -348,6 +355,9 @@ export default function CanvasPanel(props: { code: string; version: number; full
                   ) : null)}
                 </div>
                 <div className="board-wrap"
+                  // Viền đánh dấu artboard sẽ được Run; chia cho tỉ lệ để nét không mảnh đi khi thu nhỏ.
+                  style={view === "grid" && boards.length > 1 && b.file === target?.file ? { outline: `${2 / scale}px solid var(--accent)` } : undefined}
+                  onClick={() => { if (tool === "select") setOne(b.file); }}
                   onDoubleClick={() => { if (tool === "select") setFullscreen(b.file); }}>
                   <iframe className="board" title={b.file} sandbox="allow-scripts"
                     data-file={b.file} data-page={current?.name}
@@ -387,7 +397,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
             onClose={() => setFullscreen(null)} />
         )}
         <div className="toolbar" onPointerDown={(e) => e.stopPropagation()}>
-          <button className="btn icon-btn" aria-pressed={tool === "select"} aria-label="Select" title="Select: double-click or Play to interact" onClick={() => setTool("select")}>{Icon.select()}</button>
+          <button className="btn icon-btn" aria-pressed={tool === "select"} aria-label="Select" title="Select: click an artboard to pick it for Run" onClick={() => setTool("select")}>{Icon.select()}</button>
           <button className="btn icon-btn" aria-pressed={tool === "pan"} aria-label="Pan" title="Pan" onClick={() => setTool("pan")}>{Icon.hand()}</button>
           <button className="btn icon-btn" aria-pressed={tool === "comment"} aria-label="Comment" title="Comment" onClick={() => setTool("comment")}>{Icon.comment()}</button>
           <button className="btn icon-btn" aria-label="Fit to view" title="Fit to view (Shift+1)" onClick={fit}>{Icon.target()}</button>
