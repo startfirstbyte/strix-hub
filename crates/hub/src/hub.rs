@@ -585,7 +585,8 @@ impl Hub {
 
     /// Phiên cửa sổ (không do Strix mở) nghe quá [`IDLE_WINDOW_SECS`] mà không có việc
     /// (#20): chuyển sang ngủ, ghi một dòng vào phòng và trả lời nhắn bảo agent ngừng nghe.
-    /// Không áp dụng khi agent còn chờ người dùng gán vai hoặc duyệt quyền (Hub đã hẹn sẽ
+    /// Không áp dụng khi agent còn chờ người dùng gán vai, duyệt quyền hoặc duyệt giao việc
+    /// (do nó đề xuất hay gửi tới vai của nó) (Hub đã hẹn sẽ
     /// đánh thức nó), hay đang có tin đánh thức.
     fn sleep_if_idle(&self, m: &Member) -> Result<Option<String>> {
         let conn = self.conn();
@@ -594,7 +595,9 @@ impl Hub {
              WHERE id = ?1 AND launched_by_hub = 0 AND status != 'removed' AND (role_id IS NOT NULL OR observer = 1)
                AND idle_since < unixepoch() - ?2
                AND NOT EXISTS(SELECT 1 FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL)
-               AND NOT EXISTS(SELECT 1 FROM permission_requests WHERE member_id = ?1 AND status = 'pending')",
+               AND NOT EXISTS(SELECT 1 FROM permission_requests WHERE member_id = ?1 AND status = 'pending')
+               AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.room_id = members.room_id AND h.status = 'proposed'
+                              AND (h.from_member_id = ?1 OR h.to_role_id = members.role_id))",
             params![m.id, IDLE_WINDOW_SECS],
         )?;
         if n == 0 {
@@ -2261,6 +2264,35 @@ mod tests {
         idle_for(&h, id, IDLE_WINDOW_SECS + 60);
         assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
         assert!(!view(&h, &room.code, id).asleep);
+    }
+
+    #[tokio::test]
+    async fn pending_handoff_keeps_both_sides_listening() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let from = join(&h, &room.code, "claude_code");
+        let to = join(&h, &room.code, "claude_code");
+        let (fid, tid) = (id_of(&h, &from), id_of(&h, &to));
+        h.assign_role(fid, Some("Coder")).unwrap();
+        h.assign_role(tid, Some("Reviewer")).unwrap();
+        h.read(&from).unwrap();
+        h.conn()
+            .execute(
+                "INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief)
+                 SELECT room_id, (SELECT MAX(id) FROM messages), ?1, role_id, 'soát' FROM members WHERE id = ?2",
+                params![fid, tid],
+            )
+            .unwrap();
+        h.read(&to).unwrap();
+        for (key, id) in [(&from, fid), (&to, tid)] {
+            idle_for(&h, id, IDLE_WINDOW_SECS + 60);
+            assert!(h.wait(key, 1).await.unwrap().contains("Chưa có tin"));
+            assert!(!view(&h, &room.code, id).asleep);
+        }
+        // Đề xuất đã quyết định thì không còn giữ ai.
+        h.conn().execute("UPDATE handoffs SET status = 'declined'", []).unwrap();
+        idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&from, 1).await.unwrap().contains("Ngừng nghe"));
     }
 
     #[tokio::test]
