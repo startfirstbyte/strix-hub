@@ -130,7 +130,7 @@ Phiên nghe quá 2 phút không gọi Hub bị đánh dấu mất kết nối (g
 ## 12. Giao diện (`src/`)
 
 React 19, TypeScript, Vite, `marked`, font Be Vietnam Pro và JetBrains Mono đóng gói sẵn. Giao diện hỏi Hub mỗi 2 đến 8 giây (`stores/poll.ts`), chưa dùng sự kiện Tauri.
-- `navigator/Nav.tsx`: danh sách phòng.
+- `navigator/Nav.tsx`: phòng ghim, gần đây, danh sách dự án.
 - `workspace/`: `Lobby` (tạo phòng), `Room` (header, nút nhánh/PR, canvas bên phải), `Chat`, `Memo`, `Canvas`, `Connections`, `Roles`.
 - `inspector/`: `EnvPopover` (thư mục, nhánh, repo, thư ký, agent, thay đổi), `Members`, `AddAgent`, `JoinRole`, `FileViewer`.
 
@@ -163,7 +163,7 @@ Chưa làm:
 - Job Object trên Windows (trần RAM mỗi tiến trình, tắt Hub thì tắt hết tiến trình con) và tạm dừng đánh thức khi RAM trống dưới khoảng 15%.
 - Phiên quá lớn thì mở phiên mới với gói bối cảnh thay vì `--resume`.
 - Thư ký tự nối lại hoặc thay phiên agent mất kết nối; mở lại phiên cũ.
-- Ghim phòng, trạng thái trên menu trái, prototype Play trong thiết kế.
+- Trạng thái trên menu trái, prototype Play trong thiết kế.
 - Xuất trí nhớ dự án ra `.strix/context.md`; dọn yêu cầu quyền sau 90 ngày và log sau 14 ngày.
 - Ép quy tắc "mỗi phòng một người ghi file" (hiện chỉ lưu).
 - Ép quy ước `.strix/canvas/` (có thể thêm công cụ `hub_design_save`).

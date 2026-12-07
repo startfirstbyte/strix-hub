@@ -20,7 +20,11 @@ export default function App() {
   }, [openCodes]);
   return (
     <div className="app">
-      <Nav rooms={rooms.data ?? []} error={rooms.error} view={view} onView={setView} />
+      <Nav rooms={rooms.data ?? []} error={rooms.error} view={view} onView={setView}
+        onPin={async (code, pinned) => {
+          await hub.setPinned(code, pinned);
+          await rooms.reload();
+        }} />
       <div className="main">
         {view.kind === "lobby" && (
           <Lobby
