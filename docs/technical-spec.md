@@ -106,7 +106,7 @@ Mỗi 10 giây với phòng hoạt động trong 1 giờ qua:
 - PR: `gh` với tài khoản đã đăng nhập; kiểm tra ngay khi thấy nhánh vừa push hoặc PR mới gắn, và mỗi 2 phút. PR gắn vào phòng theo ba cách: mở từ nhánh của phòng, được nhắc trong tin, gắn tay (`strix pr`). Trạng thái đổi (CI lỗi/qua, duyệt, yêu cầu sửa, conflict, merge, đóng) ghi một dòng sự kiện. Không có `gh` thì bỏ qua phần PR. Đường dẫn lệnh: `STRIX_GIT`, `STRIX_GH`.
 - Canvas: dấu vân tay các file trong `.strix/canvas/`; đổi thì tăng số phiên bản canvas của phòng để giao diện tải lại, không ghi thành tin.
 
-Phiên nghe quá 2 phút không gọi Hub bị đánh dấu mất kết nối (ghi sự kiện, tự trở lại khi gọi lại).
+Phiên nghe quá 2 phút không gọi Hub bị đánh dấu mất kết nối (ghi sự kiện, tự trở lại khi gọi lại). Phiên cửa sổ nghe hơn 15 phút mà không có việc thì `hub_wait` bảo nó ngừng nghe và nó chuyển sang ngủ, không bị tính là mất kết nối.
 
 ## 9. Tệp đính kèm và canvas (`files.rs`)
 

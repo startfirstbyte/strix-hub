@@ -362,7 +362,7 @@ impl Hub {
         let members: Vec<Value> = {
             let conn = self.conn();
             let mut stmt = conn.prepare(
-                "SELECT m.id, m.label, ro.name, m.status, m.folder, m.git_branch, m.app FROM members m
+                "SELECT m.id, m.label, ro.name, m.status, m.folder, m.git_branch, m.app, m.slept_at IS NOT NULL FROM members m
                  LEFT JOIN roles ro ON ro.id = m.role_id WHERE m.room_id = ?1 AND m.status != 'removed' ORDER BY m.id",
             )?;
             stmt.query_map([rid], |r| {
@@ -374,6 +374,7 @@ impl Hub {
                     "folder": r.get::<_, Option<String>>(4)?,
                     "branch": r.get::<_, Option<String>>(5)?,
                     "app": r.get::<_, String>(6)?,
+                    "asleep": r.get::<_, bool>(7)?,
                 }))
             })?
             .collect::<Result<_, _>>()?
@@ -382,10 +383,12 @@ impl Hub {
         let connected = agents
             .iter()
             .filter(|m| {
-                matches!(
-                    m["status"].as_str(),
-                    Some("waiting" | "working" | "waiting_role")
-                )
+                // Phiên cửa sổ đang ngủ đã được bảo đóng: không tính là đang kết nối.
+                m["asleep"] != true
+                    && matches!(
+                        m["status"].as_str(),
+                        Some("waiting" | "working" | "waiting_role")
+                    )
             })
             .count();
         let secretary = members.iter().any(|m| m["app"] == "secretary");
