@@ -992,6 +992,31 @@ impl Hub {
             .collect())
     }
 
+    /// Lần bị chặn đọc từ kết quả lượt (`permission_denials`). Lệnh mà người dùng đã quyết
+    /// trong lượt này (từ chối ngay lúc Claude Code hỏi, hoặc bấm sau khi lần hỏi quá hạn)
+    /// thì Claude Code vẫn ghi là bị chặn: không mở lại thẻ cho nó.
+    pub fn add_turn_denials(&self, member_id: i64, denials: &[Denial], turn_started: i64) -> Result<Vec<i64>> {
+        let fresh: Vec<Denial> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT EXISTS(SELECT 1 FROM permission_requests
+                 WHERE member_id=?1 AND tool_name=?2 AND command=?3 AND status != 'pending'
+                   AND decided_at >= ?4)",
+            )?;
+            let mut out = vec![];
+            for d in denials {
+                let tool = d.tool_name.trim();
+                let command: String = command_of(tool, &d.input).chars().take(MAX_COMMAND_CHARS).collect();
+                let decided: bool = stmt.query_row(params![member_id, tool, command, turn_started], |r| r.get(0))?;
+                if !decided {
+                    out.push(d.clone());
+                }
+            }
+            out
+        };
+        self.add_permission_requests(member_id, &fresh)
+    }
+
     /// Như `add_permission_requests`, nhưng trả cả thẻ đang chờ đã gom lần bị chặn này
     /// (trùng lệnh hoặc cùng quy tắc): `(id thẻ, có phải thẻ mới)`, theo thứ tự `denials`.
     fn add_requests(&self, member_id: i64, denials: &[Denial]) -> Result<Vec<(i64, bool)>> {
@@ -1514,10 +1539,12 @@ impl Hub {
                         r.room_id,
                         &format!("Đã cấp quyền `{}` ngay trong lượt đang chạy.", rules_text(&stored)),
                     )?;
-                    self.answered_in_turn
-                        .lock()
-                        .expect("answered_in_turn")
-                        .insert(id);
+                    if !once {
+                        self.answered_in_turn
+                            .lock()
+                            .expect("answered_in_turn")
+                            .insert(id);
+                    }
                     answer = Some((w, PromptOutcome::Allow));
                 } else {
                     notify_member(
@@ -3165,6 +3192,24 @@ mod tests {
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(wake_count(&h, a), wakes + 1);
         assert_eq!(h.turn_rules(a).unwrap().len(), 1, "quyền một lần còn cho lượt sau");
+    }
+
+    #[tokio::test]
+    async fn denial_decided_in_turn_is_not_reopened_after_the_turn() {
+        let (h, code, a, _) = setup();
+        let h = std::sync::Arc::new(h);
+        let key = key_of(&h, a);
+        let turn_started = h.conn().query_row("SELECT unixepoch()", [], |r| r.get::<_, i64>(0)).unwrap();
+        let call = ask(&h, &key, "npm publish", 10_000);
+        let id = pending_card(&h, a).await;
+        h.decide_permission(id, "deny", None, None).unwrap();
+        assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
+        // Claude Code vẫn ghi lần bị từ chối vào permission_denials: không mở thẻ mới.
+        assert!(h.add_turn_denials(a, &[bash("npm publish")], turn_started).unwrap().is_empty());
+        // Lệnh khác bị chặn trong lượt thì vẫn thành thẻ như giai đoạn 1.
+        assert_eq!(h.add_turn_denials(a, &[bash("npx tsc --noEmit")], turn_started).unwrap().len(), 1);
+        let pending = h.permission_requests(&code).unwrap().into_iter().filter(|r| r.status == "pending").count();
+        assert_eq!(pending, 1);
     }
 
     #[tokio::test]

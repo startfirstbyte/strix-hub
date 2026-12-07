@@ -1061,15 +1061,20 @@ pub async fn run_agent_turn(
     if !job.folder.is_dir() {
         bail!("không thấy thư mục dự án {}", job.folder.display());
     }
-    if job.provider == Provider::Claude {
-        write_member_mcp(&eng.claude_mcp, job)?;
-    }
+    // Cấu hình riêng chỉ sống trong lượt: nó chứa token và member_key.
+    let member_mcp = match job.provider {
+        Provider::Claude => Some(write_member_mcp(&eng.claude_mcp, job)?),
+        Provider::Antigravity => None,
+    };
     let cmd = build_command(job, eng)?;
     tracing::info!("{}: lượt mới, quy tắc quyền: {}", job.label, rules_summary(job));
     let written = write_agy_rules(hub, job);
     let mut started = false;
     let result = run_spawned(hub, eng, job, cmd, cancel, &mut started).await;
     release_turn_rules(hub, job, &written, started);
+    if let Some(p) = member_mcp {
+        let _ = std::fs::remove_file(p);
+    }
     result
 }
 
@@ -1083,6 +1088,11 @@ async fn run_spawned(
     cancel: CancellationToken,
     started: &mut bool,
 ) -> Result<()> {
+    // Mốc bắt đầu lượt (giây, như `unixepoch()` của SQLite) để nhận ra thẻ quyết trong lượt.
+    let turn_started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let mut child = cmd
         .spawn()
         .with_context(|| format!("không mở được {}", job.provider.app()))?;
@@ -1102,7 +1112,7 @@ async fn run_spawned(
     if job.provider == Provider::Claude {
         let denials = parse_denials(&out.stdout);
         if !denials.is_empty()
-            && let Err(e) = hub.add_permission_requests(job.member_id, &denials)
+            && let Err(e) = hub.add_turn_denials(job.member_id, &denials, turn_started)
         {
             tracing::warn!("{}: không tạo được yêu cầu quyền: {e}", job.label);
         }
