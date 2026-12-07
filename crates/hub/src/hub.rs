@@ -28,6 +28,10 @@ pub const CONTEXT_BUDGET_TOKENS: usize = 8000;
 pub const MAX_WAIT_SECS: u64 = 45;
 /// Phiên nghe trong cửa sổ quá chừng này giây không gọi Hub thì coi là mất kết nối.
 pub const OFFLINE_AFTER_SECS: i64 = 120;
+/// Phiên cửa sổ nghe quá chừng này giây mà không có việc thì được bảo ngừng nghe và ngủ.
+pub const IDLE_WINDOW_SECS: i64 = 15 * 60;
+/// Phiên cửa sổ đã hỏi hoặc giao việc thì được chờ câu trả lời tới chừng này giây rồi mới ngủ.
+pub const REPLY_WAIT_SECS: i64 = 60 * 60;
 /// Yêu cầu quyền (mọi trạng thái) cũ hơn chừng này thì xoá. Quy tắc tạo từ yêu cầu vẫn giữ.
 pub const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
 /// Dòng inbox đã giao cũ hơn chừng này thì xoá: chỉ là sổ giao tin, tin vẫn còn trong `messages`.
@@ -129,6 +133,8 @@ pub struct MemberView {
     pub wake_error: Option<String>,
     /// Người duy nhất được ghi file của phòng.
     pub writer: bool,
+    /// Phiên cửa sổ đã ngừng nghe vì lâu không có việc: đang ngủ, tin được giữ.
+    pub asleep: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -288,7 +294,7 @@ impl Hub {
     pub fn members(&self, code: &str) -> Result<Vec<MemberView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error, r.writer_member_id IS m.id FROM members m JOIN rooms r ON r.id = m.room_id
+            "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error, r.writer_member_id IS m.id, m.slept_at IS NOT NULL FROM members m JOIN rooms r ON r.id = m.room_id
              LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
         )?;
         let rows = stmt
@@ -305,6 +311,7 @@ impl Hub {
                     effort: r.get(8)?,
                     wake_error: r.get(9)?,
                     writer: r.get(10)?,
+                    asleep: r.get(11)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -355,7 +362,7 @@ impl Hub {
                 }
                 conn.execute(
                     "UPDATE members SET status = CASE WHEN role_id IS NULL AND observer = 0 THEN 'waiting_role' ELSE 'waiting' END,
-                     last_seen_at = unixepoch(), summary_seen_version = -1 WHERE id = ?1",
+                     last_seen_at = unixepoch(), summary_seen_version = -1, idle_since = NULL, slept_at = NULL WHERE id = ?1",
                     [m.id],
                 )?;
                 let m = find_member(&conn, key)?.expect("vừa đọc");
@@ -396,13 +403,25 @@ impl Hub {
     }
 
     pub fn member(&self, key: &str) -> Result<Member> {
+        self.touch(key, false)
+    }
+
+    /// Ghi nhận một lần agent gọi Hub: phiên đang ngủ hoặc mất kết nối trở lại bình thường.
+    /// `listening` là lần gọi `hub_wait`: đồng hồ nghe không có việc chạy tiếp; nó tính lại
+    /// từ đầu sau mọi công cụ khác, sau khi ngủ, hoặc khi vòng chờ bị đứt quãng (phiên làm
+    /// việc khác hơn [`OFFLINE_AFTER_SECS`] rồi mới nghe lại).
+    fn touch(&self, key: &str, listening: bool) -> Result<Member> {
         let conn = self.conn();
         let m = find_member(&conn, key)?.ok_or_else(|| {
             anyhow!("member_key không đúng. Gọi hub_join với link lời mời trước.")
         })?;
         conn.execute(
-            "UPDATE members SET last_seen_at = unixepoch() WHERE id = ?1",
-            [m.id],
+            "UPDATE members SET idle_since = CASE
+                 WHEN NOT ?2 THEN NULL
+                 WHEN idle_since IS NULL OR slept_at IS NOT NULL OR last_seen_at < unixepoch() - ?3 THEN unixepoch()
+                 ELSE idle_since END,
+             slept_at = NULL, last_seen_at = unixepoch() WHERE id = ?1",
+            params![m.id, listening, OFFLINE_AFTER_SECS],
         )?;
         if m.status == "offline" {
             conn.execute(
@@ -548,7 +567,7 @@ impl Hub {
 
     /// Chờ đến khi có tin đánh thức mình, tối đa `timeout_s` giây.
     pub async fn wait(&self, key: &str, timeout_s: u64) -> Result<String> {
-        let m = self.member(key)?;
+        let m = self.touch(key, true)?;
         let notify = self.waker(m.id);
         let timeout = Duration::from_secs(timeout_s.clamp(1, MAX_WAIT_SECS));
         let deadline = tokio::time::Instant::now() + timeout;
@@ -558,9 +577,61 @@ impl Hub {
                 return self.read(key);
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                if let Some(stop) = self.sleep_if_idle(&m)? {
+                    return Ok(stop);
+                }
                 return Ok("Chưa có tin cần bạn. Gọi hub_wait lần nữa để tiếp tục nghe.".into());
             }
         }
+    }
+
+    /// Phiên cửa sổ (không do Strix mở) nghe quá [`IDLE_WINDOW_SECS`] mà không có việc
+    /// (#20): chuyển sang ngủ, ghi một dòng vào phòng và trả lời nhắn bảo agent ngừng nghe.
+    /// Không áp dụng khi agent còn chờ người dùng gán vai, duyệt quyền hoặc duyệt giao việc
+    /// (do nó đề xuất hay gửi tới vai của nó) (Hub đã hẹn sẽ
+    /// đánh thức nó), đang chờ trả lời cho câu hỏi hay việc nó vừa gửi (tối đa
+    /// [`REPLY_WAIT_SECS`]), hay đang có tin đánh thức. Thư ký và người chỉ quan sát không ngủ.
+    fn sleep_if_idle(&self, m: &Member) -> Result<Option<String>> {
+        let conn = self.conn();
+        let n = conn.execute(
+            "UPDATE members SET status = 'waiting', slept_at = unixepoch(), idle_since = NULL
+             WHERE id = ?1 AND launched_by_hub = 0 AND status != 'removed' AND role_id IS NOT NULL AND observer = 0
+               AND idle_since < unixepoch() - ?2
+               AND NOT EXISTS(SELECT 1 FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL)
+               AND NOT EXISTS(SELECT 1 FROM permission_requests WHERE member_id = ?1 AND status = 'pending'
+                              AND created_at > unixepoch() - ?3)
+               AND NOT EXISTS(SELECT 1 FROM messages q WHERE q.member_id = ?1 AND q.created_at > unixepoch() - ?4
+                              AND (q.body LIKE 'ASK%' OR q.body LIKE 'BLOCKED%'
+                                   OR EXISTS(SELECT 1 FROM inbox i WHERE i.message_id = q.id AND i.wake = 1 AND i.member_id != ?1))
+                              AND NOT EXISTS(SELECT 1 FROM inbox r WHERE r.member_id = ?1 AND r.wake = 1 AND r.message_id > q.id))
+               AND NOT EXISTS(SELECT 1 FROM handoffs d WHERE d.from_member_id = ?1 AND d.status = 'approved' AND d.decided_at > unixepoch() - ?4
+                              AND NOT EXISTS(SELECT 1 FROM inbox r JOIN messages x ON x.id = r.message_id
+                                             WHERE r.member_id = ?1 AND r.wake = 1 AND x.created_at > d.decided_at))
+               AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.room_id = members.room_id AND h.status = 'proposed'
+                              AND (h.from_member_id = ?1 OR h.to_role_id = members.role_id))",
+            params![
+                m.id,
+                IDLE_WINDOW_SECS,
+                crate::permissions::REQUEST_TTL_SECS,
+                REPLY_WAIT_SECS
+            ],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let minutes = IDLE_WINDOW_SECS / 60;
+        insert_event(
+            &conn,
+            m.room_id,
+            &format!(
+                "{} nghe hơn {minutes} phút không có việc nên chuyển sang ngủ; bạn có thể đóng cửa sổ của nó. Tin gửi cho nó được giữ lại.",
+                m.label
+            ),
+        )?;
+        Ok(Some(format!(
+            "Bạn đã nghe hơn {minutes} phút mà không có việc. Ngừng nghe: không gọi hub_wait hay công cụ hub_ nào nữa, báo người dùng rằng họ có thể đóng cửa sổ này, rồi kết thúc lượt. Tin gửi cho bạn được giữ lại; khi người dùng bảo làm tiếp, gọi hub_read với member_key = {}.",
+            m.key
+        )))
     }
 
     pub(crate) fn has_wake(&self, member_id: i64) -> Result<bool> {
@@ -1400,13 +1471,14 @@ fn briefing(conn: &Connection, m: &Member, joined: bool) -> Result<String> {
 // ---------------------------------------------------- kết nối và thư ký
 
 impl Hub {
-    /// Đánh dấu mất kết nối cho phiên nghe quá [`OFFLINE_AFTER_SECS`] không gọi Hub.
+    /// Đánh dấu mất kết nối cho phiên nghe quá [`OFFLINE_AFTER_SECS`] không gọi Hub. Phiên
+    /// Hub đã cho ngủ thì không gọi là đúng, nên giữ nguyên.
     /// Trả về số thành viên vừa bị đánh dấu.
     pub fn sweep_presence(&self) -> Result<usize> {
         let rooms: Vec<i64> = {
             let conn = self.conn();
             let mut stmt = conn.prepare(
-                "SELECT id, room_id, label FROM members WHERE wake_mode = 'listen'
+                "SELECT id, room_id, label FROM members WHERE wake_mode = 'listen' AND slept_at IS NULL
                  AND status IN ('waiting_role', 'waiting', 'working') AND last_seen_at < unixepoch() - ?1",
             )?;
             let rows: Vec<(i64, i64, String)> = stmt
@@ -1530,7 +1602,7 @@ impl Hub {
         let m = self.member(key)?;
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT mb.id, ro.name, mb.label, mb.status, mb.app, mb.launched_by_hub, mb.wake_error
+            "SELECT mb.id, ro.name, mb.label, mb.status, mb.app, mb.launched_by_hub, mb.wake_error, mb.slept_at IS NOT NULL
              FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
              WHERE mb.room_id = ?1 AND mb.status != 'removed' ORDER BY mb.id",
         )?;
@@ -1543,6 +1615,7 @@ impl Hub {
                 let app: String = r.get(4)?;
                 let launched: bool = r.get(5)?;
                 let wake_error: Option<String> = r.get(6)?;
+                let asleep: bool = r.get(7)?;
                 let kind = match (app.as_str(), launched) {
                     ("secretary", _) => "",
                     (_, true) => ", Strix mở",
@@ -1554,7 +1627,7 @@ impl Hub {
                 Ok(format!(
                     "#{id} {} ({label}{kind}): {}{error}",
                     role.as_deref().unwrap_or("chưa có vai"),
-                    status_vi(&status)
+                    if asleep { "đang ngủ (đã ngừng nghe)" } else { status_vi(&status) }
                 ))
             })?
             .collect::<Result<_, _>>()?;
@@ -1648,7 +1721,7 @@ impl Hub {
 
     /// Thư ký nối lại hoặc thay phiên một agent thay người dùng (#18). Cần số yêu cầu của
     /// người dùng. Agent Strix mở: mở lại với phiên mới (như nút Restart). Agent nối từ cửa
-    /// sổ đã mất kết nối: Strix mở một agent cùng app, cùng vai thay nó (nhận cả quyền ghi
+    /// sổ đã mất kết nối hoặc đang ngủ: Strix mở một agent cùng app, cùng vai thay nó (nhận cả quyền ghi
     /// file), agent cũ ra khỏi phòng. Agent cửa sổ còn kết nối thì không đụng tới: thư ký
     /// không cho agent đang làm rời phòng.
     pub fn reconnect_for_user(&self, key: &str, request_id: i64, member_id: i64) -> Result<String> {
@@ -1669,10 +1742,10 @@ impl Hub {
         if t.observer || t.app == "secretary" {
             bail!("chỉ nối lại agent làm việc, không nối thư ký hay người chỉ quan sát");
         }
-        let (launched, wake_error): (bool, Option<String>) = tx.query_row(
-            "SELECT launched_by_hub, wake_error FROM members WHERE id = ?1",
+        let (launched, wake_error, asleep): (bool, Option<String>, bool) = tx.query_row(
+            "SELECT launched_by_hub, wake_error, slept_at IS NOT NULL FROM members WHERE id = ?1",
             [member_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         if launched {
             // Không mở lại agent đang có lượt chạy hoặc chờ chạy (kể cả lượt tự thử lại sau một
@@ -1705,9 +1778,9 @@ impl Hub {
                 t.label
             ));
         }
-        if t.status != "offline" {
+        if t.status != "offline" && !asleep {
             bail!(
-                "{} vẫn đang kết nối; chỉ thay agent nối từ cửa sổ khi nó đã mất kết nối.",
+                "{} vẫn đang kết nối; chỉ thay agent nối từ cửa sổ khi nó đã mất kết nối hoặc đang ngủ.",
                 t.label
             );
         }
@@ -1725,8 +1798,9 @@ impl Hub {
         let new_label: String =
             tx.query_row("SELECT label FROM members WHERE id = ?1", [new_id], |r| r.get(0))?;
         tx.commit()?;
+        let why = if asleep { "đang ngủ" } else { "mất kết nối" };
         Ok(format!(
-            "{} mất kết nối nên Strix đã mở {new_label} thay, nhận vai {role}.",
+            "{} {why} nên Strix đã mở {new_label} thay, nhận vai {role}.",
             t.label
         ))
     }
@@ -2108,6 +2182,255 @@ mod tests {
         let log = h.messages(&room.code, 0).unwrap();
         assert!(log.iter().any(|m| m.body.contains("mất kết nối")));
         assert!(log.iter().any(|m| m.body.contains("đã kết nối lại")));
+    }
+
+    /// Giả lập thời gian: vòng chờ bắt đầu từ `secs` giây trước và chưa đứt quãng.
+    fn idle_for(h: &Hub, id: i64, secs: i64) {
+        h.conn()
+            .execute(
+                "UPDATE members SET idle_since = unixepoch() - ?2, last_seen_at = unixepoch() WHERE id = ?1",
+                params![id, secs],
+            )
+            .unwrap();
+    }
+
+    fn view(h: &Hub, code: &str, id: i64) -> MemberView {
+        h.members(code).unwrap().into_iter().find(|m| m.id == id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn idle_window_session_is_put_to_sleep() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let k = join(&h, &room.code, "claude_code");
+        let id = id_of(&h, &k);
+
+        // Chưa có vai: đang chờ người dùng, không cho ngủ.
+        idle_for(&h, id, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
+
+        h.assign_role(id, Some("Coder")).unwrap();
+        h.read(&k).unwrap();
+        // Chưa quá 15 phút thì vẫn nghe tiếp.
+        assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
+        idle_for(&h, id, IDLE_WINDOW_SECS - 60);
+        assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
+
+        // Quá 15 phút: bảo ngừng nghe, hiện đang ngủ, một dòng trong phòng.
+        idle_for(&h, id, IDLE_WINDOW_SECS + 60);
+        let stop = h.wait(&k, 1).await.unwrap();
+        assert!(stop.contains("Ngừng nghe") && stop.contains(&k), "{stop}");
+        let m = view(&h, &room.code, id);
+        assert!(m.asleep);
+        assert_eq!(m.status, "waiting");
+        let lines = |h: &Hub| {
+            h.messages(&room.code, 0)
+                .unwrap()
+                .iter()
+                .filter(|m| m.body.contains("chuyển sang ngủ"))
+                .count()
+        };
+        assert_eq!(lines(&h), 1);
+
+        // Đang ngủ thì không bị tính là mất kết nối, tin vẫn được giữ.
+        h.conn()
+            .execute("UPDATE members SET last_seen_at = unixepoch() - 3600 WHERE id = ?1", [id])
+            .unwrap();
+        assert_eq!(h.sweep_presence().unwrap(), 0);
+        h.post_user(&room.code, "@Coder sửa lỗi đăng nhập").unwrap();
+        assert!(h.has_wake(id).unwrap());
+        assert!(view(&h, &room.code, id).asleep);
+
+        // Gọi lại Hub: trở lại bình thường, nhận tin đã giữ.
+        assert!(h.wait(&k, 1).await.unwrap().contains("sửa lỗi đăng nhập"));
+        assert!(!view(&h, &room.code, id).asleep);
+        assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
+        assert_eq!(lines(&h), 1);
+    }
+
+    #[tokio::test]
+    async fn idle_clock_restarts_after_work() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let k = join(&h, &room.code, "claude_code");
+        let id = id_of(&h, &k);
+        h.assign_role(id, Some("Coder")).unwrap();
+        h.read(&k).unwrap();
+
+        // Công cụ khác hub_wait: đồng hồ tính lại.
+        idle_for(&h, id, IDLE_WINDOW_SECS + 60);
+        h.status(&k, "working").unwrap();
+        assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
+
+        // Vòng chờ đứt quãng (làm việc trong cửa sổ mà không gọi Hub): cũng tính lại.
+        idle_for(&h, id, IDLE_WINDOW_SECS + 60);
+        h.conn()
+            .execute("UPDATE members SET last_seen_at = unixepoch() - 600 WHERE id = ?1", [id])
+            .unwrap();
+        assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
+
+        // Có việc đúng lúc hết hạn: nhận việc chứ không ngủ.
+        idle_for(&h, id, IDLE_WINDOW_SECS + 60);
+        h.post_user(&room.code, "@Coder bước 2").unwrap();
+        assert!(h.wait(&k, 1).await.unwrap().contains("bước 2"));
+        assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
+
+        // Đang chờ người dùng duyệt quyền: Hub đã hẹn đánh thức nên cứ nghe.
+        h.request_permission(&k, "Bash", "cargo test", None).unwrap();
+        idle_for(&h, id, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
+        assert!(!view(&h, &room.code, id).asleep);
+    }
+
+    #[tokio::test]
+    async fn pending_handoff_keeps_both_sides_listening() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let from = join(&h, &room.code, "claude_code");
+        let to = join(&h, &room.code, "claude_code");
+        let (fid, tid) = (id_of(&h, &from), id_of(&h, &to));
+        h.assign_role(fid, Some("Coder")).unwrap();
+        h.assign_role(tid, Some("Reviewer")).unwrap();
+        h.read(&from).unwrap();
+        h.conn()
+            .execute(
+                "INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief)
+                 SELECT room_id, (SELECT MAX(id) FROM messages), ?1, role_id, 'soát' FROM members WHERE id = ?2",
+                params![fid, tid],
+            )
+            .unwrap();
+        h.read(&to).unwrap();
+        for (key, id) in [(&from, fid), (&to, tid)] {
+            idle_for(&h, id, IDLE_WINDOW_SECS + 60);
+            assert!(h.wait(key, 1).await.unwrap().contains("Chưa có tin"));
+            assert!(!view(&h, &room.code, id).asleep);
+        }
+        // Đề xuất đã quyết định thì không còn giữ ai.
+        h.conn().execute("UPDATE handoffs SET status = 'declined'", []).unwrap();
+        idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&from, 1).await.unwrap().contains("Ngừng nghe"));
+    }
+
+    #[tokio::test]
+    async fn window_waiting_for_a_reply_stays_awake() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let from = join(&h, &room.code, "claude_code");
+        let to = join(&h, &room.code, "claude_code");
+        let (fid, tid) = (id_of(&h, &from), id_of(&h, &to));
+        h.assign_role(fid, Some("Coder")).unwrap();
+        h.assign_role(tid, Some("Reviewer")).unwrap();
+        h.read(&from).unwrap();
+        let age = |secs: i64| {
+            h.conn()
+                .execute("UPDATE messages SET created_at = unixepoch() - ?1 WHERE member_id = ?2", params![secs, fid])
+                .unwrap();
+        };
+        for body in ["@Reviewer soát giúp", "ASK dùng cổng nào?"] {
+            h.post_agent(&from, body, None).unwrap();
+            idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+            assert!(h.wait(&from, 1).await.unwrap().contains("Chưa có tin"), "{body}");
+            assert!(!view(&h, &room.code, fid).asleep);
+        }
+
+        // Có trả lời rồi thì không còn chờ.
+        h.post_user(&room.code, "@Coder cổng 7777").unwrap();
+        h.read(&from).unwrap();
+        idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&from, 1).await.unwrap().contains("Ngừng nghe"));
+
+        // Không ai trả lời quá lâu thì vẫn ngủ.
+        h.read(&from).unwrap();
+        h.post_agent(&from, "@Reviewer còn đó không", None).unwrap();
+        age(REPLY_WAIT_SECS + 60);
+        idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&from, 1).await.unwrap().contains("Ngừng nghe"));
+    }
+
+    #[tokio::test]
+    async fn late_approved_handoff_waits_from_the_decision() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let from = join(&h, &room.code, "claude_code");
+        let to = join(&h, &room.code, "claude_code");
+        let (fid, tid) = (id_of(&h, &from), id_of(&h, &to));
+        h.assign_role(fid, Some("Coder")).unwrap();
+        h.assign_role(tid, Some("Reviewer")).unwrap();
+        h.read(&from).unwrap();
+        h.handoff(&from, "Reviewer", "soát").unwrap();
+        // Đề xuất từ lâu, vừa mới được duyệt: bên giao vẫn chờ kết quả.
+        h.conn()
+            .execute("UPDATE messages SET created_at = unixepoch() - ?1", [REPLY_WAIT_SECS + 600])
+            .unwrap();
+        let hid: i64 = h.conn().query_row("SELECT id FROM handoffs", [], |r| r.get(0)).unwrap();
+        h.decide_handoff(hid, true).unwrap();
+        idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&from, 1).await.unwrap().contains("Chưa có tin"));
+        // Duyệt đã quá lâu mà không có trả lời thì ngủ.
+        h.conn()
+            .execute("UPDATE handoffs SET decided_at = unixepoch() - ?1", [REPLY_WAIT_SECS + 60])
+            .unwrap();
+        idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&from, 1).await.unwrap().contains("Ngừng nghe"));
+    }
+
+    #[tokio::test]
+    async fn sleeping_window_can_resume_or_be_replaced() {
+        let h = hub();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        h.enable_secretary(tx);
+        let room = h.create_room("R", "việc", Some("/tmp/shop"), "review").unwrap();
+        let (_, sk) = h.secretary_job(room.id).unwrap().unwrap();
+        let sid = id_of(&h, &sk);
+        let k = join(&h, &room.code, "claude_code");
+        let id = id_of(&h, &k);
+        h.assign_role(id, Some("Coder")).unwrap();
+        h.read(&k).unwrap();
+        let lid = h
+            .launch_agent(&room.code, crate::agents::Provider::Claude, "Tester", None, None)
+            .unwrap();
+        let lk: String = h
+            .conn()
+            .query_row("SELECT session_key FROM members WHERE id = ?1", [lid], |r| r.get(0))
+            .unwrap();
+        h.read(&lk).unwrap();
+
+        // Agent Strix mở và thư ký không bị ảnh hưởng.
+        for (key, mid) in [(&lk, lid), (&sk, sid)] {
+            h.read(key).unwrap();
+            h.conn()
+                .execute("UPDATE inbox SET delivered_at = unixepoch() WHERE member_id = ?1", [mid])
+                .unwrap();
+            idle_for(&h, mid, IDLE_WINDOW_SECS + 60);
+            assert!(h.wait(key, 1).await.unwrap().contains("Chưa có tin"));
+            assert!(!view(&h, &room.code, mid).asleep);
+        }
+
+        idle_for(&h, id, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&k, 1).await.unwrap().contains("Ngừng nghe"));
+        assert!(h.members_brief(&sk).unwrap().contains("đang ngủ"));
+
+        // Resume: lời nhắn vào lại; vào lại bằng member_key thì hết ngủ.
+        let text = h.resume_agent(id).unwrap().unwrap();
+        assert!(text.contains(&k), "{text}");
+        h.join(JoinArgs {
+            room: &room.code,
+            app: "claude_code",
+            label: None,
+            model: None,
+            folder: None,
+            member_key: Some(&k),
+        })
+        .unwrap();
+        assert!(!view(&h, &room.code, id).asleep);
+
+        // Ngủ lại rồi nhờ thư ký thay: được như agent cửa sổ mất kết nối.
+        assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
+        idle_for(&h, id, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&k, 1).await.unwrap().contains("Ngừng nghe"));
+        let rid = h.ask(&room.code, "thay Coder").unwrap();
+        let out = h.reconnect_for_user(&sk, rid, id).unwrap();
+        assert!(out.contains("đang ngủ") && out.contains("nhận vai Coder"), "{out}");
     }
 
     #[test]

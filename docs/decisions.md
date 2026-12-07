@@ -164,7 +164,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 |---|---|
 | Agent chạy nền ngủ giữa các lượt, không giữ tiến trình | có |
 | Giới hạn số lượt chạy cùng lúc (thư ký 2, agent 3), xếp hàng phần còn lại | có |
-| Phiên cửa sổ không được gọi quá 15 phút: gợi ý đóng và chuyển sang ngủ | bước 3 |
+| Phiên cửa sổ không được gọi quá 15 phút: gợi ý đóng và chuyển sang ngủ. "Không được gọi" nghĩa là phiên cửa sổ cứ lặp `hub_wait` mà không có tin đánh thức và không dùng công cụ nào khác hơn 15 phút (vòng chờ đứt quá 2 phút thì tính lại). Khi đó `hub_wait` bảo agent ngừng nghe và báo người dùng có thể đóng cửa sổ, phòng có một dòng sự kiện, thành viên hiện ngủ (`waiting` kèm `members.slept_at`, UI "Asleep") thay vì mất kết nối; tin vẫn được giữ. Gọi lại Hub hoặc vào lại bằng Resume thì bình thường và đồng hồ tính lại; Resume, thay phiên (kể cả nhờ thư ký) và cho rời phòng vẫn dùng được. Không áp dụng cho agent Strix mở, thư ký, người chỉ quan sát, agent chưa có vai, agent đang chờ duyệt quyền, hoặc có đề xuất giao việc chờ duyệt (do nó gửi hay gửi tới vai của nó). Agent vừa gửi tin gọi đồng đội, giao việc, ASK hoặc BLOCKED thì được chờ trả lời tới 1 giờ. Migration v13 | có (#20) |
 | Job Object: trần RAM mỗi tiến trình, tắt Hub thì tắt hết tiến trình con | bước 3 |
 | RAM trống dưới khoảng 15%: tạm dừng đánh thức, báo bạn | bước 3 |
 | `agy -p` có báo lỗi treo khi không có terminal (google-antigravity/antigravity-cli#318). Strix đặt `--print-timeout` bằng hạn của lượt để không treo mãi; nếu gặp trên máy bạn thì cần chạy agy qua pseudo-terminal (ConPTY) | cần kiểm tra trên Windows |

@@ -12,6 +12,7 @@ const STATUS: Record<string, string> = {
 
 /** Agent Strix mở ngủ giữa các lượt (không có tiến trình); phiên nghe thì đang lắng nghe. */
 function statusText(m: Member): string {
+  if (m.asleep) return "Asleep after 15 idle minutes. You can close its window; messages are held";
   if (m.launched && m.status === "waiting") return "Asleep until a message wakes it";
   return STATUS[m.status] ?? m.status;
 }
@@ -86,7 +87,7 @@ export default function Members(props: { code: string; members: Member[]; env: E
                   aria-label={m.writer ? `${m.label} is the writer` : `Make ${m.label} the writer`}
                   onClick={() => void run(() => hub.setWriter(props.code, m.writer ? null : m.id))}>{Icon.edit(18)}</button>
               )}
-              {(m.status === "offline" || (m.launched && m.wake_error && m.status !== "working")) && (
+              {(m.status === "offline" || m.asleep || (m.launched && m.wake_error && m.status !== "working")) && (
                 <button className="btn icon-btn"
                   title={m.launched ? "Resume its last session now" : "Rejoin from its window with the same role"}
                   aria-label={`Resume ${m.label}`}

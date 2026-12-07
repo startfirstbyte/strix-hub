@@ -94,7 +94,11 @@ fn main() -> Result<()> {
                     m["id"],
                     m["label"].as_str().unwrap_or(""),
                     m["role"].as_str().unwrap_or("chưa có"),
-                    status_vi(m["status"].as_str().unwrap_or(""))
+                    if m["asleep"] == true {
+                        "đang ngủ (có thể đóng cửa sổ)"
+                    } else {
+                        status_vi(m["status"].as_str().unwrap_or(""))
+                    }
                 );
             }
             for h in r["handoffs"].as_array().cloned().unwrap_or_default() {
