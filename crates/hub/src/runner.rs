@@ -19,7 +19,10 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::hub::{Hub, SecretaryCall};
+use crate::{
+    hub::{Hub, SecretaryCall},
+    proctree,
+};
 
 /// Công cụ thư ký được dùng. Không có công cụ dựng sẵn nào của Claude Code.
 pub const SECRETARY_TOOLS: &[&str] = &[
@@ -125,10 +128,8 @@ pub async fn run_turn(hub: &Hub, cfg: &EngineConfig, room_id: i64) -> Result<()>
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: không bật cửa sổ console
-    let mut child = cmd
-        .spawn()
+    // `tree` bị bỏ (xong, quá giờ, Hub tắt) là cả cây tiến trình của lượt tắt theo.
+    let (mut child, mut tree) = proctree::spawn(&mut cmd)
         .with_context(|| format!("không mở được {}", cfg.program.display()))?;
     if let Some(mut stdin) = child.stdin.take() {
         // Lệnh có thể thoát trước khi đọc hết lời nhắc; lỗi đó hiện ở kết quả bên dưới.
@@ -143,7 +144,11 @@ pub async fn run_turn(hub: &Hub, cfg: &EngineConfig, room_id: i64) -> Result<()>
         .as_ref()
         .and_then(|v| v["is_error"].as_bool())
         .unwrap_or(false);
+    let memory = tree.memory_limit_note();
     if out.status.success() && !is_error {
+        if let Some(note) = memory {
+            tracing::warn!("thư ký phòng {code}: {note}");
+        }
         return Ok(());
     }
     let msg = parsed
@@ -163,7 +168,11 @@ pub async fn run_turn(hub: &Hub, cfg: &EngineConfig, room_id: i64) -> Result<()>
                 .unwrap_or("không rõ lỗi")
                 .to_string()
         });
-    bail!("{}", msg.chars().take(200).collect::<String>())
+    let msg = msg.chars().take(200).collect::<String>();
+    match memory {
+        Some(note) => bail!("{msg}. {note}"),
+        None => bail!("{msg}"),
+    }
 }
 
 /// Lỗi đăng nhập của Claude Code kèm cách sửa, vì người dùng chỉ thấy dòng này.
