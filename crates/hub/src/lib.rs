@@ -10,6 +10,7 @@ pub mod git;
 pub mod hub;
 pub mod mcp;
 pub mod permissions;
+pub mod proctree;
 pub mod runner;
 pub mod text;
 pub mod watch;
