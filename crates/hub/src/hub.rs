@@ -30,6 +30,8 @@ pub const MAX_WAIT_SECS: u64 = 45;
 pub const OFFLINE_AFTER_SECS: i64 = 120;
 /// Phiên cửa sổ nghe quá chừng này giây mà không có việc thì được bảo ngừng nghe và ngủ.
 pub const IDLE_WINDOW_SECS: i64 = 15 * 60;
+/// Phiên cửa sổ đã hỏi hoặc giao việc thì được chờ câu trả lời tới chừng này giây rồi mới ngủ.
+pub const REPLY_WAIT_SECS: i64 = 60 * 60;
 /// Yêu cầu quyền (mọi trạng thái) cũ hơn chừng này thì xoá. Quy tắc tạo từ yêu cầu vẫn giữ.
 pub const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
 /// Dòng inbox đã giao cũ hơn chừng này thì xoá: chỉ là sổ giao tin, tin vẫn còn trong `messages`.
@@ -587,18 +589,30 @@ impl Hub {
     /// (#20): chuyển sang ngủ, ghi một dòng vào phòng và trả lời nhắn bảo agent ngừng nghe.
     /// Không áp dụng khi agent còn chờ người dùng gán vai, duyệt quyền hoặc duyệt giao việc
     /// (do nó đề xuất hay gửi tới vai của nó) (Hub đã hẹn sẽ
-    /// đánh thức nó), hay đang có tin đánh thức.
+    /// đánh thức nó), đang chờ trả lời cho câu hỏi hay việc nó vừa gửi (tối đa
+    /// [`REPLY_WAIT_SECS`]), hay đang có tin đánh thức. Thư ký và người chỉ quan sát không ngủ.
     fn sleep_if_idle(&self, m: &Member) -> Result<Option<String>> {
         let conn = self.conn();
         let n = conn.execute(
             "UPDATE members SET status = 'waiting', slept_at = unixepoch(), idle_since = NULL
-             WHERE id = ?1 AND launched_by_hub = 0 AND status != 'removed' AND (role_id IS NOT NULL OR observer = 1)
+             WHERE id = ?1 AND launched_by_hub = 0 AND status != 'removed' AND role_id IS NOT NULL AND observer = 0
                AND idle_since < unixepoch() - ?2
                AND NOT EXISTS(SELECT 1 FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL)
-               AND NOT EXISTS(SELECT 1 FROM permission_requests WHERE member_id = ?1 AND status = 'pending')
+               AND NOT EXISTS(SELECT 1 FROM permission_requests WHERE member_id = ?1 AND status = 'pending'
+                              AND created_at > unixepoch() - ?3)
+               AND NOT EXISTS(SELECT 1 FROM messages q WHERE q.member_id = ?1 AND q.created_at > unixepoch() - ?4
+                              AND (q.body LIKE 'ASK%' OR q.body LIKE 'BLOCKED%'
+                                   OR EXISTS(SELECT 1 FROM inbox i WHERE i.message_id = q.id AND i.wake = 1 AND i.member_id != ?1)
+                                   OR EXISTS(SELECT 1 FROM handoffs a WHERE a.message_id = q.id AND a.status = 'approved'))
+                              AND NOT EXISTS(SELECT 1 FROM inbox r WHERE r.member_id = ?1 AND r.wake = 1 AND r.message_id > q.id))
                AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.room_id = members.room_id AND h.status = 'proposed'
                               AND (h.from_member_id = ?1 OR h.to_role_id = members.role_id))",
-            params![m.id, IDLE_WINDOW_SECS],
+            params![
+                m.id,
+                IDLE_WINDOW_SECS,
+                crate::permissions::REQUEST_TTL_SECS,
+                REPLY_WAIT_SECS
+            ],
         )?;
         if n == 0 {
             return Ok(None);
@@ -2291,6 +2305,42 @@ mod tests {
         }
         // Đề xuất đã quyết định thì không còn giữ ai.
         h.conn().execute("UPDATE handoffs SET status = 'declined'", []).unwrap();
+        idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&from, 1).await.unwrap().contains("Ngừng nghe"));
+    }
+
+    #[tokio::test]
+    async fn window_waiting_for_a_reply_stays_awake() {
+        let h = hub();
+        let room = h.create_room("R", "", None, "review").unwrap();
+        let from = join(&h, &room.code, "claude_code");
+        let to = join(&h, &room.code, "claude_code");
+        let (fid, tid) = (id_of(&h, &from), id_of(&h, &to));
+        h.assign_role(fid, Some("Coder")).unwrap();
+        h.assign_role(tid, Some("Reviewer")).unwrap();
+        h.read(&from).unwrap();
+        let age = |secs: i64| {
+            h.conn()
+                .execute("UPDATE messages SET created_at = unixepoch() - ?1 WHERE member_id = ?2", params![secs, fid])
+                .unwrap();
+        };
+        for body in ["@Reviewer soát giúp", "ASK dùng cổng nào?"] {
+            h.post_agent(&from, body, None).unwrap();
+            idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+            assert!(h.wait(&from, 1).await.unwrap().contains("Chưa có tin"), "{body}");
+            assert!(!view(&h, &room.code, fid).asleep);
+        }
+
+        // Có trả lời rồi thì không còn chờ.
+        h.post_user(&room.code, "@Coder cổng 7777").unwrap();
+        h.read(&from).unwrap();
+        idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&from, 1).await.unwrap().contains("Ngừng nghe"));
+
+        // Không ai trả lời quá lâu thì vẫn ngủ.
+        h.read(&from).unwrap();
+        h.post_agent(&from, "@Reviewer còn đó không", None).unwrap();
+        age(REPLY_WAIT_SECS + 60);
         idle_for(&h, fid, IDLE_WINDOW_SECS + 60);
         assert!(h.wait(&from, 1).await.unwrap().contains("Ngừng nghe"));
     }
