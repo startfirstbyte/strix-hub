@@ -345,3 +345,52 @@ async fn requests_without_token_or_from_browser_are_refused() {
     assert_eq!(codes, (401, 403));
     ct.cancel();
 }
+
+/// Claude Code gọi `hub_permission` (`--permission-prompt-tool`) qua MCP với header
+/// `x-strix-member` trong cấu hình riêng; người dùng duyệt qua API thì lần gọi trả `allow`.
+#[tokio::test(flavor = "multi_thread")]
+async fn permission_prompt_tool_reads_member_header_over_http() {
+    let (base, ct) = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let room = api(&base, "POST", "/rooms", json!({"name": "Quyền", "folder": dir.path().to_str().unwrap()})).await;
+    let code = room["code"].as_str().unwrap().to_string();
+    let link = room["invite_url"].as_str().unwrap().to_string();
+    let a = agent(&base).await;
+    let key = key_of(&call(&a, "hub_join", json!({"room_url": link, "app": "claude_code"})).await);
+
+    // Không có header: Hub không biết ai hỏi, từ chối ngay.
+    let out = call(&a, "hub_permission", json!({"tool_name": "Bash", "input": {"command": "npx tsc"}})).await;
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["behavior"], "deny", "{out}");
+
+    let mut headers = std::collections::HashMap::new();
+    headers.insert(
+        axum::http::HeaderName::from_static("x-strix-member"),
+        axum::http::HeaderValue::from_str(&key).unwrap(),
+    );
+    let t = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp"))
+            .auth_header(TOKEN)
+            .custom_headers(headers),
+    );
+    let claude = ClientConfig::default().serve(t).await.expect("kết nối MCP");
+    let asking = tokio::spawn(async move {
+        call(&claude, "hub_permission", json!({"tool_name": "Bash", "input": {"command": "npx tsc --noEmit"}, "tool_use_id": "t1"})).await
+    });
+    let mut id = None;
+    for _ in 0..100 {
+        let list = api(&base, "GET", &format!("/rooms/{code}/permissions"), json!(null)).await;
+        if let Some(r) = list.as_array().unwrap().iter().find(|r| r["status"] == "pending") {
+            id = r["id"].as_i64();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let id = id.expect("thẻ quyền");
+    api(&base, "POST", &format!("/permissions/{id}"), json!({"decision": "once"})).await;
+    let out = asking.await.unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["behavior"], "allow", "{out}");
+    assert_eq!(v["updatedInput"]["command"], "npx tsc --noEmit");
+    ct.cancel();
+}
