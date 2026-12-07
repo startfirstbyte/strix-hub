@@ -31,6 +31,8 @@ export interface Member {
   effort: string | null;
   /** Agent Strix mở: lượt gần nhất hỏng vì lỗi này; null = bình thường. */
   wake_error: string | null;
+  /** Người duy nhất được ghi file của phòng. */
+  writer: boolean;
 }
 
 export type Provider = "claude" | "antigravity";
@@ -264,6 +266,8 @@ export const hub = {
   canvasComment: (code: string, page: string, file: string, text: string, selector?: string) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/canvas/comments`, { page, file, text, selector }),
   setRole: (memberId: number, role: string | null) => call("POST", `/members/${memberId}/role`, { role }),
+  /** Người duy nhất được ghi file; null = ai cũng được ghi. */
+  setWriter: (code: string, memberId: number | null) => call("POST", `/rooms/${enc(code)}/writer`, { member_id: memberId }),
   remove: (memberId: number) => call("POST", `/members/${memberId}/remove`),
   replace: (memberId: number) => call<{ invite_text: string }>("POST", `/members/${memberId}/replace`),
   decideHandoff: (id: number, approve: boolean) => call("POST", `/handoffs/${id}`, { approve }),

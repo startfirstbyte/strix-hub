@@ -37,4 +37,5 @@ export const Icon = {
   hand: (s?: number) => <I size={s}><path d="M8 11V5a1.5 1.5 0 0 1 3 0v5M11 10V4a1.5 1.5 0 0 1 3 0v6M14 10V5.5a1.5 1.5 0 0 1 3 0V14a6 6 0 0 1-6 6h-.5a6 6 0 0 1-4.9-2.6L3.4 14a1.5 1.5 0 0 1 2.4-1.8L8 14" /></I>,
   expand: (s?: number) => <I size={s}><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></I>,
   minus: (s?: number) => <I size={s}><path d="M5 12h14" /></I>,
+  edit: (s?: number) => <I size={s}><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></I>,
 };

@@ -133,7 +133,8 @@ async fn say(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<
 
 #[derive(Deserialize)]
 struct Writer {
-    member_id: i64,
+    /// null = ai cũng được ghi file
+    member_id: Option<i64>,
 }
 
 async fn set_writer(
