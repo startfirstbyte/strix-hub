@@ -83,7 +83,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Giới hạn số lượt gửi tin mỗi giờ của mỗi agent (mặc định 30) | có |
 | Gói bối cảnh khi vào phòng hoặc được đánh thức: hướng dẫn vai, trí nhớ dự án, tóm tắt, ghi chú mở, tin mới trong ngân sách 8.000 token. Tóm tắt và trí nhớ chỉ gửi lại khi đã đổi | có |
 | Gom tin 20 đến 30 giây rồi mới đánh thức một lần | có (cho thư ký) / bước 3 |
-| Phiên quá lớn thì mở phiên mới với gói bối cảnh thay vì `--resume` | bước 3 |
+| Phiên quá lớn thì mở phiên mới với gói bối cảnh thay vì `--resume` (#15). Cỡ phiên lưu ở `members.session_tokens`: Claude lấy `usage` của lời gọi cuối trong transcript `~/.claude/projects/*/<phiên>.jsonl` (cỡ ngữ cảnh thật, tự nhỏ lại sau khi Claude Code thu gọn), không đọc được thì cộng phần mới của lượt theo `usage` trong kết quả JSON; Antigravity không báo nên mỗi lượt tính 10k. Từ 150k token (đổi bằng `STRIX_SESSION_TOKENS`) thì trước lượt kế Hub đặt phiên mới (Claude: id mới; Antigravity: bỏ `--conversation`), báo một dòng vào phòng, và `hub_read` trả đủ gói bối cảnh kèm các tin từ sau tóm tắt phòng. Nút Restart dùng cùng đường này nên cũng trả đủ gói | có (Antigravity chỉ ước lượng theo số lượt) |
 
 ## Bối cảnh và lưu trữ
 

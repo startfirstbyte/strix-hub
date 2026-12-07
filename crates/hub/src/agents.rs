@@ -34,6 +34,29 @@ pub const TURN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 pub const MAX_PARALLEL: usize = 3;
 /// Vòng chạy kiểm tra hộp thư mỗi chừng này.
 pub const TICK: Duration = Duration::from_secs(2);
+/// Phiên agent ước lượng lớn hơn chừng này token thì lượt sau mở phiên mới kèm gói bối
+/// cảnh thay vì nối lại (`--resume`/`--conversation`). Đổi bằng `STRIX_SESSION_TOKENS`.
+pub const SESSION_ROLLOVER_TOKENS: i64 = 150_000;
+/// Antigravity không báo cỡ phiên: mỗi lượt tính chừng này token.
+pub const AGY_TURN_TOKENS: i64 = 10_000;
+
+/// Ngưỡng mở phiên mới đang dùng.
+pub fn session_rollover_limit() -> i64 {
+    std::env::var("STRIX_SESSION_TOKENS")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(SESSION_ROLLOVER_TOKENS)
+}
+
+/// Cỡ phiên đo được sau một lượt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSize {
+    /// Cỡ ngữ cảnh thật của lời gọi cuối (thay giá trị cũ).
+    Exact(i64),
+    /// Không đo được: cộng thêm vào ước lượng.
+    Grew(i64),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -530,6 +553,51 @@ impl Hub {
         Ok(())
     }
 
+    /// Ghi cỡ phiên đo được sau một lượt.
+    pub fn note_session_size(&self, member_id: i64, size: SessionSize) -> Result<()> {
+        let sql = match size {
+            SessionSize::Exact(_) => "UPDATE members SET session_tokens = ?2 WHERE id = ?1",
+            SessionSize::Grew(_) => {
+                "UPDATE members SET session_tokens = session_tokens + ?2 WHERE id = ?1"
+            }
+        };
+        let (SessionSize::Exact(n) | SessionSize::Grew(n)) = size;
+        self.conn().execute(sql, params![member_id, n.max(0)])?;
+        Ok(())
+    }
+
+    /// Trước lượt: phiên đã lớn hơn `limit` token thì bỏ phiên cũ, mở phiên mới (Claude:
+    /// id mới; Antigravity: để agy tạo cuộc hội thoại mới) và cho `hub_read` trả đủ gói
+    /// bối cảnh. Sửa `job.session` theo. Trả true nếu đã đổi phiên.
+    pub fn roll_large_session(&self, job: &mut AgentJob, limit: i64) -> Result<bool> {
+        let conn = self.conn();
+        let tokens: i64 = conn.query_row(
+            "SELECT session_tokens FROM members WHERE id = ?1",
+            [job.member_id],
+            |r| r.get(0),
+        )?;
+        if tokens < limit || job.session.is_none() {
+            return Ok(false);
+        }
+        let session = match job.provider {
+            Provider::Claude => Some(uuid_v4()),
+            Provider::Antigravity => None,
+        };
+        start_fresh_session(&conn, job.member_id, session.as_deref())?;
+        let m = member_by_id(&conn, job.member_id)?;
+        insert_event(
+            &conn,
+            m.room_id,
+            &format!(
+                "{} mở phiên mới vì phiên cũ đã lớn (khoảng {}k token); bối cảnh lấy lại từ gói bối cảnh của phòng.",
+                job.label,
+                tokens / 1000
+            ),
+        )?;
+        job.session = session;
+        Ok(true)
+    }
+
     fn set_agent_session(&self, member_id: i64, session: &str) -> Result<()> {
         self.conn().execute(
             "UPDATE members SET cli_session_id = ?2 WHERE id = ?1",
@@ -567,10 +635,13 @@ impl Hub {
                 r.get(0)
             })?;
         let session = (app == "claude_code").then(uuid_v4);
-        conn.execute(
-            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, cli_session_id = ?2 WHERE id = ?1 AND launched_by_hub = 1",
-            params![member_id, session],
+        let n = conn.execute(
+            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL WHERE id = ?1 AND launched_by_hub = 1",
+            [member_id],
         )?;
+        if n > 0 {
+            start_fresh_session(&conn, member_id, session.as_deref())?;
+        }
         insert_event(
             &conn,
             m.room_id,
@@ -647,6 +718,26 @@ impl Hub {
         }
         Ok(())
     }
+}
+
+/// Đặt phiên mới cho agent: id phiên mới (hoặc bỏ trống), đếm lại cỡ phiên, và lượt
+/// `hub_read` kế trả đủ gói bối cảnh (vai, trí nhớ, tóm tắt, ghi chú) cùng các tin từ sau
+/// tóm tắt phòng, vì phiên mới không nhớ gì.
+fn start_fresh_session(
+    conn: &rusqlite::Connection,
+    member_id: i64,
+    session: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE members SET cli_session_id = ?2, session_tokens = 0, summary_seen_version = -1,
+                memory_seen_version = 0,
+                read_upto_msg_id = (SELECT CASE WHEN r.summary_upto_msg_id IS NULL THEN NULL
+                                                ELSE min(r.summary_upto_msg_id, COALESCE(members.read_upto_msg_id, 0)) END
+                                    FROM rooms r WHERE r.id = members.room_id)
+         WHERE id = ?1",
+        params![member_id, session],
+    )?;
+    Ok(())
 }
 
 /// UUID v4 ngẫu nhiên cho `claude --session-id`.
@@ -799,16 +890,75 @@ fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Co
 
 /// Phiên Claude Code đã được tạo ở một lượt trước (file transcript có trên ổ đĩa).
 fn session_started(job: &AgentJob) -> bool {
-    let Some(s) = &job.session else { return false };
-    let Some(home) = dirs::home_dir() else {
-        return false;
-    };
-    let projects = home.join(".claude").join("projects");
+    job.session.as_deref().and_then(claude_transcript).is_some()
+}
+
+/// File transcript của phiên Claude Code (`~/.claude/projects/<thư mục>/<phiên>.jsonl`).
+fn claude_transcript(session: &str) -> Option<PathBuf> {
+    let projects = dirs::home_dir()?.join(".claude").join("projects");
     std::fs::read_dir(projects)
         .into_iter()
         .flatten()
         .flatten()
-        .any(|d| d.path().join(format!("{s}.jsonl")).is_file())
+        .map(|d| d.path().join(format!("{session}.jsonl")))
+        .find(|p| p.is_file())
+}
+
+/// Số token của một object `usage` kiểu Anthropic: phần đọc vào (kể cả cache) cộng phần viết ra.
+fn usage_tokens(u: &Value, with_cache_read: bool) -> Option<i64> {
+    if !u.is_object() {
+        return None;
+    }
+    let f = |k: &str| u[k].as_i64().unwrap_or(0);
+    let read = if with_cache_read { f("cache_read_input_tokens") } else { 0 };
+    let n = f("input_tokens") + f("cache_creation_input_tokens") + read + f("output_tokens");
+    (n > 0).then_some(n)
+}
+
+/// Cỡ ngữ cảnh của lời gọi model cuối trong transcript Claude Code: `usage` của dòng
+/// assistant cuối có nó. Sau khi Claude Code tự thu gọn phiên, số này tự nhỏ lại.
+fn transcript_context_tokens(text: &str) -> Option<i64> {
+    text.lines().rev().find_map(|line| {
+        let line = line.trim();
+        if !line.starts_with('{') || !line.contains("\"usage\"") {
+            return None;
+        }
+        let v: Value = serde_json::from_str(line).ok()?;
+        usage_tokens(&v["message"]["usage"], true)
+    })
+}
+
+/// Đọc phần cuối transcript (tối đa 2 MB) để lấy cỡ ngữ cảnh.
+fn transcript_tail_tokens(path: &Path) -> Option<i64> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 2 * 1024 * 1024;
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    transcript_context_tokens(&String::from_utf8_lossy(&buf))
+}
+
+/// Cỡ phiên sau một lượt. Claude: lấy từ transcript; không có thì cộng phần mới của lượt
+/// theo `usage` trong kết quả JSON (không tính phần đọc lại từ cache). Antigravity: không
+/// báo, cộng một mức cố định mỗi lượt.
+fn session_size(job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
+    match job.provider {
+        Provider::Claude => {
+            if let Some(n) = job
+                .session
+                .as_deref()
+                .and_then(claude_transcript)
+                .and_then(|p| transcript_tail_tokens(&p))
+            {
+                return Some(SessionSize::Exact(n));
+            }
+            let v: Value = serde_json::from_slice(stdout).ok()?;
+            usage_tokens(&v["usage"], false).map(SessionSize::Grew)
+        }
+        Provider::Antigravity => Some(SessionSize::Grew(AGY_TURN_TOKENS)),
+    }
 }
 
 /// Object kết quả của `agy --output-format json` trong stdout: object có
@@ -973,7 +1123,11 @@ fn write_agy_rules(hub: &Hub, job: &AgentJob) -> Vec<WrittenRule> {
                     (Some(pre), pre)
                 };
                 if let Err(e) = hub.set_rule_written(tr.id, true, stored) {
-                    tracing::warn!("{}: không ghi nhận được quy tắc {}: {e}", job.label, tr.rule);
+                    tracing::warn!(
+                        "{}: không ghi nhận được quy tắc {}: {e}",
+                        job.label,
+                        tr.rule
+                    );
                 }
                 written.push(WrittenRule {
                     id: tr.id,
@@ -1122,6 +1276,11 @@ async fn run_spawned(
     if let Some(s) = session {
         hub.set_agent_session(job.member_id, &s)?;
     }
+    if let Some(size) = session_size(job, &out.stdout)
+        && let Err(e) = hub.note_session_size(job.member_id, size)
+    {
+        tracing::warn!("{}: không ghi được cỡ phiên: {e}", job.label);
+    }
     match error {
         Some(e) => bail!("{}", runner::explain(&e)),
         None => Ok(()),
@@ -1173,6 +1332,10 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 // sau khi chờ chỗ chạy): quyền duyệt sau mốc chốt thì tin "Đã cấp quyền" của nó
                 // chưa tính là đã giao, lượt sau vẫn được gọi; duyệt trước mốc thì quy tắc đã có
                 // trong lượt này.
+                // Phiên quá lớn: mở phiên mới trước khi chốt hộp thư (đổi phiên đặt lại mốc đã đọc).
+                if let Err(e) = hub.roll_large_session(&mut job, session_rollover_limit()) {
+                    tracing::warn!("{}: không mở được phiên mới: {e}", job.label);
+                }
                 let mark = hub.inbox_mark(id).unwrap_or(0);
                 let rules_before = hub.max_rule_id().unwrap_or(i64::MAX);
                 hub.load_turn_rules(&mut job);
@@ -1232,9 +1395,7 @@ fn add_agy_rule_at(path: &Path, rule: &str) -> Result<bool> {
     if rule.is_empty() {
         bail!("quy tắc rỗng");
     }
-    let _lock = AGY_SETTINGS_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _lock = AGY_SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut preexisting = false;
     edit_json_file(path, |cfg| {
         let list = agy_allow_list(cfg);
@@ -1253,9 +1414,7 @@ fn remove_agy_rule_at(path: &Path, rule: &str) -> Result<()> {
     if rule.is_empty() {
         return Ok(());
     }
-    let _lock = AGY_SETTINGS_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _lock = AGY_SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     edit_json_file(path, |cfg| {
         let Some(list) = cfg
             .pointer_mut("/permissions/allow")
@@ -1296,6 +1455,103 @@ pub fn cleanup_once_agy_rules(hub: &Hub) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_gives_context_of_last_call() {
+        let t = r#"{"type":"user","message":{"content":"hi"}}
+{"type":"assistant","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":50}}}
+{"type":"assistant","message":{"usage":{"input_tokens":3,"cache_read_input_tokens":90000,"cache_creation_input_tokens":400,"output_tokens":100}}}
+{"type":"user","message":{"content":"tool result"}}
+dòng hỏng
+"#;
+        assert_eq!(transcript_context_tokens(t), Some(90_503));
+        assert_eq!(transcript_context_tokens("{\"type\":\"user\"}"), None);
+        // Kết quả JSON của lượt: không tính phần đọc lại từ cache.
+        let u = json!({"input_tokens": 10, "cache_read_input_tokens": 5000, "cache_creation_input_tokens": 300, "output_tokens": 40});
+        assert_eq!(usage_tokens(&u, false), Some(350));
+        assert_eq!(usage_tokens(&json!(null), false), None);
+    }
+
+    #[test]
+    fn large_session_rolls_over_with_full_context_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "phiên", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let mut job = hub.agent_job(id).unwrap().unwrap();
+        let old = job.session.clone().unwrap();
+        // Agent đã đọc gói đầu và một tin.
+        {
+            let conn = hub.conn();
+            insert_event(&conn, room_id(&conn, &room.code).unwrap(), "tin cũ đã đọc").unwrap();
+        }
+        assert!(hub.read(&job.key).unwrap().contains("tin cũ đã đọc"));
+        // Chưa tới ngưỡng: giữ phiên.
+        hub.note_session_size(id, SessionSize::Exact(1000)).unwrap();
+        hub.note_session_size(id, SessionSize::Grew(500)).unwrap();
+        assert!(!hub.roll_large_session(&mut job, 2000).unwrap());
+        assert_eq!(job.session.as_deref(), Some(old.as_str()));
+        // Vượt ngưỡng: phiên mới, đếm lại, gói bối cảnh đủ kèm tin đã đọc ở phiên cũ.
+        hub.note_session_size(id, SessionSize::Grew(600)).unwrap();
+        assert!(hub.roll_large_session(&mut job, 2000).unwrap());
+        let new = job.session.clone().unwrap();
+        assert_ne!(new, old);
+        let (stored, tokens): (String, i64) = hub
+            .conn()
+            .query_row(
+                "SELECT cli_session_id, session_tokens FROM members WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((stored.as_str(), tokens), (new.as_str(), 0));
+        let pack = hub.read(&job.key).unwrap();
+        assert!(pack.contains("## Vai của bạn"), "{pack}");
+        assert!(pack.contains("tin cũ đã đọc"), "{pack}");
+        assert!(pack.contains("mở phiên mới vì phiên cũ đã lớn"), "{pack}");
+        assert!(!hub.roll_large_session(&mut job, 2000).unwrap());
+    }
+
+    #[test]
+    fn antigravity_rollover_drops_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "phiên", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        hub.set_agent_session(id, "conv-1").unwrap();
+        for _ in 0..3 {
+            hub.note_session_size(id, SessionSize::Grew(AGY_TURN_TOKENS)).unwrap();
+        }
+        let mut job = hub.agent_job(id).unwrap().unwrap();
+        assert!(hub.roll_large_session(&mut job, 3 * AGY_TURN_TOKENS).unwrap());
+        assert_eq!(job.session, None);
+        assert_eq!(hub.agent_job(id).unwrap().unwrap().session, None);
+    }
+
+    #[test]
+    fn restart_sends_full_context_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "phiên", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let key = hub.agent_job(id).unwrap().unwrap().key;
+        hub.read(&key).unwrap();
+        assert!(!hub.read(&key).unwrap().contains("## Vai của bạn"));
+        hub.restart_agent(id).unwrap();
+        assert!(hub.read(&key).unwrap().contains("## Vai của bạn"));
+    }
 
     #[test]
     fn uuid_is_v4() {
