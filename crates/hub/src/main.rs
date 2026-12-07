@@ -23,7 +23,7 @@ const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
   strix writer <mã> <id thành viên> chọn người được ghi file
   strix approve|decline <id>        duyệt đề xuất giao việc
   strix perms <mã>                  yêu cầu cấp quyền của agent đang chờ duyệt
-  strix allow <id> [once|always] [--rule <quy tắc>]  cho phép (mặc định once)
+  strix allow <id> [once|always|role] [--rule <quy tắc>]  cho phép (mặc định once; role = luôn, chỉ vai đó)
   strix deny <id> [lý do]           từ chối yêu cầu cấp quyền
   strix memory <id> accept|reject   duyệt đề xuất trí nhớ dự án
   strix digest <mã>                 xem bản tin và câu trả lời của thư ký
@@ -216,8 +216,9 @@ fn main() -> Result<()> {
             let scope = match rest.first().copied() {
                 None => "once",
                 Some(s @ ("once" | "always")) => s,
+                Some("role") => "always_role",
                 Some(s) if s.starts_with("--") => "once",
-                Some(_) => bail!("cách dùng: strix allow <id> [once|always] [--rule <quy tắc>]"),
+                Some(_) => bail!("cách dùng: strix allow <id> [once|always|role] [--rule <quy tắc>]"),
             };
             call(
                 "POST",
