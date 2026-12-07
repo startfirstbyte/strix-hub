@@ -1653,6 +1653,10 @@ impl Hub {
     /// không cho agent đang làm rời phòng.
     pub fn reconnect_for_user(&self, key: &str, request_id: i64, member_id: i64) -> Result<String> {
         let s = self.secretary(key)?;
+        // Khoá `resumed_at` trước khoá DB (cùng thứ tự với lượt agent khi ghi kết quả): mốc
+        // mở lại được ghi trước khi nhả khoá DB, nên lượt hỏng đang kết thúc dở không ghi đè
+        // lỗi vừa xoá.
+        let mut resumed = self.resumed_at.lock().expect("resumed at");
         let conn = self.conn();
         // Kiểm tra và thay trong cùng một giao dịch, giữ khoá suốt: agent cũ không kịp kết
         // nối lại giữa chừng, và hai lần gọi không mở hai agent thay.
@@ -1691,10 +1695,11 @@ impl Hub {
                 );
             }
             crate::agents::restart_in(&tx, member_id)?;
+            resumed.insert(member_id, std::time::Instant::now());
             tx.commit()?;
-            // Nhả khoá DB trước: lượt agent giữ `resumed_at` rồi mới lấy khoá DB.
             drop(conn);
-            self.mark_resumed(member_id);
+            drop(resumed);
+            self.wake_now.lock().expect("wake now").insert(member_id);
             return Ok(format!(
                 "đã mở lại {} với phiên mới; nó đọc lại bối cảnh phòng ở lượt sau.",
                 t.label
