@@ -36,6 +36,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}/agents", post(launch_agent))
         .route("/providers", get(providers))
         .route("/roles", get(roles).post(create_role))
+        .route("/roles/library", get(role_library).post(add_library_role))
         .route("/roles/{id}", post(update_role))
         .route("/members/{id}/restart", post(restart_agent))
         .route("/members/{id}/resume", post(resume_agent))
@@ -409,6 +410,19 @@ async fn create_role(State(h): State<Arc<Hub>>, Json(r): Json<NewRole>) -> ApiRe
     Ok(Json(
         json!({"id": h.create_role(&r.name, &r.instructions)?}),
     ))
+}
+
+async fn role_library(State(h): State<Arc<Hub>>) -> ApiResult {
+    Ok(Json(json!(h.role_library()?)))
+}
+
+#[derive(Deserialize)]
+struct FromLibrary {
+    id: String,
+}
+
+async fn add_library_role(State(h): State<Arc<Hub>>, Json(r): Json<FromLibrary>) -> ApiResult {
+    Ok(Json(json!({"id": h.add_library_role(&r.id)?})))
 }
 
 #[derive(Deserialize)]

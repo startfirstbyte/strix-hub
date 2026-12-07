@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod memguard;
 pub mod permissions;
 pub mod proctree;
+pub mod role_library;
 pub mod runner;
 pub mod text;
 pub mod watch;
