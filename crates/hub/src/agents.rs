@@ -1513,14 +1513,20 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
     let sem = Arc::new(Semaphore::new(MAX_PARALLEL));
     let running: Arc<std::sync::Mutex<HashSet<i64>>> = Arc::default();
     let mut cooldown: HashMap<i64, (u32, Instant)> = HashMap::new();
-    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(i64, bool, Instant)>();
+    // `None`: lượt chưa chạy vì thiếu RAM, không tính được hay hỏng.
+    let (done_tx, mut done_rx) =
+        tokio::sync::mpsc::unbounded_channel::<(i64, Option<bool>, Instant)>();
     loop {
         while let Ok((id, ok, started)) = done_rx.try_recv() {
             running.lock().expect("running").remove(&id);
-            note_turn_done(&hub, &mut cooldown, id, ok, started);
+            if let Some(ok) = ok {
+                note_turn_done(&hub, &mut cooldown, id, ok, started);
+            }
         }
         // Sau khi đọc kết quả lượt: lượt hỏng báo về muộn không đặt lại thời gian chờ đã bỏ.
         apply_wake_now(&hub, &mut cooldown);
+        // Thiếu RAM (#22): không mở lượt mới, tin vẫn nằm trong hộp thư tới khi RAM hồi.
+        let low_memory = hub.memory_low();
         let ids = hub.agents_with_work().unwrap_or_default();
         for id in ids {
             if running.lock().expect("running").contains(&id) {
@@ -1530,6 +1536,10 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 .get(&id)
                 .is_some_and(|(_, until)| *until > Instant::now())
             {
+                continue;
+            }
+            if low_memory {
+                hub.note_memory_hold_for(id);
                 continue;
             }
             let Ok(Some(mut job)) = hub.agent_job(id) else {
@@ -1545,6 +1555,12 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
             tokio::spawn(async move {
                 let started = Instant::now();
                 let _permit = sem.acquire().await;
+                // RAM có thể đã cạn trong lúc chờ chỗ chạy: trả agent về hàng chờ.
+                if hub.memory_low() {
+                    hub.agent_runs.lock().expect("agent runs").remove(&id);
+                    let _ = done.send((id, None, started));
+                    return;
+                }
                 // Chốt hộp thư trước rồi mới đọc quy tắc (quy tắc lấy lúc xếp hàng có thể đã cũ
                 // sau khi chờ chỗ chạy): quyền duyệt sau mốc chốt thì tin "Đã cấp quyền" của nó
                 // chưa tính là đã giao, lượt sau vẫn được gọi; duyệt trước mốc thì quy tắc đã có
@@ -1581,7 +1597,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                     tracing::warn!("{}: {e}", job.label);
                     let _ = hub.agent_event(id, &format!("{} chưa chạy được: {e}", job.label));
                 }
-                let _ = done.send((id, ok, started));
+                let _ = done.send((id, Some(ok), started));
             });
         }
         tokio::select! {

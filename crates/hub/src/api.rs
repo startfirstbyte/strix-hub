@@ -104,6 +104,8 @@ async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult 
         "room": h.room_info(&code)?,
         "members": h.members(&code)?,
         "handoffs": h.handoffs(&code)?,
+        // null = đủ RAM; có giá trị là Strix đang tạm dừng mở lượt mới.
+        "memory_pause": h.memory_pause(),
     })))
 }
 
