@@ -1664,8 +1664,18 @@ impl Hub {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if launched {
-            // Chỉ mở lại agent đang hỏng: agent chạy bình thường mà mở lại thì mất lượt đang
-            // làm và cả phiên.
+            // Không mở lại agent đang có lượt chạy hoặc chờ chạy (kể cả lượt tự thử lại sau một
+            // lượt hỏng): mở lại sẽ huỷ lượt đó và bỏ phiên. Vòng agent cần khoá DB để bắt đầu
+            // lượt mới, nên lúc giữ giao dịch này không lượt nào chen vào được.
+            let running = t.status == "working"
+                || self.agent_runs.lock().expect("agent runs").contains_key(&member_id);
+            if running {
+                bail!(
+                    "{} đang chạy một lượt; đợi lượt xong rồi hẵng nối lại.",
+                    t.label
+                );
+            }
+            // Chỉ mở lại agent đang hỏng: agent chạy bình thường mà mở lại thì mất cả phiên.
             if wake_error.is_none() && t.status != "offline" {
                 bail!(
                     "{} đang chạy bình thường ({}); chỉ mở lại agent có lượt hỏng.",
@@ -1673,9 +1683,8 @@ impl Hub {
                     status_vi(&t.status)
                 );
             }
-            drop(tx);
-            drop(conn);
-            self.restart_agent(member_id)?;
+            crate::agents::restart_in(&tx, member_id)?;
+            tx.commit()?;
             return Ok(format!(
                 "đã mở lại {} với phiên mới; nó đọc lại bối cảnh phòng ở lượt sau.",
                 t.label
@@ -1693,19 +1702,10 @@ impl Hub {
                 t.label
             );
         };
-        let provider = if t.app == "antigravity" {
-            crate::agents::Provider::Antigravity
-        } else {
-            crate::agents::Provider::Claude
-        };
+        let provider =
+            crate::agents::Provider::parse(&t.app).unwrap_or(crate::agents::Provider::Claude);
         let new_id =
             crate::agents::insert_launched_agent(&tx, s.room_id, provider, &role, None, None)?;
-        // Tin đang giữ cho agent cũ (kể cả bàn giao) chuyển sang agent mới, để nó được đánh
-        // thức và làm tiếp thay vì mất theo agent cũ.
-        tx.execute(
-            "UPDATE OR IGNORE inbox SET member_id = ?2 WHERE member_id = ?1 AND delivered_at IS NULL",
-            params![t.id, new_id],
-        )?;
         transfer_member(&tx, &t, new_id)?;
         let new_label: String =
             tx.query_row("SELECT label FROM members WHERE id = ?1", [new_id], |r| r.get(0))?;
@@ -1843,9 +1843,16 @@ fn take_replacement(conn: &Connection, room_id: i64, token: &str, new_id: i64) -
     Ok(true)
 }
 
-/// Thành viên `new_id` thay `old`: nhận vai, quyền ghi file, chỗ thư ký; `old` rời phòng.
+/// Thành viên `new_id` thay `old`: nhận vai, quyền ghi file, chỗ thư ký và tin đang chờ;
+/// `old` rời phòng.
 fn transfer_member(conn: &Connection, old: &Member, new_id: i64) -> Result<()> {
     let room_id = old.room_id;
+    // Tin đang giữ cho agent cũ (kể cả bàn giao) chuyển sang agent mới, để nó được đánh thức
+    // và làm tiếp thay vì mất theo agent cũ. Tin agent mới đã có thì giữ dòng của nó.
+    conn.execute(
+        "UPDATE OR IGNORE inbox SET member_id = ?2 WHERE member_id = ?1 AND delivered_at IS NULL",
+        params![old.id, new_id],
+    )?;
     conn.execute(
         "UPDATE members SET role_id = ?2, observer = ?3,
          status = CASE WHEN ?2 IS NULL AND ?3 = 0 THEN 'waiting_role' ELSE 'waiting' END, summary_seen_version = -1 WHERE id = ?1",
@@ -2116,10 +2123,23 @@ mod tests {
         // Agent Strix mở chạy bình thường: không mở lại (mất lượt đang làm).
         let e = h.reconnect_for_user(&sk, rid, lid).unwrap_err().to_string();
         assert!(e.contains("đang chạy bình thường"), "{e}");
-        // Lượt hỏng: mở lại với phiên mới.
+        // Lượt hỏng rồi đang tự thử lại một lượt mới: không huỷ lượt đó.
         h.conn()
-            .execute("UPDATE members SET wake_error = 'hết hạn mức' WHERE id = ?1", [lid])
+            .execute("UPDATE members SET wake_error = 'hết hạn mức', status = 'working' WHERE id = ?1", [lid])
             .unwrap();
+        let e = h.reconnect_for_user(&sk, rid, lid).unwrap_err().to_string();
+        assert!(e.contains("đang chạy một lượt"), "{e}");
+        h.conn()
+            .execute("UPDATE members SET status = 'waiting' WHERE id = ?1", [lid])
+            .unwrap();
+        h.agent_runs
+            .lock()
+            .unwrap()
+            .insert(lid, tokio_util::sync::CancellationToken::new());
+        let e = h.reconnect_for_user(&sk, rid, lid).unwrap_err().to_string();
+        assert!(e.contains("đang chạy một lượt"), "{e}");
+        h.agent_runs.lock().unwrap().remove(&lid);
+        // Lượt hỏng, không có lượt nào đang chạy: mở lại với phiên mới.
         assert!(h.members_brief(&sk).unwrap().contains("lượt gần nhất hỏng: hết hạn mức"));
         assert!(h.reconnect_for_user(&sk, rid, lid).unwrap().contains("phiên mới"));
         let wake_error: Option<String> = h
@@ -2146,6 +2166,29 @@ mod tests {
         assert!(h.reconnect_for_user(&sk, rid, wid).is_err());
         let coders = h.members(&room.code).unwrap().into_iter().filter(|m| m.role.as_deref() == Some("Coder")).count();
         assert_eq!(coders, 1);
+
+        // Người chỉ quan sát và agent chưa có vai: không thay.
+        let o = join(&h, &room.code, "claude_code");
+        let oid = id_of(&h, &o);
+        h.assign_role(oid, None).unwrap();
+        let n = join(&h, &room.code, "antigravity");
+        let nid = id_of(&h, &n);
+        h.conn()
+            .execute("UPDATE members SET status = 'offline' WHERE id IN (?1, ?2)", [oid, nid])
+            .unwrap();
+        let e = h.reconnect_for_user(&sk, rid, oid).unwrap_err().to_string();
+        assert!(e.contains("quan sát"), "{e}");
+        let e = h.reconnect_for_user(&sk, rid, nid).unwrap_err().to_string();
+        assert!(e.contains("chưa có vai"), "{e}");
+        // Dòng cũ có app gemini_cli được thay bằng Antigravity, như Provider::parse.
+        h.assign_role(nid, Some("Reviewer")).unwrap();
+        h.conn()
+            .execute("UPDATE members SET status = 'offline', app = 'gemini_cli' WHERE id = ?1", [nid])
+            .unwrap();
+        h.reconnect_for_user(&sk, rid, nid).unwrap();
+        let ms = h.members(&room.code).unwrap();
+        let rv = ms.iter().find(|m| m.role.as_deref() == Some("Reviewer")).unwrap();
+        assert_eq!(rv.app, "antigravity");
     }
 
     #[test]

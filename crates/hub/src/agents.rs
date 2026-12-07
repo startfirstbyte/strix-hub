@@ -627,28 +627,33 @@ impl Hub {
     /// Cho agent Strix mở chạy lại từ đầu phiên mới (nút Restart ở màn Members).
     pub fn restart_agent(&self, member_id: i64) -> Result<()> {
         self.stop_agent(member_id);
-        let conn = self.conn();
-        let m = member_by_id(&conn, member_id)?;
-        let app: String =
-            conn.query_row("SELECT app FROM members WHERE id = ?1", [member_id], |r| {
-                r.get(0)
-            })?;
-        let session = (app == "claude_code").then(uuid_v4);
-        let n = conn.execute(
-            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
-             WHERE id = ?1 AND launched_by_hub = 1",
-            [member_id],
-        )?;
-        if n > 0 {
-            start_fresh_session(&conn, member_id, session.as_deref())?;
-        }
-        insert_event(
-            &conn,
-            m.room_id,
-            &format!("{} được mở lại với phiên mới.", m.label),
-        )?;
-        Ok(())
+        restart_in(&self.conn(), member_id)
     }
+}
+
+/// Phần ghi DB của Restart: phiên mới, xoá lỗi và lịch chờ. Gọi khi lượt của agent đã dừng
+/// (hoặc không có lượt nào); dùng được trong giao dịch của người gọi.
+pub(crate) fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
+    let m = member_by_id(conn, member_id)?;
+    let app: String =
+        conn.query_row("SELECT app FROM members WHERE id = ?1", [member_id], |r| {
+            r.get(0)
+        })?;
+    let session = (app == "claude_code").then(uuid_v4);
+    let n = conn.execute(
+        "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
+         WHERE id = ?1 AND launched_by_hub = 1",
+        [member_id],
+    )?;
+    if n > 0 {
+        start_fresh_session(conn, member_id, session.as_deref())?;
+    }
+    insert_event(
+        conn,
+        m.room_id,
+        &format!("{} được mở lại với phiên mới.", m.label),
+    )?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
