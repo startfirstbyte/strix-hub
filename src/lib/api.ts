@@ -29,6 +29,8 @@ export interface Member {
   launched: boolean;
   model: string | null;
   effort: string | null;
+  /** Agent Strix mở: lượt gần nhất hỏng vì lỗi này; null = bình thường. */
+  wake_error: string | null;
 }
 
 export type Provider = "claude" | "antigravity";

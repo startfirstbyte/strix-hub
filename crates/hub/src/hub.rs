@@ -120,6 +120,8 @@ pub struct MemberView {
     pub launched: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Agent Strix mở: lượt gần nhất hỏng vì lỗi này (đang ngủ chờ thử lại); `None` = bình thường.
+    pub wake_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -277,7 +279,7 @@ impl Hub {
     pub fn members(&self, code: &str) -> Result<Vec<MemberView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort FROM members m JOIN rooms r ON r.id = m.room_id
+            "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error FROM members m JOIN rooms r ON r.id = m.room_id
              LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
         )?;
         let rows = stmt
@@ -292,6 +294,7 @@ impl Hub {
                     launched: r.get::<_, i64>(6)? != 0,
                     model: r.get(7)?,
                     effort: r.get(8)?,
+                    wake_error: r.get(9)?,
                 })
             })?
             .collect::<Result<_, _>>()?;

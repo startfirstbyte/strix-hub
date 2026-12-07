@@ -34,6 +34,9 @@ pub const TURN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 pub const MAX_PARALLEL: usize = 3;
 /// Vòng chạy kiểm tra hộp thư mỗi chừng này.
 pub const TICK: Duration = Duration::from_secs(2);
+/// Tin của agent khác chỉ đánh thức sau chừng này giây, để các tin tới gần nhau được giao
+/// chung một lượt. Tin của người dùng và của Hub (member_id NULL) đánh thức ngay.
+pub const AGENT_BATCH_SECS: i64 = 20;
 /// Phiên agent ước lượng lớn hơn chừng này token thì lượt sau mở phiên mới kèm gói bối
 /// cảnh thay vì nối lại (`--resume`/`--conversation`). Đổi bằng `STRIX_SESSION_TOKENS`.
 pub const SESSION_ROLLOVER_TOKENS: i64 = 150_000;
@@ -440,17 +443,24 @@ impl Hub {
 
     /// Agent Strix mở có tin đánh thức chưa đọc, đã tới hạn.
     pub fn agents_with_work(&self) -> Result<Vec<i64>> {
+        self.agents_with_work_after(AGENT_BATCH_SECS)
+    }
+
+    /// Như `agents_with_work`, với số giây gom tin của agent khác là `batch_secs`.
+    pub fn agents_with_work_after(&self, batch_secs: i64) -> Result<Vec<i64>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT DISTINCT m.id FROM members m JOIN inbox i ON i.member_id = m.id
+             JOIN messages msg ON msg.id = i.message_id
              JOIN rooms r ON r.id = m.room_id
              WHERE m.launched_by_hub = 1 AND m.app IN ('claude_code','antigravity','gemini_cli')
                AND m.status IN ('waiting','offline') AND r.status = 'open'
                AND i.wake = 1 AND i.delivered_at IS NULL
+               AND (msg.member_id IS NULL OR msg.created_at <= unixepoch() - ?1)
                AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())",
         )?;
         let ids = stmt
-            .query_map([], |r| r.get(0))?
+            .query_map([batch_secs], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         Ok(ids)
     }
@@ -524,6 +534,18 @@ impl Hub {
             }
             Err(e) => tracing::warn!("{}: không đọc được quy tắc quyền: {e}", job.label),
         }
+    }
+
+    /// Sau một lượt: chạy được thì xoá lỗi đánh thức; hỏng thì agent về ngủ (`waiting`, vòng
+    /// chạy tự thử lại sau một lúc) và giữ lỗi để màn Members hiện "Wake failed".
+    pub fn finish_agent_turn(&self, member_id: i64, error: Option<&str>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE members SET status = 'waiting', pid = NULL, last_seen_at = unixepoch(),
+                    wake_error = ?2, wake_error_at = CASE WHEN ?2 IS NULL THEN NULL ELSE unixepoch() END
+             WHERE id = ?1 AND status != 'removed'",
+            params![member_id, error],
+        )?;
+        Ok(())
     }
 
     fn set_agent_status(&self, member_id: i64, status: &str, pid: Option<u32>) -> Result<()> {
@@ -636,7 +658,8 @@ impl Hub {
             })?;
         let session = (app == "claude_code").then(uuid_v4);
         let n = conn.execute(
-            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL WHERE id = ?1 AND launched_by_hub = 1",
+            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
+             WHERE id = ?1 AND launched_by_hub = 1",
             [member_id],
         )?;
         if n > 0 {
@@ -1352,7 +1375,8 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 }
                 hub.agent_runs.lock().expect("agent runs").remove(&id);
                 let ok = result.is_ok();
-                let _ = hub.set_agent_status(id, if ok { "waiting" } else { "offline" }, None);
+                let err = result.as_ref().err().map(|e| e.to_string());
+                let _ = hub.finish_agent_turn(id, err.as_deref());
                 if let Err(e) = result {
                     tracing::warn!("{}: {e}", job.label);
                     let _ = hub.agent_event(id, &format!("{} chưa chạy được: {e}", job.label));
@@ -1551,6 +1575,62 @@ dòng hỏng
         assert!(!hub.read(&key).unwrap().contains("## Vai của bạn"));
         hub.restart_agent(id).unwrap();
         assert!(hub.read(&key).unwrap().contains("## Vai của bạn"));
+    }
+
+    #[test]
+    fn agent_messages_are_batched_but_user_messages_wake_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "gom", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let coder = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let rev = hub
+            .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+            .unwrap();
+        // Bỏ tin chào lúc mở agent (nếu có) để chỉ xét tin dưới đây.
+        hub.conn()
+            .execute("UPDATE inbox SET delivered_at = unixepoch()", [])
+            .unwrap();
+        let rk = hub.agent_job(rev).unwrap().unwrap().key;
+        hub.post_agent(&rk, "@Coder xem giúp hàm này", None).unwrap();
+        assert!(!hub.agents_with_work().unwrap().contains(&coder), "tin agent chờ gom");
+        assert!(hub.agents_with_work_after(0).unwrap().contains(&coder));
+        // Tin đủ cũ thì đánh thức.
+        hub.conn()
+            .execute("UPDATE messages SET created_at = created_at - ?1", [AGENT_BATCH_SECS])
+            .unwrap();
+        assert!(hub.agents_with_work().unwrap().contains(&coder));
+        // Tin người dùng đánh thức ngay.
+        hub.conn()
+            .execute("UPDATE inbox SET delivered_at = unixepoch()", [])
+            .unwrap();
+        hub.post_user(&room.code, "@Reviewer duyệt đi").unwrap();
+        assert_eq!(hub.agents_with_work().unwrap(), vec![rev]);
+    }
+
+    #[test]
+    fn failed_turn_sleeps_with_wake_error_instead_of_going_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "lỗi", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let view = |h: &Hub| h.members(&room.code).unwrap().into_iter().find(|m| m.id == id).unwrap();
+        hub.finish_agent_turn(id, Some("Failed to authenticate")).unwrap();
+        let m = view(&hub);
+        assert_eq!(m.status, "waiting");
+        assert_eq!(m.wake_error.as_deref(), Some("Failed to authenticate"));
+        hub.finish_agent_turn(id, None).unwrap();
+        assert_eq!(view(&hub).wake_error, None);
+        hub.finish_agent_turn(id, Some("quá 20 phút")).unwrap();
+        hub.restart_agent(id).unwrap();
+        assert_eq!(view(&hub).wake_error, None);
     }
 
     #[test]
