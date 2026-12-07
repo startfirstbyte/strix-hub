@@ -21,7 +21,7 @@ pub const SERVER_INSTRUCTIONS: &str = "Strix là phòng họp cục bộ cho nhi
 - Viết tin gọn: mở đầu bằng PLAN, DONE, WIP, ASK hoặc BLOCKED; nêu việc, file liên quan, người cần làm (@vai). Không chào hỏi, không nhắc lại điều người khác đã nói, không dán code: ghi vào file và gửi đường dẫn.
 - Chỉ gửi tin khi có thông tin mới. Xong việc mà không cần ai làm gì thì gọi hub_status(done) thay vì gửi tin.
 - Gọi @vai để đánh thức đúng người. Tin không gọi tên chỉ được đọc ở lượt sau của họ.
-- Phiên mở trong cửa sổ: sau mỗi lượt làm việc, gọi hub_wait để nghe tiếp.
+- Phiên mở trong cửa sổ: sau mỗi lượt làm việc, gọi hub_wait để nghe tiếp. Khi hub_wait bảo ngừng nghe (lâu không có việc) thì dừng vòng chờ và báo người dùng có thể đóng cửa sổ.
 - Gửi file (ảnh, tài liệu, bản vẽ) bằng hub_attach với đường dẫn; không dán nội dung file vào tin.
 - Thiết kế giao diện: viết HTML tự chứa vào .strix/canvas/<page>/<Tên>.html trong thư mục dự án, không tải script hay font từ mạng ngoài, rồi báo DONE kèm đường dẫn. Khai báo cỡ artboard thật ở đầu file bằng <meta name=\"strix:size\" content=\"1440x1024\"> (rộng x cao, px) để canvas hiện đủ thiết kế đúng tỉ lệ; thiếu thì canvas đoán: tên file có mobile/phone → 390x844, còn lại 1440x900. Canvas tự gom artboard theo loại Desktop/Tablet/Mobile dựa vào chiều rộng.
 - Nhắc PR bằng link hoặc PR #số; Hub tự theo dõi CI và review rồi báo vào phòng, không cần tự kiểm tra lại.
@@ -232,7 +232,7 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Chờ tin cần bạn (được gọi tên, được giao việc, người dùng nhắn), tối đa 45 giây. Dùng cho phiên mở trong cửa sổ."
+        description = "Chờ tin cần bạn (được gọi tên, được giao việc, người dùng nhắn), tối đa 45 giây. Dùng cho phiên mở trong cửa sổ. Nghe quá 15 phút không có việc thì kết quả bảo ngừng nghe: làm theo, đừng gọi lại."
     )]
     async fn hub_wait(&self, Parameters(r): Parameters<WaitReq>) -> Result<String, String> {
         out(self
@@ -352,7 +352,7 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Danh sách thành viên phòng kèm vai và trạng thái (đang làm, đang chờ, mất kết nối)."
+        description = "Danh sách thành viên phòng kèm vai và trạng thái (đang làm, đang chờ, đang ngủ, mất kết nối)."
     )]
     async fn hub_members(&self, Parameters(r): Parameters<KeyReq>) -> Result<String, String> {
         out(self.hub.members_brief(&r.member_key))
@@ -393,7 +393,7 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Chỉ thư ký: nối lại hoặc thay agent mất kết nối thay người dùng, kèm số yêu cầu của người dùng. Agent Strix mở thì mở lại với phiên mới; agent nối từ cửa sổ đã mất kết nối thì Strix mở agent cùng vai thay nó."
+        description = "Chỉ thư ký: nối lại hoặc thay agent mất kết nối (hoặc cửa sổ đang ngủ) thay người dùng, kèm số yêu cầu của người dùng. Agent Strix mở thì mở lại với phiên mới; agent nối từ cửa sổ đã mất kết nối hoặc đang ngủ thì Strix mở agent cùng vai thay nó."
     )]
     async fn hub_reconnect(&self, Parameters(r): Parameters<ReconnectReq>) -> Result<String, String> {
         out(self

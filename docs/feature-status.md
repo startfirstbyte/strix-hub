@@ -40,7 +40,7 @@ Chỉ đối chiếu bằng đọc code, chưa chạy app hay test. Những mụ
 |---|---|
 | Xuất trí nhớ dự án ra `.strix/context.md` | Có: ghi khi trí nhớ đổi và lúc Hub khởi động, không ghi đè file sửa tay | context.rs |
 | Phiên quá lớn → mở phiên mới với gói bối cảnh thay vì `--resume` | Không thấy đo cỡ phiên trong agents.rs |
-| Phiên cửa sổ quá 15 phút không gọi → gợi ý đóng, chuyển sang ngủ | Không có |
+| Phiên cửa sổ quá 15 phút không gọi → gợi ý đóng, chuyển sang ngủ | Có (#20): `hub_wait` bảo ngừng nghe, thành viên ngủ (hub.rs `sleep_if_idle`) |
 | Job Object Windows (trần RAM, tắt Hub tắt hết tiến trình con) | Không có (bước 3 còn lại) |
 | RAM trống < 15% → tạm dừng đánh thức | Không có |
 | Ghim phòng, mục Gần đây, danh sách Dự án ở menu trái (bước 4) | Nav chỉ có danh sách phòng, Connections, Roles |
