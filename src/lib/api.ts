@@ -283,6 +283,8 @@ export const hub = {
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),
+  /** Mở lại phiên cũ; agent nối từ cửa sổ nhận `rejoin_text` để dán vào cửa sổ. */
+  resume: (memberId: number) => call<{ rejoin_text: string | null }>("POST", `/members/${memberId}/resume`),
   roles: () => call<Role[]>("GET", "/roles"),
   createRole: (name: string, instructions: string) => call<{ id: number }>("POST", "/roles", { name, instructions }),
   updateRole: (id: number, instructions: string) => call("POST", `/roles/${id}`, { instructions }),

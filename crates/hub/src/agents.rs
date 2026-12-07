@@ -627,7 +627,62 @@ impl Hub {
     /// Cho agent Strix mở chạy lại từ đầu phiên mới (nút Restart ở màn Members).
     pub fn restart_agent(&self, member_id: i64) -> Result<()> {
         self.stop_agent(member_id);
-        restart_in(&self.conn(), member_id)
+        restart_in(&self.conn(), member_id)?;
+        self.wake_now.lock().expect("wake now").insert(member_id);
+        Ok(())
+    }
+
+    /// Mở lại phiên cũ (#19). Agent Strix mở: dừng lượt đang chạy (nếu có), xoá lỗi đánh
+    /// thức và thời gian chờ thử lại, giữ nguyên id phiên: lượt sau chạy `--resume` (Claude)
+    /// hoặc `--conversation` (Antigravity) nên agent nhớ việc đang làm. Tin chưa giao vẫn
+    /// còn nên agent được đánh thức ngay. Trả về None.
+    /// Agent nối từ cửa sổ: Strix không mở được cửa sổ đó, nên trả lời nhắn để dán vào
+    /// phiên cũ (hoặc một phiên mới) cho nó vào lại phòng với cùng `member_key`, cùng vai.
+    pub fn resume_agent(&self, member_id: i64) -> Result<Option<String>> {
+        let (m, launched, app, key, code) = {
+            let conn = self.conn();
+            let m = member_by_id(&conn, member_id)?;
+            let (launched, app, key, code): (bool, String, String, String) = conn.query_row(
+                "SELECT mb.launched_by_hub, mb.app, mb.session_key, r.code
+                 FROM members mb JOIN rooms r ON r.id = mb.room_id WHERE mb.id = ?1",
+                [member_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            (m, launched, app, key, code)
+        };
+        if m.status == "removed" {
+            bail!("{} đã rời phòng", m.label);
+        }
+        if app == "secretary" {
+            bail!("thư ký tự chạy lại ở lượt sau, không cần mở lại");
+        }
+        if !launched {
+            let url = format!("{}/r/{code}", self.base_url);
+            return Ok(Some(format!(
+                "Vào lại phòng Strix với vai cũ: gọi công cụ hub_join với room_url = {url} và member_key = {key}, rồi làm theo hướng dẫn nó trả về."
+            )));
+        }
+        self.stop_agent(member_id);
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
+             WHERE id = ?1 AND status != 'removed'",
+            [member_id],
+        )?;
+        let session: Option<String> = conn.query_row(
+            "SELECT cli_session_id FROM members WHERE id = ?1",
+            [member_id],
+            |r| r.get(0),
+        )?;
+        let text = if session.is_some() {
+            format!("{} được mở lại, tiếp tục phiên cũ.", m.label)
+        } else {
+            format!("{} được mở lại; chưa có phiên cũ nên lượt sau mở phiên mới.", m.label)
+        };
+        insert_event(&conn, m.room_id, &text)?;
+        drop(conn);
+        self.wake_now.lock().expect("wake now").insert(member_id);
+        Ok(None)
     }
 }
 
@@ -1383,6 +1438,10 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
     let mut cooldown: HashMap<i64, (u32, Instant)> = HashMap::new();
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(i64, bool)>();
     loop {
+        // Người dùng vừa mở lại (Resume, Restart): chạy ngay, không đợi hết thời gian chờ.
+        for id in hub.wake_now.lock().expect("wake now").drain() {
+            cooldown.remove(&id);
+        }
         while let Ok((id, ok)) = done_rx.try_recv() {
             running.lock().expect("running").remove(&id);
             if ok {

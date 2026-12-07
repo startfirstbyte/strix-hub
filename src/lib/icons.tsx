@@ -18,6 +18,7 @@ export const Icon = {
   addAgent: (s?: number) => <I size={s}><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M19 8v6M16 11h6" /></I>,
   x: (s?: number) => <I size={s}><path d="M6 6l12 12M18 6L6 18" /></I>,
   send: (s?: number) => <I size={s}><path d="M4 12l16-8-6 16-2-7z" /></I>,
+  play: (s?: number) => <I size={s}><path d="M7 5l12 7-12 7z" /></I>,
   refresh: (s?: number) => <I size={s}><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /></I>,
   check: (s?: number) => <I size={s}><path d="M5 12.5l4.5 4.5L19 7.5" /></I>,
   xCircle: (s?: number) => <I size={s}><circle cx="12" cy="12" r="9" /><path d="M9 9l6 6M15 9l-6 6" /></I>,
