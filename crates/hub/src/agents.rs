@@ -525,6 +525,24 @@ impl Hub {
         Ok(())
     }
 
+    /// Kết thúc một lượt bắt đầu lúc `started`. Lượt bị dừng (Restart, Resume, xoá khỏi
+    /// phòng) hoặc người dùng đã mở lại agent sau khi lượt bắt đầu thì không tính lỗi, không
+    /// lùi lượt sau. Giữ khoá `resumed_at` tới khi ghi xong, để lần mở lại không chen vào
+    /// giữa. Trả về lỗi còn tính (nếu có).
+    pub(crate) fn finish_turn_since(
+        &self,
+        member_id: i64,
+        started: Instant,
+        cancelled: bool,
+        error: Option<String>,
+    ) -> Result<Option<String>> {
+        let resumed = self.resumed_at.lock().expect("resumed at");
+        let stopped = cancelled || resumed.get(&member_id).is_some_and(|t| *t >= started);
+        let error = error.filter(|_| !stopped);
+        self.finish_agent_turn(member_id, error.as_deref())?;
+        Ok(error)
+    }
+
     fn set_agent_status(&self, member_id: i64, status: &str, pid: Option<u32>) -> Result<()> {
         self.conn().execute(
             "UPDATE members SET status = ?2, pid = ?3, last_seen_at = unixepoch() WHERE id = ?1 AND status != 'removed'",
@@ -627,7 +645,80 @@ impl Hub {
     /// Cho agent Strix mở chạy lại từ đầu phiên mới (nút Restart ở màn Members).
     pub fn restart_agent(&self, member_id: i64) -> Result<()> {
         self.stop_agent(member_id);
+        self.mark_resumed(member_id);
         restart_in(&self.conn(), member_id)
+    }
+
+    /// Ghi người dùng vừa mở lại agent: vòng agent bỏ thời gian chờ thử lại, và lượt bắt
+    /// đầu trước lúc này mà hỏng (kể cả lượt đang kết thúc dở) không ghi đè trạng thái mới.
+    /// Gọi trước khi xoá lỗi trong DB: lượt kết thúc giữ khoá này khi ghi lỗi.
+    pub(crate) fn mark_resumed(&self, member_id: i64) {
+        self.resumed_at
+            .lock()
+            .expect("resumed at")
+            .insert(member_id, Instant::now());
+        self.wake_now.lock().expect("wake now").insert(member_id);
+    }
+
+    /// Mở lại phiên cũ (#19). Agent Strix mở: dừng lượt đang chạy (nếu có), xoá lỗi đánh
+    /// thức và thời gian chờ thử lại, giữ nguyên id phiên: lượt sau chạy `--resume` (Claude)
+    /// hoặc `--conversation` (Antigravity) nên agent nhớ việc đang làm. Tin chưa giao vẫn
+    /// còn nên agent được đánh thức ngay. Trả về None.
+    /// Agent nối từ cửa sổ: Strix không mở được cửa sổ đó, nên trả lời nhắn để dán vào
+    /// phiên cũ (hoặc một phiên mới) cho nó vào lại phòng với cùng `member_key`, cùng vai.
+    pub fn resume_agent(&self, member_id: i64) -> Result<Option<String>> {
+        let (m, launched, app, key, code) = {
+            let conn = self.conn();
+            let m = member_by_id(&conn, member_id)?;
+            let (launched, app, key, code): (bool, String, String, String) = conn.query_row(
+                "SELECT mb.launched_by_hub, mb.app, mb.session_key, r.code
+                 FROM members mb JOIN rooms r ON r.id = mb.room_id WHERE mb.id = ?1",
+                [member_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            (m, launched, app, key, code)
+        };
+        if m.status == "removed" {
+            bail!("{} đã rời phòng", m.label);
+        }
+        if app == "secretary" {
+            bail!("thư ký tự chạy lại ở lượt sau, không cần mở lại");
+        }
+        if !launched {
+            let url = format!("{}/r/{code}", self.base_url);
+            return Ok(Some(format!(
+                "Vào lại phòng Strix với vai cũ: gọi công cụ hub_join với room_url = {url} và member_key = {key}, rồi làm theo hướng dẫn nó trả về."
+            )));
+        }
+        self.stop_agent(member_id);
+        self.mark_resumed(member_id);
+        let conn = self.conn();
+        let n = conn.execute(
+            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
+             WHERE id = ?1 AND status != 'removed'",
+            [member_id],
+        )?;
+        if n == 0 {
+            bail!("{} đã rời phòng", m.label);
+        }
+        let session: Option<String> = conn.query_row(
+            "SELECT cli_session_id FROM members WHERE id = ?1",
+            [member_id],
+            |r| r.get(0),
+        )?;
+        let text = if session.is_some() {
+            format!("{} được mở lại, tiếp tục phiên cũ.", m.label)
+        } else {
+            format!("{} được mở lại; chưa có phiên cũ nên lượt này mở phiên mới.", m.label)
+        };
+        let msg = insert_event(&conn, m.room_id, &text)?;
+        // Đánh thức agent bằng chính dòng này, để nó chạy một lượt và làm tiếp ngay cả khi
+        // không còn tin nào chờ.
+        conn.execute(
+            "INSERT OR IGNORE INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
+            params![member_id, msg],
+        )?;
+        Ok(None)
     }
 }
 
@@ -1376,24 +1467,51 @@ async fn run_spawned(
     }
 }
 
+/// Ghi kết quả một lượt vào thời gian chờ thử lại: lượt hỏng thì chờ 1, 2, 4… tới 15 phút,
+/// trừ khi người dùng đã mở lại agent sau khi lượt bắt đầu (Resume, Restart).
+fn note_turn_done(
+    hub: &Hub,
+    cooldown: &mut HashMap<i64, (u32, Instant)>,
+    id: i64,
+    ok: bool,
+    started: Instant,
+) {
+    let resumed = hub
+        .resumed_at
+        .lock()
+        .expect("resumed at")
+        .get(&id)
+        .is_some_and(|t| *t >= started);
+    if ok || resumed {
+        cooldown.remove(&id);
+    } else {
+        let n = cooldown.get(&id).map(|c| c.0).unwrap_or(0) + 1;
+        let wait = Duration::from_secs(60 * 2u64.pow(n.saturating_sub(1).min(4)))
+            .min(Duration::from_secs(900));
+        cooldown.insert(id, (n, Instant::now() + wait));
+    }
+}
+
+/// Người dùng vừa mở lại agent (Resume, Restart): bỏ thời gian chờ để nó chạy ngay.
+fn apply_wake_now(hub: &Hub, cooldown: &mut HashMap<i64, (u32, Instant)>) {
+    for id in hub.wake_now.lock().expect("wake now").drain() {
+        cooldown.remove(&id);
+    }
+}
+
 /// Vòng chạy agent: mỗi 2 giây xem agent nào có việc, chạy tối đa 3 lượt cùng lúc.
 pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) {
     let sem = Arc::new(Semaphore::new(MAX_PARALLEL));
     let running: Arc<std::sync::Mutex<HashSet<i64>>> = Arc::default();
     let mut cooldown: HashMap<i64, (u32, Instant)> = HashMap::new();
-    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(i64, bool)>();
+    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(i64, bool, Instant)>();
     loop {
-        while let Ok((id, ok)) = done_rx.try_recv() {
+        while let Ok((id, ok, started)) = done_rx.try_recv() {
             running.lock().expect("running").remove(&id);
-            if ok {
-                cooldown.remove(&id);
-            } else {
-                let n = cooldown.get(&id).map(|c| c.0).unwrap_or(0) + 1;
-                let wait = Duration::from_secs(60 * 2u64.pow(n.saturating_sub(1).min(4)))
-                    .min(Duration::from_secs(900));
-                cooldown.insert(id, (n, Instant::now() + wait));
-            }
+            note_turn_done(&hub, &mut cooldown, id, ok, started);
         }
+        // Sau khi đọc kết quả lượt: lượt hỏng báo về muộn không đặt lại thời gian chờ đã bỏ.
+        apply_wake_now(&hub, &mut cooldown);
         let ids = hub.agents_with_work().unwrap_or_default();
         for id in ids {
             if running.lock().expect("running").contains(&id) {
@@ -1416,6 +1534,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 .insert(id, cancel.clone());
             let (hub, eng, sem, done) = (hub.clone(), eng.clone(), sem.clone(), done_tx.clone());
             tokio::spawn(async move {
+                let started = Instant::now();
                 let _permit = sem.acquire().await;
                 // Chốt hộp thư trước rồi mới đọc quy tắc (quy tắc lấy lúc xếp hàng có thể đã cũ
                 // sau khi chờ chỗ chạy): quyền duyệt sau mốc chốt thì tin "Đã cấp quyền" của nó
@@ -1428,10 +1547,8 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 let mark = hub.inbox_mark(id).unwrap_or(0);
                 let rules_before = hub.max_rule_id().unwrap_or(i64::MAX);
                 hub.load_turn_rules(&mut job);
-                let stopped = cancel.clone();
+                let cancelled = cancel.clone();
                 let result = run_agent_turn(&hub, &eng, &job, cancel).await;
-                // Bị dừng (Restart, xoá khỏi phòng): không phải lỗi đánh thức, không lùi lượt sau.
-                let stopped = stopped.is_cancelled();
                 // Tiến trình đã thoát: không còn ai nhận câu trả lời quyền giữa lượt.
                 hub.drop_prompt_waits(id);
                 if result.is_ok() {
@@ -1443,14 +1560,19 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                     tracing::warn!("{}: {e}", job.label);
                 }
                 hub.agent_runs.lock().expect("agent runs").remove(&id);
-                let ok = result.is_ok() || stopped;
-                let err = result.as_ref().err().filter(|_| !stopped).map(|e| e.to_string());
-                let _ = hub.finish_agent_turn(id, err.as_deref());
+                // Bị dừng (Restart, Resume, xoá khỏi phòng) hoặc người dùng đã mở lại agent sau
+                // khi lượt bắt đầu: không phải lỗi đánh thức, không lùi lượt sau. Giữ khoá
+                // `resumed_at` tới khi ghi xong, để lần mở lại không chen vào giữa.
+                let error = result.as_ref().err().map(|e| e.to_string());
+                let err = hub
+                    .finish_turn_since(id, started, cancelled.is_cancelled(), error)
+                    .unwrap_or(None);
+                let ok = err.is_none();
                 if let Some(e) = err {
                     tracing::warn!("{}: {e}", job.label);
                     let _ = hub.agent_event(id, &format!("{} chưa chạy được: {e}", job.label));
                 }
-                let _ = done.send((id, ok));
+                let _ = done.send((id, ok, started));
             });
         }
         tokio::select! {
@@ -2422,5 +2544,49 @@ dòng hỏng
         assert!(remove_agy_rule_at(&st, "command(npx)").is_err());
         assert_eq!(std::fs::read_to_string(&st).unwrap(), text);
         assert!(!st.with_extension("json.strix-bak").exists());
+    }
+
+    #[test]
+    fn resume_beats_a_failed_turn_finishing_late() {
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub.create_room("", "mở lại", Some("/tmp/shop"), "review").unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let wake_error = |hub: &Hub| -> Option<String> {
+            hub.conn()
+                .query_row("SELECT wake_error FROM members WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        let mut cooldown = HashMap::new();
+
+        // Lượt hỏng bình thường: ghi lỗi và chờ thử lại.
+        let started = Instant::now();
+        let err = hub.finish_turn_since(id, started, false, Some("hết hạn mức".into())).unwrap();
+        assert!(err.is_some());
+        assert!(wake_error(&hub).is_some());
+        note_turn_done(&hub, &mut cooldown, id, false, started);
+        assert!(cooldown.contains_key(&id));
+
+        // Resume bỏ thời gian chờ ngay ở vòng tới.
+        hub.resume_agent(id).unwrap();
+        apply_wake_now(&hub, &mut cooldown);
+        assert!(cooldown.is_empty());
+
+        // Lượt bắt đầu trước Resume mà hỏng sau đó (báo về muộn): không ghi lại lỗi, không
+        // đặt lại thời gian chờ, kể cả khi vòng agent đã bỏ chờ từ trước.
+        let err = hub.finish_turn_since(id, started, false, Some("hỏng muộn".into())).unwrap();
+        assert!(err.is_none());
+        assert!(wake_error(&hub).is_none());
+        note_turn_done(&hub, &mut cooldown, id, false, started);
+        assert!(cooldown.is_empty());
+
+        // Lượt bắt đầu sau Resume mà hỏng thì vẫn tính lỗi như thường.
+        let later = Instant::now();
+        assert!(hub.finish_turn_since(id, later, false, Some("lỗi mới".into())).unwrap().is_some());
+        note_turn_done(&hub, &mut cooldown, id, false, later);
+        assert!(cooldown.contains_key(&id));
+        // Lượt bị dừng thì không tính lỗi.
+        assert!(hub.finish_turn_since(id, Instant::now(), true, Some("đã dừng".into())).unwrap().is_none());
     }
 }

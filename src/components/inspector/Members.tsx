@@ -17,7 +17,8 @@ function statusText(m: Member): string {
 }
 
 export default function Members(props: { code: string; members: Member[]; env: Env | null; onClose: () => void; onChanged: () => void }) {
-  const [invite, setInvite] = useState<string | null>(null);
+  // Lời nhắn để dán vào một phiên: thay bằng phiên mới, hoặc cho phiên cửa sổ vào lại.
+  const [invite, setInvite] = useState<{ text: string; rejoin: boolean } | null>(null);
   const [roles, setRoles] = useState<Role[]>([]);
   // Thành viên có yêu cầu quyền đang chờ: lấy một lần khi mở hộp thoại.
   const [waiting, setWaiting] = useState<Set<number>>(new Set());
@@ -68,7 +69,7 @@ export default function Members(props: { code: string; members: Member[]; env: E
                 </div>
                 {m.wake_error && m.status !== "working" && (
                   <div className="small err" title={m.wake_error} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    Wake failed: {m.wake_error}. Strix retries after a short wait; Restart starts a new session.
+                    Wake failed: {m.wake_error}. Strix retries after a short wait; Resume continues its session now, Restart starts a new one.
                   </div>
                 )}
               </div>
@@ -85,12 +86,21 @@ export default function Members(props: { code: string; members: Member[]; env: E
                   aria-label={m.writer ? `${m.label} is the writer` : `Make ${m.label} the writer`}
                   onClick={() => void run(() => hub.setWriter(props.code, m.writer ? null : m.id))}>{Icon.edit(18)}</button>
               )}
+              {(m.status === "offline" || (m.launched && m.wake_error && m.status !== "working")) && (
+                <button className="btn icon-btn"
+                  title={m.launched ? "Resume its last session now" : "Rejoin from its window with the same role"}
+                  aria-label={`Resume ${m.label}`}
+                  onClick={() => void run(async () => {
+                    const r = await hub.resume(m.id);
+                    setInvite(r.rejoin_text ? { text: r.rejoin_text, rejoin: true } : null);
+                  })}>{Icon.play(18)}</button>
+              )}
               {m.launched ? (
                 <button className="btn icon-btn" title="Restart with a fresh session" aria-label={`Restart ${m.label}`}
                   onClick={() => void run(() => hub.restart(m.id))}>{Icon.refresh(18)}</button>
               ) : (
                 <button className="btn icon-btn" title="Replace with a new session" aria-label={`Replace ${m.label}`}
-                  onClick={() => void run(async () => setInvite((await hub.replace(m.id)).invite_text))}>{Icon.refresh(18)}</button>
+                  onClick={() => void run(async () => setInvite({ text: (await hub.replace(m.id)).invite_text, rejoin: false }))}>{Icon.refresh(18)}</button>
               )}
               <button className="btn icon-btn" title="Remove from room" aria-label={`Remove ${m.label}`}
                 onClick={() => void run(() => hub.remove(m.id))}>{Icon.x(18)}</button>
@@ -99,9 +109,13 @@ export default function Members(props: { code: string; members: Member[]; env: E
         </ul>
         {invite && (
           <div>
-            <p className="small muted">Paste this into the new session. It takes over the role; the old one leaves the room.</p>
-            <div className="snippet"><pre>{invite}</pre></div>
-            <button className="btn" onClick={() => void navigator.clipboard.writeText(invite)}>{Icon.copy(18)}Copy</button>
+            <p className="small muted">
+              {invite.rejoin
+                ? "Paste this into the agent's old window (or a new one). It comes back as the same member, with its role and waiting messages."
+                : "Paste this into the new session. It takes over the role; the old one leaves the room."}
+            </p>
+            <div className="snippet"><pre>{invite.text}</pre></div>
+            <button className="btn" onClick={() => void navigator.clipboard.writeText(invite.text)}>{Icon.copy(18)}Copy</button>
           </div>
         )}
         {error && <p className="err small">{error}</p>}
