@@ -84,6 +84,8 @@ CREATE TABLE members (
   wake_after  INTEGER,                      -- gom tin: đánh thức sau thời điểm này
   git_branch  TEXT,                         -- nhánh trong thư mục của phiên (worktree), Hub tự đọc
   effort      TEXT,                         -- mức effort đã chọn khi Strix mở agent
+  wake_error  TEXT,                         -- agent Strix mở: lỗi của lượt hỏng gần nhất; NULL = lượt cuối chạy được
+  wake_error_at INTEGER,
   joined_at   INTEGER NOT NULL DEFAULT (unixepoch()),
   UNIQUE (room_id, session_key)
 );

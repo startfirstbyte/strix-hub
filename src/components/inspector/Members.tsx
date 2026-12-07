@@ -10,6 +10,12 @@ const STATUS: Record<string, string> = {
   removed: "Left",
 };
 
+/** Agent Strix mở ngủ giữa các lượt (không có tiến trình); phiên nghe thì đang lắng nghe. */
+function statusText(m: Member): string {
+  if (m.launched && m.status === "waiting") return "Asleep until a message wakes it";
+  return STATUS[m.status] ?? m.status;
+}
+
 export default function Members(props: { code: string; members: Member[]; env: Env | null; onClose: () => void; onChanged: () => void }) {
   const [invite, setInvite] = useState<string | null>(null);
   const [roles, setRoles] = useState<Role[]>([]);
@@ -44,13 +50,18 @@ export default function Members(props: { code: string; members: Member[]; env: E
         <ul className="list">
           {agents.map((m) => (
             <li key={m.id} className="row" style={{ alignItems: "flex-start", gap: 12 }}>
-              <span style={{ width: 8, height: 8, borderRadius: "50%", marginTop: 9, background: m.status === "offline" ? "var(--err)" : m.status === "working" ? "var(--accent)" : "var(--line)" }} />
+              <span style={{ width: 8, height: 8, borderRadius: "50%", marginTop: 9, background: m.status === "offline" || (m.wake_error && m.status !== "working") ? "var(--err)" : m.status === "working" ? "var(--accent)" : "var(--line)" }} />
               <div className="grow">
                 <div><b style={{ color: roleColor(m.role) }}>{m.role ?? (m.observer ? "Observer" : "No role")}</b> <span className="muted">{m.label}</span></div>
                 <div className="small muted">
-                  {waiting.has(m.id) ? "Waiting for permission" : STATUS[m.status] ?? m.status}{branchOf(m.id) ? `, on ${branchOf(m.id)}` : ""}
+                  {waiting.has(m.id) ? "Waiting for permission" : statusText(m)}{branchOf(m.id) ? `, on ${branchOf(m.id)}` : ""}
                   {m.launched && `, run by Strix${m.model ? `, ${m.model}` : ""}${m.effort ? `, ${m.effort}` : ""}`}
                 </div>
+                {m.wake_error && m.status !== "working" && (
+                  <div className="small err" title={m.wake_error} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    Wake failed: {m.wake_error}. Strix retries after a short wait; Restart starts a new session.
+                  </div>
+                )}
               </div>
               <select className="field" style={{ width: 140, padding: "6px 10px" }} aria-label={`Role for ${m.label}`}
                 value={m.role ?? (m.observer ? "__observer" : "")}
