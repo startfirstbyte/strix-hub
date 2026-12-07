@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { hub, type Mode, type RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
@@ -27,8 +27,20 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
   const [folder, setFolder] = useState<string | null>(recentFolders()[0] ?? null);
   const [mode, setMode] = useState<Mode>("review");
   const [menu, setMenu] = useState(false);
+  const [query, setQuery] = useState("");
+  const trigger = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function closeMenu() {
+    setMenu(false);
+    trigger.current?.focus();
+  }
+
+  function choose(f: string | null) {
+    setFolder(f);
+    closeMenu();
+  }
 
   async function pick() {
     setMenu(false);
@@ -53,6 +65,10 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
   }
 
   const name = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() ?? f;
+  const recent = menu ? recentFolders() : [];
+  // Tên thư mục là một phần của đường dẫn, nên lọc theo đường dẫn là khớp cả hai.
+  const q = query.trim().toLowerCase();
+  const matches = recent.filter((f) => f.toLowerCase().includes(q));
 
   return (
     <section className="lobby">
@@ -65,19 +81,33 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
             onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void create(); }} />
           <div className="row">
             <div style={{ position: "relative" }}>
-              <button className="btn" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+              <button ref={trigger} className="btn" aria-haspopup="dialog" aria-expanded={menu} onClick={() => { setQuery(""); setMenu(!menu); }}>
                 {Icon.folder(18)}{folder ? name(folder) : "Choose folder"}{Icon.chevronDown(14)}
               </button>
               {menu && (
-                <div className="menu" role="menu" style={{ width: 300 }}>
-                  {recentFolders().map((f) => (
-                    <button key={f} className="btn" role="menuitem" title={f} onClick={() => { setFolder(f); setMenu(false); }}>
+                <div className="menu" role="dialog" aria-label="Project folder" style={{ width: 300 }}
+                  onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); closeMenu(); } }}>
+                  <input className="field" type="text" autoFocus aria-label="Search recent folders" placeholder="Search recent folders"
+                    style={{ padding: "6px 10px", marginBottom: 4 }} value={query} onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      // Enter lúc bộ gõ đang ghép chữ không tính là chọn thư mục.
+                      if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                      e.preventDefault();
+                      if (matches[0]) choose(matches[0]);
+                    }} />
+                  {matches.map((f, i) => (
+                    <button key={f} className="btn" title={f} style={q && i === 0 ? { background: "var(--sunk)" } : undefined} onClick={() => choose(f)}>
                       <span className="grow" style={{ textAlign: "left", overflow: "hidden", textOverflow: "ellipsis" }}>{name(f)}</span>
                       {f === folder && Icon.check(16)}
                     </button>
                   ))}
-                  <button className="btn" role="menuitem" onClick={() => void pick()}>Open folder…</button>
-                  {folder && <button className="btn" role="menuitem" onClick={() => { setFolder(null); setMenu(false); }}>No folder</button>}
+                  {matches.length === 0 && (
+                    <p className="small muted" role="status" style={{ padding: "6px 12px", margin: 0 }}>
+                      {recent.length === 0 ? "No recent folders yet." : "No recent folder matches."}
+                    </p>
+                  )}
+                  <button className="btn" onClick={() => void pick()}>Open folder…</button>
+                  {folder && <button className="btn" onClick={() => choose(null)}>No folder</button>}
                 </div>
               )}
             </div>
