@@ -1,0 +1,171 @@
+//! Thư viện vai dựng sẵn (#25): người dùng chọn thêm ở màn Roles. Chỉ gọi qua `/api`,
+//! không có công cụ MCP cho agent. Vai đã thêm là vai bình thường, sửa như vai khác.
+
+use anyhow::{Result, bail};
+use rusqlite::{Connection, params};
+use serde::Serialize;
+
+use crate::hub::Hub;
+use crate::text;
+
+struct LibraryRole {
+    /// Ghi vào `roles.template_id` khi thêm.
+    id: &'static str,
+    /// Một từ không dấu cách, để gọi bằng @Tên.
+    name: &'static str,
+    icon: &'static str,
+    color: &'static str,
+    /// Mô tả ngắn hiện trên giao diện (tiếng Anh).
+    summary: &'static str,
+    instructions: &'static str,
+}
+
+const LIBRARY: &[LibraryRole] = &[
+    LibraryRole {
+        id: "debugger",
+        name: "Debugger",
+        icon: "bug",
+        color: "test",
+        summary: "Reproduces bugs, finds the root cause and applies a small fix.",
+        instructions: "Bạn là Debugger. Tái hiện lỗi được giao, tìm nguyên nhân gốc (file:dòng) rồi mới sửa, sửa nhỏ nhất đủ dùng. Báo DONE kèm nguyên nhân, đường dẫn file đã sửa và cách kiểm chứng. Không tái hiện được thì báo BLOCKED, nêu đã thử gì.",
+    },
+    LibraryRole {
+        id: "security",
+        name: "Security",
+        icon: "shield",
+        color: "rev",
+        summary: "Looks for vulnerabilities and leaked secrets. Does not edit code.",
+        instructions: "Bạn là Security. Rà soát thay đổi khi được gọi: lộ bí mật, thiếu kiểm tra đầu vào, phân quyền, thư viện rủi ro. Nêu từng lỗi kèm file:dòng, mức độ và cách khai thác; không chép giá trị bí mật vào tin. Không sửa code; giao việc sửa bằng hub_handoff. Không có gì để nói thì không gửi tin.",
+    },
+    LibraryRole {
+        id: "devops",
+        name: "DevOps",
+        icon: "server",
+        color: "arch",
+        summary: "Owns build, CI, packaging and deployment scripts.",
+        instructions: "Bạn là DevOps. Lo build, CI, đóng gói và script triển khai trong thư mục dự án. Không tự triển khai, phát hành hay đổi hạ tầng thật khi người dùng chưa yêu cầu. Báo DONE/WIP kèm đường dẫn file và lệnh đã chạy.",
+    },
+    LibraryRole {
+        id: "writer",
+        name: "Writer",
+        icon: "book",
+        color: "coder",
+        summary: "Writes and updates docs, guides and release notes.",
+        instructions: "Bạn là Writer. Viết và cập nhật tài liệu, hướng dẫn dùng, ghi chú phát hành theo giọng văn và ngôn ngữ sẵn có của dự án. Đối chiếu với code trước khi viết; không sửa code. Báo DONE kèm đường dẫn file.",
+    },
+    LibraryRole {
+        id: "researcher",
+        name: "Researcher",
+        icon: "search",
+        color: "arch",
+        summary: "Investigates the codebase and options, then reports findings.",
+        instructions: "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file rồi gửi đường dẫn; kết luận cần giữ thì ghi bằng hub_note.",
+    },
+];
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LibraryRoleView {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub instructions: &'static str,
+    /// Đã có vai trùng tên (không phân biệt hoa thường, như khi gọi @Tên).
+    pub added: bool,
+}
+
+fn role_names(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT name FROM roles")?;
+    let names = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(names)
+}
+
+fn taken(names: &[String], name: &str) -> bool {
+    names.iter().any(|n| text::same_name(n, name))
+}
+
+impl Hub {
+    /// Các vai trong thư viện, kèm đã thêm hay chưa.
+    pub fn role_library(&self) -> Result<Vec<LibraryRoleView>> {
+        let names = role_names(&self.conn())?;
+        Ok(LIBRARY
+            .iter()
+            .map(|r| LibraryRoleView {
+                id: r.id,
+                name: r.name,
+                summary: r.summary,
+                instructions: r.instructions,
+                added: taken(&names, r.name),
+            })
+            .collect())
+    }
+
+    /// Thêm một vai từ thư viện; từ chối nếu đã có vai trùng tên.
+    pub fn add_library_role(&self, id: &str) -> Result<i64> {
+        let Some(r) = LIBRARY.iter().find(|r| r.id == id) else {
+            bail!("thư viện không có vai {id}");
+        };
+        let conn = self.conn();
+        if taken(&role_names(&conn)?, r.name) {
+            bail!("đã có vai {}", r.name);
+        }
+        conn.execute(
+            "INSERT INTO roles(name, icon, color, template_id, instructions) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![r.name, r.icon, r.color, r.id, r.instructions],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    fn hub() -> Hub {
+        Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
+    }
+
+    #[test]
+    fn library_names_work_with_mentions_and_are_not_seeded() {
+        let h = hub();
+        for r in h.role_library().unwrap() {
+            assert_eq!(text::mentions(&format!("@{} làm", r.name)), [r.name]);
+            assert!(r.name.chars().count() <= 30);
+            assert!(!r.added, "{} đã có sẵn", r.name);
+        }
+    }
+
+    #[test]
+    fn adds_library_role_once_then_editable() {
+        let h = hub();
+        let id = h.add_library_role("debugger").unwrap();
+        let role = h.roles().unwrap().into_iter().find(|r| r.id == id).unwrap();
+        assert_eq!(role.name, "Debugger");
+        assert_eq!(role.template.as_deref(), Some("debugger"));
+        assert!(!role.edited);
+        assert!(h.add_library_role("debugger").is_err());
+        let lib = h.role_library().unwrap();
+        assert!(lib.iter().all(|r| r.added == (r.id == "debugger")));
+
+        h.update_role(id, "Hướng dẫn mới").unwrap();
+        let role = h.roles().unwrap().into_iter().find(|r| r.id == id).unwrap();
+        assert!(role.edited);
+        assert_eq!(role.instructions, "Hướng dẫn mới");
+    }
+
+    #[test]
+    fn custom_role_with_same_name_blocks_library_role() {
+        let h = hub();
+        h.create_role("devops", "tự viết").unwrap();
+        assert!(h.add_library_role("devops").is_err());
+        assert!(
+            h.role_library()
+                .unwrap()
+                .iter()
+                .any(|r| r.id == "devops" && r.added)
+        );
+        assert!(h.add_library_role("khong-co").is_err());
+    }
+}
