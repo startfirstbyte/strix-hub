@@ -1523,7 +1523,8 @@ impl Hub {
         let m = self.member(key)?;
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT mb.id, ro.name, mb.label, mb.status, mb.app FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
+            "SELECT mb.id, ro.name, mb.label, mb.status, mb.app, mb.launched_by_hub, mb.wake_error
+             FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
              WHERE mb.room_id = ?1 AND mb.status != 'removed' ORDER BY mb.id",
         )?;
         let lines: Vec<String> = stmt
@@ -1532,8 +1533,19 @@ impl Hub {
                 let role: Option<String> = r.get(1)?;
                 let label: String = r.get(2)?;
                 let status: String = r.get(3)?;
+                let app: String = r.get(4)?;
+                let launched: bool = r.get(5)?;
+                let wake_error: Option<String> = r.get(6)?;
+                let kind = match (app.as_str(), launched) {
+                    ("secretary", _) => "",
+                    (_, true) => ", Strix mở",
+                    (_, false) => ", nối từ cửa sổ",
+                };
+                let error = wake_error
+                    .map(|e| format!(", lượt gần nhất hỏng: {}", crate::permissions::one_line(&e, 120)))
+                    .unwrap_or_default();
                 Ok(format!(
-                    "#{id} {} ({label}): {}",
+                    "#{id} {} ({label}{kind}): {}{error}",
                     role.as_deref().unwrap_or("chưa có vai"),
                     status_vi(&status)
                 ))
@@ -1625,6 +1637,83 @@ impl Hub {
         }
         self.assign_role(member_id, Some(role))?;
         Ok(format!("đã gán vai {role} cho #{member_id}."))
+    }
+
+    /// Thư ký nối lại hoặc thay phiên một agent thay người dùng (#18). Cần số yêu cầu của
+    /// người dùng. Agent Strix mở: mở lại với phiên mới (như nút Restart). Agent nối từ cửa
+    /// sổ đã mất kết nối: Strix mở một agent cùng app, cùng vai thay nó (nhận cả quyền ghi
+    /// file), agent cũ ra khỏi phòng. Agent cửa sổ còn kết nối thì không đụng tới: thư ký
+    /// không cho agent đang làm rời phòng.
+    pub fn reconnect_for_user(&self, key: &str, request_id: i64, member_id: i64) -> Result<String> {
+        let s = self.secretary(key)?;
+        let conn = self.conn();
+        // Kiểm tra và thay trong cùng một giao dịch, giữ khoá suốt: agent cũ không kịp kết
+        // nối lại giữa chừng, và hai lần gọi không mở hai agent thay.
+        let tx = conn.unchecked_transaction()?;
+        check_request(&tx, s.room_id, request_id)?;
+        let t = member_by_id(&tx, member_id)?;
+        if t.room_id != s.room_id || t.status == "removed" {
+            bail!("thành viên #{member_id} không ở phòng này");
+        }
+        if t.observer || t.app == "secretary" {
+            bail!("chỉ nối lại agent làm việc, không nối thư ký hay người chỉ quan sát");
+        }
+        let (launched, wake_error): (bool, Option<String>) = tx.query_row(
+            "SELECT launched_by_hub, wake_error FROM members WHERE id = ?1",
+            [member_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if launched {
+            // Không mở lại agent đang có lượt chạy hoặc chờ chạy (kể cả lượt tự thử lại sau một
+            // lượt hỏng): mở lại sẽ huỷ lượt đó và bỏ phiên. Vòng agent cần khoá DB để bắt đầu
+            // lượt mới, nên lúc giữ giao dịch này không lượt nào chen vào được.
+            let running = t.status == "working"
+                || self.agent_runs.lock().expect("agent runs").contains_key(&member_id);
+            if running {
+                bail!(
+                    "{} đang chạy một lượt; đợi lượt xong rồi hẵng nối lại.",
+                    t.label
+                );
+            }
+            // Chỉ mở lại agent đang hỏng: agent chạy bình thường mà mở lại thì mất cả phiên.
+            if wake_error.is_none() && t.status != "offline" {
+                bail!(
+                    "{} đang chạy bình thường ({}); chỉ mở lại agent có lượt hỏng.",
+                    t.label,
+                    status_vi(&t.status)
+                );
+            }
+            crate::agents::restart_in(&tx, member_id)?;
+            tx.commit()?;
+            return Ok(format!(
+                "đã mở lại {} với phiên mới; nó đọc lại bối cảnh phòng ở lượt sau.",
+                t.label
+            ));
+        }
+        if t.status != "offline" {
+            bail!(
+                "{} vẫn đang kết nối; chỉ thay agent nối từ cửa sổ khi nó đã mất kết nối.",
+                t.label
+            );
+        }
+        let Some(role) = t.role_name.clone() else {
+            bail!(
+                "{} chưa có vai nên không có gì để giao lại; người dùng có thể thêm agent mới.",
+                t.label
+            );
+        };
+        let provider =
+            crate::agents::Provider::parse(&t.app).unwrap_or(crate::agents::Provider::Claude);
+        let new_id =
+            crate::agents::insert_launched_agent(&tx, s.room_id, provider, &role, None, None)?;
+        transfer_member(&tx, &t, new_id)?;
+        let new_label: String =
+            tx.query_row("SELECT label FROM members WHERE id = ?1", [new_id], |r| r.get(0))?;
+        tx.commit()?;
+        Ok(format!(
+            "{} mất kết nối nên Strix đã mở {new_label} thay, nhận vai {role}.",
+            t.label
+        ))
     }
 
     /// Phòng cần một lượt thư ký không: có yêu cầu chờ hoặc có tin mới sau lần đọc trước.
@@ -1750,6 +1839,20 @@ fn take_replacement(conn: &Connection, room_id: i64, token: &str, new_id: i64) -
     if old.room_id != room_id || old.status == "removed" {
         return Ok(false);
     }
+    transfer_member(conn, &old, new_id)?;
+    Ok(true)
+}
+
+/// Thành viên `new_id` thay `old`: nhận vai, quyền ghi file, chỗ thư ký và tin đang chờ;
+/// `old` rời phòng.
+fn transfer_member(conn: &Connection, old: &Member, new_id: i64) -> Result<()> {
+    let room_id = old.room_id;
+    // Tin đang giữ cho agent cũ (kể cả bàn giao) chuyển sang agent mới, để nó được đánh thức
+    // và làm tiếp thay vì mất theo agent cũ. Tin agent mới đã có thì giữ dòng của nó.
+    conn.execute(
+        "UPDATE OR IGNORE inbox SET member_id = ?2 WHERE member_id = ?1 AND delivered_at IS NULL",
+        params![old.id, new_id],
+    )?;
     conn.execute(
         "UPDATE members SET role_id = ?2, observer = ?3,
          status = CASE WHEN ?2 IS NULL AND ?3 = 0 THEN 'waiting_role' ELSE 'waiting' END, summary_seen_version = -1 WHERE id = ?1",
@@ -1763,7 +1866,7 @@ fn take_replacement(conn: &Connection, room_id: i64, token: &str, new_id: i64) -
         "UPDATE rooms SET secretary_member_id = ?2 WHERE secretary_member_id = ?1",
         params![old.id, new_id],
     )?;
-    remove_inner(conn, &old)?;
+    remove_inner(conn, old)?;
     let new = member_by_id(conn, new_id)?;
     let role = old.role_name.as_deref().unwrap_or("không vai");
     insert_event(
@@ -1771,7 +1874,7 @@ fn take_replacement(conn: &Connection, room_id: i64, token: &str, new_id: i64) -
         room_id,
         &format!("{} thay {}, nhận vai {role}.", new.label, old.label),
     )?;
-    Ok(true)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1990,6 +2093,102 @@ mod tests {
         let log = h.messages(&room.code, 0).unwrap();
         assert!(log.iter().any(|m| m.body.contains("mất kết nối")));
         assert!(log.iter().any(|m| m.body.contains("đã kết nối lại")));
+    }
+
+    #[test]
+    fn secretary_reconnects_only_on_request() {
+        let h = hub();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        h.enable_secretary(tx);
+        let room = h.create_room("R", "việc", Some("/tmp/shop"), "review").unwrap();
+        let (_, sk) = h.secretary_job(room.id).unwrap().unwrap();
+        let w = join(&h, &room.code, "antigravity");
+        let wid = id_of(&h, &w);
+        h.assign_role(wid, Some("Coder")).unwrap();
+        h.set_writer(&room.code, Some(wid)).unwrap();
+        let lid = h
+            .launch_agent(&room.code, crate::agents::Provider::Claude, "Tester", None, None)
+            .unwrap();
+        let sid = id_of(&h, &sk);
+
+        // Không có yêu cầu của người dùng thì không làm gì.
+        assert!(h.reconnect_for_user(&sk, 999, wid).is_err());
+        let rid = h.ask(&room.code, "nối lại Coder và Tester").unwrap();
+        // Không nối thư ký; agent cửa sổ còn kết nối thì không đụng tới.
+        assert!(h.reconnect_for_user(&sk, rid, sid).is_err());
+        let e = h.reconnect_for_user(&sk, rid, wid).unwrap_err().to_string();
+        assert!(e.contains("vẫn đang kết nối"), "{e}");
+        assert!(h.members_brief(&sk).unwrap().contains("nối từ cửa sổ"));
+
+        // Agent Strix mở chạy bình thường: không mở lại (mất lượt đang làm).
+        let e = h.reconnect_for_user(&sk, rid, lid).unwrap_err().to_string();
+        assert!(e.contains("đang chạy bình thường"), "{e}");
+        // Lượt hỏng rồi đang tự thử lại một lượt mới: không huỷ lượt đó.
+        h.conn()
+            .execute("UPDATE members SET wake_error = 'hết hạn mức', status = 'working' WHERE id = ?1", [lid])
+            .unwrap();
+        let e = h.reconnect_for_user(&sk, rid, lid).unwrap_err().to_string();
+        assert!(e.contains("đang chạy một lượt"), "{e}");
+        h.conn()
+            .execute("UPDATE members SET status = 'waiting' WHERE id = ?1", [lid])
+            .unwrap();
+        h.agent_runs
+            .lock()
+            .unwrap()
+            .insert(lid, tokio_util::sync::CancellationToken::new());
+        let e = h.reconnect_for_user(&sk, rid, lid).unwrap_err().to_string();
+        assert!(e.contains("đang chạy một lượt"), "{e}");
+        h.agent_runs.lock().unwrap().remove(&lid);
+        // Lượt hỏng, không có lượt nào đang chạy: mở lại với phiên mới.
+        assert!(h.members_brief(&sk).unwrap().contains("lượt gần nhất hỏng: hết hạn mức"));
+        assert!(h.reconnect_for_user(&sk, rid, lid).unwrap().contains("phiên mới"));
+        let wake_error: Option<String> = h
+            .conn()
+            .query_row("SELECT wake_error FROM members WHERE id = ?1", [lid], |r| r.get(0))
+            .unwrap();
+        assert!(wake_error.is_none());
+
+        // Agent cửa sổ mất kết nối: Strix mở agent cùng app, cùng vai thay nó, kèm quyền ghi.
+        h.conn()
+            .execute("UPDATE members SET status = 'offline' WHERE id = ?1", [wid])
+            .unwrap();
+        // Tin gửi khi agent cũ mất kết nối được chuyển cho agent thay, đánh thức nó.
+        h.post_user(&room.code, "@Coder sửa lỗi đăng nhập").unwrap();
+        let out = h.reconnect_for_user(&sk, rid, wid).unwrap();
+        assert!(out.contains("nhận vai Coder"), "{out}");
+        let ms = h.members(&room.code).unwrap();
+        assert!(!ms.iter().any(|m| m.id == wid));
+        let new = ms.iter().find(|m| m.role.as_deref() == Some("Coder")).unwrap();
+        assert_eq!(new.app, "antigravity");
+        assert!(new.launched && new.writer);
+        assert!(h.has_wake(new.id).unwrap());
+        // Gọi lại cho agent đã được thay: không mở thêm agent thứ hai.
+        assert!(h.reconnect_for_user(&sk, rid, wid).is_err());
+        let coders = h.members(&room.code).unwrap().into_iter().filter(|m| m.role.as_deref() == Some("Coder")).count();
+        assert_eq!(coders, 1);
+
+        // Người chỉ quan sát và agent chưa có vai: không thay.
+        let o = join(&h, &room.code, "claude_code");
+        let oid = id_of(&h, &o);
+        h.assign_role(oid, None).unwrap();
+        let n = join(&h, &room.code, "antigravity");
+        let nid = id_of(&h, &n);
+        h.conn()
+            .execute("UPDATE members SET status = 'offline' WHERE id IN (?1, ?2)", [oid, nid])
+            .unwrap();
+        let e = h.reconnect_for_user(&sk, rid, oid).unwrap_err().to_string();
+        assert!(e.contains("quan sát"), "{e}");
+        let e = h.reconnect_for_user(&sk, rid, nid).unwrap_err().to_string();
+        assert!(e.contains("chưa có vai"), "{e}");
+        // Dòng cũ có app gemini_cli được thay bằng Antigravity, như Provider::parse.
+        h.assign_role(nid, Some("Reviewer")).unwrap();
+        h.conn()
+            .execute("UPDATE members SET status = 'offline', app = 'gemini_cli' WHERE id = ?1", [nid])
+            .unwrap();
+        h.reconnect_for_user(&sk, rid, nid).unwrap();
+        let ms = h.members(&room.code).unwrap();
+        let rv = ms.iter().find(|m| m.role.as_deref() == Some("Reviewer")).unwrap();
+        assert_eq!(rv.app, "antigravity");
     }
 
     #[test]

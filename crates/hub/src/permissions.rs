@@ -982,7 +982,7 @@ fn rules_text(rules: &[String]) -> String {
         .join("`, `")
 }
 
-fn one_line(s: &str, max_chars: usize) -> String {
+pub(crate) fn one_line(s: &str, max_chars: usize) -> String {
     let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= max_chars {
         flat
