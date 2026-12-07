@@ -288,7 +288,7 @@ impl Hub {
     }
 
     /// Các phòng đang mở: phòng ghim trước, rồi theo hoạt động mới nhất
-    /// (tin cuối trong phòng, hoặc lần người dùng mở/nhắn).
+    /// (tin cuối trong phòng, hoặc lần người dùng tạo/nhắn).
     pub fn list_rooms(&self) -> Result<Vec<RoomInfo>> {
         let codes: Vec<String> = {
             let conn = self.conn();
