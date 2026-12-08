@@ -11,7 +11,6 @@ Không còn dòng nào. Bảng màu, UI tiếng Anh, Chat/Memo, xem file, canvas
 
 | Tính năng | Thiếu gì | File |
 |---|---|---|
-| Hub ghi cấu hình MCP của app | Antigravity tự ghi; Claude Code chỉ in lệnh qua `strix setup` / màn Connections (#27) | agents.rs, Connections.tsx |
 | Chế độ Duyệt/Tự động | Chế độ Tự động chưa ép danh sách nguy hiểm của Strix: Claude dùng `--permission-mode auto`, Antigravity chạy `--dangerously-skip-permissions` | agents.rs `build_command` |
 | Duyệt quyền với Antigravity | Không hỏi được trong lượt, không có Always theo vai, quy tắc Bash chuyển sang rộng hơn lệnh gốc; Strix chưa đọc `denied_actions` | agents.rs, permissions.rs |
 | Một thành viên ghi file | Antigravity và agent cửa sổ chỉ được dặn; lệnh shell ghi file không bị chặn bằng máy | agents.rs `writer_hint` |
@@ -28,9 +27,9 @@ Không còn dòng nào. Bảng màu, UI tiếng Anh, Chat/Memo, xem file, canvas
 
 ## 4. Docs ghi "có", soát lại khớp code
 
-Các mục từng thiếu ở bản đối chiếu trước nay đã có: thư viện vai (role_library.rs), một người ghi file (hub.rs `set_writer`), gom tin cho agent (agents.rs `AGENT_BATCH_SECS`), phiên quá lớn (agents.rs), `.strix/context.md` (context.rs), thư ký nối lại (hub.rs `reconnect_for_user`), Resume (agents.rs `resume_agent`), phiên cửa sổ rảnh 15 phút (hub.rs `sleep_if_idle`), Job Object (proctree.rs), canh RAM (memguard.rs), duyệt quyền (permissions.rs), ghim/Gần đây/Dự án (navigator/Nav.tsx), nút Run và ô tìm thư mục (Canvas.tsx, Lobby.tsx).
+Các mục từng thiếu ở bản đối chiếu trước nay đã có: thư viện vai (role_library.rs), một người ghi file (hub.rs `set_writer`), gom tin cho agent (agents.rs `AGENT_BATCH_SECS`), phiên quá lớn (agents.rs), `.strix/context.md` (context.rs), thư ký nối lại (hub.rs `reconnect_for_user`), Resume (agents.rs `resume_agent`), phiên cửa sổ rảnh 15 phút (hub.rs `sleep_if_idle`), Job Object (proctree.rs), canh RAM (memguard.rs), duyệt quyền (permissions.rs), ghim/Gần đây/Dự án (navigator/Nav.tsx), nút Run và ô tìm thư mục (Canvas.tsx, Lobby.tsx), nút khai báo strix cho Claude Code (claude_mcp.rs, Connections.tsx).
 
 ## Việc đề xuất
 
-1. Làm tiếp các issue còn mở: #27 (cấu hình MCP cho Claude Code), #29 (ký số bộ cài).
+1. Làm tiếp issue còn mở: #29 (ký số bộ cài).
 2. Quyết định có ép danh sách nguy hiểm ở chế độ Tự động hay sửa lại câu chữ của quyết định.
