@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const WIDTH_KEY = "strix.chatWidth";
 const DEFAULT_WIDTH = 420;
@@ -39,15 +39,26 @@ function measure(bar: HTMLElement) {
 const clamp = (w: number, max: number) => Math.round(Math.max(MIN_CHAT, Math.min(max, w)));
 
 /** Thanh kéo dọc giữa chat và canvas. Phải nằm ngay sau khung chat. */
-export default function Splitter({ width, onResize }: { width: number; onResize: (width: number) => void }) {
+export default function Splitter({ onResize }: { onResize: (width: number) => void }) {
+  const bar = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; width: number; max: number; last: number | null } | null>(null);
+  // Cho trình đọc màn hình: số đo đang hiện, không phải số đã lưu (cửa sổ hẹp thì chat bị co lại).
+  const [shown, setShown] = useState({ width: DEFAULT_WIDTH, max: DEFAULT_WIDTH });
+
+  useLayoutEffect(() => {
+    const el = bar.current!;
+    const ro = new ResizeObserver(() => setShown(measure(el)));
+    ro.observe(el.previousElementSibling!);
+    ro.observe(el.parentElement!);
+    return () => ro.disconnect();
+  }, []);
 
   // Thanh kéo biến mất giữa lúc đang kéo (đóng hoặc phóng to canvas) thì vẫn trả lại con trỏ.
   useEffect(() => () => document.body.classList.remove("resizing"), []);
 
   return (
-    <div className="splitter" role="separator" tabIndex={0} aria-orientation="vertical" aria-label="Resize chat"
-      aria-valuemin={MIN_CHAT} aria-valuenow={width} title="Drag to resize, double-click to reset"
+    <div ref={bar} className="splitter" role="separator" tabIndex={0} aria-orientation="vertical" aria-label="Resize chat"
+      aria-valuemin={MIN_CHAT} aria-valuemax={shown.max} aria-valuenow={shown.width} title="Drag to resize, double-click to reset"
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();
@@ -58,9 +69,12 @@ export default function Splitter({ width, onResize }: { width: number; onResize:
       }}
       onPointerMove={(e) => {
         const d = drag.current;
-        if (!d || (d.last === null && e.clientX === d.x)) return;
-        d.last = clamp(d.width + e.clientX - d.x, d.max);
-        onResize(d.last);
+        if (!d) return;
+        const next = clamp(d.width + e.clientX - d.x, d.max);
+        // Chưa đổi gì trên màn hình (kể cả kéo vào giới hạn) thì giữ nguyên số đã nhớ.
+        if (d.last === null && next === d.width) return;
+        d.last = next;
+        onResize(next);
       }}
       // Chạy sau cả pointerup lẫn pointercancel.
       onLostPointerCapture={() => {
@@ -78,6 +92,7 @@ export default function Splitter({ width, onResize }: { width: number; onResize:
         e.preventDefault();
         const now = measure(e.currentTarget);
         const next = clamp(now.width + (e.key === "ArrowLeft" ? -KEY_STEP : KEY_STEP), now.max);
+        if (next === now.width) return;
         saveWidth(next);
         onResize(next);
       }} />
