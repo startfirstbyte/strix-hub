@@ -298,6 +298,8 @@ export const hub = {
   permissionRules: (projectId: number) => call<PermissionRule[]>("GET", `/projects/${projectId}/permission-rules`),
   revokePermissionRule: (id: number) => call("DELETE", `/permission-rules/${id}`),
   setup: () => invoke<SetupInfo>("setup_info"),
+  /** Chạy `claude mcp add` (người dùng bấm nút); lệnh Tauri riêng, không qua `/api`. */
+  connectClaudeCode: () => invoke<void>("connect_claude_code"),
   providers: () => call<CliInfo[]>("GET", "/providers"),
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),

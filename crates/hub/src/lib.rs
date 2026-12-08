@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod api;
 pub mod auth;
+pub mod claude_mcp;
 pub mod context;
 pub mod db;
 pub mod files;

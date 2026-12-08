@@ -42,7 +42,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 |---|---|
 | Hub là máy chủ MCP Streamable HTTP ở `127.0.0.1:7777/mcp`, viết bằng Rust (rmcp) | có |
 | Không cần WebSocket. Agent gọi Hub qua MCP; giao diện và Hub nói chuyện qua lệnh và sự kiện Tauri | có (lệnh Tauri `api`); sự kiện Tauri chưa, giao diện hỏi lại định kỳ |
-| Mỗi app bật kết nối một lần; Hub ghi cấu hình MCP của app (Claude Code, Antigravity) kèm token | một phần: Hub tự ghi cấu hình Antigravity; Claude Code mới in lệnh (`strix setup`, màn Connections), chưa tự ghi (#27) |
+| Mỗi app bật kết nối một lần; Hub ghi cấu hình MCP của app (Claude Code, Antigravity) kèm token | có (#27): Hub tự ghi cấu hình Antigravity. Claude Code: người dùng bấm nút ở màn Connections thì app chạy `claude mcp add --scope user` (đã có mục `strix` thì `mcp remove` rồi thêm lại); không tự chạy lúc khởi động, không sửa thẳng `~/.claude.json`, không có route `/api`. `strix setup` và màn Connections vẫn in lệnh để copy |
 | Bỏ Claude Desktop: chỉ Claude Code và Antigravity, nên không cần cầu nối stdio `strix-mcp.exe` | có |
 | Token cục bộ ở `%LOCALAPPDATA%\Strix\token`; request không có token bị từ chối; request có header `Origin` (từ trình duyệt) bị từ chối | có |
 | Agent được nhận ra bằng `member_key` mà `hub_join` trả về, không dựa vào phiên MCP (bản MCP 2026-07-28 bỏ phiên). Mọi công cụ khác đều cần `member_key` | có |
