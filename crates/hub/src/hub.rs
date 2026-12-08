@@ -65,8 +65,8 @@ pub struct Hub {
     pub(crate) memory: Mutex<crate::memguard::MemoryGuard>,
     /// Việc đang làm của các lượt đang chạy (xem `activity.rs`), không ghi DB.
     pub(crate) activity: Mutex<HashMap<i64, crate::activity::TurnActivity>>,
-    /// Giữ từ lúc ghi (hoặc dùng lại) file đính kèm tới khi có bản ghi trong DB, và trong lúc
-    /// xoá: không xoá nhầm file một lượt tải khác vừa dùng lại. Lấy trước khoá DB.
+    /// Giữ từ lúc ghi (hoặc nhận) file đính kèm tới khi có bản ghi trong DB, và trong lúc xoá:
+    /// không xoá nhầm file đang được tải lên hay `hub_attach`. Lấy trước khoá DB.
     pub(crate) files: Mutex<()>,
 }
 
