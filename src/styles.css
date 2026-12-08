@@ -97,7 +97,13 @@ button { font: inherit; color: inherit; }
 
 /* Phòng */
 .room { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; }
-.room.split { flex: 0 0 420px; border-right: 1px solid var(--line); }
+/* Độ rộng thật do Splitter đặt qua flex-basis; cửa sổ hẹp thì co lại, không dưới 320px. */
+.room.split { flex: 0 1 420px; min-width: 320px; }
+.splitter { flex: 0 0 7px; padding: 0 3px; background: var(--line) content-box; cursor: col-resize; touch-action: none; }
+.splitter:hover, .splitter:focus-visible, body.resizing .splitter { padding: 0 2px; background-color: var(--accent); }
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing * { cursor: col-resize !important; }
+body.resizing iframe { pointer-events: none !important; }
 .room-head { padding: 16px 32px 8px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--line); }
 .room.split .room-head { padding: 12px 20px 6px; }
 .room-head h1 { font-size: 22px; font-weight: 600; }
@@ -150,11 +156,11 @@ button { font: inherit; color: inherit; }
 .add { color: var(--accent); } .del { color: var(--err); }
 
 /* Canvas */
-.canvas { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--surface); }
-.canvas-bar { display: flex; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.canvas { flex: 1; min-width: 360px; display: flex; flex-direction: column; background: var(--surface); }
+.canvas-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .canvas-bar .btn:disabled { opacity: .5; cursor: default; }
 .canvas-area {
-  position: relative; flex: 1; min-height: 0; overflow: hidden; background-color: var(--ground);
+  position: relative; flex: 1; min-height: 0; overflow: hidden; background-color: var(--ground); container-type: inline-size;
   background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px;
 }
 .boards { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: flex; flex-direction: column; align-items: flex-start; gap: 96px; padding: 48px; }
@@ -177,8 +183,10 @@ button { font: inherit; color: inherit; }
 .board { border: 0; border-radius: 12px; background: #fff; box-shadow: 0 0 0 1px var(--line); display: block; }
 .board-wrap { position: relative; }
 .board-wrap .shield { position: absolute; inset: 0; cursor: crosshair; }
-.toolbar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px; align-items: center; }
+.toolbar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 16px); white-space: nowrap; display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px; align-items: center; }
 .zoom { position: absolute; right: 16px; bottom: 16px; display: flex; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 2px; }
+/* Canvas hẹp: đưa cụm zoom lên trên thanh công cụ để khỏi đè nhau. */
+@container (max-width: 680px) { .zoom { bottom: 76px; } }
 .menu { position: absolute; top: 44px; left: 0; width: 220px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 6px; z-index: 12; }
 .menu button { width: 100%; justify-content: space-between; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 100%; color: var(--muted); text-align: center; padding: 24px; }
