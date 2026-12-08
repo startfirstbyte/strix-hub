@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 axum = "0.8"
+base64 = "0.22"
 dirs = "6"
 hex = "0.4"
 rand = "0.9"

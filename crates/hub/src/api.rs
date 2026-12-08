@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
+use base64::Engine;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -25,7 +26,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}/env", get(env))
         .route("/rooms/{code}/env/refresh", post(refresh_env))
         .route("/rooms/{code}/prs", post(link_pr))
-        .route("/rooms/{code}/files", get(files))
+        .route(
+            "/rooms/{code}/files",
+            get(files)
+                .post(upload_file)
+                .layer(DefaultBodyLimit::max(40 * 1024 * 1024)),
+        )
         .route("/files/{id}", get(file_content))
         .route("/rooms/{code}/canvas", get(canvas))
         .route("/rooms/{code}/canvas/comments", post(canvas_comment))
@@ -122,12 +128,15 @@ async fn messages(
 
 #[derive(Deserialize)]
 struct Say {
+    #[serde(default)]
     text: String,
+    #[serde(default)]
+    attachment_ids: Vec<i64>,
 }
 
-/// Ô nhắn của người dùng: đăng tin vào phòng.
+/// Ô nhắn của người dùng: đăng tin vào phòng (kèm file đính kèm nếu có).
 async fn say(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<Say>) -> ApiResult {
-    let id = h.post_user(&code, &s.text)?;
+    let id = h.post_user_with_attachments(&code, &s.text, &s.attachment_ids)?;
     Ok(Json(json!({"id": id})))
 }
 
@@ -273,6 +282,25 @@ async fn link_pr(
 
 async fn files(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
     Ok(Json(json!(h.attachments(&code)?)))
+}
+
+#[derive(Deserialize)]
+struct UploadFile {
+    name: String,
+    mime: Option<String>,
+    data_base64: String,
+}
+
+async fn upload_file(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(f): Json<UploadFile>,
+) -> ApiResult {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(f.data_base64.trim())
+        .map_err(|e| anyhow::anyhow!("dữ liệu file không hợp lệ: {e}"))?;
+    let view = h.upload_user_file(&code, &f.name, f.mime.as_deref(), &bytes)?;
+    Ok(Json(json!(view)))
 }
 
 /// Header cho nội dung do agent viết: không cho chạy cùng origin, không đoán loại.
@@ -455,6 +483,52 @@ mod tests {
         let text = body["rejoin_text"].as_str().unwrap();
         assert!(text.contains(&key), "{text}");
         assert!(text.contains(&format!("/r/{}", room.code)), "{text}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_file_and_send_message_route_works() {
+        let proj = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777"));
+        let room = hub
+            .create_room("", "upload", Some(proj.path().to_str().unwrap()), "review")
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+        let code = room.code.clone();
+        let (uploaded, msgs): (serde_json::Value, serde_json::Value) =
+            tokio::task::spawn_blocking(move || {
+                // Lớn hơn giới hạn body mặc định 2 MB của axum.
+                let b64 = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 3 * 1024 * 1024]);
+                let up: serde_json::Value = ureq::post(&format!("http://{addr}/rooms/{code}/files"))
+                    .send_json(json!({ "name": "image", "mime": "image/png", "data_base64": b64 }))
+                    .unwrap()
+                    .body_mut()
+                    .read_json()
+                    .unwrap();
+                let aid = up["id"].as_i64().unwrap();
+                let _: serde_json::Value =
+                    ureq::post(&format!("http://{addr}/rooms/{code}/messages"))
+                        .send_json(json!({ "text": "Kèm ảnh", "attachment_ids": [aid] }))
+                        .unwrap()
+                        .body_mut()
+                        .read_json()
+                        .unwrap();
+                let ms: serde_json::Value =
+                    ureq::get(&format!("http://{addr}/rooms/{code}/messages?after=0"))
+                        .call()
+                        .unwrap()
+                        .body_mut()
+                        .read_json()
+                        .unwrap();
+                (up, ms)
+            })
+            .await
+            .unwrap();
+        assert_eq!(uploaded["name"], "image.png");
+        let last = msgs.as_array().unwrap().last().unwrap();
+        assert_eq!(last["body"], "Kèm ảnh");
+        assert_eq!(last["attachments"][0]["name"], "image.png");
     }
 }
 

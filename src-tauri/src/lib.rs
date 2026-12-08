@@ -349,6 +349,15 @@ mod tests {
         assert_eq!(urlencoding_decode("/a%2"), "/a%2");
     }
 
+    /// Tauri mặc định tự bắt kéo-thả, khi đó webview trên Windows không nhận sự kiện HTML5 nên
+    /// thả file vào chat không có tác dụng.
+    #[test]
+    fn html5_drag_drop_is_enabled() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["app"]["windows"][0]["dragDropEnabled"], false);
+    }
+
     /// CSP của app phải cho nhúng artboard, nếu không bản cài đặt chỉ hiện khung bị chặn
     /// (`tauri dev` không áp CSP này nên không lộ lỗi).
     #[test]

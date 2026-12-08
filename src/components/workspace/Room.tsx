@@ -88,8 +88,9 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
             Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
           </div>
         )}
-        <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? []} files={files.data ?? []} compact={canvasOpen}
-          onChanged={room.reload} onOpenFile={setFile} />
+        <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? []} files={files.data ?? []}
+          compact={canvasOpen} hasFolder={!!info?.folder}
+          onChanged={() => { void room.reload(); void files.reload(); }} onOpenFile={setFile} />
       </section>
       {canvasOpen && !canvasFull && <Splitter onResize={setChatWidth} />}
       {canvasOpen && (

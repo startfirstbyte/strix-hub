@@ -27,7 +27,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Comment trên canvas: bấm vào vị trí trên artboard, gửi kèm toạ độ (iframe khác origin nên chưa lấy được selector) | có |
 | Agent do Strix mở chạy nền, mỗi lượt một tiến trình rồi thoát, nên lúc rảnh không tốn RAM. Lượt được mở khi agent có tin đánh thức; tối đa 3 lượt cùng lúc, mỗi lượt tối đa 20 phút | có |
 | Claude: `claude -p --model --effort --session-id` ở lượt đầu, `--resume` ở lượt sau, `--strict-mcp-config` chỉ nối Strix, `--permission-mode acceptEdits` ở chế độ Duyệt và `auto` ở chế độ Tự động | có |
-| Antigravity chạy qua Antigravity CLI `agy`: `agy -p --output-format json --mode accept-edits --print-timeout --model --effort` (thêm `--dangerously-skip-permissions` ở chế độ Tự động), nối phiên bằng `--conversation <conversation_id>`. Agent Gemini CLI cũ (`gemini_cli`) được chuyển sang `antigravity` ở lượt chạy tới, bỏ id phiên và model cũ. Model lấy từ `agy models`, nút làm mới đọc lại. Effort của Antigravity: Low, Med, High, XHigh, Max | có |
+| Antigravity chạy qua Antigravity CLI `agy`: `agy -p --output-format stream-json --mode accept-edits --print-timeout --model --effort` (thêm `--dangerously-skip-permissions` ở chế độ Tự động), nối phiên bằng `--conversation <conversation_id>`. Agent Gemini CLI cũ (`gemini_cli`) được chuyển sang `antigravity` ở lượt chạy tới, bỏ id phiên và model cũ. Model lấy từ `agy models`, nút làm mới đọc lại. Effort của Antigravity: Low, Med, High, XHigh, Max | có |
 | Strix tự thêm máy chủ `strix` (kèm `"disabled": false`) vào `~/.gemini/config/mcp_config.json` và quy tắc `mcp(strix/*)` vào `permissions.allow` của `~/.gemini/antigravity-cli/settings.json`, giữ bản `.strix-bak` lần đầu; file có chú thích (không phải JSON thuần) thì không sửa, chỉ báo | có |
 | Đã bỏ Gemini CLI cũ (`gemini`): nhà cung cấp thứ hai là Antigravity (`agy`), vẫn giữ tương thích ngược cho bí danh `"gemini"` / `"gemini_cli"` và các hàng `gemini_cli` có sẵn trong `strix.db` | đã bỏ |
 | Sau mỗi lượt, tin có từ trước lượt coi như đã giao, kể cả khi agent không đọc, để không chạy lại một lượt vô ích. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút mới thử lại | có |
@@ -114,11 +114,13 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Không đăng khi: rỗng, trùng y nguyên một tin agent đã `hub_post` trong lượt, lượt bị dừng hoặc hỏng, agent đã rời phòng hay bị thay, chỉ quan sát hoặc chưa có vai. Agent mời vào từ cửa sổ vẫn trả lời bằng `hub_post` | có |
 | Lượt chỉ được gọi bằng dòng của Hub (cấp quyền, Resume) không tính là agent gọi, nên câu trả lời của nó không tự đánh thức Master | có (giới hạn đã biết) |
 | Chat hiện "<vai> is working…" cho agent đang chạy lượt; ô nhập nói rõ đang nhắn Master; Add agent chọn sẵn Master khi phòng chưa có và khoá lựa chọn đó khi đã có (cả popup chọn vai và màn Members). Lượt bị cắt ngang vì Hub tắt được đưa về chờ lúc khởi động | có |
+| Trong lúc agent do Strix mở chạy lượt, người dùng xem được các bước kế hoạch, công cụ đang chạy và 20 công cụ vừa xong (`MemberView.activity` ở `/api`). Hub đọc stdout từng dòng (`claude -p --output-format stream-json --verbose`, `agy --output-format stream-json`); kế hoạch lấy từ công cụ `hub_plan` (Claude chạy ngầm không có công cụ todo) hoặc `update_steps` của agy. Chỉ giữ trong bộ nhớ, xoá khi lượt kết thúc | có (đã chạy thử Hub với `claude` thật; chưa thử với `agy` thật và chưa xem trong app) |
 
 ## Tệp đính kèm
 
 | Quyết định | Bản |
 |---|---|
+| Người dùng đính kèm file ở ô chat (chọn file, kéo thả, dán ảnh), tối đa 25 MB mỗi file; file lưu trong `.strix/files/` của dự án, hiện ngay trên tin nhắn và agent nhận được đường dẫn | có (chưa thử trong app) |
 | Agent gửi file bằng `hub_attach(path, note)`: Hub ghi một tin `FILE <đường dẫn>` kèm bản ghi trong bảng `attachments` (tên, loại, cỡ, sha256) | có |
 | File trong thư mục dự án được giữ nguyên chỗ, chỉ lưu đường dẫn tương đối. File ngoài thư mục dự án (ví dụ ảnh Gemini sinh ra) được chép vào `.strix/files/` trong dự án | có |
 | Hub ghi `.strix/.gitignore` để file chép vào không lọt vào git; không sửa `.gitignore` của dự án | có |

@@ -211,7 +211,13 @@ async fn two_agents_meet_in_a_room() {
 #[tokio::test(flavor = "multi_thread")]
 async fn permission_requests_flow_through_api() {
     let (base, ct) = start().await;
-    let room = api(&base, "POST", "/rooms", json!({"name": "Cấp quyền", "goal": "Thử quyền", "folder": "/tmp/perm-proj"})).await;
+    let room = api(
+        &base,
+        "POST",
+        "/rooms",
+        json!({"name": "Cấp quyền", "goal": "Thử quyền", "folder": "/tmp/perm-proj"}),
+    )
+    .await;
     let code = room["code"].as_str().unwrap().to_string();
     let project_id = room["project_id"].as_i64().expect("phòng có project_id");
 
@@ -244,7 +250,13 @@ async fn permission_requests_flow_through_api() {
     )
     .await;
     assert!(said.contains("yêu cầu #"), "{said}");
-    let list = api(&base, "GET", &format!("/rooms/{code}/permissions"), json!(null)).await;
+    let list = api(
+        &base,
+        "GET",
+        &format!("/rooms/{code}/permissions"),
+        json!(null),
+    )
+    .await;
     let first = &list.as_array().unwrap()[0];
     assert_eq!(first["status"], "pending");
     assert_eq!(first["tool_name"], "Bash");
@@ -262,7 +274,13 @@ async fn permission_requests_flow_through_api() {
         json!({"decision": "once"}),
     )
     .await;
-    let list = api(&base, "GET", &format!("/rooms/{code}/permissions"), json!(null)).await;
+    let list = api(
+        &base,
+        "GET",
+        &format!("/rooms/{code}/permissions"),
+        json!(null),
+    )
+    .await;
     assert_eq!(list[0]["status"], "approved_once");
     let rules = api(
         &base,
@@ -280,8 +298,16 @@ async fn permission_requests_flow_through_api() {
         json!({"member_key": k, "tool": "Bash", "command": "cargo test"}),
     )
     .await;
-    let list = api(&base, "GET", &format!("/rooms/{code}/permissions"), json!(null)).await;
-    let id2 = list.as_array().unwrap().last().unwrap()["id"].as_i64().unwrap();
+    let list = api(
+        &base,
+        "GET",
+        &format!("/rooms/{code}/permissions"),
+        json!(null),
+    )
+    .await;
+    let id2 = list.as_array().unwrap().last().unwrap()["id"]
+        .as_i64()
+        .unwrap();
     assert_ne!(id1, id2);
     api(
         &base,
