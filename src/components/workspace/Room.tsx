@@ -32,6 +32,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const info = room.data?.room;
   const lowMemory = room.data?.memory_pause;
   const agents = room.data?.members ?? [];
+  const hasMaster = agents.some((m) => m.master);
   const dot = prDot(env.data);
   const newcomer = agents.find((m) => m.status === "waiting_role" && !m.launched);
   const branch = env.data?.git?.branch;
@@ -84,7 +85,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
             Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
           </div>
         )}
-        <Chat code={code} handoffs={room.data?.handoffs ?? []} files={files.data ?? []} compact={canvasOpen}
+        <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? []} files={files.data ?? []} compact={canvasOpen}
           onChanged={room.reload} onOpenFile={setFile} />
       </section>
       {canvasOpen && (
@@ -95,8 +96,8 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
         <Members code={code} members={room.data?.members ?? []} env={env.data} onClose={() => setDialog(null)}
           onChanged={() => { void room.reload(); void env.reload(); }} />
       )}
-      {dialog === "invite" && info && <AddAgent room={info} onClose={() => setDialog(null)} onAdded={() => void room.reload()} />}
-      {newcomer && dialog === null && <JoinRole member={newcomer} onDone={() => void room.reload()} />}
+      {dialog === "invite" && info && <AddAgent room={info} hasMaster={hasMaster} onClose={() => setDialog(null)} onAdded={() => void room.reload()} />}
+      {newcomer && dialog === null && <JoinRole member={newcomer} hasMaster={hasMaster} onDone={() => void room.reload()} />}
       {file && <FileViewer file={file} onClose={() => setFile(null)} />}
     </>
   );

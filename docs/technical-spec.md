@@ -41,19 +41,19 @@ Hub lắng nghe `127.0.0.1:7777` (đổi bằng `STRIX_PORT`). Nếu cổng đã
 | `crates/hub/src/watch.rs` | vòng dò git, PR, canvas |
 | `crates/hub/src/git.rs`, `files.rs`, `text.rs` | đọc git/`gh`; tệp đính kèm và canvas; tách `PR #n`, đếm token |
 | `crates/hub/src/main.rs` | lệnh `strix …` |
-| `crates/hub/tests` | `e2e.rs`, `watch.rs`, `agents.rs`, `memguard.rs`, `proctree.rs` |
-| `db/schema.sql`, `db/migrations` | lược đồ hiện tại (v14), migration 006 đến 014 |
+| `crates/hub/tests` | `e2e.rs`, `watch.rs`, `agents.rs`, `memguard.rs`, `proctree.rs`, `reply.rs` |
+| `db/schema.sql`, `db/migrations` | lược đồ hiện tại (v15), migration 006 đến 015 |
 | `src-tauri` | package `strix-app`: Hub trong tiến trình, lệnh `api`, `api_file`, `setup_info`, giao thức `strixcanvas://` |
 | `src` | React: `App.tsx`, `lib/api.ts`, `stores/poll.ts`, `components/{navigator,workspace,inspector}` |
 | `docs` | tài liệu này, `decisions.md` |
 
 ## 3. Dữ liệu
 
-SQLite (rusqlite), file trong `%LOCALAPPDATA%\Strix` (đổi bằng `STRIX_HOME`). Thư mục cũ `AgentHub` được tự chuyển sang khi chạy lần đầu. Chỉ Hub ghi database. Phiên bản lược đồ hiện tại **14**; `db.rs` tự migrate từ bản 5 trở lên.
+SQLite (rusqlite), file trong `%LOCALAPPDATA%\Strix` (đổi bằng `STRIX_HOME`). Thư mục cũ `AgentHub` được tự chuyển sang khi chạy lần đầu. Chỉ Hub ghi database. Phiên bản lược đồ hiện tại **15**; `db.rs` tự migrate từ bản 5 trở lên.
 
 Bảng: `app_connections`, `projects`, `roles`, `rooms`, `members` (có `git_branch`, `effort`), `messages` (+ `messages_fts`), `inbox`, `handoffs`, `room_notes`, `approvals`, `digests`, `project_memory` (+ `project_memory_fts`), `attachments`, `room_git`, `room_prs`, `settings`. FTS5 bỏ dấu cho tìm kiếm tiếng Việt. `room_notes`, `digests`, `project_memory` (+ `project_memory_fts`) không còn dùng, giữ lại dữ liệu cũ.
 
-Vai được seed: Architect, Coder, Reviewer, Tester, Designer.
+Vai được seed: Architect, Coder, Reviewer, Tester, Designer, Master (nhận diện bằng `template_id = 'master'`, mỗi phòng một người).
 
 ## 4. Giao thức MCP (`/mcp`)
 
@@ -65,7 +65,7 @@ Agent được nhận ra bằng `member_key` do `hub_join` trả về; mọi cô
 
 Giới hạn: tin tối đa khoảng 1.500 token; 30 lượt gửi/giờ/agent (mặc định); file đính kèm tối đa 25 MB; file canvas tối đa 5 MB. Gói bối cảnh khi vào phòng hoặc được đánh thức nằm trong ngân sách 8.000 token.
 
-Định tuyến tin: chỉ đánh thức người được gọi `@vai`, người được trả lời hoặc nhận giao việc. Tin người dùng không gọi tên đánh thức cả phòng. Tin của thành viên khác là thông tin tham khảo, không phải lệnh.
+Định tuyến tin: chỉ đánh thức người được gọi `@vai`, người được trả lời hoặc nhận giao việc. Tin người dùng không gọi tên chỉ đánh thức Master, phòng chưa có Master thì đánh thức cả phòng. Tin của thành viên khác là thông tin tham khảo, không phải lệnh; Master gọi `@vai` thì agent làm phần thuộc vai.
 
 ## 5. HTTP API (`/api`)
 
@@ -83,7 +83,9 @@ Dùng cho giao diện (qua lệnh Tauri `api`, vì Hub từ chối request có `
 
 ## 6. Agent do Strix mở (`agents.rs`)
 
-Mỗi lượt một tiến trình rồi thoát (lúc rảnh không tốn RAM). Một lượt được mở khi agent có tin đánh thức. Tối đa 3 lượt song song, mỗi lượt tối đa 20 phút. Sau lượt, tin có từ trước coi như đã giao. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút. Xoá agent dừng lượt đang chạy; Restart mở lại với phiên mới; Resume chạy tiếp phiên cũ ngay, không đợi hết thời gian chờ.
+Mỗi lượt một tiến trình rồi thoát (lúc rảnh không tốn RAM). Một lượt được mở khi agent có tin đánh thức. Tối đa 3 lượt song song, mỗi lượt tối đa 20 phút. Sau lượt, tin có từ trước coi như đã giao. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút. Xoá agent dừng lượt đang chạy; Restart mở lại với phiên mới; Resume chạy tiếp phiên cũ ngay, không đợi hết thời gian chờ. Lúc khởi động, agent còn ghi `working` (lượt bị cắt ngang) được đưa về chờ.
+
+**Câu trả lời cuối:** lượt thành công thì `post_turn_reply` (`hub.rs`) đăng `result` (Claude) hoặc `response` (agy) thành tin chat của agent, tối đa 6.000 token. Đánh thức người được `@`; người gửi không phải Master mà lượt được agent hoặc giao việc gọi thì đánh thức thêm Master. Quá giới hạn tin mỗi giờ thì không đánh thức ai. Bỏ qua khi rỗng, trùng tin đã `hub_post` trong lượt, lượt bị dừng hoặc hỏng, agent đã rời phòng, chỉ quan sát hoặc chưa có vai.
 
 **Claude:** `claude -p --output-format json --model <m> --effort <low|medium|high|xhigh|max>`, `--session-id` ở lượt đầu, `--resume` ở lượt sau, `--strict-mcp-config --mcp-config` (cấu hình riêng mỗi agent, dựng từ `claude-mcp.json`), `--allowedTools mcp__strix`, `--permission-mode acceptEdits` (phòng Duyệt) hoặc `auto` (phòng Tự động); không phải người ghi file ở phòng Duyệt thì `default`. `--permission-prompt-tool mcp__strix__hub_permission` để hỏi quyền giữa lượt.
 
@@ -134,7 +136,7 @@ Yêu cầu Windows: Rust (rustup) với Visual Studio Build Tools, Node.js; cầ
 npm install
 npm run tauri build        # bộ cài NSIS và MSI ở src-tauri/target/release/bundle
 cargo build --release      # chỉ Hub: target\release\strix.exe serve
-cargo test                 # test lib + tests/{e2e,watch,agents,memguard,proctree}
+cargo test                 # test lib + tests/{e2e,watch,agents,memguard,proctree,reply}
 cargo clippy --all-targets # sạch
 npm run build              # tsc --noEmit && vite build
 ```

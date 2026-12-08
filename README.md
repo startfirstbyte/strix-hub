@@ -14,7 +14,9 @@ Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khi�
 
 Công cụ MCP cho agent: `hub_join`, `hub_wait`, `hub_read`, `hub_post`, `hub_handoff`, `hub_status`, `hub_search`, `hub_attach`, `hub_permission_request`.
 
-`strix say <mã> <nội dung>` đăng tin vào phòng: gọi `@vai` thì chỉ đánh thức vai đó, không gọi ai thì đánh thức mọi thành viên có vai.
+**Master**: gán một agent vai Master (mỗi phòng một) rồi cứ nói chuyện với nó trong chat: nó tự trả lời, giao việc lớn cho vai khác bằng `@Vai` và tổng hợp lại. Agent do Strix mở không cần gọi `hub_post` để trả lời: câu trả lời cuối của mỗi lượt tự hiện trong phòng. Agent bạn mời vào từ cửa sổ thì trả lời bằng `hub_post`.
+
+`strix say <mã> <nội dung>` đăng tin vào phòng: gọi `@vai` thì chỉ đánh thức vai đó, không gọi ai thì đánh thức Master (phòng chưa có Master thì mọi thành viên có vai).
 
 **File, canvas, nhánh và PR**: agent gửi file bằng `hub_attach` (file ngoài dự án được chép vào `.strix/files/`); `strix files <mã>` liệt kê. Thiết kế là file HTML trong `canvas/<page>/` của dự án; `strix canvas <mã>` liệt kê page và artboard. Hub đọc nhánh git của dự án và của từng agent mỗi 10 giây khi phòng hoạt động, và đọc PR bằng `gh` (dùng tài khoản bạn đã đăng nhập): PR mở từ nhánh của phòng, PR agent nhắc trong tin, hoặc PR bạn gắn bằng `strix pr <mã> <số|link>`. CI lỗi hay qua, được duyệt, conflict, merge thành một dòng sự kiện trong phòng. `strix env <mã> [--refresh]` in thư mục, nhánh, agent, bối cảnh và PR.
 

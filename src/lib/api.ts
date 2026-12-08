@@ -37,6 +37,8 @@ export interface Member {
   writer: boolean;
   /** Phiên cửa sổ đã ngừng nghe vì lâu không có việc: đang ngủ, tin được giữ. */
   asleep: boolean;
+  /** Đang giữ vai Master: đầu mối nói chuyện với người dùng, mỗi phòng một người. */
+  master: boolean;
 }
 
 /** Máy thiếu RAM: Strix tạm dừng mở lượt mới tới khi RAM trống đạt `resume_percent`. */
@@ -71,6 +73,9 @@ export interface Role {
   instructions: string;
   edited: boolean;
 }
+
+/** Vai Master nhận diện bằng template, không bằng tên. */
+export const isMasterRole = (r: Role) => r.template === "master";
 
 export const EFFORTS: Record<Provider, { id: string; label: string }[]> = {
   claude: [
@@ -287,7 +292,8 @@ export const hub = {
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),
   /** Mở lại phiên cũ; agent nối từ cửa sổ nhận `rejoin_text` để dán vào cửa sổ. */
   resume: (memberId: number) => call<{ rejoin_text: string | null }>("POST", `/members/${memberId}/resume`),
-  roles: () => call<Role[]>("GET", "/roles"),
+  /** Master đứng đầu danh sách. */
+  roles: () => call<Role[]>("GET", "/roles").then((rs) => rs.sort((a, b) => Number(isMasterRole(b)) - Number(isMasterRole(a)))),
   createRole: (name: string, instructions: string) => call<{ id: number }>("POST", "/roles", { name, instructions }),
   roleLibrary: () => call<LibraryRole[]>("GET", "/roles/library"),
   addLibraryRole: (id: string) => call<{ id: number }>("POST", "/roles/library", { id }),
@@ -306,6 +312,7 @@ export function timeOf(ts: number): string {
 }
 
 export const ROLE_COLOR: Record<string, string> = {
+  Master: "var(--accent)",
   Architect: "var(--arch)",
   Coder: "var(--coder)",
   Reviewer: "var(--rev)",

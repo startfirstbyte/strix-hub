@@ -152,6 +152,10 @@ fn start_background(
         watch::Tools::find(),
         ct.clone(),
     ));
+    // Lượt bị cắt ngang lần chạy trước: đưa agent về chờ trước khi vòng agent chạy.
+    if let Err(e) = hub.reset_interrupted_turns() {
+        tracing::warn!("không đặt lại được lượt dở dang: {e}");
+    }
     // Agent do Strix tự mở: chạy được khi có claude hoặc agy trên máy.
     remove_old_mcp_configs(data_dir);
     let claude_mcp = data_dir.join("claude-mcp.json");

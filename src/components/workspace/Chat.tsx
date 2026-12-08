@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   hub, roleColor, timeOf,
-  type Attachment, type Handoff, type Message, type PermissionDecision, type PermissionRequest,
+  type Attachment, type Handoff, type Member, type Message, type PermissionDecision, type PermissionRequest,
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
@@ -188,6 +188,7 @@ function saveDraft(code: string, text: string) {
 
 export default function Chat(props: {
   code: string;
+  members: Member[];
   handoffs: Handoff[];
   files: Attachment[];
   compact?: boolean;
@@ -254,10 +255,13 @@ export default function Chat(props: {
     ...perms.filter((p) => p.status in PERM_VERB).map((p) => ({ kind: "perm" as const, at: p.decided_at ?? p.created_at, key: `p${p.id}`, p })),
   ].sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
   const pendingPerms = perms.filter((p) => p.status === "pending");
+  const master = props.members.find((m) => m.master);
+  // Agent Strix mở đang chạy một lượt; câu trả lời của lượt sẽ tự hiện trong chat.
+  const working = props.members.filter((m) => m.launched && m.status === "working");
 
   useEffect(() => {
     if (stick.current) bottom.current?.scrollIntoView({ block: "end" });
-  }, [items.length, pendingPerms.length]);
+  }, [items.length, pendingPerms.length, working.length]);
 
   async function send() {
     const t = text.trim();
@@ -313,7 +317,11 @@ export default function Chat(props: {
           {items.length === 0 && (
             <div className="empty" style={{ height: 240 }}>
               <p>No messages yet.</p>
-              <p className="small">Add agents with the button at the top right, then describe what you need.</p>
+              <p className="small">
+                {master
+                  ? "Describe what you need. Master answers and brings in other agents."
+                  : "Add a Master agent first with the button at the top right, then describe what you need."}
+              </p>
             </div>
           )}
           {items.map((it) => {
@@ -358,6 +366,7 @@ export default function Chat(props: {
             </div>
           ))}
           {pendingPerms.map((p) => <PermissionCard key={p.id} p={p} onDecide={decidePerm} />)}
+          {working.map((m) => <div key={`w${m.id}`} className="event" role="status">{m.role ?? m.label} is working…</div>)}
           <div ref={bottom} />
         </div>
       </div>
@@ -366,7 +375,9 @@ export default function Chat(props: {
         <form onSubmit={(e) => { e.preventDefault(); void send(); }}>
           <label htmlFor="msg" className="sr">Message</label>
           <textarea id="msg" className="field" rows={1} value={text}
-            placeholder={props.compact ? "Message, or @role" : "Message the room, or @role to wake one agent"}
+            placeholder={master
+              ? (props.compact ? "Message Master, or @role" : "Message Master, or @role to reach another agent")
+              : (props.compact ? "Message, or @role" : "Message the room, or @role to wake one agent")}
             onChange={(e) => edit(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} />
           <button className="pri icon-btn" style={{ padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
