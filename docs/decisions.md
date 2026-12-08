@@ -101,7 +101,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Quyết định | Bản |
 |---|---|
 | Mỗi phòng có một thư ký: không nói trong phòng, không sửa file, viết bản tin tiếng Việt cho bạn và tóm tắt gọn cho agent (`hub_digest`) | có |
-| Thư ký chạy bằng `claude -p --model haiku`, dùng đăng nhập Claude Code sẵn có; Hub không làm OAuth, không giữ mật khẩu. Gemini CLI và API key là lựa chọn thêm | có (Claude Code); Gemini và API key chưa (#24) |
+| Thư ký chạy bằng `claude -p --model haiku`, dùng đăng nhập Claude Code sẵn có; Hub không làm OAuth, không giữ mật khẩu. Thư ký chỉ chạy bằng Claude Code; bỏ lựa chọn thêm Gemini CLI và API key (2026-12-08, đóng #24) | có |
 | Thư ký chạy không có công cụ dựng sẵn nào (`--tools ""`), chỉ các công cụ `hub_*`, cấu hình MCP riêng (`--strict-mcp-config`) | có |
 | Phòng họp chỉ có một ô nhắn. Không gọi `@vai` thì tin đi tới thư ký; có `@vai` thì vào thẳng phòng. Không còn nút chuyển "Hỏi thư ký / Nhắn cả phòng" | có |
 | Hỏi thì thư ký trả lời; câu hỏi và trả lời chỉ bạn thấy, không đánh thức agent. Yêu cầu nghiệp vụ thì thư ký tự bàn giao cho đúng vai | có |

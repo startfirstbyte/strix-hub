@@ -16,7 +16,6 @@ Không còn dòng nào. Bảng màu, UI tiếng Anh, Chat/Memo, xem file, canvas
 | Duyệt quyền với Antigravity | Không hỏi được trong lượt, không có Always theo vai, quy tắc Bash chuyển sang rộng hơn lệnh gốc; Strix chưa đọc `denied_actions` | agents.rs, permissions.rs |
 | Một thành viên ghi file | Antigravity và agent cửa sổ chỉ được dặn; lệnh shell ghi file không bị chặn bằng máy | agents.rs `writer_hint` |
 | Phiên quá lớn → phiên mới | Antigravity không báo cỡ phiên nên chỉ ước lượng theo số lượt | agents.rs |
-| Thư ký | Chỉ Claude Code (haiku); chưa có Gemini hoặc API key (#24) | runner.rs |
 | Giao diện ↔ Hub | Chỉ có lệnh Tauri, chưa có sự kiện; UI hỏi lại định kỳ | src-tauri/src/lib.rs, src/stores/poll.ts |
 | Comment trên canvas | Gửi toạ độ, chưa kèm selector | Canvas.tsx |
 | Dọn dữ liệu | Dọn inbox đã giao sau 14 ngày và yêu cầu quyền sau 90 ngày; Hub chưa lưu log ra file | hub.rs `sweep_old_data` |
@@ -33,5 +32,5 @@ Các mục từng thiếu ở bản đối chiếu trước nay đã có: thư v
 
 ## Việc đề xuất
 
-1. Làm tiếp các issue còn mở: #27 (cấu hình MCP cho Claude Code), #24 (thư ký Gemini/API key), #29 (ký số bộ cài).
+1. Làm tiếp các issue còn mở: #27 (cấu hình MCP cho Claude Code), #29 (ký số bộ cài).
 2. Quyết định có ép danh sách nguy hiểm ở chế độ Tự động hay sửa lại câu chữ của quyết định.
