@@ -265,7 +265,7 @@ pub struct AgentJob {
 pub struct AgentEngine {
     pub claude: Option<PathBuf>,
     pub antigravity: Option<PathBuf>,
-    /// Cấu hình MCP cho Claude Code (giống thư ký).
+    /// Cấu hình MCP gốc cho Claude Code (`claude-mcp.json` trong thư mục dữ liệu).
     pub claude_mcp: PathBuf,
     pub timeout: Duration,
 }
@@ -667,22 +667,19 @@ impl Hub {
     /// Agent nối từ cửa sổ: Strix không mở được cửa sổ đó, nên trả lời nhắn để dán vào
     /// phiên cũ (hoặc một phiên mới) cho nó vào lại phòng với cùng `member_key`, cùng vai.
     pub fn resume_agent(&self, member_id: i64) -> Result<Option<String>> {
-        let (m, launched, app, key, code) = {
+        let (m, launched, key, code) = {
             let conn = self.conn();
             let m = member_by_id(&conn, member_id)?;
-            let (launched, app, key, code): (bool, String, String, String) = conn.query_row(
-                "SELECT mb.launched_by_hub, mb.app, mb.session_key, r.code
+            let (launched, key, code): (bool, String, String) = conn.query_row(
+                "SELECT mb.launched_by_hub, mb.session_key, r.code
                  FROM members mb JOIN rooms r ON r.id = mb.room_id WHERE mb.id = ?1",
                 [member_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
-            (m, launched, app, key, code)
+            (m, launched, key, code)
         };
         if m.status == "removed" {
             bail!("{} đã rời phòng", m.label);
-        }
-        if app == "secretary" {
-            bail!("thư ký tự chạy lại ở lượt sau, không cần mở lại");
         }
         if !launched {
             let url = format!("{}/r/{code}", self.base_url);
@@ -723,8 +720,8 @@ impl Hub {
 }
 
 /// Phần ghi DB của Restart: phiên mới, xoá lỗi và lịch chờ. Gọi khi lượt của agent đã dừng
-/// (hoặc không có lượt nào); dùng được trong giao dịch của người gọi.
-pub(crate) fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
+/// (hoặc không có lượt nào).
+fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
     let m = member_by_id(conn, member_id)?;
     let app: String =
         conn.query_row("SELECT app FROM members WHERE id = ?1", [member_id], |r| {
@@ -759,12 +756,11 @@ pub struct RoleView {
 }
 
 impl Hub {
-    /// Các vai, trừ vai của thư ký.
+    /// Các vai.
     pub fn roles(&self) -> Result<Vec<RoleView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, icon, color, template_id, instructions, edited FROM roles
-             WHERE COALESCE(template_id, '') != 'secretary' ORDER BY id",
+            "SELECT id, name, icon, color, template_id, instructions, edited FROM roles ORDER BY id",
         )?;
         let rows = stmt
             .query_map([], |r| {
@@ -806,7 +802,7 @@ impl Hub {
             bail!("vai cần có hướng dẫn");
         }
         let n = self.conn().execute(
-            "UPDATE roles SET instructions = ?2, edited = 1 WHERE id = ?1 AND COALESCE(template_id, '') != 'secretary'",
+            "UPDATE roles SET instructions = ?2, edited = 1 WHERE id = ?1",
             params![id, instructions.trim()],
         )?;
         if n == 0 {
@@ -817,8 +813,8 @@ impl Hub {
 }
 
 /// Đặt phiên mới cho agent: id phiên mới (hoặc bỏ trống), đếm lại cỡ phiên, và lượt
-/// `hub_read` kế trả đủ gói bối cảnh (vai, trí nhớ, tóm tắt, ghi chú) cùng các tin từ sau
-/// tóm tắt phòng, vì phiên mới không nhớ gì.
+/// `hub_read` kế trả đủ gói bối cảnh (phòng, vai) cùng các tin gần nhất, vì phiên mới
+/// không nhớ gì.
 fn start_fresh_session(
     conn: &rusqlite::Connection,
     member_id: i64,
@@ -826,19 +822,15 @@ fn start_fresh_session(
 ) -> Result<()> {
     conn.execute(
         "UPDATE members SET cli_session_id = ?2, session_tokens = 0, summary_seen_version = -1,
-                memory_seen_version = 0,
-                read_upto_msg_id = (SELECT CASE WHEN r.summary_upto_msg_id IS NULL THEN NULL
-                                                ELSE min(r.summary_upto_msg_id, COALESCE(members.read_upto_msg_id, 0)) END
-                                    FROM rooms r WHERE r.id = members.room_id)
+                read_upto_msg_id = NULL
          WHERE id = ?1",
         params![member_id, session],
     )?;
     Ok(())
 }
 
-/// Thêm một agent Strix mở vào phòng `rid` (đã kiểm tra effort, model). Dùng chung cho
-/// màn Add agent và việc thư ký thay agent mất kết nối (chạy trong cùng giao dịch).
-pub(crate) fn insert_launched_agent(
+/// Thêm một agent Strix mở vào phòng `rid` (đã kiểm tra effort, model).
+fn insert_launched_agent(
     conn: &rusqlite::Connection,
     rid: i64,
     provider: Provider,
@@ -2240,7 +2232,7 @@ dòng hỏng
     #[test]
     fn claude_turn_asks_hub_for_permission_with_member_header() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().join("agent-mcp.json");
+        let base = dir.path().join("claude-mcp.json");
         crate::runner::write_mcp_config(&base, 7777, "tok").unwrap();
         let eng = AgentEngine {
             claude: Some(PathBuf::from("claude")),

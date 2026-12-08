@@ -14,7 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    hub::{Hub, MAX_MESSAGE_TOKENS, SecretaryCall, check_turn_limit, post_inner, room_id},
+    hub::{Hub, MAX_MESSAGE_TOKENS, check_turn_limit, post_inner, room_id},
     text,
 };
 
@@ -361,7 +361,6 @@ impl Hub {
             (id, woken)
         };
         self.wake(&woken);
-        self.call_secretary(SecretaryCall::Later(m.room_id));
         Ok(format!("đã gửi #{msg_id}: {rel}"))
     }
 
@@ -469,30 +468,6 @@ impl Hub {
             code,
             &format!("@{} [{place}] {comment}", role.replace(' ', "")),
         )
-    }
-
-    /// Bật hoặc tắt thư ký của riêng phòng.
-    pub fn set_secretary(&self, code: &str, on: bool) -> Result<()> {
-        let conn = self.conn();
-        let rid = room_id(&conn, code)?;
-        let sec: Option<i64> = conn.query_row(
-            "SELECT secretary_member_id FROM rooms WHERE id = ?1",
-            [rid],
-            |r| r.get(0),
-        )?;
-        match (on, sec) {
-            (true, None) => {
-                crate::hub::add_secretary(&conn, rid)?;
-                crate::hub::insert_event(&conn, rid, "Đã bật thư ký cho phòng.")?;
-            }
-            (false, Some(id)) => {
-                let m = crate::hub::member_by_id(&conn, id)?;
-                crate::hub::remove_inner(&conn, &m)?;
-                crate::hub::insert_event(&conn, rid, "Đã tắt thư ký của phòng.")?;
-            }
-            _ => {}
-        }
-        Ok(())
     }
 }
 

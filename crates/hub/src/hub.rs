@@ -5,10 +5,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -16,9 +13,9 @@ use anyhow::{Result, anyhow, bail};
 use rand::Rng;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use tokio::sync::{Notify, mpsc::UnboundedSender};
+use tokio::sync::Notify;
 
-use crate::{db::SECRETARY_TEMPLATE, text};
+use crate::text;
 
 /// Tin dài hơn mức này (ước lượng token) bị trả lại.
 pub const MAX_MESSAGE_TOKENS: usize = 1500;
@@ -36,24 +33,10 @@ pub const REPLY_WAIT_SECS: i64 = 60 * 60;
 pub const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
 /// Dòng inbox đã giao cũ hơn chừng này thì xoá: chỉ là sổ giao tin, tin vẫn còn trong `messages`.
 pub const DELIVERED_INBOX_RETENTION_SECS: i64 = 14 * 86_400;
-/// Yêu cầu của người dùng còn hiệu lực để thư ký giao việc trong chừng này giây.
-pub const REQUEST_TTL_SECS: i64 = 6 * 3600;
-
-/// Báo cho bộ chạy thư ký biết phòng nào cần một lượt thư ký.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SecretaryCall {
-    /// Chạy ngay: người dùng hỏi, hoặc có người mất kết nối.
-    Now(i64),
-    /// Có tin mới: gom một lúc rồi chạy.
-    Later(i64),
-}
-
 pub struct Hub {
     db: Mutex<Connection>,
     wakers: Mutex<HashMap<i64, Arc<Notify>>>,
     pub base_url: String,
-    secretary_tx: Mutex<Option<UnboundedSender<SecretaryCall>>>,
-    auto_secretary: AtomicBool,
     /// Dấu vân tay và số phiên bản canvas của từng phòng (chỉ giữ trong bộ nhớ).
     pub(crate) canvas: Mutex<HashMap<i64, (u64, i64)>>,
     /// Phòng cần kiểm tra git và PR ngay ở vòng tới.
@@ -87,8 +70,8 @@ pub struct Member {
     pub read_upto: Option<i64>,
     pub key: String,
     pub status: String,
-    summary_seen: i64,
-    memory_seen: i64,
+    /// Cần nhận đủ gói bối cảnh ở lượt đọc tới (cột `summary_seen_version` = -1).
+    needs_full: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -165,8 +148,6 @@ impl Hub {
             db: Mutex::new(conn),
             wakers: Mutex::new(HashMap::new()),
             base_url: base_url.into(),
-            secretary_tx: Mutex::new(None),
-            auto_secretary: AtomicBool::new(false),
             canvas: Mutex::new(HashMap::new()),
             git_kicked: Mutex::new(Default::default()),
             git_kick: Notify::new(),
@@ -176,18 +157,6 @@ impl Hub {
             prompt_waiters: Mutex::new(HashMap::new()),
             answered_in_turn: Mutex::new(Default::default()),
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
-        }
-    }
-
-    /// Bật thư ký tự động: phòng mới có sẵn thư ký, và các sự kiện được gửi vào `tx`.
-    pub fn enable_secretary(&self, tx: UnboundedSender<SecretaryCall>) {
-        *self.secretary_tx.lock().expect("secretary tx") = Some(tx);
-        self.auto_secretary.store(true, Ordering::SeqCst);
-    }
-
-    pub(crate) fn call_secretary(&self, call: SecretaryCall) {
-        if let Some(tx) = self.secretary_tx.lock().expect("secretary tx").as_ref() {
-            let _ = tx.send(call);
         }
     }
 
@@ -249,9 +218,6 @@ impl Hub {
             "INSERT INTO rooms(code, project_id, name, goal, mode, last_opened_at) VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())",
             params![code, project_id, name, goal, mode],
         )?;
-        if self.auto_secretary.load(Ordering::SeqCst) {
-            add_secretary(&conn, conn.last_insert_rowid())?;
-        }
         drop(conn);
         self.room_info(&code)
     }
@@ -391,7 +357,7 @@ impl Hub {
                     [m.id],
                 )?;
                 let m = find_member(&conn, key)?.expect("vừa đọc");
-                return briefing(&conn, &m, true);
+                return briefing(&conn, &m);
             }
         }
         let app = a.app.trim();
@@ -424,7 +390,7 @@ impl Hub {
             insert_event(&conn, rid, &format!("{label} vừa vào phòng, chưa có vai."))?;
         }
         let m = member_by_id(&conn, mid)?;
-        briefing(&conn, &m, true)
+        briefing(&conn, &m)
     }
 
     pub fn member(&self, key: &str) -> Result<Member> {
@@ -470,26 +436,18 @@ impl Hub {
                 insert_event(&conn, m.room_id, &format!("{} chỉ quan sát.", m.label))?;
             }
             Some(name) => {
-                let (role_id, template): (i64, Option<String>) = conn
+                let role_id: i64 = conn
                     .query_row(
-                        "SELECT id, template_id FROM roles WHERE lower(name)=lower(?1)",
+                        "SELECT id FROM roles WHERE lower(name)=lower(?1)",
                         [name],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                        |r| r.get(0),
                     )
                     .optional()?
                     .ok_or_else(|| anyhow!("không có vai {name}"))?;
-                let secretary = template.as_deref() == Some(SECRETARY_TEMPLATE);
                 conn.execute(
-                    "UPDATE members SET role_id=?2, observer=?3, status='waiting', summary_seen_version=-1 WHERE id=?1",
-                    params![member_id, role_id, secretary as i64],
+                    "UPDATE members SET role_id=?2, observer=0, status='waiting', summary_seen_version=-1 WHERE id=?1",
+                    params![member_id, role_id],
                 )?;
-                if secretary {
-                    conn.execute(
-                        "UPDATE rooms SET secretary_member_id=?2 WHERE id=?1",
-                        params![m.room_id, member_id],
-                    )?;
-                    clear_writer(&conn, m.room_id, member_id)?;
-                }
                 let msg = insert_event(&conn, m.room_id, &format!("{} nhận vai {name}.", m.label))?;
                 conn.execute(
                     "INSERT OR IGNORE INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
@@ -513,8 +471,8 @@ impl Hub {
                 if m.room_id != rid || m.status == "removed" {
                     bail!("thành viên không ở phòng này");
                 }
-                if m.observer || m.app == "secretary" {
-                    bail!("thư ký và thành viên chỉ quan sát không làm người ghi file được");
+                if m.observer {
+                    bail!("thành viên chỉ quan sát không làm người ghi file được");
                 }
                 format!(
                     "{} là người duy nhất được ghi file; thành viên khác chỉ đọc và đề xuất. Agent đang chạy dở áp dụng từ lượt sau.",
@@ -539,14 +497,12 @@ impl Hub {
     // -------------------------------------------------------------- tin nhắn
 
     pub fn post_user(&self, code: &str, body: &str) -> Result<i64> {
-        let (id, woken, rid) = {
+        let (id, woken) = {
             let conn = self.conn();
             let rid = room_id(&conn, code)?;
-            let (id, w) = post_inner(&conn, rid, None, "chat", body, None)?;
-            (id, w, rid)
+            post_inner(&conn, rid, None, "chat", body, None)?
         };
         self.wake(&woken);
-        self.call_secretary(SecretaryCall::Later(rid));
         Ok(id)
     }
 
@@ -570,7 +526,6 @@ impl Hub {
             post_inner(&conn, m.room_id, Some(&m), "chat", body, reply_to)?
         };
         self.wake(&woken);
-        self.call_secretary(SecretaryCall::Later(m.room_id));
         if let Err(e) = self.link_prs_from_text(m.room_id, body, "agent") {
             tracing::warn!("gắn PR từ tin #{id}: {e}");
         }
@@ -587,7 +542,7 @@ impl Hub {
     pub fn read(&self, key: &str) -> Result<String> {
         let m = self.member(key)?;
         let conn = self.conn();
-        briefing(&conn, &m, false)
+        briefing(&conn, &m)
     }
 
     /// Chờ đến khi có tin đánh thức mình, tối đa `timeout_s` giây.
@@ -615,7 +570,7 @@ impl Hub {
     /// Không áp dụng khi agent còn chờ người dùng gán vai, duyệt quyền hoặc duyệt giao việc
     /// (do nó đề xuất hay gửi tới vai của nó) (Hub đã hẹn sẽ
     /// đánh thức nó), đang chờ trả lời cho câu hỏi hay việc nó vừa gửi (tối đa
-    /// [`REPLY_WAIT_SECS`]), hay đang có tin đánh thức. Thư ký và người chỉ quan sát không ngủ.
+    /// [`REPLY_WAIT_SECS`]), hay đang có tin đánh thức. Người chỉ quan sát không ngủ.
     fn sleep_if_idle(&self, m: &Member) -> Result<Option<String>> {
         let conn = self.conn();
         let n = conn.execute(
@@ -670,18 +625,6 @@ impl Hub {
 
     pub fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
         let m = self.member(key)?;
-        self.handoff_as(&m, to_role, brief, false)
-    }
-
-    /// `on_users_behalf`: việc thư ký giao theo yêu cầu của người dùng. Yêu cầu đó
-    /// đã là sự đồng ý của người dùng, nên giao luôn ở cả chế độ Duyệt.
-    fn handoff_as(
-        &self,
-        m: &Member,
-        to_role: &str,
-        brief: &str,
-        on_users_behalf: bool,
-    ) -> Result<String> {
         let woken;
         let reply = {
             let conn = self.conn();
@@ -693,12 +636,8 @@ impl Hub {
                 )
                 .optional()?
                 .ok_or_else(|| anyhow!("không có vai {to_role}"))?;
-            let body = if on_users_behalf {
-                format!("giao việc thay bạn cho @{to_role}: {brief}")
-            } else {
-                format!("đề xuất giao việc cho @{to_role}: {brief}")
-            };
-            let (msg_id, _) = post_inner_silent(&conn, m.room_id, Some(m), "handoff", &body)?;
+            let body = format!("đề xuất giao việc cho @{to_role}: {brief}");
+            let (msg_id, _) = post_inner_silent(&conn, m.room_id, Some(&m), "handoff", &body)?;
             conn.execute(
                 "INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![m.room_id, msg_id, m.id, to_role_id, brief],
@@ -708,10 +647,7 @@ impl Hub {
                 conn.query_row("SELECT mode FROM rooms WHERE id=?1", [m.room_id], |r| {
                     r.get(0)
                 })?;
-            if on_users_behalf {
-                woken = approve_handoff(&conn, hid)?;
-                format!("đã giao việc cho {to_role}.")
-            } else if mode == "auto" {
+            if mode == "auto" {
                 woken = approve_handoff(&conn, hid)?;
                 format!("đã giao việc cho {to_role} (chế độ Tự động).")
             } else {
@@ -747,19 +683,6 @@ impl Hub {
         };
         self.wake(&woken);
         Ok(())
-    }
-
-    pub fn note(&self, key: &str, kind: &str, body: &str) -> Result<String> {
-        if !matches!(kind, "decision" | "constraint" | "question") {
-            bail!("kind phải là decision, constraint hoặc question");
-        }
-        let m = self.member(key)?;
-        let conn = self.conn();
-        conn.execute(
-            "INSERT INTO room_notes(room_id, kind, text, member_id) VALUES (?1, ?2, ?3, ?4)",
-            params![m.room_id, kind, body, m.id],
-        )?;
-        Ok(format!("đã ghi #{}.", conn.last_insert_rowid()))
     }
 
     pub fn status(&self, key: &str, state: &str) -> Result<String> {
@@ -801,22 +724,6 @@ impl Hub {
             let (id, who, snip) = row?;
             out.push_str(&format!("#{id} {who}: {snip}\n"));
         }
-        let mut stmt = conn.prepare(
-            "SELECT pm.id, pm.kind, pm.text FROM project_memory_fts JOIN project_memory pm ON pm.id = project_memory_fts.rowid
-             JOIN rooms r ON r.project_id = pm.project_id
-             WHERE project_memory_fts MATCH ?1 AND r.id = ?2 AND pm.status = 'active' ORDER BY rank LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(params![q, m.room_id, limit], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (id, kind, t) = row?;
-            out.push_str(&format!("trí nhớ m{id} [{}]: {t}\n", text::kind_vi(&kind)));
-        }
         Ok(if out.is_empty() {
             "không tìm thấy.".into()
         } else {
@@ -824,171 +731,6 @@ impl Hub {
         })
     }
 
-    pub fn remember(&self, key: &str, kind: &str, body: &str) -> Result<String> {
-        if !matches!(kind, "decision" | "constraint" | "fact") {
-            bail!("kind phải là decision, constraint hoặc fact");
-        }
-        let m = self.member(key)?;
-        let conn = self.conn();
-        let project: Option<i64> = conn.query_row(
-            "SELECT project_id FROM rooms WHERE id=?1",
-            [m.room_id],
-            |r| r.get(0),
-        )?;
-        let project = project.ok_or_else(|| {
-            anyhow!("phòng này chưa gắn với thư mục dự án nên chưa có trí nhớ dự án")
-        })?;
-        conn.execute(
-            "INSERT INTO project_memory(project_id, kind, text, source_room_id, proposed_by) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![project, kind, body, m.room_id, m.id],
-        )?;
-        Ok(format!(
-            "đã đề xuất m{}; chờ người dùng duyệt.",
-            conn.last_insert_rowid()
-        ))
-    }
-
-    pub fn forget(&self, key: &str, memory_id: i64, reason: &str) -> Result<String> {
-        let m = self.member(key)?;
-        let conn = self.conn();
-        let n = conn.execute(
-            "UPDATE project_memory SET status='remove_proposed', updated_at=unixepoch()
-             WHERE id=?1 AND status='active' AND project_id=(SELECT project_id FROM rooms WHERE id=?2)",
-            params![memory_id, m.room_id],
-        )?;
-        if n == 0 {
-            bail!("không có mục trí nhớ m{memory_id} đang dùng trong dự án này");
-        }
-        insert_event(
-            &conn,
-            m.room_id,
-            &format!("{} đề xuất bỏ trí nhớ m{memory_id}: {reason}", m.label),
-        )?;
-        Ok("đã đề xuất bỏ; chờ người dùng duyệt.".into())
-    }
-
-    /// Người dùng duyệt đề xuất trí nhớ.
-    pub fn decide_memory(&self, memory_id: i64, accept: bool) -> Result<()> {
-        let project = self.decide_memory_inner(memory_id, accept)?;
-        // Trí nhớ đổi: ghi lại `.strix/context.md` (sau khi nhả khoá DB).
-        self.sync_project_context(project);
-        Ok(())
-    }
-
-    fn decide_memory_inner(&self, memory_id: i64, accept: bool) -> Result<i64> {
-        let conn = self.conn();
-        let (project, status): (i64, String) = conn
-            .query_row(
-                "SELECT project_id, status FROM project_memory WHERE id=?1",
-                [memory_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?
-            .ok_or_else(|| anyhow!("không có m{memory_id}"))?;
-        match (status.as_str(), accept) {
-            ("proposed", true) => {
-                conn.execute("UPDATE project_memory SET status='active', accepted_at=unixepoch() WHERE id=?1", [memory_id])?;
-            }
-            ("proposed", false) | ("remove_proposed", true) => {
-                conn.execute("DELETE FROM project_memory WHERE id=?1", [memory_id])?;
-            }
-            ("remove_proposed", false) => {
-                conn.execute(
-                    "UPDATE project_memory SET status='active' WHERE id=?1",
-                    [memory_id],
-                )?;
-            }
-            _ => bail!("m{memory_id} không chờ duyệt"),
-        }
-        conn.execute(
-            "UPDATE projects SET memory_version = memory_version + 1 WHERE id=?1",
-            [project],
-        )?;
-        Ok(project)
-    }
-
-    pub fn digest(&self, key: &str, for_user: &str, for_agents: &str) -> Result<String> {
-        let m = self.member(key)?;
-        let conn = self.conn();
-        let secretary: Option<i64> = conn.query_row(
-            "SELECT secretary_member_id FROM rooms WHERE id=?1",
-            [m.room_id],
-            |r| r.get(0),
-        )?;
-        if secretary != Some(m.id) {
-            bail!("chỉ thư ký của phòng được gọi hub_digest");
-        }
-        let upto: Option<i64> = conn.query_row(
-            "SELECT max(id) FROM messages WHERE room_id=?1",
-            [m.room_id],
-            |r| r.get(0),
-        )?;
-        let from: Option<i64> = conn.query_row(
-            "SELECT summary_upto_msg_id FROM rooms WHERE id=?1",
-            [m.room_id],
-            |r| r.get(0),
-        )?;
-        conn.execute(
-            "INSERT INTO digests(room_id, kind, body, from_msg_id, upto_msg_id) VALUES (?1, 'digest', ?2, ?3, ?4)",
-            params![m.room_id, for_user, from, upto],
-        )?;
-        conn.execute(
-            "UPDATE rooms SET summary=?2, summary_upto_msg_id=?3, summary_version=summary_version+1 WHERE id=?1",
-            params![m.room_id, for_agents, upto],
-        )?;
-        conn.execute(
-            "UPDATE members SET read_upto_msg_id=?2 WHERE id=?1",
-            params![m.id, upto],
-        )?;
-        conn.execute(
-            "UPDATE inbox SET delivered_at=unixepoch() WHERE member_id=?1 AND delivered_at IS NULL",
-            [m.id],
-        )?;
-        Ok("đã lưu bản tin và tóm tắt.".into())
-    }
-
-    pub fn digests(&self, code: &str) -> Result<Vec<serde_json::Value>> {
-        let conn = self.conn();
-        let rid = room_id(&conn, code)?;
-        let mut stmt = conn.prepare("SELECT id, kind, question, body, upto_msg_id, created_at FROM digests WHERE room_id=?1 ORDER BY id")?;
-        let rows = stmt
-            .query_map([rid], |r| {
-                Ok(serde_json::json!({"id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "question": r.get::<_, Option<String>>(2)?,
-                    "body": r.get::<_, String>(3)?, "upto": r.get::<_, Option<i64>>(4)?, "created_at": r.get::<_, i64>(5)?}))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
-    }
-}
-
-impl Hub {
-    /// Nội dung tab Memo: quyết định, ràng buộc, câu hỏi của phòng và trí nhớ dự án.
-    pub fn memo(&self, code: &str) -> Result<serde_json::Value> {
-        let conn = self.conn();
-        let rid = room_id(&conn, code)?;
-        let mut stmt = conn.prepare(
-            "SELECT n.id, n.kind, n.text, n.resolved, n.created_at, m.label FROM room_notes n
-             LEFT JOIN members m ON m.id = n.member_id WHERE n.room_id = ?1 ORDER BY n.id DESC",
-        )?;
-        let notes: Vec<serde_json::Value> = stmt
-            .query_map([rid], |r| {
-                Ok(serde_json::json!({"id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "text": r.get::<_, String>(2)?,
-                    "resolved": r.get::<_, i64>(3)? != 0, "created_at": r.get::<_, i64>(4)?, "by": r.get::<_, Option<String>>(5)?}))
-            })?
-            .collect::<Result<_, _>>()?;
-        let mut stmt = conn.prepare(
-            "SELECT pm.id, pm.kind, pm.text, pm.status, pm.created_at, sr.name FROM project_memory pm
-             JOIN rooms r ON r.project_id = pm.project_id LEFT JOIN rooms sr ON sr.id = pm.source_room_id
-             WHERE r.id = ?1 ORDER BY pm.status = 'active', pm.id DESC",
-        )?;
-        let memory: Vec<serde_json::Value> = stmt
-            .query_map([rid], |r| {
-                Ok(serde_json::json!({"id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "text": r.get::<_, String>(2)?,
-                    "status": r.get::<_, String>(3)?, "created_at": r.get::<_, i64>(4)?, "room": r.get::<_, Option<String>>(5)?}))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(serde_json::json!({"notes": notes, "memory": memory}))
-    }
 }
 
 // ------------------------------------------------------------------ helpers
@@ -1053,7 +795,7 @@ pub(crate) fn room_id(conn: &Connection, code: &str) -> Result<i64> {
 }
 
 const MEMBER_SELECT: &str = "SELECT m.id, m.room_id, m.label, m.app, m.role_id, ro.name, m.observer, m.read_upto_msg_id, m.session_key,
-    m.summary_seen_version, m.memory_seen_version, m.status FROM members m LEFT JOIN roles ro ON ro.id = m.role_id";
+    m.summary_seen_version < 0, m.status FROM members m LEFT JOIN roles ro ON ro.id = m.role_id";
 
 fn row_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     Ok(Member {
@@ -1066,9 +808,8 @@ fn row_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         observer: r.get::<_, i64>(6)? != 0,
         read_upto: r.get(7)?,
         key: r.get(8)?,
-        summary_seen: r.get(9)?,
-        memory_seen: r.get(10)?,
-        status: r.get(11)?,
+        needs_full: r.get(9)?,
+        status: r.get(10)?,
     })
 }
 
@@ -1293,7 +1034,7 @@ fn load_messages(
     Ok(rows)
 }
 
-/// `member_id` thôi làm người ghi file (chuyển sang quan sát hoặc thư ký): bỏ chọn người
+/// `member_id` thôi làm người ghi file (chuyển sang quan sát): bỏ chọn người
 /// ghi, báo trong phòng và gửi lại phần đầu gói bối cảnh cho mọi người như `set_writer`.
 fn clear_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<()> {
     let n = conn.execute(
@@ -1316,31 +1057,26 @@ fn clear_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<()> {
 
 /// Dựng gói bối cảnh cho thành viên rồi đánh dấu đã đọc.
 ///
-/// `summary_seen_version = -1` nghĩa là thành viên cần nhận đủ gói (vừa vào,
-/// vào lại hoặc vừa đổi vai); ngoài ra chỉ gửi phần đã đổi.
+/// Thành viên cần đủ gói (vừa vào, vào lại hoặc vừa đổi vai) nhận thông tin phòng và
+/// hướng dẫn vai; ngoài ra chỉ nhận tin mới.
 #[allow(clippy::type_complexity)]
-fn briefing(conn: &Connection, m: &Member, joined: bool) -> Result<String> {
-    let full = m.summary_seen < 0;
-    let (code, name, goal, mode, summary, summary_version, writer, project_id, memory_version, is_writer): (
+fn briefing(conn: &Connection, m: &Member) -> Result<String> {
+    let full = m.needs_full;
+    let (code, name, goal, mode, writer, is_writer): (
         String,
         String,
         String,
         String,
-        String,
-        i64,
         Option<String>,
-        Option<i64>,
-        Option<i64>,
         bool,
     ) = conn.query_row(
-        "SELECT r.code, r.name, r.goal, r.mode, r.summary, r.summary_version,
-                CASE WHEN r.writer_member_id = ?2 THEN NULL ELSE w.label END, r.project_id, p.memory_version,
+        "SELECT r.code, r.name, r.goal, r.mode,
+                CASE WHEN r.writer_member_id = ?2 THEN NULL ELSE w.label END,
                 r.writer_member_id IS ?2
-         FROM rooms r LEFT JOIN members w ON w.id = r.writer_member_id LEFT JOIN projects p ON p.id = r.project_id WHERE r.id=?1",
+         FROM rooms r LEFT JOIN members w ON w.id = r.writer_member_id WHERE r.id=?1",
         params![m.room_id, m.id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
     )?;
-    let memory_version = memory_version.unwrap_or(0);
     let mut out = String::new();
 
     if full {
@@ -1399,54 +1135,8 @@ fn briefing(conn: &Connection, m: &Member, joined: bool) -> Result<String> {
         }
     }
 
-    if project_id.is_some() && (full || memory_version > m.memory_seen) {
-        let mut stmt = conn.prepare("SELECT id, kind, text FROM project_memory WHERE project_id=?1 AND status='active' ORDER BY id")?;
-        let items: Vec<String> = stmt
-            .query_map([project_id], |r| {
-                Ok(format!(
-                    "- m{} [{}] {}",
-                    r.get::<_, i64>(0)?,
-                    text::kind_vi(&r.get::<_, String>(1)?),
-                    r.get::<_, String>(2)?
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        if !items.is_empty() {
-            out.push_str(&format!("\n## Trí nhớ dự án\n{}\n", items.join("\n")));
-        }
-    }
-    if !summary.is_empty() && (full || summary_version > m.summary_seen) {
-        out.push_str(&format!("\n## Tóm tắt phòng\n{summary}\n"));
-    }
-    if full {
-        let mut stmt = conn.prepare(
-            "SELECT id, kind, text FROM room_notes WHERE room_id=?1 AND resolved=0 ORDER BY id",
-        )?;
-        let notes: Vec<String> = stmt
-            .query_map([m.room_id], |r| {
-                Ok(format!(
-                    "- #{} [{}] {}",
-                    r.get::<_, i64>(0)?,
-                    text::kind_vi(&r.get::<_, String>(1)?),
-                    r.get::<_, String>(2)?
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        if !notes.is_empty() {
-            out.push_str(&format!("\n## Ghi chú mở\n{}\n", notes.join("\n")));
-        }
-    }
-
-    // Tin mới: khi vừa vào phòng chỉ lấy từ sau tóm tắt; giữ trong ngân sách, mới nhất trước.
-    let summary_upto: Option<i64> = conn.query_row(
-        "SELECT summary_upto_msg_id FROM rooms WHERE id=?1",
-        [m.room_id],
-        |r| r.get(0),
-    )?;
-    let after = m
-        .read_upto
-        .or(if joined { summary_upto } else { None })
-        .unwrap_or(0);
+    // Tin mới sau lần đọc trước; giữ trong ngân sách, mới nhất trước.
+    let after = m.read_upto.unwrap_or(0);
     let msgs = load_messages(conn, m.room_id, after, Some(m.id))?;
     let mut lines: Vec<String> = vec![];
     let mut used = 0usize;
@@ -1483,8 +1173,8 @@ fn briefing(conn: &Connection, m: &Member, joined: bool) -> Result<String> {
         |r| r.get(0),
     )?;
     conn.execute(
-        "UPDATE members SET read_upto_msg_id=?2, summary_seen_version=?3, memory_seen_version=?4 WHERE id=?1",
-        params![m.id, max_id, summary_version, memory_version],
+        "UPDATE members SET read_upto_msg_id=?2, summary_seen_version=0 WHERE id=?1",
+        params![m.id, max_id],
     )?;
     conn.execute(
         "UPDATE inbox SET delivered_at=unixepoch() WHERE member_id=?1 AND delivered_at IS NULL",
@@ -1493,38 +1183,32 @@ fn briefing(conn: &Connection, m: &Member, joined: bool) -> Result<String> {
     Ok(out.trim_end().to_string())
 }
 
-// ---------------------------------------------------- kết nối và thư ký
+// ---------------------------------------------------------------- kết nối
 
 impl Hub {
     /// Đánh dấu mất kết nối cho phiên nghe quá [`OFFLINE_AFTER_SECS`] không gọi Hub. Phiên
     /// Hub đã cho ngủ thì không gọi là đúng, nên giữ nguyên.
     /// Trả về số thành viên vừa bị đánh dấu.
     pub fn sweep_presence(&self) -> Result<usize> {
-        let rooms: Vec<i64> = {
-            let conn = self.conn();
-            let mut stmt = conn.prepare(
-                "SELECT id, room_id, label FROM members WHERE wake_mode = 'listen' AND slept_at IS NULL
-                 AND status IN ('waiting_role', 'waiting', 'working') AND last_seen_at < unixepoch() - ?1",
-            )?;
-            let rows: Vec<(i64, i64, String)> = stmt
-                .query_map([OFFLINE_AFTER_SECS], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?
-                .collect::<Result<_, _>>()?;
-            for (id, room, label) in &rows {
-                conn.execute("UPDATE members SET status = 'offline' WHERE id = ?1", [id])?;
-                insert_event(&conn, *room, &format!("{label} mất kết nối."))?;
-            }
-            rows.iter().map(|r| r.1).collect()
-        };
-        for r in &rooms {
-            self.call_secretary(SecretaryCall::Now(*r));
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, room_id, label FROM members WHERE wake_mode = 'listen' AND slept_at IS NULL
+             AND status IN ('waiting_role', 'waiting', 'working') AND last_seen_at < unixepoch() - ?1",
+        )?;
+        let rows: Vec<(i64, i64, String)> = stmt
+            .query_map([OFFLINE_AFTER_SECS], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (id, room, label) in &rows {
+            conn.execute("UPDATE members SET status = 'offline' WHERE id = ?1", [id])?;
+            insert_event(&conn, *room, &format!("{label} mất kết nối."))?;
         }
-        Ok(rooms.len())
+        Ok(rows.len())
     }
 
     /// Dọn dữ liệu cũ theo quyết định lưu trữ: yêu cầu quyền sau 90 ngày, dòng inbox đã giao
-    /// sau 14 ngày. Không đụng nội dung trao đổi (`messages`, ghi chú, trí nhớ, tóm tắt).
+    /// sau 14 ngày. Không đụng nội dung trao đổi (`messages`).
     /// Trả về (số yêu cầu quyền, số dòng inbox) đã xoá.
     pub fn sweep_old_data(&self) -> Result<(usize, usize)> {
         let conn = self.conn();
@@ -1577,335 +1261,13 @@ impl Hub {
         ))
     }
 
-    /// Tin người dùng gõ ở ô nhắn: có `@vai` thì gửi thẳng vào phòng; không gọi tên
-    /// ai thì gửi cho thư ký (nếu phòng có thư ký), thư ký trả lời hoặc tự bàn giao.
-    /// Trả về ("ask" | "post", id).
-    pub fn user_message(&self, code: &str, text: &str) -> Result<(&'static str, i64)> {
-        let rid = room_id(&self.conn(), code)?;
-        let has_secretary = self.secretary_job(rid)?.is_some();
-        if text::mentions(text).is_empty() && has_secretary {
-            Ok(("ask", self.ask(code, text)?))
-        } else {
-            Ok(("post", self.post_user(code, text)?))
-        }
-    }
-
-    /// Người dùng hỏi thư ký. Chỉ người dùng và thư ký thấy câu hỏi này.
-    pub fn ask(&self, code: &str, question: &str) -> Result<i64> {
-        let question = question.trim();
-        if question.is_empty() {
-            bail!("câu hỏi trống");
-        }
-        let (id, rid) = {
-            let conn = self.conn();
-            let rid = room_id(&conn, code)?;
-            conn.execute(
-                "INSERT INTO digests(room_id, kind, question, body) VALUES (?1, 'answer', ?2, '')",
-                params![rid, question],
-            )?;
-            (conn.last_insert_rowid(), rid)
-        };
-        self.call_secretary(SecretaryCall::Now(rid));
-        Ok(id)
-    }
-
-    fn secretary(&self, key: &str) -> Result<Member> {
-        let m = self.member(key)?;
-        let sec: Option<i64> = self.conn().query_row(
-            "SELECT secretary_member_id FROM rooms WHERE id = ?1",
-            [m.room_id],
-            |r| r.get(0),
-        )?;
-        if sec != Some(m.id) {
-            bail!("chỉ thư ký của phòng được dùng công cụ này");
-        }
-        Ok(m)
-    }
-
-    /// Danh sách thành viên và trạng thái, gọn cho agent đọc.
-    pub fn members_brief(&self, key: &str) -> Result<String> {
-        let m = self.member(key)?;
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT mb.id, ro.name, mb.label, mb.status, mb.app, mb.launched_by_hub, mb.wake_error, mb.slept_at IS NOT NULL
-             FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
-             WHERE mb.room_id = ?1 AND mb.status != 'removed' ORDER BY mb.id",
-        )?;
-        let lines: Vec<String> = stmt
-            .query_map([m.room_id], |r| {
-                let id: i64 = r.get(0)?;
-                let role: Option<String> = r.get(1)?;
-                let label: String = r.get(2)?;
-                let status: String = r.get(3)?;
-                let app: String = r.get(4)?;
-                let launched: bool = r.get(5)?;
-                let wake_error: Option<String> = r.get(6)?;
-                let asleep: bool = r.get(7)?;
-                let kind = match (app.as_str(), launched) {
-                    ("secretary", _) => "",
-                    (_, true) => ", Strix mở",
-                    (_, false) => ", nối từ cửa sổ",
-                };
-                let error = wake_error
-                    .map(|e| format!(", lượt gần nhất hỏng: {}", crate::permissions::one_line(&e, 120)))
-                    .unwrap_or_default();
-                Ok(format!(
-                    "#{id} {} ({label}{kind}): {}{error}",
-                    role.as_deref().unwrap_or("chưa có vai"),
-                    if asleep { "đang ngủ (đã ngừng nghe)" } else { status_vi(&status) }
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(lines.join("\n"))
-    }
-
-    /// Các câu người dùng hỏi thư ký mà chưa được trả lời.
-    pub fn pending_requests(&self, key: &str) -> Result<String> {
-        let m = self.secretary(key)?;
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, question FROM digests WHERE room_id = ?1 AND kind = 'answer' AND body = '' ORDER BY id",
-        )?;
-        let lines: Vec<String> = stmt
-            .query_map([m.room_id], |r| {
-                Ok(format!(
-                    "r{}: {}",
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(if lines.is_empty() {
-            "Không có yêu cầu nào đang chờ.".into()
-        } else {
-            lines.join("\n")
-        })
-    }
-
-    pub fn answer_request(&self, key: &str, request_id: i64, text: &str) -> Result<String> {
-        let m = self.secretary(key)?;
-        let n = self.conn().execute(
-            "UPDATE digests SET body = ?3 WHERE id = ?1 AND room_id = ?2 AND kind = 'answer'",
-            params![request_id, m.room_id, text],
-        )?;
-        if n == 0 {
-            bail!("không có yêu cầu r{request_id} trong phòng này");
-        }
-        Ok("đã trả lời.".into())
-    }
-
-    /// Thư ký giao việc thay người dùng. Cần số yêu cầu của người dùng.
-    pub fn assign_for_user(
-        &self,
-        key: &str,
-        request_id: i64,
-        to_role: &str,
-        task: &str,
-    ) -> Result<String> {
-        let m = self.secretary(key)?;
-        check_request(&self.conn(), m.room_id, request_id)?;
-        self.handoff_as(
-            &m,
-            to_role,
-            &format!("{task} (theo yêu cầu r{request_id} của bạn)"),
-            true,
-        )
-    }
-
-    /// Thư ký gán vai thay người dùng. Cần số yêu cầu của người dùng.
-    pub fn set_role_for_user(
-        &self,
-        key: &str,
-        request_id: i64,
-        member_id: i64,
-        role: &str,
-    ) -> Result<String> {
-        let m = self.secretary(key)?;
-        {
-            let conn = self.conn();
-            check_request(&conn, m.room_id, request_id)?;
-            let target = member_by_id(&conn, member_id)?;
-            if target.room_id != m.room_id || target.status == "removed" {
-                bail!("thành viên #{member_id} không ở phòng này");
-            }
-            let template: Option<String> = conn
-                .query_row(
-                    "SELECT template_id FROM roles WHERE lower(name) = lower(?1)",
-                    [role],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .flatten();
-            if template.as_deref() == Some(SECRETARY_TEMPLATE) {
-                bail!("không gán vai thư ký qua thư ký");
-            }
-        }
-        self.assign_role(member_id, Some(role))?;
-        Ok(format!("đã gán vai {role} cho #{member_id}."))
-    }
-
-    /// Thư ký nối lại hoặc thay phiên một agent thay người dùng (#18). Cần số yêu cầu của
-    /// người dùng. Agent Strix mở: mở lại với phiên mới (như nút Restart). Agent nối từ cửa
-    /// sổ đã mất kết nối hoặc đang ngủ: Strix mở một agent cùng app, cùng vai thay nó (nhận cả quyền ghi
-    /// file), agent cũ ra khỏi phòng. Agent cửa sổ còn kết nối thì không đụng tới: thư ký
-    /// không cho agent đang làm rời phòng.
-    pub fn reconnect_for_user(&self, key: &str, request_id: i64, member_id: i64) -> Result<String> {
-        let s = self.secretary(key)?;
-        // Khoá `resumed_at` trước khoá DB (cùng thứ tự với lượt agent khi ghi kết quả): mốc
-        // mở lại được ghi trước khi nhả khoá DB, nên lượt hỏng đang kết thúc dở không ghi đè
-        // lỗi vừa xoá.
-        let mut resumed = self.resumed_at.lock().expect("resumed at");
-        let conn = self.conn();
-        // Kiểm tra và thay trong cùng một giao dịch, giữ khoá suốt: agent cũ không kịp kết
-        // nối lại giữa chừng, và hai lần gọi không mở hai agent thay.
-        let tx = conn.unchecked_transaction()?;
-        check_request(&tx, s.room_id, request_id)?;
-        let t = member_by_id(&tx, member_id)?;
-        if t.room_id != s.room_id || t.status == "removed" {
-            bail!("thành viên #{member_id} không ở phòng này");
-        }
-        if t.observer || t.app == "secretary" {
-            bail!("chỉ nối lại agent làm việc, không nối thư ký hay người chỉ quan sát");
-        }
-        let (launched, wake_error, asleep): (bool, Option<String>, bool) = tx.query_row(
-            "SELECT launched_by_hub, wake_error, slept_at IS NOT NULL FROM members WHERE id = ?1",
-            [member_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        if launched {
-            // Không mở lại agent đang có lượt chạy hoặc chờ chạy (kể cả lượt tự thử lại sau một
-            // lượt hỏng): mở lại sẽ huỷ lượt đó và bỏ phiên. Vòng agent cần khoá DB để bắt đầu
-            // lượt mới, nên lúc giữ giao dịch này không lượt nào chen vào được.
-            let running = t.status == "working"
-                || self.agent_runs.lock().expect("agent runs").contains_key(&member_id);
-            if running {
-                bail!(
-                    "{} đang chạy một lượt; đợi lượt xong rồi hẵng nối lại.",
-                    t.label
-                );
-            }
-            // Chỉ mở lại agent đang hỏng: agent chạy bình thường mà mở lại thì mất cả phiên.
-            if wake_error.is_none() && t.status != "offline" {
-                bail!(
-                    "{} đang chạy bình thường ({}); chỉ mở lại agent có lượt hỏng.",
-                    t.label,
-                    status_vi(&t.status)
-                );
-            }
-            crate::agents::restart_in(&tx, member_id)?;
-            resumed.insert(member_id, std::time::Instant::now());
-            tx.commit()?;
-            drop(conn);
-            drop(resumed);
-            self.wake_now.lock().expect("wake now").insert(member_id);
-            return Ok(format!(
-                "đã mở lại {} với phiên mới; nó đọc lại bối cảnh phòng ở lượt sau.",
-                t.label
-            ));
-        }
-        if t.status != "offline" && !asleep {
-            bail!(
-                "{} vẫn đang kết nối; chỉ thay agent nối từ cửa sổ khi nó đã mất kết nối hoặc đang ngủ.",
-                t.label
-            );
-        }
-        let Some(role) = t.role_name.clone() else {
-            bail!(
-                "{} chưa có vai nên không có gì để giao lại; người dùng có thể thêm agent mới.",
-                t.label
-            );
-        };
-        let provider =
-            crate::agents::Provider::parse(&t.app).unwrap_or(crate::agents::Provider::Claude);
-        let new_id =
-            crate::agents::insert_launched_agent(&tx, s.room_id, provider, &role, None, None)?;
-        transfer_member(&tx, &t, new_id)?;
-        let new_label: String =
-            tx.query_row("SELECT label FROM members WHERE id = ?1", [new_id], |r| r.get(0))?;
-        tx.commit()?;
-        let why = if asleep { "đang ngủ" } else { "mất kết nối" };
-        Ok(format!(
-            "{} {why} nên Strix đã mở {new_label} thay, nhận vai {role}.",
-            t.label
-        ))
-    }
-
-    /// Phòng cần một lượt thư ký không: có yêu cầu chờ hoặc có tin mới sau lần đọc trước.
-    pub fn secretary_has_work(&self, room_id: i64) -> Result<bool> {
-        let conn = self.conn();
-        Ok(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM digests WHERE room_id = ?1 AND kind = 'answer' AND body = '')
-                 OR EXISTS(SELECT 1 FROM messages m JOIN rooms r ON r.id = m.room_id JOIN members s ON s.id = r.secretary_member_id
-                           WHERE m.room_id = ?1 AND m.id > COALESCE(s.read_upto_msg_id, 0) AND (m.member_id IS NULL OR m.member_id != s.id))",
-            [room_id],
-            |r| r.get(0),
-        )?)
-    }
-
-    /// Mã phòng và `member_key` của thư ký, nếu phòng có thư ký.
-    pub fn secretary_job(&self, room_id: i64) -> Result<Option<(String, String)>> {
-        let conn = self.conn();
-        Ok(conn
-            .query_row(
-                "SELECT r.code, s.session_key FROM rooms r JOIN members s ON s.id = r.secretary_member_id
-                 WHERE r.id = ?1 AND s.status != 'removed'",
-                [room_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?)
-    }
-
     pub fn event(&self, room_id: i64, text: &str) -> Result<()> {
         insert_event(&self.conn(), room_id, text)?;
         Ok(())
     }
 }
 
-fn status_vi(s: &str) -> &str {
-    match s {
-        "waiting_role" => "chờ chọn vai",
-        "waiting" => "đang chờ",
-        "working" => "đang làm",
-        "offline" => "mất kết nối",
-        "removed" => "đã rời phòng",
-        other => other,
-    }
-}
-
-fn check_request(conn: &Connection, room_id: i64, request_id: i64) -> Result<()> {
-    let ok: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM digests WHERE id = ?1 AND room_id = ?2 AND kind = 'answer' AND created_at > unixepoch() - ?3)",
-        params![request_id, room_id, REQUEST_TTL_SECS],
-        |r| r.get(0),
-    )?;
-    if !ok {
-        bail!(
-            "r{request_id} không phải yêu cầu còn hiệu lực của người dùng trong phòng này. Thư ký chỉ giao việc theo lời người dùng."
-        );
-    }
-    Ok(())
-}
-
-pub(crate) fn add_secretary(conn: &Connection, room_id: i64) -> Result<i64> {
-    let role_id: i64 = conn.query_row(
-        "SELECT id FROM roles WHERE template_id = ?1",
-        [SECRETARY_TEMPLATE],
-        |r| r.get(0),
-    )?;
-    conn.execute(
-        "INSERT INTO members(room_id, app, label, session_key, role_id, observer, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version)
-         VALUES (?1, 'secretary', 'Thư ký', ?2, ?3, 1, 1, 'resume', 'waiting', unixepoch(), -1)",
-        params![room_id, format!("mk_{}", random_code(10)), role_id],
-    )?;
-    let id = conn.last_insert_rowid();
-    conn.execute(
-        "UPDATE rooms SET secretary_member_id = ?2 WHERE id = ?1",
-        params![room_id, id],
-    )?;
-    Ok(id)
-}
-
-pub(crate) fn remove_inner(conn: &Connection, m: &Member) -> Result<()> {
+fn remove_inner(conn: &Connection, m: &Member) -> Result<()> {
     conn.execute(
         "UPDATE members SET status = 'removed' WHERE id = ?1",
         [m.id],
@@ -1916,10 +1278,6 @@ pub(crate) fn remove_inner(conn: &Connection, m: &Member) -> Result<()> {
     )?;
     conn.execute(
         "UPDATE rooms SET writer_member_id = NULL WHERE writer_member_id = ?1",
-        [m.id],
-    )?;
-    conn.execute(
-        "UPDATE rooms SET secretary_member_id = NULL WHERE secretary_member_id = ?1",
         [m.id],
     )?;
     Ok(())
@@ -1957,7 +1315,7 @@ fn take_replacement(conn: &Connection, room_id: i64, token: &str, new_id: i64) -
     Ok(true)
 }
 
-/// Thành viên `new_id` thay `old`: nhận vai, quyền ghi file, chỗ thư ký và tin đang chờ;
+/// Thành viên `new_id` thay `old`: nhận vai, quyền ghi file và tin đang chờ;
 /// `old` rời phòng.
 fn transfer_member(conn: &Connection, old: &Member, new_id: i64) -> Result<()> {
     let room_id = old.room_id;
@@ -1974,10 +1332,6 @@ fn transfer_member(conn: &Connection, old: &Member, new_id: i64) -> Result<()> {
     )?;
     conn.execute(
         "UPDATE rooms SET writer_member_id = ?2 WHERE writer_member_id = ?1",
-        params![old.id, new_id],
-    )?;
-    conn.execute(
-        "UPDATE rooms SET secretary_member_id = ?2 WHERE secretary_member_id = ?1",
         params![old.id, new_id],
     )?;
     remove_inner(conn, old)?;
@@ -2152,43 +1506,16 @@ mod tests {
     }
 
     #[test]
-    fn summary_is_sent_only_when_changed() {
-        let h = hub();
-        let room = h.create_room("R", "", Some("/tmp/p"), "review").unwrap();
-        let s = join(&h, &room.code, "claude_code");
-        let c = join(&h, &room.code, "claude_code");
-        h.assign_role(id_of(&h, &s), Some("Thư ký")).unwrap();
-        h.assign_role(id_of(&h, &c), Some("Coder")).unwrap();
-        h.read(&c).unwrap();
-        h.digest(&s, "Bản tin", "TÓM TẮT-1").unwrap();
-        assert!(h.read(&c).unwrap().contains("TÓM TẮT-1"));
-        assert!(!h.read(&c).unwrap().contains("TÓM TẮT-1"));
-        assert!(h.digest(&c, "x", "y").is_err());
-    }
-
-    #[test]
-    fn memory_flow_and_search() {
+    fn search_finds_messages_with_or_without_marks() {
         let h = hub();
         let room = h.create_room("R", "", Some("/tmp/shop"), "review").unwrap();
         let c = join(&h, &room.code, "claude_code");
         h.assign_role(id_of(&h, &c), Some("Coder")).unwrap();
         h.read(&c).unwrap();
-        let out = h
-            .remember(&c, "decision", "Dùng Postgres cho đơn hàng")
-            .unwrap();
-        let mid: i64 = out
-            .trim_start_matches("đã đề xuất m")
-            .split(';')
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap();
-        h.decide_memory(mid, true).unwrap();
-        assert!(h.read(&c).unwrap().contains("Postgres"));
         h.post_user(&room.code, "Thanh toán bằng thẻ").unwrap();
         let found = h.search(&c, "thanh toan", 5).unwrap();
         assert!(found.contains("thẻ"), "{found}");
-        assert!(h.search(&c, "postgres", 5).unwrap().contains("trí nhớ"));
+        assert!(h.search(&c, "postgres", 5).unwrap().contains("không tìm thấy"));
     }
 
     #[tokio::test]
@@ -2440,13 +1767,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sleeping_window_can_resume_or_be_replaced() {
+    async fn sleeping_window_can_resume() {
         let h = hub();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        h.enable_secretary(tx);
         let room = h.create_room("R", "việc", Some("/tmp/shop"), "review").unwrap();
-        let (_, sk) = h.secretary_job(room.id).unwrap().unwrap();
-        let sid = id_of(&h, &sk);
         let k = join(&h, &room.code, "claude_code");
         let id = id_of(&h, &k);
         h.assign_role(id, Some("Coder")).unwrap();
@@ -2460,20 +1783,16 @@ mod tests {
             .unwrap();
         h.read(&lk).unwrap();
 
-        // Agent Strix mở và thư ký không bị ảnh hưởng.
-        for (key, mid) in [(&lk, lid), (&sk, sid)] {
-            h.read(key).unwrap();
-            h.conn()
-                .execute("UPDATE inbox SET delivered_at = unixepoch() WHERE member_id = ?1", [mid])
-                .unwrap();
-            idle_for(&h, mid, IDLE_WINDOW_SECS + 60);
-            assert!(h.wait(key, 1).await.unwrap().contains("Chưa có tin"));
-            assert!(!view(&h, &room.code, mid).asleep);
-        }
+        // Agent Strix mở không bị ảnh hưởng.
+        h.conn()
+            .execute("UPDATE inbox SET delivered_at = unixepoch() WHERE member_id = ?1", [lid])
+            .unwrap();
+        idle_for(&h, lid, IDLE_WINDOW_SECS + 60);
+        assert!(h.wait(&lk, 1).await.unwrap().contains("Chưa có tin"));
+        assert!(!view(&h, &room.code, lid).asleep);
 
         idle_for(&h, id, IDLE_WINDOW_SECS + 60);
         assert!(h.wait(&k, 1).await.unwrap().contains("Ngừng nghe"));
-        assert!(h.members_brief(&sk).unwrap().contains("đang ngủ"));
 
         // Resume: lời nhắn vào lại; vào lại bằng member_key thì hết ngủ.
         let text = h.resume_agent(id).unwrap().unwrap();
@@ -2488,110 +1807,6 @@ mod tests {
         })
         .unwrap();
         assert!(!view(&h, &room.code, id).asleep);
-
-        // Ngủ lại rồi nhờ thư ký thay: được như agent cửa sổ mất kết nối.
-        assert!(h.wait(&k, 1).await.unwrap().contains("Chưa có tin"));
-        idle_for(&h, id, IDLE_WINDOW_SECS + 60);
-        assert!(h.wait(&k, 1).await.unwrap().contains("Ngừng nghe"));
-        let rid = h.ask(&room.code, "thay Coder").unwrap();
-        let out = h.reconnect_for_user(&sk, rid, id).unwrap();
-        assert!(out.contains("đang ngủ") && out.contains("nhận vai Coder"), "{out}");
-    }
-
-    #[test]
-    fn secretary_reconnects_only_on_request() {
-        let h = hub();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        h.enable_secretary(tx);
-        let room = h.create_room("R", "việc", Some("/tmp/shop"), "review").unwrap();
-        let (_, sk) = h.secretary_job(room.id).unwrap().unwrap();
-        let w = join(&h, &room.code, "antigravity");
-        let wid = id_of(&h, &w);
-        h.assign_role(wid, Some("Coder")).unwrap();
-        h.set_writer(&room.code, Some(wid)).unwrap();
-        let lid = h
-            .launch_agent(&room.code, crate::agents::Provider::Claude, "Tester", None, None)
-            .unwrap();
-        let sid = id_of(&h, &sk);
-
-        // Không có yêu cầu của người dùng thì không làm gì.
-        assert!(h.reconnect_for_user(&sk, 999, wid).is_err());
-        let rid = h.ask(&room.code, "nối lại Coder và Tester").unwrap();
-        // Không nối thư ký; agent cửa sổ còn kết nối thì không đụng tới.
-        assert!(h.reconnect_for_user(&sk, rid, sid).is_err());
-        let e = h.reconnect_for_user(&sk, rid, wid).unwrap_err().to_string();
-        assert!(e.contains("vẫn đang kết nối"), "{e}");
-        assert!(h.members_brief(&sk).unwrap().contains("nối từ cửa sổ"));
-
-        // Agent Strix mở chạy bình thường: không mở lại (mất lượt đang làm).
-        let e = h.reconnect_for_user(&sk, rid, lid).unwrap_err().to_string();
-        assert!(e.contains("đang chạy bình thường"), "{e}");
-        // Lượt hỏng rồi đang tự thử lại một lượt mới: không huỷ lượt đó.
-        h.conn()
-            .execute("UPDATE members SET wake_error = 'hết hạn mức', status = 'working' WHERE id = ?1", [lid])
-            .unwrap();
-        let e = h.reconnect_for_user(&sk, rid, lid).unwrap_err().to_string();
-        assert!(e.contains("đang chạy một lượt"), "{e}");
-        h.conn()
-            .execute("UPDATE members SET status = 'waiting' WHERE id = ?1", [lid])
-            .unwrap();
-        h.agent_runs
-            .lock()
-            .unwrap()
-            .insert(lid, tokio_util::sync::CancellationToken::new());
-        let e = h.reconnect_for_user(&sk, rid, lid).unwrap_err().to_string();
-        assert!(e.contains("đang chạy một lượt"), "{e}");
-        h.agent_runs.lock().unwrap().remove(&lid);
-        // Lượt hỏng, không có lượt nào đang chạy: mở lại với phiên mới.
-        assert!(h.members_brief(&sk).unwrap().contains("lượt gần nhất hỏng: hết hạn mức"));
-        assert!(h.reconnect_for_user(&sk, rid, lid).unwrap().contains("phiên mới"));
-        let wake_error: Option<String> = h
-            .conn()
-            .query_row("SELECT wake_error FROM members WHERE id = ?1", [lid], |r| r.get(0))
-            .unwrap();
-        assert!(wake_error.is_none());
-
-        // Agent cửa sổ mất kết nối: Strix mở agent cùng app, cùng vai thay nó, kèm quyền ghi.
-        h.conn()
-            .execute("UPDATE members SET status = 'offline' WHERE id = ?1", [wid])
-            .unwrap();
-        // Tin gửi khi agent cũ mất kết nối được chuyển cho agent thay, đánh thức nó.
-        h.post_user(&room.code, "@Coder sửa lỗi đăng nhập").unwrap();
-        let out = h.reconnect_for_user(&sk, rid, wid).unwrap();
-        assert!(out.contains("nhận vai Coder"), "{out}");
-        let ms = h.members(&room.code).unwrap();
-        assert!(!ms.iter().any(|m| m.id == wid));
-        let new = ms.iter().find(|m| m.role.as_deref() == Some("Coder")).unwrap();
-        assert_eq!(new.app, "antigravity");
-        assert!(new.launched && new.writer);
-        assert!(h.has_wake(new.id).unwrap());
-        // Gọi lại cho agent đã được thay: không mở thêm agent thứ hai.
-        assert!(h.reconnect_for_user(&sk, rid, wid).is_err());
-        let coders = h.members(&room.code).unwrap().into_iter().filter(|m| m.role.as_deref() == Some("Coder")).count();
-        assert_eq!(coders, 1);
-
-        // Người chỉ quan sát và agent chưa có vai: không thay.
-        let o = join(&h, &room.code, "claude_code");
-        let oid = id_of(&h, &o);
-        h.assign_role(oid, None).unwrap();
-        let n = join(&h, &room.code, "antigravity");
-        let nid = id_of(&h, &n);
-        h.conn()
-            .execute("UPDATE members SET status = 'offline' WHERE id IN (?1, ?2)", [oid, nid])
-            .unwrap();
-        let e = h.reconnect_for_user(&sk, rid, oid).unwrap_err().to_string();
-        assert!(e.contains("quan sát"), "{e}");
-        let e = h.reconnect_for_user(&sk, rid, nid).unwrap_err().to_string();
-        assert!(e.contains("chưa có vai"), "{e}");
-        // Dòng cũ có app gemini_cli được thay bằng Antigravity, như Provider::parse.
-        h.assign_role(nid, Some("Reviewer")).unwrap();
-        h.conn()
-            .execute("UPDATE members SET status = 'offline', app = 'gemini_cli' WHERE id = ?1", [nid])
-            .unwrap();
-        h.reconnect_for_user(&sk, rid, nid).unwrap();
-        let ms = h.members(&room.code).unwrap();
-        let rv = ms.iter().find(|m| m.role.as_deref() == Some("Reviewer")).unwrap();
-        assert_eq!(rv.app, "antigravity");
     }
 
     #[test]
@@ -2676,15 +1891,6 @@ mod tests {
             .query_row("SELECT body FROM messages WHERE room_id = ?1 ORDER BY id DESC LIMIT 1", [room.id], |r| r.get(0))
             .unwrap();
         assert!(last.contains("chưa có phiên cũ"), "{last}");
-
-        // Thư ký không cần mở lại.
-        let (_, sk) = {
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-            h.enable_secretary(tx);
-            h.set_secretary(&room.code, true).unwrap();
-            h.secretary_job(room.id).unwrap().unwrap()
-        };
-        assert!(h.resume_agent(id_of(&h, &sk)).is_err());
     }
 
     #[test]
@@ -2695,6 +1901,9 @@ mod tests {
         let old_id = id_of(&h, &old);
         h.assign_role(old_id, Some("Coder")).unwrap();
         h.set_writer(&room.code, Some(old_id)).unwrap();
+        // Tin đang chờ agent cũ được chuyển cho agent thay.
+        h.read(&old).unwrap();
+        h.post_user(&room.code, "@Coder sửa lỗi đăng nhập").unwrap();
         let invite = h.replacement_invite(old_id).unwrap();
         let link = invite
             .split("room_url = ")
@@ -2714,6 +1923,7 @@ mod tests {
             })
             .unwrap();
         assert!(out.contains("Bạn là Coder"), "{out}");
+        assert!(out.contains("sửa lỗi đăng nhập"), "{out}");
         assert!(h.member(&old).is_err());
         let members = h.members(&room.code).unwrap();
         assert_eq!(members.len(), 1);
@@ -2748,62 +1958,4 @@ mod tests {
         assert!(h.remove_member(id).is_err());
     }
 
-    #[test]
-    fn secretary_acts_only_on_user_requests() {
-        let h = hub();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        h.enable_secretary(tx);
-        let room = h
-            .create_room("", "thêm Apple Pay", Some("/tmp/shop"), "review")
-            .unwrap();
-        assert_eq!(room.name, "Thêm Apple Pay");
-        let (_, sk) = h.secretary_job(room.id).unwrap().unwrap();
-        let c = join(&h, &room.code, "claude_code");
-        let cid = id_of(&h, &c);
-        let t = join(&h, &room.code, "antigravity");
-        let tid = id_of(&h, &t);
-        h.assign_role(cid, Some("Coder")).unwrap();
-        h.read(&c).unwrap();
-
-        // agent không dùng được công cụ của thư ký
-        assert!(h.pending_requests(&c).is_err());
-        // không có yêu cầu thì thư ký không giao việc được
-        assert!(h.assign_for_user(&sk, 999, "Coder", "làm gì đó").is_err());
-
-        let rid = h
-            .ask(
-                &room.code,
-                "giao Coder làm Apple Pay, cho Antigravity 1 làm Tester",
-            )
-            .unwrap();
-        assert!(matches!(rx.try_recv(), Ok(SecretaryCall::Now(_))));
-        assert!(h.secretary_has_work(room.id).unwrap());
-        assert!(
-            h.pending_requests(&sk)
-                .unwrap()
-                .contains(&format!("r{rid}"))
-        );
-        h.assign_for_user(&sk, rid, "Coder", "PLAN apple-pay")
-            .unwrap();
-        // yêu cầu của người dùng là sự đồng ý: giao luôn, Coder được đánh thức
-        assert_eq!(h.handoffs(&room.code).unwrap()[0].status, "approved");
-        assert!(h.has_wake(cid).unwrap());
-        h.set_role_for_user(&sk, rid, tid, "Tester").unwrap();
-        assert!(h.set_role_for_user(&sk, rid, tid, "Thư ký").is_err());
-        h.answer_request(&sk, rid, "Đã đề xuất giao Coder, đã gán Tester.")
-            .unwrap();
-        assert!(h.pending_requests(&sk).unwrap().contains("Không có"));
-        // không gọi tên ai: tin đi tới thư ký; có @vai: vào phòng
-        assert_eq!(
-            h.user_message(&room.code, "tiến độ sao rồi?").unwrap().0,
-            "ask"
-        );
-        assert_eq!(
-            h.user_message(&room.code, "@Coder dừng lại").unwrap().0,
-            "post"
-        );
-        // thư ký không đếm là một agent cần đánh thức
-        h.post_user(&room.code, "chào cả phòng").unwrap();
-        assert!(!h.has_wake(h.member(&sk).unwrap().id).unwrap());
-    }
 }

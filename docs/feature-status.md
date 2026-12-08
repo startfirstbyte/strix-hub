@@ -5,7 +5,7 @@ Chỉ đối chiếu bằng đọc code, chưa chạy app hay test.
 
 ## 1. Docs ghi "giao diện"
 
-Không còn dòng nào. Bảng màu, UI tiếng Anh, Chat/Memo, xem file, canvas và popover Environment đều đã có; cột "Bản" đã được sửa.
+Không còn dòng nào. Bảng màu, UI tiếng Anh, Chat, xem file, canvas và popover Environment đều đã có; cột "Bản" đã được sửa.
 
 ## 2. Một phần
 
@@ -27,7 +27,9 @@ Không còn dòng nào. Bảng màu, UI tiếng Anh, Chat/Memo, xem file, canvas
 
 ## 4. Docs ghi "có", soát lại khớp code
 
-Các mục từng thiếu ở bản đối chiếu trước nay đã có: thư viện vai (role_library.rs), một người ghi file (hub.rs `set_writer`), gom tin cho agent (agents.rs `AGENT_BATCH_SECS`), phiên quá lớn (agents.rs), `.strix/context.md` (context.rs), thư ký nối lại (hub.rs `reconnect_for_user`), Resume (agents.rs `resume_agent`), phiên cửa sổ rảnh 15 phút (hub.rs `sleep_if_idle`), Job Object (proctree.rs), canh RAM (memguard.rs), duyệt quyền (permissions.rs), ghim/Gần đây/Dự án (navigator/Nav.tsx), nút Run và ô tìm thư mục (Canvas.tsx, Lobby.tsx), nút khai báo strix cho Claude Code (claude_mcp.rs, Connections.tsx).
+Các mục từng thiếu ở bản đối chiếu trước nay đã có: thư viện vai (role_library.rs), một người ghi file (hub.rs `set_writer`), gom tin cho agent (agents.rs `AGENT_BATCH_SECS`), phiên quá lớn (agents.rs), Resume (agents.rs `resume_agent`), phiên cửa sổ rảnh 15 phút (hub.rs `sleep_if_idle`), Job Object (proctree.rs), canh RAM (memguard.rs), duyệt quyền (permissions.rs), ghim/Gần đây/Dự án (navigator/Nav.tsx), nút Run và ô tìm thư mục (Canvas.tsx, Lobby.tsx), nút khai báo strix cho Claude Code (claude_mcp.rs, Connections.tsx).
+
+Thư ký và Memo (gồm trí nhớ dự án và `.strix/context.md`) đã bỏ hẳn ngày 2026-12-08, không còn trong danh sách đối chiếu.
 
 ## Việc đề xuất
 

@@ -13,7 +13,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Người dùng là "sếp": tạo phòng, giao việc, duyệt. Agent (Claude Code và Antigravity) là thành viên phòng. Không hỗ trợ Claude Desktop | có |
 | Không giới hạn số thành viên trong phòng | có |
 | Phong cách tối giản, bảng màu Sương sớm (sáng) và Sương đêm (tối), chữ Be Vietnam Pro, mono JetBrains Mono chỉ cho code | có |
-| Giao diện ứng dụng bằng tiếng Anh. Thông báo của Hub cho agent và bản tin thư ký vẫn tiếng Việt cho tới khi có quyết định khác | có |
+| Giao diện ứng dụng bằng tiếng Anh. Thông báo của Hub cho agent vẫn tiếng Việt cho tới khi có quyết định khác | có |
 | Chức năng trên giao diện ưu tiên nút icon; số thành viên chỉ là chữ nhỏ cạnh tên phòng ("4 agents") | có |
 
 ## Ứng dụng desktop
@@ -52,15 +52,15 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 
 | Quyết định | Bản |
 |---|---|
-| Tạo phòng bằng một ô soạn việc giống ô tạo việc của app Claude: mô tả việc, menu thư mục (tìm, gần đây, mở thư mục) và chế độ. Không chọn đội agent, không có ô tên phòng: tên lấy từ việc, thư ký có thể đặt lại. Agent được thêm sau khi vào phòng. Ô tìm lọc thư mục gần đây theo tên hoặc đường dẫn, Enter chọn kết quả đầu, Esc đóng (#26) | có (tên lấy từ việc; ô tìm thư mục #26) |
+| Tạo phòng bằng một ô soạn việc giống ô tạo việc của app Claude: mô tả việc, menu thư mục (tìm, gần đây, mở thư mục) và chế độ. Không chọn đội agent, không có ô tên phòng: tên lấy từ việc. Agent được thêm sau khi vào phòng. Ô tìm lọc thư mục gần đây theo tên hoặc đường dẫn, Enter chọn kết quả đầu, Esc đóng (#26) | có (tên lấy từ việc; ô tìm thư mục #26) |
 | Thêm agent: popup gọn trong phòng, chọn nhà cung cấp (Claude hoặc Antigravity), vai, model và mức effort (Low, Med, High, XHigh, Max cho cả hai). Vẫn có lựa chọn "Invite a session instead" cho phiên bạn tự mở | có |
 | Danh sách model: Claude dùng bí danh luôn trỏ bản mới nhất (sonnet, opus, haiku, fable); Antigravity đọc từ `agy models` (mặc định `default`). Nút làm mới đọc lại CLI và phiên bản của nó; danh sách lưu trong máy | có |
 | Dự án là một thư mục; dự án được tạo khi chọn thư mục lúc tạo phòng. Bỏ mục "Thêm dự án từ thư mục" ở menu trái | có |
 | Menu trái (#28): Pinned (phòng đã ghim, chỉ hiện khi có), Recent (các phòng còn lại, hoạt động mới nhất trước: tin cuối trong phòng hoặc lần người dùng tạo/nhắn), Projects (dự án của các phòng đang mở, xếp theo tên; mở ra thấy các phòng, gồm cả phòng đã ghim). Ghim bằng nút ghim cạnh tên phòng; chỉ người dùng ghim (`POST /api/rooms/{code}/pin`), không có công cụ MCP. Dùng cột `rooms.pinned` có sẵn, không đổi lược đồ. Phòng đã đóng không hiện và không ghim được. Trạng thái mở/đóng dự án chỉ giữ trong phiên app | có (#28) |
-| Vai mẫu: Architect, Coder, Reviewer, Tester, Thư ký; thêm vai từ thư viện hoặc tự viết. Thư viện (#25) là dữ liệu trong Hub: Debugger, Security, DevOps, Writer, Researcher; chỉ người dùng thêm (`GET`/`POST /roles/library`), vai trùng tên (không phân biệt hoa thường) hiện đã thêm; thêm rồi thì sửa như vai khác | có (#25) |
+| Vai mẫu: Architect, Coder, Reviewer, Tester, Designer; thêm vai từ thư viện hoặc tự viết. Thư viện (#25) là dữ liệu trong Hub: Debugger, Security, DevOps, Writer, Researcher; chỉ người dùng thêm (`GET`/`POST /roles/library`), vai trùng tên (không phân biệt hoa thường) hiện đã thêm; thêm rồi thì sửa như vai khác | có (#25) |
 | Agent mới vào giữa cuộc họp chờ người dùng chọn vai | có |
 | Hai chế độ mỗi phòng: Duyệt (bạn duyệt giao việc và thao tác nguy hiểm) và Tự động (agent toàn quyền, trừ danh sách nguy hiểm) | một phần: chế độ Duyệt có duyệt giao việc và thẻ quyền; chế độ Tự động chưa ép danh sách nguy hiểm của Strix (Claude dùng `--permission-mode auto`, Antigravity chạy `--dangerously-skip-permissions`) |
-| Mỗi phòng chỉ một thành viên được ghi file; subagent là việc nội bộ của agent đó. Ép (#17): chưa chọn người ghi thì ai cũng ghi (như cũ); đã chọn thì agent Strix mở khác bị chặn sửa file ngoài `.strix/` (canvas, đính kèm vẫn viết được). Claude ở chế độ Duyệt chạy `--permission-mode default` để mọi lần sửa hỏi Hub qua `hub_permission`, Hub cho trong `.strix/` và từ chối phần còn lại kèm tên người ghi, không ra thẻ; ở chế độ Tự động thì `--disallowedTools Edit Write MultiEdit NotebookEdit` (không viết được cả `.strix/`). Lời nhắc lượt của Claude chế độ Tự động nói rõ không viết được cả `.strix/`. Antigravity không phải người ghi chỉ được dặn trong lời nhắc, cờ chạy như cũ: đã thử `agy --mode plan`, nó chỉ viết kế hoạch rồi hỏi xác nhận, không chạy lệnh. Agent nối từ cửa sổ chỉ được báo trong gói bối cảnh. Đổi người ghi khi agent đang chạy dở thì áp dụng từ lượt sau, trừ người ghi mới ở chế độ Duyệt: Hub cho luôn các lần sửa trong thư mục dự án. Thư ký và thành viên chỉ quan sát không làm người ghi được. Lệnh shell ghi file không bị chặn bằng máy (lời nhắc dặn không làm). Người dùng chọn hoặc bỏ người ghi bằng nút bút ở màn Members, CLI `strix writer <mã> <id|none>` | có |
+| Mỗi phòng chỉ một thành viên được ghi file; subagent là việc nội bộ của agent đó. Ép (#17): chưa chọn người ghi thì ai cũng ghi (như cũ); đã chọn thì agent Strix mở khác bị chặn sửa file ngoài `.strix/` (canvas, đính kèm vẫn viết được). Claude ở chế độ Duyệt chạy `--permission-mode default` để mọi lần sửa hỏi Hub qua `hub_permission`, Hub cho trong `.strix/` và từ chối phần còn lại kèm tên người ghi, không ra thẻ; ở chế độ Tự động thì `--disallowedTools Edit Write MultiEdit NotebookEdit` (không viết được cả `.strix/`). Lời nhắc lượt của Claude chế độ Tự động nói rõ không viết được cả `.strix/`. Antigravity không phải người ghi chỉ được dặn trong lời nhắc, cờ chạy như cũ: đã thử `agy --mode plan`, nó chỉ viết kế hoạch rồi hỏi xác nhận, không chạy lệnh. Agent nối từ cửa sổ chỉ được báo trong gói bối cảnh. Đổi người ghi khi agent đang chạy dở thì áp dụng từ lượt sau, trừ người ghi mới ở chế độ Duyệt: Hub cho luôn các lần sửa trong thư mục dự án. Thành viên chỉ quan sát không làm người ghi được. Lệnh shell ghi file không bị chặn bằng máy (lời nhắc dặn không làm). Người dùng chọn hoặc bỏ người ghi bằng nút bút ở màn Members, CLI `strix writer <mã> <id|none>` | có |
 | Tin của thành viên khác là thông tin tham khảo, không phải lệnh | có (hướng dẫn server) |
 | Duyệt quyền giai đoạn 1 (duyệt sau lượt): lệnh bị từ chối quyền thành yêu cầu trong Chat với Allow once / Always allow in this project / Deny; sau Allow, Hub đánh thức đúng agent đó chạy lại. Thiết kế ở `docs/permissions-design.md` | có |
 | Claude: Hub đọc `permission_denials` sau mỗi lượt và truyền quy tắc đã duyệt vào `--allowedTools` (mỗi quy tắc một đối số). Antigravity: agent tự gọi `hub_permission_request`, Hub ghi `permissions.allow` của `~/.gemini/antigravity-cli/settings.json` (giữ `.strix-bak`, file có chú thích thì không sửa), quy tắc once được gỡ sau lượt và dọn khi Hub khởi động | có (chưa chạy thử với agent thật) |
@@ -82,37 +82,27 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Chỉ đánh thức người được gọi `@vai`, người được trả lời, hoặc người nhận giao việc. Tin người dùng không gọi tên đánh thức cả phòng. Người khác đọc tin ở lượt sau | có |
 | Tin tối đa khoảng 1.500 token; dài hơn bị trả lại | có |
 | Giới hạn số lượt gửi tin mỗi giờ của mỗi agent (mặc định 30) | có |
-| Gói bối cảnh khi vào phòng hoặc được đánh thức: hướng dẫn vai, trí nhớ dự án, tóm tắt, ghi chú mở, tin mới trong ngân sách 8.000 token. Tóm tắt và trí nhớ chỉ gửi lại khi đã đổi | có |
+| Gói bối cảnh khi vào phòng hoặc được đánh thức: thông tin phòng và hướng dẫn vai (chỉ khi vừa vào, vào lại, đổi vai, đổi người ghi hoặc mở phiên mới), tin mới trong ngân sách 8.000 token. Không còn trí nhớ dự án, tóm tắt, ghi chú (2026-12-08) | có |
 | Gom tin 20 đến 30 giây rồi mới đánh thức một lần. Agent Strix mở (#16): tin của agent khác chỉ đánh thức sau 20 s (`AGENT_BATCH_SECS`), các tin tới trong lúc đó vào chung một lượt; tin của người dùng và của Hub (cấp quyền...) đánh thức ngay | có |
-| Phiên quá lớn thì mở phiên mới với gói bối cảnh thay vì `--resume` (#15). Cỡ phiên lưu ở `members.session_tokens`: Claude lấy `usage` của lời gọi cuối trong transcript `~/.claude/projects/*/<phiên>.jsonl` (cỡ ngữ cảnh thật, tự nhỏ lại sau khi Claude Code thu gọn), không đọc được thì cộng phần mới của lượt theo `usage` trong kết quả JSON; Antigravity không báo nên mỗi lượt tính 10k. Từ 150k token (đổi bằng `STRIX_SESSION_TOKENS`) thì trước lượt kế Hub đặt phiên mới (Claude: id mới; Antigravity: bỏ `--conversation`), báo một dòng vào phòng, và `hub_read` trả đủ gói bối cảnh kèm các tin từ sau tóm tắt phòng. Nút Restart dùng cùng đường này nên cũng trả đủ gói | có (Antigravity chỉ ước lượng theo số lượt) |
+| Phiên quá lớn thì mở phiên mới với gói bối cảnh thay vì `--resume` (#15). Cỡ phiên lưu ở `members.session_tokens`: Claude lấy `usage` của lời gọi cuối trong transcript `~/.claude/projects/*/<phiên>.jsonl` (cỡ ngữ cảnh thật, tự nhỏ lại sau khi Claude Code thu gọn), không đọc được thì cộng phần mới của lượt theo `usage` trong kết quả JSON; Antigravity không báo nên mỗi lượt tính 10k. Từ 150k token (đổi bằng `STRIX_SESSION_TOKENS`) thì trước lượt kế Hub đặt phiên mới (Claude: id mới; Antigravity: bỏ `--conversation`), báo một dòng vào phòng, và `hub_read` trả đủ gói bối cảnh kèm các tin gần nhất trong ngân sách. Nút Restart dùng cùng đường này nên cũng trả đủ gói | có (Antigravity chỉ ước lượng theo số lượt) |
 
 ## Bối cảnh và lưu trữ
 
 | Quyết định | Bản |
 |---|---|
 | Hub giữ sự thật; không dựa vào context riêng trong phiên của agent | có |
-| Năm lớp: tin chưa đọc, tóm tắt phòng, ghi chú phòng, trí nhớ dự án, lịch sử cũ (tìm bằng `hub_search`, FTS5 bỏ dấu) | có |
-| Trí nhớ dự án do agent đề xuất (`hub_remember`, `hub_forget`), người dùng duyệt | có |
-| Xuất trí nhớ dự án (mục đang dùng, nhóm theo loại, giữ mã `m<id>`) ra `.strix/context.md` trong thư mục dự án, mỗi khi trí nhớ đổi và lúc Hub khởi động. File bị sửa tay hoặc có sẵn mà không do Strix ghi (so với `projects.memory_file_hash`) thì không ghi đè; xoá file để Strix ghi lại. Chưa có mục nào thì không tạo file. Strix không tự thêm file vào git hay `.gitignore` | có |
+| Hai lớp: tin chưa đọc và lịch sử cũ (tìm bằng `hub_search`, FTS5 bỏ dấu). Trước đây năm lớp, bỏ tóm tắt phòng, ghi chú phòng và trí nhớ dự án (2026-12-08) | có |
+| Trí nhớ dự án do agent đề xuất (`hub_remember`, `hub_forget`), người dùng duyệt. Bỏ cùng Memo (2026-12-08) | đã bỏ |
+| Xuất trí nhớ dự án ra `.strix/context.md`. Bỏ cùng Memo (2026-12-08); file đã ghi trong dự án được giữ nguyên, Strix không cập nhật hay xoá | đã bỏ |
 | Chỉ Hub ghi database. Không tự xoá nội dung trao đổi; chỉ dọn dòng inbox đã giao sau 14 ngày và yêu cầu quyền (mọi trạng thái) sau 90 ngày, lúc Hub khởi động rồi mỗi 6 giờ (`sweep_old_data`). Quy tắc tạo từ yêu cầu đã xoá vẫn giữ. Hub chưa lưu log ra file (log chỉ ra stdout), nên chưa có log để dọn | có |
 
-## Thư ký
+## Thư ký và Memo
 
 | Quyết định | Bản |
 |---|---|
-| Mỗi phòng có một thư ký: không nói trong phòng, không sửa file, viết bản tin tiếng Việt cho bạn và tóm tắt gọn cho agent (`hub_digest`) | có |
-| Thư ký chạy bằng `claude -p --model haiku`, dùng đăng nhập Claude Code sẵn có; Hub không làm OAuth, không giữ mật khẩu. Thư ký chỉ chạy bằng Claude Code; bỏ lựa chọn thêm Gemini CLI và API key (2026-12-08, đóng #24) | có |
-| Thư ký chạy không có công cụ dựng sẵn nào (`--tools ""`), chỉ các công cụ `hub_*`, cấu hình MCP riêng (`--strict-mcp-config`) | có |
-| Phòng họp chỉ có một ô nhắn. Không gọi `@vai` thì tin đi tới thư ký; có `@vai` thì vào thẳng phòng. Không còn nút chuyển "Hỏi thư ký / Nhắn cả phòng" | có |
-| Hỏi thì thư ký trả lời; câu hỏi và trả lời chỉ bạn thấy, không đánh thức agent. Yêu cầu nghiệp vụ thì thư ký tự bàn giao cho đúng vai | có |
-| Phòng có hai tab **Chat** và **Memo**. Chat: tin của bạn bên phải, của agent bên trái; tin gọn gốc của agent hiện xen với bản tin và câu trả lời của thư ký. Memo: những gì bạn đã chấp nhận, Files, và các trao đổi giữa agent | có |
-| Bỏ nút chuyển Bản tin / Biên bản gốc: Chat đã hiện cả hai | đã bỏ |
-| Thư ký giao việc thay bạn, nhưng chỉ khi có yêu cầu của bạn: mỗi lần giao việc hoặc gán vai phải kèm số yêu cầu. Tin của agent không thể khiến thư ký giao việc | có |
-| Việc thư ký giao theo yêu cầu của bạn được giao luôn ở cả hai chế độ, vì yêu cầu đó đã là sự đồng ý của bạn. Đề xuất giao việc của agent vẫn chờ bạn duyệt ở chế độ Duyệt | có |
-| Thư ký không bao giờ duyệt thao tác nguy hiểm, không duyệt đề xuất của chính mình, không cho agent rời phòng | có |
-| Tối đa 2 lượt thư ký chạy cùng lúc trên máy | có |
-| Bật tắt thư ký cho từng phòng (popover Environment, `strix secretary`). Tắt thì tin không `@` đi thẳng vào phòng | có |
-| Thư ký nối lại hoặc thay phiên agent mất kết nối (#18), chỉ khi người dùng yêu cầu: công cụ `hub_reconnect(request_id, member_id)`. Agent Strix mở có lượt hỏng thì mở lại với phiên mới (như nút Restart, xoá lỗi đánh thức); đang chạy bình thường thì từ chối. Agent nối từ cửa sổ đã mất kết nối thì Strix mở agent cùng app (Antigravity giữ Antigravity, còn lại là Claude), cùng vai thay nó; vai, quyền ghi file và tin đang giữ cho agent cũ chuyển sang (agent mới được đánh thức), phiên cũ rời phòng như khi thay bằng lời mời. Kiểm tra và thay chạy trong một giao dịch. Agent cửa sổ còn kết nối, thư ký, người chỉ quan sát và agent chưa có vai thì từ chối. Tự thấy agent mất kết nối hay lượt hỏng thì thư ký chỉ ghi vào mục Cần bạn của bản tin, không tự nối lại. `hub_members` ghi rõ agent Strix mở hay nối từ cửa sổ và lỗi lượt gần nhất | có |
+| Bỏ hẳn thư ký và Memo (2026-12-08, theo yêu cầu người dùng). Không còn vai và thành viên thư ký, vòng chạy `claude -p --model haiku`, bản tin, hỏi thư ký (`strix ask`), biến `STRIX_SECRETARY`; không còn tab Memo, ghi chú phòng, trí nhớ dự án, tóm tắt phòng, cùng các công cụ MCP và route đi theo. Ô nhắn chỉ đăng tin vào phòng (không `@` thì đánh thức mọi thành viên có vai). Phòng không còn tab, chỉ có Chat. Database giữ nguyên bảng `digests`, `room_notes`, `project_memory` để không mất dữ liệu; migration v14 đánh dấu thành viên thư ký là đã rời phòng và xoá vai thư ký (agent thật đang giữ vai này thành người chỉ quan sát, đề xuất giao việc gửi tới vai này bị xoá). Hướng dẫn vai Architect và Researcher mẫu chưa sửa tự bỏ phần nhắc `hub_note` | có |
+| `STRIX_SECRETARY_CMD` đổi tên thành `STRIX_CLAUDE_CMD` (tên cũ vẫn nhận). Cấu hình MCP gốc của agent Claude là `claude-mcp.json` trong thư mục dữ liệu; lúc khởi động Hub xoá `agent-mcp.json` và `secretary-mcp.json` cũ vì có token | có |
+| Thiết kế cũ: thư ký mỗi phòng viết bản tin, trả lời câu hỏi, giao việc và nối lại agent theo yêu cầu (#18); phòng có hai tab Chat và Memo | đã bỏ |
 
 ## Tệp đính kèm
 
@@ -122,7 +112,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | File trong thư mục dự án được giữ nguyên chỗ, chỉ lưu đường dẫn tương đối. File ngoài thư mục dự án (ví dụ ảnh Gemini sinh ra) được chép vào `.strix/files/` trong dự án | có |
 | Hub ghi `.strix/.gitignore` để file chép vào không lọt vào git; không sửa `.gitignore` của dự án | có |
 | Tối đa 25 MB một file. Agent khác đọc file thẳng từ ổ đĩa theo đường dẫn, nên không cần công cụ `hub_open` | có |
-| Giao diện: thẻ file trong Chat, mục Files trong Memo, xem markdown (Preview / Source) và ảnh (lightbox, zoom). API trả nội dung file với `Content-Security-Policy: sandbox` và `nosniff` | có |
+| Giao diện: thẻ file trong Chat, xem markdown (Preview / Source) và ảnh (lightbox, zoom). API trả nội dung file với `Content-Security-Policy: sandbox` và `nosniff` | có |
 
 ## Canvas thiết kế
 
@@ -145,8 +135,8 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | PR đọc bằng `gh` với tài khoản bạn đã đăng nhập; Hub không làm OAuth, không giữ token GitHub. Không có `gh` thì bỏ qua phần PR | có |
 | PR gắn vào phòng theo ba cách: PR mở từ nhánh của phòng, agent nhắc tới link PR hoặc `PR #số` trong tin, bạn gắn bằng tay | có |
 | Kiểm tra PR ngay khi thấy nhánh vừa push hoặc có PR mới được gắn, và mỗi 2 phút khi phòng đang hoạt động; có lệnh làm mới bằng tay. PR đã merge hoặc đóng không hỏi lại. Đọc PR lỗi (chưa đăng nhập `gh`, mất mạng) chỉ là cảnh báo, không chặn phần git. Chưa dùng ETag | có |
-| Khi trạng thái PR đổi (CI lỗi hoặc qua, được duyệt, yêu cầu sửa, conflict, merge, đóng), Hub ghi một dòng sự kiện ngắn vào phòng. Agent đọc nó ở lượt sau, thư ký đưa vào bản tin | có |
-| Giao diện: một nút icon nhánh trên header, có chấm màu theo trạng thái PR, mở popover Environment and changes (thư mục, nhánh, repo, Instructions, Memory, bật tắt thư ký, Context, Agents, Changes). Không hiện dòng nhánh/PR trên header vì rối | có |
+| Khi trạng thái PR đổi (CI lỗi hoặc qua, được duyệt, yêu cầu sửa, conflict, merge, đóng), Hub ghi một dòng sự kiện ngắn vào phòng. Agent đọc nó ở lượt sau | có |
+| Giao diện: một nút icon nhánh trên header, có chấm màu theo trạng thái PR, mở popover Environment and changes (thư mục, nhánh, repo, Instructions, Context, Agents, Permissions, Changes). Không hiện dòng nhánh/PR trên header vì rối | có |
 
 ## Thành viên mất kết nối
 
@@ -155,25 +145,25 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 | Trạng thái: đang làm, đang nghe, ngủ, mất kết nối, đã thoát, lỗi đánh thức. Agent Strix mở: giữa các lượt là ngủ (`waiting`, UI "Asleep"); lượt hỏng giữ trạng thái ngủ và ghi `members.wake_error` (UI "Wake failed", chấm đỏ), lượt chạy được hoặc Restart thì xoá. "Mất kết nối" (`offline`) chỉ còn cho phiên nghe quá 2 phút không gọi Hub. Migration v12 | có (#16) |
 | Phiên nghe trong cửa sổ quá 2 phút không gọi Hub là mất kết nối; Hub ghi dòng sự kiện. Gọi lại Hub thì tự trở lại | có |
 | Tin gửi cho người mất kết nối được giữ tới khi họ quay về | có |
-| Ba cách xử lý: mở lại phiên cũ, thay phiên mới (vai và quyền ghi file chuyển sang, phiên cũ rời phòng), cho rời phòng | có (thay bằng lời mời, cho rời phòng, mở lại phiên cũ bằng Resume, mở phiên mới bằng Restart hoặc nhờ thư ký) |
+| Ba cách xử lý: mở lại phiên cũ, thay phiên mới (vai và quyền ghi file chuyển sang, phiên cũ rời phòng), cho rời phòng | có (thay bằng lời mời, cho rời phòng, mở lại phiên cũ bằng Resume, mở phiên mới bằng Restart) |
 | Mở lại phiên cũ (#19), nút Resume (`POST /members/{id}/resume`), hiện khi agent mất kết nối hoặc lượt hỏng. Agent Strix mở: dừng lượt đang chạy nếu có, xoá lỗi đánh thức và thời gian chờ thử lại, giữ id phiên nên lượt sau chạy `--resume`/`--conversation` và nhớ việc đang làm; dòng sự kiện "được mở lại" đánh thức agent nên nó chạy ngay, kể cả khi không còn tin chờ. Lượt bắt đầu trước lần mở lại mà hỏng thì không ghi lỗi, không lùi lượt sau. Chưa có phiên thì lượt sau mở phiên mới. Agent nối từ cửa sổ: Strix không mở được cửa sổ đó, nên đưa lời nhắn có `room_url` và `member_key` để dán vào cửa sổ cũ (hoặc mới); agent vào lại đúng thành viên cũ, giữ vai và tin đang giữ. Restart và Resume đều bỏ thời gian chờ thử lại trong vòng agent | có |
-| Không làm panel xem terminal của agent: bản tin thư ký và dải duyệt đã đủ; quá rườm rà so với lợi ích | đã bỏ |
+| Không làm panel xem terminal của agent: tin trong phòng và dải duyệt đã đủ; quá rườm rà so với lợi ích | đã bỏ |
 
 ## Tài nguyên máy
 
 | Quyết định | Bản |
 |---|---|
 | Agent chạy nền ngủ giữa các lượt, không giữ tiến trình | có |
-| Giới hạn số lượt chạy cùng lúc (thư ký 2, agent 3), xếp hàng phần còn lại | có |
-| Phiên cửa sổ không được gọi quá 15 phút: gợi ý đóng và chuyển sang ngủ. "Không được gọi" nghĩa là phiên cửa sổ cứ lặp `hub_wait` mà không có tin đánh thức và không dùng công cụ nào khác hơn 15 phút (vòng chờ đứt quá 2 phút thì tính lại). Khi đó `hub_wait` bảo agent ngừng nghe và báo người dùng có thể đóng cửa sổ, phòng có một dòng sự kiện, thành viên hiện ngủ (`waiting` kèm `members.slept_at`, UI "Asleep") thay vì mất kết nối; tin vẫn được giữ. Gọi lại Hub hoặc vào lại bằng Resume thì bình thường và đồng hồ tính lại; Resume, thay phiên (kể cả nhờ thư ký) và cho rời phòng vẫn dùng được. Không áp dụng cho agent Strix mở, thư ký, người chỉ quan sát, agent chưa có vai, agent đang chờ duyệt quyền, hoặc có đề xuất giao việc chờ duyệt (do nó gửi hay gửi tới vai của nó). Agent vừa gửi tin gọi đồng đội, giao việc, ASK hoặc BLOCKED thì được chờ trả lời tới 1 giờ. Migration v13 | có (#20) |
-| Job Object: trần RAM mỗi tiến trình, tắt Hub thì tắt hết tiến trình con. Chỉ Windows: mỗi lượt agent và thư ký nằm trong một job riêng, tạo ở trạng thái treo rồi gán job mới cho chạy để không sót tiến trình con. Lượt kết thúc vì bất cứ lý do gì (xong, quá giờ, Restart, Resume, xoá khỏi phòng, Hub tắt hay chết) thì cả cây bị tắt, kể cả tiến trình agent để chạy nền. Lượt tính là xong khi tiến trình chính thoát, không đợi tiến trình cháu còn giữ stdout. Trần mặc định 8192 MB bộ nhớ cấp phát mỗi tiến trình, đổi bằng `STRIX_MEM_LIMIT_MB` (`off` hoặc `0` là bỏ trần, job vẫn giữ). Lượt hỏng mà có tiến trình chạm trần thì lỗi ghi rõ. Không tạo hay gán được job thì ghi log và vẫn chạy lượt | có (#21) |
-| RAM trống dưới khoảng 15%: tạm dừng đánh thức, báo bạn. Chỉ Windows (`GlobalMemoryStatusEx`, RAM vật lý còn trống trên tổng). Dưới ngưỡng thì vòng agent và vòng thư ký không mở lượt mới, kể cả lượt đang xếp hàng chờ chỗ; lượt đang chạy vẫn tiếp tục; tin và yêu cầu được giữ, không tính lỗi, không lùi lượt. Trống từ ngưỡng cộng 5 điểm (mặc định 20%) thì tự chạy lại. Phòng có agent hoặc thư ký đang phải chờ nhận một dòng sự kiện mỗi đợt tạm dừng và một dòng khi chạy lại, không đánh thức ai; giao diện hiện dải cảnh báo trong phòng. Đổi ngưỡng bằng `STRIX_MEM_MIN_FREE_PCT` (`off` hoặc `0` là không canh) | có (#22) |
+| Giới hạn số lượt chạy cùng lúc (agent 3), xếp hàng phần còn lại | có |
+| Phiên cửa sổ không được gọi quá 15 phút: gợi ý đóng và chuyển sang ngủ. "Không được gọi" nghĩa là phiên cửa sổ cứ lặp `hub_wait` mà không có tin đánh thức và không dùng công cụ nào khác hơn 15 phút (vòng chờ đứt quá 2 phút thì tính lại). Khi đó `hub_wait` bảo agent ngừng nghe và báo người dùng có thể đóng cửa sổ, phòng có một dòng sự kiện, thành viên hiện ngủ (`waiting` kèm `members.slept_at`, UI "Asleep") thay vì mất kết nối; tin vẫn được giữ. Gọi lại Hub hoặc vào lại bằng Resume thì bình thường và đồng hồ tính lại; Resume, thay phiên và cho rời phòng vẫn dùng được. Không áp dụng cho agent Strix mở, người chỉ quan sát, agent chưa có vai, agent đang chờ duyệt quyền, hoặc có đề xuất giao việc chờ duyệt (do nó gửi hay gửi tới vai của nó). Agent vừa gửi tin gọi đồng đội, giao việc, ASK hoặc BLOCKED thì được chờ trả lời tới 1 giờ. Migration v13 | có (#20) |
+| Job Object: trần RAM mỗi tiến trình, tắt Hub thì tắt hết tiến trình con. Chỉ Windows: mỗi lượt agent nằm trong một job riêng, tạo ở trạng thái treo rồi gán job mới cho chạy để không sót tiến trình con. Lượt kết thúc vì bất cứ lý do gì (xong, quá giờ, Restart, Resume, xoá khỏi phòng, Hub tắt hay chết) thì cả cây bị tắt, kể cả tiến trình agent để chạy nền. Lượt tính là xong khi tiến trình chính thoát, không đợi tiến trình cháu còn giữ stdout. Trần mặc định 8192 MB bộ nhớ cấp phát mỗi tiến trình, đổi bằng `STRIX_MEM_LIMIT_MB` (`off` hoặc `0` là bỏ trần, job vẫn giữ). Lượt hỏng mà có tiến trình chạm trần thì lỗi ghi rõ. Không tạo hay gán được job thì ghi log và vẫn chạy lượt | có (#21) |
+| RAM trống dưới khoảng 15%: tạm dừng đánh thức, báo bạn. Chỉ Windows (`GlobalMemoryStatusEx`, RAM vật lý còn trống trên tổng). Dưới ngưỡng thì vòng agent không mở lượt mới, kể cả lượt đang xếp hàng chờ chỗ; lượt đang chạy vẫn tiếp tục; tin và yêu cầu được giữ, không tính lỗi, không lùi lượt. Trống từ ngưỡng cộng 5 điểm (mặc định 20%) thì tự chạy lại. Phòng có agent đang phải chờ nhận một dòng sự kiện mỗi đợt tạm dừng và một dòng khi chạy lại, không đánh thức ai; giao diện hiện dải cảnh báo trong phòng. Đổi ngưỡng bằng `STRIX_MEM_MIN_FREE_PCT` (`off` hoặc `0` là không canh) | có (#22) |
 | `agy -p` có báo lỗi treo khi không có terminal (google-antigravity/antigravity-cli#318). Strix đặt `--print-timeout` bằng hạn của lượt để không treo mãi. Đã thử `agy` 1.5.25 trên Windows 11 đúng kiểu Strix gọi (không console, stdin null, output qua pipe, `--output-format json`): 3 lượt mới, 1 lượt `--conversation` và 1 lượt trong Job Object (`proctree::spawn`, thử cả `claude -p`) đều thoát, không treo, nên không dùng ConPTY; lượt dài chưa thử. Ở lượt không có `--dangerously-skip-permissions`, lệnh cần quyền bị agy tự từ chối: vẫn `SUCCESS`, `response` rỗng, kèm `denied_actions`; Strix chưa đọc phần này | đã kiểm tra (#23) |
 
 ## Thứ tự làm
 
-1. Hub, máy chủ MCP, SQLite, lệnh `strix`, trạng thái kết nối, thay phiên, thư ký, tệp đính kèm, canvas, nhánh git và PR (đã xong).
-2. Giao diện Tauri: Phòng mới, Phòng họp (Chat, Memo, canvas bên cạnh), Thành viên, Vai, Kết nối (đã có).
+1. Hub, máy chủ MCP, SQLite, lệnh `strix`, trạng thái kết nối, thay phiên, tệp đính kèm, canvas, nhánh git và PR (đã xong).
+2. Giao diện Tauri: Phòng mới, Phòng họp (Chat, canvas bên cạnh), Thành viên, Vai, Kết nối (đã có).
 3. Strix tự mở agent Claude và Antigravity, đánh thức bằng `--resume` / `--conversation` (đã xong). Job Object trên Windows (đã xong). Canh RAM trên Windows (đã xong).
 4. Vai trò (đã có màn Roles), ghim, gần đây, dự án ở menu trái (đã xong, #28).
 5. Trình cài đặt (đã cấu hình NSIS và MSI) và ký số (chưa, #29).

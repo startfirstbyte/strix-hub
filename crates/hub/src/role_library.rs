@@ -59,7 +59,7 @@ const LIBRARY: &[LibraryRole] = &[
         icon: "search",
         color: "arch",
         summary: "Investigates the codebase and options, then reports findings.",
-        instructions: "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file rồi gửi đường dẫn; kết luận cần giữ thì ghi bằng hub_note.",
+        instructions: "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file rồi gửi đường dẫn; kết luận cần giữ thì nêu ngắn gọn trong tin.",
     },
 ];
 
@@ -83,6 +83,20 @@ fn role_names(conn: &Connection) -> Result<Vec<String>> {
 
 fn taken(names: &[String], name: &str) -> bool {
     names.iter().any(|n| text::same_name(n, name))
+}
+
+/// Hướng dẫn Researcher của bản trước khi bỏ `hub_note`.
+const OLD_RESEARCHER: &str = "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file rồi gửi đường dẫn; kết luận cần giữ thì ghi bằng hub_note.";
+
+/// Vai thư viện đã thêm từ bản cũ: cập nhật hướng dẫn nếu người dùng chưa sửa.
+pub(crate) fn refresh_stock_instructions(conn: &Connection) -> Result<()> {
+    if let Some(r) = LIBRARY.iter().find(|r| r.id == "researcher") {
+        conn.execute(
+            "UPDATE roles SET instructions = ?1 WHERE template_id = 'researcher' AND instructions = ?2",
+            params![r.instructions, OLD_RESEARCHER],
+        )?;
+    }
+    Ok(())
 }
 
 impl Hub {
