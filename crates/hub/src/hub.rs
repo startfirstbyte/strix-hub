@@ -65,6 +65,9 @@ pub struct Hub {
     pub(crate) memory: Mutex<crate::memguard::MemoryGuard>,
     /// Việc đang làm của các lượt đang chạy (xem `activity.rs`), không ghi DB.
     pub(crate) activity: Mutex<HashMap<i64, crate::activity::TurnActivity>>,
+    /// Giữ từ lúc ghi (hoặc dùng lại) file đính kèm tới khi có bản ghi trong DB, và trong lúc
+    /// xoá: không xoá nhầm file một lượt tải khác vừa dùng lại. Lấy trước khoá DB.
+    pub(crate) files: Mutex<()>,
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +176,7 @@ impl Hub {
             answered_in_turn: Mutex::new(Default::default()),
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
             activity: Mutex::new(HashMap::new()),
+            files: Mutex::new(()),
         }
     }
 
@@ -324,7 +328,8 @@ impl Hub {
                 })
             })?
             .collect::<Result<_, _>>()?;
-        for m in rows.iter_mut().filter(|m| m.status == "working") {
+        // Theo lượt còn chạy, không theo `status`: agent có thể tự báo done/waiting giữa lượt.
+        for m in rows.iter_mut() {
             m.activity = self.activity_view(m.id);
         }
         Ok(rows)

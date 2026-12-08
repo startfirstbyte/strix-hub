@@ -509,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn member_activity_only_while_working_and_cleared_with_the_turn() {
+    fn member_activity_follows_the_turn_not_the_status() {
         let dir = tempfile::tempdir().unwrap();
         let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
         let room = hub
@@ -532,7 +532,6 @@ mod tests {
         assert_eq!(hub.plan(&key, &plan).unwrap(), "ok");
         hub.note_agent_output(id, tool_use("1", "Bash", json!({"command":"ls"})).to_string().as_bytes());
         hub.note_agent_output(id, b"khong phai json");
-        assert!(view().activity.is_none(), "chưa working");
         set_status("working");
         let json = serde_json::to_value(view()).unwrap();
         let a = &json["activity"];
@@ -541,6 +540,11 @@ mod tests {
         assert_eq!(a["current"]["tool"], "Bash");
         assert_eq!(a["current"]["detail"], "ls");
         assert_eq!(a["recent"], json!([]));
+        // Agent tự báo done/waiting giữa lượt: lượt còn chạy nên tiến độ vẫn còn.
+        for s in ["done", "waiting"] {
+            set_status(s);
+            assert!(view().activity.is_some(), "{s}");
+        }
         drop(turn);
         assert!(serde_json::to_value(view()).unwrap()["activity"].is_null());
 
