@@ -1295,7 +1295,7 @@ impl Hub {
     /// Đánh thức người được `@`, không theo luật trả lời tin. Người gửi không phải Master và
     /// lượt này có tin đánh thức của agent hoặc giao việc thì đánh thức thêm Master, để nó
     /// tổng hợp cho người dùng. Chạm giới hạn tin mỗi giờ thì vẫn đăng nhưng không đánh thức
-    /// ai, nên hai agent gọi qua lại sẽ tự dừng.
+    /// ai, nên hai agent gọi qua lại sẽ tự dừng; một dòng sự kiện báo ai đã không được gọi.
     pub(crate) fn post_turn_reply(
         &self,
         member_id: i64,
@@ -1329,9 +1329,12 @@ impl Hub {
             let muted = check_turn_limit(&conn, &m).is_err();
             let mentions = text::mentions(&body);
             let id = insert_message(&conn, m.room_id, Some(&m), "chat", &body, None)?;
-            let woken = deliver(&conn, m.room_id, Some(m.id), id, |rm| {
-                !muted && (mentioned(&mentions, rm) || (wake_master && rm.master))
-            })?;
+            let calls =
+                |rm: &RoomMember| mentioned(&mentions, rm) || (wake_master && rm.master);
+            let woken = deliver(&conn, m.room_id, Some(m.id), id, |rm| !muted && calls(rm))?;
+            if muted {
+                note_muted_calls(&conn, &m, calls)?;
+            }
             (id, woken, m.room_id, body)
         };
         self.wake(&woken);
@@ -1342,8 +1345,35 @@ impl Hub {
     }
 }
 
+/// Báo trong phòng những ai câu trả lời bị chặn đã không đánh thức được, để người dùng biết
+/// việc đang đứng lại.
+fn note_muted_calls(
+    conn: &Connection,
+    sender: &Member,
+    calls: impl Fn(&RoomMember) -> bool,
+) -> Result<()> {
+    let names: Vec<String> = room_members(conn, sender.room_id)?
+        .into_iter()
+        .filter(|rm| rm.id != sender.id && !rm.observer && calls(rm))
+        .filter_map(|rm| rm.role.map(|r| format!("@{r}")))
+        .collect();
+    if !names.is_empty() {
+        insert_event(
+            conn,
+            sender.room_id,
+            &format!(
+                "{} đã chạm giới hạn tin mỗi giờ của phòng: câu trả lời vẫn hiện nhưng không gọi được {}. Muốn làm tiếp thì bạn nhắn @vai.",
+                sender.label,
+                names.join(", ")
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 /// Lượt có tin đánh thức không phải của người dùng: tin của agent, hoặc giao việc đã duyệt.
-/// Tính cả tin tới giữa lượt mà agent đã đọc.
+/// Tính cả tin tới giữa lượt mà agent đã đọc. Lượt chỉ do dòng của Hub mở lại (cấp quyền sau
+/// lượt, Resume) thì theo người đã gọi gần nhất trước đó.
 fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStart) -> Result<bool> {
     let mut ids = start.wakes.clone();
     let mid_turn: Vec<i64> = conn
@@ -1353,18 +1383,38 @@ fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStart) -> Resul
         .query_map(params![member_id, start.inbox_mark], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     ids.extend(mid_turn);
-    let mut stmt = conn.prepare(
-        "SELECT member_id IS NOT NULL OR (kind = 'event' AND instr(body, ?2) = 1) FROM messages WHERE id = ?1",
-    )?;
+    // 1: agent hoặc giao việc gọi; 0: người dùng gọi; NULL: dòng khác của Hub.
+    const CALLER: &str = "CASE WHEN msg.member_id IS NOT NULL OR (msg.kind = 'event' AND instr(msg.body, ?2) = 1) THEN 1
+                               WHEN msg.kind = 'chat' THEN 0 END";
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {CALLER} FROM messages msg WHERE msg.id = ?1"
+    ))?;
+    let mut by_user = false;
     for id in ids {
-        let found: Option<bool> = stmt
+        let caller: Option<Option<bool>> = stmt
             .query_row(params![id, HANDOFF_EVENT_PREFIX], |r| r.get(0))
             .optional()?;
-        if found == Some(true) {
-            return Ok(true);
+        match caller.flatten() {
+            Some(true) => return Ok(true),
+            Some(false) => by_user = true,
+            None => {}
         }
     }
-    Ok(false)
+    if by_user {
+        return Ok(false);
+    }
+    let earlier: Option<bool> = conn
+        .query_row(
+            &format!(
+                "SELECT {CALLER} FROM inbox i JOIN messages msg ON msg.id = i.message_id
+                 WHERE i.member_id = ?1 AND i.wake = 1 AND i.message_id <= ?3 AND ({CALLER}) IS NOT NULL
+                 ORDER BY i.message_id DESC LIMIT 1"
+            ),
+            params![member_id, HANDOFF_EVENT_PREFIX, start.inbox_mark],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(earlier == Some(true))
 }
 
 /// Cắt câu trả lời quá [`MAX_REPLY_TOKENS`].
@@ -1790,9 +1840,14 @@ mod tests {
             .execute("UPDATE rooms SET turn_limit_per_hour = 1", [])
             .unwrap();
         drain(&h, &[&mk, &ck]);
-        h.post_turn_reply(c, &turn, "@Master xong rồi").unwrap().unwrap();
-        assert_eq!(last_body(&h, &code), "@Master xong rồi");
+        let id = h.post_turn_reply(c, &turn, "@Master xong rồi").unwrap().unwrap();
+        assert_eq!(h.messages(&code, id - 1).unwrap()[0].body, "@Master xong rồi");
         assert_eq!(woken(&h, &[m]), [false]);
+        let note = last_body(&h, &code);
+        assert!(note.contains("giới hạn") && note.contains("@Master"), "{note}");
+        // Không định gọi ai thì không cần báo.
+        h.post_turn_reply(m, &turn, "Đang chờ.").unwrap().unwrap();
+        assert_eq!(last_body(&h, &code), "Đang chờ.");
 
         // Chỉ quan sát, chưa có vai, đã rời phòng: không đăng.
         let turn = h.turn_start(c).unwrap();
@@ -1803,6 +1858,44 @@ mod tests {
         h.assign_role(c, Some("Coder")).unwrap();
         h.remove_member(c).unwrap();
         assert!(h.post_turn_reply(c, &turn, "a").unwrap().is_none());
+    }
+
+    /// Cấp quyền sau lượt hoặc Resume chỉ đánh thức bằng dòng của Hub: câu trả lời vẫn về
+    /// Master nếu việc đó do agent giao, không về nếu người dùng gọi thẳng.
+    #[test]
+    fn turn_restarted_by_hub_event_keeps_its_caller() {
+        let h = hub();
+        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let (mk, m) = seat(&h, &code, "Master");
+        let (ck, c) = seat(&h, &code, "Coder");
+        let rid = h.room_info(&code).unwrap().id;
+        let hub_wake = || {
+            let conn = h.conn();
+            let msg = insert_event(&conn, rid, "Đã cấp quyền cho lệnh.").unwrap();
+            conn.execute(
+                "INSERT INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
+                params![c, msg],
+            )
+            .unwrap();
+        };
+        let second_turn = |reply: &str| {
+            drain(&h, &[&mk, &ck]);
+            hub_wake();
+            let turn = h.turn_start(c).unwrap();
+            h.read(&ck).unwrap();
+            h.post_turn_reply(c, &turn, reply).unwrap().unwrap();
+            woken(&h, &[m])
+        };
+
+        drain(&h, &[&mk, &ck]);
+        h.post_agent(&mk, "@Coder chạy test", None).unwrap();
+        h.read(&ck).unwrap();
+        assert_eq!(second_turn("test qua"), [true]);
+
+        drain(&h, &[&mk, &ck]);
+        h.post_user(&code, "@Coder chạy lại cho tôi").unwrap();
+        h.read(&ck).unwrap();
+        assert_eq!(second_turn("vẫn qua"), [false]);
     }
 
     #[test]
