@@ -31,6 +31,8 @@ Các mục từng thiếu ở bản đối chiếu trước nay đã có: thư v
 
 Thư ký và Memo (gồm trí nhớ dự án và `.strix/context.md`) đã bỏ hẳn ngày 2026-12-08, không còn trong danh sách đối chiếu.
 
+Vai Master (mỗi phòng một), định tuyến tin không `@` tới Master và tự đăng câu trả lời cuối của agent Strix mở đã có trong code (hub.rs `check_single_master`, `post_turn_reply`; agents.rs `final_reply`); chưa chạy thử với Claude và `agy` thật.
+
 ## Việc đề xuất
 
 1. Làm tiếp issue còn mở: #29 (ký số bộ cài).

@@ -11,7 +11,7 @@ Strix is a local "meeting room" for AI agent sessions (Claude Code and Antigravi
 ```
 cargo build --release                 # builds target/release/strix(.exe)
 cargo test                            # all Rust tests (workspace: crates/hub + src-tauri)
-cargo test -p strix-hub --test e2e    # one integration test file (e2e | agents | watch | memguard | proctree)
+cargo test -p strix-hub --test e2e    # one integration test file (e2e | agents | watch | memguard | proctree | reply)
 cargo test -p strix-hub <name>        # single test by name filter
 ./target/release/strix serve          # run the Hub on 127.0.0.1:7777
 ./target/release/strix setup          # prints `claude mcp add ...` / `agy mcp add ...` with the token
@@ -35,10 +35,10 @@ Cargo workspace with two crates plus a React frontend:
   - `/api` — management API for the user (`api.rs`), used by both the CLI (`main.rs`) and the desktop app.
   - `/r/{code}` — plain-text invite page (unauthenticated).
   - `auth.rs` requires the bearer token on `/mcp` and `/api` and **rejects any request carrying an `Origin` header** (blocks browsers).
-- **`hub.rs`** is the core: `Hub` owns a single `Mutex<rusqlite::Connection>` (only the Hub writes the DB), per-member wakers (`Notify`) that back `hub_wait`, message routing (only `@role`-mentioned / replied-to / handed-off members are woken), and the context pack sent on join/wake (room info, role instructions, new messages within a token budget).
+- **`hub.rs`** is the core: `Hub` owns a single `Mutex<rusqlite::Connection>` (only the Hub writes the DB), per-member wakers (`Notify`) that back `hub_wait`, message routing (only `@role`-mentioned / replied-to / handed-off members are woken; a user message without `@` wakes only the Master if the room has one), the one-Master-per-room rule (role identified by `template_id = 'master'`), auto-posting a launched agent's final answer (`post_turn_reply`, with its own routing), and the context pack sent on join/wake (room info, role instructions, new messages within a token budget).
 - **Background loops** (all take a `CancellationToken`):
   - `runner.rs` — `presence_loop` (members silent >2 min marked disconnected), plus the `claude` lookup and the base MCP config for launched Claude agents (`claude-mcp.json` in the data dir).
-  - `agents.rs` — `agent_loop` for agents Strix launches itself: one process per turn (no resident process), started when the agent has a waking inbox message; Claude resumes via `--session-id`/`--resume`, Antigravity via `agy -p ... --conversation`. Limits: `MAX_PARALLEL` 3 turns, `TURN_TIMEOUT` 20 min, exponential backoff on failed turns. It also patches `~/.gemini/...` config to register Strix for `agy`.
+  - `agents.rs` — `agent_loop` for agents Strix launches itself: one process per turn (no resident process), started when the agent has a waking inbox message; Claude resumes via `--session-id`/`--resume`, Antigravity via `agy -p ... --conversation`. Limits: `MAX_PARALLEL` 3 turns, `TURN_TIMEOUT` 20 min, exponential backoff on failed turns. A successful turn's final answer (Claude `result`, agy `response`) is posted to the room as the agent's message, so the turn prompt tells agents not to repeat it with `hub_post`. It also patches `~/.gemini/...` config to register Strix for `agy`.
   - `proctree.rs` — every agent turn is spawned through it. On Windows each turn gets its own Job Object (kill-on-close plus the per-process memory cap), so ending the turn or the Hub kills the whole process tree, including anything the agent left running.
   - `memguard.rs` — low-memory guard for `agent_loop` (pause/resume with hysteresis, one room event per affected room). `Hub::new` leaves it off; `serve` turns it on, and tests inject a fake memory reader with `Hub::guard_memory`.
   - `watch.rs` — every 10 s for active rooms: git branches (`git.rs`), PRs via `gh`, canvas file mtimes; PR state changes become room events.
