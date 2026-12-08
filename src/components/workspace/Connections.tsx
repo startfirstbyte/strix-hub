@@ -15,6 +15,31 @@ function Snippet({ text }: { text: string }) {
   );
 }
 
+function ConnectClaude() {
+  const [running, setRunning] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const connect = () => {
+    setRunning(true);
+    setDone(false);
+    setError(null);
+    hub.connectClaudeCode()
+      .then(() => setDone(true))
+      .catch((e) => setError(String(e)))
+      .finally(() => setRunning(false));
+  };
+  return (
+    <div style={{ marginTop: 12 }}>
+      <button className="pri" onClick={connect} disabled={running}>
+        {running ? "Adding…" : "Add to Claude Code"}
+      </button>
+      <p className="small muted" style={{ marginTop: 8 }}>Writes the strix server to your Claude Code user config, replacing an existing "strix" entry if there is one.</p>
+      <div role="status" className="small">{done ? "Added. New Claude Code sessions can use strix." : ""}</div>
+      {error && <p role="alert" className="small err">Could not add the server: {error}</p>}
+    </div>
+  );
+}
+
 export default function Connections() {
   const [info, setInfo] = useState<SetupInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,8 +72,9 @@ export default function Connections() {
         <>
           <div>
             <h2 style={{ fontSize: 18, marginBottom: 8 }}>Invite your own Claude Code sessions</h2>
-            <p className="small muted">Only needed for sessions you open yourself. Run once in a terminal.</p>
+            <p className="small muted">Only needed for sessions you open yourself. Use the button below, or run this once in a terminal.</p>
             <Snippet text={info.claude_command} />
+            <ConnectClaude />
           </div>
           <div>
             <h2 style={{ fontSize: 18, marginBottom: 8 }}>Antigravity</h2>

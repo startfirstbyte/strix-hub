@@ -151,14 +151,13 @@ Test dùng CLI giả (claude/agy giả) nên chạy không cần đăng nhập t
 
 ## 14. Trạng thái và việc còn lại
 
-Đã có: Hub, MCP, SQLite, CLI, thư ký, tệp đính kèm, canvas, git/PR, app Tauri, agent Claude và Gemini do Strix mở, màn Roles và thư viện vai, popup thêm agent, tham gia bằng vai, duyệt quyền, một người ghi file mỗi phòng, thư ký nối lại agent theo yêu cầu và Resume phiên cũ, mở phiên mới khi phiên quá lớn, Job Object và canh RAM trên Windows, xuất trí nhớ ra `.strix/context.md`, dọn inbox đã giao sau 14 ngày và yêu cầu quyền sau 90 ngày, ghim phòng, Gần đây và Dự án ở menu trái, nút Run trên canvas.
+Đã có: Hub, MCP, SQLite, CLI, thư ký, tệp đính kèm, canvas, git/PR, app Tauri, agent Claude và Gemini do Strix mở, màn Roles và thư viện vai, popup thêm agent, tham gia bằng vai, duyệt quyền, một người ghi file mỗi phòng, thư ký nối lại agent theo yêu cầu và Resume phiên cũ, mở phiên mới khi phiên quá lớn, Job Object và canh RAM trên Windows, xuất trí nhớ ra `.strix/context.md`, dọn inbox đã giao sau 14 ngày và yêu cầu quyền sau 90 ngày, ghim phòng, Gần đây và Dự án ở menu trái, nút Run trên canvas, nút ở màn Connections chạy `claude mcp add` cho Claude Code của người dùng (`claude_mcp.rs`, lệnh Tauri `connect_claude_code`).
 
 Chưa kiểm chứng:
 - Claude và `agy` thật trên Windows mới thử một phần (xem [`decisions.md`](decisions.md)); lượt `agy` dài chưa thử.
 - File exe Windows chưa build được trong môi trường phát triển Linux; người dùng build trên máy Windows.
 
 Chưa làm:
-- Hub tự ghi cấu hình MCP cho Claude Code, hiện chỉ in lệnh (#27).
 - Ký số bộ cài (#29).
 - Chế độ Tự động chưa ép danh sách thao tác nguy hiểm của Strix.
 - Đọc `denied_actions` trong kết quả của `agy`.

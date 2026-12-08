@@ -153,6 +153,18 @@ fn setup_info() -> Result<SetupInfo, String> {
     })
 }
 
+/// Người dùng bấm nút ở màn Connections: chạy `claude mcp add` để khai báo máy chủ
+/// strix cho Claude Code của họ. Cố ý không có route `/api` cho việc này.
+#[tauri::command]
+async fn connect_claude_code() -> Result<(), String> {
+    let h = hub()?;
+    let program = strix::agents::find_cli(strix::agents::Provider::Claude)
+        .ok_or("không tìm thấy lệnh claude; hãy cài Claude Code rồi thử lại")?;
+    strix::claude_mcp::register(&program, &h.token, h.port)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// Chạy Hub trong luồng riêng. Nếu cổng đã có Hub khác (ví dụ `strix serve`
 /// đang chạy), app dùng luôn Hub đó: cùng thư mục dữ liệu nên cùng token.
 fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
@@ -281,7 +293,12 @@ pub fn run() {
             let path = urlencoding_decode(request.uri().path());
             std::thread::spawn(move || responder.respond(canvas_response(&path)));
         })
-        .invoke_handler(tauri::generate_handler![api, api_file, setup_info])
+        .invoke_handler(tauri::generate_handler![
+            api,
+            api_file,
+            setup_info,
+            connect_claude_code
+        ])
         .setup(|_app| {
             #[cfg(windows)]
             enable_pinch_events(_app.handle());

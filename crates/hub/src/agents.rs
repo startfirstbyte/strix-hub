@@ -189,7 +189,7 @@ pub fn find_cli(p: Provider) -> Option<PathBuf> {
     }
 }
 
-fn command(program: &Path) -> tokio::process::Command {
+pub(crate) fn command(program: &Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(program);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
