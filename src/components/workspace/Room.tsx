@@ -4,6 +4,7 @@ import { Icon } from "../../lib/icons";
 import { usePoll } from "../../stores/poll";
 import Chat from "./Chat";
 import CanvasPanel from "./Canvas";
+import Splitter, { useChatWidth } from "./Splitter";
 import EnvPopover from "../inspector/EnvPopover";
 import Members from "../inspector/Members";
 import AddAgent from "../inspector/AddAgent";
@@ -21,6 +22,7 @@ function prDot(env: Env | null): string | null {
 export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles: () => void }) {
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [canvasFull, setCanvasFull] = useState(false);
+  const [chatWidth, setChatWidth] = useChatWidth();
   const [envOpen, setEnvOpen] = useState(false);
   const [dialog, setDialog] = useState<null | "members" | "invite">(null);
   const [file, setFile] = useState<Attachment | null>(null);
@@ -43,7 +45,8 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
 
   return (
     <>
-      <section className={canvasOpen ? "room split" : "room"} aria-label="Room" style={canvasOpen && canvasFull ? { display: "none" } : undefined}>
+      <section className={canvasOpen ? "room split" : "room"} aria-label="Room"
+        style={canvasOpen ? (canvasFull ? { display: "none" } : { flexBasis: chatWidth }) : undefined}>
         <header className="room-head">
           <div className="grow">
             <div className="small muted">{info?.project ?? "No folder"}</div>
@@ -88,6 +91,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
         <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? []} files={files.data ?? []} compact={canvasOpen}
           onChanged={room.reload} onOpenFile={setFile} />
       </section>
+      {canvasOpen && !canvasFull && <Splitter width={chatWidth} onResize={setChatWidth} />}
       {canvasOpen && (
         <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={canvasFull}
           onExpand={() => setCanvasFull(!canvasFull)} onClose={() => { setCanvasOpen(false); setCanvasFull(false); }} />
