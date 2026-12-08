@@ -185,8 +185,14 @@ body.resizing iframe { pointer-events: none !important; }
 .board-wrap .shield { position: absolute; inset: 0; cursor: crosshair; }
 .toolbar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 16px); white-space: nowrap; display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px; align-items: center; }
 .zoom { position: absolute; right: 16px; bottom: 16px; display: flex; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 2px; }
-/* Canvas hẹp: đưa cụm zoom lên trên thanh công cụ để khỏi đè nhau. */
+/* Thiếu chỗ thì chỉ ô "Ask Designer" co lại, các nút giữ nguyên cỡ. */
+.toolbar > * { flex: none; }
+.toolbar > form { flex: 0 1 auto; min-width: 0; }
+.toolbar > form input { min-width: 0; }
+/* Canvas hẹp: đưa cụm zoom lên trên thanh công cụ để khỏi đè nhau. Đang mở ô "Ask Designer" thì thanh
+   rộng hơn nên ngưỡng cao hơn. Ngưỡng 680px khớp với ZOOM_STACK_WIDTH trong Canvas.tsx. */
 @container (max-width: 680px) { .zoom { bottom: 76px; } }
+@container (max-width: 880px) { .toolbar:has(form) ~ .zoom { bottom: 76px; } }
 .menu { position: absolute; top: 44px; left: 0; width: 220px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 6px; z-index: 12; }
 .menu button { width: 100%; justify-content: space-between; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 100%; color: var(--muted); text-align: center; padding: 24px; }
