@@ -348,4 +348,21 @@ mod tests {
         );
         assert_eq!(urlencoding_decode("/a%2"), "/a%2");
     }
+
+    /// CSP của app phải cho nhúng artboard, nếu không bản cài đặt chỉ hiện khung bị chặn
+    /// (`tauri dev` không áp CSP này nên không lộ lỗi).
+    #[test]
+    fn csp_allows_canvas_frames() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+        let frame_src = csp
+            .split(';')
+            .find_map(|d| d.trim().strip_prefix("frame-src "))
+            .unwrap();
+        let sources: Vec<&str> = frame_src.split_whitespace().collect();
+        // Windows dùng dạng http://<giao thức>.localhost, macOS và Linux dùng <giao thức>:.
+        assert!(sources.contains(&"http://strixcanvas.localhost"));
+        assert!(sources.contains(&"strixcanvas:"));
+    }
 }
