@@ -18,8 +18,8 @@ CREATE TABLE projects (
   name        TEXT NOT NULL,
   folder      TEXT NOT NULL UNIQUE,         -- C:\Users\...\api-server
   collapsed   INTEGER NOT NULL DEFAULT 0,   -- trạng thái đóng/mở ở menu
-  memory_file_hash  TEXT,                   -- nội dung Hub ghi ra lần cuối, để biết người dùng sửa tay
-  memory_version INTEGER NOT NULL DEFAULT 0, -- tăng mỗi khi trí nhớ dự án đổi
+  memory_file_hash  TEXT,                   -- không còn dùng (trí nhớ dự án đã bỏ)
+  memory_version INTEGER NOT NULL DEFAULT 0, -- không còn dùng
   created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
@@ -47,10 +47,10 @@ CREATE TABLE rooms (
   closed_at   INTEGER,                      -- cho tuỳ chọn xoá phòng đã đóng sau N ngày
   pinned      INTEGER NOT NULL DEFAULT 0,
   last_opened_at INTEGER,                   -- cho mục Gần đây
-  summary     TEXT NOT NULL DEFAULT '',     -- Tóm tắt phòng
-  summary_upto_msg_id INTEGER,              -- tin cuối đã gộp vào tóm tắt
-  summary_version INTEGER NOT NULL DEFAULT 0,  -- tăng mỗi lần tóm tắt đổi
-  secretary_member_id INTEGER,              -- thư ký của phòng (không nói trong phòng)
+  summary     TEXT NOT NULL DEFAULT '',     -- không còn dùng (tóm tắt của thư ký cũ)
+  summary_upto_msg_id INTEGER,              -- không còn dùng
+  summary_version INTEGER NOT NULL DEFAULT 0,  -- không còn dùng
+  secretary_member_id INTEGER,              -- không còn dùng (đã bỏ thư ký)
   turn_limit_per_hour INTEGER NOT NULL DEFAULT 30, -- quá thì Hub dừng và hỏi bạn
   created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );
@@ -61,7 +61,7 @@ CREATE INDEX idx_rooms_project ON rooms(project_id, status);
 CREATE TABLE members (
   id          INTEGER PRIMARY KEY,
   room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-  app         TEXT NOT NULL,                -- claude_code, antigravity, gemini_cli, secretary
+  app         TEXT NOT NULL,                -- claude_code, antigravity, gemini_cli (secretary: thành viên cũ, đã removed)
   label       TEXT NOT NULL,                -- 'Claude Code 2'
   model       TEXT,                         -- agent tự báo
   folder      TEXT,                         -- thư mục làm việc của phiên
@@ -76,8 +76,8 @@ CREATE TABLE members (
               CHECK (status IN ('waiting_role','waiting','working','offline','removed')),
   last_seen_at INTEGER,
   read_upto_msg_id INTEGER,                 -- đã đọc tới tin nào
-  summary_seen_version INTEGER NOT NULL DEFAULT 0, -- chỉ gửi lại tóm tắt khi đã đổi
-  memory_seen_version  INTEGER NOT NULL DEFAULT 0,
+  summary_seen_version INTEGER NOT NULL DEFAULT 0, -- -1 = lượt đọc tới gửi đủ gói bối cảnh
+  memory_seen_version  INTEGER NOT NULL DEFAULT 0, -- không còn dùng
   turn_window_at INTEGER,                   -- đầu cửa sổ đếm lượt
   turns_in_window INTEGER NOT NULL DEFAULT 0,
   session_tokens INTEGER NOT NULL DEFAULT 0, -- ước lượng; vượt ngưỡng thì mở phiên mới
@@ -129,7 +129,7 @@ CREATE TABLE handoffs (
   decided_at  INTEGER
 );
 
--- Quyết định, ràng buộc, câu hỏi mở trong Tóm tắt phòng
+-- Không còn dùng (đã bỏ Memo), giữ lại dữ liệu cũ: quyết định, ràng buộc, câu hỏi mở của phòng
 CREATE TABLE room_notes (
   id          INTEGER PRIMARY KEY,
   room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
@@ -154,7 +154,7 @@ CREATE TABLE approvals (
 );
 CREATE INDEX idx_approvals_pending ON approvals(room_id) WHERE status = 'pending';
 
--- Bản tin của thư ký cho người dùng, và câu trả lời khi bạn hỏi thư ký (agent không đọc)
+-- Không còn dùng (đã bỏ thư ký), giữ lại dữ liệu cũ: bản tin của thư ký và câu trả lời
 CREATE TABLE digests (
   id          INTEGER PRIMARY KEY,
   room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
@@ -167,8 +167,7 @@ CREATE TABLE digests (
 );
 CREATE INDEX idx_digests_room ON digests(room_id, id);
 
--- Trí nhớ dự án: dùng chung cho mọi phòng của một thư mục, xuất ra .strix/context.md
--- Agent chỉ đề xuất (proposed, remove_proposed); người dùng duyệt, hoặc chế độ Tự động duyệt khi đóng phòng
+-- Không còn dùng (đã bỏ Memo), giữ lại dữ liệu cũ: trí nhớ dự án
 CREATE TABLE project_memory (
   id          INTEGER PRIMARY KEY,
   project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -288,7 +287,7 @@ CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
   INSERT INTO messages_fts(messages_fts, rowid, body) VALUES ('delete', old.id, old.body);
 END;
 
--- hub_search: tìm trong trí nhớ dự án với cùng bộ tách từ
+-- Không còn dùng cùng project_memory
 CREATE VIRTUAL TABLE project_memory_fts USING fts5(text, content='project_memory', content_rowid='id',
   tokenize='unicode61 remove_diacritics 2');
 CREATE TRIGGER project_memory_ai AFTER INSERT ON project_memory BEGIN

@@ -11,7 +11,7 @@ Strix is a local "meeting room" for AI agent sessions (Claude Code and Antigravi
 ```
 cargo build --release                 # builds target/release/strix(.exe)
 cargo test                            # all Rust tests (workspace: crates/hub + src-tauri)
-cargo test -p strix-hub --test e2e    # one integration test file (e2e | runner | agents | watch)
+cargo test -p strix-hub --test e2e    # one integration test file (e2e | agents | watch | memguard | proctree | reply)
 cargo test -p strix-hub <name>        # single test by name filter
 ./target/release/strix serve          # run the Hub on 127.0.0.1:7777
 ./target/release/strix setup          # prints `claude mcp add ...` / `agy mcp add ...` with the token
@@ -22,9 +22,9 @@ npm run tauri build                   # NSIS + MSI installers
 npm run build                         # frontend only: tsc --noEmit + vite build (the type check)
 ```
 
-`crates/hub/tests/agents.rs` and `tests/runner.rs` are `#![cfg(unix)]` (they use fake `claude`/`agy` shell scripts), so they are silently skipped on Windows.
+`crates/hub/tests/agents.rs` is `#![cfg(unix)]` (it uses fake `claude`/`agy` shell scripts), so it is silently skipped on Windows.
 
-Env vars: `STRIX_HOME` (data dir, default `%LOCALAPPDATA%\Strix`, holds `strix.db` and `token`), `STRIX_PORT` (7777), `STRIX_SECRETARY=off`, `STRIX_MEM_LIMIT_MB` (Windows only: memory cap per process in agent/secretary turns, default 8192, `off`/`0` removes the cap), `STRIX_MEM_MIN_FREE_PCT` (Windows only: no new agent/secretary turns while free physical memory is below this percentage, default 15, resumes at 5 points above it, `off`/`0` disables, max 90), and command overrides `STRIX_SECRETARY_CMD` (claude), `STRIX_AGY_CMD`, `STRIX_GIT`, `STRIX_GH`.
+Env vars: `STRIX_HOME` (data dir, default `%LOCALAPPDATA%\Strix`, holds `strix.db` and `token`), `STRIX_PORT` (7777), `STRIX_MEM_LIMIT_MB` (Windows only: memory cap per process in agent turns, default 8192, `off`/`0` removes the cap), `STRIX_MEM_MIN_FREE_PCT` (Windows only: no new agent turns while free physical memory is below this percentage, default 15, resumes at 5 points above it, `off`/`0` disables, max 90), and command overrides `STRIX_CLAUDE_CMD` (claude; the old name `STRIX_SECRETARY_CMD` still works), `STRIX_AGY_CMD`, `STRIX_GIT`, `STRIX_GH`.
 
 ## Architecture
 
@@ -35,19 +35,19 @@ Cargo workspace with two crates plus a React frontend:
   - `/api` — management API for the user (`api.rs`), used by both the CLI (`main.rs`) and the desktop app.
   - `/r/{code}` — plain-text invite page (unauthenticated).
   - `auth.rs` requires the bearer token on `/mcp` and `/api` and **rejects any request carrying an `Origin` header** (blocks browsers).
-- **`hub.rs`** is the core: `Hub` owns a single `Mutex<rusqlite::Connection>` (only the Hub writes the DB), per-member wakers (`Notify`) that back `hub_wait`, message routing (only `@role`-mentioned / replied-to / handed-off members are woken), and the context pack sent on join/wake (role instructions, project memory, summary, open notes, new messages within a token budget).
+- **`hub.rs`** is the core: `Hub` owns a single `Mutex<rusqlite::Connection>` (only the Hub writes the DB), per-member wakers (`Notify`) that back `hub_wait`, message routing (only `@role`-mentioned / replied-to / handed-off members are woken; a user message without `@` wakes only the Master if the room has one), the one-Master-per-room rule (role identified by `template_id = 'master'`), auto-posting a launched agent's final answer (`post_turn_reply`, with its own routing), and the context pack sent on join/wake (room info, role instructions, new messages within a token budget).
 - **Background loops** (all take a `CancellationToken`):
-  - `runner.rs` — `presence_loop` (members silent >2 min marked disconnected) and the secretary `run_loop`, which runs `claude -p --model haiku` with no built-in tools and a strict MCP config containing only Strix (`secretary-mcp.json` in the data dir).
-  - `agents.rs` — `agent_loop` for agents Strix launches itself: one process per turn (no resident process), started when the agent has a waking inbox message; Claude resumes via `--session-id`/`--resume`, Antigravity via `agy -p ... --conversation`. Limits: `MAX_PARALLEL` 3 turns, `TURN_TIMEOUT` 20 min, exponential backoff on failed turns. It also patches `~/.gemini/...` config to register Strix for `agy`.
-  - `proctree.rs` — every agent/secretary turn is spawned through it. On Windows each turn gets its own Job Object (kill-on-close plus the per-process memory cap), so ending the turn or the Hub kills the whole process tree, including anything the agent left running.
-  - `memguard.rs` — low-memory guard shared by `agent_loop` and the secretary `run_loop` (pause/resume with hysteresis, one room event per affected room). `Hub::new` leaves it off; `serve` turns it on, and tests inject a fake memory reader with `Hub::guard_memory`.
+  - `runner.rs` — `presence_loop` (members silent >2 min marked disconnected), plus the `claude` lookup and the base MCP config for launched Claude agents (`claude-mcp.json` in the data dir).
+  - `agents.rs` — `agent_loop` for agents Strix launches itself: one process per turn (no resident process), started when the agent has a waking inbox message; Claude resumes via `--session-id`/`--resume`, Antigravity via `agy -p ... --conversation`. Limits: `MAX_PARALLEL` 3 turns, `TURN_TIMEOUT` 20 min, exponential backoff on failed turns. A successful turn's final answer (Claude `result`, agy `response`) is posted to the room as the agent's message, so the turn prompt tells agents not to repeat it with `hub_post`. It also patches `~/.gemini/...` config to register Strix for `agy`.
+  - `proctree.rs` — every agent turn is spawned through it. On Windows each turn gets its own Job Object (kill-on-close plus the per-process memory cap), so ending the turn or the Hub kills the whole process tree, including anything the agent left running.
+  - `memguard.rs` — low-memory guard for `agent_loop` (pause/resume with hysteresis, one room event per affected room). `Hub::new` leaves it off; `serve` turns it on, and tests inject a fake memory reader with `Hub::guard_memory`.
   - `watch.rs` — every 10 s for active rooms: git branches (`git.rs`), PRs via `gh`, canvas file mtimes; PR state changes become room events.
 - **Agent identity is `member_key`** returned by `hub_join`, passed to every other tool — not the MCP session (the MCP 2026-07-28 spec has no sessions).
 - **Database**: `db/schema.sql` is embedded via `include_str!` for fresh DBs; `db.rs::prepare` upgrades older DBs with `db/migrations/NNN_*.sql` keyed on `PRAGMA user_version`. A schema change means: edit `schema.sql`, add a migration file, bump `SCHEMA_VERSION`, and extend the upgrade chain in `prepare`. Default roles are seeded in `db.rs`.
 - **`src-tauri`** (crate `strix-app`): runs the Hub in-process (or reuses one already listening on the port, sharing the data dir/token). Because the Hub rejects `Origin`, the webview never calls HTTP directly: the Tauri command `api(method, path, body)` proxies to `/api` with the token. Canvas artboards (agent-written HTML in the project's `.strix/canvas/<page>/`, with a fallback to a legacy root `canvas/`) are served through the custom `strixcanvas://` protocol with a sandbox CSP and shown in `sandbox="allow-scripts"` iframes.
-- **`src/`** (React 19 + TS + Vite): all Hub access goes through `src/lib/api.ts` (`invoke("api", ...)`); there are no Tauri events yet — components refresh with `usePoll` (`src/stores/poll.ts`, every 2–8 s). Layout: `components/navigator` (left), `workspace` (room, chat, memo, canvas, roles, lobby), `inspector` (members, add agent, file viewer).
+- **`src/`** (React 19 + TS + Vite): all Hub access goes through `src/lib/api.ts` (`invoke("api", ...)`); there are no Tauri events yet — components refresh with `usePoll` (`src/stores/poll.ts`, every 2–8 s). Layout: `components/navigator` (left), `workspace` (room, chat, canvas, roles, lobby), `inspector` (members, add agent, file viewer).
 
 ## Conventions
 
-- Code comments, doc comments, CLI output, Hub messages to agents, and secretary output are in **Vietnamese**; the desktop UI text is **English** (see `docs/decisions.md`). Match the existing language of whatever you edit.
+- Code comments, doc comments, CLI output, and Hub messages to agents are in **Vietnamese**; the desktop UI text is **English** (see `docs/decisions.md`). Match the existing language of whatever you edit.
 - When a decision changes or ships, update its row/"Bản" column in `docs/decisions.md`.

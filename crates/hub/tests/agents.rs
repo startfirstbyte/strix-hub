@@ -143,6 +143,15 @@ async fn launched_agents_run_when_woken() {
     .await;
     let job = hub.agent_job(designer).unwrap().unwrap();
     assert_eq!(job.session.as_deref(), Some("g-123"));
+    // Câu trả lời cuối của mỗi lượt được tự đăng vào phòng.
+    let msgs = hub.messages(&room.code, 0).unwrap();
+    for role in ["Coder", "Designer"] {
+        assert!(
+            msgs.iter()
+                .any(|m| m.kind == "chat" && m.role.as_deref() == Some(role) && m.body == "ok"),
+            "thiếu câu trả lời của {role}"
+        );
+    }
     std::fs::remove_file(&log).unwrap();
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!log.exists(), "không có tin mới thì không chạy lại");
@@ -212,6 +221,8 @@ async fn failed_turn_reports_and_backs_off() {
         .find(|m| m.body.contains("chưa chạy được"))
         .unwrap();
     assert!(err.body.contains("/login"), "{}", err.body);
+    // Lượt hỏng không đăng gì thay agent.
+    assert!(!msgs.iter().any(|m| m.kind == "chat" && m.role.is_some()));
     tokio::time::sleep(Duration::from_millis(3000)).await;
     assert_eq!(
         std::fs::read_to_string(&count).unwrap().lines().count(),

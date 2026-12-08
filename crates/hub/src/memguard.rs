@@ -1,6 +1,5 @@
-//! Canh RAM trống (#22). RAM vật lý còn trống xuống dưới ngưỡng thì vòng agent và vòng
-//! thư ký không mở lượt mới: lượt đang chạy vẫn tiếp tục, tin và yêu cầu được giữ, không
-//! tính là lượt hỏng. RAM hồi quá ngưỡng cộng [`RESUME_MARGIN_PCT`] thì tự chạy lại (hai
+//! Canh RAM trống (#22). RAM vật lý còn trống xuống dưới ngưỡng thì vòng agent không mở
+//! lượt mới: lượt đang chạy vẫn tiếp tục, tin và yêu cầu được giữ, không tính là lượt hỏng. RAM hồi quá ngưỡng cộng [`RESUME_MARGIN_PCT`] thì tự chạy lại (hai
 //! ngưỡng khác nhau để không bật tắt liên tục).
 //!
 //! Chỉ đọc được RAM trên Windows; hệ khác luôn coi là đủ.
@@ -45,7 +44,7 @@ pub struct MemoryPause {
 
 type Reader = Box<dyn Fn() -> Option<MemoryStatus> + Send>;
 
-/// Trạng thái canh RAM, dùng chung cho vòng agent và vòng thư ký.
+/// Trạng thái canh RAM của vòng agent.
 pub struct MemoryGuard {
     /// `None` là không canh.
     min_free_pct: Option<u8>,
@@ -162,7 +161,7 @@ impl Hub {
             for room in guard.told.drain() {
                 if let Err(e) = self.event(
                     room,
-                    "RAM đã hồi: Strix đánh thức agent và thư ký trở lại.",
+                    "RAM đã hồi: Strix đánh thức agent trở lại.",
                 ) {
                     tracing::warn!("báo RAM đã hồi: {e}");
                 }
@@ -171,7 +170,7 @@ impl Hub {
         guard.paused.is_some()
     }
 
-    /// Phòng có agent hoặc thư ký đang phải chờ vì thiếu RAM: báo một dòng, mỗi đợt một lần.
+    /// Phòng có agent đang phải chờ vì thiếu RAM: báo một dòng, mỗi đợt một lần.
     pub(crate) fn note_memory_hold(&self, room_id: i64) {
         let mut guard = self.memory.lock().expect("memory guard");
         let Some(p) = guard.paused else {
@@ -181,7 +180,7 @@ impl Hub {
             return;
         }
         let text = format!(
-            "Máy còn ít RAM trống ({}%): Strix tạm dừng mở lượt mới cho agent và thư ký. Lượt đang chạy vẫn tiếp tục, tin được giữ; tự chạy lại khi RAM trống từ {}%.",
+            "Máy còn ít RAM trống ({}%): Strix tạm dừng mở lượt mới cho agent. Lượt đang chạy vẫn tiếp tục, tin được giữ; tự chạy lại khi RAM trống từ {}%.",
             p.free_percent, p.resume_percent
         );
         tracing::warn!("phòng {room_id}: {text}");
@@ -207,7 +206,7 @@ mod tests {
         path::{Path, PathBuf},
         sync::{
             Arc,
-            atomic::{AtomicU64, AtomicUsize, Ordering},
+            atomic::{AtomicU64, Ordering},
         },
         time::Duration,
     };
@@ -218,7 +217,7 @@ mod tests {
     use crate::{
         agents::{AgentEngine, MAX_PARALLEL, Provider, TICK, agent_loop},
         db,
-        runner::{EngineConfig, run_loop, write_mcp_config},
+        runner::write_mcp_config,
     };
 
     /// Máy giả có 100 đơn vị RAM; `free` chỉnh được trong lúc test.
@@ -477,69 +476,6 @@ mod tests {
         for code in &codes {
             assert_eq!(lines(&hub, code, "chưa chạy được"), 0);
             assert!(hub.members(code).unwrap().iter().all(|m| m.wake_error.is_none()));
-        }
-        ct.cancel();
-    }
-
-    #[tokio::test]
-    async fn queued_secretary_turns_are_put_back_when_memory_drops() {
-        let dir = tempfile::tempdir().unwrap();
-        let hub = Arc::new(Hub::new(
-            db::open_in_memory().unwrap(),
-            "http://127.0.0.1:7777",
-        ));
-        let free = Arc::new(AtomicU64::new(50));
-        let reads = Arc::new(AtomicUsize::new(0));
-        let (level, count) = (free.clone(), reads.clone());
-        hub.guard_memory(MemoryGuard::new(Some(15), move || {
-            count.fetch_add(1, Ordering::SeqCst);
-            Some(MemoryStatus {
-                available: level.load(Ordering::SeqCst),
-                total: 100,
-            })
-        }));
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        hub.enable_secretary(tx);
-        let mut cfg = EngineConfig::new(gated_cli(dir.path()), dir.path().join("mcp.json"));
-        cfg.timeout = Duration::from_secs(300);
-        // Lệnh giả không trả lời yêu cầu: đặt thật dài để phòng đã chạy không tự chạy lại.
-        cfg.debounce = Duration::from_secs(3600);
-        let parallel = cfg.max_parallel;
-        let total = parallel + 2;
-        let codes: Vec<String> = (0..total)
-            .map(|_| {
-                let room = hub.create_room("", "việc thử", None, "review").unwrap();
-                hub.ask(&room.code, "tóm tắt giúp mình").unwrap();
-                room.code
-            })
-            .collect();
-        let ct = CancellationToken::new();
-        tokio::spawn(run_loop(hub.clone(), cfg, rx, ct.clone()));
-        // Mỗi phòng đọc RAM một lần trước khi xếp lượt, mỗi lượt được chỗ đọc thêm một lần:
-        // đủ chừng này là mọi phòng đã xếp lượt.
-        wait_for("mọi phòng đã xếp lượt", || {
-            reads.load(Ordering::SeqCst) >= total + parallel && runs(dir.path()).len() == parallel
-        })
-        .await;
-
-        free.store(5, Ordering::SeqCst);
-        std::fs::write(dir.path().join("go"), "").unwrap();
-        wait_for("lượt chờ chỗ được trả về hàng chờ", || {
-            codes
-                .iter()
-                .filter(|c| lines(&hub, c, "Máy còn ít RAM") == 1)
-                .count()
-                == total - parallel
-        })
-        .await;
-        assert_eq!(runs(dir.path()).len(), parallel);
-
-        free.store(50, Ordering::SeqCst);
-        wait_for("phòng bị giữ được chạy", || runs(dir.path()).len() == total).await;
-        tokio::time::sleep(TICK * 2 + Duration::from_millis(500)).await;
-        assert_ran_once_each(dir.path(), &codes);
-        for code in &codes {
-            assert_eq!(lines(&hub, code, "Thư ký chưa chạy được"), 0);
         }
         ct.cancel();
     }

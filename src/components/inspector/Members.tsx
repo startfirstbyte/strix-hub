@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { hub, roleColor, type Env, type Member, type Role } from "../../lib/api";
+import { hub, isMasterRole, roleColor, type Env, type Member, type Role } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 const STATUS: Record<string, string> = {
@@ -29,9 +29,8 @@ export default function Members(props: { code: string; members: Member[]; env: E
       .then((ps) => setWaiting(new Set(ps.filter((p) => p.status === "pending").map((p) => p.member_id))))
       .catch(() => undefined);
   }, [props.code]);
-  const ROLES = roles.map((r) => r.name);
   const [error, setError] = useState<string | null>(null);
-  const agents = props.members.filter((m) => m.app !== "secretary");
+  const agents = props.members;
   const writer = agents.find((m) => m.writer);
   const branchOf = (id: number) => props.env?.members.find((m) => m.id === id)?.branch;
 
@@ -78,7 +77,9 @@ export default function Members(props: { code: string; members: Member[]; env: E
                 value={m.role ?? (m.observer ? "__observer" : "")}
                 onChange={(e) => void run(() => hub.setRole(m.id, e.target.value === "__observer" ? null : e.target.value))}>
                 {!m.role && !m.observer && <option value="">Choose role</option>}
-                {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
+                {roles.map((r) => (
+                  <option key={r.id} value={r.name} disabled={isMasterRole(r) && agents.some((a) => a.master && a.id !== m.id)}>{r.name}</option>
+                ))}
                 <option value="__observer">Observer</option>
               </select>
               {!m.observer && (

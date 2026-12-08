@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { EFFORTS, hub, type CliInfo, type Provider, type Role, type RoomInfo } from "../../lib/api";
+import { EFFORTS, hub, isMasterRole, type CliInfo, type Provider, type Role, type RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 const MODELS_KEY = "strix.models.v2";
@@ -15,10 +15,10 @@ function cachedModels(): Record<Provider, CliInfo | undefined> {
 }
 
 /** Popup Add agent: nhà cung cấp, vai, model, effort. Strix tự mở và chạy agent. */
-export default function AddAgent({ room, onClose, onAdded }: { room: RoomInfo; onClose: () => void; onAdded: () => void }) {
+export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: RoomInfo; hasMaster: boolean; onClose: () => void; onAdded: () => void }) {
   const [provider, setProvider] = useState<Provider>("claude");
   const [roles, setRoles] = useState<Role[]>([]);
-  const [role, setRole] = useState("Coder");
+  const [role, setRole] = useState("");
   const [clis, setClis] = useState<Record<Provider, CliInfo | undefined>>(cachedModels());
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("high");
@@ -45,7 +45,12 @@ export default function AddAgent({ room, onClose, onAdded }: { room: RoomInfo; o
   }
 
   useEffect(() => {
-    hub.roles().then(setRoles).catch((e) => setError(String(e)));
+    hub.roles().then((rs) => {
+      setRoles(rs);
+      // Phòng chưa có Master thì chọn sẵn Master, có rồi thì chọn Coder.
+      const first = (hasMaster ? undefined : rs.find(isMasterRole)) ?? rs.find((r) => r.name === "Coder") ?? rs.find((r) => !isMasterRole(r));
+      setRole(first?.name ?? "");
+    }).catch((e) => setError(String(e)));
     void refresh();
   }, []);
 
@@ -88,7 +93,11 @@ export default function AddAgent({ room, onClose, onAdded }: { room: RoomInfo; o
               </div>
               <label className="small muted" htmlFor="aa-role">Role</label>
               <select id="aa-role" className="field" style={{ padding: "8px 10px" }} value={role} onChange={(e) => setRole(e.target.value)}>
-                {roles.map((r) => <option key={r.id}>{r.name}</option>)}
+                {roles.map((r) => (
+                  <option key={r.id} value={r.name} disabled={hasMaster && isMasterRole(r)}>
+                    {hasMaster && isMasterRole(r) ? `${r.name} (already in this room)` : r.name}
+                  </option>
+                ))}
               </select>
               <label className="small muted" htmlFor="aa-model">Model</label>
               <div className="row" style={{ gap: 6 }}>

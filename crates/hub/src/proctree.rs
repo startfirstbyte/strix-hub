@@ -1,4 +1,4 @@
-//! Cây tiến trình của một lượt (agent hoặc thư ký). Trên Windows mỗi lượt nằm trong
+//! Cây tiến trình của một lượt agent. Trên Windows mỗi lượt nằm trong
 //! một Job Object riêng: bỏ [`ProcessTree`] (xong lượt, quá giờ, bị dừng, Hub tắt) thì
 //! cả cây bị tắt; Hub bị giết hay treo máy giữa chừng thì hệ điều hành đóng handle của
 //! job nên cây cũng tắt theo. Mỗi tiến trình trong cây còn có trần bộ nhớ.

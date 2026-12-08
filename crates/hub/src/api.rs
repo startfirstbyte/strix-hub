@@ -22,13 +22,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}/messages", get(messages).post(say))
         .route("/rooms/{code}/writer", post(set_writer))
         .route("/rooms/{code}/pin", post(set_pinned))
-        .route("/rooms/{code}/digests", get(digests))
-        .route("/rooms/{code}/ask", post(ask))
         .route("/rooms/{code}/env", get(env))
-        .route("/rooms/{code}/memo", get(memo))
         .route("/rooms/{code}/env/refresh", post(refresh_env))
         .route("/rooms/{code}/prs", post(link_pr))
-        .route("/rooms/{code}/secretary", post(set_secretary))
         .route("/rooms/{code}/files", get(files))
         .route("/files/{id}", get(file_content))
         .route("/rooms/{code}/canvas", get(canvas))
@@ -45,7 +41,6 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/members/{id}/remove", post(remove_member))
         .route("/members/{id}/replace", post(replace_member))
         .route("/handoffs/{id}", post(decide_handoff))
-        .route("/memory/{id}", post(decide_memory))
         .route("/rooms/{code}/permissions", get(permissions))
         .route("/permissions/{id}", post(decide_permission))
         .route("/projects/{id}/permission-rules", get(permission_rules))
@@ -130,10 +125,10 @@ struct Say {
     text: String,
 }
 
-/// Ô nhắn của người dùng: không gọi `@vai` thì gửi cho thư ký, có thì gửi vào phòng.
+/// Ô nhắn của người dùng: đăng tin vào phòng.
 async fn say(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<Say>) -> ApiResult {
-    let (to, id) = h.user_message(&code, &s.text)?;
-    Ok(Json(json!({"to": to, "id": id})))
+    let id = h.post_user(&code, &s.text)?;
+    Ok(Json(json!({"id": id})))
 }
 
 #[derive(Deserialize)]
@@ -165,10 +160,6 @@ async fn set_pinned(
     Ok(Json(json!({"ok": true})))
 }
 
-async fn digests(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
-    Ok(Json(json!(h.digests(&code)?)))
-}
-
 #[derive(Deserialize)]
 struct Role {
     /// Tên vai; bỏ trống = Chỉ quan sát
@@ -195,15 +186,6 @@ async fn decide_handoff(
     Json(d): Json<Decision>,
 ) -> ApiResult {
     h.decide_handoff(id, d.approve)?;
-    Ok(Json(json!({"ok": true})))
-}
-
-async fn decide_memory(
-    State(h): State<Arc<Hub>>,
-    Path(id): Path<i64>,
-    Json(d): Json<Decision>,
-) -> ApiResult {
-    h.decide_memory(id, d.approve)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -249,10 +231,6 @@ async fn revoke_permission_rule(State(h): State<Arc<Hub>>, Path(id): Path<i64>) 
     Ok(Json(json!({})))
 }
 
-async fn ask(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<Say>) -> ApiResult {
-    Ok(Json(json!({"id": h.ask(&code, &s.text)?})))
-}
-
 async fn remove_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     h.remove_member(id)?;
     Ok(Json(json!({"ok": true})))
@@ -291,20 +269,6 @@ async fn link_pr(
     Json(l): Json<LinkPr>,
 ) -> ApiResult {
     Ok(Json(json!({"linked": h.link_pr_user(&code, &l.pr)?})))
-}
-
-#[derive(Deserialize)]
-struct OnOff {
-    on: bool,
-}
-
-async fn set_secretary(
-    State(h): State<Arc<Hub>>,
-    Path(code): Path<String>,
-    Json(o): Json<OnOff>,
-) -> ApiResult {
-    h.set_secretary(&code, o.on)?;
-    Ok(Json(json!({"ok": true})))
 }
 
 async fn files(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
@@ -380,10 +344,6 @@ async fn canvas_comment(
         c.role.as_deref(),
     )?;
     Ok(Json(json!({"id": id})))
-}
-
-async fn memo(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
-    Ok(Json(h.memo(&code)?))
 }
 
 #[derive(Deserialize)]

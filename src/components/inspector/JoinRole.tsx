@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { hub, type Member, type Role } from "../../lib/api";
+import { hub, isMasterRole, type Member, type Role } from "../../lib/api";
 
 /** Popup nhỏ khi một agent vừa vào phòng mà chưa có vai. */
-export default function JoinRole({ member, onDone }: { member: Member; onDone: () => void }) {
+export default function JoinRole({ member, hasMaster, onDone }: { member: Member; hasMaster: boolean; onDone: () => void }) {
   const [roles, setRoles] = useState<Role[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { hub.roles().then(setRoles).catch((e) => setError(String(e))); }, []);
@@ -22,7 +22,13 @@ export default function JoinRole({ member, onDone }: { member: Member; onDone: (
       <h2 id="jr" style={{ fontSize: 16 }}>{member.label} joined</h2>
       <p className="small muted" style={{ margin: 0 }}>Choose its role.</p>
       <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
-        {roles.map((r) => <button key={r.id} className="btn" style={{ background: "var(--sunk)" }} onClick={() => void pick(r.name)}>{r.name}</button>)}
+        {roles.map((r) => {
+          const taken = hasMaster && isMasterRole(r);
+          return (
+            <button key={r.id} className="btn" style={{ background: "var(--sunk)", opacity: taken ? 0.5 : 1 }} disabled={taken}
+              title={taken ? "This room already has a Master" : undefined} onClick={() => void pick(r.name)}>{r.name}</button>
+          );
+        })}
         <button className="btn" onClick={() => void pick(null)}>Observer</button>
         <span className="grow" />
         <button className="btn small" onClick={() => void hub.remove(member.id).then(onDone)}>Remove</button>

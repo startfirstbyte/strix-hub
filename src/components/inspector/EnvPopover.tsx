@@ -26,7 +26,6 @@ export default function EnvPopover(props: {
   onReload: () => Promise<void> | void;
   onClose: () => void;
   onMembers: () => void;
-  onMemo: () => void;
   onRoles: () => void;
 }) {
   const { env, code } = props;
@@ -73,12 +72,6 @@ export default function EnvPopover(props: {
     }
   }
 
-  async function toggleSecretary() {
-    if (!env) return;
-    await hub.setSecretary(code, !env.secretary);
-    await props.onReload();
-  }
-
   async function addPr() {
     if (!link.trim()) return;
     try {
@@ -119,19 +112,8 @@ export default function EnvPopover(props: {
             <button className="env-row btn" style={{ padding: 0, width: "100%" }} onClick={props.onRoles}>
               <span className="ic">{Icon.file()}</span><span className="grow" style={{ textAlign: "left" }}>Instructions</span>
             </button>
-            <button className="env-row btn" style={{ padding: 0, width: "100%" }} onClick={props.onMemo}>
-              <span className="ic">{Icon.file()}</span><span className="grow" style={{ textAlign: "left" }}>Memory</span>
-              <span className="small muted">{env.memory_items} notes</span>
-            </button>
-            <div className="env-row">
-              <span className="ic">{Icon.comment()}</span><label className="grow" htmlFor="sec">Secretary</label>
-              <button id="sec" role="switch" aria-checked={env.secretary} className="switch" onClick={() => void toggleSecretary()}
-                style={{ background: env.secretary ? "var(--accent)" : "var(--line)" }}>
-                <span style={{ left: env.secretary ? 21 : 3 }} />
-              </button>
-            </div>
             <div className="hr" />
-            <div className="env-row" title="Fixed part of each agent's context pack: summary, notes, memory, role instructions">
+            <div className="env-row" title="Fixed part of each agent's context pack: room goal, role instructions">
               <span className="grow">Context</span>
               <span className="small muted">{(env.context.used / 1000).toFixed(1)}k of {env.context.budget / 1000}k</span>
               <span className="bar"><span style={{ width: `${used}%` }} /></span>

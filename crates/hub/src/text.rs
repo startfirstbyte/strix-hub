@@ -33,7 +33,7 @@ pub fn mentions(s: &str) -> Vec<String> {
     out
 }
 
-/// So tên vai, bỏ qua hoa thường và khoảng trắng ("@ThưKý" khớp "Thư ký").
+/// So tên vai, bỏ qua hoa thường và khoảng trắng ("@KiểmThử" khớp "Kiểm thử").
 pub fn same_name(mention: &str, role: &str) -> bool {
     let norm = |x: &str| {
         x.chars()
@@ -51,16 +51,6 @@ pub fn fts_query(q: &str) -> String {
         .map(|w| format!("\"{w}\""))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-pub fn kind_vi(kind: &str) -> &str {
-    match kind {
-        "decision" => "quyết định",
-        "constraint" => "ràng buộc",
-        "question" => "câu hỏi",
-        "fact" => "sự thật",
-        other => other,
-    }
 }
 
 /// Một dòng gọn cho agent: `#12 Coder: DONE 1` hoặc `#13 Hub: ...`.
@@ -158,7 +148,7 @@ mod tests {
             mentions("@Coder làm, @Reviewer xem. email a@b.c"),
             vec!["Coder", "Reviewer"]
         );
-        assert!(same_name("ThưKý", "Thư ký"));
+        assert!(same_name("KiểmThử", "Kiểm thử"));
     }
 
     #[test]

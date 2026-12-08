@@ -37,6 +37,8 @@ export interface Member {
   writer: boolean;
   /** Phiên cửa sổ đã ngừng nghe vì lâu không có việc: đang ngủ, tin được giữ. */
   asleep: boolean;
+  /** Đang giữ vai Master: đầu mối nói chuyện với người dùng, mỗi phòng một người. */
+  master: boolean;
 }
 
 /** Máy thiếu RAM: Strix tạm dừng mở lượt mới tới khi RAM trống đạt `resume_percent`. */
@@ -71,6 +73,9 @@ export interface Role {
   instructions: string;
   edited: boolean;
 }
+
+/** Vai Master nhận diện bằng template, không bằng tên. */
+export const isMasterRole = (r: Role) => r.template === "master";
 
 export const EFFORTS: Record<Provider, { id: string; label: string }[]> = {
   claude: [
@@ -156,14 +161,6 @@ export interface PermissionRule {
   created_at: number;
 }
 
-export interface Digest {
-  id: number;
-  kind: "digest" | "answer";
-  question: string | null;
-  body: string;
-  created_at: number;
-}
-
 export interface Attachment {
   id: number;
   message_id: number | null;
@@ -222,8 +219,6 @@ export interface Env {
   members: EnvMember[];
   agents: number;
   agents_connected: number;
-  secretary: boolean;
-  memory_items: number;
   context: { used: number; budget: number };
   prs: Pr[];
   canvas_version: number;
@@ -242,11 +237,6 @@ export interface CanvasBoard {
 export interface Canvas {
   version: number;
   pages: { name: string; boards: CanvasBoard[] }[];
-}
-
-export interface Memo {
-  notes: { id: number; kind: string; text: string; resolved: boolean; created_at: number; by: string | null }[];
-  memory: { id: number; kind: string; text: string; status: string; created_at: number; room: string | null }[];
 }
 
 export interface SetupInfo {
@@ -273,14 +263,11 @@ export const hub = {
   messages: (code: string, after: number) =>
     call<Message[]>("GET", `/rooms/${enc(code)}/messages?after=${after}`),
   say: (code: string, text: string) =>
-    call<{ to: "ask" | "post"; id: number }>("POST", `/rooms/${enc(code)}/messages`, { text }),
-  digests: (code: string) => call<Digest[]>("GET", `/rooms/${enc(code)}/digests`),
-  memo: (code: string) => call<Memo>("GET", `/rooms/${enc(code)}/memo`),
+    call<{ id: number }>("POST", `/rooms/${enc(code)}/messages`, { text }),
   files: (code: string) => call<Attachment[]>("GET", `/rooms/${enc(code)}/files`),
   env: (code: string) => call<Env>("GET", `/rooms/${enc(code)}/env`),
   refreshEnv: (code: string) => call<Env>("POST", `/rooms/${enc(code)}/env/refresh`),
   linkPr: (code: string, pr: string) => call<{ linked: string }>("POST", `/rooms/${enc(code)}/prs`, { pr }),
-  setSecretary: (code: string, on: boolean) => call("POST", `/rooms/${enc(code)}/secretary`, { on }),
   canvas: (code: string) => call<Canvas>("GET", `/rooms/${enc(code)}/canvas`),
   canvasComment: (code: string, page: string, file: string, text: string, selector?: string) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/canvas/comments`, { page, file, text, selector }),
@@ -290,7 +277,6 @@ export const hub = {
   remove: (memberId: number) => call("POST", `/members/${memberId}/remove`),
   replace: (memberId: number) => call<{ invite_text: string }>("POST", `/members/${memberId}/replace`),
   decideHandoff: (id: number, approve: boolean) => call("POST", `/handoffs/${id}`, { approve }),
-  decideMemory: (id: number, approve: boolean) => call("POST", `/memory/${id}`, { approve }),
   permissions: (code: string) => call<PermissionRequest[]>("GET", `/rooms/${enc(code)}/permissions`),
   /** `rule`: các quy tắc đã chọn, mỗi dòng một cái; bỏ trống = dùng quy tắc đề xuất. */
   decidePermission: (id: number, decision: PermissionDecision, rule?: string, note?: string) =>
@@ -306,7 +292,8 @@ export const hub = {
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),
   /** Mở lại phiên cũ; agent nối từ cửa sổ nhận `rejoin_text` để dán vào cửa sổ. */
   resume: (memberId: number) => call<{ rejoin_text: string | null }>("POST", `/members/${memberId}/resume`),
-  roles: () => call<Role[]>("GET", "/roles"),
+  /** Master đứng đầu danh sách. */
+  roles: () => call<Role[]>("GET", "/roles").then((rs) => rs.sort((a, b) => Number(isMasterRole(b)) - Number(isMasterRole(a)))),
   createRole: (name: string, instructions: string) => call<{ id: number }>("POST", "/roles", { name, instructions }),
   roleLibrary: () => call<LibraryRole[]>("GET", "/roles/library"),
   addLibraryRole: (id: string) => call<{ id: number }>("POST", "/roles/library", { id }),
@@ -325,6 +312,7 @@ export function timeOf(ts: number): string {
 }
 
 export const ROLE_COLOR: Record<string, string> = {
+  Master: "var(--accent)",
   Architect: "var(--arch)",
   Coder: "var(--coder)",
   Reviewer: "var(--rev)",

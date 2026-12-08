@@ -83,10 +83,6 @@ export default function Connections() {
             <p className="small muted" style={{ marginTop: 12 }}>Or merge into <code>%USERPROFILE%\.gemini\config\mcp_config.json</code>, then restart Antigravity.</p>
             <Snippet text={info.antigravity_json} />
           </div>
-          <div>
-            <h2 style={{ fontSize: 18, marginBottom: 8 }}>Secretary</h2>
-            <p className="small muted">The secretary runs on Haiku through your Claude Code login. If Claude Code is installed and signed in, every new room has one; you can turn it off per room.</p>
-          </div>
           <p className="small muted">Data and token: <code>{info.data_dir}</code>. Do not share the token.</p>
         </>
       )}

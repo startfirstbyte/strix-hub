@@ -10,14 +10,15 @@ Phòng họp chạy trên máy bạn cho các phiên AI agent (Claude Code và A
 
 ## Tình trạng
 
-Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khiển bằng lệnh `strix` trong terminal, cộng trạng thái kết nối, thay phiên và thư ký. Đã có bản đầu của ứng dụng desktop (Tauri); chưa tự mở phiên agent.
+Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khiển bằng lệnh `strix` trong terminal, cộng trạng thái kết nối và thay phiên. Đã có bản đầu của ứng dụng desktop (Tauri); chưa tự mở phiên agent.
 
-Công cụ MCP cho agent: `hub_join`, `hub_wait`, `hub_read`, `hub_post`, `hub_handoff`, `hub_note`, `hub_status`, `hub_search`, `hub_remember`, `hub_forget`, `hub_members`, `hub_attach`.
-Chỉ thư ký dùng được: `hub_requests`, `hub_answer`, `hub_assign`, `hub_set_role`, `hub_digest`.
+Công cụ MCP cho agent: `hub_join`, `hub_wait`, `hub_read`, `hub_post`, `hub_handoff`, `hub_status`, `hub_search`, `hub_attach`, `hub_permission_request`.
 
-**Thư ký**: khi Hub tìm thấy lệnh `claude` (Claude Code đã đăng nhập), mỗi phòng mới có sẵn thư ký. Hub chạy thư ký bằng `claude -p --model haiku`, không công cụ dựng sẵn nào, chỉ các công cụ `hub_*`. Thư ký chạy khi bạn hỏi (`strix ask`), khi có người mất kết nối, và sau mỗi đợt tin mới (gom 20 giây); tối đa 2 lượt cùng lúc. Thư ký chỉ giao việc hoặc gán vai khi có số yêu cầu của bạn, và giao luôn vì yêu cầu đó là sự đồng ý của bạn. `strix say <mã> <nội dung>`: không gọi `@vai` thì tin đi tới thư ký, có `@vai` thì vào thẳng phòng. Tắt bằng `STRIX_SECRETARY=off`.
+**Master**: gán một agent vai Master (mỗi phòng một) rồi cứ nói chuyện với nó trong chat: nó tự trả lời, giao việc lớn cho vai khác bằng `@Vai` và tổng hợp lại. Agent do Strix mở không cần gọi `hub_post` để trả lời: câu trả lời cuối của mỗi lượt tự hiện trong phòng. Agent bạn mời vào từ cửa sổ thì trả lời bằng `hub_post`.
 
-**File, canvas, nhánh và PR**: agent gửi file bằng `hub_attach` (file ngoài dự án được chép vào `.strix/files/`); `strix files <mã>` liệt kê. Thiết kế là file HTML trong `canvas/<page>/` của dự án; `strix canvas <mã>` liệt kê page và artboard. Hub đọc nhánh git của dự án và của từng agent mỗi 10 giây khi phòng hoạt động, và đọc PR bằng `gh` (dùng tài khoản bạn đã đăng nhập): PR mở từ nhánh của phòng, PR agent nhắc trong tin, hoặc PR bạn gắn bằng `strix pr <mã> <số|link>`. CI lỗi hay qua, được duyệt, conflict, merge thành một dòng sự kiện trong phòng. `strix env <mã> [--refresh]` in thư mục, nhánh, agent, bối cảnh và PR. `strix secretary <mã> on|off` bật tắt thư ký của riêng phòng.
+`strix say <mã> <nội dung>` đăng tin vào phòng: gọi `@vai` thì chỉ đánh thức vai đó, không gọi ai thì đánh thức Master (phòng chưa có Master thì mọi thành viên có vai).
+
+**File, canvas, nhánh và PR**: agent gửi file bằng `hub_attach` (file ngoài dự án được chép vào `.strix/files/`); `strix files <mã>` liệt kê. Thiết kế là file HTML trong `canvas/<page>/` của dự án; `strix canvas <mã>` liệt kê page và artboard. Hub đọc nhánh git của dự án và của từng agent mỗi 10 giây khi phòng hoạt động, và đọc PR bằng `gh` (dùng tài khoản bạn đã đăng nhập): PR mở từ nhánh của phòng, PR agent nhắc trong tin, hoặc PR bạn gắn bằng `strix pr <mã> <số|link>`. CI lỗi hay qua, được duyệt, conflict, merge thành một dòng sự kiện trong phòng. `strix env <mã> [--refresh]` in thư mục, nhánh, agent, bối cảnh và PR.
 
 **Mất kết nối**: phiên nghe quá 2 phút không gọi Hub bị đánh dấu mất kết nối; gọi lại thì tự trở lại. `strix replace <id>` in lời mời thay phiên (phiên mới nhận vai và quyền ghi file), `strix remove <id>` cho rời phòng.
 
@@ -60,13 +61,6 @@ Hub nhận ra agent bằng `member_key` mà `hub_join` trả về (mỗi công c
 
    Đề xuất giao việc: `strix show <mã>` rồi `strix approve <id>`.
 
-6. Nhờ thư ký:
-
-   ```
-   strix ask <mã> "Tóm tắt giúp mình, rồi giao Tester viết test cho phần vừa xong"
-   strix digest <mã>
-   ```
-
 ## Cấu trúc
 
 ```
@@ -76,10 +70,9 @@ crates/hub/
   src/mcp.rs             công cụ MCP cho agent
   src/api.rs             API quản lý cho người dùng (/api)
   src/auth.rs            token cục bộ, chặn request từ trình duyệt
-  src/runner.rs          chạy thư ký bằng claude -p, kiểm tra mất kết nối
+  src/runner.rs          tìm lệnh claude, cấu hình MCP, kiểm tra mất kết nối
   src/main.rs            lệnh strix
   tests/e2e.rs           hai agent nối qua MCP thật
-  tests/runner.rs        bộ chạy thư ký với lệnh claude giả
 docs/decisions.md        các quyết định đã chốt
 src/                    giao diện React (Tauri)
 src-tauri/              ứng dụng desktop: chạy Hub trong app, lệnh api, giao thức strixcanvas

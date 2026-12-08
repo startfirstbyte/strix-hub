@@ -4,7 +4,6 @@ pub mod agents;
 pub mod api;
 pub mod auth;
 pub mod claude_mcp;
-pub mod context;
 pub mod db;
 pub mod files;
 pub mod git;
@@ -127,9 +126,10 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
     let conn = db::open(&data_dir.join("strix.db"))?;
     let base = format!("http://127.0.0.1:{port}");
     let hub = Arc::new(Hub::new(conn, base));
-    start_background(&hub, &data_dir, port, &token, &ct)?;
+    // Giữ cổng trước: nếu đã có Hub khác thì dừng ở đây, không đụng agent nó đang chạy.
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    start_background(&hub, &data_dir, port, &token, &ct)?;
     tracing::info!("Strix đang chạy ở http://{addr}");
     axum::serve(listener, app(hub, &token, ct.clone()))
         .with_graceful_shutdown(async move { ct.cancelled_owned().await })
@@ -137,7 +137,7 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
     Ok(())
 }
 
-/// Bật kiểm tra kết nối, theo dõi git/PR/canvas, và thư ký (nếu tìm thấy lệnh `claude`, và `STRIX_SECRETARY` khác `off`).
+/// Bật kiểm tra kết nối, theo dõi git/PR/canvas, và vòng chạy agent do Strix mở.
 fn start_background(
     hub: &Arc<Hub>,
     data_dir: &std::path::Path,
@@ -145,8 +145,6 @@ fn start_background(
     token: &str,
     ct: &CancellationToken,
 ) -> Result<()> {
-    // Trí nhớ dự án có thể đã đổi trước khi Hub biết ghi `.strix/context.md`.
-    hub.sync_all_project_contexts();
     // Đặt trước các vòng chạy: thiếu RAM thì chúng không mở lượt mới.
     hub.guard_memory(memguard::MemoryGuard::from_env());
     tokio::spawn(runner::presence_loop(hub.clone(), ct.clone()));
@@ -155,8 +153,13 @@ fn start_background(
         watch::Tools::find(),
         ct.clone(),
     ));
+    // Lượt bị cắt ngang lần chạy trước: đưa agent về chờ trước khi vòng agent chạy.
+    if let Err(e) = hub.reset_interrupted_turns() {
+        tracing::warn!("không đặt lại được lượt dở dang: {e}");
+    }
     // Agent do Strix tự mở: chạy được khi có claude hoặc agy trên máy.
-    let claude_mcp = data_dir.join("agent-mcp.json");
+    remove_old_mcp_configs(data_dir);
+    let claude_mcp = data_dir.join("claude-mcp.json");
     runner::write_mcp_config(&claude_mcp, port, token)?;
     if agents::find_agy().is_some()
         && let Some(home) = dirs::home_dir()
@@ -176,33 +179,62 @@ fn start_background(
         },
         ct.clone(),
     ));
-    if std::env::var("STRIX_SECRETARY").is_ok_and(|v| v == "off") {
-        tracing::info!("thư ký đang tắt (STRIX_SECRETARY=off)");
-        return Ok(());
-    }
-    let Some(program) = runner::find_claude() else {
-        tracing::warn!(
-            "không tìm thấy lệnh claude; thư ký tắt. Cài Claude Code và đăng nhập để bật thư ký."
-        );
-        return Ok(());
-    };
-    let mcp_config = data_dir.join("secretary-mcp.json");
-    runner::write_mcp_config(&mcp_config, port, token)?;
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    hub.enable_secretary(tx);
-    tracing::info!("thư ký chạy bằng {} --model haiku", program.display());
-    tokio::spawn(runner::run_loop(
-        hub.clone(),
-        runner::EngineConfig::new(program, mcp_config),
-        rx,
-        ct.clone(),
-    ));
     Ok(())
+}
+
+/// Cấu hình MCP của bản cũ còn chứa token: xoá khỏi thư mục dữ liệu.
+fn remove_old_mcp_configs(data_dir: &std::path::Path) {
+    for name in ["secretary-mcp.json", "agent-mcp.json"] {
+        let path = data_dir.join(name);
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("không xoá được {} (file có token): {e}", path.display());
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cổng đã có Hub khác: dừng ngay, agent đang chạy lượt của Hub kia giữ nguyên.
+    #[tokio::test]
+    async fn busy_port_leaves_running_agents_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("strix.db");
+        let first = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+        let room = first
+            .create_room("", "việc", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        first
+            .launch_agent(&room.code, agents::Provider::Claude, "Coder", None, None)
+            .unwrap();
+        first
+            .conn()
+            .execute("UPDATE members SET status = 'working'", [])
+            .unwrap();
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = busy.local_addr().unwrap().port();
+        let second = serve(dir.path().to_path_buf(), port, CancellationToken::new()).await;
+        assert!(second.is_err());
+        assert_eq!(first.members(&room.code).unwrap()[0].status, "working");
+    }
+
+    #[test]
+    fn old_mcp_configs_with_tokens_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["secretary-mcp.json", "agent-mcp.json", "claude-mcp.json"];
+        for name in names {
+            std::fs::write(dir.path().join(name), "token").unwrap();
+        }
+        remove_old_mcp_configs(dir.path());
+        remove_old_mcp_configs(dir.path());
+        assert_eq!(
+            names.map(|n| dir.path().join(n).exists()),
+            [false, false, true]
+        );
+    }
 
     #[test]
     fn connect_snippets_builds_commands_and_valid_json() {
