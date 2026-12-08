@@ -80,8 +80,14 @@ async fn launched_agents_run_when_woken() {
         )
         .unwrap();
     assert!(
-        hub.launch_agent(&room.code, Provider::Antigravity, "Designer", None, Some("ultra"))
-            .is_err()
+        hub.launch_agent(
+            &room.code,
+            Provider::Antigravity,
+            "Designer",
+            None,
+            Some("ultra")
+        )
+        .is_err()
     );
 
     let ct = CancellationToken::new();
@@ -122,7 +128,7 @@ async fn launched_agents_run_when_woken() {
 
     let aseen = std::fs::read_to_string(&alog).unwrap();
     for want in [
-        "--output-format\njson",
+        "--output-format\nstream-json",
         "--mode\naccept-edits",
         "--print-timeout\n30s",
         "--model\npro",
@@ -282,7 +288,7 @@ async fn antigravity_agents_run_through_agy() {
     wait_for(|| hub.agent_job(id).unwrap().unwrap().session.as_deref() == Some("conv-7")).await;
     let seen = std::fs::read_to_string(&log).unwrap();
     for want in [
-        "--output-format\njson",
+        "--output-format\nstream-json",
         "--mode\naccept-edits",
         "--dangerously-skip-permissions",
         "--model\ngemini-3.5-pro",

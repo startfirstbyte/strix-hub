@@ -63,6 +63,8 @@ pub struct Hub {
     pub(crate) answered_in_turn: Mutex<std::collections::HashSet<i64>>,
     /// Canh RAM trống: thiếu thì không mở lượt mới (xem `memguard.rs`).
     pub(crate) memory: Mutex<crate::memguard::MemoryGuard>,
+    /// Việc đang làm của các lượt đang chạy (xem `activity.rs`), không ghi DB.
+    pub(crate) activity: Mutex<HashMap<i64, crate::activity::TurnActivity>>,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +111,8 @@ pub struct MessageView {
     pub body: String,
     pub reply_to: Option<i64>,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::files::AttachmentView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +135,8 @@ pub struct MemberView {
     pub asleep: bool,
     /// Đang giữ vai Master.
     pub master: bool,
+    /// Việc đang làm trong lượt; chỉ có khi agent Strix mở đang `working`.
+    pub activity: Option<crate::activity::Activity>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -166,6 +172,7 @@ impl Hub {
             prompt_waiters: Mutex::new(HashMap::new()),
             answered_in_turn: Mutex::new(Default::default()),
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
+            activity: Mutex::new(HashMap::new()),
         }
     }
 
@@ -297,7 +304,7 @@ impl Hub {
             "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error, r.writer_member_id IS m.id, m.slept_at IS NOT NULL, ro.template_id IS ?2 FROM members m JOIN rooms r ON r.id = m.room_id
              LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
         )?;
-        let rows = stmt
+        let mut rows: Vec<MemberView> = stmt
             .query_map(params![code, MASTER_TEMPLATE], |r| {
                 Ok(MemberView {
                     id: r.get(0)?,
@@ -313,9 +320,13 @@ impl Hub {
                     writer: r.get(10)?,
                     asleep: r.get(11)?,
                     master: r.get(12)?,
+                    activity: None,
                 })
             })?
             .collect::<Result<_, _>>()?;
+        for m in rows.iter_mut().filter(|m| m.status == "working") {
+            m.activity = self.activity_view(m.id);
+        }
         Ok(rows)
     }
 
@@ -512,6 +523,51 @@ impl Hub {
             let conn = self.conn();
             let rid = room_id(&conn, code)?;
             post_inner(&conn, rid, None, "chat", body, None)?
+        };
+        self.wake(&woken);
+        Ok(id)
+    }
+
+    pub fn post_user_with_attachments(
+        &self,
+        code: &str,
+        body: &str,
+        attachment_ids: &[i64],
+    ) -> Result<i64> {
+        if attachment_ids.is_empty() {
+            if body.trim().is_empty() {
+                bail!("tin nhắn trống");
+            }
+            return self.post_user(code, body);
+        }
+        let mut unique_ids = Vec::with_capacity(attachment_ids.len());
+        for &id in attachment_ids {
+            if !unique_ids.contains(&id) {
+                unique_ids.push(id);
+            }
+        }
+        let (id, woken) = {
+            let conn = self.conn();
+            let rid = room_id(&conn, code)?;
+            for &aid in &unique_ids {
+                let valid: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM attachments WHERE id = ?1 AND room_id = ?2 AND member_id IS NULL AND message_id IS NULL)",
+                        params![aid, rid],
+                        |r| r.get(0),
+                    )?;
+                if !valid {
+                    bail!("file đính kèm #{aid} không hợp lệ hoặc đã được gửi");
+                }
+            }
+            let (msg_id, woken) = post_inner(&conn, rid, None, "chat", body, None)?;
+            for &aid in &unique_ids {
+                conn.execute(
+                    "UPDATE attachments SET message_id = ?1 WHERE id = ?2 AND room_id = ?3",
+                    params![msg_id, aid, rid],
+                )?;
+            }
+            (msg_id, woken)
         };
         self.wake(&woken);
         Ok(id)
@@ -1086,7 +1142,7 @@ fn load_messages(
          FROM messages m LEFT JOIN members mb ON mb.id = m.member_id
          WHERE m.room_id = ?1 AND m.id > ?2 AND (?3 IS NULL OR m.member_id IS NULL OR m.member_id != ?3) ORDER BY m.id",
     )?;
-    let rows = stmt
+    let mut rows: Vec<MessageView> = stmt
         .query_map(params![room_id, after, exclude_member], |r| {
             Ok(MessageView {
                 id: r.get(0)?,
@@ -1096,9 +1152,42 @@ fn load_messages(
                 body: r.get(4)?,
                 reply_to: r.get(5)?,
                 created_at: r.get(6)?,
+                attachments: vec![],
             })
         })?
         .collect::<Result<_, _>>()?;
+    if let (Some(first), Some(last)) = (rows.first().map(|m| m.id), rows.last().map(|m| m.id)) {
+        let mut att_stmt = conn.prepare(
+            "SELECT a.id, a.message_id, m.label, a.path, a.name, a.mime, a.bytes, a.note, a.created_at
+             FROM attachments a LEFT JOIN members m ON m.id = a.member_id
+             WHERE a.room_id = ?1 AND a.message_id BETWEEN ?2 AND ?3 ORDER BY a.id ASC",
+        )?;
+        let mut by_msg: HashMap<i64, Vec<crate::files::AttachmentView>> = HashMap::new();
+        let atts = att_stmt.query_map(params![room_id, first, last], |r| {
+            Ok(crate::files::AttachmentView {
+                id: r.get(0)?,
+                message_id: r.get(1)?,
+                from: r.get(2)?,
+                path: r.get(3)?,
+                name: r.get(4)?,
+                mime: r.get(5)?,
+                bytes: r.get(6)?,
+                note: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        })?;
+        for att in atts {
+            let att = att?;
+            if let Some(mid) = att.message_id {
+                by_msg.entry(mid).or_default().push(att);
+            }
+        }
+        for msg in &mut rows {
+            if let Some(list) = by_msg.remove(&msg.id) {
+                msg.attachments = list;
+            }
+        }
+    }
     Ok(rows)
 }
 

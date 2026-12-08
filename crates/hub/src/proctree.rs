@@ -98,16 +98,34 @@ pub struct Finished {
     pub memory_note: Option<String>,
 }
 
-/// Đọc tới hết ống, dồn vào `buf`. Bị bỏ giữa chừng thì phần đã đọc vẫn còn.
-async fn drain(pipe: Option<impl AsyncRead + Unpin>, buf: &mut Vec<u8>) {
+/// Đọc tới hết ống, dồn vào `buf`. Bị bỏ giữa chừng thì phần đã đọc vẫn còn. Mỗi dòng
+/// được đưa cho `on_line` (không kèm `\n`) ngay khi đọc xong; dòng cuối không có `\n` thì
+/// đưa khi ống đóng.
+async fn drain(
+    pipe: Option<impl AsyncRead + Unpin>,
+    buf: &mut Vec<u8>,
+    mut on_line: impl FnMut(&[u8]),
+) {
     let Some(mut pipe) = pipe else {
         return;
     };
+    // Đầu dòng đang đọc dở, và chỗ đã tìm `\n` tới.
+    let (mut start, mut scanned) = (buf.len(), buf.len());
     loop {
         buf.reserve(8 * 1024);
         if !matches!(pipe.read_buf(buf).await, Ok(n) if n > 0) {
-            return;
+            break;
         }
+        while let Some(i) = buf[scanned..].iter().position(|b| *b == b'\n') {
+            let end = scanned + i;
+            on_line(&buf[start..end]);
+            start = end + 1;
+            scanned = start;
+        }
+        scanned = buf.len();
+    }
+    if start < buf.len() {
+        on_line(&buf[start..]);
     }
 }
 
@@ -120,10 +138,22 @@ async fn drain(pipe: Option<impl AsyncRead + Unpin>, buf: &mut Vec<u8>) {
 /// Quá giờ hoặc bỏ future này giữa chừng thì `tree` bị bỏ theo (cần `kill_on_drop` để
 /// tiến trình chính cũng tắt khi không có job).
 pub async fn wait(
+    child: Child,
+    tree: ProcessTree,
+    input: Vec<u8>,
+    timeout: Duration,
+) -> std::io::Result<Finished> {
+    wait_lines(child, tree, input, timeout, |_| {}).await
+}
+
+/// Như [`wait`], thêm `on_line` được gọi cho từng dòng stdout ngay khi đọc được. Stdout vẫn
+/// được gom đủ trong kết quả. `on_line` phải nhanh: nó chạy xen với việc đọc ống.
+pub async fn wait_lines(
     mut child: Child,
     mut tree: ProcessTree,
     input: Vec<u8>,
     timeout: Duration,
+    on_line: impl FnMut(&[u8]),
 ) -> std::io::Result<Finished> {
     let deadline = Instant::now() + timeout;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
@@ -135,7 +165,11 @@ pub async fn wait(
                 let _ = stdin.write_all(&input).await;
             }
         };
-        tokio::join!(feed, drain(stdout, &mut out), drain(stderr, &mut err));
+        tokio::join!(
+            feed,
+            drain(stdout, &mut out, on_line),
+            drain(stderr, &mut err, |_| {})
+        );
     });
     let mut closed = false;
     let status = tokio::time::timeout_at(deadline, async {
@@ -410,6 +444,19 @@ mod tests {
         assert_eq!(parse_mem_limit(Some("OFF")), None);
         assert_eq!(parse_mem_limit(Some("0")), None);
         assert_eq!(parse_mem_limit(Some("8GB")), Some(DEFAULT_MEM_LIMIT_MB));
+    }
+
+    #[tokio::test]
+    async fn drain_reports_each_line_and_keeps_everything() {
+        // Hai mảnh: dòng thứ hai bị cắt giữa hai lần đọc, dòng cuối không có `\n`.
+        let pipe = AsyncReadExt::chain(&b"mot\nha"[..], &b"i\n\nba"[..]);
+        let (mut buf, mut lines) = (Vec::new(), Vec::new());
+        drain(Some(pipe), &mut buf, |l| {
+            lines.push(String::from_utf8_lossy(l).into_owned())
+        })
+        .await;
+        assert_eq!(lines, ["mot", "hai", "", "ba"]);
+        assert_eq!(buf, b"mot\nhai\n\nba");
     }
 
     #[cfg(windows)]

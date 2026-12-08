@@ -64,7 +64,17 @@ pub fn format_message(m: &MessageView) -> String {
         .reply_to
         .map(|r| format!(" (trả lời #{r})"))
         .unwrap_or_default();
-    format!("#{} {who}{reply}: {}", m.id, m.body)
+    let files = if !m.attachments.is_empty() && !m.body.starts_with("FILE ") {
+        let paths: Vec<&str> = m.attachments.iter().map(|a| a.path.as_str()).collect();
+        if m.body.trim().is_empty() {
+            format!("[Đính kèm: {}]", paths.join(", "))
+        } else {
+            format!(" [Đính kèm: {}]", paths.join(", "))
+        }
+    } else {
+        String::new()
+    };
+    format!("#{} {who}{reply}: {}{files}", m.id, m.body)
 }
 
 /// Tên phòng lấy từ việc cần làm: dòng đầu, tối đa 8 từ và 48 ký tự.
@@ -176,5 +186,43 @@ mod tests {
         let refs = pr_refs("DONE PR #12 https://github.com/a/b/pull/14, xem pr#12 và SPR #9");
         assert_eq!(refs, vec![(Some("a/b".to_string()), 14), (None, 12)]);
         assert!(pr_refs("không có gì #5").is_empty());
+    }
+
+    #[test]
+    fn formats_user_attachments_for_agents() {
+        let att = crate::files::AttachmentView {
+            id: 1,
+            message_id: Some(7),
+            from: None,
+            path: ".strix/files/shot.png".into(),
+            name: "shot.png".into(),
+            mime: "image/png".into(),
+            bytes: 123,
+            note: None,
+            created_at: 0,
+        };
+        let with_text = MessageView {
+            id: 7,
+            kind: "chat".into(),
+            from: "Bạn".into(),
+            role: None,
+            body: "Xem ảnh".into(),
+            reply_to: None,
+            created_at: 0,
+            attachments: vec![att.clone()],
+        };
+        assert_eq!(
+            format_message(&with_text),
+            "#7 Người dùng: Xem ảnh [Đính kèm: .strix/files/shot.png]"
+        );
+        let only_file = MessageView {
+            body: String::new(),
+            attachments: vec![att],
+            ..with_text
+        };
+        assert_eq!(
+            format_message(&only_file),
+            "#7 Người dùng: [Đính kèm: .strix/files/shot.png]"
+        );
     }
 }
