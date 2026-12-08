@@ -22,6 +22,9 @@ const MAX_SCALE = 4;
 const ZOOM_STEP = 1.25;
 /** Chừa chỗ cho thanh công cụ nổi ở đáy khi fit. */
 const FIT_BOTTOM = 64;
+/** Vùng canvas hẹp tới mức này thì cụm zoom nằm trên thanh công cụ (xem styles.css), phải chừa cả hai. */
+const ZOOM_STACK_WIDTH = 680;
+const FIT_BOTTOM_STACKED = 128;
 
 /** Giới hạn chiều cao tự đo, tránh nội dung dùng đơn vị vh làm iframe phình mãi. */
 const MAX_AUTO_H = 4000;
@@ -75,7 +78,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
     const layer = boardsRef.current;
     if (!area || !layer) return;
     const aw = area.clientWidth;
-    const ah = area.clientHeight - FIT_BOTTOM;
+    const ah = area.clientHeight - (aw <= ZOOM_STACK_WIDTH ? FIT_BOTTOM_STACKED : FIT_BOTTOM);
     const bw = layer.offsetWidth;
     const bh = layer.offsetHeight;
     if (aw <= 0 || ah <= 0 || !bw || !bh) return;
