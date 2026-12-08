@@ -316,19 +316,39 @@ async fn delete_file(
 /// Header cho nội dung do agent viết: không cho chạy cùng origin, không đoán loại.
 pub const SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:";
 
+/// Header chỉ nhận ASCII (tên có dấu làm cả phản hồi thành lỗi 500): `filename` thay ký tự
+/// lạ bằng `_`, `filename*` (RFC 6266) giữ tên thật dạng UTF-8 mã phần trăm.
+fn content_disposition(name: &str) -> String {
+    let ascii: String = name
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' => '_',
+            ' '..='~' => c,
+            _ => '_',
+        })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("inline; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
 async fn file_content(
     State(h): State<Arc<Hub>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
     let (name, mime, bytes) = h.attachment_content(id)?;
-    let disposition = format!(
-        "inline; filename=\"{}\"",
-        name.replace(['"', '\\', '\r', '\n'], "_")
-    );
     Ok((
         [
             (header::CONTENT_TYPE, mime),
-            (header::CONTENT_DISPOSITION, disposition),
+            (header::CONTENT_DISPOSITION, content_disposition(&name)),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
             (header::CONTENT_SECURITY_POLICY, SANDBOX_CSP.into()),
         ],
@@ -549,6 +569,41 @@ mod tests {
         let last = msgs.as_array().unwrap().last().unwrap();
         assert_eq!(last["body"], "Kèm ảnh");
         assert_eq!(last["attachments"][0]["name"], "image.png");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn file_content_serves_non_ascii_names() {
+        let proj = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777"));
+        let room = hub
+            .create_room("", "tên file", Some(proj.path().to_str().unwrap()), "review")
+            .unwrap();
+        let files: Vec<(i64, String)> = ["Ảnh.png", "báo cáo.txt", "画像.png", "a\u{202f}b.png"]
+            .iter()
+            .map(|n| {
+                let v = hub.upload_user_file(&room.code, n, None, b"noi dung").unwrap();
+                (v.id, v.name)
+            })
+            .collect();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+        tokio::task::spawn_blocking(move || {
+            for (id, name) in files {
+                let mut r = ureq::get(&format!("http://{addr}/files/{id}"))
+                    .call()
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let disposition = r.headers()["content-disposition"].to_str().unwrap().to_string();
+                assert!(disposition.contains("filename*=UTF-8''"), "{name}: {disposition}");
+                assert_eq!(r.body_mut().read_to_vec().unwrap(), b"noi dung", "{name}");
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            content_disposition("báo \"cáo\".txt"),
+            "inline; filename=\"b_o _c_o_.txt\"; filename*=UTF-8''b%C3%A1o%20%22c%C3%A1o%22.txt"
+        );
     }
 }
 
