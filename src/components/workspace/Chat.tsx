@@ -40,6 +40,11 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+/** Ảnh do clipboard tự sinh (ảnh chụp màn hình, bản vẽ lại vùng chữ đã chép), không phải file thật. */
+function isClipboardRender(file: File): boolean {
+  return file.type.startsWith("image/") && ["", "image.png", "blob"].includes(file.name?.trim() ?? "");
+}
+
 function normalizePastedName(file: File, index: number): string {
   const raw = file.name?.trim();
   if (raw && raw !== "image.png" && raw !== "blob") return raw;
@@ -356,14 +361,16 @@ export default function Chat(props: {
   const dragDepth = useRef(0);
   const pendingRef = useRef<PendingFile[]>([]);
   pendingRef.current = pending;
-  // Theo localId, không chờ React vẽ lại: bản đã tải lên, và chip người dùng đã bỏ.
+  // Theo localId, không chờ React vẽ lại: bản đã tải lên mà chưa gửi, và chip người dùng đã bỏ.
   const uploadedIds = useRef(new Map<string, number>());
   const removedIds = useRef(new Set<string>());
+  const mounted = useRef(true);
 
   // Đổi phòng mà Chat không bị dựng lại: lấy nháp của phòng mới và dọn file đang chờ cũ.
   const draftFor = useRef(code);
   useEffect(() => {
     if (draftFor.current === code) return;
+    discardAll(draftFor.current);
     draftFor.current = code;
     setText(loadDraft(code));
     setPending((old) => {
@@ -375,8 +382,18 @@ export default function Chat(props: {
     dragDepth.current = 0;
   }, [code]);
 
-  useEffect(() => () => {
-    pendingRef.current.forEach((p) => { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+  // Rời phòng (Room có `key={code}` nên Chat bị tháo): bỏ luôn các file chưa gửi.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // StrictMode và Fast Refresh chạy lại effect ngay sau cleanup: chỉ dọn khi đã tháo thật.
+      queueMicrotask(() => {
+        if (mounted.current) return;
+        pendingRef.current.forEach((p) => { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+        discardAll(draftFor.current);
+      });
+    };
   }, []);
 
   const latest = useRef(text);
@@ -392,17 +409,21 @@ export default function Chat(props: {
     hub.deleteFile(roomCode, id).then(props.onChanged).catch(() => {});
   }
 
+  function discardAll(roomCode: string) {
+    uploadedIds.current.forEach((id) => discardUpload(roomCode, id));
+    uploadedIds.current.clear();
+  }
+
   async function uploadItem(item: PendingFile, roomCode: string) {
     try {
       const b64 = await fileToBase64(item.file);
       const uploaded = await hub.uploadFile(roomCode, item.name, item.mime, b64);
-      // Bị bỏ trong lúc đang tải: xoá luôn bản vừa lưu.
-      if (removedIds.current.has(item.localId)) {
+      // Chip bị bỏ, hoặc đã rời phòng, trong lúc đang tải: xoá luôn bản vừa lưu.
+      if (removedIds.current.has(item.localId) || !mounted.current || draftFor.current !== roomCode) {
         discardUpload(roomCode, uploaded.id);
         return;
       }
       uploadedIds.current.set(item.localId, uploaded.id);
-      if (draftFor.current !== roomCode) return;
       setPending((list) => list.map((p) => (p.localId === item.localId
         ? { ...p, status: "ready", attachment: uploaded, error: undefined }
         : p)));
@@ -477,9 +498,12 @@ export default function Chat(props: {
     if (!files.length && dt.files?.length) {
       files.push(...Array.from(dt.files));
     }
-    if (!files.length) return;
-    if (!dt.getData("text/plain")) e.preventDefault();
-    addFiles(files, true);
+    // Chép từ Word/Excel có cả chữ lẫn ảnh vẽ lại vùng chữ: chỉ dán chữ.
+    const hasText = !!dt.getData("text/plain");
+    const attach = hasText ? files.filter((f) => !isClipboardRender(f)) : files;
+    if (!attach.length) return;
+    if (!hasText) e.preventDefault();
+    addFiles(attach, true);
   }
 
   function hasFilesTransfer(e: DragEvent<HTMLDivElement>): boolean {
@@ -579,6 +603,8 @@ export default function Chat(props: {
     const room = code;
     const sentIds = readyFiles.map((p) => p.attachment!.id);
     const sentLocalIds = new Set(readyFiles.map((p) => p.localId));
+    // Đang gửi thì không còn là "chưa gửi": rời phòng lúc này không được xoá chúng.
+    sentLocalIds.forEach((id) => uploadedIds.current.delete(id));
     try {
       await hub.say(room, t, sentIds);
       // Chỉ xóa nháp nếu người dùng chưa gõ thêm trong lúc đang gửi.
@@ -595,6 +621,11 @@ export default function Chat(props: {
       stick.current = true;
       props.onChanged();
     } catch (e) {
+      // Gửi hỏng: chip còn đó thì lại là chưa gửi, đã rời phòng thì xoá.
+      readyFiles.forEach((p) => {
+        if (mounted.current && draftFor.current === room) uploadedIds.current.set(p.localId, p.attachment!.id);
+        else discardUpload(room, p.attachment!.id);
+      });
       setError(String(e));
     } finally {
       setSending(false);

@@ -120,7 +120,7 @@ Cột "Bản" cho biết phần đó đã có trong code chưa: **có** là đã
 
 | Quyết định | Bản |
 |---|---|
-| Người dùng đính kèm file ở ô chat (chọn file, kéo thả, dán ảnh), tối đa 25 MB mỗi file; file lưu trong `.strix/files/` của dự án, hiện ngay trên tin nhắn và agent nhận được đường dẫn. Bỏ chip trước khi gửi (kể cả lúc đang tải) thì Hub xoá bản ghi (`DELETE /api/rooms/{code}/files/{id}`) và xoá file nếu không bản ghi nào khác của dự án dùng. Chuyển phòng hay đóng app khi còn chip chưa gửi thì file vẫn nằm lại | có (chưa thử trong app) |
+| Người dùng đính kèm file ở ô chat (chọn file, kéo thả, dán ảnh), tối đa 25 MB mỗi file; file lưu trong `.strix/files/` của dự án, hiện ngay trên tin nhắn và agent nhận được đường dẫn. Bỏ chip trước khi gửi (kể cả lúc đang tải) hoặc rời phòng khi còn chip thì Hub xoá bản ghi (`DELETE /api/rooms/{code}/files/{id}`) và xoá file nếu nó còn đúng nội dung đã tải lên và không bản ghi nào khác trỏ tới. Mỗi lần tải lên tạo một file mới (không dùng lại file trùng tên và nội dung) nên không xoá nhầm file có từ trước. Đóng app khi còn chip chưa gửi thì file vẫn nằm lại. Dán từ Word/Excel (có chữ kèm ảnh vẽ lại) chỉ dán chữ | có (chưa thử trong app) |
 | Agent gửi file bằng `hub_attach(path, note)`: Hub ghi một tin `FILE <đường dẫn>` kèm bản ghi trong bảng `attachments` (tên, loại, cỡ, sha256) | có |
 | File trong thư mục dự án được giữ nguyên chỗ, chỉ lưu đường dẫn tương đối. File ngoài thư mục dự án (ví dụ ảnh Gemini sinh ra) được chép vào `.strix/files/` trong dự án | có |
 | Hub ghi `.strix/.gitignore` để file chép vào không lọt vào git; không sửa `.gitignore` của dự án | có |
