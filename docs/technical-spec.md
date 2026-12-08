@@ -159,7 +159,6 @@ Chưa kiểm chứng:
 
 Chưa làm:
 - Hub tự ghi cấu hình MCP cho Claude Code, hiện chỉ in lệnh (#27).
-- Thư ký bằng Gemini hoặc API key (#24).
 - Ký số bộ cài (#29).
 - Chế độ Tự động chưa ép danh sách thao tác nguy hiểm của Strix.
 - Đọc `denied_actions` trong kết quả của `agy`.
