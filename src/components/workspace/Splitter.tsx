@@ -74,14 +74,18 @@ export default function Splitter({ onResize }: { onResize: (width: number) => vo
         // Chưa đổi gì trên màn hình (kể cả kéo vào giới hạn) thì giữ nguyên số đã nhớ.
         if (d.last === null && next === d.width) return;
         d.last = next;
-        onResize(next);
+        // Đang kéo thì chỉ đổi thẳng khung chat, khỏi vẽ lại cả phòng mỗi lần chuột nhích.
+        (e.currentTarget.previousElementSibling as HTMLElement).style.flexBasis = `${next}px`;
       }}
       // Chạy sau cả pointerup lẫn pointercancel.
       onLostPointerCapture={() => {
         const d = drag.current;
         drag.current = null;
         document.body.classList.remove("resizing");
-        if (d && d.last !== null) saveWidth(d.last);
+        if (d && d.last !== null) {
+          saveWidth(d.last);
+          onResize(d.last);
+        }
       }}
       onDoubleClick={() => {
         saveWidth(null);
