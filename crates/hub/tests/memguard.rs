@@ -1,4 +1,4 @@
-//! Canh RAM (#22) trên hai vòng chạy thật, với số đo RAM giả. Không mở CLI nào: lượt
+//! Canh RAM (#22) trên vòng agent thật, với số đo RAM giả. Không mở CLI nào: lượt
 //! được mở thì hỏng ngay (thiếu lệnh), nên dòng báo lỗi cho biết lượt đã bắt đầu.
 
 use std::{
@@ -14,7 +14,6 @@ use strix::{
     db,
     hub::Hub,
     memguard::{MemoryGuard, MemoryStatus},
-    runner::{EngineConfig, run_loop},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -92,32 +91,6 @@ async fn agent_turns_wait_for_memory() {
 
     free.store(50, Ordering::SeqCst);
     wait_for(|| count(&hub, &room.code, "chưa chạy được") == 1).await;
-    assert_eq!(count(&hub, &room.code, "RAM đã hồi"), 1);
-    ct.cancel();
-}
-
-#[tokio::test]
-async fn secretary_turns_wait_for_memory() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, free) = low_memory_hub();
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    hub.enable_secretary(tx);
-    let room = hub.create_room("", "việc thử", None, "review").unwrap();
-    let mut cfg = EngineConfig::new(
-        dir.path().join("khong-co-claude"),
-        dir.path().join("mcp.json"),
-    );
-    cfg.debounce = Duration::from_millis(50);
-    let ct = CancellationToken::new();
-    tokio::spawn(run_loop(hub.clone(), cfg, rx, ct.clone()));
-    hub.ask(&room.code, "tóm tắt giúp mình").unwrap();
-    tokio::time::sleep(Duration::from_millis(4500)).await;
-    assert_eq!(count(&hub, &room.code, "Máy còn ít RAM"), 1);
-    assert_eq!(count(&hub, &room.code, "Thư ký chưa chạy được"), 0);
-
-    // Yêu cầu không bị mất: RAM hồi là thư ký chạy.
-    free.store(50, Ordering::SeqCst);
-    wait_for(|| count(&hub, &room.code, "Thư ký chưa chạy được") == 1).await;
     assert_eq!(count(&hub, &room.code, "RAM đã hồi"), 1);
     ct.cancel();
 }

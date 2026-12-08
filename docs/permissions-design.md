@@ -19,7 +19,7 @@ Lý do làm giai đoạn 1 trước: request bị giữ chiếm một trong 3 su
 1. Lượt Claude kết thúc. Kết quả `--output-format json` có mảng `permission_denials` (`tool_name`, `tool_input`). Hub đọc ở chỗ đang parse kết quả (agents.rs:740) và tạo một **yêu cầu quyền** cho mỗi lệnh bị từ chối (gộp các lệnh trùng nhau).
    - Antigravity không có trường này. Agent tự gọi công cụ mới `hub_permission_request(member_key, tool, command, reason)` (hướng dẫn server ghi rõ: bị từ chối quyền thì gọi công cụ này, đừng chỉ báo BLOCKED). Claude cũng dùng được công cụ này khi muốn xin trước.
 2. Hub đề xuất một **quy tắc** từ lệnh: `Bash` + `npx tsc --noEmit` → `Bash(npx tsc:*)` (hai từ đầu); Edit/Write ngoài thư mục → đường dẫn cụ thể. Người dùng sửa được quy tắc trước khi duyệt.
-3. Phòng nhận một dòng sự kiện ngắn ("Coder xin quyền: npx tsc"), thư ký đưa vào bản tin. Agent khác không bị đánh thức.
+3. Phòng nhận một dòng sự kiện ngắn ("Coder xin quyền: npx tsc"). Agent khác không bị đánh thức.
 4. Giao diện hiện thẻ trong Chat (giống thẻ duyệt giao việc) với các nút **Allow once**, **Always allow in this project**, **Deny**. Header phòng và menu trái có số yêu cầu đang chờ; thành viên hiện trạng thái "Waiting for permission".
 5. Khi người dùng bấm:
    - Allow once: quy tắc chỉ dùng cho lượt kế tiếp của agent đó.
@@ -39,7 +39,7 @@ Chế độ Tự động: Claude chạy `--permission-mode auto`, agy chạy `--
 
 ## An toàn
 
-- Chỉ người dùng duyệt, qua API của giao diện (có token, chặn `Origin`). Thư ký và agent không có công cụ duyệt. Tin của agent không tạo ra quyền: `hub_permission_request` chỉ tạo yêu cầu.
+- Chỉ người dùng duyệt, qua API của giao diện (có token, chặn `Origin`). Agent không có công cụ duyệt. Tin của agent không tạo ra quyền: `hub_permission_request` chỉ tạo yêu cầu.
 - Có danh sách nguy hiểm (`rm -rf`, `git push --force`, `git reset --hard`, `del /s`, `format`, `Remove-Item -Recurse`, lệnh tải rồi chạy như `curl ... | sh`, `iwr ... | iex`): chỉ cho Allow once, không có Always, và thẻ hiện cảnh báo đỏ. Đây cũng là "danh sách nguy hiểm" của chế độ Duyệt mà decisions.md nhắc tới nhưng chưa làm.
 - Quy tắc đề xuất không được rộng hơn lệnh gốc: không đề xuất `Bash(*)` hay `Bash(npx:*)`.
 - Antigravity: quy tắc nằm trong file dùng chung cả máy, nên trong lúc một lượt có Allow once đang chạy, lượt agy khác (phòng khác, hoặc phiên agy người dùng tự mở) cũng dùng được quy tắc đó. Lệnh nguy hiểm vì vậy **không bao giờ được ghi vào file agy**: với agy, thẻ lệnh nguy hiểm chỉ có Deny, và gợi ý người dùng tự chạy lệnh đó.

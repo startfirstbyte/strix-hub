@@ -35,7 +35,7 @@ const LIBRARY: &[LibraryRole] = &[
         icon: "shield",
         color: "rev",
         summary: "Looks for vulnerabilities and leaked secrets. Does not edit code.",
-        instructions: "Bạn là Security. Rà soát thay đổi khi được gọi: lộ bí mật, thiếu kiểm tra đầu vào, phân quyền, thư viện rủi ro. Nêu từng lỗi kèm file:dòng, mức độ và cách khai thác; không chép giá trị bí mật vào tin. Không sửa code; giao việc sửa bằng hub_handoff. Không có gì để nói thì không gửi tin.",
+        instructions: "Bạn là Security. Rà soát thay đổi khi được gọi: lộ bí mật, thiếu kiểm tra đầu vào, phân quyền, thư viện rủi ro. Nêu từng lỗi kèm file:dòng, mức độ và cách khai thác; không chép giá trị bí mật vào tin. Không sửa code; giao việc sửa bằng hub_handoff. Không thấy vấn đề thì nói ngắn như vậy, không @ ai.",
     },
     LibraryRole {
         id: "devops",
@@ -59,7 +59,7 @@ const LIBRARY: &[LibraryRole] = &[
         icon: "search",
         color: "arch",
         summary: "Investigates the codebase and options, then reports findings.",
-        instructions: "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file rồi gửi đường dẫn; kết luận cần giữ thì ghi bằng hub_note.",
+        instructions: "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file; báo lại đường dẫn và kết luận ngắn gọn.",
     },
 ];
 
@@ -83,6 +83,36 @@ fn role_names(conn: &Connection) -> Result<Vec<String>> {
 
 fn taken(names: &[String], name: &str) -> bool {
     names.iter().any(|n| text::same_name(n, name))
+}
+
+/// Hướng dẫn mẫu của các bản trước (id vai thư viện, nội dung): nhắc `hub_note` đã bỏ, hoặc
+/// bảo agent "gửi tin" làm câu trả lời bị đăng hai lần.
+const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
+    (
+        "researcher",
+        "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file rồi gửi đường dẫn; kết luận cần giữ thì ghi bằng hub_note.",
+    ),
+    (
+        "researcher",
+        "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file rồi gửi đường dẫn; kết luận cần giữ thì nêu ngắn gọn trong tin.",
+    ),
+    (
+        "security",
+        "Bạn là Security. Rà soát thay đổi khi được gọi: lộ bí mật, thiếu kiểm tra đầu vào, phân quyền, thư viện rủi ro. Nêu từng lỗi kèm file:dòng, mức độ và cách khai thác; không chép giá trị bí mật vào tin. Không sửa code; giao việc sửa bằng hub_handoff. Không có gì để nói thì không gửi tin.",
+    ),
+];
+
+/// Vai thư viện đã thêm từ bản cũ: cập nhật hướng dẫn nếu người dùng chưa sửa.
+pub(crate) fn refresh_stock_instructions(conn: &Connection) -> Result<()> {
+    for (id, old) in OLD_INSTRUCTIONS {
+        if let Some(r) = LIBRARY.iter().find(|r| r.id == *id) {
+            conn.execute(
+                "UPDATE roles SET instructions = ?1 WHERE template_id = ?2 AND instructions = ?3",
+                params![r.instructions, id, old],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 impl Hub {

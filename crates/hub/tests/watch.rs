@@ -208,20 +208,6 @@ fn pr_changes_become_room_events() {
     assert!(hub.link_pr_user(&room.code, "abc").is_err());
 }
 
-#[test]
-fn secretary_can_be_toggled_per_room() {
-    let hub = hub();
-    let room = hub.create_room("", "việc", None, "review").unwrap();
-    hub.set_secretary(&room.code, true).unwrap();
-    assert!(hub.secretary_job(room.id).unwrap().is_some());
-    assert_eq!(hub.environment(&room.code).unwrap()["secretary"], true);
-    hub.set_secretary(&room.code, false).unwrap();
-    assert!(hub.secretary_job(room.id).unwrap().is_none());
-    assert_eq!(hub.environment(&room.code).unwrap()["secretary"], false);
-    // Tắt rồi thì tin không @ đi thẳng vào phòng.
-    assert_eq!(hub.user_message(&room.code, "chào").unwrap().0, "post");
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn reads_git_branch_and_prs_with_gh() {

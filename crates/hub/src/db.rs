@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
@@ -27,6 +27,10 @@ const MIGRATE_11: &str = include_str!("../../../db/migrations/011_role_scoped_ru
 const MIGRATE_12: &str = include_str!("../../../db/migrations/012_wake_error.sql");
 /// Nâng từ v12 lên v13: phiên cửa sổ ngủ khi nghe quá lâu không có việc.
 const MIGRATE_13: &str = include_str!("../../../db/migrations/013_idle_window.sql");
+/// Nâng từ v13 lên v14: bỏ thành viên và vai thư ký.
+const MIGRATE_14: &str = include_str!("../../../db/migrations/014_remove_secretary.sql");
+/// Nâng từ v14 lên v15: vai Master.
+const MIGRATE_15: &str = include_str!("../../../db/migrations/015_master_role.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -89,6 +93,14 @@ fn prepare(conn: Connection) -> Result<Connection> {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_13};COMMIT;"))
                 .context("nâng lược đồ lên v13")?;
         }
+        if version <= 13 {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_14};COMMIT;"))
+                .context("nâng lược đồ lên v14")?;
+        }
+        if version <= 14 {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_15};COMMIT;"))
+                .context("nâng lược đồ lên v15")?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
     } else if version != SCHEMA_VERSION {
@@ -98,9 +110,6 @@ fn prepare(conn: Connection) -> Result<Connection> {
     }
     Ok(conn)
 }
-
-/// Mã mẫu của vai thư ký.
-pub const SECRETARY_TEMPLATE: &str = "secretary";
 
 struct RoleSeed {
     name: &'static str,
@@ -116,21 +125,21 @@ const ROLES: &[RoleSeed] = &[
         icon: "compass",
         color: "arch",
         template: "architect",
-        instructions: "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, ghi quyết định bằng hub_note(kind=decision). Không tự sửa code; giao bước cho vai khác bằng hub_handoff.",
+        instructions: "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu rõ quyết định khi báo lại. Không tự sửa code; giao bước cho vai khác bằng hub_handoff.",
     },
     RoleSeed {
         name: "Coder",
         icon: "code",
         color: "coder",
         template: "coder",
-        instructions: "Bạn là Coder. Làm các bước được giao, sửa code trong thư mục dự án. Báo tiến độ bằng tin DONE/WIP kèm đường dẫn file, không dán code vào tin.",
+        instructions: "Bạn là Coder. Làm các bước được giao, sửa code trong thư mục dự án. Báo kết quả DONE/WIP kèm đường dẫn file, không dán code.",
     },
     RoleSeed {
         name: "Reviewer",
         icon: "eye",
         color: "rev",
         template: "reviewer",
-        instructions: "Bạn là Reviewer. Đọc thay đổi khi được gọi, chỉ ra lỗi và rủi ro cụ thể (file:dòng). Không sửa code. Không có gì để nói thì không gửi tin.",
+        instructions: "Bạn là Reviewer. Đọc thay đổi khi được gọi, chỉ ra lỗi và rủi ro cụ thể (file:dòng). Không sửa code. Không thấy vấn đề thì nói ngắn như vậy, không @ ai.",
     },
     RoleSeed {
         name: "Tester",
@@ -147,32 +156,66 @@ const ROLES: &[RoleSeed] = &[
         instructions: "Bạn là Designer. Thiết kế giao diện bằng file HTML tự chứa trong .strix/canvas/<page>/<Tên>.html của thư mục dự án (mỗi thư mục con là một page, mỗi file là một artboard). Không tải script hay font từ mạng ngoài. Báo DONE kèm đường dẫn file. Comment của người dùng trên canvas đến dưới dạng tin có vị trí file và selector.",
     },
     RoleSeed {
-        name: "Thư ký",
-        icon: "notes",
-        color: "accent",
-        template: SECRETARY_TEMPLATE,
-        instructions: "Bạn là thư ký. Không nói trong phòng, không sửa file. Đọc các tin mới rồi gọi hub_digest một lần: for_user là bản tin tiếng Việt dễ hiểu cho người dùng theo bốn mục Cần bạn, Đang làm, Đã quyết định, Ai đang chờ ai; for_agents là tóm tắt gọn cho agent (mục tiêu, quyết định, ai làm gì, câu hỏi mở).",
+        name: "Master",
+        icon: "user",
+        color: "arch",
+        template: "master",
+        instructions: "Bạn là Master, đầu mối nói chuyện trực tiếp với người dùng trong phòng. Tự trả lời câu hỏi và tự làm việc nhỏ. Việc lớn thì giao cho vai đang có trong phòng bằng cách viết @Vai kèm yêu cầu rõ ràng (mục tiêu, phạm vi, file liên quan, thế nào là xong); chỉ viết @Vai khi muốn người đó làm ngay, còn chỉ nhắc tới thì viết tên không có @. Giao việc ngay trong câu trả lời cuối của lượt: một tin vừa giao vừa cho người dùng biết, không gửi riêng bằng hub_post. Phòng thiếu vai cần thiết thì bảo người dùng thêm. Khi vai khác báo về, kiểm lại rồi tổng hợp cho người dùng; không cảm ơn hay xác nhận qua lại với agent.",
     },
 ];
 
 fn seed_roles(conn: &Connection) -> Result<()> {
+    // Vai mẫu nhận diện bằng template_id: đã có (kể cả vai "Master" người dùng tự tạo, được
+    // migration nhận làm Master) thì không thêm bản thứ hai.
     let mut stmt = conn.prepare(
-        "INSERT OR IGNORE INTO roles(name, icon, color, template_id, instructions) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT OR IGNORE INTO roles(name, icon, color, template_id, instructions)
+         SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS(SELECT 1 FROM roles WHERE template_id = ?4)",
     )?;
     for r in ROLES {
         stmt.execute(params![r.name, r.icon, r.color, r.template, r.instructions])?;
     }
-    // Vai Designer mẫu của bản cũ trỏ tới canvas/ ở gốc dự án: chuyển sang .strix/canvas/
-    // nếu người dùng chưa sửa hướng dẫn.
-    if let Some(designer) = ROLES.iter().find(|r| r.name == "Designer") {
-        let old = designer.instructions.replace(".strix/canvas/", "canvas/");
-        conn.execute(
-            "UPDATE roles SET instructions = ?1 WHERE name = 'Designer' AND instructions = ?2",
-            params![designer.instructions, old],
-        )?;
+    // Vai mẫu của bản cũ: thay bằng hướng dẫn hiện tại nếu người dùng chưa sửa.
+    for r in ROLES {
+        let mut old: Vec<String> = OLD_INSTRUCTIONS
+            .iter()
+            .filter(|(template, _)| *template == r.template)
+            .map(|(_, text)| text.to_string())
+            .collect();
+        // Designer mẫu của bản cũ trỏ tới canvas/ ở gốc dự án.
+        if r.template == "designer" {
+            old.push(r.instructions.replace(".strix/canvas/", "canvas/"));
+        }
+        for text in old {
+            conn.execute(
+                "UPDATE roles SET instructions = ?1 WHERE template_id = ?2 AND instructions = ?3",
+                params![r.instructions, r.template, text],
+            )?;
+        }
     }
+    crate::role_library::refresh_stock_instructions(conn)?;
     Ok(())
 }
+
+/// Hướng dẫn Architect của bản trước khi bỏ `hub_note`.
+const OLD_ARCHITECT: &str = "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, ghi quyết định bằng hub_note(kind=decision). Không tự sửa code; giao bước cho vai khác bằng hub_handoff.";
+
+/// Hướng dẫn mẫu của các bản trước, theo `template_id`. Bản cũ hơn bảo agent "gửi tin",
+/// làm câu trả lời bị đăng hai lần từ khi Strix tự đăng câu trả lời cuối của lượt.
+const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
+    ("architect", OLD_ARCHITECT),
+    (
+        "architect",
+        "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu quyết định trong tin gửi vào phòng. Không tự sửa code; giao bước cho vai khác bằng hub_handoff.",
+    ),
+    (
+        "coder",
+        "Bạn là Coder. Làm các bước được giao, sửa code trong thư mục dự án. Báo tiến độ bằng tin DONE/WIP kèm đường dẫn file, không dán code vào tin.",
+    ),
+    (
+        "reviewer",
+        "Bạn là Reviewer. Đọc thay đổi khi được gọi, chỉ ra lỗi và rủi ro cụ thể (file:dòng). Không sửa code. Không có gì để nói thì không gửi tin.",
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -408,6 +451,165 @@ mod tests {
         assert_eq!(v, SCHEMA_VERSION);
         assert!(has_column(&conn, "members", "idle_since").unwrap());
         assert!(has_column(&conn, "members", "slept_at").unwrap());
+    }
+
+    #[test]
+    fn migrates_v13_database_removes_secretary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v13.db");
+        let old_researcher = "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file rồi gửi đường dẫn; kết luận cần giữ thì ghi bằng hub_note.";
+        {
+            let conn = open(&path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO roles(id, name, icon, color, template_id, instructions)
+                   VALUES (50, 'Thư ký', 'notes', 'accent', 'secretary', 'cũ');
+                 INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p');
+                 INSERT INTO rooms(id, code, project_id, name, summary) VALUES (1, 'aaa', 1, 'mở', 'tóm tắt cũ');
+                 -- 1: thư ký của Hub; 2: agent thật được gán vai thư ký; 3: Coder.
+                 INSERT INTO members(id, room_id, app, label, session_key, role_id, observer, launched_by_hub, status) VALUES
+                   (1, 1, 'secretary', 'Thư ký', 'mk_s', 50, 1, 1, 'waiting'),
+                   (2, 1, 'claude_code', 'Claude Code 1', 'mk_a', 50, 1, 0, 'waiting'),
+                   (3, 1, 'claude_code', 'Claude Code 2', 'mk_c', (SELECT id FROM roles WHERE name = 'Coder'), 0, 0, 'waiting');
+                 UPDATE rooms SET secretary_member_id = 1 WHERE id = 1;
+                 INSERT INTO messages(id, room_id, member_id, kind, to_role_id, body) VALUES
+                   (1, 1, 3, 'handoff', 50, 'đề xuất giao việc'),
+                   (2, 1, 1, 'handoff', NULL, 'giao việc thay bạn');
+                 INSERT INTO inbox(member_id, message_id, wake) VALUES (1, 1, 0), (3, 2, 1);
+                 INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief) VALUES
+                   (1, 1, 3, 50, 'viết bản tin'),
+                   (1, 2, 1, (SELECT id FROM roles WHERE name = 'Coder'), 'làm bước 1');
+                 INSERT INTO digests(room_id, kind, body) VALUES (1, 'digest', 'bản tin cũ');
+                 INSERT INTO room_notes(room_id, kind, text, member_id) VALUES (1, 'decision', 'ghi chú cũ', 3);
+                 INSERT INTO project_memory(project_id, kind, text, status) VALUES (1, 'fact', 'trí nhớ cũ', 'active');",
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE roles SET instructions = ?1 WHERE name = 'Architect'",
+                [OLD_ARCHITECT],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO roles(name, icon, template_id, instructions) VALUES ('Researcher', 'search', 'researcher', ?1)",
+                [old_researcher],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 13).unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            count("SELECT count(*) FROM roles WHERE template_id = 'secretary'"),
+            0
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM members WHERE id = 1 AND status = 'removed' AND role_id IS NULL"),
+            1
+        );
+        // Agent thật giữ vai thư ký ở lại phòng, thành người chỉ quan sát.
+        assert_eq!(
+            count("SELECT count(*) FROM members WHERE id = 2 AND status = 'waiting' AND role_id IS NULL AND observer = 1"),
+            1
+        );
+        assert_eq!(count("SELECT count(*) FROM rooms WHERE secretary_member_id IS NOT NULL"), 0);
+        assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 1"), 0);
+        assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 3"), 1);
+        // Đề xuất gửi cho vai thư ký bị bỏ; tin và các đề xuất khác còn nguyên.
+        assert_eq!(count("SELECT count(*) FROM handoffs"), 1);
+        assert_eq!(count("SELECT count(*) FROM messages"), 2);
+        assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
+        // Dữ liệu người dùng của tính năng đã bỏ được giữ lại.
+        for t in ["digests", "room_notes", "project_memory"] {
+            assert_eq!(count(&format!("SELECT count(*) FROM {t}")), 1, "{t}");
+        }
+        assert_eq!(
+            count("SELECT count(*) FROM roles WHERE instructions LIKE '%hub_note%'"),
+            0
+        );
+    }
+
+    #[test]
+    fn keeps_role_instructions_the_user_edited() {
+        let conn = open_in_memory().unwrap();
+        conn.execute(
+            "UPDATE roles SET instructions = 'dùng hub_note nhé' WHERE name = 'Architect'",
+            [],
+        )
+        .unwrap();
+        seed_roles(&conn).unwrap();
+        let kept: String = conn
+            .query_row(
+                "SELECT instructions FROM roles WHERE name = 'Architect'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, "dùng hub_note nhé");
+    }
+
+    #[test]
+    fn upgrade_adds_master_role_and_refreshes_unedited_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v14.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute("DELETE FROM roles WHERE template_id = 'master'", [])
+                .unwrap();
+            for (template, text) in OLD_INSTRUCTIONS {
+                if *template == "coder" || *template == "reviewer" {
+                    conn.execute(
+                        "UPDATE roles SET instructions = ?2 WHERE template_id = ?1",
+                        [template, text],
+                    )
+                    .unwrap();
+                }
+            }
+            conn.pragma_update(None, "user_version", 14).unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let text = |template: &str| -> String {
+            conn.query_row(
+                "SELECT instructions FROM roles WHERE template_id = ?1",
+                [template],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(text("master").starts_with("Bạn là Master"));
+        for template in ["coder", "reviewer"] {
+            let want = ROLES.iter().find(|r| r.template == template).unwrap();
+            assert_eq!(text(template), want.instructions);
+        }
+    }
+
+    #[test]
+    fn custom_role_named_master_becomes_the_master_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v14.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute_batch(
+                "DELETE FROM roles WHERE template_id = 'master';
+                 INSERT INTO roles(name, icon, instructions, edited) VALUES ('master', 'user', 'của tôi', 1);",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 14).unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let rows: Vec<(String, Option<String>, String)> = conn
+            .prepare("SELECT name, template_id, instructions FROM roles WHERE lower(name) = 'master'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [("master".to_string(), Some("master".to_string()), "của tôi".to_string())]
+        );
     }
 
     #[test]

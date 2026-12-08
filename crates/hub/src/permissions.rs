@@ -3,7 +3,7 @@
 //! Lượt agent bị chặn một lệnh hoặc công cụ thì Hub ghi một yêu cầu quyền. Người dùng
 //! duyệt (một lần, luôn luôn trong dự án) hoặc từ chối; quy tắc đã duyệt được truyền
 //! vào lượt kế của agent (Claude: `--allowedTools`; Antigravity: `settings.json`).
-//! Chỉ người dùng duyệt, qua API quản lý: agent và thư ký không có công cụ duyệt.
+//! Chỉ người dùng duyệt, qua API quản lý: agent không có công cụ duyệt.
 //! Thiết kế đầy đủ: `docs/permissions-design.md`.
 
 use anyhow::{Result, anyhow, bail};
