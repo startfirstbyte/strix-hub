@@ -286,6 +286,8 @@ export const hub = {
   files: (code: string) => call<Attachment[]>("GET", `/rooms/${enc(code)}/files`),
   uploadFile: (code: string, name: string, mime: string, dataBase64: string) =>
     call<Attachment>("POST", `/rooms/${enc(code)}/files`, { name, mime, data_base64: dataBase64 }),
+  /** Xoá file đã tải lên nhưng chưa gửi (bỏ chip đính kèm). */
+  deleteFile: (code: string, id: number) => call("DELETE", `/rooms/${enc(code)}/files/${id}`),
   env: (code: string) => call<Env>("GET", `/rooms/${enc(code)}/env`),
   refreshEnv: (code: string) => call<Env>("POST", `/rooms/${enc(code)}/env/refresh`),
   linkPr: (code: string, pr: string) => call<{ linked: string }>("POST", `/rooms/${enc(code)}/prs`, { pr }),

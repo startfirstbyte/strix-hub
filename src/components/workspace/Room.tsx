@@ -89,7 +89,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
           </div>
         )}
         <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? []} files={files.data ?? []}
-          compact={canvasOpen} hasFolder={!!info?.folder}
+          compact={canvasOpen} hasFolder={info ? !!info.folder : undefined}
           onChanged={() => { void room.reload(); void files.reload(); }} onOpenFile={setFile} />
       </section>
       {canvasOpen && !canvasFull && <Splitter onResize={setChatWidth} />}

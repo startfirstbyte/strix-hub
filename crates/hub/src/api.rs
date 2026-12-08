@@ -32,6 +32,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
                 .post(upload_file)
                 .layer(DefaultBodyLimit::max(40 * 1024 * 1024)),
         )
+        .route("/rooms/{code}/files/{id}", delete(delete_file))
         .route("/files/{id}", get(file_content))
         .route("/rooms/{code}/canvas", get(canvas))
         .route("/rooms/{code}/canvas/comments", post(canvas_comment))
@@ -303,6 +304,15 @@ async fn upload_file(
     Ok(Json(json!(view)))
 }
 
+/// Bỏ một file người dùng đã tải lên nhưng chưa gửi.
+async fn delete_file(
+    State(h): State<Arc<Hub>>,
+    Path((code, id)): Path<(String, i64)>,
+) -> ApiResult {
+    h.delete_unsent_file(&code, id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
 /// Header cho nội dung do agent viết: không cho chạy cùng origin, không đoán loại.
 pub const SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:";
 
@@ -521,6 +531,16 @@ mod tests {
                         .body_mut()
                         .read_json()
                         .unwrap();
+                let spare: serde_json::Value =
+                    ureq::post(&format!("http://{addr}/rooms/{code}/files"))
+                        .send_json(json!({ "name": "bo.txt", "data_base64": "Ym8=" }))
+                        .unwrap()
+                        .body_mut()
+                        .read_json()
+                        .unwrap();
+                ureq::delete(&format!("http://{addr}/rooms/{code}/files/{}", spare["id"]))
+                    .call()
+                    .unwrap();
                 (up, ms)
             })
             .await

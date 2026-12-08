@@ -441,6 +441,7 @@ impl Hub {
             bail!("file lớn quá {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
         }
         let sha = sha256_file(&src)?;
+        let _files = self.files.lock().expect("files");
         let stored = if src.starts_with(&project) {
             src.clone()
         } else {
@@ -496,6 +497,7 @@ impl Hub {
             .with_context(|| format!("không mở được thư mục dự án {}", project.display()))?;
         let sha = sha256_bytes(data);
         let normalized = normalize_upload_name(name, mime);
+        let _files = self.files.lock().expect("files");
         let stored = save_into_project(&project, &normalized, &sha, |dest| {
             std::io::Write::write_all(dest, data)
         })?;
@@ -536,6 +538,55 @@ impl Hub {
             note: None,
             created_at,
         })
+    }
+
+    /// Người dùng bỏ một file đã tải lên nhưng chưa gửi. File trên ổ đĩa chỉ bị xoá khi nằm
+    /// trong `.strix/files/` và không còn bản ghi nào khác của dự án trỏ tới (hai lượt tải
+    /// cùng nội dung dùng chung một file).
+    pub fn delete_unsent_file(&self, code: &str, id: i64) -> Result<()> {
+        let _files = self.files.lock().expect("files");
+        let (rid, path, shared) = {
+            let conn = self.conn();
+            let rid = room_id(&conn, code)?;
+            let path: String = conn
+                .query_row(
+                    "DELETE FROM attachments WHERE id = ?1 AND room_id = ?2 AND member_id IS NULL AND message_id IS NULL RETURNING path",
+                    params![id, rid],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .with_context(|| format!("file đính kèm #{id} không hợp lệ hoặc đã được gửi"))?;
+            let mut stmt = conn.prepare(
+                "SELECT a.path FROM attachments a JOIN rooms r ON r.id = a.room_id
+                 WHERE r.project_id = (SELECT project_id FROM rooms WHERE id = ?1)",
+            )?;
+            // So không phân biệt hoa thường: trên Windows `A.png` và `a.png` là một file.
+            let wanted = path.to_lowercase();
+            let mut shared = false;
+            for other in stmt.query_map([rid], |r| r.get::<_, String>(0))? {
+                shared |= other?.to_lowercase() == wanted;
+            }
+            (rid, path, shared)
+        };
+        if shared {
+            return Ok(());
+        }
+        let Some(project) = self.project_folder(rid)? else {
+            return Ok(());
+        };
+        // Không còn thư mục hay file trên ổ đĩa thì không có gì phải xoá.
+        let (Ok(dir), Ok(full)) = (
+            project.join(FILES_DIR).canonicalize(),
+            project.join(&path).canonicalize(),
+        ) else {
+            return Ok(());
+        };
+        if full.starts_with(&dir)
+            && let Err(e) = std::fs::remove_file(&full)
+        {
+            tracing::warn!("không xoá được {}: {e}", full.display());
+        }
+        Ok(())
     }
 
     pub fn attachments(&self, code: &str) -> Result<Vec<AttachmentView>> {
@@ -772,6 +823,57 @@ mod tests {
         assert!(h.post_user_with_attachments(&other.code, "", &[c.id]).is_err());
         assert!(h.post_user_with_attachments(&room.code, "", &[a.id]).is_err());
         h.post_user_with_attachments(&room.code, "", &[c.id]).unwrap();
+    }
+
+    #[test]
+    fn removing_an_unsent_upload_keeps_files_still_referenced() {
+        let proj = tempfile::tempdir().unwrap();
+        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let folder = proj.path().to_str().unwrap();
+        let room = h.create_room("", "xoá", Some(folder), "review").unwrap();
+        let other = h.create_room("", "khác", Some(folder), "review").unwrap();
+        let up = |code: &str, name: &str, data: &[u8]| {
+            h.upload_user_file(code, name, None, data).unwrap()
+        };
+        let a = up(&room.code, "a.txt", b"same");
+        let b = up(&other.code, "a.txt", b"same");
+        assert_eq!(a.path, b.path);
+        let on_disk = proj.path().join(&a.path);
+        // Phòng khác không xoá hộ được.
+        assert!(h.delete_unsent_file(&other.code, a.id).is_err());
+        // Còn bản ghi của phòng kia trỏ tới: giữ file.
+        h.delete_unsent_file(&room.code, a.id).unwrap();
+        assert!(on_disk.is_file());
+        assert!(h.attachments(&room.code).unwrap().is_empty());
+        h.delete_unsent_file(&other.code, b.id).unwrap();
+        assert!(!on_disk.exists());
+        assert!(h.delete_unsent_file(&other.code, b.id).is_err());
+
+        // File đã gửi không xoá được.
+        let sent = up(&room.code, "sent.txt", b"sent");
+        h.post_user_with_attachments(&room.code, "", &[sent.id]).unwrap();
+        assert!(h.delete_unsent_file(&room.code, sent.id).is_err());
+        // Tải lại đúng nội dung đã gửi rồi bỏ: file của tin cũ vẫn còn.
+        let again = up(&room.code, "sent.txt", b"sent");
+        h.delete_unsent_file(&room.code, again.id).unwrap();
+        assert_eq!(h.attachment_content(sent.id).unwrap().2, b"sent");
+        if cfg!(windows) {
+            let upper = up(&room.code, "SENT.txt", b"sent");
+            h.delete_unsent_file(&room.code, upper.id).unwrap();
+            assert!(proj.path().join(&sent.path).is_file());
+        }
+
+        // Bản ghi trỏ ra ngoài `.strix/files/` thì không đụng tới file.
+        std::fs::write(proj.path().join("main.rs"), "x").unwrap();
+        let odd = up(&room.code, "odd.txt", b"odd");
+        h.conn()
+            .execute(
+                "UPDATE attachments SET path = '.strix/files/../../main.rs' WHERE id = ?1",
+                [odd.id],
+            )
+            .unwrap();
+        h.delete_unsent_file(&room.code, odd.id).unwrap();
+        assert!(proj.path().join("main.rs").is_file());
     }
 
     #[test]

@@ -356,6 +356,9 @@ export default function Chat(props: {
   const dragDepth = useRef(0);
   const pendingRef = useRef<PendingFile[]>([]);
   pendingRef.current = pending;
+  // Theo localId, không chờ React vẽ lại: bản đã tải lên, và chip người dùng đã bỏ.
+  const uploadedIds = useRef(new Map<string, number>());
+  const removedIds = useRef(new Set<string>());
 
   // Đổi phòng mà Chat không bị dựng lại: lấy nháp của phòng mới và dọn file đang chờ cũ.
   const draftFor = useRef(code);
@@ -384,10 +387,21 @@ export default function Chat(props: {
     saveDraft(code, value);
   }
 
+  /** Xoá bản đã tải lên của chip bị bỏ; không xoá được thì file chỉ nằm lại trong `.strix/files/`. */
+  function discardUpload(roomCode: string, id: number) {
+    hub.deleteFile(roomCode, id).then(props.onChanged).catch(() => {});
+  }
+
   async function uploadItem(item: PendingFile, roomCode: string) {
     try {
       const b64 = await fileToBase64(item.file);
       const uploaded = await hub.uploadFile(roomCode, item.name, item.mime, b64);
+      // Bị bỏ trong lúc đang tải: xoá luôn bản vừa lưu.
+      if (removedIds.current.has(item.localId)) {
+        discardUpload(roomCode, uploaded.id);
+        return;
+      }
+      uploadedIds.current.set(item.localId, uploaded.id);
       if (draftFor.current !== roomCode) return;
       setPending((list) => list.map((p) => (p.localId === item.localId
         ? { ...p, status: "ready", attachment: uploaded, error: undefined }
@@ -431,6 +445,9 @@ export default function Chat(props: {
   }
 
   function removePending(localId: string) {
+    removedIds.current.add(localId);
+    const id = uploadedIds.current.get(localId);
+    if (id !== undefined) discardUpload(code, id);
     setPending((old) => {
       const victim = old.find((p) => p.localId === localId);
       if (victim?.previewUrl) URL.revokeObjectURL(victim.previewUrl);
@@ -531,8 +548,9 @@ export default function Chat(props: {
   ].sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
   const pendingPerms = perms.filter((p) => p.status === "pending");
   const master = props.members.find((m) => m.master);
-  // Agent Strix mở đang chạy một lượt; câu trả lời của lượt sẽ tự hiện trong chat.
-  const working = props.members.filter((m) => m.launched && m.status === "working");
+  // Agent Strix mở đang chạy một lượt; câu trả lời của lượt sẽ tự hiện trong chat. Hub gửi
+  // `activity` suốt lượt, kể cả khi agent tự báo done/waiting giữa chừng.
+  const working = props.members.filter((m) => m.launched && (m.activity || m.status === "working"));
 
   useEffect(() => {
     if (stick.current) bottom.current?.scrollIntoView({ block: "end" });
@@ -703,6 +721,7 @@ export default function Chat(props: {
                     onClick={() => retryPending(p.localId)}>{Icon.refresh(14)}</button>
                 )}
                 <button type="button" className="attach-act" aria-label={`Remove ${p.name}`} title="Remove"
+                  disabled={sending && p.status === "ready"}
                   onClick={() => removePending(p.localId)}>{Icon.x(14)}</button>
               </div>
             ))}
