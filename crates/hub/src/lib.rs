@@ -4,7 +4,6 @@ pub mod agents;
 pub mod api;
 pub mod auth;
 pub mod claude_mcp;
-pub mod context;
 pub mod db;
 pub mod files;
 pub mod git;
@@ -137,7 +136,7 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
     Ok(())
 }
 
-/// Bật kiểm tra kết nối, theo dõi git/PR/canvas, và thư ký (nếu tìm thấy lệnh `claude`, và `STRIX_SECRETARY` khác `off`).
+/// Bật kiểm tra kết nối, theo dõi git/PR/canvas, và vòng chạy agent do Strix mở.
 fn start_background(
     hub: &Arc<Hub>,
     data_dir: &std::path::Path,
@@ -145,8 +144,6 @@ fn start_background(
     token: &str,
     ct: &CancellationToken,
 ) -> Result<()> {
-    // Trí nhớ dự án có thể đã đổi trước khi Hub biết ghi `.strix/context.md`.
-    hub.sync_all_project_contexts();
     // Đặt trước các vòng chạy: thiếu RAM thì chúng không mở lượt mới.
     hub.guard_memory(memguard::MemoryGuard::from_env());
     tokio::spawn(runner::presence_loop(hub.clone(), ct.clone()));
@@ -156,7 +153,8 @@ fn start_background(
         ct.clone(),
     ));
     // Agent do Strix tự mở: chạy được khi có claude hoặc agy trên máy.
-    let claude_mcp = data_dir.join("agent-mcp.json");
+    remove_old_mcp_configs(data_dir);
+    let claude_mcp = data_dir.join("claude-mcp.json");
     runner::write_mcp_config(&claude_mcp, port, token)?;
     if agents::find_agy().is_some()
         && let Some(home) = dirs::home_dir()
@@ -176,33 +174,39 @@ fn start_background(
         },
         ct.clone(),
     ));
-    if std::env::var("STRIX_SECRETARY").is_ok_and(|v| v == "off") {
-        tracing::info!("thư ký đang tắt (STRIX_SECRETARY=off)");
-        return Ok(());
-    }
-    let Some(program) = runner::find_claude() else {
-        tracing::warn!(
-            "không tìm thấy lệnh claude; thư ký tắt. Cài Claude Code và đăng nhập để bật thư ký."
-        );
-        return Ok(());
-    };
-    let mcp_config = data_dir.join("secretary-mcp.json");
-    runner::write_mcp_config(&mcp_config, port, token)?;
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    hub.enable_secretary(tx);
-    tracing::info!("thư ký chạy bằng {} --model haiku", program.display());
-    tokio::spawn(runner::run_loop(
-        hub.clone(),
-        runner::EngineConfig::new(program, mcp_config),
-        rx,
-        ct.clone(),
-    ));
     Ok(())
+}
+
+/// Cấu hình MCP của bản cũ còn chứa token: xoá khỏi thư mục dữ liệu.
+fn remove_old_mcp_configs(data_dir: &std::path::Path) {
+    for name in ["secretary-mcp.json", "agent-mcp.json"] {
+        let path = data_dir.join(name);
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("không xoá được {} (file có token): {e}", path.display());
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_mcp_configs_with_tokens_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["secretary-mcp.json", "agent-mcp.json", "claude-mcp.json"];
+        for name in names {
+            std::fs::write(dir.path().join(name), "token").unwrap();
+        }
+        remove_old_mcp_configs(dir.path());
+        remove_old_mcp_configs(dir.path());
+        assert_eq!(
+            names.map(|n| dir.path().join(n).exists()),
+            [false, false, true]
+        );
+    }
 
     #[test]
     fn connect_snippets_builds_commands_and_valid_json() {

@@ -31,7 +31,7 @@ export default function Members(props: { code: string; members: Member[]; env: E
   }, [props.code]);
   const ROLES = roles.map((r) => r.name);
   const [error, setError] = useState<string | null>(null);
-  const agents = props.members.filter((m) => m.app !== "secretary");
+  const agents = props.members;
   const writer = agents.find((m) => m.writer);
   const branchOf = (id: number) => props.env?.members.find((m) => m.id === id)?.branch;
 

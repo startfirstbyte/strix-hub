@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     git::{self, GitStatus, PrState},
-    hub::{CONTEXT_BUDGET_TOKENS, Hub, SecretaryCall, insert_event, room_id},
+    hub::{CONTEXT_BUDGET_TOKENS, Hub, insert_event, room_id},
     text,
 };
 
@@ -284,8 +284,6 @@ impl Hub {
         )?;
         if let Some(text) = &change {
             insert_event(&conn, room, text)?;
-            drop(conn);
-            self.call_secretary(SecretaryCall::Later(room));
         }
         Ok(change)
     }
@@ -314,26 +312,18 @@ impl Hub {
         }
     }
 
-    /// Ước lượng phần cố định của gói bối cảnh (tóm tắt, ghi chú mở, trí nhớ dự án, hướng dẫn vai).
+    /// Ước lượng phần cố định của gói bối cảnh (mục tiêu phòng, hướng dẫn vai).
     fn context_estimate(&self, room: i64) -> Result<usize> {
         let conn = self.conn();
         let mut parts: Vec<String> = vec![];
-        parts.push(conn.query_row(
-            "SELECT goal || ' ' || summary FROM rooms WHERE id=?1",
-            [room],
-            |r| r.get(0),
-        )?);
-        for sql in [
-            "SELECT text FROM room_notes WHERE room_id = ?1 AND resolved = 0",
-            "SELECT pm.text FROM project_memory pm JOIN rooms r ON r.project_id = pm.project_id WHERE r.id = ?1 AND pm.status = 'active'",
+        parts.push(conn.query_row("SELECT goal FROM rooms WHERE id=?1", [room], |r| r.get(0))?);
+        let mut stmt = conn.prepare(
             "SELECT DISTINCT ro.instructions FROM members m JOIN roles ro ON ro.id = m.role_id WHERE m.room_id = ?1 AND m.status != 'removed'",
-        ] {
-            let mut stmt = conn.prepare(sql)?;
-            let rows: Vec<String> = stmt
-                .query_map([room], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            parts.extend(rows);
-        }
+        )?;
+        let rows: Vec<String> = stmt
+            .query_map([room], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        parts.extend(rows);
         Ok(parts.iter().map(|p| text::estimate_tokens(p)).sum())
     }
 
@@ -379,8 +369,7 @@ impl Hub {
             })?
             .collect::<Result<_, _>>()?
         };
-        let agents: Vec<&Value> = members.iter().filter(|m| m["app"] != "secretary").collect();
-        let connected = agents
+        let connected = members
             .iter()
             .filter(|m| {
                 // Phiên cửa sổ đang ngủ đã được bảo đóng: không tính là đang kết nối.
@@ -391,23 +380,15 @@ impl Hub {
                     )
             })
             .count();
-        let secretary = members.iter().any(|m| m["app"] == "secretary");
-        let memory: i64 = self.conn().query_row(
-            "SELECT count(*) FROM project_memory pm JOIN rooms r ON r.project_id = pm.project_id WHERE r.id = ?1 AND pm.status = 'active'",
-            [rid],
-            |r| r.get(0),
-        )?;
         Ok(json!({
             "room": info.code,
             "project": info.project,
             "project_id": info.project_id,
             "folder": info.folder,
             "git": git,
-            "members": members,
-            "agents": agents.len(),
+            "agents": members.len(),
             "agents_connected": connected,
-            "secretary": secretary,
-            "memory_items": memory,
+            "members": members,
             "context": {"used": self.context_estimate(rid)?, "budget": CONTEXT_BUDGET_TOKENS},
             "prs": self.room_prs(rid)?,
             "canvas_version": self.canvas_version(rid),

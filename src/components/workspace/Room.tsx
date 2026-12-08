@@ -3,7 +3,6 @@ import { hub, type Attachment, type Env, type Handoff, type Member, type MemoryP
 import { Icon } from "../../lib/icons";
 import { usePoll } from "../../stores/poll";
 import Chat from "./Chat";
-import Memo from "./Memo";
 import CanvasPanel from "./Canvas";
 import EnvPopover from "../inspector/EnvPopover";
 import Members from "../inspector/Members";
@@ -20,7 +19,6 @@ function prDot(env: Env | null): string | null {
 }
 
 export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles: () => void }) {
-  const [tab, setTab] = useState<"chat" | "memo">("chat");
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [canvasFull, setCanvasFull] = useState(false);
   const [envOpen, setEnvOpen] = useState(false);
@@ -33,8 +31,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
 
   const info = room.data?.room;
   const lowMemory = room.data?.memory_pause;
-  const agents = (room.data?.members ?? []).filter((m) => m.app !== "secretary");
-  const hasSecretary = (room.data?.members ?? []).some((m) => m.app === "secretary");
+  const agents = room.data?.members ?? [];
   const dot = prDot(env.data);
   const newcomer = agents.find((m) => m.status === "waiting_role" && !m.launched);
   const branch = env.data?.git?.branch;
@@ -55,7 +52,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
                 {agents.length} {agents.length === 1 ? "agent" : "agents"}
               </button>
               {(info?.pending_permissions ?? 0) > 0 && (
-                <button className="chip" onClick={() => setTab("chat")}>{info?.pending_permissions} waiting for permission</button>
+                <span className="chip">{info?.pending_permissions} waiting for permission</span>
               )}
             </div>
           </div>
@@ -78,7 +75,6 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
             {envOpen && (
               <EnvPopover code={code} env={env.data} projectId={env.data?.project_id ?? info?.project_id ?? null} onReload={env.reload} onClose={() => setEnvOpen(false)}
                 onMembers={() => { setEnvOpen(false); setDialog("members"); }}
-                onMemo={() => { setEnvOpen(false); setTab("memo"); }}
                 onRoles={() => { setEnvOpen(false); onOpenRoles(); }} />
             )}
           </div>
@@ -88,16 +84,8 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
             Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
           </div>
         )}
-        <div className="tabs" role="tablist">
-          <button className="tab" role="tab" aria-selected={tab === "chat"} onClick={() => setTab("chat")}>Chat</button>
-          <button className="tab" role="tab" aria-selected={tab === "memo"} onClick={() => setTab("memo")}>Memo</button>
-        </div>
-        {tab === "chat" ? (
-          <Chat code={code} handoffs={room.data?.handoffs ?? []} files={files.data ?? []} hasSecretary={hasSecretary} compact={canvasOpen}
-            onChanged={room.reload} onOpenFile={setFile} />
-        ) : (
-          <Memo code={code} files={files.data ?? []} onOpenFile={setFile} />
-        )}
+        <Chat code={code} handoffs={room.data?.handoffs ?? []} files={files.data ?? []} compact={canvasOpen}
+          onChanged={room.reload} onOpenFile={setFile} />
       </section>
       {canvasOpen && (
         <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={canvasFull}

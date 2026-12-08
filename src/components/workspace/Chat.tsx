@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
   hub, roleColor, timeOf,
-  type Attachment, type Digest, type Handoff, type Message, type PermissionDecision, type PermissionRequest,
+  type Attachment, type Handoff, type Message, type PermissionDecision, type PermissionRequest,
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 type Item =
   | { kind: "msg"; at: number; key: string; m: Message }
-  | { kind: "digest"; at: number; key: string; d: Digest }
   | { kind: "perm"; at: number; key: string; p: PermissionRequest };
 
 /** Dòng sự kiện cho yêu cầu quyền đã quyết định. */
@@ -191,14 +190,12 @@ export default function Chat(props: {
   code: string;
   handoffs: Handoff[];
   files: Attachment[];
-  hasSecretary: boolean;
   compact?: boolean;
   onChanged: () => void;
   onOpenFile: (f: Attachment) => void;
 }) {
   const { code } = props;
   const [messages, setMessages] = useState<Message[]>([]);
-  const [digests, setDigests] = useState<Digest[]>([]);
   const [perms, setPerms] = useState<PermissionRequest[]>([]);
   const [text, setText] = useState(() => loadDraft(code));
   const [error, setError] = useState<string | null>(null);
@@ -237,8 +234,6 @@ export default function Chat(props: {
           lastId.current = fresh[fresh.length - 1].id;
           setMessages((old) => [...old, ...fresh]);
         }
-        const ds = await hub.digests(code);
-        if (alive) setDigests(ds);
       } catch (e) {
         if (alive) setError(String(e));
       }
@@ -253,14 +248,8 @@ export default function Chat(props: {
     return () => { alive = false; window.clearInterval(t); };
   }, [code]);
 
-  // Lỗi thư ký đã qua: ẩn khi sau đó thư ký đã trả lời hay viết bản tin.
-  const lastDigestAt = digests.reduce((t, d) => Math.max(t, d.created_at), 0);
-  const staleSecretaryError = (m: Message) =>
-    m.kind === "event" && (m.body.startsWith("Thư ký chưa chạy được") ? m.created_at <= lastDigestAt : m.body === "Thư ký đã chạy lại được.");
-
   const items: Item[] = [
-    ...messages.filter((m) => m.kind !== "handoff" && !staleSecretaryError(m)).map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
-    ...digests.map((d) => ({ kind: "digest" as const, at: d.created_at, key: `d${d.id}`, d })),
+    ...messages.filter((m) => m.kind !== "handoff").map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
     // Yêu cầu đã quyết định thành dòng sự kiện (bỏ expired); yêu cầu đang chờ hiện thành thẻ ở cuối.
     ...perms.filter((p) => p.status in PERM_VERB).map((p) => ({ kind: "perm" as const, at: p.decided_at ?? p.created_at, key: `p${p.id}`, p })),
   ].sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
@@ -328,20 +317,6 @@ export default function Chat(props: {
             </div>
           )}
           {items.map((it) => {
-            if (it.kind === "digest") {
-              const d = it.d;
-              return (
-                <div key={it.key} style={{ display: "contents" }}>
-                  {d.kind === "answer" && d.question && (
-                    <div className="me"><div className="bubble">{d.question}</div><div className="meta">To secretary {timeOf(d.created_at)}</div></div>
-                  )}
-                  <div className="them" style={{ maxWidth: "88%" }}>
-                    <div className="meta"><b style={{ color: "var(--accent)" }}>Secretary</b>{timeOf(d.created_at)}</div>
-                    <div className="digest">{d.body || <span className="muted">Thinking…</span>}</div>
-                  </div>
-                </div>
-              );
-            }
             if (it.kind === "perm") {
               return <div key={it.key} className="event">{PERM_VERB[it.p.status]}: <span className="mono">{rulesText(it.p)}</span></div>;
             }
@@ -391,7 +366,7 @@ export default function Chat(props: {
         <form onSubmit={(e) => { e.preventDefault(); void send(); }}>
           <label htmlFor="msg" className="sr">Message</label>
           <textarea id="msg" className="field" rows={1} value={text}
-            placeholder={props.compact ? (props.hasSecretary ? "Message, or @role" : "@role to wake an agent") : props.hasSecretary ? "Message the secretary, or @role to message an agent" : "Message the room, or @role to wake one agent"}
+            placeholder={props.compact ? "Message, or @role" : "Message the room, or @role to wake one agent"}
             onChange={(e) => edit(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} />
           <button className="pri icon-btn" style={{ padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}

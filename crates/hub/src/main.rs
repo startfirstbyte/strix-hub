@@ -15,9 +15,8 @@ const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
   strix rooms                       danh sách phòng đang mở
   strix show <mã>                   thành viên và đề xuất giao việc
   strix log <mã> [--follow]         xem biên bản
-  strix say <mã> <nội dung>         nhắn thư ký; có @vai thì nhắn thẳng vào phòng
+  strix say <mã> <nội dung>         nhắn vào phòng; gọi @vai để chỉ đánh thức vai đó
   strix role <id thành viên> <vai>  gán vai; vai = quan-sat để chỉ quan sát
-  strix ask <mã> <câu hỏi>          hỏi thư ký (chỉ bạn thấy câu trả lời)
   strix replace <id thành viên>     in lời mời thay phiên: phiên mới nhận vai, phiên cũ rời phòng
   strix remove <id thành viên>      cho thành viên rời phòng
   strix writer <mã> <id|none>       chọn người duy nhất được ghi file (none = ai cũng ghi)
@@ -25,11 +24,8 @@ const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
   strix perms <mã>                  yêu cầu cấp quyền của agent đang chờ duyệt
   strix allow <id> [once|always|role] [--rule <quy tắc>]  cho phép (mặc định once; role = luôn, chỉ vai đó)
   strix deny <id> [lý do]           từ chối yêu cầu cấp quyền
-  strix memory <id> accept|reject   duyệt đề xuất trí nhớ dự án
-  strix digest <mã>                 xem bản tin và câu trả lời của thư ký
   strix env <mã> [--refresh]        thư mục, nhánh git, agent, PR của phòng
   strix pr <mã> <số hoặc link PR>   gắn một PR vào phòng
-  strix secretary <mã> on|off       bật hoặc tắt thư ký của phòng
   strix files <mã>                  file agent đã gửi vào phòng
   strix canvas <mã>                 page và artboard trong .strix/canvas/
 
@@ -121,14 +117,7 @@ fn main() -> Result<()> {
                 &format!("/rooms/{code}/messages"),
                 Some(json!({"text": words.join(" ")})),
             )?;
-            if r["to"] == "ask" {
-                println!(
-                    "đã nhắn thư ký (r{}). Xem trả lời: strix digest {code}",
-                    r["id"]
-                );
-            } else {
-                println!("đã gửi vào phòng #{}", r["id"]);
-            }
+            println!("đã gửi vào phòng #{}", r["id"]);
             Ok(())
         }
         ["role", id, role] => {
@@ -143,18 +132,6 @@ fn main() -> Result<()> {
                 Some(json!({"role": role})),
             )?;
             println!("ok");
-            Ok(())
-        }
-        ["ask", code, words @ ..] if !words.is_empty() => {
-            let r = call(
-                "POST",
-                &format!("/rooms/{code}/ask"),
-                Some(json!({"text": words.join(" ")})),
-            )?;
-            println!(
-                "đã hỏi thư ký (r{}). Xem trả lời: strix digest {code}",
-                r["id"]
-            );
             Ok(())
         }
         ["replace", id] => {
@@ -246,36 +223,6 @@ fn main() -> Result<()> {
             println!("ok");
             Ok(())
         }
-        ["memory", id, verb @ ("accept" | "reject")] => {
-            call(
-                "POST",
-                &format!("/memory/{id}"),
-                Some(json!({"approve": *verb == "accept"})),
-            )?;
-            println!("ok");
-            Ok(())
-        }
-        ["digest", code] => {
-            for d in call("GET", &format!("/rooms/{code}/digests"), None)?
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-            {
-                let body = d["body"].as_str().unwrap_or("");
-                if d["kind"] == "answer" {
-                    let q = d["question"].as_str().unwrap_or("");
-                    let a = if body.is_empty() {
-                        "(thư ký chưa trả lời)"
-                    } else {
-                        body
-                    };
-                    println!("--- bạn hỏi (r{}): {q}\n{a}\n", d["id"]);
-                } else {
-                    println!("--- bản tin {}\n{body}\n", d["id"]);
-                }
-            }
-            Ok(())
-        }
         ["env", code, rest @ ..] => {
             let e = if rest.contains(&"--refresh") {
                 call("POST", &format!("/rooms/{code}/env/refresh"), None)?
@@ -295,15 +242,6 @@ fn main() -> Result<()> {
                 "đã gắn {}; Hub sẽ đọc trạng thái ở vòng tới",
                 r["linked"].as_str().unwrap_or("")
             );
-            Ok(())
-        }
-        ["secretary", code, v @ ("on" | "off")] => {
-            call(
-                "POST",
-                &format!("/rooms/{code}/secretary"),
-                Some(json!({"on": *v == "on"})),
-            )?;
-            println!("ok");
             Ok(())
         }
         ["files", code] => {
@@ -368,14 +306,9 @@ fn print_env(e: &Value) {
         );
     }
     println!(
-        "Agent: {} kết nối / {}   Thư ký: {}   Bối cảnh: {} / {} token",
+        "Agent: {} kết nối / {}   Bối cảnh: {} / {} token",
         e["agents_connected"],
         e["agents"],
-        if e["secretary"] == true {
-            "bật"
-        } else {
-            "tắt"
-        },
         e["context"]["used"],
         e["context"]["budget"]
     );
