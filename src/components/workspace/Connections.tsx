@@ -44,10 +44,19 @@ export default function Connections() {
   const [info, setInfo] = useState<SetupInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [clis, setClis] = useState<CliInfo[] | null>(null);
+  const [signingIn, setSigningIn] = useState<string | null>(null);
+  const [signInError, setSignInError] = useState<string | null>(null);
   useEffect(() => {
     hub.setup().then(setInfo).catch((e) => setError(String(e)));
     hub.providers().then(setClis).catch(() => setClis([]));
   }, []);
+  const signIn = (provider: CliInfo["provider"]) => {
+    setSigningIn(provider);
+    setSignInError(null);
+    hub.openLogin(provider)
+      .catch((e) => setSignInError(String(e)))
+      .finally(() => setSigningIn(null));
+  };
   return (
     <section className="page">
       <h1 style={{ fontSize: 24, fontWeight: 600 }}>Connections</h1>
@@ -61,12 +70,18 @@ export default function Connections() {
             <li key={c.provider} className="row">
               <span style={{ width: 8, height: 8, borderRadius: "50%", background: c.path ? "var(--accent)" : "var(--err)" }} />
               <span className="grow"><b>{c.provider === "claude" ? "Claude Code" : "Antigravity CLI"}</b>{" "}
-                <span className="small muted">{c.path ? `${c.version ?? ""} ${c.path}` : c.provider === "claude" ? "Not found. Install Claude Code, then run claude and /login." : "Not found. Install Antigravity CLI (irm https://antigravity.google/install.ps1 | iex), then run agy once to sign in."}</span>
+                <span className="small muted">{c.path ? `${c.version ?? ""} ${c.path}` : c.provider === "claude" ? "Not found. Install Claude Code, then click Sign in." : "Not found. Install Antigravity CLI (irm https://antigravity.google/install.ps1 | iex), then click Sign in."}</span>
               </span>
+              {c.path && (
+                <button className="btn" onClick={() => signIn(c.provider)} disabled={signingIn === c.provider}>
+                  {signingIn === c.provider ? "Opening…" : "Sign in"}
+                </button>
+              )}
             </li>
           ))}
           {clis === null && <li className="small muted">Checking…</li>}
         </ul>
+        {signInError && <p role="alert" className="small err" style={{ marginTop: 8 }}>{signInError}</p>}
       </div>
       {info && (
         <>

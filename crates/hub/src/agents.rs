@@ -190,8 +190,10 @@ pub fn find_cli(p: Provider) -> Option<PathBuf> {
 }
 
 pub(crate) fn command(program: &Path) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.stdin(Stdio::piped())
+    let launch = crate::cli_shim::resolve(program);
+    let mut cmd = tokio::process::Command::new(&launch.program);
+    cmd.args(&launch.prefix)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
