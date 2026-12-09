@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strix — Morning Mist</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&amp;family=JetBrains+Mono:wght@400&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+[data-theme=mist]{--ground:#E6EBE8;--surface:#EEF2EF;--sunk:#DFE5E1;--line:#C9D2CD;--ink:#1F2B28;--ink-2:#46534F;--muted:#5A6763;--accent:#2E6A63;--on-accent:#F1F5F2;--accent-soft:#D3E2DD;--warn:#7A5418;--warn-bg:#ECE5D2;--err:#93392D;--arch:#82522F;--coder:#4D6A2C;--rev:#5B4E86;--test:#2F5D85;--scrim:rgba(31,43,40,.35)}
+[data-theme=night]{--ground:#1F2624;--surface:#252D2A;--sunk:#2C3532;--line:#3A4541;--ink:#DDE6E1;--ink-2:#C2CDC8;--muted:#9FACA7;--accent:#8CC7BC;--on-accent:#1F2624;--accent-soft:#2F4440;--warn:#E2BE7E;--warn-bg:#363224;--err:#EBA092;--arch:#DDAE88;--coder:#B3CF8C;--rev:#BDB0E6;--test:#9EC3E6;--scrim:rgba(0,0,0,.45)}
+a{color:var(--accent)}
+.code{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:14px}
+.row{display:flex;align-items:center;gap:8px}
+.btn{font:inherit;font-size:16px;border:0;background:none;color:var(--ink-2);border-radius:8px;padding:8px 12px;min-height:44px;cursor:pointer}
+.btn:hover{background:var(--sunk);color:var(--ink)}
+.pri{font:inherit;font-size:16px;font-weight:500;border:0;background:var(--accent);color:var(--on-accent);border-radius:8px;padding:8px 18px;min-height:44px;cursor:pointer}
+.field{font:inherit;font-size:16px;color:var(--ink);background:var(--sunk);border:1px solid transparent;border-radius:8px;padding:10px 14px}
+.btn:focus-visible,.pri:focus-visible,a:focus-visible,.field:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.sr{position:absolute;left:-9999px}
+h1,h2{line-height:1.3}
+p,li,h1,h2{text-wrap:pretty}
+</style>
+</helmet>
+<div data-theme="{{theme}}" style="min-height: 1100px; background: var(--surface); color: var(--ink); font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 16px; line-height: 1.6">
+<div style="max-width: 1000px; margin: 0 auto; padding: 48px 32px; display: flex; flex-direction: column; gap: 40px">
+<div><h1 style="margin: 0 0 8px; font-size: 26px; font-weight: 600">Morning Mist</h1>
+<p style="margin: 0; color: var(--ink-2); max-width: 64ch">A grey-green ground instead of white, blue-black ink instead of black. One accent, moss green. One typeface, Be Vietnam Pro; mono only for code.</p></div>
+<section><h2 style="margin: 0 0 8px; font-size: 20px; font-weight: 600">Colors and contrast</h2><div style="display: grid; grid-template-columns: 56px minmax(0, 1.2fr) minmax(0, 2fr) 170px; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line)">
+<span style="width: 56px; height: 40px; border-radius: 8px; background: var(--ink); border: 1px solid var(--line)"></span>
+<span style="font-weight: 500">Ink</span><span style="color: var(--ink-2)">Main content</span><span style="color: var(--ink-2); text-align: right">13:1 light, 11:1 dark</span></div><div style="display: grid; grid-template-columns: 56px minmax(0, 1.2fr) minmax(0, 2fr) 170px; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line)">
+<span style="width: 56px; height: 40px; border-radius: 8px; background: var(--ink-2); border: 1px solid var(--line)"></span>
+<span style="font-weight: 500">Soft ink</span><span style="color: var(--ink-2)">Descriptions, labels</span><span style="color: var(--ink-2); text-align: right">7.1:1 light, 8.6:1 dark</span></div><div style="display: grid; grid-template-columns: 56px minmax(0, 1.2fr) minmax(0, 2fr) 170px; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line)">
+<span style="width: 56px; height: 40px; border-radius: 8px; background: var(--muted); border: 1px solid var(--line)"></span>
+<span style="font-weight: 500">Notes</span><span style="color: var(--ink-2)">Times, counts</span><span style="color: var(--ink-2); text-align: right">5.2:1 light, 6.0:1 dark</span></div><div style="display: grid; grid-template-columns: 56px minmax(0, 1.2fr) minmax(0, 2fr) 170px; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line)">
+<span style="width: 56px; height: 40px; border-radius: 8px; background: var(--accent); border: 1px solid var(--line)"></span>
+<span style="font-weight: 500">Moss</span><span style="color: var(--ink-2)">Primary buttons, links</span><span style="color: var(--ink-2); text-align: right">5.5:1 light, 7.4:1 dark</span></div><div style="display: grid; grid-template-columns: 56px minmax(0, 1.2fr) minmax(0, 2fr) 170px; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line)">
+<span style="width: 56px; height: 40px; border-radius: 8px; background: var(--warn); border: 1px solid var(--line)"></span>
+<span style="font-weight: 500">Amber</span><span style="color: var(--ink-2)">Needs your approval</span><span style="color: var(--ink-2); text-align: right">6.0:1 light, 8.0:1 dark</span></div><div style="display: grid; grid-template-columns: 56px minmax(0, 1.2fr) minmax(0, 2fr) 170px; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line)">
+<span style="width: 56px; height: 40px; border-radius: 8px; background: var(--err); border: 1px solid var(--line)"></span>
+<span style="font-weight: 500">Brick</span><span style="color: var(--ink-2)">Deny, errors</span><span style="color: var(--ink-2); text-align: right">6.5:1 light, 6.7:1 dark</span></div></section>
+<section style="display: flex; flex-direction: column; gap: 10px"><h2 style="margin: 0; font-size: 20px; font-weight: 600">Role colors</h2><div class="row" style="gap: 28px; flex-wrap: wrap"><span style="font-weight: 600; color: var(--arch)">Architect</span><span style="font-weight: 600; color: var(--coder)">Coder</span><span style="font-weight: 600; color: var(--rev)">Reviewer</span><span style="font-weight: 600; color: var(--test)">Tester</span></div><p style="margin: 0; color: var(--muted)">Every role always shows its name, never color alone.</p></section>
+<section><h2 style="margin: 0 0 8px; font-size: 20px; font-weight: 600">Type size</h2><div style="display: grid; grid-template-columns: 170px minmax(0,1fr); gap: 16px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--line)"><span style="color: var(--muted)">26, page title</span><span style="font-size: 26px; font-weight: 600">Connections</span></div><div style="display: grid; grid-template-columns: 170px minmax(0,1fr); gap: 16px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--line)"><span style="color: var(--muted)">24, room name</span><span style="font-size: 24px; font-weight: 600">Payment redesign</span></div><div style="display: grid; grid-template-columns: 170px minmax(0,1fr); gap: 16px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--line)"><span style="color: var(--muted)">20, section title</span><span style="font-size: 20px; font-weight: 600">Members</span></div><div style="display: grid; grid-template-columns: 170px minmax(0,1fr); gap: 16px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--line)"><span style="color: var(--muted)">16, body</span><span style="font-size: 16px; font-weight: 400">Split payments into its own service and keep the old API.</span></div><div style="display: grid; grid-template-columns: 170px minmax(0,1fr); gap: 16px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--line)"><span style="color: var(--muted)">14, smallest</span><span style="font-size: 14px; font-weight: 400">10:02</span></div></section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["mist","night"],"default":"mist"},"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'mist' };
+}
+}
+</script>
+</body>
+</html>

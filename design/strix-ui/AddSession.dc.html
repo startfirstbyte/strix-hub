@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strix — Add agent</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&amp;family=JetBrains+Mono:wght@400&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+[data-theme=mist]{--ground:#E6EBE8;--surface:#EEF2EF;--sunk:#DFE5E1;--line:#C9D2CD;--ink:#1F2B28;--ink-2:#46534F;--muted:#5A6763;--accent:#2E6A63;--on-accent:#F1F5F2;--accent-soft:#D3E2DD;--warn:#7A5418;--warn-bg:#ECE5D2;--err:#93392D;--arch:#82522F;--coder:#4D6A2C;--rev:#5B4E86;--test:#2F5D85;--scrim:rgba(31,43,40,.35)}
+[data-theme=night]{--ground:#1F2624;--surface:#252D2A;--sunk:#2C3532;--line:#3A4541;--ink:#DDE6E1;--ink-2:#C2CDC8;--muted:#9FACA7;--accent:#8CC7BC;--on-accent:#1F2624;--accent-soft:#2F4440;--warn:#E2BE7E;--warn-bg:#363224;--err:#EBA092;--arch:#DDAE88;--coder:#B3CF8C;--rev:#BDB0E6;--test:#9EC3E6;--scrim:rgba(0,0,0,.45)}
+a{color:var(--accent)}
+.code{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:14px}
+.row{display:flex;align-items:center;gap:8px}
+.btn{font:inherit;font-size:16px;border:0;background:none;color:var(--ink-2);border-radius:8px;padding:8px 12px;min-height:44px;cursor:pointer}
+.btn:hover{background:var(--sunk);color:var(--ink)}
+.pri{font:inherit;font-size:16px;font-weight:500;border:0;background:var(--accent);color:var(--on-accent);border-radius:8px;padding:8px 18px;min-height:44px;cursor:pointer}
+.field{font:inherit;font-size:16px;color:var(--ink);background:var(--sunk);border:1px solid transparent;border-radius:8px;padding:10px 14px}
+.btn:focus-visible,.pri:focus-visible,a:focus-visible,.field:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.sr{position:absolute;left:-9999px}
+.select-wrap{position:relative;display:inline-flex}
+.select-wrap select{appearance:none;-webkit-appearance:none;padding-right:44px !important;width:100%}
+.select-wrap svg{position:absolute;right:14px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--ink-2)}
+h1,h2{line-height:1.3}
+p,li,h1,h2{text-wrap:pretty}
+</style>
+</helmet>
+<div data-theme="{{theme}}" style="min-height: 1140px; background: var(--surface); color: var(--ink); font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 16px; line-height: 1.6">
+<div style="position: relative; min-height: 1140px; overflow: hidden">
+<div aria-hidden="true" style="pointer-events: none"><dc-import name="Main" hint-size="100%,1140px"></dc-import></div>
+<div style="position: absolute; inset: 0; background: var(--scrim); display: flex; align-items: center; justify-content: center; padding: 24px">
+<div role="dialog" aria-modal="true" aria-labelledby="at" style="width: 100%; max-width: 380px; background: var(--surface); border-radius: 14px; padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 12px">
+<div class="row"><h2 id="at" style="margin: 0; flex: 1; font-size: 20px; font-weight: 600">Add agent</h2><a href="Main.dc.html" class="btn" aria-label="Close" title="Close" style="width: 44px; height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; margin-right: -12px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></a></div>
+<div style="display: grid; grid-template-columns: 72px minmax(0, 1fr) 44px; gap: 8px; align-items: center"><span style="font-size: 14px; color: var(--muted)">Provider</span>
+<div role="radiogroup" aria-label="Provider" style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--sunk); border-radius: 8px; padding: 4px; grid-column: span 2">
+<sc-for list="{{ apps }}" as="a" hint-placeholder-count="2"><button role="radio" aria-checked="{{ a.on }}" onClick="{{ a.pick }}" style="font: inherit; font-size: 16px; border: 0; border-radius: 6px; min-height: 36px; cursor: pointer; background: {{ a.bg }}; color: var(--ink); font-weight: {{ a.weight }}">{{ a.name }}</button></sc-for>
+</div></div>
+<div style="display: grid; grid-template-columns: 72px minmax(0, 1fr) 44px; gap: 8px; align-items: center"><label for="role" style="font-size: 14px; color: var(--muted)">Role</label>
+<span class="select-wrap" style="grid-column: span 2"><select id="role" class="field" style="width: 100%; min-height: 44px; box-sizing: border-box"><option>Tester</option><option>Coder</option><option>Reviewer</option><option>Architect</option><option>Observer</option><option>Pick on arrival</option></select><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></span></div>
+<div style="display: grid; grid-template-columns: 72px minmax(0, 1fr) 44px; gap: 8px; align-items: center"><label for="model" style="font-size: 14px; color: var(--muted)">Model</label>
+<span class="select-wrap"><select id="model" class="field" style="width: 100%; min-height: 44px; box-sizing: border-box"><sc-for list="{{ models }}" as="m" hint-placeholder-count="3"><option>{{ m }}</option></sc-for></select><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></span>
+<button class="btn" aria-label="Refresh model list" title="{{ refreshTitle }}" onClick="{{ refresh }}" style="width: 44px; height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"></path><path d="M20 4v7h-7"></path></svg></button></div>
+<div style="display: grid; grid-template-columns: 72px minmax(0, 1fr) 44px; gap: 8px; align-items: center"><span id="eff" style="font-size: 14px; color: var(--muted)">Effort</span>
+<div role="radiogroup" aria-labelledby="eff" style="display: grid; grid-template-columns: repeat({{ effortCount }}, 1fr); gap: 4px; background: var(--sunk); border-radius: 8px; padding: 4px; grid-column: span 2">
+<sc-for list="{{ efforts }}" as="e" hint-placeholder-count="5"><button role="radio" aria-checked="{{ e.on }}" onClick="{{ e.pick }}" style="font: inherit; font-size: 14px; border: 0; border-radius: 6px; min-height: 36px; cursor: pointer; background: {{ e.bg }}; color: var(--ink); font-weight: {{ e.weight }}">{{ e.name }}</button></sc-for>
+</div></div>
+<button class="pri" style="min-height: 44px; margin-top: 4px">{{ cta }}</button>
+</div></div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["mist","night"],"default":"mist"},"$preview":{"width":1440,"height":1140}}'>
+class Component extends DCLogic {
+renderVals() {
+const apps=[{id:'cc',name:'Claude'},{id:'ag',name:'Gemini'}];
+const sel=(this.state && this.state.app) || 'cc';
+const cur=apps.find(a=>a.id===sel);
+const M={cc:['Sonnet, latest','Opus, latest','Haiku, latest'],ag:['Gemini Pro, latest','Gemini Flash, latest']};
+const fresh=!!(this.state && this.state.fresh);
+const E={cc:['Low','Med','High','XHigh','Max'],ag:['Low','High']};
+const defE={cc:'High',ag:'High'};
+const effort=(this.state && this.state.effort) || defE[sel];
+return { theme: this.props.theme ?? 'mist',
+ apps: apps.map(a=>({...a, on: a.id===sel ? 'true' : 'false', bg: a.id===sel ? 'var(--surface)' : 'transparent', weight: a.id===sel ? 600 : 400, pick: () => this.setState({ app: a.id, fresh: false, effort: null })})),
+ models: M[sel],
+ efforts: E[sel].map(n=>({name:n, on: n===effort?'true':'false', bg: n===effort?'var(--surface)':'transparent', weight: n===effort?600:400, pick: () => this.setState({ effort: n })})),
+ effortCount: E[sel].length,
+ refresh: () => this.setState({ fresh: true }),
+ refreshTitle: fresh ? 'Model list updated just now' : 'Refresh model list (updated today 16:40)',
+ cta: 'Add ' + cur.name + ' agent' };
+}
+}
+</script>
+</body>
+</html>

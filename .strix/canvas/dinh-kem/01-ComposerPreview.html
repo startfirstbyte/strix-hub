@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:size" content="1440x1140">
+<title>Strix — Composer with Attachments</title>
+<style>
+:root{
+  --ground:#E6EBE8;--surface:#EEF2EF;--sunk:#DFE5E1;--line:#C9D2CD;
+  --ink:#1F2B28;--ink-2:#46534F;--muted:#5A6763;
+  --accent:#2E6A63;--on-accent:#F1F5F2;--accent-soft:#D3E2DD;
+  --warn:#7A5418;--warn-bg:#ECE5D2;--err:#93392D;--err-bg:#F5E5E2;
+  --arch:#82522F;--coder:#4D6A2C;--rev:#5B4E86;--test:#2F5D85;
+  --scrim:rgba(31,43,40,.35);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --ground:#1F2624;--surface:#252D2A;--sunk:#2C3532;--line:#3A4541;
+    --ink:#DDE6E1;--ink-2:#C2CDC8;--muted:#9FACA7;
+    --accent:#8CC7BC;--on-accent:#1F2624;--accent-soft:#2F4440;
+    --warn:#E2BE7E;--warn-bg:#363224;--err:#EBA092;--err-bg:#3E2724;
+    --arch:#DDAE88;--coder:#B3CF8C;--rev:#BDB0E6;--test:#9EC3E6;
+    --scrim:rgba(0,0,0,.45);
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--surface);color:var(--ink);font:16px/1.6 'Be Vietnam Pro',system-ui,-apple-system,'Segoe UI',sans-serif}
+code,.mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:13px}
+.app{display:flex;height:1140px;width:1440px}
+.nav{flex:0 0 272px;background:var(--ground);padding:24px 12px;display:flex;flex-direction:column;gap:20px;border-right:1px solid var(--line)}
+.brand{font-size:20px;font-weight:600;padding:0 12px}
+.nav h2{margin:0;padding:0 12px 4px;font-size:13px;font-weight:500;color:var(--muted);display:flex;align-items:center;gap:6px}
+.nav-link{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:8px;color:var(--ink-2);text-decoration:none}
+.nav-link.active{background:var(--surface);color:var(--ink);font-weight:600}
+.nav-link.accent{color:var(--accent);font-weight:500}
+.nav-sub{padding-left:38px}
+.room{flex:1;min-width:0;display:flex;flex-direction:column;height:100%;position:relative}
+.room-head{padding:18px 36px 12px;display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--line)}
+.grow{flex:1;min-width:0}
+.small{font-size:14px}
+.muted{color:var(--muted)}
+.row{display:flex;align-items:center;gap:8px}
+h1{margin:0;font-size:22px;font-weight:600;line-height:1.3}
+.btn{border:0;background:none;color:var(--ink-2);border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;font:inherit}
+.btn:hover{background:var(--sunk);color:var(--ink)}
+.icon-btn{width:40px;height:40px;padding:0;flex:none}
+.pri{border:0;background:var(--accent);color:var(--on-accent);border-radius:8px;padding:8px 18px;min-height:40px;font:inherit;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.scroll{flex:1;min-height:0;overflow-y:auto}
+.timeline{padding:24px 36px;display:flex;flex-direction:column;gap:16px;max-width:920px;margin:0 auto}
+.me{align-self:flex-end;max-width:72%;display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.me .bubble{background:var(--accent-soft);color:var(--ink);border-radius:16px 16px 4px 16px;padding:10px 14px}
+.them{align-self:flex-start;max-width:80%;display:flex;flex-direction:column;gap:4px}
+.them .bubble{background:var(--ground);color:var(--ink);border-radius:16px 16px 16px 4px;padding:10px 16px}
+.meta{font-size:13px;color:var(--muted);display:flex;gap:8px;align-items:baseline}
+.composer-wrap{padding:8px 36px 24px;border-top:1px solid var(--line);background:var(--surface)}
+.composer{max-width:920px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
+.tray{display:flex;flex-wrap:wrap;gap:10px;padding:10px 12px;background:var(--ground);border:1px solid var(--line);border-radius:12px;max-height:164px;overflow-y:auto}
+.thumb-chip{position:relative;width:132px;background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+.thumb-media{height:68px;background:var(--sunk);display:flex;align-items:center;justify-content:center;overflow:hidden}
+.thumb-info{padding:6px 8px;display:flex;flex-direction:column;gap:1px}
+.thumb-name{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thumb-size{font-size:12px;color:var(--muted)}
+.chip-x{position:absolute;top:5px;right:5px;width:22px;height:22px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;box-shadow:0 1px 3px rgba(0,0,0,.14)}
+.chip-x:hover{background:var(--sunk)}
+.file-chip{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 12px;background:var(--surface);border:1px solid var(--line);border-radius:10px;max-width:250px;min-width:170px}
+.file-chip-meta{flex:1;min-width:0}
+.file-chip-name{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.file-chip-size{font-size:12px;color:var(--muted);display:block}
+.file-chip-x{width:24px;height:24px;border-radius:6px;border:0;background:none;color:var(--muted);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;padding:0}
+.file-chip-x:hover{background:var(--sunk);color:var(--ink)}
+.form-row{display:flex;align-items:flex-end;gap:8px}
+.field{flex:1;min-width:0;font:inherit;color:var(--ink);background:var(--sunk);border:1px solid transparent;border-radius:10px;padding:10px 14px;min-height:44px;resize:none;line-height:1.5}
+.field:focus{outline:none;border-color:var(--accent)}
+.attach-btn{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink-2)}
+.attach-btn:hover{background:var(--sunk);color:var(--ink)}
+.hint-row{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--muted);padding:0 2px}
+</style>
+</head>
+<body>
+<div class="app">
+  <nav class="nav" aria-label="Rooms">
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <div class="brand">Strix</div>
+      <a href="#" class="nav-link accent">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M12 8.5v7M8.5 12h7"/></svg>
+        New room
+      </a>
+    </div>
+    <section style="display:flex;flex-direction:column;gap:2px">
+      <h2><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"/></svg>Pinned</h2>
+      <a href="#" class="nav-link active">Chat file attachments</a>
+      <a href="#" class="nav-link">Payment redesign</a>
+    </section>
+    <section style="display:flex;flex-direction:column;gap:2px">
+      <h2><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Recent</h2>
+      <a href="#" class="nav-link"><span class="grow">Security review</span><span class="small muted">5m</span></a>
+      <a href="#" class="nav-link"><span class="grow">Resize chat &amp; canvas</span><span class="small muted">1h</span></a>
+    </section>
+    <section style="display:flex;flex-direction:column;gap:2px">
+      <h2><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Projects</h2>
+      <a href="#" class="nav-link" style="font-weight:500;color:var(--ink)">strix</a>
+      <a href="#" class="nav-link nav-sub">Chat file attachments</a>
+      <a href="#" class="nav-link nav-sub">Permissions phase 1</a>
+    </section>
+    <div style="margin-top:auto;display:flex;flex-direction:column;gap:2px">
+      <a href="#" class="nav-link">Roles</a>
+      <a href="#" class="nav-link">Connections</a>
+    </div>
+  </nav>
+
+  <main class="room">
+    <header class="room-head">
+      <div class="grow">
+        <div class="small muted">strix</div>
+        <div class="row" style="gap:12px;align-items:baseline">
+          <h1>Chat file attachments</h1>
+          <span class="small muted">3 agents</span>
+        </div>
+      </div>
+      <div class="row" style="gap:4px">
+        <button class="btn icon-btn" aria-label="Environment and changes">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-12 8"/></svg>
+        </button>
+        <button class="btn icon-btn" aria-label="Open canvas">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/><path d="M17 8h1M17 11h1"/></svg>
+        </button>
+        <button class="pri icon-btn" aria-label="Add agent">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M19 8v6M16 11h6"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="scroll">
+      <div class="timeline">
+        <div class="me">
+          <div class="bubble">Can we verify the toolbar alignment bug? I'll attach the screenshots and console log.</div>
+          <div class="meta">14:18</div>
+        </div>
+        <div class="them">
+          <div class="meta"><b style="color:var(--arch)">Master</b><span>Claude Code 3</span><span>14:18</span></div>
+          <div class="bubble">Sure — attach the screenshots and log here. Agents in this room will receive their paths in <span class="mono">.strix/uploads/</span>.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer-wrap">
+      <div class="composer">
+        <div class="tray" aria-label="Pending attachments">
+          <div class="thumb-chip">
+            <div class="thumb-media">
+              <svg viewBox="0 0 160 90" width="100%" height="100%" aria-hidden="true">
+                <rect width="160" height="90" fill="#E6EBE8"/>
+                <rect x="10" y="10" width="38" height="70" rx="4" fill="#DFE5E1"/>
+                <rect x="54" y="10" width="96" height="48" rx="6" fill="#EEF2EF" stroke="#C9D2CD"/>
+                <rect x="64" y="20" width="52" height="8" rx="3" fill="#2E6A63"/>
+                <rect x="64" y="34" width="76" height="6" rx="2" fill="#C9D2CD"/>
+                <rect x="54" y="64" width="96" height="16" rx="4" fill="#D3E2DD"/>
+                <circle cx="136" cy="72" r="5" fill="#93392D"/>
+              </svg>
+            </div>
+            <button class="chip-x" aria-label="Remove toolbar-clip.png" title="Remove">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+            <div class="thumb-info">
+              <span class="thumb-name">toolbar-clip.png</span>
+              <span class="thumb-size">342 KB</span>
+            </div>
+          </div>
+
+          <div class="thumb-chip">
+            <div class="thumb-media">
+              <svg viewBox="0 0 160 90" width="100%" height="100%" aria-hidden="true">
+                <rect width="160" height="90" fill="#1F2624"/>
+                <rect x="12" y="12" width="136" height="66" rx="6" fill="#252D2A" stroke="#3A4541"/>
+                <rect x="22" y="24" width="60" height="8" rx="3" fill="#8CC7BC"/>
+                <rect x="22" y="38" width="110" height="6" rx="2" fill="#5A6763"/>
+                <rect x="22" y="50" width="90" height="6" rx="2" fill="#5A6763"/>
+              </svg>
+            </div>
+            <button class="chip-x" aria-label="Remove dark-mode-zoom.png" title="Remove">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+            <div class="thumb-info">
+              <span class="thumb-name">dark-mode-zoom.png</span>
+              <span class="thumb-size">518 KB</span>
+            </div>
+          </div>
+
+          <div class="file-chip">
+            <span style="color:var(--accent);display:inline-flex;flex:none">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/></svg>
+            </span>
+            <span class="file-chip-meta">
+              <span class="file-chip-name">webview-console.log</span>
+              <span class="file-chip-size">18.4 KB</span>
+            </span>
+            <button class="file-chip-x" aria-label="Remove webview-console.log" title="Remove">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+
+          <div class="file-chip">
+            <span style="color:var(--ink-2);display:inline-flex;flex:none">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/></svg>
+            </span>
+            <span class="file-chip-meta">
+              <span class="file-chip-name">repro-steps-layout.md</span>
+              <span class="file-chip-size">4.2 KB</span>
+            </span>
+            <button class="file-chip-x" aria-label="Remove repro-steps-layout.md" title="Remove">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <form class="form-row" onsubmit="return false">
+          <button type="button" class="btn icon-btn attach-btn" aria-label="Attach files" title="Attach files">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
+          </button>
+          <textarea class="field" rows="1" placeholder="Message Master, or @role to reach another agent">Here are the screenshots and console trace @Coder</textarea>
+          <button type="submit" class="pri" style="height:44px">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-8-6 16-2-7z"/></svg>
+            Send
+          </button>
+        </form>
+
+        <div class="hint-row">
+          <span>4 files queued (883 KB) · Saved to <span class="mono">.strix/uploads/</span> on send</span>
+          <span>Drop files or press Ctrl+V to paste image</span>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>
