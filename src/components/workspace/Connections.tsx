@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { hub, type CliInfo, type SetupInfo } from "../../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { hub, type CliInfo, type LoginEvent, type Provider, type SetupInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 function Snippet({ text }: { text: string }) {
@@ -40,23 +42,97 @@ function ConnectClaude() {
   );
 }
 
+interface LoginState {
+  status: "idle" | "running" | "success" | "error";
+  url: string | null;
+  logs: string;
+  message: string | null;
+}
+
+const INITIAL_LOGIN: LoginState = { status: "idle", url: null, logs: "", message: null };
+
 export default function Connections() {
   const [info, setInfo] = useState<SetupInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [clis, setClis] = useState<CliInfo[] | null>(null);
-  const [signingIn, setSigningIn] = useState<string | null>(null);
-  const [signInError, setSignInError] = useState<string | null>(null);
+  const [activeProvider, setActiveProvider] = useState<Provider | null>(null);
+  const [login, setLogin] = useState<LoginState>(INITIAL_LOGIN);
+  const [showTerminal, setShowTerminal] = useState(false);
+  const [termInput, setTermInput] = useState("");
+  const logRef = useRef<HTMLPreElement | null>(null);
+  const activeRef = useRef<Provider | null>(null);
+  activeRef.current = activeProvider;
+
   useEffect(() => {
     hub.setup().then(setInfo).catch((e) => setError(String(e)));
     hub.providers().then(setClis).catch(() => setClis([]));
   }, []);
-  const signIn = (provider: CliInfo["provider"]) => {
-    setSigningIn(provider);
-    setSignInError(null);
-    hub.openLogin(provider)
-      .catch((e) => setSignInError(String(e)))
-      .finally(() => setSigningIn(null));
+
+  useEffect(() => {
+    const unlistenPromise = listen<LoginEvent>("login-event", (event) => {
+      const ev = event.payload;
+      if (ev.kind === "output") {
+        setLogin((prev) => {
+          const next = (prev.logs + ev.text).slice(-8000);
+          return { ...prev, logs: next };
+        });
+      } else if (ev.kind === "url") {
+        setLogin((prev) => ({ ...prev, url: ev.url }));
+        void openUrl(ev.url);
+      } else if (ev.kind === "done") {
+        setLogin((prev) => ({
+          ...prev,
+          status: ev.success ? "success" : "error",
+          message: ev.success ? "Signed in successfully." : (ev.message ?? "Sign-in failed."),
+        }));
+        if (ev.success) {
+          hub.providers().then(setClis).catch(() => {});
+        }
+      }
+    });
+    return () => {
+      void unlistenPromise.then((unlisten) => unlisten());
+      if (activeRef.current) {
+        void hub.cancelLogin(activeRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (showTerminal && logRef.current) {
+      logRef.current.scrollTop = logRef.current.scrollHeight;
+    }
+  }, [login.logs, showTerminal]);
+
+  const startSignIn = (provider: Provider) => {
+    setActiveProvider(provider);
+    setShowTerminal(false);
+    setTermInput("");
+    setLogin({ status: "running", url: null, logs: "", message: null });
+    hub.startLogin(provider).catch((e) => {
+      setLogin({ status: "error", url: null, logs: "", message: String(e) });
+    });
   };
+
+  const cancelSignIn = (provider: Provider) => {
+    void hub.cancelLogin(provider);
+  };
+
+  const sendInput = (text: string) => {
+    if (!activeProvider) return;
+    void hub.sendLoginInput(activeProvider, text).catch((e) => {
+      setLogin((prev) => ({ ...prev, message: String(e) }));
+    });
+  };
+
+  const submitInput = (e: React.FormEvent) => {
+    e.preventDefault();
+    sendInput(termInput + "\r");
+    setTermInput("");
+  };
+
+  const providerName = (p: Provider) => (p === "claude" ? "Claude Code" : "Antigravity CLI");
+
   return (
     <section className="page">
       <h1 style={{ fontSize: 24, fontWeight: 600 }}>Connections</h1>
@@ -66,22 +142,103 @@ export default function Connections() {
         <h2 style={{ fontSize: 18, marginBottom: 8 }}>Agents Strix can start</h2>
         <p className="small muted">Add agent runs these command-line tools in the project folder, signed in with your own accounts. For Antigravity, Strix adds the strix server to Antigravity's MCP config and allows its tools in Antigravity CLI settings (a .strix-bak copy is kept).</p>
         <ul className="list">
-          {(clis ?? []).map((c) => (
-            <li key={c.provider} className="row">
-              <span style={{ width: 8, height: 8, borderRadius: "50%", background: c.path ? "var(--accent)" : "var(--err)" }} />
-              <span className="grow"><b>{c.provider === "claude" ? "Claude Code" : "Antigravity CLI"}</b>{" "}
-                <span className="small muted">{c.path ? `${c.version ?? ""} ${c.path}` : c.provider === "claude" ? "Not found. Install Claude Code, then click Sign in." : "Not found. Install Antigravity CLI (irm https://antigravity.google/install.ps1 | iex), then click Sign in."}</span>
-              </span>
-              {c.path && (
-                <button className="btn" onClick={() => signIn(c.provider)} disabled={signingIn === c.provider}>
-                  {signingIn === c.provider ? "Opening…" : "Sign in"}
-                </button>
-              )}
-            </li>
-          ))}
+          {(clis ?? []).map((c) => {
+            const isThis = activeProvider === c.provider;
+            const isRunning = isThis && login.status === "running";
+            const isDone = isThis && login.status === "success";
+            return (
+              <li key={c.provider} className="row">
+                <span style={{ width: 8, height: 8, borderRadius: "50%", background: c.path ? "var(--accent)" : "var(--err)" }} />
+                <span className="grow"><b>{providerName(c.provider)}</b>{" "}
+                  <span className="small muted">{c.path ? `${c.version ?? ""} ${c.path}` : c.provider === "claude" ? "Not found. Install Claude Code, then click Sign in." : "Not found. Install Antigravity CLI (irm https://antigravity.google/install.ps1 | iex), then click Sign in."}</span>
+                </span>
+                {c.path && (
+                  isRunning ? (
+                    <button className="btn" onClick={() => cancelSignIn(c.provider)}>Cancel</button>
+                  ) : (
+                    <button
+                      className="btn"
+                      onClick={() => startSignIn(c.provider)}
+                      disabled={login.status === "running"}
+                    >
+                      {isDone ? "Reconnect" : "Sign in"}
+                    </button>
+                  )
+                )}
+              </li>
+            );
+          })}
           {clis === null && <li className="small muted">Checking…</li>}
         </ul>
-        {signInError && <p role="alert" className="small err" style={{ marginTop: 8 }}>{signInError}</p>}
+
+        {activeProvider && login.status !== "idle" && (
+          <div className="snippet" style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+              <span className="small" role="status">
+                <b>{providerName(activeProvider)}:</b>{" "}
+                {login.status === "running" && (login.url ? "Browser opened — complete sign-in there." : "Starting sign-in session…")}
+                {login.status === "success" && <span style={{ color: "var(--accent)" }}>{login.message}</span>}
+                {login.status === "error" && <span className="err">{login.message}</span>}
+              </span>
+              <div className="row">
+                {login.url && (
+                  <button className="btn" onClick={() => void openUrl(login.url!)}>
+                    Open browser
+                  </button>
+                )}
+                <button className="btn" onClick={() => setShowTerminal((v) => !v)}>
+                  {showTerminal ? "Hide terminal" : "Show terminal"}
+                </button>
+              </div>
+            </div>
+
+            {showTerminal && (
+              <>
+                <pre
+                  ref={logRef}
+                  style={{
+                    maxHeight: 200,
+                    overflowY: "auto",
+                    margin: 0,
+                    padding: 8,
+                    background: "var(--bg)",
+                    borderRadius: 6,
+                    fontSize: 12,
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {login.logs || "Waiting for CLI output…"}
+                </pre>
+                {login.status === "running" && (
+                  <form className="row" onSubmit={submitInput}>
+                    <input
+                      className="grow"
+                      type="text"
+                      value={termInput}
+                      onChange={(e) => setTermInput(e.target.value)}
+                      placeholder="Type confirmation or code and press Send…"
+                      style={{
+                        padding: "6px 8px",
+                        borderRadius: 6,
+                        border: "1px solid var(--line)",
+                        background: "var(--bg)",
+                        color: "var(--ink)",
+                        fontSize: 13,
+                      }}
+                    />
+                    <button type="button" className="btn" onClick={() => sendInput("\r")}>
+                      Enter
+                    </button>
+                    <button type="submit" className="pri">
+                      Send
+                    </button>
+                  </form>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
       {info && (
         <>
