@@ -241,6 +241,8 @@ export interface PermissionRequest {
   agy_rule: string | null;
   rules: PermissionRuleOption[];
   dangerous: boolean;
+  /** Claude đang chờ ngay trong lượt: lệnh không có quy tắc vẫn Allow once được. */
+  in_turn: boolean;
   /** Quy tắc khớp nguyên văn lệnh ghép không tách được: chỉ Allow once. */
   once_only: boolean;
   /** Quy tắc của thẻ đang chờ mà quy tắc Always của dự án đã bao phủ: quy tắc đó không có hiệu lực. */
