@@ -65,9 +65,10 @@ pub fn format_message(m: &MessageView) -> String {
         .map(|r| format!(" (trả lời #{r})"))
         .unwrap_or_default();
     // Tin của `hub_attach` (`FILE <đường dẫn>`, file do agent gửi) đã có đường dẫn trong nội
-    // dung. File người dùng tải lên không có người gửi, kể cả khi họ gõ tin bắt đầu bằng "FILE ".
-    let from_hub_attach =
-        m.body.starts_with("FILE ") && m.attachments.iter().all(|a| a.from.is_some());
+    // dung, trừ khi đường dẫn được đổi cho người đọc ở thư mục khác. File người dùng tải lên
+    // không có người gửi, kể cả khi họ gõ tin bắt đầu bằng "FILE ".
+    let from_hub_attach = m.body.starts_with("FILE ")
+        && m.attachments.iter().all(|a| a.from.is_some() && m.body.contains(&a.path));
     let files = if !m.attachments.is_empty() && !from_hub_attach {
         let paths: Vec<&str> = m.attachments.iter().map(|a| a.path.as_str()).collect();
         if m.body.trim().is_empty() {

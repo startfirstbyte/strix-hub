@@ -712,6 +712,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn agents_can_find_attachments_by_name_and_from_another_folder() {
+        let proj = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let folder = proj.path().to_str().unwrap();
+        let room = h.create_room("", "worktree", Some(folder), "review").unwrap();
+        let a = h.upload_user_file(&room.code, "báo cáo.txt", None, b"x").unwrap();
+        h.post_user_with_attachments(&room.code, "", &[a.id]).unwrap();
+        let join = |folder: &str| {
+            let out = h
+                .join(crate::hub::JoinArgs {
+                    room: &room.code,
+                    app: "claude_code",
+                    label: None,
+                    model: None,
+                    folder: Some(folder),
+                    member_key: None,
+                })
+                .unwrap();
+            let key = out.split("member_key = ").nth(1).unwrap().split_whitespace().next().unwrap();
+            (key.to_string(), out)
+        };
+        let full = proj.path().join(&a.path).to_string_lossy().replace('\\', "/");
+
+        // Cùng thư mục dự án: đường dẫn tương đối như cũ.
+        let (key, brief) = join(folder);
+        assert!(brief.contains(&format!("[Đính kèm: {}]", a.path)), "{brief}");
+        let found = h.search(&key, "Báo cáo", 10).unwrap();
+        assert!(found.contains(&format!("[Đính kèm: {}]", a.path)), "{found}");
+
+        // Thư mục khác không có file: đường dẫn đầy đủ.
+        let (key, brief) = join(elsewhere.path().to_str().unwrap());
+        assert!(brief.contains(&full), "{brief}");
+        let found = h.search(&key, "cáo", 10).unwrap();
+        assert!(found.contains(&full), "{found}");
+        assert_eq!(h.search(&key, "khongco", 10).unwrap(), "không tìm thấy.");
+    }
+
+    #[test]
     fn reads_board_size_meta() {
         let ok = br#"<head><meta name="strix:size" content="1440x1140"></head>"#;
         assert_eq!(board_size(ok), Some((1440, 1140)));
