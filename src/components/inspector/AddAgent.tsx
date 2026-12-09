@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { EFFORTS, hub, isMasterRole, type CliInfo, type Provider, type Role, type RoomInfo } from "../../lib/api";
+import { hub, isMasterRole, type CliInfo, type Provider, type Role, type RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import ModelEffortControls from "./ModelEffortControls";
 
 const MODELS_KEY = "strix.models.v2";
 
@@ -57,8 +58,10 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
   const cli = clis[provider];
   const models = cli?.models ?? [];
   useEffect(() => {
-    setModel(models[0] ?? "");
-    setEffort("high");
+    const first = models[0] ?? "";
+    setModel(first);
+    // Model đã mang mức effort trong tên (agy: `...-high`) thì không gửi effort riêng.
+    setEffort(/-(low|medium|high|xhigh|max)$/.test(first) ? "" : "high");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider, cli?.models?.join(",")]);
 
@@ -66,7 +69,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
     setBusy(true);
     setError(null);
     try {
-      await hub.launchAgent(room.code, provider, role, model || null, effort);
+      await hub.launchAgent(room.code, provider, role, model || null, effort || null);
       onAdded();
       onClose();
     } catch (e) {
@@ -99,21 +102,21 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
                   </option>
                 ))}
               </select>
-              <label className="small muted" htmlFor="aa-model">Model</label>
-              <div className="row" style={{ gap: 6 }}>
-                <select id="aa-model" className="field grow" style={{ padding: "8px 10px" }} value={model} onChange={(e) => setModel(e.target.value)}>
-                  {models.map((m) => <option key={m}>{m}</option>)}
-                </select>
-                <button className="btn icon-btn" aria-label="Refresh models" title={cli?.version ? `${cli.version}` : "Refresh models"}
-                  disabled={refreshing} onClick={() => void refresh(true)}>{Icon.refresh(18)}</button>
-              </div>
-              <span className="small muted">Effort</span>
-              <div className="seg" role="group" aria-label="Effort">
-                {EFFORTS[provider].map((e) => (
-                  <button key={e.id} aria-pressed={effort === e.id} onClick={() => setEffort(e.id)}>{e.label}</button>
-                ))}
-              </div>
             </div>
+            <ModelEffortControls
+              provider={provider}
+              model={model || null}
+              effort={effort || null}
+              cli={cli}
+              refreshing={refreshing}
+              disabled={busy}
+              labelWidth={80}
+              onRefresh={() => void refresh(true)}
+              onChange={(m, e) => {
+                setModel(m ?? "");
+                setEffort(e ?? "");
+              }}
+            />
             {missing && <p className="small err" style={{ margin: 0 }}>{provider === "claude" ? "Claude Code is not installed on this computer." : "Antigravity CLI (agy) is not installed on this computer."}</p>}
             {!room.folder && <p className="small err" style={{ margin: 0 }}>This room has no project folder, so agents can't work here.</p>}
             {error && <p className="small err" style={{ margin: 0 }}>{error}</p>}

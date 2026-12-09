@@ -181,14 +181,26 @@ function compareItems(a: Item, b: Item): number {
 
 /** Dòng sự kiện cho yêu cầu quyền đã quyết định. */
 const PERM_VERB: Record<string, string> = {
-  approved_once: "You allowed once",
-  approved_always: "You always allowed",
-  denied: "You denied",
+  approved_once: "Allowed once for",
+  approved_always: "Always allowed for",
+  denied: "Denied",
 };
 
 /** Các quy tắc của một yêu cầu, gọn trên một dòng (dòng sự kiện). */
 const rulesText = (p: PermissionRequest) =>
   p.rules.length ? p.rules.map((o) => o.rule).join(", ") : p.rule;
+
+/** Lệnh rút về một dòng ngắn cho dòng sự kiện; bản đầy đủ nằm ở tooltip. */
+function shortCommand(cmd: string, max = 64): string {
+  const one = cmd.replace(/\s+/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+/**
+ * Dòng Hub viết cho agent về quyền (xin quyền, đã cấp, từ chối). Thẻ quyền và dòng
+ * "You allowed…" đã nói đúng điều đó cho người dùng, nên khung chat ẩn chúng.
+ */
+const PERM_EVENT = /^(\S.* xin quyền: |Đã cấp quyền |Đã cho phép một lần |Người dùng từ chối quyền )/;
 
 /**
  * Bản Antigravity (`command(<tên>)`) của một quy tắc người dùng vừa sửa, theo cùng luật với
@@ -237,6 +249,8 @@ function PermissionCard(props: {
   const [busy, setBusy] = useState(false);
   // Lệnh nguy hiểm với Antigravity không bao giờ được ghi vào file cấu hình: chỉ còn Deny.
   const denyOnly = p.dangerous && agy;
+  // Không có quy tắc nhưng Claude đang chờ ngay trong lượt: Hub cho chạy đúng lần này.
+  const onceNoRule = noRule && p.in_turn && !agy && !p.dangerous;
   const chosen = rules.filter((r) => r.on && r.rule.trim()).map((r) => r.rule.trim());
   const many = rules.length > 1;
 
@@ -261,8 +275,12 @@ function PermissionCard(props: {
       {p.reason && <p className="perm-reason">{p.reason}</p>}
       {denyOnly || noRule ? (
         <p className="small muted" style={{ margin: 0 }}>
-          {noRule && !denyOnly && "This command can't be matched by a rule safely (multi-line or comma). "}
-          Run it yourself in a terminal if you trust it.
+          {onceNoRule
+            ? "This command can't be saved as a rule (multi-line or comma), but you can allow this one run."
+            : <>
+                {noRule && !denyOnly && "This command can't be matched by a rule safely (multi-line or comma). "}
+                Run it yourself in a terminal if you trust it.
+              </>}
         </p>
       ) : (
         <>
@@ -311,6 +329,7 @@ function PermissionCard(props: {
       <label className="sr" htmlFor={`perm-note-${p.id}`}>Reason for denying (optional)</label>
       <input id={`perm-note-${p.id}`} className="field" placeholder="Reason for denying (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
       <div className="row" style={{ flexWrap: "wrap" }}>
+        {onceNoRule && <button className="pri" disabled={busy} onClick={() => void go("once")}>Allow once</button>}
         {!denyOnly && !noRule && <button className="pri" disabled={busy || !chosen.length} onClick={() => void go("once")}>Allow once</button>}
         {!denyOnly && !noRule && !p.dangerous && !p.once_only && (
           <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always")}>Always allow in this project</button>
@@ -685,8 +704,14 @@ export default function Chat(props: {
       list.push(m);
     }
   }
+  // Hub chỉ trả các yêu cầu quyền gần nhất: dòng sự kiện quyền cũ hơn yêu cầu cũ nhất còn
+  // trong danh sách vẫn hiện, để lịch sử không mất.
+  const permsSince = perms.reduce((min, p) => Math.min(min, p.created_at), Infinity);
   const visibleMessages = messages.filter(
-    (m) => m.kind !== "handoff" && !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),
+    (m) =>
+      m.kind !== "handoff" &&
+      !(m.kind === "event" && m.created_at >= permsSince && PERM_EVENT.test(m.body)) &&
+      !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),
   );
   const visibleMessageIds = new Set(visibleMessages.map((m) => m.id));
   const plansByMessageId = new Map<number, PlanView[]>();
@@ -952,7 +977,12 @@ export default function Chat(props: {
           )}
           {items.map((it) => {
             if (it.kind === "perm") {
-              return <div key={it.key} className="event">{PERM_VERB[it.p.status]}: <span className="mono">{rulesText(it.p)}</span></div>;
+              const rules = rulesText(it.p);
+              return (
+                <div key={it.key} className="event" title={rules ? `${it.p.command}\n\nRules: ${rules}` : it.p.command}>
+                  {PERM_VERB[it.p.status]} {it.p.from}: <span className="mono">{shortCommand(it.p.command)}</span>
+                </div>
+              );
             }
             if (it.kind === "plan") {
               return renderTaskBlock(it.plan, it.key);
