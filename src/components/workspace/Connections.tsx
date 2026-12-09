@@ -226,6 +226,8 @@ export default function Connections() {
           })}
           {clis === null && <li className="small muted">Checking…</li>}
         </ul>
+        <button className="btn" style={{ marginTop: 8 }} disabled={clis === null}
+          onClick={() => { setClis(null); hub.providers(true).then(setClis).catch(() => setClis([])); }}>Check again</button>
 
         {activeProvider && login.status !== "idle" && (
           <div className="snippet" style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
