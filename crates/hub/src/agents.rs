@@ -1429,11 +1429,14 @@ fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Co
                 }
                 // Quy tắc sai dạng (lưu từ trước khi Hub kiểm) làm Claude Code đọc nhầm thành
                 // lời nhắc và từ chối chạy cả lượt: bỏ qua thay vì làm hỏng mọi lượt sau.
+                if r.is_empty() {
+                    continue;
+                }
                 if !crate::permissions::well_formed_rule(r) {
                     tracing::warn!(rule = r, "bỏ quy tắc sai dạng khỏi --allowedTools");
                     continue;
                 }
-                if !r.is_empty() && !allowed.contains(&r) {
+                if !allowed.contains(&r) {
                     allowed.push(r);
                 }
             }

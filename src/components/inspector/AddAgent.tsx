@@ -61,7 +61,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
     const first = models[0] ?? "";
     setModel(first);
     // Model đã mang mức effort trong tên (agy: `...-high`) thì không gửi effort riêng.
-    setEffort(/-(low|medium|high|xhigh|max)$/.test(first) || provider === "antigravity" ? "" : "high");
+    setEffort(/-(low|medium|high|xhigh|max)$/.test(first) ? "" : "high");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider, cli?.models?.join(",")]);
 

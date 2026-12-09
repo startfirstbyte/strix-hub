@@ -704,10 +704,13 @@ export default function Chat(props: {
       list.push(m);
     }
   }
+  // Hub chỉ trả các yêu cầu quyền gần nhất: dòng sự kiện quyền cũ hơn yêu cầu cũ nhất còn
+  // trong danh sách vẫn hiện, để lịch sử không mất.
+  const permsSince = perms.reduce((min, p) => Math.min(min, p.created_at), Infinity);
   const visibleMessages = messages.filter(
     (m) =>
       m.kind !== "handoff" &&
-      !(m.kind === "event" && PERM_EVENT.test(m.body)) &&
+      !(m.kind === "event" && m.created_at >= permsSince && PERM_EVENT.test(m.body)) &&
       !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),
   );
   const visibleMessageIds = new Set(visibleMessages.map((m) => m.id));

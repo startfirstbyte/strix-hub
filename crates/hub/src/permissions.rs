@@ -728,13 +728,14 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
 /// (`cargo test 2>&1 | grep x` → `Bash(cargo test:*)`, `Bash(grep x:*)`), trùng thì gộp. Không
 /// tách được (vòng lặp, `$(...)`...) thì một quy tắc khớp nguyên văn như `suggest_rule`.
 ///
-/// Rỗng khi quy tắc còn chứa ký tự điều khiển (lệnh nhiều dòng không tách được) hoặc dấu
-/// phẩy (`check_rule` từ chối): không có quy tắc nào khớp được lệnh này; người dùng chỉ Từ chối được.
+/// Rỗng khi quy tắc còn chứa ký tự điều khiển (lệnh nhiều dòng không tách được), dấu phẩy
+/// hoặc sai dạng (`check_rule` từ chối): không có quy tắc nào khớp được lệnh này. Claude đang
+/// chờ trong lượt thì người dùng vẫn Allow once được (không lưu quy tắc), còn lại chỉ Từ chối.
 pub fn suggest_rules(tool: &str, input: &Value) -> Vec<String> {
     let rules = suggest_rules_raw(tool, input);
     if rules
         .iter()
-        .any(|r| r.chars().any(char::is_control) || r.contains(','))
+        .any(|r| r.chars().any(char::is_control) || r.contains(',') || !well_formed_rule(r))
     {
         return vec![];
     }
@@ -853,9 +854,12 @@ fn check_rule_opts(rule: &str, allow_comma: bool) -> Result<()> {
     Ok(())
 }
 
-/// Quy tắc đúng một dạng `Tên` hoặc `Tên(...)`: tên chỉ gồm chữ, số, `_`, `-`, `*`, và ngoặc
-/// mở sau tên chỉ đóng ở ký tự cuối. `A(x) / B(y)` (hai quy tắc dính vào một dòng) bị loại:
+/// Quy tắc đúng một dạng `Tên` hoặc `Tên(...)`: tên chỉ gồm chữ, số, `_`, `-`, `*`, có ngoặc
+/// thì đóng ở ký tự cuối, và bên trong không dính quy tắc thứ hai. `A(x) / B(y)` bị loại:
 /// Claude Code coi nó là lời nhắc chứ không phải giá trị của `--allowedTools`, và lượt hỏng.
+///
+/// Không đếm ngoặc trong lệnh: lệnh thật có ngoặc lẻ (`grep "fn foo(" x`, `case a) ...`), nên
+/// chỉ tìm đúng mẫu quy tắc dính nhau `) [/ ,] Tên(` nằm ngoài dấu nháy.
 pub(crate) fn well_formed_rule(rule: &str) -> bool {
     let r = rule.trim();
     let (name, rest) = match r.find('(') {
@@ -868,20 +872,50 @@ pub(crate) fn well_formed_rule(rule: &str) -> bool {
         return false;
     }
     let Some(rest) = rest else { return true };
-    let mut depth = 0usize;
-    for (i, c) in rest.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 && i + 1 != rest.len() {
-                    return false;
+    let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+        return false;
+    };
+    !has_glued_rule(inner)
+}
+
+/// Trong phần ngoặc có `)` (ngoài dấu nháy) theo sau là dấu cách, `/` hoặc `,` rồi một tên công
+/// cụ (chữ hoa đầu hoặc `mcp__`) và `(`: dấu hiệu hai quy tắc dính vào một dòng.
+fn has_glued_rule(inner: &str) -> bool {
+    let chars: Vec<char> = inner.chars().collect();
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match quote {
+            Some(q) => {
+                if c == '\\' && q == '"' {
+                    i += 1;
+                } else if c == q {
+                    quote = None;
                 }
             }
-            _ => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == ')' => {
+                let mut j = i + 1;
+                while j < chars.len() && (chars[j].is_whitespace() || matches!(chars[j], '/' | ',')) {
+                    j += 1;
+                }
+                let start = j;
+                while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+                    j += 1;
+                }
+                let tool: String = chars[start..j].iter().collect();
+                let looks_tool = tool.starts_with("mcp__")
+                    || tool.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+                if j > i + 1 && looks_tool && chars.get(j) == Some(&'(') {
+                    return true;
+                }
+            }
+            None => {}
         }
+        i += 1;
     }
-    depth == 0
+    false
 }
 
 /// Phần trong ngoặc của quy tắc `<tool>(...)`, bỏ đuôi `:*`.
@@ -1524,6 +1558,26 @@ impl Hub {
             let v = v.clone();
             return Ok(v.expect("đã có quyết định"));
         }
+        // Thẻ không có quy tắc chỉ duyệt được khi còn người chờ: hết chờ thì đóng thẻ và nói
+        // thật với agent, thay vì hứa "Strix sẽ gọi lại" cho một thẻ không ai duyệt được nữa.
+        let no_rule = {
+            let conn = self.conn();
+            let n = conn.execute(
+                "UPDATE permission_requests SET status='expired', decided_at=unixepoch()
+                 WHERE id=?1 AND status='pending' AND trim(rule) = ''",
+                [id],
+            )?;
+            if n > 0 {
+                insert_event(&conn, m.room_id, &format!("Yêu cầu quyền #{id} hết hạn: lệnh không lưu được thành quy tắc và người dùng chưa duyệt kịp."))?;
+            }
+            n > 0
+        };
+        if no_rule {
+            return Ok(PromptOutcome::Deny(format!(
+                "Người dùng chưa duyệt yêu cầu quyền #{id} trong {} phút và lệnh này không lưu được thành quy tắc, nên yêu cầu đã đóng. Đừng chạy lại lệnh này; dùng lệnh một dòng đơn giản hơn, hoặc báo người dùng tự chạy rồi dừng lượt.",
+                wait.as_secs().div_ceil(60)
+            )));
+        }
         Ok(fallback)
     }
 
@@ -1739,9 +1793,11 @@ impl Hub {
                     if r.dangerous {
                         bail!("lệnh nguy hiểm không có quy tắc khớp được; hãy tự chạy lệnh này nếu cần");
                     }
-                    let Some(w) = self.claim_prompt_waiter(id) else {
-                        bail!("lượt xin quyền này đã kết thúc; lệnh nhiều dòng chỉ cho phép được khi agent còn đang chờ");
-                    };
+                    const ENDED: &str = "lượt xin quyền này đã kết thúc; lệnh nhiều dòng chỉ cho phép được khi agent còn đang chờ";
+                    if !self.has_prompt_waiter(id) {
+                        bail!(ENDED);
+                    }
+                    // Ghi trước, lấy người chờ sau: ghi lỗi thì người chờ vẫn còn, bấm lại được.
                     tx.execute(
                         "UPDATE permission_requests SET status='approved_once', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
                         params![id, note],
@@ -1751,6 +1807,9 @@ impl Hub {
                         r.room_id,
                         &format!("Đã cho phép một lần `{}` ngay trong lượt đang chạy.", one_line(&r.command, EVENT_COMMAND_CHARS)),
                     )?;
+                    let Some(w) = self.claim_prompt_waiter(id) else {
+                        bail!(ENDED);
+                    };
                     answer = Some((w, PromptOutcome::Allow));
                 } else {
                 if rules.is_empty() {
@@ -2260,6 +2319,10 @@ mod tests {
             "PowerShell(Select-String -Pattern:*)",
             "Bash(npx tsc:*)",
             "Bash(echo (a))",
+            "Bash(grep -n \"fn foo(\" src/x.rs)",
+            "Bash(rg \"\\)\" src)",
+            "Bash(case $1 in a) echo x;; esac)",
+            "Bash(echo \"a) / B(c)\")",
             "WebFetch(domain:example.com)",
         ] {
             assert!(well_formed_rule(ok), "{ok}");

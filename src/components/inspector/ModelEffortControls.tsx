@@ -121,10 +121,8 @@ export default function ModelEffortControls(props: {
             </button>
           ))}
         </div>
-      ) : props.provider === "antigravity" ? (
-        // agy chọn mức qua tên model; không có biến thể thì không có gì để chỉnh.
-        <span className="small muted">Set by the model</span>
       ) : (
+        // Model không mang mức trong tên (kể cả Default của agy): chọn effort riêng, Hub truyền `--effort`.
         <div className="seg" role="group" aria-label="Effort" style={{ flexWrap: "wrap" }}>
           <button
             type="button"
