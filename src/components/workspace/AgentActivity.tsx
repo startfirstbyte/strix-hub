@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { roleColor, type ActivityStep, type Member } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import { groupRuns, shortDetail } from "../../lib/activity";
 
 const STEP_LABEL: Record<ActivityStep["status"], string> = {
   pending: "Pending",
@@ -86,7 +87,7 @@ export default function AgentActivity({ member }: { member: Member }) {
         {current ? (
           <>
             <span className="act-tool">Running {current.tool}</span>
-            {current.detail && <span className="act-detail mono" title={current.detail}>{current.detail}</span>}
+            {current.detail && <span className="act-detail mono" title={current.detail}>{shortDetail(current.detail)}</span>}
           </>
         ) : (
           <span className="act-tool">Thinking…</span>
@@ -100,11 +101,12 @@ export default function AgentActivity({ member }: { member: Member }) {
       ) : (
         <ul id={listId} className="act-recent" ref={recentList} tabIndex={0} aria-label={`Recent actions by ${name}`}
           onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8; }}>
-          {recent.map((r, i) => (
+          {groupRuns(recent).map((r, i) => (
             <li key={i}>
               <span className="act-tool">{r.tool}</span>
-              <span className="act-detail mono" title={r.detail}>{r.detail}</span>
-              <span className="act-time">{duration(r.seconds)}</span>
+              <span className="act-detail mono" title={r.detail}>{shortDetail(r.detail)}</span>
+              {r.count > 1 && <span className="act-count">×{r.count}</span>}
+              {r.seconds >= 1 && <span className="act-time">{duration(r.seconds)}</span>}
             </li>
           ))}
         </ul>

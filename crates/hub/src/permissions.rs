@@ -60,6 +60,9 @@ pub struct PermissionRequestView {
     /// Thẻ còn chờ mà quy tắc đề xuất đã được quy tắc Always của dự án bao phủ: lệnh vẫn bị
     /// chặn tức là quy tắc đó không có hiệu lực (như P5), thẻ báo cho người dùng.
     pub already_allowed: Vec<String>,
+    /// Claude Code đang chờ câu trả lời ngay trong lượt: lệnh không có quy tắc khớp được
+    /// (nhiều dòng) vẫn Allow once được, Hub trả thẳng cho lần chạy đó.
+    pub in_turn: bool,
     pub status: String,
     pub note: Option<String>,
     pub created_at: i64,
@@ -841,10 +844,44 @@ fn check_rule_opts(rule: &str, allow_comma: bool) -> Result<()> {
     if rule.contains('(') && !rule.trim_end().ends_with(')') {
         bail!("quy tắc \"{rule}\" thiếu dấu đóng ngoặc `)`");
     }
+    if !well_formed_rule(rule) {
+        bail!("quy tắc \"{rule}\" sai dạng; mỗi quy tắc là một `Tên` hoặc `Tên(...)`, nhiều quy tắc thì mỗi dòng một cái");
+    }
     if rule_too_broad(rule) {
         bail!("quy tắc \"{rule}\" quá rộng; hãy nêu rõ lệnh hoặc đường dẫn, vd Bash(npx tsc:*)");
     }
     Ok(())
+}
+
+/// Quy tắc đúng một dạng `Tên` hoặc `Tên(...)`: tên chỉ gồm chữ, số, `_`, `-`, `*`, và ngoặc
+/// mở sau tên chỉ đóng ở ký tự cuối. `A(x) / B(y)` (hai quy tắc dính vào một dòng) bị loại:
+/// Claude Code coi nó là lời nhắc chứ không phải giá trị của `--allowedTools`, và lượt hỏng.
+pub(crate) fn well_formed_rule(rule: &str) -> bool {
+    let r = rule.trim();
+    let (name, rest) = match r.find('(') {
+        Some(i) => (&r[..i], Some(&r[i..])),
+        None => (r, None),
+    };
+    if name.is_empty()
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*'))
+    {
+        return false;
+    }
+    let Some(rest) = rest else { return true };
+    let mut depth = 0usize;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && i + 1 != rest.len() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 /// Phần trong ngoặc của quy tắc `<tool>(...)`, bỏ đuôi `:*`.
@@ -1572,8 +1609,10 @@ impl Hub {
                 } else {
                     vec![]
                 };
+                let id: i64 = r.get(0)?;
                 Ok(PermissionRequestView {
-                    id: r.get(0)?,
+                    id,
+                    in_turn: status == "pending" && self.has_prompt_waiter(id),
                     member_id: r.get(1)?,
                     from: r.get(2)?,
                     role: r.get(3)?,
@@ -1693,10 +1732,30 @@ impl Hub {
                 // Nhiều quy tắc (lệnh ghép đã tách) nằm trên nhiều dòng; người dùng bỏ chọn
                 // hoặc sửa được từng cái.
                 let rules = rules_of(rule.unwrap_or(&r.rule));
+                let agy = r.provider == "antigravity";
+                // Lệnh nhiều dòng (không quy tắc nào khớp được) mà Claude Code đang chờ ngay trong
+                // lượt: Allow once trả thẳng "cho phép" cho đúng lần chạy đó, không lưu quy tắc.
+                if rules.is_empty() && r.rule.trim().is_empty() && decision == "once" && !agy {
+                    if r.dangerous {
+                        bail!("lệnh nguy hiểm không có quy tắc khớp được; hãy tự chạy lệnh này nếu cần");
+                    }
+                    let Some(w) = self.claim_prompt_waiter(id) else {
+                        bail!("lượt xin quyền này đã kết thúc; lệnh nhiều dòng chỉ cho phép được khi agent còn đang chờ");
+                    };
+                    tx.execute(
+                        "UPDATE permission_requests SET status='approved_once', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
+                        params![id, note],
+                    )?;
+                    insert_event(
+                        &tx,
+                        r.room_id,
+                        &format!("Đã cho phép một lần `{}` ngay trong lượt đang chạy.", one_line(&r.command, EVENT_COMMAND_CHARS)),
+                    )?;
+                    answer = Some((w, PromptOutcome::Allow));
+                } else {
                 if rules.is_empty() {
                     bail!("chưa chọn quy tắc nào");
                 }
-                let agy = r.provider == "antigravity";
                 let once = decision == "once";
                 let in_turn_once = once && !agy && self.has_prompt_waiter(id);
                 let mut dangerous = r.dangerous;
@@ -1829,6 +1888,7 @@ impl Hub {
                             rules_text(&stored)
                         ),
                     )?;
+                }
                 }
             }
             // Còn thẻ khác của agent này đang chờ: lùi lượt kế một chút để người dùng duyệt nốt,
@@ -2189,6 +2249,31 @@ mod tests {
         );
         assert_eq!(suggest_rule("WebFetch", &json!({"url": "https://x"})), "WebFetch");
         assert_eq!(suggest_rule("mcp__x__y", &json!({})), "mcp__x__y");
+    }
+
+    #[test]
+    fn rejects_rules_glued_together() {
+        for ok in [
+            "Read",
+            "mcp__strix",
+            "mcp__strix__hub_read",
+            "PowerShell(Select-String -Pattern:*)",
+            "Bash(npx tsc:*)",
+            "Bash(echo (a))",
+            "WebFetch(domain:example.com)",
+        ] {
+            assert!(well_formed_rule(ok), "{ok}");
+        }
+        for bad in [
+            "PowerShell(Select-String -Pattern:*) / PowerShell(Select-String -Context:*)",
+            "Bash(a) Bash(b)",
+            "Bash(a",
+            "Run this prompt",
+            "(x)",
+        ] {
+            assert!(!well_formed_rule(bad), "{bad}");
+            assert!(check_rule(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -4018,5 +4103,38 @@ mod tests {
         assert!(h.decide_permission(id, "always", Some(comma_rule), None).is_err());
         h.decide_permission(id, "once", Some(comma_rule), None).unwrap();
         assert_eq!(waiter.await.unwrap(), PromptOutcome::Allow);
+    }
+
+    /// Lệnh nhiều dòng không có quy tắc nào: đang chờ trong lượt thì vẫn Allow once được,
+    /// không lưu quy tắc; hết chờ thì báo lỗi thay vì cấp gì đó.
+    #[tokio::test]
+    async fn multiline_command_without_rule_can_allow_once_in_turn() {
+        let (h, code, a, _) = setup();
+        let h = std::sync::Arc::new(h);
+        let key = key_of(&h, a);
+        let input = json!({"command": "cd src && {\nprintf 'a'\nsed -n '1,2p' x.tsx\n} > y.tsx"});
+        let waiter = {
+            let (h, key, input) = (h.clone(), key.clone(), input.clone());
+            tokio::spawn(async move {
+                h.ask_permission_in_turn(&key, "Bash", &input, std::time::Duration::from_secs(5))
+                    .await
+                    .unwrap()
+            })
+        };
+        let mut view = None;
+        for _ in 0..50 {
+            if let Some(req) = h.permission_requests(&code).unwrap().into_iter().next() {
+                view = Some(req);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let view = view.unwrap();
+        assert!(view.rules.is_empty() && view.rule.trim().is_empty(), "{view:?}");
+        assert!(view.in_turn);
+        assert!(h.decide_permission(view.id, "always", Some(""), None).is_err());
+        h.decide_permission(view.id, "once", Some(""), None).unwrap();
+        assert_eq!(waiter.await.unwrap(), PromptOutcome::Allow);
+        assert!(h.turn_rules(a).unwrap().is_empty());
     }
 }

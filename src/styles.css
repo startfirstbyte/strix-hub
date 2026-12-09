@@ -229,6 +229,7 @@ body.resizing iframe { pointer-events: none !important; }
 .act-who, .act-tool { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .act-detail { flex: 1 1 0; max-width: max-content; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .act-time { flex: none; font-variant-numeric: tabular-nums; }
+.act-count { flex: none; font-variant-numeric: tabular-nums; color: var(--ink-2); }
 .act-chevron { display: inline-flex; flex: none; transform: rotate(-90deg); }
 .act-line[aria-expanded="true"] .act-chevron { transform: none; }
 .act-recent {
