@@ -68,9 +68,10 @@ export interface MemoryPause {
 export type Provider = "claude" | "antigravity";
 
 export type LoginEvent =
-  | { kind: "output"; provider: Provider; text: string }
-  | { kind: "url"; provider: Provider; url: string }
-  | { kind: "done"; provider: Provider; success: boolean; message: string | null };
+  | { kind: "output"; provider: Provider; session: number; text: string }
+  | { kind: "url"; provider: Provider; session: number; url: string }
+  | { kind: "needs_input"; provider: Provider; session: number }
+  | { kind: "done"; provider: Provider; session: number; success: boolean; message: string | null };
 
 export interface CliInfo {
   provider: Provider;
@@ -315,7 +316,8 @@ export const hub = {
   /** Chạy `claude mcp add` (người dùng bấm nút); lệnh Tauri riêng, không qua `/api`. */
   connectClaudeCode: () => invoke<void>("connect_claude_code"),
   /** Chạy CLI của provider qua ConPTY/PTY ngay trong ứng dụng để đăng nhập. */
-  startLogin: (provider: Provider) => invoke<void>("start_login", { provider }),
+  startLogin: (provider: Provider, session: number) =>
+    invoke<void>("start_login", { provider, session }),
   /** Gửi phím/văn bản vào phiên đăng nhập PTY đang chạy. */
   sendLoginInput: (provider: Provider, input: string) =>
     invoke<void>("send_login_input", { provider, input }),
