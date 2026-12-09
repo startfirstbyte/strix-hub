@@ -368,14 +368,25 @@ async fn wait_with(
 #[cfg(windows)]
 mod win {
     use std::{
+        collections::{HashMap, HashSet},
+        ffi::OsString,
         io,
-        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        os::windows::{
+            ffi::OsStringExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        },
+        path::PathBuf,
         ptr,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
     };
 
     use tokio::process::{Child, Command};
     use windows_sys::Win32::{
-        Foundation::INVALID_HANDLE_VALUE,
+        Foundation::{HWND, INVALID_HANDLE_VALUE, LPARAM},
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
@@ -388,10 +399,18 @@ mod win {
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectAssociateCompletionPortInformation,
                 JobObjectExtendedLimitInformation, SetInformationJobObject,
             },
-            SystemServices::JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT,
-            Threading::{
-                CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+            SystemServices::{
+                JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS, JOB_OBJECT_MSG_EXIT_PROCESS,
+                JOB_OBJECT_MSG_NEW_PROCESS, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT,
             },
+            Threading::{
+                CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenProcess, OpenThread,
+                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ResumeThread,
+                THREAD_SUSPEND_RESUME,
+            },
+        },
+        UI::WindowsAndMessaging::{
+            EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible,
         },
     };
 
@@ -402,9 +421,25 @@ mod win {
     /// `handle` khai báo trước để đóng trước `port`.
     pub(super) struct Job {
         pub(super) handle: OwnedHandle,
-        /// Có khi đặt trần bộ nhớ và nối được cổng; chỉ dùng để biết có chạm trần.
-        port: Option<OwnedHandle>,
+        /// Có khi đặt trần bộ nhớ hoặc bật debug log và nối được cổng.
+        port: Option<Arc<OwnedHandle>>,
+        /// Có luồng `watch` đang đọc cổng: thông báo chạm trần do luồng đó ghi lại.
+        watching: bool,
+        shared: Arc<Shared>,
         pub(super) limit_mb: Option<u64>,
+    }
+
+    /// Trạng thái chia sẻ giữa [`Job`] và luồng [`watch`].
+    #[derive(Default)]
+    struct Shared {
+        stop: AtomicBool,
+        memory_hit: AtomicBool,
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            self.shared.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     fn check(ok: i32) -> io::Result<()> {
@@ -442,10 +477,22 @@ mod win {
                 )
             })?;
 
-            let port = limit_mb.and_then(|_| notify_port(&handle).ok());
+            // Debug log: cần cổng để thấy từng tiến trình ngay khi nó được sinh ra.
+            let watching = tracing::enabled!(tracing::Level::DEBUG);
+            let port = (limit_mb.is_some() || watching)
+                .then(|| notify_port(&handle).ok().map(Arc::new))
+                .flatten();
+            let shared = Arc::new(Shared::default());
+            let watching = watching && port.is_some();
+            if watching && let Some(port) = &port {
+                let (port, shared) = (Arc::clone(port), Arc::clone(&shared));
+                std::thread::spawn(move || watch(&port, &shared));
+            }
             Ok(Self {
                 handle,
                 port,
+                watching,
+                shared,
                 limit_mb,
             })
         }
@@ -464,6 +511,9 @@ mod win {
             let Some(port) = &self.port else {
                 return false;
             };
+            if self.watching {
+                return self.shared.memory_hit.load(Ordering::Relaxed);
+            }
             let mut hit = false;
             loop {
                 let (mut message, mut key, mut overlapped) = (0u32, 0usize, ptr::null_mut());
@@ -481,6 +531,115 @@ mod win {
                     return hit;
                 }
                 hit |= message == JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT;
+            }
+        }
+    }
+
+    fn process_image_name(pid: u32) -> Option<String> {
+        // SAFETY: mở tiến trình chỉ để đọc đường dẫn exe.
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: `raw` hợp lệ và chưa ai khác sở hữu.
+        let proc = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` đủ `len` phần tử `u16`.
+        let ok = unsafe {
+            QueryFullProcessImageNameW(proc.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len)
+        };
+        if ok == 0 {
+            return None;
+        }
+        let path = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+        Some(
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
+        )
+    }
+
+    fn visible_console_pids(pids: &[u32]) -> HashSet<u32> {
+        struct State {
+            wanted: HashSet<u32>,
+            found: HashSet<u32>,
+        }
+        unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
+            // SAFETY: `lparam` trỏ tới `State` sống suốt lời gọi `EnumWindows`.
+            let state = unsafe { &mut *(lparam as *mut State) };
+            // SAFETY: `hwnd` được `EnumWindows` truyền hợp lệ.
+            if unsafe { IsWindowVisible(hwnd) } == 0 {
+                return 1;
+            }
+            let mut pid = 0u32;
+            // SAFETY: `pid` hợp lệ.
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if !state.wanted.contains(&pid) {
+                return 1;
+            }
+            let mut cls = [0u16; 64];
+            // SAFETY: `cls` đủ `cls.len()` phần tử `u16`.
+            let n = unsafe { GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32) };
+            if n > 0 && String::from_utf16_lossy(&cls[..n as usize]) == "ConsoleWindowClass" {
+                state.found.insert(pid);
+            }
+            1
+        }
+        let mut state = State {
+            wanted: pids.iter().copied().collect(),
+            found: HashSet::new(),
+        };
+        // SAFETY: `state` sống tới khi `EnumWindows` trả về.
+        unsafe { EnumWindows(Some(visit), (&raw mut state) as LPARAM) };
+        state.found
+    }
+
+    /// Luồng chẩn đoán (chỉ chạy khi bật debug log): đọc cổng của job, ghi log từng tiến
+    /// trình ngay khi được sinh ra, rồi định kỳ xem tiến trình nào đang có cửa sổ console
+    /// hiện trên màn hình. Cửa sổ nháy chỉ tồn tại vài chục ms nên không thể đợi cuối lượt.
+    fn watch(port: &OwnedHandle, shared: &Shared) {
+        const TICK: Duration = Duration::from_millis(50);
+        let mut live: HashMap<u32, String> = HashMap::new();
+        let mut flagged: HashSet<u32> = HashSet::new();
+        while !shared.stop.load(Ordering::Relaxed) {
+            let (mut message, mut key, mut overlapped) = (0u32, 0usize, ptr::null_mut());
+            // SAFETY: ba biến ra hợp lệ; chờ tối đa 50 ms để còn kiểm tra cờ dừng.
+            let ok = unsafe {
+                GetQueuedCompletionStatus(
+                    port.as_raw_handle(),
+                    &mut message,
+                    &mut key,
+                    &mut overlapped,
+                    TICK.as_millis() as u32,
+                )
+            };
+            if ok != 0 {
+                // Với các thông báo của job, `overlapped` mang PID chứ không phải con trỏ.
+                let pid = overlapped as usize as u32;
+                match message {
+                    JOB_OBJECT_MSG_NEW_PROCESS => {
+                        let name = process_image_name(pid).unwrap_or_else(|| "<đã thoát>".into());
+                        tracing::debug!(pid, %name, "tiến trình mới trong job");
+                        live.insert(pid, name);
+                    }
+                    JOB_OBJECT_MSG_EXIT_PROCESS | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS => {
+                        live.remove(&pid);
+                    }
+                    JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT => {
+                        shared.memory_hit.store(true, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+            }
+            if !live.is_empty() {
+                let pids: Vec<u32> = live.keys().copied().collect();
+                for pid in visible_console_pids(&pids) {
+                    if flagged.insert(pid) {
+                        let name = live.get(&pid).map(String::as_str).unwrap_or("?");
+                        tracing::debug!(pid, name, "tiến trình đang có cửa sổ console hiện trên màn hình");
+                    }
+                }
             }
         }
     }
