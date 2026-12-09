@@ -311,7 +311,7 @@ export const hub = {
   connectClaudeCode: () => invoke<void>("connect_claude_code"),
   /** Mở cửa sổ terminal chạy CLI của provider để người dùng đăng nhập. */
   openLogin: (provider: Provider) => invoke<void>("open_login", { provider }),
-  providers: () => call<CliInfo[]>("GET", "/providers"),
+  providers: (refresh = false) => call<CliInfo[]>("GET", refresh ? "/providers?refresh=1" : "/providers"),
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),

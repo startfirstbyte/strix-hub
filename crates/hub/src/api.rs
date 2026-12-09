@@ -422,11 +422,38 @@ async fn launch_agent(
     Ok(Json(json!({"id": id})))
 }
 
+/// Kết quả `/providers` được giữ chừng này: mở màn Connections hay thêm agent không chạy lại
+/// `claude --version`, `agy --version`, `agy models` mỗi lần. Mỗi lần chạy `agy` có thể làm nó
+/// tự mở tiến trình cập nhật nền, và tiến trình đó tạo cửa sổ nháy trên Windows.
+const PROVIDERS_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+static PROVIDERS_CACHE: tokio::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>> =
+    tokio::sync::Mutex::const_new(None);
+
+#[derive(Deserialize)]
+struct ProvidersQuery {
+    /// `1` bỏ cache và chạy lại các lệnh (nút làm mới model).
+    #[serde(default)]
+    refresh: u8,
+}
+
 /// CLI của Claude và Antigravity trên máy: đường dẫn, phiên bản, model gợi ý.
-async fn providers() -> ApiResult {
+async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
     use crate::agents::{Provider, cli_info};
+    // Giữ khóa suốt lúc chạy lệnh để hai yêu cầu cùng lúc không chạy lệnh hai lần.
+    let mut cache = PROVIDERS_CACHE.lock().await;
+    if q.refresh == 0
+        && let Some((at, v)) = cache.as_ref()
+        && at.elapsed() < PROVIDERS_TTL
+        // CLI chưa cài thì không có lệnh nào để chạy: tìm lại luôn, để cài xong thấy ngay.
+        && v.as_array().is_some_and(|l| l.iter().all(|c| !c["path"].is_null()))
+    {
+        return Ok(Json(v.clone()));
+    }
     let (c, a) = tokio::join!(cli_info(Provider::Claude), cli_info(Provider::Antigravity));
-    Ok(Json(json!([c, a])))
+    let v = json!([c, a]);
+    *cache = Some((std::time::Instant::now(), v.clone()));
+    Ok(Json(v))
 }
 
 async fn roles(State(h): State<Arc<Hub>>) -> ApiResult {
