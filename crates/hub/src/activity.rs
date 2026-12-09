@@ -1,0 +1,562 @@
+//! Việc một agent do Strix mở đang làm trong lượt: các bước kế hoạch, công cụ đang chạy và
+//! công cụ vừa xong. Đọc từ stdout dạng NDJSON của CLI (`--output-format stream-json`) và từ
+//! công cụ `hub_plan`. Chỉ giữ trong bộ nhớ, mất khi lượt kết thúc.
+
+use std::{
+    collections::VecDeque,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::Result;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::hub::Hub;
+
+/// Số công cụ đã xong được giữ.
+pub const MAX_RECENT: usize = 20;
+/// Số bước kế hoạch được giữ.
+pub const MAX_STEPS: usize = 30;
+const MAX_TITLE_CHARS: usize = 200;
+const MAX_DETAIL_CHARS: usize = 120;
+const MAX_TOOL_CHARS: usize = 80;
+
+/// Tham số mang phần mô tả ngắn của một lời gọi công cụ, theo thứ tự ưu tiên.
+const DETAIL_KEYS: [&str; 14] = [
+    "command",
+    "CommandLine",
+    "file_path",
+    "Path",
+    "AbsolutePath",
+    "TargetFile",
+    "pattern",
+    "Pattern",
+    "query",
+    "Query",
+    "skill",
+    "url",
+    "Url",
+    "description",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Done,
+}
+
+impl StepStatus {
+    /// Nhận cả vài cách viết khác; chữ lạ coi như chưa làm.
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "in_progress" | "in-progress" | "active" => Self::InProgress,
+            "done" | "completed" => Self::Done,
+            _ => Self::Pending,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Step {
+    pub title: String,
+    pub status: StepStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CurrentTool {
+    pub tool: String,
+    pub detail: String,
+    pub started_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoneTool {
+    pub tool: String,
+    pub detail: String,
+    pub seconds: i64,
+}
+
+/// Dạng trả cho giao diện (`MemberView.activity`).
+#[derive(Debug, Clone, Serialize)]
+pub struct Activity {
+    pub started_at: i64,
+    pub steps: Vec<Step>,
+    /// Công cụ bắt đầu muộn nhất còn đang chạy.
+    pub current: Option<CurrentTool>,
+    /// Công cụ đã xong, cũ trước.
+    pub recent: Vec<DoneTool>,
+}
+
+#[derive(Debug)]
+struct Running {
+    id: String,
+    tool: String,
+    detail: String,
+    started_at: i64,
+    since: Instant,
+}
+
+/// Trạng thái của một lượt đang chạy.
+#[derive(Debug)]
+pub(crate) struct TurnActivity {
+    started_at: i64,
+    steps: Vec<Step>,
+    /// Theo thứ tự bắt đầu.
+    running: Vec<Running>,
+    recent: VecDeque<DoneTool>,
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Gộp thành một dòng và cắt còn tối đa `max` ký tự.
+fn one_line(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut len = 0;
+    for word in s.split_whitespace() {
+        if len > 0 {
+            out.push(' ');
+            len += 1;
+        }
+        // Chỉ lấy thừa một ký tự để biết là phải cắt: lệnh có thể rất dài.
+        for c in word.chars().take(max + 1) {
+            out.push(c);
+            len += 1;
+        }
+        if len > max {
+            break;
+        }
+    }
+    if len > max {
+        let mut cut: String = out.chars().take(max.saturating_sub(1)).collect();
+        cut.push('…');
+        return cut;
+    }
+    out
+}
+
+fn tool_name(name: &str) -> String {
+    one_line(name.strip_prefix("mcp__strix__").unwrap_or(name), MAX_TOOL_CHARS)
+}
+
+/// Lời gọi cập nhật kế hoạch: hiện ở `steps`, không hiện như một công cụ.
+fn is_plan_tool(tool: &str) -> bool {
+    matches!(tool, "hub_plan" | "update_steps")
+}
+
+fn detail(params: &Value) -> String {
+    DETAIL_KEYS
+        .iter()
+        .filter_map(|k| params[*k].as_str())
+        .map(|s| one_line(s, MAX_DETAIL_CHARS))
+        .find(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+/// Chuỗi có thể còn bọc trong dấu nháy kiểu JSON.
+fn unquote(v: &Value) -> String {
+    let s = v.as_str().unwrap_or("");
+    serde_json::from_str::<String>(s).unwrap_or_else(|_| s.to_string())
+}
+
+/// Giá trị có thể được gửi dưới dạng chuỗi chứa JSON.
+fn decoded(v: &Value) -> Value {
+    v.as_str()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_else(|| v.clone())
+}
+
+impl TurnActivity {
+    pub(crate) fn new() -> Self {
+        Self {
+            started_at: unix_now(),
+            steps: Vec::new(),
+            running: Vec::new(),
+            recent: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn view(&self) -> Activity {
+        Activity {
+            started_at: self.started_at,
+            steps: self.steps.clone(),
+            current: self.running.last().map(|r| CurrentTool {
+                tool: r.tool.clone(),
+                detail: r.detail.clone(),
+                started_at: r.started_at,
+            }),
+            recent: self.recent.iter().cloned().collect(),
+        }
+    }
+
+    /// Thay kế hoạch bằng danh sách mới (tiêu đề, trạng thái).
+    pub(crate) fn set_steps<'a>(&mut self, steps: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        self.steps = steps
+            .into_iter()
+            .map(|(title, status)| Step {
+                title: one_line(title, MAX_TITLE_CHARS),
+                status: StepStatus::parse(status),
+            })
+            .filter(|s| !s.title.is_empty())
+            .take(MAX_STEPS)
+            .collect();
+    }
+
+    fn start(&mut self, id: &str, tool: String, detail: String) {
+        if let Some(r) = self.running.iter_mut().find(|r| r.id == id) {
+            r.tool = tool;
+            r.detail = detail;
+            return;
+        }
+        self.running.push(Running {
+            id: id.to_string(),
+            tool,
+            detail,
+            started_at: unix_now(),
+            since: Instant::now(),
+        });
+    }
+
+    /// `seconds`: thời gian CLI tự đo; không có thì tính từ lúc thấy nó bắt đầu.
+    fn finish(&mut self, id: &str, seconds: Option<f64>) {
+        let Some(i) = self.running.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let r = self.running.remove(i);
+        let seconds = seconds.unwrap_or_else(|| r.since.elapsed().as_secs_f64());
+        self.recent.push_back(DoneTool {
+            tool: r.tool,
+            detail: r.detail,
+            seconds: seconds.max(0.0).round() as i64,
+        });
+        while self.recent.len() > MAX_RECENT {
+            self.recent.pop_front();
+        }
+    }
+
+    /// Đọc một sự kiện NDJSON của Claude Code (`type`) hoặc agy (`event`).
+    pub(crate) fn apply(&mut self, v: &Value) {
+        match v["type"].as_str() {
+            Some("assistant") => {
+                for c in content(v, "tool_use") {
+                    let (Some(id), Some(name)) = (c["id"].as_str(), c["name"].as_str()) else {
+                        continue;
+                    };
+                    let tool = tool_name(name);
+                    if !is_plan_tool(&tool) {
+                        self.start(id, tool, detail(&c["input"]));
+                    }
+                }
+            }
+            Some("user") => {
+                for c in content(v, "tool_result") {
+                    if let Some(id) = c["tool_use_id"].as_str() {
+                        self.finish(id, None);
+                    }
+                }
+            }
+            _ if v["event"] == "step_update" => self.apply_agy_step(&v["step_update"]),
+            _ => {}
+        }
+    }
+
+    fn apply_agy_step(&mut self, s: &Value) {
+        if s["step_type"] != "tool" {
+            return;
+        }
+        let Some(name) = s["tool_name"]
+            .as_str()
+            .or_else(|| s["tool_info"]["name"].as_str())
+        else {
+            return;
+        };
+        let mut name = name.to_string();
+        let mut params = s["tool_info"]["parameters"].clone();
+        // agy gọi công cụ MCP qua `call_mcp_tool` (ServerName, ToolName, Arguments).
+        if name == "call_mcp_tool" {
+            let (server, tool) = (unquote(&params["ServerName"]), unquote(&params["ToolName"]));
+            if !tool.is_empty() {
+                name = format!("mcp__{server}__{tool}");
+                params = decoded(&params["Arguments"]);
+            }
+        }
+        let tool = tool_name(&name);
+        if tool == "update_steps" {
+            if let Some(steps) = decoded(&params["steps"]).as_array() {
+                self.set_steps(steps.iter().map(|s| {
+                    (
+                        s["title"].as_str().unwrap_or(""),
+                        s["status"].as_str().unwrap_or(""),
+                    )
+                }));
+            }
+            return;
+        }
+        if is_plan_tool(&tool) {
+            return;
+        }
+        // Tác tử con có `step_index` riêng nên khoá kèm id cuộc hội thoại.
+        let id = format!(
+            "{}:{}",
+            s["conversation_id"].as_str().unwrap_or(""),
+            s["step_index"]
+        );
+        self.start(&id, tool, detail(&params));
+        if matches!(
+            s["state"].as_str(),
+            Some("DONE" | "ERROR" | "FAILED" | "CANCELED" | "CANCELLED")
+        ) {
+            self.finish(&id, s["duration_seconds"].as_f64());
+        }
+    }
+}
+
+/// Các khối `kind` trong `message.content` của một sự kiện Claude Code.
+fn content<'a>(v: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value> {
+    v["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |c| c["type"] == kind)
+}
+
+/// Giữ activity của một lượt; bỏ đi (xong, lỗi, quá giờ, bị dừng) là xoá.
+pub(crate) struct ActivityGuard<'a> {
+    hub: &'a Hub,
+    member_id: i64,
+}
+
+impl Drop for ActivityGuard<'_> {
+    fn drop(&mut self) {
+        self.hub.clear_activity(self.member_id);
+    }
+}
+
+impl Hub {
+    /// Bắt đầu theo dõi một lượt mới của agent, xoá sạch những gì của lượt trước.
+    pub(crate) fn begin_activity(&self, member_id: i64) -> ActivityGuard<'_> {
+        self.activity
+            .lock()
+            .expect("activity")
+            .insert(member_id, TurnActivity::new());
+        ActivityGuard {
+            hub: self,
+            member_id,
+        }
+    }
+
+    pub(crate) fn clear_activity(&self, member_id: i64) {
+        self.activity.lock().expect("activity").remove(&member_id);
+    }
+
+    pub(crate) fn activity_view(&self, member_id: i64) -> Option<Activity> {
+        self.activity
+            .lock()
+            .expect("activity")
+            .get(&member_id)
+            .map(TurnActivity::view)
+    }
+
+    /// Một dòng stdout của lượt đang chạy. Dòng không phải sự kiện thì bỏ qua.
+    pub(crate) fn note_agent_output(&self, member_id: i64, line: &[u8]) {
+        let line = line.trim_ascii();
+        if !line.starts_with(b"{") {
+            return;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        if let Some(turn) = self.activity.lock().expect("activity").get_mut(&member_id) {
+            turn.apply(&v);
+        }
+    }
+
+    /// Công cụ `hub_plan`: agent báo kế hoạch của lượt (tiêu đề, trạng thái).
+    pub fn plan(&self, key: &str, steps: &[(String, String)]) -> Result<String> {
+        let m = self.member(key)?;
+        match self.activity.lock().expect("activity").get_mut(&m.id) {
+            Some(turn) => {
+                turn.set_steps(steps.iter().map(|(t, s)| (t.as_str(), s.as_str())));
+                Ok("ok".into())
+            }
+            None => Ok(
+                "Đã bỏ qua: Strix chỉ hiện kế hoạch của agent do nó mở, trong lúc lượt đang chạy."
+                    .into(),
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::agents::Provider;
+
+    fn tool_use(id: &str, name: &str, input: Value) -> Value {
+        json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":name,"input":input}]}})
+    }
+
+    fn tool_result(id: &str) -> Value {
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":"x"}]}})
+    }
+
+    fn agy_tool(index: i64, state: &str, name: &str, params: Value) -> Value {
+        json!({"event":"step_update","step_update":{"conversation_id":"c","step_index":index,"state":state,
+            "step_type":"tool","tool_name":name,"tool_info":{"name":name,"parameters":params}}})
+    }
+
+    #[test]
+    fn claude_parallel_tools_show_latest_running() {
+        let mut a = TurnActivity::new();
+        a.apply(&tool_use("1", "Bash", json!({"command":"cargo test\n  --all","description":"chạy test"})));
+        a.apply(&tool_use("2", "Grep", json!({"pattern":"fn main","path":"src"})));
+        let v = a.view();
+        let cur = v.current.unwrap();
+        assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("Grep", "fn main"));
+        // Công cụ mới hơn xong trước: quay về công cụ còn chạy.
+        a.apply(&tool_result("2"));
+        let v = a.view();
+        assert_eq!(v.current.unwrap().detail, "cargo test --all");
+        assert_eq!(v.recent.len(), 1);
+        assert_eq!(v.recent[0].tool, "Grep");
+        a.apply(&tool_result("1"));
+        let v = a.view();
+        assert!(v.current.is_none());
+        assert_eq!(v.recent.iter().map(|r| r.tool.as_str()).collect::<Vec<_>>(), ["Grep", "Bash"]);
+    }
+
+    #[test]
+    fn plan_calls_are_hidden_and_strix_prefix_dropped() {
+        let mut a = TurnActivity::new();
+        a.apply(&tool_use("1", "mcp__strix__hub_plan", json!({"steps":[]})));
+        a.apply(&tool_result("1"));
+        assert!(a.view().current.is_none() && a.view().recent.is_empty());
+        a.apply(&tool_use("2", "mcp__strix__hub_read", json!({"member_key":"mk_x"})));
+        let cur = a.view().current.unwrap();
+        assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("hub_read", ""));
+        // Sự kiện lạ và nội dung dạng chuỗi không làm hỏng gì.
+        a.apply(&json!({"type":"user","message":{"content":"chữ"}}));
+        a.apply(&json!({"type":"rate_limit_event"}));
+        assert!(a.view().current.is_some());
+    }
+
+    #[test]
+    fn detail_is_one_short_line() {
+        let long = "đ".repeat(500);
+        let d = detail(&json!({"command": format!("echo\n{long}")}));
+        assert_eq!(d.chars().count(), MAX_DETAIL_CHARS);
+        assert!(d.starts_with("echo đđ") && d.ends_with('…'), "{d}");
+        assert_eq!(one_line("a  b\nc", 5), "a b c");
+        assert_eq!(one_line("abcdef", 5), "abcd…");
+        assert_eq!(detail(&json!({"command":"  ","url":"http://x"})), "http://x");
+        assert_eq!(detail(&json!(null)), "");
+    }
+
+    #[test]
+    fn agy_events_give_plan_and_tools() {
+        let mut a = TurnActivity::new();
+        let steps = json!({"steps":[{"status":"in_progress","title":"Đọc a.txt"},{"status":"pending","title":"Trả lời"}]});
+        a.apply(&agy_tool(3, "ACTIVE", "update_steps", steps.clone()));
+        a.apply(&agy_tool(3, "DONE", "update_steps", steps));
+        let v = a.view();
+        assert_eq!(v.steps.len(), 2);
+        assert_eq!(v.steps[0].status, StepStatus::InProgress);
+        assert!(v.current.is_none() && v.recent.is_empty());
+
+        a.apply(&agy_tool(4, "ACTIVE", "read_file", json!({"Path":"C:\\a.txt"})));
+        assert_eq!(a.view().current.unwrap().detail, "C:\\a.txt");
+        let mut done = agy_tool(4, "DONE", "read_file", json!({"Path":"C:\\a.txt"}));
+        done["step_update"]["duration_seconds"] = json!(2.6);
+        a.apply(&done);
+        let v = a.view();
+        assert!(v.current.is_none());
+        assert_eq!((v.recent[0].tool.as_str(), v.recent[0].seconds), ("read_file", 3));
+
+        a.apply(&agy_tool(5, "ACTIVE", "call_mcp_tool",
+            json!({"ServerName":"strix","ToolName":"hub_search","Arguments":"{\"query\":\"lỗi\"}"})));
+        let cur = a.view().current.unwrap();
+        assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("hub_search", "lỗi"));
+        a.apply(&agy_tool(6, "ACTIVE", "call_mcp_tool",
+            json!({"ServerName":"strix","ToolName":"hub_plan","Arguments":{}})));
+        assert_eq!(a.view().current.unwrap().tool, "hub_search");
+        // Bước không phải công cụ.
+        a.apply(&json!({"event":"step_update","step_update":{"step_index":7,"state":"ACTIVE","step_type":"agent_response"}}));
+        assert_eq!(a.view().current.unwrap().tool, "hub_search");
+    }
+
+    #[test]
+    fn recent_and_steps_are_capped() {
+        let mut a = TurnActivity::new();
+        for i in 0..25 {
+            a.apply(&tool_use(&i.to_string(), &format!("T{i}"), json!({})));
+            a.apply(&tool_result(&i.to_string()));
+        }
+        let v = a.view();
+        assert_eq!(v.recent.len(), MAX_RECENT);
+        assert_eq!((v.recent[0].tool.as_str(), v.recent[19].tool.as_str()), ("T5", "T24"));
+        let many: Vec<(String, String)> = (0..50).map(|i| (format!("bước {i}"), "completed".into())).collect();
+        a.set_steps(many.iter().map(|(t, s)| (t.as_str(), s.as_str())));
+        assert_eq!(a.view().steps.len(), MAX_STEPS);
+        assert_eq!(a.view().steps[0].status, StepStatus::Done);
+    }
+
+    #[test]
+    fn member_activity_follows_the_turn_not_the_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "việc", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let key = hub.agent_job(id).unwrap().unwrap().key;
+        let view = || hub.members(&room.code).unwrap().remove(0);
+        let set_status = |s: &str| {
+            hub.status(&key, s).unwrap();
+        };
+        let plan = [("Làm".to_string(), "in_progress".to_string())];
+        // Chưa có lượt: kế hoạch bị bỏ qua.
+        assert!(hub.plan(&key, &plan).unwrap().starts_with("Đã bỏ qua"));
+        assert!(hub.plan("mk_sai", &plan).is_err());
+
+        let turn = hub.begin_activity(id);
+        assert_eq!(hub.plan(&key, &plan).unwrap(), "ok");
+        hub.note_agent_output(id, tool_use("1", "Bash", json!({"command":"ls"})).to_string().as_bytes());
+        hub.note_agent_output(id, b"khong phai json");
+        set_status("working");
+        let json = serde_json::to_value(view()).unwrap();
+        let a = &json["activity"];
+        assert!(a["started_at"].as_i64().unwrap() > 0);
+        assert_eq!(a["steps"], json!([{"title":"Làm","status":"in_progress"}]));
+        assert_eq!(a["current"]["tool"], "Bash");
+        assert_eq!(a["current"]["detail"], "ls");
+        assert_eq!(a["recent"], json!([]));
+        // Agent tự báo done/waiting giữa lượt: lượt còn chạy nên tiến độ vẫn còn.
+        for s in ["done", "waiting"] {
+            set_status(s);
+            assert!(view().activity.is_some(), "{s}");
+        }
+        drop(turn);
+        assert!(serde_json::to_value(view()).unwrap()["activity"].is_null());
+
+        // Lượt mới bắt đầu sạch.
+        let _turn = hub.begin_activity(id);
+        let a = view().activity.unwrap();
+        assert!(a.steps.is_empty() && a.current.is_none() && a.recent.is_empty());
+        // Dừng, mở lại, xoá khỏi phòng đều xoá ngay.
+        hub.stop_agent(id);
+        assert!(hub.activity_view(id).is_none());
+        // Dòng tới muộn không dựng lại activity.
+        hub.note_agent_output(id, tool_result("1").to_string().as_bytes());
+        assert!(hub.activity_view(id).is_none());
+    }
+}

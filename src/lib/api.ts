@@ -39,6 +39,24 @@ export interface Member {
   asleep: boolean;
   /** Đang giữ vai Master: đầu mối nói chuyện với người dùng, mỗi phòng một người. */
   master: boolean;
+  /** Tiến độ lượt đang chạy của agent Strix mở; null/thiếu = chưa có (hoặc Hub cũ). */
+  activity?: Activity | null;
+}
+
+export interface ActivityStep {
+  title: string;
+  status: "pending" | "in_progress" | "done";
+}
+
+/** Mốc thời gian là unix giây. */
+export interface Activity {
+  /** Lúc lượt bắt đầu. */
+  started_at: number;
+  steps: ActivityStep[];
+  /** Công cụ đang chạy; null = agent đang suy nghĩ. */
+  current: { tool: string; detail: string; started_at: number } | null;
+  /** Tối đa 20 việc vừa làm, cũ trước. */
+  recent: { tool: string; detail: string; seconds: number }[];
 }
 
 /** Máy thiếu RAM: Strix tạm dừng mở lượt mới tới khi RAM trống đạt `resume_percent`. */
@@ -110,6 +128,7 @@ export interface Message {
   body: string;
   reply_to: number | null;
   created_at: number;
+  attachments?: Attachment[];
 }
 
 /** `always_role`: luôn cho phép, nhưng chỉ với agent đang giữ vai của agent xin quyền (chỉ Claude). */
@@ -262,9 +281,13 @@ export const hub = {
   setPinned: (code: string, pinned: boolean) => call("POST", `/rooms/${enc(code)}/pin`, { pinned }),
   messages: (code: string, after: number) =>
     call<Message[]>("GET", `/rooms/${enc(code)}/messages?after=${after}`),
-  say: (code: string, text: string) =>
-    call<{ id: number }>("POST", `/rooms/${enc(code)}/messages`, { text }),
+  say: (code: string, text: string, attachmentIds?: number[]) =>
+    call<{ id: number }>("POST", `/rooms/${enc(code)}/messages`, { text, attachment_ids: attachmentIds ?? [] }),
   files: (code: string) => call<Attachment[]>("GET", `/rooms/${enc(code)}/files`),
+  uploadFile: (code: string, name: string, mime: string, dataBase64: string) =>
+    call<Attachment>("POST", `/rooms/${enc(code)}/files`, { name, mime, data_base64: dataBase64 }),
+  /** Xoá file đã tải lên nhưng chưa gửi (bỏ chip đính kèm). */
+  deleteFile: (code: string, id: number) => call("DELETE", `/rooms/${enc(code)}/files/${id}`),
   env: (code: string) => call<Env>("GET", `/rooms/${enc(code)}/env`),
   refreshEnv: (code: string) => call<Env>("POST", `/rooms/${enc(code)}/env/refresh`),
   linkPr: (code: string, pr: string) => call<{ linked: string }>("POST", `/rooms/${enc(code)}/prs`, { pr }),

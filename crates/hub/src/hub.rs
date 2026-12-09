@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -63,6 +64,11 @@ pub struct Hub {
     pub(crate) answered_in_turn: Mutex<std::collections::HashSet<i64>>,
     /// Canh RAM trống: thiếu thì không mở lượt mới (xem `memguard.rs`).
     pub(crate) memory: Mutex<crate::memguard::MemoryGuard>,
+    /// Việc đang làm của các lượt đang chạy (xem `activity.rs`), không ghi DB.
+    pub(crate) activity: Mutex<HashMap<i64, crate::activity::TurnActivity>>,
+    /// Giữ từ lúc ghi (hoặc nhận) file đính kèm tới khi có bản ghi trong DB, và trong lúc xoá:
+    /// không xoá nhầm file đang được tải lên hay `hub_attach`. Lấy trước khoá DB.
+    pub(crate) files: Mutex<()>,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +115,8 @@ pub struct MessageView {
     pub body: String,
     pub reply_to: Option<i64>,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::files::AttachmentView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +139,8 @@ pub struct MemberView {
     pub asleep: bool,
     /// Đang giữ vai Master.
     pub master: bool,
+    /// Việc đang làm trong lượt; chỉ có khi agent Strix mở đang `working`.
+    pub activity: Option<crate::activity::Activity>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -166,6 +176,8 @@ impl Hub {
             prompt_waiters: Mutex::new(HashMap::new()),
             answered_in_turn: Mutex::new(Default::default()),
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
+            activity: Mutex::new(HashMap::new()),
+            files: Mutex::new(()),
         }
     }
 
@@ -297,7 +309,7 @@ impl Hub {
             "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error, r.writer_member_id IS m.id, m.slept_at IS NOT NULL, ro.template_id IS ?2 FROM members m JOIN rooms r ON r.id = m.room_id
              LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
         )?;
-        let rows = stmt
+        let mut rows: Vec<MemberView> = stmt
             .query_map(params![code, MASTER_TEMPLATE], |r| {
                 Ok(MemberView {
                     id: r.get(0)?,
@@ -313,9 +325,14 @@ impl Hub {
                     writer: r.get(10)?,
                     asleep: r.get(11)?,
                     master: r.get(12)?,
+                    activity: None,
                 })
             })?
             .collect::<Result<_, _>>()?;
+        // Theo lượt còn chạy, không theo `status`: agent có thể tự báo done/waiting giữa lượt.
+        for m in rows.iter_mut() {
+            m.activity = self.activity_view(m.id);
+        }
         Ok(rows)
     }
 
@@ -512,6 +529,51 @@ impl Hub {
             let conn = self.conn();
             let rid = room_id(&conn, code)?;
             post_inner(&conn, rid, None, "chat", body, None)?
+        };
+        self.wake(&woken);
+        Ok(id)
+    }
+
+    pub fn post_user_with_attachments(
+        &self,
+        code: &str,
+        body: &str,
+        attachment_ids: &[i64],
+    ) -> Result<i64> {
+        if attachment_ids.is_empty() {
+            if body.trim().is_empty() {
+                bail!("tin nhắn trống");
+            }
+            return self.post_user(code, body);
+        }
+        let mut unique_ids = Vec::with_capacity(attachment_ids.len());
+        for &id in attachment_ids {
+            if !unique_ids.contains(&id) {
+                unique_ids.push(id);
+            }
+        }
+        let (id, woken) = {
+            let conn = self.conn();
+            let rid = room_id(&conn, code)?;
+            for &aid in &unique_ids {
+                let valid: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM attachments WHERE id = ?1 AND room_id = ?2 AND member_id IS NULL AND message_id IS NULL)",
+                        params![aid, rid],
+                        |r| r.get(0),
+                    )?;
+                if !valid {
+                    bail!("file đính kèm #{aid} không hợp lệ hoặc đã được gửi");
+                }
+            }
+            let (msg_id, woken) = post_inner(&conn, rid, None, "chat", body, None)?;
+            for &aid in &unique_ids {
+                conn.execute(
+                    "UPDATE attachments SET message_id = ?1 WHERE id = ?2 AND room_id = ?3",
+                    params![msg_id, aid, rid],
+                )?;
+            }
+            (msg_id, woken)
         };
         self.wake(&woken);
         Ok(id)
@@ -718,9 +780,9 @@ impl Hub {
         }
         let limit = limit.clamp(1, 20) as i64;
         let conn = self.conn();
-        let mut out = String::new();
+        let mut hits: Vec<(i64, String, String, String)> = vec![];
         let mut stmt = conn.prepare(
-            "SELECT m.id, COALESCE(m.role_name, CASE WHEN m.member_id IS NULL THEN 'Bạn' ELSE 'agent' END), snippet(messages_fts, 0, '[', ']', '…', 16)
+            "SELECT m.id, COALESCE(m.role_name, CASE WHEN m.member_id IS NULL THEN 'Bạn' ELSE 'agent' END), snippet(messages_fts, 0, '[', ']', '…', 16), m.body
              FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
              WHERE messages_fts MATCH ?1 AND m.room_id = ?2 ORDER BY rank LIMIT ?3",
         )?;
@@ -729,11 +791,68 @@ impl Hub {
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
             ))
         })?;
         for row in rows {
-            let (id, who, snip) = row?;
-            out.push_str(&format!("#{id} {who}: {snip}\n"));
+            hits.push(row?);
+        }
+
+        let folders = work_folders(&conn, m.id)?;
+        let mut files: HashMap<i64, Vec<String>> = HashMap::new();
+        // Mới nhất trước, để tin khớp theo tên file lấy bản gần đây khi vượt `limit`.
+        let mut by_name: Vec<i64> = vec![];
+        let words: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        let mut stmt = conn.prepare(
+            "SELECT message_id, path FROM attachments WHERE room_id = ?1 AND message_id IS NOT NULL
+             ORDER BY message_id DESC, id",
+        )?;
+        let rows = stmt.query_map([m.room_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, path) = row?;
+            let lower = path.to_lowercase();
+            if words.iter().all(|w| lower.contains(w.as_str())) && by_name.last() != Some(&id) {
+                by_name.push(id);
+            }
+            files.entry(id).or_default().push(path);
+        }
+        // Tin chỉ có file không có chữ cho FTS: tìm thêm theo tên file.
+        for id in by_name {
+            if hits.len() as i64 >= limit {
+                break;
+            }
+            if hits.iter().any(|h| h.0 == id) {
+                continue;
+            }
+            hits.push(conn.query_row(
+                "SELECT id, COALESCE(role_name, CASE WHEN member_id IS NULL THEN 'Bạn' ELSE 'agent' END), substr(body, 1, 80), body
+                 FROM messages WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?);
+        }
+
+        let mut out = String::new();
+        for (id, who, snip, body) in hits {
+            let paths: Vec<String> = files
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .map(|p| local_path(&folders, p))
+                .filter(|p| !body.contains(p.as_str()))
+                .collect();
+            let list = match (paths.is_empty(), snip.is_empty()) {
+                (true, _) => String::new(),
+                (false, true) => format!("[Đính kèm: {}]", paths.join(", ")),
+                (false, false) => format!(" [Đính kèm: {}]", paths.join(", ")),
+            };
+            out.push_str(&format!("#{id} {who}: {snip}{list}\n"));
         }
         Ok(if out.is_empty() {
             "không tìm thấy.".into()
@@ -1086,7 +1205,7 @@ fn load_messages(
          FROM messages m LEFT JOIN members mb ON mb.id = m.member_id
          WHERE m.room_id = ?1 AND m.id > ?2 AND (?3 IS NULL OR m.member_id IS NULL OR m.member_id != ?3) ORDER BY m.id",
     )?;
-    let rows = stmt
+    let mut rows: Vec<MessageView> = stmt
         .query_map(params![room_id, after, exclude_member], |r| {
             Ok(MessageView {
                 id: r.get(0)?,
@@ -1096,10 +1215,67 @@ fn load_messages(
                 body: r.get(4)?,
                 reply_to: r.get(5)?,
                 created_at: r.get(6)?,
+                attachments: vec![],
             })
         })?
         .collect::<Result<_, _>>()?;
+    if let (Some(first), Some(last)) = (rows.first().map(|m| m.id), rows.last().map(|m| m.id)) {
+        let mut att_stmt = conn.prepare(
+            "SELECT a.id, a.message_id, m.label, a.path, a.name, a.mime, a.bytes, a.note, a.created_at
+             FROM attachments a LEFT JOIN members m ON m.id = a.member_id
+             WHERE a.room_id = ?1 AND a.message_id BETWEEN ?2 AND ?3 ORDER BY a.id ASC",
+        )?;
+        let mut by_msg: HashMap<i64, Vec<crate::files::AttachmentView>> = HashMap::new();
+        let atts = att_stmt.query_map(params![room_id, first, last], |r| {
+            Ok(crate::files::AttachmentView {
+                id: r.get(0)?,
+                message_id: r.get(1)?,
+                from: r.get(2)?,
+                path: r.get(3)?,
+                name: r.get(4)?,
+                mime: r.get(5)?,
+                bytes: r.get(6)?,
+                note: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        })?;
+        for att in atts {
+            let att = att?;
+            if let Some(mid) = att.message_id {
+                by_msg.entry(mid).or_default().push(att);
+            }
+        }
+        for msg in &mut rows {
+            if let Some(list) = by_msg.remove(&msg.id) {
+                msg.attachments = list;
+            }
+        }
+    }
     Ok(rows)
+}
+
+/// Thư mục làm việc của thành viên và thư mục dự án của phòng, nếu biết cả hai.
+fn work_folders(conn: &Connection, member_id: i64) -> Result<Option<(PathBuf, PathBuf)>> {
+    Ok(conn
+        .query_row(
+            "SELECT mb.folder, p.folder FROM members mb JOIN rooms r ON r.id = mb.room_id
+             JOIN projects p ON p.id = r.project_id WHERE mb.id = ?1 AND mb.folder IS NOT NULL",
+            [member_id],
+            |r| Ok((r.get::<_, String>(0)?.into(), r.get::<_, String>(1)?.into())),
+        )
+        .optional()?)
+}
+
+/// Agent làm ở thư mục khác (worktree) không có file chỉ nằm trong dự án (`.strix/files/`
+/// bị gitignore): đưa đường dẫn đầy đủ thay cho đường dẫn tương đối không mở được.
+fn local_path(folders: &Option<(PathBuf, PathBuf)>, rel: &str) -> String {
+    if let Some((mine, project)) = folders {
+        let full = project.join(rel);
+        if !mine.join(rel).exists() && full.is_file() {
+            return full.to_string_lossy().replace('\\', "/");
+        }
+    }
+    rel.to_string()
 }
 
 /// `member_id` thôi làm người ghi file (chuyển sang quan sát): bỏ chọn người
@@ -1205,7 +1381,11 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
 
     // Tin mới sau lần đọc trước; giữ trong ngân sách, mới nhất trước.
     let after = m.read_upto.unwrap_or(0);
-    let msgs = load_messages(conn, m.room_id, after, Some(m.id))?;
+    let mut msgs = load_messages(conn, m.room_id, after, Some(m.id))?;
+    let folders = work_folders(conn, m.id)?;
+    for a in msgs.iter_mut().flat_map(|msg| &mut msg.attachments) {
+        a.path = local_path(&folders, &a.path);
+    }
     let mut lines: Vec<String> = vec![];
     let mut used = 0usize;
     let mut dropped = 0usize;

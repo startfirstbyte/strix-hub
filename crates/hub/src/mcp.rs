@@ -94,6 +94,21 @@ pub struct StatusReq {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PlanStep {
+    /// Tên bước, một dòng ngắn
+    pub title: String,
+    /// pending, in_progress hoặc done
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PlanReq {
+    pub member_key: String,
+    /// Toàn bộ các bước theo thứ tự, tối đa 30
+    pub steps: Vec<PlanStep>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SearchReq {
     pub member_key: String,
     /// Từ cần tìm, có hoặc không dấu
@@ -198,6 +213,15 @@ impl HubMcp {
     )]
     async fn hub_status(&self, Parameters(r): Parameters<StatusReq>) -> Result<String, String> {
         out(self.hub.status(&r.member_key, &r.state))
+    }
+
+    #[tool(
+        description = "Báo kế hoạch của lượt cho người dùng xem (agent do Strix mở). Gửi đủ danh sách mỗi lần. Không gửi tin, không đánh thức ai."
+    )]
+    async fn hub_plan(&self, Parameters(r): Parameters<PlanReq>) -> Result<String, String> {
+        let steps: Vec<(String, String)> =
+            r.steps.into_iter().map(|s| (s.title, s.status)).collect();
+        out(self.hub.plan(&r.member_key, &steps))
     }
 
     #[tool(description = "Tìm trong biên bản phòng, có hoặc không dấu.")]

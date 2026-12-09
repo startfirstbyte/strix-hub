@@ -1,5 +1,6 @@
 //! Strix: máy chủ MCP cục bộ để nhiều phiên agent họp trong một phòng.
 
+pub mod activity;
 pub mod agents;
 pub mod api;
 pub mod auth;

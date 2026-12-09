@@ -1,9 +1,167 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import {
   hub, roleColor, timeOf,
   type Attachment, type Handoff, type Member, type Message, type PermissionDecision, type PermissionRequest,
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import AgentActivity from "./AgentActivity";
+
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+const IMAGE_CACHE = new Map<number, string>();
+// Giới hạn theo dung lượng chứ không theo số ảnh: một ảnh gốc có thể tới 25 MB.
+const IMAGE_CACHE_CHARS = 48 * 1024 * 1024;
+let imageCacheSize = 0;
+
+function cacheImage(id: number, url: string) {
+  if (IMAGE_CACHE.has(id) || url.length > IMAGE_CACHE_CHARS) return;
+  for (const [oldId, old] of IMAGE_CACHE) {
+    if (imageCacheSize + url.length <= IMAGE_CACHE_CHARS) break;
+    IMAGE_CACHE.delete(oldId);
+    imageCacheSize -= old.length;
+  }
+  IMAGE_CACHE.set(id, url);
+  imageCacheSize += url.length;
+}
+
+interface PendingFile {
+  localId: string;
+  file: File;
+  name: string;
+  mime: string;
+  bytes: number;
+  previewUrl: string | null;
+  status: "uploading" | "ready" | "error";
+  attachment?: Attachment;
+  error?: string;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === "string" ? reader.result : "";
+      const comma = res.indexOf(",");
+      resolve(comma >= 0 ? res.slice(comma + 1) : "");
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Ảnh do clipboard tự sinh (ảnh chụp màn hình, bản vẽ lại vùng chữ đã chép), không phải file thật. */
+function isClipboardRender(file: File): boolean {
+  return file.type.startsWith("image/") && ["", "image.png", "blob"].includes(file.name?.trim() ?? "");
+}
+
+function normalizePastedName(file: File, index: number): string {
+  const raw = file.name?.trim();
+  if (raw && raw !== "image.png" && raw !== "blob") return raw;
+  const extMap: Record<string, string> = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/gif": "gif",
+    "image/webp": "webp",
+    "image/svg+xml": "svg",
+  };
+  const ext = extMap[file.type] ?? "png";
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  return index > 0 ? `pasted-${stamp}-${index + 1}.${ext}` : `pasted-${stamp}.${ext}`;
+}
+
+/** Ảnh thu nhỏ inline trong bong bóng chat; cache data URL theo attachment id để tránh giật khi poll. */
+function AttachmentImage({ file }: { file: Attachment }) {
+  const [src, setSrc] = useState<string | null>(() => IMAGE_CACHE.get(file.id) ?? null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const cached = IMAGE_CACHE.get(file.id);
+    if (cached) {
+      setSrc(cached);
+      return;
+    }
+    let alive = true;
+    hub.file(file.id)
+      .then((res) => {
+        if (!alive) return;
+        if (res.data_url) {
+          cacheImage(file.id, res.data_url);
+          setSrc(res.data_url);
+        } else {
+          setFailed(true);
+        }
+      })
+      .catch(() => {
+        if (alive) setFailed(true);
+      });
+    return () => { alive = false; };
+  }, [file.id]);
+
+  if (failed) {
+    return (
+      <span className="msg-img-fallback">
+        {Icon.image(18)}
+        <span>{file.name}</span>
+      </span>
+    );
+  }
+  if (!src) {
+    return <span className="msg-img-loading small muted">Loading image…</span>;
+  }
+  return <img src={src} alt={file.name} />;
+}
+
+/** Gom file từ tin nhắn và danh sách files của phòng, khử trùng theo id. */
+function attachmentsOf(m: Message, roomFiles: Attachment[]): Attachment[] {
+  const map = new Map<number, Attachment>();
+  for (const f of m.attachments ?? []) map.set(f.id, f);
+  for (const f of roomFiles) {
+    if (f.message_id === m.id && !map.has(f.id)) map.set(f.id, f);
+  }
+  return [...map.values()].sort((a, b) => a.id - b.id);
+}
+
+function MessageAttachments({ items, onOpen }: { items: Attachment[]; onOpen: (f: Attachment) => void }) {
+  if (!items.length) return null;
+  const images = items.filter((f) => f.mime.startsWith("image/"));
+  const others = items.filter((f) => !f.mime.startsWith("image/"));
+
+  return (
+    <div className="msg-attachments">
+      {images.length === 1 && (
+        <button type="button" className="msg-img-btn single" title={`${images[0].name} (${formatBytes(images[0].bytes)})`}
+          onClick={() => onOpen(images[0])}>
+          <AttachmentImage file={images[0]} />
+          <span className="msg-img-cap">{images[0].name}</span>
+        </button>
+      )}
+      {images.length > 1 && (
+        <div className="msg-img-grid">
+          {images.map((img) => (
+            <button key={img.id} type="button" className="msg-img-btn" title={`${img.name} (${formatBytes(img.bytes)})`}
+              onClick={() => onOpen(img)}>
+              <AttachmentImage file={img} />
+            </button>
+          ))}
+        </div>
+      )}
+      {others.map((f) => (
+        <button key={f.id} type="button" className="card-file" onClick={() => onOpen(f)}>
+          <span style={{ color: "var(--ink-2)" }}>{Icon.file(18)}</span>
+          <span className="grow">
+            <span style={{ display: "block", fontWeight: 500 }}>{f.name}</span>
+            <span className="small muted">{formatBytes(f.bytes)} · {f.path}</span>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
 
 type Item =
   | { kind: "msg"; at: number; key: string; m: Message }
@@ -192,6 +350,7 @@ export default function Chat(props: {
   handoffs: Handoff[];
   files: Attachment[];
   compact?: boolean;
+  hasFolder?: boolean;
   onChanged: () => void;
   onOpenFile: (f: Attachment) => void;
 }) {
@@ -199,20 +358,53 @@ export default function Chat(props: {
   const [messages, setMessages] = useState<Message[]>([]);
   const [perms, setPerms] = useState<PermissionRequest[]>([]);
   const [text, setText] = useState(() => loadDraft(code));
+  const [pending, setPending] = useState<PendingFile[]>([]);
+  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const lastId = useRef(0);
   const bottom = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
+  const timeline = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
+  const pendingRef = useRef<PendingFile[]>([]);
+  pendingRef.current = pending;
+  // Theo localId, không chờ React vẽ lại: bản đã tải lên mà chưa gửi, và chip người dùng đã bỏ.
+  const uploadedIds = useRef(new Map<string, number>());
+  const removedIds = useRef(new Set<string>());
+  const mounted = useRef(true);
 
-  // Đổi phòng mà Chat không bị dựng lại: lấy nháp của phòng mới.
+  // Đổi phòng mà Chat không bị dựng lại: lấy nháp của phòng mới và dọn file đang chờ cũ.
   const draftFor = useRef(code);
   useEffect(() => {
     if (draftFor.current === code) return;
+    discardAll(draftFor.current);
     draftFor.current = code;
     setText(loadDraft(code));
+    setPending((old) => {
+      old.forEach((p) => { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+      return [];
+    });
+    setError(null);
+    setDragging(false);
+    dragDepth.current = 0;
   }, [code]);
+
+  // Rời phòng (Room có `key={code}` nên Chat bị tháo): bỏ luôn các file chưa gửi.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // StrictMode và Fast Refresh chạy lại effect ngay sau cleanup: chỉ dọn khi đã tháo thật.
+      queueMicrotask(() => {
+        if (mounted.current) return;
+        pendingRef.current.forEach((p) => { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+        discardAll(draftFor.current);
+      });
+    };
+  }, []);
 
   const latest = useRef(text);
   latest.current = text;
@@ -220,6 +412,142 @@ export default function Chat(props: {
     latest.current = value;
     setText(value);
     saveDraft(code, value);
+  }
+
+  /** Xoá bản đã tải lên của chip bị bỏ; không xoá được thì file chỉ nằm lại trong `.strix/files/`. */
+  function discardUpload(roomCode: string, id: number) {
+    hub.deleteFile(roomCode, id).then(props.onChanged).catch(() => {});
+  }
+
+  function discardAll(roomCode: string) {
+    uploadedIds.current.forEach((id) => discardUpload(roomCode, id));
+    uploadedIds.current.clear();
+  }
+
+  async function uploadItem(item: PendingFile, roomCode: string) {
+    try {
+      const b64 = await fileToBase64(item.file);
+      const uploaded = await hub.uploadFile(roomCode, item.name, item.mime, b64);
+      // Chip bị bỏ, hoặc đã rời phòng, trong lúc đang tải: xoá luôn bản vừa lưu.
+      if (removedIds.current.has(item.localId) || !mounted.current || draftFor.current !== roomCode) {
+        discardUpload(roomCode, uploaded.id);
+        return;
+      }
+      uploadedIds.current.set(item.localId, uploaded.id);
+      setPending((list) => list.map((p) => (p.localId === item.localId
+        ? { ...p, status: "ready", attachment: uploaded, error: undefined }
+        : p)));
+    } catch (e) {
+      if (draftFor.current !== roomCode) return;
+      setPending((list) => list.map((p) => (p.localId === item.localId
+        ? { ...p, status: "error", error: String(e) }
+        : p)));
+    }
+  }
+
+  function addFiles(files: File[], fromPaste = false) {
+    if (!files.length) return;
+    if (props.hasFolder === false) {
+      setError("Room has no project folder yet; choose a folder to attach files.");
+      return;
+    }
+    setError(null);
+    const roomCode = code;
+    const next: PendingFile[] = files.map((file, idx) => {
+      const name = fromPaste ? normalizePastedName(file, idx) : (file.name || "file");
+      const mime = file.type || "application/octet-stream";
+      const previewUrl = mime.startsWith("image/") ? URL.createObjectURL(file) : null;
+      const tooBig = file.size > MAX_ATTACHMENT_BYTES;
+      return {
+        localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${idx}`,
+        file,
+        name,
+        mime,
+        bytes: file.size,
+        previewUrl,
+        status: tooBig ? "error" : "uploading",
+        error: tooBig ? "Exceeds 25 MB limit" : undefined,
+      };
+    });
+    setPending((old) => [...old, ...next]);
+    for (const item of next) {
+      if (item.status === "uploading") void uploadItem(item, roomCode);
+    }
+  }
+
+  function removePending(localId: string) {
+    removedIds.current.add(localId);
+    const id = uploadedIds.current.get(localId);
+    if (id !== undefined) discardUpload(code, id);
+    // SQLite dùng lại id vừa xoá: giữ lại thì lúc rời phòng xoá nhầm file tải lên sau đó.
+    uploadedIds.current.delete(localId);
+    setPending((old) => {
+      const victim = old.find((p) => p.localId === localId);
+      if (victim?.previewUrl) URL.revokeObjectURL(victim.previewUrl);
+      return old.filter((p) => p.localId !== localId);
+    });
+  }
+
+  function retryPending(localId: string) {
+    const item = pending.find((p) => p.localId === localId);
+    if (!item || item.bytes > MAX_ATTACHMENT_BYTES) return;
+    setPending((old) => old.map((p) => (p.localId === localId ? { ...p, status: "uploading", error: undefined } : p)));
+    void uploadItem({ ...item, status: "uploading", error: undefined }, code);
+  }
+
+  function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const files: File[] = [];
+    if (dt.items) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+    }
+    if (!files.length && dt.files?.length) {
+      files.push(...Array.from(dt.files));
+    }
+    // Chép từ Word/Excel có cả chữ lẫn ảnh vẽ lại vùng chữ: chỉ dán chữ.
+    const hasText = !!dt.getData("text/plain");
+    const attach = hasText ? files.filter((f) => !isClipboardRender(f)) : files;
+    if (!attach.length) return;
+    if (!hasText) e.preventDefault();
+    addFiles(attach, true);
+  }
+
+  function hasFilesTransfer(e: DragEvent<HTMLDivElement>): boolean {
+    return Array.from(e.dataTransfer?.types ?? []).includes("Files");
+  }
+
+  function handleDragEnter(e: DragEvent<HTMLDivElement>) {
+    if (!hasFilesTransfer(e)) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    setDragging(true);
+  }
+
+  function handleDragOver(e: DragEvent<HTMLDivElement>) {
+    if (!hasFilesTransfer(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleDragLeave(e: DragEvent<HTMLDivElement>) {
+    if (!hasFilesTransfer(e)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragging(false);
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    if (!hasFilesTransfer(e)) return;
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragging(false);
+    const dropped = Array.from(e.dataTransfer.files ?? []);
+    if (dropped.length) addFiles(dropped);
   }
 
   useEffect(() => {
@@ -256,29 +584,60 @@ export default function Chat(props: {
   ].sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
   const pendingPerms = perms.filter((p) => p.status === "pending");
   const master = props.members.find((m) => m.master);
-  // Agent Strix mở đang chạy một lượt; câu trả lời của lượt sẽ tự hiện trong chat.
-  const working = props.members.filter((m) => m.launched && m.status === "working");
+  // Agent Strix mở đang chạy một lượt; câu trả lời của lượt sẽ tự hiện trong chat. Hub gửi
+  // `activity` suốt lượt, kể cả khi agent tự báo done/waiting giữa chừng.
+  const working = props.members.filter((m) => m.launched && (m.activity || m.status === "working"));
 
   useEffect(() => {
     if (stick.current) bottom.current?.scrollIntoView({ block: "end" });
   }, [items.length, pendingPerms.length, working.length]);
 
+  // Nội dung cao lên mà số mục không đổi (thẻ tiến độ thêm bước, mở danh sách, ảnh tải xong):
+  // đang ở cuối thì giữ ở cuối, đang đọc phía trên thì không đụng vào.
+  useEffect(() => {
+    if (!timeline.current) return;
+    const observer = new ResizeObserver(() => {
+      const el = scroller.current;
+      if (el && stick.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(timeline.current);
+    return () => observer.disconnect();
+  }, []);
+
+  const readyFiles = pending.filter((p) => p.status === "ready" && p.attachment);
+  const hasUploading = pending.some((p) => p.status === "uploading");
+
   async function send() {
     const t = text.trim();
-    if (!t || sending) return;
+    if ((!t && readyFiles.length === 0) || sending || hasUploading) return;
     setSending(true);
     setError(null);
     const room = code;
+    const sentIds = readyFiles.map((p) => p.attachment!.id);
+    const sentLocalIds = new Set(readyFiles.map((p) => p.localId));
+    // Đang gửi thì không còn là "chưa gửi": rời phòng lúc này không được xoá chúng.
+    sentLocalIds.forEach((id) => uploadedIds.current.delete(id));
     try {
-      await hub.say(room, t);
+      await hub.say(room, t, sentIds);
       // Chỉ xóa nháp nếu người dùng chưa gõ thêm trong lúc đang gửi.
       if (draftFor.current !== room ? loadDraft(room).trim() === t : latest.current.trim() === t) {
         saveDraft(room, "");
         if (draftFor.current === room) setText("");
       }
+      if (draftFor.current === room && sentLocalIds.size > 0) {
+        setPending((old) => {
+          old.forEach((p) => { if (sentLocalIds.has(p.localId) && p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
+          return old.filter((p) => !sentLocalIds.has(p.localId));
+        });
+      }
       stick.current = true;
       props.onChanged();
     } catch (e) {
+      // Gửi hỏng: chip còn đó thì lại là chưa gửi, đã rời phòng thì xoá.
+      readyFiles.forEach((p) => {
+        if (mounted.current && draftFor.current === room) uploadedIds.current.set(p.localId, p.attachment!.id);
+        else discardUpload(room, p.attachment!.id);
+      });
       setError(String(e));
     } finally {
       setSending(false);
@@ -306,14 +665,25 @@ export default function Chat(props: {
     }
   }
 
-  const fileFor = (m: Message) => props.files.find((f) => f.message_id === m.id);
   const proposed = props.handoffs.filter((h) => h.status === "proposed");
 
   return (
-    <>
+    <div className="chat-shell"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}>
+      {dragging && (
+        <div className="drop-overlay" aria-hidden="true">
+          <div className="drop-box">
+            {Icon.paperclip(24)}
+            <span>Drop files or images here to attach</span>
+          </div>
+        </div>
+      )}
       <div className="scroll" ref={scroller}
         onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-        <div className="timeline">
+        <div className="timeline" ref={timeline}>
           {items.length === 0 && (
             <div className="empty" style={{ height: 240 }}>
               <p>No messages yet.</p>
@@ -330,12 +700,18 @@ export default function Chat(props: {
             }
             const m = it.m;
             if (m.kind === "event") return <div key={it.key} className="event">{m.body}</div>;
+            const atts = attachmentsOf(m, props.files);
             if (isMine(m)) {
               return (
-                <div key={it.key} className="me"><div className="bubble">{m.body}</div><div className="meta">{timeOf(m.created_at)}</div></div>
+                <div key={it.key} className="me">
+                  <div className="bubble">
+                    {m.body.trim() && <div className="msg-body">{m.body}</div>}
+                    <MessageAttachments items={atts} onOpen={props.onOpenFile} />
+                  </div>
+                  <div className="meta">{timeOf(m.created_at)}</div>
+                </div>
               );
             }
-            const f = fileFor(m);
             return (
               <div key={it.key} className="them">
                 <div className="meta">
@@ -344,14 +720,8 @@ export default function Chat(props: {
                   <span>{timeOf(m.created_at)}</span>
                 </div>
                 <div className="bubble">
-                  <pre style={{ lineHeight: 1.6 }}>{m.body}</pre>
-                  {f && (
-                    <button className="card-file" onClick={() => props.onOpenFile(f)}>
-                      <span style={{ color: "var(--ink-2)" }}>{f.mime.startsWith("image/") ? Icon.image(18) : Icon.file(18)}</span>
-                      <span className="grow"><span style={{ display: "block", fontWeight: 500 }}>{f.name}</span>
-                        <span className="small muted">{f.path}</span></span>
-                    </button>
-                  )}
+                  {m.body.trim() && <pre style={{ lineHeight: 1.6 }}>{m.body}</pre>}
+                  <MessageAttachments items={atts} onOpen={props.onOpenFile} />
                 </div>
               </div>
             );
@@ -366,24 +736,64 @@ export default function Chat(props: {
             </div>
           ))}
           {pendingPerms.map((p) => <PermissionCard key={p.id} p={p} onDecide={decidePerm} />)}
-          {working.map((m) => <div key={`w${m.id}`} className="event" role="status">{m.role ?? m.label} is working…</div>)}
+          {working.map((m) => <AgentActivity key={`w${m.id}`} member={m} />)}
           <div ref={bottom} />
         </div>
       </div>
       <div className="composer">
         {error && <p className="err small" style={{ margin: "0 0 6px" }}>{error}</p>}
+        {pending.length > 0 && (
+          <div className="attach-strip" aria-label="Pending attachments">
+            {pending.map((p) => (
+              <div key={p.localId} className={`attach-chip ${p.previewUrl ? "has-img" : ""} ${p.status === "error" ? "is-err" : ""}`}>
+                {p.previewUrl ? (
+                  <img className="attach-thumb" src={p.previewUrl} alt={p.name} />
+                ) : (
+                  <span className="attach-ic">{Icon.file(16)}</span>
+                )}
+                <div className="attach-info">
+                  <span className="attach-name" title={p.name}>{p.name}</span>
+                  <span className="attach-sub">
+                    {p.status === "uploading" && "Uploading…"}
+                    {p.status === "ready" && formatBytes(p.bytes)}
+                    {p.status === "error" && <span className="err" title={p.error}>{p.error ?? "Upload failed"}</span>}
+                  </span>
+                </div>
+                {p.status === "error" && p.bytes <= MAX_ATTACHMENT_BYTES && (
+                  <button type="button" className="attach-act" aria-label={`Retry ${p.name}`} title="Retry"
+                    onClick={() => retryPending(p.localId)}>{Icon.refresh(14)}</button>
+                )}
+                <button type="button" className="attach-act" aria-label={`Remove ${p.name}`} title="Remove"
+                  disabled={sending && p.status === "ready"}
+                  onClick={() => removePending(p.localId)}>{Icon.x(14)}</button>
+              </div>
+            ))}
+          </div>
+        )}
         <form onSubmit={(e) => { e.preventDefault(); void send(); }}>
+          <input ref={fileInput} type="file" multiple className="sr" tabIndex={-1}
+            onChange={(e) => {
+              const list = Array.from(e.target.files ?? []);
+              if (list.length) addFiles(list);
+              e.target.value = "";
+            }} />
+          <button type="button" className="btn icon-btn" aria-label="Attach files"
+            title={props.hasFolder === false ? "Room has no project folder" : "Attach files (or paste/drop)"}
+            onClick={() => fileInput.current?.click()}>
+            {Icon.paperclip(18)}
+          </button>
           <label htmlFor="msg" className="sr">Message</label>
           <textarea id="msg" className="field" rows={1} value={text}
             placeholder={master
-              ? (props.compact ? "Message Master, or @role" : "Message Master, or @role to reach another agent")
-              : (props.compact ? "Message, or @role" : "Message the room, or @role to wake one agent")}
+              ? (props.compact ? "Message Master, or @role (paste image or drop files)" : "Message Master, or @role to reach another agent (paste image or drop files)")
+              : (props.compact ? "Message, or @role" : "Message the room, or @role to wake one agent (paste image or drop files)")}
             onChange={(e) => edit(e.target.value)}
+            onPaste={handlePaste}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} />
           <button className="pri icon-btn" style={{ padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-            aria-label="Send" disabled={sending || !text.trim()}>{Icon.send()}</button>
+            aria-label="Send" disabled={sending || hasUploading || (!text.trim() && readyFiles.length === 0)}>{Icon.send()}</button>
         </form>
       </div>
-    </>
+    </div>
   );
 }
