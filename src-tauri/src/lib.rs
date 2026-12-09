@@ -22,7 +22,7 @@ use tauri::{
 };
 use tokio_util::sync::CancellationToken;
 
-mod open_file;
+mod local_file;
 
 /// Thông tin để gọi Hub: cổng và token.
 struct HubConn {
@@ -146,16 +146,13 @@ struct SetupInfo {
 }
 
 /// Lệnh và cấu hình để nối Claude Code và Antigravity với Hub (màn Connections).
-/// Mở một file chữ từ file chip trong Chat bằng chương trình mặc định. File chạy được, file
-/// nhị phân và đường dẫn tương đối bị từ chối (xem `open_file`). Gọi thẳng API Rust của plugin
-/// opener nên không cần mở scope `opener:allow-open-path` cho webview.
+/// Đọc một file trên máy để hiển thị trong app (file chip trong Chat). Chỉ đọc, không bao giờ
+/// mở file bằng chương trình của hệ điều hành (xem `local_file`).
 #[tauri::command]
-async fn open_text_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
-    let real = open_file::text_file_to_open(&path)?;
-    app.opener()
-        .open_path(real.to_string_lossy(), None::<&str>)
-        .map_err(|e| format!("Không mở được {path}: {e}"))
+async fn read_local_file(path: String) -> Result<local_file::LocalFile, String> {
+    tauri::async_runtime::spawn_blocking(move || local_file::read_local_file(&path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -416,7 +413,7 @@ pub fn run() {
             start_login,
             send_login_input,
             cancel_login,
-            open_text_file
+            read_local_file
         ])
         .setup(|_app| {
             #[cfg(windows)]
