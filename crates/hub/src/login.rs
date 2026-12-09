@@ -64,6 +64,9 @@ pub struct LoginOptions {
     pub timeout: Duration,
     /// Sau khoảng này mà chưa có URL và Strix chưa tự gõ gì thì báo `NeedsInput`.
     pub needs_input_after: Duration,
+    /// Chu kỳ hỏi `claude auth status --json` để biết đăng nhập xong (chỉ Claude);
+    /// `None` thì chỉ dựa vào output của CLI.
+    pub status_poll: Option<Duration>,
 }
 
 impl Default for LoginOptions {
@@ -71,9 +74,13 @@ impl Default for LoginOptions {
         Self {
             timeout: Duration::from_secs(10 * 60),
             needs_input_after: Duration::from_secs(8),
+            status_poll: Some(Duration::from_secs(3)),
         }
     }
 }
+
+/// Giới hạn thời gian cho một lần chạy `claude auth status`.
+const STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Dấu hiệu CLI Claude đang ở màn hình nhập lệnh rảnh, an toàn để gõ `/login`.
 const CLAUDE_IDLE_MARKER: &str = "? for shortcuts";
@@ -367,6 +374,15 @@ where
         .spawn(move || watchdog_loop(&sh, opts, started))
         .context("không tạo được luồng giám sát")?;
 
+    if let (Provider::Claude, Some(every)) = (provider, opts.status_poll) {
+        let sh = shared.clone();
+        let program = program.to_path_buf();
+        std::thread::Builder::new()
+            .name(format!("strix-login-status-{name}"))
+            .spawn(move || status_loop(&sh, &program, every))
+            .context("không tạo được luồng hỏi trạng thái đăng nhập")?;
+    }
+
     // Nếu có lỗi ở trên, `session_handle` bị drop và `cancel` dọn tiến trình.
     Ok(session_handle)
 }
@@ -566,6 +582,50 @@ fn watchdog_loop(sh: &Arc<Shared>, opts: LoginOptions, started: Instant) {
             sh.needs_input_once();
         }
     }
+}
+
+/// Hỏi `claude auth status --json` theo chu kỳ. Lần đầu lấy mốc; coi là đăng nhập xong khi
+/// đã đăng nhập mà mốc thì chưa, hoặc hạn phiên đổi so với mốc (Reconnect khi đang có phiên).
+/// Không hỏi được mốc thì thôi, phiên chỉ dựa vào output của CLI như trước.
+fn status_loop(sh: &Arc<Shared>, program: &Path, every: Duration) {
+    let Some(baseline) = crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT)
+    else {
+        tracing::debug!("không đọc được claude auth status; chỉ dựa vào output của CLI");
+        return;
+    };
+    loop {
+        if !sleep_unless_done(sh, every) {
+            return;
+        }
+        let Some(now) = crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT)
+        else {
+            continue;
+        };
+        if sh.is_done() {
+            return;
+        }
+        if is_new_login(&baseline, &now) {
+            sh.finish_with_outcome(LoginOutcome::Success);
+            return;
+        }
+    }
+}
+
+/// Trạng thái `now` cho thấy vừa có một lần đăng nhập mới so với `baseline`.
+pub fn is_new_login(baseline: &crate::agents::AuthStatus, now: &crate::agents::AuthStatus) -> bool {
+    now.logged_in && (!baseline.logged_in || now.expires_at != baseline.expires_at)
+}
+
+/// Ngủ `d` theo từng nhịp ngắn; trả về `false` nếu phiên kết thúc trong lúc đó.
+fn sleep_unless_done(sh: &Shared, d: Duration) -> bool {
+    let until = Instant::now() + d;
+    while Instant::now() < until {
+        if sh.is_done() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    !sh.is_done()
 }
 
 fn last_nonempty_line(s: &str) -> Option<String> {
