@@ -5,8 +5,10 @@
 //!
 //! Hệ khác Windows: không làm gì thêm, vẫn như `Command::spawn`.
 
-use std::{process::Output, time::Duration};
+use std::{collections::VecDeque, process::Output, time::Duration};
 
+use serde::{Deserialize, de::IgnoredAny};
+use serde_json::Value;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
@@ -98,15 +100,173 @@ pub struct Finished {
     pub memory_note: Option<String>,
 }
 
-/// Đọc tới hết ống, dồn vào `buf`. Bị bỏ giữa chừng thì phần đã đọc vẫn còn.
-async fn drain(pipe: Option<impl AsyncRead + Unpin>, buf: &mut Vec<u8>) {
+/// Stdout của [`wait_lines`]: các dòng ngoài `init`/`result` được giữ tối đa cỡ chừng này
+/// (quá gấp đôi thì bỏ dòng cũ cho về mức này).
+const KEEP_OTHER_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+enum LineKind {
+    /// Sự kiện giữa lượt (lời model, kết quả công cụ...): không nơi nào đọc lại.
+    Drop,
+    /// `init` hoặc `result`: luôn giữ.
+    Pin,
+    /// Không phải sự kiện: thông báo lỗi, log, kết quả dạng `json` cũ.
+    Other,
+}
+
+/// Chỉ coi là sự kiện khi cả dòng là một object bắt đầu ngay đầu dòng: dòng thụt vào là một
+/// phần của JSON viết nhiều dòng.
+fn line_kind(line: &[u8]) -> LineKind {
+    #[derive(Deserialize)]
+    struct Head {
+        r#type: Option<Value>,
+        subtype: Option<Value>,
+        event: Option<Value>,
+        conversation_id: Option<IgnoredAny>,
+        status: Option<IgnoredAny>,
+    }
+    if line.first() != Some(&b'{') {
+        return LineKind::Other;
+    }
+    let Ok(head) = serde_json::from_slice::<Head>(line) else {
+        return LineKind::Other;
+    };
+    let is = |v: &Option<Value>, want: &str| v.as_ref().is_some_and(|v| v == want);
+    let name = match (&head.event, &head.r#type) {
+        (Some(_), _) => &head.event,
+        // Envelope kết quả của agy dạng `json` cũ.
+        (None, Some(_)) if head.conversation_id.is_some() || head.status.is_some() => {
+            return if is(&head.r#type, "result") {
+                LineKind::Pin
+            } else {
+                LineKind::Other
+            };
+        }
+        (None, Some(_)) => &head.r#type,
+        (None, None) => return LineKind::Other,
+    };
+    if is(name, "result") || is(name, "init") || is(&head.subtype, "init") {
+        LineKind::Pin
+    } else {
+        LineKind::Drop
+    }
+}
+
+/// Chọn dòng stdout được giữ lại để bộ nhớ không phình theo độ dài của lượt.
+struct Retain {
+    limit: usize,
+    /// Đã gặp dòng thường đầu tiên có chữ (dùng làm thông báo lỗi, luôn giữ).
+    seen_other: bool,
+    /// Dòng thường có thể bỏ khi quá trần: (vị trí trong `buf`, độ dài), cũ trước.
+    loose: VecDeque<(usize, usize)>,
+    loose_bytes: usize,
+}
+
+impl Retain {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            seen_other: false,
+            loose: VecDeque::new(),
+            loose_bytes: 0,
+        }
+    }
+
+    /// `line` sắp được đặt ở vị trí `at` của `buf`; `false` là bỏ.
+    fn keep(&mut self, at: usize, line: &[u8]) -> bool {
+        match line_kind(line) {
+            LineKind::Drop => return false,
+            LineKind::Pin => {}
+            LineKind::Other if !self.seen_other && !line.trim_ascii().is_empty() => {
+                self.seen_other = true;
+            }
+            LineKind::Other => {
+                self.loose.push_back((at, line.len()));
+                self.loose_bytes += line.len();
+            }
+        }
+        true
+    }
+
+    /// Quá gấp đôi trần thì bỏ các dòng thường cũ nhất (luôn chừa dòng mới nhất: kết quả
+    /// dạng `json` cũ là một dòng). Trả về số byte đã bỏ khỏi `buf`.
+    fn compact(&mut self, buf: &mut Vec<u8>) -> usize {
+        if self.loose_bytes <= self.limit.saturating_mul(2) || self.loose.len() < 2 {
+            return 0;
+        }
+        let first = self.loose[0].0;
+        let (mut write, mut read, mut freed) = (first, first, 0);
+        while self.loose.len() > 1 && self.loose_bytes > self.limit {
+            let Some((at, len)) = self.loose.pop_front() else {
+                break;
+            };
+            buf.copy_within(read..at, write);
+            write += at - read;
+            read = at + len;
+            freed += len;
+            self.loose_bytes -= len;
+        }
+        buf.copy_within(read.., write);
+        buf.truncate(buf.len() - freed);
+        // Mọi dòng còn lại đứng sau các dòng vừa bỏ.
+        for line in &mut self.loose {
+            line.0 -= freed;
+        }
+        freed
+    }
+}
+
+/// Đọc tới hết ống, dồn vào `buf` (có `retain` thì chỉ giữ các dòng nó chọn). Bị bỏ giữa
+/// chừng thì phần đã đọc vẫn còn. Mọi dòng được đưa cho `on_line` (không kèm `\n`) ngay khi
+/// đọc xong; dòng cuối không có `\n` thì đưa khi ống đóng.
+async fn drain(
+    pipe: Option<impl AsyncRead + Unpin>,
+    buf: &mut Vec<u8>,
+    mut retain: Option<Retain>,
+    mut on_line: impl FnMut(&[u8]),
+) {
     let Some(mut pipe) = pipe else {
         return;
     };
+    // Hết phần giữ lại (cũng là đầu dòng đang đọc dở), và chỗ đã tìm `\n` tới.
+    let (mut kept, mut scanned) = (buf.len(), buf.len());
     loop {
         buf.reserve(8 * 1024);
         if !matches!(pipe.read_buf(buf).await, Ok(n) if n > 0) {
-            return;
+            break;
+        }
+        let mut start = kept;
+        while let Some(i) = buf[scanned..].iter().position(|b| *b == b'\n') {
+            let next = scanned + i + 1;
+            on_line(&buf[start..next - 1]);
+            if retain
+                .as_mut()
+                .is_none_or(|r| r.keep(kept, &buf[start..next]))
+            {
+                buf.copy_within(start..next, kept);
+                kept += next - start;
+            }
+            start = next;
+            scanned = next;
+        }
+        // Khép khoảng trống của các dòng đã bỏ, một lần cho cả mẻ đọc.
+        buf.drain(kept..start);
+        if let Some(r) = &mut retain {
+            kept -= r.compact(buf);
+            // Trả lại bộ nhớ sau một dòng rất dài đã bỏ.
+            if buf.capacity() > 4 * KEEP_OTHER_BYTES && buf.len() < buf.capacity() / 4 {
+                buf.shrink_to(buf.len() * 2);
+            }
+        }
+        scanned = buf.len();
+    }
+    if kept < buf.len() {
+        on_line(&buf[kept..]);
+        if retain
+            .as_mut()
+            .is_some_and(|r| !r.keep(kept, &buf[kept..]))
+        {
+            buf.truncate(kept);
         }
     }
 }
@@ -120,10 +280,35 @@ async fn drain(pipe: Option<impl AsyncRead + Unpin>, buf: &mut Vec<u8>) {
 /// Quá giờ hoặc bỏ future này giữa chừng thì `tree` bị bỏ theo (cần `kill_on_drop` để
 /// tiến trình chính cũng tắt khi không có job).
 pub async fn wait(
+    child: Child,
+    tree: ProcessTree,
+    input: Vec<u8>,
+    timeout: Duration,
+) -> std::io::Result<Finished> {
+    wait_with(child, tree, input, timeout, None, |_| {}).await
+}
+
+/// Như [`wait`] cho CLI in sự kiện NDJSON: `on_line` được gọi cho từng dòng stdout ngay khi
+/// đọc được, còn stdout trong kết quả chỉ giữ sự kiện `init`/`result` và các dòng không phải
+/// sự kiện (tối đa cỡ [`KEEP_OTHER_BYTES`]). `on_line` phải nhanh: nó chạy xen với việc đọc ống.
+pub async fn wait_lines(
+    child: Child,
+    tree: ProcessTree,
+    input: Vec<u8>,
+    timeout: Duration,
+    on_line: impl FnMut(&[u8]),
+) -> std::io::Result<Finished> {
+    let retain = Some(Retain::new(KEEP_OTHER_BYTES));
+    wait_with(child, tree, input, timeout, retain, on_line).await
+}
+
+async fn wait_with(
     mut child: Child,
     mut tree: ProcessTree,
     input: Vec<u8>,
     timeout: Duration,
+    retain: Option<Retain>,
+    on_line: impl FnMut(&[u8]),
 ) -> std::io::Result<Finished> {
     let deadline = Instant::now() + timeout;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
@@ -135,7 +320,11 @@ pub async fn wait(
                 let _ = stdin.write_all(&input).await;
             }
         };
-        tokio::join!(feed, drain(stdout, &mut out), drain(stderr, &mut err));
+        tokio::join!(
+            feed,
+            drain(stdout, &mut out, retain, on_line),
+            drain(stderr, &mut err, None, |_| {})
+        );
     });
     let mut closed = false;
     let status = tokio::time::timeout_at(deadline, async {
@@ -410,6 +599,90 @@ mod tests {
         assert_eq!(parse_mem_limit(Some("OFF")), None);
         assert_eq!(parse_mem_limit(Some("0")), None);
         assert_eq!(parse_mem_limit(Some("8GB")), Some(DEFAULT_MEM_LIMIT_MB));
+    }
+
+    #[tokio::test]
+    async fn drain_reports_each_line_and_keeps_everything() {
+        // Hai mảnh: dòng thứ hai bị cắt giữa hai lần đọc, dòng cuối không có `\n`.
+        let pipe = AsyncReadExt::chain(&b"mot\nha"[..], &b"i\n\nba"[..]);
+        let (mut buf, mut lines) = (Vec::new(), Vec::new());
+        drain(Some(pipe), &mut buf, None, |l| {
+            lines.push(String::from_utf8_lossy(l).into_owned())
+        })
+        .await;
+        assert_eq!(lines, ["mot", "hai", "", "ba"]);
+        assert_eq!(buf, b"mot\nhai\n\nba");
+    }
+
+    /// Đọc `input` theo từng mẩu `step` byte; trả về phần giữ lại và số dòng đã báo.
+    async fn retained(input: &[u8], step: usize, limit: usize) -> (String, usize) {
+        let (mut tx, rx) = tokio::io::duplex(step);
+        let (mut buf, mut lines) = (Vec::new(), 0);
+        let feed = async move {
+            tx.write_all(input).await.unwrap();
+        };
+        tokio::join!(
+            feed,
+            drain(Some(rx), &mut buf, Some(Retain::new(limit)), |_| lines += 1)
+        );
+        (String::from_utf8(buf).unwrap(), lines)
+    }
+
+    #[tokio::test]
+    async fn stream_output_keeps_only_what_is_read_back() {
+        let input = concat!(
+            "warning: khong dang nhap\n",
+            "{\"type\":\"system\",\"subtype\":\"init\"}\n",
+            "{\"type\":\"assistant\",\"message\":{}}\n",
+            "{\"type\":\"user\",\"message\":{}}\r\n",
+            "{\"event\":\"init\",\"conversation_id\":\"c\"}\n",
+            "{\"event\":\"step_update\",\"step_update\":{}}\n",
+            "log giua\n",
+            "{\"event\":\"result\",\"result\":{}}\n",
+            "{\"type\":\"rate_limit_event\"}\n",
+            "{\"type\":\"result\",\"result\":\"xong\"}",
+        );
+        let want = concat!(
+            "warning: khong dang nhap\n",
+            "{\"type\":\"system\",\"subtype\":\"init\"}\n",
+            "{\"event\":\"init\",\"conversation_id\":\"c\"}\n",
+            "log giua\n",
+            "{\"event\":\"result\",\"result\":{}}\n",
+            "{\"type\":\"result\",\"result\":\"xong\"}",
+        );
+        for step in [1, 7, 4096] {
+            assert_eq!(retained(input.as_bytes(), step, 1000).await, (want.into(), 10));
+        }
+        // Dạng `json` cũ giữ nguyên: một object, một mảng, envelope một dòng hay nhiều dòng
+        // (kể cả phần tử lồng bên trong trông giống sự kiện).
+        for old in [
+            "{\"is_error\":false,\"result\":\"ok\"}",
+            "[{\"type\":\"system\"},{\"type\":\"result\"}]\n",
+            "{\"conversation_id\":\"c\",\"status\":\"SUCCESS\"}\n",
+            "{\n  \"status\": \"SUCCESS\",\n  \"steps\": [\n    {\"type\": \"tool\"}\n  ]\n}\n",
+        ] {
+            assert_eq!(retained(old.as_bytes(), 5, 1000).await.0, old);
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_output_is_bounded() {
+        let mut input = String::from("loi dau tien\n{\"event\":\"init\"}\n");
+        for i in 0..2000 {
+            input.push_str(&format!("{{\"type\":\"user\",\"n\":{i}}}\nlog {i}\n"));
+        }
+        input.push_str("{\"type\":\"result\"}\n");
+        for step in [13, 64 * 1024] {
+            let (out, _) = retained(input.as_bytes(), step, 100).await;
+            // Chỉ dọn một lần mỗi mẩu đọc nên vẫn còn trong khoảng hai lần trần.
+            assert!(out.len() < 300, "{}", out.len());
+            assert!(out.starts_with("loi dau tien\n{\"event\":\"init\"}\n"), "{out}");
+            assert!(out.ends_with("log 1999\n{\"type\":\"result\"}\n"), "{out}");
+            assert!(!out.contains("\"user\""));
+        }
+        // Một dòng thường dài hơn trần (mảng `json` cũ) vẫn giữ trọn.
+        let long = format!("a\n[\"{}\"]\n", "x".repeat(500));
+        assert_eq!(retained(long.as_bytes(), 32, 100).await.0, long);
     }
 
     #[cfg(windows)]

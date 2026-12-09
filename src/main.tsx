@@ -11,6 +11,17 @@ import App from "./App";
 // phóng to; canvas tự xử lý sự kiện này để zoom artboard.
 window.addEventListener("wheel", (e) => { if (e.ctrlKey || e.metaKey) e.preventDefault(); }, { passive: false });
 
+// Thả file ra ngoài khung chat: mặc định webview mở file đó thay cho giao diện, nên chặn lại.
+// Khung chat đã tự `preventDefault` thì để yên.
+window.addEventListener("dragover", (e) => {
+  if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "none";
+});
+window.addEventListener("drop", (e) => {
+  if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+});
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />
