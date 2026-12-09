@@ -94,9 +94,9 @@ export default function Connections() {
           status: ev.success ? "success" : "error",
           message: ev.success ? "Signed in successfully." : (ev.message ?? "Sign-in failed."),
         }));
-        if (ev.success) {
-          hub.providers(true).then(setClis).catch(() => {});
-        }
+        // Thành công: làm mới hẳn (phiên bản, model). Lỗi: chỉ cần trạng thái đăng nhập,
+        // `/providers` luôn đọc lại trạng thái này kể cả khi trả kết quả cache.
+        hub.providers(ev.success).then(setClis).catch(() => {});
       }
     });
     return () => {
@@ -134,7 +134,11 @@ export default function Connections() {
     // Cập nhật UI ngay và bỏ qua Done muộn của phiên cũ.
     activeSessionRef.current = null;
     setLogin((prev) => ({ ...prev, status: "error", message: "Sign-in cancelled." }));
-    void hub.cancelLogin(provider).catch(() => {});
+    void hub.cancelLogin(provider)
+      .catch(() => {})
+      .then(() => hub.providers())
+      .then(setClis)
+      .catch(() => {});
   };
 
   const sendInput = (text: string) => {
@@ -159,6 +163,28 @@ export default function Connections() {
 
   const providerName = (p: Provider) => (p === "claude" ? "Claude Code" : "Antigravity CLI");
 
+  /** Trạng thái đăng nhập từ `claude auth status`; `null` khi CLI không cho biết (agy). */
+  const authState = (c: CliInfo): "signed-in" | "expired" | "signed-out" | null => {
+    if (c.logged_in == null) return null;
+    if (!c.logged_in) return "signed-out";
+    const exp = c.login_expires_at ? Date.parse(c.login_expires_at) : NaN;
+    return !Number.isNaN(exp) && exp <= Date.now() ? "expired" : "signed-in";
+  };
+  const authLabel = (c: CliInfo) => {
+    switch (authState(c)) {
+      case "signed-in": {
+        const exp = c.login_expires_at ? new Date(c.login_expires_at) : null;
+        return exp && !Number.isNaN(exp.getTime()) ? `Signed in · until ${exp.toLocaleDateString()}` : "Signed in";
+      }
+      case "expired":
+        return "Session expired";
+      case "signed-out":
+        return "Not signed in";
+      default:
+        return null;
+    }
+  };
+
   return (
     <section className="page">
       <h1 style={{ fontSize: 24, fontWeight: 600 }}>Connections</h1>
@@ -172,10 +198,14 @@ export default function Connections() {
             const isThis = activeProvider === c.provider;
             const isRunning = isThis && login.status === "running";
             const isDone = isThis && login.status === "success";
+            const auth = authState(c);
+            const label = c.path ? authLabel(c) : null;
+            const ok = c.path && auth !== "signed-out" && auth !== "expired";
             return (
               <li key={c.provider} className="row">
-                <span style={{ width: 8, height: 8, borderRadius: "50%", background: c.path ? "var(--accent)" : "var(--err)" }} />
+                <span style={{ width: 8, height: 8, borderRadius: "50%", background: ok ? "var(--accent)" : "var(--err)" }} />
                 <span className="grow"><b>{providerName(c.provider)}</b>{" "}
+                  {label && <span className={`small ${ok ? "muted" : "err"}`}>{label} · </span>}
                   <span className="small muted">{c.path ? `${c.version ?? ""} ${c.path}` : c.provider === "claude" ? "Not found. Install Claude Code, then click Sign in." : "Not found. Install Antigravity CLI (irm https://antigravity.google/install.ps1 | iex), then click Sign in."}</span>
                 </span>
                 {c.path && (
@@ -187,7 +217,7 @@ export default function Connections() {
                       onClick={() => startSignIn(c.provider)}
                       disabled={login.status === "running"}
                     >
-                      {isDone ? "Reconnect" : "Sign in"}
+                      {isDone || auth === "signed-in" || auth === "expired" ? "Reconnect" : "Sign in"}
                     </button>
                   )
                 )}

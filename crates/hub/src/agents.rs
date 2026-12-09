@@ -123,6 +123,87 @@ pub struct CliInfo {
     pub path: Option<String>,
     pub version: Option<String>,
     pub models: Vec<String>,
+    /// Đã đăng nhập chưa; `None` khi không hỏi được (agy chưa có lệnh xem trạng thái).
+    pub logged_in: Option<bool>,
+    /// Hạn của phiên đăng nhập (ISO 8601) nếu CLI cho biết.
+    pub login_expires_at: Option<String>,
+}
+
+/// Trạng thái đăng nhập đọc từ `claude auth status --json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthStatus {
+    pub logged_in: bool,
+    pub expires_at: Option<String>,
+}
+
+/// Bóc `loggedIn` và `loginExpiresAt` từ JSON của `claude auth status --json`.
+/// Không đọc các trường khác (email...) để không giữ thông tin cá nhân.
+pub fn parse_claude_auth_status(out: &[u8]) -> Option<AuthStatus> {
+    let v: Value = serde_json::from_slice(out).ok()?;
+    let logged_in = v.get("loggedIn")?.as_bool()?;
+    let expires_at = v
+        .get("loginExpiresAt")
+        .and_then(Value::as_str)
+        .map(String::from);
+    Some(AuthStatus {
+        logged_in,
+        expires_at,
+    })
+}
+
+/// Chạy `claude auth status --json` (đồng bộ, có giới hạn thời gian). Dùng được từ
+/// luồng thường (phiên đăng nhập PTY) lẫn `spawn_blocking`. Lỗi hay JSON lạ thì `None`.
+pub fn claude_auth_status_blocking(program: &Path, timeout: Duration) -> Option<AuthStatus> {
+    let launch = crate::cli_shim::resolve(program);
+    let mut cmd = std::process::Command::new(&launch.program);
+    cmd.args(&launch.prefix)
+        .args(["auth", "status", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    // Đọc stdout ở luồng riêng để CLI không bị chặn khi output lớn hơn bộ đệm pipe. Kết quả
+    // gửi qua channel để chờ có hạn: tiến trình cháu còn giữ stdout thì EOF không bao giờ tới.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut buf);
+        let _ = tx.send(buf);
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    // Khi chưa đăng nhập `claude auth status` có thể thoát mã khác 0 nhưng vẫn in JSON.
+    let left = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(500));
+    parse_claude_auth_status(&rx.recv_timeout(left).ok()?)
+}
+
+/// Trạng thái đăng nhập của Claude Code (không cache), chạy trên luồng blocking.
+pub async fn claude_auth(program: Option<PathBuf>) -> Option<AuthStatus> {
+    let prog = program?;
+    tokio::task::spawn_blocking(move || claude_auth_status_blocking(&prog, Duration::from_secs(20)))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Tìm Antigravity CLI `agy`: biến `STRIX_AGY_CMD`, PATH, rồi chỗ bộ cài đặt nó
@@ -207,6 +288,10 @@ pub async fn cli_info(p: Provider) -> CliInfo {
     let path = find_cli(p);
     let mut version = None;
     let mut models: Vec<String> = default_models(p).into_iter().map(String::from).collect();
+    // Trạng thái đăng nhập: chỉ Claude có lệnh xem; chạy song song với `--version`.
+    let auth = tokio::spawn(claude_auth(
+        path.clone().filter(|_| p == Provider::Claude),
+    ));
     if let Some(prog) = &path {
         let mut cmd = command(prog);
         cmd.arg("--version").stdin(Stdio::null());
@@ -232,11 +317,14 @@ pub async fn cli_info(p: Provider) -> CliInfo {
             }
         }
     }
+    let auth = auth.await.ok().flatten();
     CliInfo {
         provider: p,
         path: path.map(|p| p.display().to_string()),
         version,
         models,
+        logged_in: auth.as_ref().map(|a| a.logged_in),
+        login_expires_at: auth.and_then(|a| a.expires_at),
     }
 }
 
@@ -2259,6 +2347,28 @@ dòng hỏng
         std::fs::write(&st, "{ // chú thích\n }").unwrap();
         assert!(ensure_agy_config(dir.path(), 7777, "tok2").is_err());
         assert_eq!(std::fs::read_to_string(&st).unwrap(), "{ // chú thích\n }");
+    }
+
+    #[test]
+    fn parses_claude_auth_status() {
+        let on = br#"{"loggedIn":true,"authMethod":"claude.ai","loginExpiresAt":"2027-01-06T14:28:33.323Z","email":"a@b.c"}"#;
+        assert_eq!(
+            super::parse_claude_auth_status(on),
+            Some(super::AuthStatus {
+                logged_in: true,
+                expires_at: Some("2027-01-06T14:28:33.323Z".into()),
+            })
+        );
+        let off = br#"{"loggedIn":false,"authMethod":"none"}"#;
+        assert_eq!(
+            super::parse_claude_auth_status(off),
+            Some(super::AuthStatus {
+                logged_in: false,
+                expires_at: None,
+            })
+        );
+        assert_eq!(super::parse_claude_auth_status(b"Not logged in"), None);
+        assert_eq!(super::parse_claude_auth_status(br#"{"authMethod":"x"}"#), None);
     }
 
     #[test]

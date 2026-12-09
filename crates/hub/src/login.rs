@@ -64,6 +64,9 @@ pub struct LoginOptions {
     pub timeout: Duration,
     /// Sau khoảng này mà chưa có URL và Strix chưa tự gõ gì thì báo `NeedsInput`.
     pub needs_input_after: Duration,
+    /// Chu kỳ hỏi `claude auth status --json` để biết đăng nhập xong (chỉ Claude);
+    /// `None` thì chỉ dựa vào output của CLI.
+    pub status_poll: Option<Duration>,
 }
 
 impl Default for LoginOptions {
@@ -71,9 +74,13 @@ impl Default for LoginOptions {
         Self {
             timeout: Duration::from_secs(10 * 60),
             needs_input_after: Duration::from_secs(8),
+            status_poll: Some(Duration::from_secs(3)),
         }
     }
 }
+
+/// Giới hạn thời gian cho một lần chạy `claude auth status`.
+const STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Dấu hiệu CLI Claude đang ở màn hình nhập lệnh rảnh, an toàn để gõ `/login`.
 const CLAUDE_IDLE_MARKER: &str = "? for shortcuts";
@@ -272,6 +279,22 @@ pub fn start_login_with<F>(
 where
     F: Fn(LoginEvent) + Send + Sync + 'static,
 {
+    // Mốc trạng thái đăng nhập lấy TRƯỚC khi khởi chạy CLI, để mốc không lỡ chứa một lần
+    // đăng nhập hay làm mới token xảy ra trong lúc CLI khởi động. Chặn tối đa
+    // `STATUS_PROBE_TIMEOUT`, nên bên gọi async cần chạy hàm này trên luồng blocking.
+    let status_poll = match (provider, opts.status_poll) {
+        (Provider::Claude, Some(every)) => {
+            match crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT) {
+                Some(baseline) => Some((baseline, every)),
+                None => {
+                    tracing::debug!("không đọc được claude auth status; chỉ dựa vào output của CLI");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+
     let launch = crate::cli_shim::resolve(program);
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -366,6 +389,15 @@ where
         .name(format!("strix-login-dog-{name}"))
         .spawn(move || watchdog_loop(&sh, opts, started))
         .context("không tạo được luồng giám sát")?;
+
+    if let Some((baseline, every)) = status_poll {
+        let sh = shared.clone();
+        let program = program.to_path_buf();
+        std::thread::Builder::new()
+            .name(format!("strix-login-status-{name}"))
+            .spawn(move || status_loop(&sh, &program, &baseline, every))
+            .context("không tạo được luồng hỏi trạng thái đăng nhập")?;
+    }
 
     // Nếu có lỗi ở trên, `session_handle` bị drop và `cancel` dọn tiến trình.
     Ok(session_handle)
@@ -566,6 +598,69 @@ fn watchdog_loop(sh: &Arc<Shared>, opts: LoginOptions, started: Instant) {
             sh.needs_input_once();
         }
     }
+}
+
+/// Hỏi `claude auth status --json` theo chu kỳ. `baseline` lấy trước khi chạy CLI; với
+/// Reconnect thì so với lần đọc đầu tiên sau khi luồng đăng nhập bắt đầu (xem [`is_new_login`]).
+fn status_loop(
+    sh: &Arc<Shared>,
+    program: &Path,
+    baseline: &crate::agents::AuthStatus,
+    every: Duration,
+) {
+    let mut reference = baseline.clone();
+    let mut started_seen = false;
+    loop {
+        if !sleep_unless_done(sh, every) {
+            return;
+        }
+        let Some(now) = crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT)
+        else {
+            continue;
+        };
+        if sh.is_done() {
+            return;
+        }
+        let login_started = sh.url_seen.load(Ordering::SeqCst)
+            || sh.auto_login_sent.load(Ordering::SeqCst)
+            || sh.user_interacted.load(Ordering::SeqCst);
+        // Từ chưa đăng nhập sang đã đăng nhập: chắc chắn là lần đăng nhập mới.
+        if !baseline.logged_in && now.logged_in {
+            sh.finish_with_outcome(LoginOutcome::Success);
+            return;
+        }
+        // Reconnect khi đang có phiên: CLI vừa khởi động có thể tự làm mới token và đổi
+        // `loginExpiresAt` mà người dùng chưa đăng nhập lại. Vì vậy mốc so sánh được cập nhật
+        // cho tới lần đọc đầu tiên SAU KHI luồng đăng nhập bắt đầu (gõ `/login`, thấy URL,
+        // người dùng nhập); đăng nhập qua trình duyệt không thể xong trong một chu kỳ.
+        if !started_seen {
+            reference = now;
+            started_seen = login_started;
+            continue;
+        }
+        if is_new_login(&reference, &now) {
+            sh.finish_with_outcome(LoginOutcome::Success);
+            return;
+        }
+    }
+}
+
+/// Trạng thái `now` cho thấy vừa có một lần đăng nhập mới so với `reference`: đã đăng nhập
+/// mà `reference` thì chưa, hoặc hạn phiên `loginExpiresAt` đổi.
+pub fn is_new_login(reference: &crate::agents::AuthStatus, now: &crate::agents::AuthStatus) -> bool {
+    now.logged_in && (!reference.logged_in || now.expires_at != reference.expires_at)
+}
+
+/// Ngủ `d` theo từng nhịp ngắn; trả về `false` nếu phiên kết thúc trong lúc đó.
+fn sleep_unless_done(sh: &Shared, d: Duration) -> bool {
+    let until = Instant::now() + d;
+    while Instant::now() < until {
+        if sh.is_done() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    !sh.is_done()
 }
 
 fn last_nonempty_line(s: &str) -> Option<String> {

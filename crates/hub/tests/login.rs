@@ -26,6 +26,7 @@ fn opts() -> LoginOptions {
     LoginOptions {
         timeout: Duration::from_secs(60),
         needs_input_after: Duration::from_secs(60),
+        status_poll: None,
     }
 }
 
@@ -174,6 +175,7 @@ fn timeout_kills_and_reports() {
     let o = LoginOptions {
         timeout: Duration::from_secs(1),
         needs_input_after: Duration::from_secs(60),
+        status_poll: None,
     };
     let (_d, _s, rx) = start(Provider::Claude, "sleep 30", o);
     let t = Instant::now();
@@ -214,6 +216,7 @@ fn silent_cli_emits_needs_input_after_timer() {
     let o = LoginOptions {
         timeout: Duration::from_secs(60),
         needs_input_after: Duration::from_millis(500),
+        status_poll: None,
     };
     let (_d, _s, rx) = start(Provider::Antigravity, "sleep 30", o);
     let start = Instant::now();
@@ -273,4 +276,102 @@ fn auth_error_while_running_emits_needs_input_instead_of_killing() {
     session.send_input("123456\r").unwrap();
     let evs = collect_until_done(&rx, Duration::from_secs(5));
     assert_eq!(done_of(&evs), (true, None));
+}
+
+/// CLI giả: `auth status --json` đọc file đánh dấu. Phiên tương tác hiện prompt rảnh để Strix
+/// gõ `/login`; `login` thì chờ rồi "đăng nhập" bằng cách ghi file đánh dấu, `refresh` thì
+/// ghi file ngay lúc khởi động (như CLI tự làm mới token) rồi không đăng nhập. Không in dấu
+/// hiệu thành công nào, nên chỉ việc hỏi trạng thái mới kết thúc được phiên.
+fn status_script(dir: &tempfile::TempDir, before: &str, after: &str, refresh: bool) -> PathBuf {
+    let mark = dir.path().join("logged-in");
+    let (early, late) = if refresh {
+        (format!("touch '{}'", mark.display()), "sleep 30".to_string())
+    } else {
+        (
+            String::new(),
+            format!("sleep 1\ntouch '{}'\nsleep 30", mark.display()),
+        )
+    };
+    let body = format!(
+        r#"if [ "$1" = auth ]; then
+  if [ -f '{mark}' ]; then echo '{after}'; else echo '{before}'; fi
+  exit 0
+fi
+{early}
+echo "? for shortcuts"
+read line
+{late}"#,
+        mark = mark.display()
+    );
+    script(dir, &body)
+}
+
+fn status_opts() -> LoginOptions {
+    LoginOptions {
+        status_poll: Some(Duration::from_millis(300)),
+        ..opts()
+    }
+}
+
+fn start_status(before: &str, after: &str, refresh: bool) -> (tempfile::TempDir, LoginSession, Receiver<LoginEvent>) {
+    let dir = tempfile::tempdir().unwrap();
+    let prog = status_script(&dir, before, after, refresh);
+    let (tx, rx) = mpsc::channel();
+    let s = start_login_with(&prog, Provider::Claude, SESSION, status_opts(), move |ev| {
+        let _ = tx.send(ev);
+    })
+    .unwrap();
+    (dir, s, rx)
+}
+
+/// Không có `Done` trong `d`.
+fn assert_no_done(rx: &Receiver<LoginEvent>, d: Duration, why: &str) {
+    let until = Instant::now() + d;
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(LoginEvent::Done { .. }) => panic!("{why}"),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+}
+
+const OLD: &str = r#"{"loggedIn":true,"loginExpiresAt":"2026-12-01T00:00:00Z"}"#;
+const NEW: &str = r#"{"loggedIn":true,"loginExpiresAt":"2027-01-01T00:00:00Z"}"#;
+
+#[test]
+fn auth_status_poll_detects_new_login() {
+    let (_d, _s, rx) = start_status(r#"{"loggedIn":false}"#, NEW, false);
+    let evs = collect_until_done(&rx, Duration::from_secs(10));
+    assert_eq!(done_of(&evs), (true, None));
+}
+
+#[test]
+fn auth_status_poll_detects_reconnect_by_new_expiry() {
+    let (_d, _s, rx) = start_status(OLD, NEW, false);
+    let evs = collect_until_done(&rx, Duration::from_secs(10));
+    assert_eq!(done_of(&evs), (true, None));
+}
+
+#[test]
+fn auth_status_unchanged_does_not_finish() {
+    let (_d, s, rx) = start_status(NEW, NEW, false);
+    // Đợi qua lúc CLI giả "đăng nhập" (1 s) và vài chu kỳ hỏi trạng thái.
+    assert_no_done(
+        &rx,
+        Duration::from_secs(3),
+        "trạng thái không đổi thì không được coi là đăng nhập xong",
+    );
+    s.cancel();
+}
+
+#[test]
+fn token_refresh_at_startup_is_not_a_new_login() {
+    let (_d, s, rx) = start_status(OLD, NEW, true);
+    assert_no_done(
+        &rx,
+        Duration::from_secs(3),
+        "CLI tự làm mới token lúc khởi động không phải lần đăng nhập mới",
+    );
+    s.cancel();
 }
