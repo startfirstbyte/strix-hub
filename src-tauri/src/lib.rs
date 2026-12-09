@@ -165,6 +165,49 @@ async fn connect_claude_code() -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+/// Người dùng bấm Sign in ở màn Connections: mở một cửa sổ terminal hiện hẳn ra
+/// chạy CLI của provider để đăng nhập (gõ `/login` nếu là Claude Code).
+#[tauri::command]
+async fn open_login(provider: String) -> Result<(), String> {
+    let provider = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
+    let program = strix::agents::find_cli(provider).ok_or_else(|| match provider {
+        strix::agents::Provider::Claude => {
+            "không tìm thấy lệnh claude; hãy cài Claude Code rồi thử lại"
+        }
+        strix::agents::Provider::Antigravity => {
+            "không tìm thấy lệnh agy; hãy cài Antigravity CLI rồi thử lại"
+        }
+    })?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/c", "start", "Strix sign-in"])
+            .arg(&program)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW cho cmd trung gian
+            .spawn()
+            .map_err(|e| format!("không mở được cửa sổ đăng nhập: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-a", "Terminal"])
+            .arg(&program)
+            .spawn()
+            .map_err(|e| format!("không mở được Terminal: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = program;
+        Err("chưa hỗ trợ mở terminal tự động trên hệ điều hành này; hãy mở terminal và chạy CLI để đăng nhập".into())
+    }
+}
+
 /// Chạy Hub trong luồng riêng. Nếu cổng đã có Hub khác (ví dụ `strix serve`
 /// đang chạy), app dùng luôn Hub đó: cùng thư mục dữ liệu nên cùng token.
 fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
@@ -297,7 +340,8 @@ pub fn run() {
             api,
             api_file,
             setup_info,
-            connect_claude_code
+            connect_claude_code,
+            open_login
         ])
         .setup(|_app| {
             #[cfg(windows)]

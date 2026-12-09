@@ -62,7 +62,7 @@ pub(crate) fn explain(msg: &str) -> String {
         || lower.contains("not logged in")
     {
         format!(
-            "{msg}. Claude Code đã hết phiên đăng nhập: mở terminal, chạy `claude`, gõ /login, rồi nhắn lại."
+            "{msg}. Claude Code đã hết phiên đăng nhập: mở màn Connections, bấm Sign in (gõ /login nếu được hỏi), rồi nhắn lại."
         )
     } else {
         msg.to_string()
@@ -119,7 +119,9 @@ mod tests {
 
     #[test]
     fn explains_login_errors() {
-        assert!(super::explain("Failed to authenticate: OAuth session expired").contains("/login"));
+        let explained = super::explain("Failed to authenticate: OAuth session expired");
+        assert!(explained.contains("Connections"));
+        assert!(explained.contains("Sign in"));
         assert_eq!(super::explain("timeout"), "timeout");
     }
 }

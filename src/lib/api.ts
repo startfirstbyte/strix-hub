@@ -309,6 +309,8 @@ export const hub = {
   setup: () => invoke<SetupInfo>("setup_info"),
   /** Chạy `claude mcp add` (người dùng bấm nút); lệnh Tauri riêng, không qua `/api`. */
   connectClaudeCode: () => invoke<void>("connect_claude_code"),
+  /** Mở cửa sổ terminal chạy CLI của provider để người dùng đăng nhập. */
+  openLogin: (provider: Provider) => invoke<void>("open_login", { provider }),
   providers: () => call<CliInfo[]>("GET", "/providers"),
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
