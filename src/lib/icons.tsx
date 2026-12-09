@@ -44,4 +44,5 @@ export const Icon = {
   expand: (s?: number) => <I size={s}><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></I>,
   minus: (s?: number) => <I size={s}><path d="M5 12h14" /></I>,
   edit: (s?: number) => <I size={s}><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></I>,
+  star: (s?: number, filled = false) => <I size={s}><path d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z" fill={filled ? "currentColor" : "none"} /></I>,
 };

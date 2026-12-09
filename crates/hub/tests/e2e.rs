@@ -43,11 +43,11 @@ async fn agent(base: &str) -> RunningService<rmcp::RoleClient, ClientConfig> {
     ClientConfig::default().serve(t).await.expect("kết nối MCP")
 }
 
-async fn call(
+async fn call_raw(
     c: &RunningService<rmcp::RoleClient, ClientConfig>,
     tool: &'static str,
     args: Value,
-) -> String {
+) -> (Option<bool>, String) {
     let args = args.as_object().unwrap().clone();
     let r = c
         .call_tool(CallToolRequestParams::new(tool).with_arguments(args))
@@ -58,7 +58,16 @@ async fn call(
         .iter()
         .filter_map(|c| c.as_text().map(|t| t.text.clone()))
         .collect();
-    assert_ne!(r.is_error, Some(true), "{tool} lỗi: {text}");
+    (r.is_error, text)
+}
+
+async fn call(
+    c: &RunningService<rmcp::RoleClient, ClientConfig>,
+    tool: &'static str,
+    args: Value,
+) -> String {
+    let (is_error, text) = call_raw(c, tool, args).await;
+    assert_ne!(is_error, Some(true), "{tool} lỗi: {text}");
     text
 }
 
@@ -438,5 +447,162 @@ async fn permission_prompt_tool_reads_member_header_over_http() {
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["behavior"], "allow", "{out}");
     assert_eq!(v["updatedInput"]["command"], "npx tsc --noEmit");
+    ct.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hub_tasks_requires_master_and_updates_in_labels_room() {
+    let (base, ct) = start().await;
+    let dir = tempfile::tempdir().unwrap();
+
+    let labels = api(&base, "GET", "/labels", json!(null)).await;
+    let label_id = |name: &str| -> i64 {
+        labels
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["name"] == name)
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let planning_id = label_id("Planning");
+    let code_id = label_id("Code");
+    let design_id = label_id("Design");
+
+    let room = api(
+        &base,
+        "POST",
+        "/rooms",
+        json!({
+            "folder": dir.path().to_str().unwrap(),
+            "providers": [
+                { "provider": "claude", "master": true, "label_ids": [planning_id, code_id] },
+                { "provider": "antigravity", "master": false, "label_ids": [design_id] }
+            ]
+        }),
+    )
+    .await;
+    let code = room["code"].as_str().unwrap().to_string();
+
+    let detail = api(&base, "GET", &format!("/rooms/{code}"), json!(null)).await;
+    let members = detail["members"].as_array().unwrap();
+    let claude_id = members
+        .iter()
+        .find(|m| m["label"] == "Claude")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let agy_id = members
+        .iter()
+        .find(|m| m["label"] == "Antigravity")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    let replace_url = |invite: &Value| -> String {
+        invite["invite_text"]
+            .as_str()
+            .unwrap()
+            .split("room_url = ")
+            .nth(1)
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let claude_invite = api(&base, "POST", &format!("/members/{claude_id}/replace"), json!(null)).await;
+    let agy_invite = api(&base, "POST", &format!("/members/{agy_id}/replace"), json!(null)).await;
+    let claude_url = replace_url(&claude_invite);
+    let agy_url = replace_url(&agy_invite);
+
+    let claude = agent(&base).await;
+    let agy = agent(&base).await;
+    let tools = claude.list_all_tools().await.unwrap();
+    assert!(tools.iter().any(|t| t.name == "hub_tasks"));
+    assert!(tools.iter().any(|t| t.name == "hub_task_update"));
+
+    let join_claude = call(
+        &claude,
+        "hub_join",
+        json!({ "room_url": claude_url, "app": "claude_code" }),
+    )
+    .await;
+    assert!(join_claude.contains("Claude (Master)"), "{join_claude}");
+    let kc = key_of(&join_claude);
+
+    let join_agy = call(
+        &agy,
+        "hub_join",
+        json!({ "room_url": agy_url, "app": "antigravity" }),
+    )
+    .await;
+    assert!(join_agy.contains("Antigravity (Thành viên)"), "{join_agy}");
+    let ka = key_of(&join_agy);
+
+    // Non-Master (Antigravity) không được tạo việc qua hub_tasks.
+    let (is_err, err_text) = call_raw(
+        &agy,
+        "hub_tasks",
+        json!({
+            "member_key": ka,
+            "tasks": [{ "label": "Design", "title": "Không hợp lệ" }]
+        }),
+    )
+    .await;
+    assert_eq!(is_err, Some(true), "{err_text}");
+    assert!(err_text.contains("Master"), "{err_text}");
+
+    // Master (Claude) tạo việc -> giao ngay cho Antigravity.
+    let created = call(
+        &claude,
+        "hub_tasks",
+        json!({
+            "member_key": kc,
+            "tasks": [{
+                "ref": "ui",
+                "label": "Design",
+                "title": "Thiết kế màn hình đăng nhập",
+                "brief": "Vẽ HTML trong .strix/canvas"
+            }]
+        }),
+    )
+    .await;
+    assert!(created.contains("#") && created.contains("(ui)"), "{created}");
+
+    let plans = api(&base, "GET", &format!("/rooms/{code}/tasks"), json!(null)).await;
+    let task = &plans[0]["tasks"][0];
+    let task_id = task["id"].as_i64().unwrap();
+    assert_eq!(task["state"], "queued");
+    assert_eq!(task["provider"], "Antigravity");
+    assert_eq!(task["label"], "Design");
+
+    let waited = call(&agy, "hub_wait", json!({ "member_key": ka, "timeout_s": 5 })).await;
+    assert!(waited.contains("## Việc của bạn"), "{waited}");
+    assert!(waited.contains(&format!("#{task_id} (Design): Thiết kế màn hình đăng nhập")), "{waited}");
+    assert!(waited.contains("Vẽ HTML trong .strix/canvas"), "{waited}");
+
+    let updated = call(
+        &agy,
+        "hub_task_update",
+        json!({
+            "member_key": ka,
+            "task_id": task_id,
+            "state": "done",
+            "note": "DONE đã vẽ xong"
+        }),
+    )
+    .await;
+    assert!(updated.contains("done"), "{updated}");
+
+    let plans_after = api(&base, "GET", &format!("/rooms/{code}/tasks"), json!(null)).await;
+    assert_eq!(plans_after[0]["tasks"][0]["state"], "done");
+    assert_eq!(plans_after[0]["tasks"][0]["note"], "DONE đã vẽ xong");
+
+    let report = call(&claude, "hub_wait", json!({ "member_key": kc, "timeout_s": 5 })).await;
+    assert!(report.contains("Kế hoạch #") && report.contains("đã xong"), "{report}");
+
     ct.cancel();
 }

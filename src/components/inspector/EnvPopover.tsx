@@ -23,10 +23,11 @@ export default function EnvPopover(props: {
   code: string;
   env: Env | null;
   projectId?: number | null;
+  isLabels?: boolean;
   onReload: () => Promise<void> | void;
   onClose: () => void;
   onMembers: () => void;
-  onRoles: () => void;
+  onRoles?: () => void;
 }) {
   const { env, code } = props;
   const [filter, setFilter] = useState<"agents" | "all">("all");
@@ -109,9 +110,11 @@ export default function EnvPopover(props: {
                 <span className="ic">{Icon.link()}</span><span className="grow" style={{ textAlign: "left" }}>{git.repo}</span>
               </button>
             )}
-            <button className="env-row btn" style={{ padding: 0, width: "100%" }} onClick={props.onRoles}>
-              <span className="ic">{Icon.file()}</span><span className="grow" style={{ textAlign: "left" }}>Instructions</span>
-            </button>
+            {!props.isLabels && (
+              <button className="env-row btn" style={{ padding: 0, width: "100%" }} onClick={props.onRoles}>
+                <span className="ic">{Icon.file()}</span><span className="grow" style={{ textAlign: "left" }}>Instructions</span>
+              </button>
+            )}
             <div className="hr" />
             <div className="env-row" title="Fixed part of each agent's context pack: room goal, role instructions">
               <span className="grow">Context</span>

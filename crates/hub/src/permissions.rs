@@ -47,6 +47,7 @@ pub struct PermissionRequestView {
     pub provider: String,
     pub tool_name: String,
     pub command: String,
+    pub reason: Option<String>,
     /// Quy tắc đề xuất (hoặc đã cấp), kiểu Claude; nhiều quy tắc thì mỗi dòng một cái.
     pub rule: String,
     /// Bản chuyển sang Antigravity của các quy tắc, nối bằng ", ", khi có tương đương.
@@ -153,6 +154,57 @@ fn in_strix_dir(folder: Option<&str>, path: &str) -> bool {
     rel_to_folder(folder, path).is_some_and(|r| r.starts_with(".strix/"))
 }
 
+/// Quyền ghi file của một agent trong phòng.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WritePolicy {
+    Full,
+    StrixOnly { reason: String },
+}
+
+/// Thư mục làm việc của thành viên.
+fn member_folder(conn: &Connection, member_id: i64) -> Result<Option<String>> {
+    Ok(conn.query_row("SELECT folder FROM members WHERE id=?1", [member_id], |r| r.get(0))?)
+}
+
+/// Thành viên có nhãn được phép sửa code dự án (`writes_code = 1`) hay không.
+fn has_writes_code_label(conn: &Connection, member_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM member_labels ml
+            JOIN labels l ON l.id = ml.label_id
+            WHERE ml.member_id = ?1 AND l.writes_code = 1
+        )",
+        [member_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Quyền ghi file của `member_id` trong phòng `room_id`: phòng theo nhãn xét nhãn
+/// `writes_code = 1`; phòng theo vai giữ luật một người ghi (`writer_member_id`).
+pub(crate) fn write_policy(conn: &Connection, room_id: i64, member_id: i64) -> Result<WritePolicy> {
+    let flow: String = conn.query_row(
+        "SELECT flow FROM rooms WHERE id = ?1",
+        [room_id],
+        |r| r.get(0),
+    )?;
+    if flow == "labels" {
+        Ok(if has_writes_code_label(conn, member_id)? {
+            WritePolicy::Full
+        } else {
+            WritePolicy::StrixOnly {
+                reason: not_code_label_message(),
+            }
+        })
+    } else {
+        Ok(match other_writer(conn, room_id, member_id)? {
+            Some(w) => WritePolicy::StrixOnly {
+                reason: not_writer_message(&w),
+            },
+            None => WritePolicy::Full,
+        })
+    }
+}
+
 /// Người ghi file của phòng khi đã chọn và không phải `member_id`: trả nhãn người ghi.
 fn other_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<Option<String>> {
     Ok(conn
@@ -165,13 +217,22 @@ fn other_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<Optio
         .optional()?)
 }
 
-/// Agent `member_id` là người ghi file đã chọn của phòng, và phòng ở chế độ Duyệt.
+/// Agent `member_id` là người ghi file đã chọn của phòng (hoặc có nhãn ghi code ở phòng
+/// dùng nhãn), và phòng ở chế độ Duyệt.
 fn is_review_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM rooms WHERE id = ?1 AND writer_member_id = ?2 AND mode != 'auto')",
-        params![room_id, member_id],
-        |r| r.get(0),
-    )?)
+    let (flow, mode, writer_id): (String, String, Option<i64>) = conn.query_row(
+        "SELECT flow, mode, writer_member_id FROM rooms WHERE id = ?1",
+        [room_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if mode == "auto" {
+        return Ok(false);
+    }
+    if flow == "labels" {
+        has_writes_code_label(conn, member_id)
+    } else {
+        Ok(writer_id == Some(member_id))
+    }
 }
 
 /// Lời từ chối khi agent không phải người ghi file định sửa file ngoài `.strix/`.
@@ -179,6 +240,11 @@ fn not_writer_message(writer: &str) -> String {
     format!(
         "Chỉ {writer} được ghi file trong phòng này. Đừng sửa file dự án: gửi thay đổi cần làm cho {writer} qua hub_post hoặc hub_handoff. Bạn vẫn được viết trong .strix/ (canvas, đính kèm)."
     )
+}
+
+/// Lời từ chối khi agent ở phòng dùng nhãn không có nhãn Code mà định sửa file ngoài `.strix/`.
+fn not_code_label_message() -> String {
+    "Bạn không có nhãn Code nên không được sửa file dự án. Hãy báo Master nếu cần sửa code. Bạn vẫn được viết trong .strix/ (canvas, đính kèm).".to_string()
 }
 
 /// Công cụ chạy lệnh shell: quy tắc dạng `Tên(<lệnh>)`, qua cùng kiểm tra nguy hiểm.
@@ -455,6 +521,16 @@ pub(crate) fn revoke_risky_prefix_rules(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn is_eval_command(cmd: &str) -> bool {
+    let base = cmd.rsplit(['/', '\\']).next().unwrap_or(cmd);
+    let name = base.strip_suffix(".exe").unwrap_or(base).to_ascii_lowercase();
+    SHELL_SINKS.contains(&name.as_str())
+        || matches!(
+            name.as_str(),
+            "cmd" | "python" | "python3" | "py" | "node" | "ruby" | "perl" | "php" | "deno" | "bun"
+        )
+}
+
 fn shell_rule(tool: &str, cmd: &str) -> String {
     let words: Vec<&str> = cmd.split_whitespace().collect();
     // Giữ nguyên khoảng trắng: gộp lại sẽ đổi chuỗi trong nháy (`echo "a  b"`), quy tắc không
@@ -472,6 +548,15 @@ fn shell_rule(tool: &str, cmd: &str) -> String {
             [_] => exact(),
             [a, b, ..] if !has_meta(a) && !has_meta(b) && !b.starts_with('-') => {
                 format!("{tool}({a} {b}:*)")
+            }
+            // Claude `--allowedTools` tách danh sách bằng dấu phẩy nên `check_rule` từ chối
+            // quy tắc chứa `,`. Với lệnh thường có đối số chứa `,` (vd `-Context 0,2`), rút về
+            // tiền tố trước dấu phẩy thay vì đề xuất một quy tắc không duyệt được.
+            [a, b, ..] if cmd.contains(',') && !is_eval_command(a) && !has_meta(a) && !has_meta(b) => {
+                format!("{tool}({a} {b}:*)")
+            }
+            [a, ..] if cmd.contains(',') && !is_eval_command(a) && !has_meta(a) => {
+                format!("{tool}({a}:*)")
             }
             _ => exact(),
         }
@@ -640,12 +725,14 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
 /// (`cargo test 2>&1 | grep x` → `Bash(cargo test:*)`, `Bash(grep x:*)`), trùng thì gộp. Không
 /// tách được (vòng lặp, `$(...)`...) thì một quy tắc khớp nguyên văn như `suggest_rule`.
 ///
-/// Rỗng khi quy tắc còn chứa ký tự điều khiển (lệnh nhiều dòng không tách được): quy tắc
-/// không được có xuống dòng (`check_rule`), và cột `rule` dùng xuống dòng để ngăn các quy tắc,
-/// nên không có quy tắc nào khớp được lệnh này; người dùng chỉ Từ chối được.
+/// Rỗng khi quy tắc còn chứa ký tự điều khiển (lệnh nhiều dòng không tách được) hoặc dấu
+/// phẩy (`check_rule` từ chối): không có quy tắc nào khớp được lệnh này; người dùng chỉ Từ chối được.
 pub fn suggest_rules(tool: &str, input: &Value) -> Vec<String> {
     let rules = suggest_rules_raw(tool, input);
-    if rules.iter().any(|r| r.chars().any(char::is_control)) {
+    if rules
+        .iter()
+        .any(|r| r.chars().any(char::is_control) || r.contains(','))
+    {
         return vec![];
     }
     rules
@@ -736,14 +823,19 @@ fn rule_too_broad(rule: &str) -> bool {
     }
 }
 
+#[cfg(test)]
 fn check_rule(rule: &str) -> Result<()> {
+    check_rule_opts(rule, false)
+}
+
+fn check_rule_opts(rule: &str, allow_comma: bool) -> Result<()> {
     if rule.is_empty() {
         bail!("quy tắc đang trống");
     }
     if rule.chars().any(char::is_control) {
         bail!("quy tắc không được có ký tự điều khiển hoặc xuống dòng");
     }
-    if rule.contains(',') {
+    if !allow_comma && rule.contains(',') {
         bail!("quy tắc không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)");
     }
     if rule.contains('(') && !rule.trim_end().ends_with(')') {
@@ -1109,18 +1201,20 @@ impl Hub {
             )?
             .query_map(params![m.room_id, provider, m.role_id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        // Không phải người ghi file: lần sửa file bị chặn không thành thẻ (người dùng duyệt
-        // cũng vô ích); agent đã được báo ai là người ghi.
-        let writer = other_writer(&tx, m.room_id, member_id)?;
-        let folder: Option<String> =
-            tx.query_row("SELECT folder FROM members WHERE id=?1", [member_id], |r| r.get(0))?;
+        // Không được quyền sửa file dự án: lần sửa file bị chặn không thành thẻ (người dùng duyệt
+        // cũng vô ích); agent đã được báo lý do.
+        let strix_only = matches!(
+            write_policy(&tx, m.room_id, member_id)?,
+            WritePolicy::StrixOnly { .. }
+        );
+        let folder = member_folder(&tx, member_id)?;
         let mut ids = vec![];
         for d in denials {
             let tool = d.tool_name.trim();
             if tool.is_empty() {
                 continue;
             }
-            if writer.is_some() && is_edit_tool(tool) && !in_strix_dir(folder.as_deref(), edit_path(&d.input)) {
+            if strix_only && is_edit_tool(tool) && !in_strix_dir(folder.as_deref(), edit_path(&d.input)) {
                 continue;
             }
             let command: String = command_of(tool, &d.input)
@@ -1235,11 +1329,10 @@ impl Hub {
         }
         if is_edit_tool(&tool) {
             let conn = self.conn();
-            if let Some(w) = other_writer(&conn, m.room_id, m.id)? {
-                let folder: Option<String> =
-                    conn.query_row("SELECT folder FROM members WHERE id=?1", [m.id], |r| r.get(0))?;
+            if let WritePolicy::StrixOnly { reason } = write_policy(&conn, m.room_id, m.id)? {
+                let folder = member_folder(&conn, m.id)?;
                 if !in_strix_dir(folder.as_deref(), command) {
-                    bail!("{}", not_writer_message(&w));
+                    bail!("{reason}");
                 }
             }
         }
@@ -1257,6 +1350,14 @@ impl Hub {
                     .into(),
             ),
         }
+    }
+
+    fn has_prompt_waiter(&self, id: i64) -> bool {
+        self.prompt_waiters
+            .lock()
+            .expect("prompt_waiters")
+            .get(&id)
+            .is_some_and(|(_, tx)| tx.receiver_count() > 0)
     }
 
     /// Lấy nơi chờ của thẻ `id` nếu còn lượt đang chờ nó. Đã lấy thì lần chờ đó không tự
@@ -1298,25 +1399,28 @@ impl Hub {
         if tool.is_empty() {
             bail!("thiếu tool_name");
         }
-        // Phòng đã chọn người ghi file: agent khác chỉ được sửa trong `.strix/`, Hub quyết luôn.
+        // Không được quyền sửa file dự án: agent chỉ được sửa trong `.strix/`, Hub quyết luôn.
         if is_edit_tool(tool) {
             let conn = self.conn();
-            if let Some(w) = other_writer(&conn, m.room_id, m.id)? {
-                let folder: Option<String> =
-                    conn.query_row("SELECT folder FROM members WHERE id=?1", [m.id], |r| r.get(0))?;
-                return Ok(if in_strix_dir(folder.as_deref(), edit_path(input)) {
-                    PromptOutcome::Allow
-                } else {
-                    PromptOutcome::Deny(not_writer_message(&w))
-                });
-            }
-            // Vừa được chọn làm người ghi khi lượt đang chạy (lượt mở lúc chưa được ghi nên hỏi
-            // mọi lần sửa): sửa trong thư mục dự án thì cho luôn, như `acceptEdits` ở lượt sau.
-            if is_review_writer(&conn, m.room_id, m.id)? {
-                let folder: Option<String> =
-                    conn.query_row("SELECT folder FROM members WHERE id=?1", [m.id], |r| r.get(0))?;
-                if rel_to_folder(folder.as_deref(), edit_path(input)).is_some() {
-                    return Ok(PromptOutcome::Allow);
+            match write_policy(&conn, m.room_id, m.id)? {
+                WritePolicy::StrixOnly { reason } => {
+                    let folder = member_folder(&conn, m.id)?;
+                    return Ok(if in_strix_dir(folder.as_deref(), edit_path(input)) {
+                        PromptOutcome::Allow
+                    } else {
+                        PromptOutcome::Deny(reason)
+                    });
+                }
+                WritePolicy::Full => {
+                    // Vừa được chọn làm người ghi (hoặc cấp nhãn ghi code) khi lượt đang chạy
+                    // (lượt mở lúc chưa có quyền nên hỏi mọi lần sửa): sửa trong thư mục dự án
+                    // thì cho luôn, như `acceptEdits` ở lượt sau.
+                    if is_review_writer(&conn, m.room_id, m.id)? {
+                        let folder = member_folder(&conn, m.id)?;
+                        if rel_to_folder(folder.as_deref(), edit_path(input)).is_some() {
+                            return Ok(PromptOutcome::Allow);
+                        }
+                    }
                 }
             }
         }
@@ -1412,7 +1516,7 @@ impl Hub {
         let mut stmt = conn.prepare(
             "SELECT * FROM (
                SELECT pr.id, pr.member_id, m.label, ro.name, pr.provider, pr.tool_name, pr.command, pr.rule,
-                      pr.dangerous, pr.status, pr.decided_note, pr.created_at, pr.decided_at, m.role_id
+                      pr.dangerous, pr.status, pr.decided_note, pr.created_at, pr.decided_at, m.role_id, pr.input_json
                FROM permission_requests pr JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
                WHERE pr.room_id = ?1 ORDER BY pr.id DESC LIMIT ?2
              ) ORDER BY id",
@@ -1421,6 +1525,17 @@ impl Hub {
             .query_map(params![rid, MAX_LISTED], |r| {
                 let provider: String = r.get(4)?;
                 let rule: String = r.get(7)?;
+                let input_json: String = r.get(14)?;
+                let reason = serde_json::from_str::<Value>(&input_json)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("reason")
+                            .or_else(|| v.get("description"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    });
                 let agy = provider == "antigravity";
                 let rules: Vec<RuleOption> = rules_of(&rule)
                     .into_iter()
@@ -1465,6 +1580,7 @@ impl Hub {
                     provider,
                     tool_name: r.get(5)?,
                     command: r.get(6)?,
+                    reason,
                     rule,
                     agy_rule,
                     rules,
@@ -1581,9 +1697,11 @@ impl Hub {
                     bail!("chưa chọn quy tắc nào");
                 }
                 let agy = r.provider == "antigravity";
+                let once = decision == "once";
+                let in_turn_once = once && !agy && self.has_prompt_waiter(id);
                 let mut dangerous = r.dangerous;
                 for rule in &rules {
-                    check_rule(rule)?;
+                    check_rule_opts(rule, in_turn_once)?;
                     if let Some(inner) = shell_inner(rule).or_else(|| agy_native(rule))
                         && is_dangerous("Bash", inner)
                     {
@@ -1699,6 +1817,9 @@ impl Hub {
                     }
                     answer = Some((w, PromptOutcome::Allow));
                 } else {
+                    if let Some(bad) = rules.iter().find(|x| x.contains(',')) {
+                        bail!("quy tắc \"{bad}\" không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)");
+                    }
                     notify_member(
                         &tx,
                         r.room_id,
@@ -3538,5 +3659,364 @@ mod tests {
             .ask_permission_in_turn(&key, "Bash", &json!({"command": "ls"}), std::time::Duration::from_millis(10))
             .await;
         assert!(r.is_err());
+    }
+
+    /// Tìm nhãn có `writes_code` tương ứng (đã gieo sẵn hoặc chèn mới theo lược đồ bảng `labels`).
+    fn ensure_label(conn: &Connection, room_id: i64, name: &str, writes_code: i64) -> i64 {
+        if let Some(id) = conn
+            .query_row(
+                "SELECT id FROM labels WHERE writes_code = ?1 LIMIT 1",
+                [writes_code],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+        {
+            return id;
+        }
+        let mut stmt = conn
+            .prepare("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('labels')")
+            .unwrap();
+        let cols: Vec<(String, String, bool, Option<String>, bool)> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                    r.get(3)?,
+                    r.get::<_, i64>(4)? != 0,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let mut names = vec![];
+        let mut vals: Vec<rusqlite::types::Value> = vec![];
+        for (col, ty, notnull, dflt, pk) in cols {
+            if pk {
+                continue;
+            }
+            if col == "writes_code" {
+                names.push(col);
+                vals.push(writes_code.into());
+            } else if col == "room_id" {
+                names.push(col);
+                vals.push(room_id.into());
+            } else if col == "name" {
+                names.push(col);
+                vals.push(name.to_string().into());
+            } else if notnull && dflt.is_none() {
+                names.push(col);
+                vals.push(if ty.to_uppercase().contains("INT") {
+                    0i64.into()
+                } else {
+                    String::new().into()
+                });
+            }
+        }
+        let placeholders = (1..=names.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "INSERT INTO labels ({}) VALUES ({placeholders})",
+            names.join(", ")
+        );
+        conn.execute(&sql, rusqlite::params_from_iter(vals)).unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn write_policy_handles_roles_and_labels_rooms() {
+        let (h, code, a, b) = setup();
+        let rid = rid_of(&h, &code);
+
+        // Phòng theo vai, chưa chọn người ghi: cả hai được ghi đầy đủ, chưa phải review writer.
+        {
+            let conn = h.conn();
+            assert_eq!(write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
+            assert_eq!(write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
+            assert!(!is_review_writer(&conn, rid, a).unwrap());
+            assert!(!is_review_writer(&conn, rid, b).unwrap());
+        }
+
+        // Phòng theo vai, chọn `b` làm người ghi: `b` Full + review writer, `a` bị StrixOnly kèm `hub_handoff`.
+        h.set_writer(&code, Some(b)).unwrap();
+        {
+            let conn = h.conn();
+            assert_eq!(write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
+            assert!(is_review_writer(&conn, rid, b).unwrap());
+            match write_policy(&conn, rid, a).unwrap() {
+                WritePolicy::StrixOnly { reason } => {
+                    assert!(reason.contains("Chỉ ") && reason.contains("hub_handoff"), "{reason}");
+                }
+                other => panic!("kỳ vọng StrixOnly cho a, nhận {other:?}"),
+            }
+            assert!(!is_review_writer(&conn, rid, a).unwrap());
+        }
+
+        // Bỏ người ghi: quay lại Full cho cả hai.
+        h.set_writer(&code, None).unwrap();
+        {
+            let conn = h.conn();
+            assert_eq!(write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
+            assert_eq!(write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
+        }
+
+        // Phòng theo nhãn: chưa có nhãn Code -> StrixOnly, thông báo không nhắc `hub_handoff`.
+        {
+            let conn = h.conn();
+            conn.execute("UPDATE rooms SET flow = 'labels' WHERE id = ?1", [rid])
+                .unwrap();
+            match write_policy(&conn, rid, a).unwrap() {
+                WritePolicy::StrixOnly { reason } => {
+                    assert_eq!(reason, not_code_label_message());
+                    assert!(!reason.contains("hub_handoff"), "{reason}");
+                    assert!(reason.contains("nhãn Code") && reason.contains("Master"), "{reason}");
+                }
+                other => panic!("kỳ vọng StrixOnly khi thiếu nhãn Code, nhận {other:?}"),
+            }
+            assert!(!is_review_writer(&conn, rid, a).unwrap());
+
+            // Gán nhãn không có quyền ghi code (`writes_code = 0`): vẫn StrixOnly.
+            let non_code_id = ensure_label(&conn, rid, "NonCodeTest", 0);
+            conn.execute(
+                "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
+                params![b, non_code_id],
+            )
+            .unwrap();
+            assert!(matches!(
+                write_policy(&conn, rid, b).unwrap(),
+                WritePolicy::StrixOnly { .. }
+            ));
+            assert!(!is_review_writer(&conn, rid, b).unwrap());
+
+            // Gán nhãn Code (`writes_code = 1`) cho `a`: Full và `is_review_writer` = true ở chế độ review.
+            let code_id = ensure_label(&conn, rid, "Code", 1);
+            conn.execute(
+                "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
+                params![a, code_id],
+            )
+            .unwrap();
+            assert_eq!(write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
+            assert!(is_review_writer(&conn, rid, a).unwrap());
+
+            // Chế độ auto không phải review writer.
+            conn.execute("UPDATE rooms SET mode = 'auto' WHERE id = ?1", [rid])
+                .unwrap();
+            assert!(!is_review_writer(&conn, rid, a).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn labels_room_enforces_code_label_on_edits() {
+        let (h, code, a, b) = setup();
+        let rid = rid_of(&h, &code);
+        {
+            let conn = h.conn();
+            conn.execute("UPDATE rooms SET flow = 'labels' WHERE id = ?1", [rid])
+                .unwrap();
+            conn.execute(
+                "UPDATE members SET folder = 'C:/code/perm' WHERE room_id = ?1",
+                [rid],
+            )
+            .unwrap();
+            let code_id = ensure_label(&conn, rid, "Code", 1);
+            conn.execute(
+                "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
+                params![b, code_id],
+            )
+            .unwrap();
+        }
+        let h = std::sync::Arc::new(h);
+        let (ka, kb) = (key_of(&h, a), key_of(&h, b));
+        let edit = |p: &str| json!({"file_path": p, "old_string": "a", "new_string": "b"});
+        let wait = std::time::Duration::from_millis(10);
+
+        // Agent không có nhãn Code: sửa file dự án bị từ chối ngay, không nhắc `hub_handoff`, không tạo thẻ.
+        match h
+            .ask_permission_in_turn(&ka, "Edit", &edit("C:/code/perm/src/x.rs"), wait)
+            .await
+            .unwrap()
+        {
+            PromptOutcome::Deny(msg) => {
+                assert_eq!(msg, not_code_label_message());
+                assert!(!msg.contains("hub_handoff"), "{msg}");
+            }
+            o => panic!("{o:?}"),
+        }
+        // Viết trong `.strix/` vẫn được phép.
+        assert!(matches!(
+            h.ask_permission_in_turn(&ka, "Write", &edit("C:/code/perm/.strix/canvas/home/A.html"), wait)
+                .await
+                .unwrap(),
+            PromptOutcome::Allow
+        ));
+        assert!(matches!(
+            h.ask_permission_in_turn(&ka, "Write", &edit(".strix/files/note.md"), wait)
+                .await
+                .unwrap(),
+            PromptOutcome::Allow
+        ));
+        assert!(
+            h.add_permission_requests(
+                a,
+                &[Denial {
+                    tool_name: "Edit".into(),
+                    input: edit("C:/code/perm/src/x.rs"),
+                }],
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            h.add_permission_requests(
+                a,
+                &[Denial {
+                    tool_name: "Write".into(),
+                    input: edit("C:/code/perm/.strix/canvas/A.html"),
+                }],
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        let err = h
+            .request_permission(&ka, "Edit", "C:/code/perm/src/x.rs", None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, not_code_label_message());
+        assert!(!err.contains("hub_handoff"), "{err}");
+        assert!(
+            h.request_permission(&ka, "Write", "C:/code/perm/.strix/canvas/B.html", None)
+                .is_ok()
+        );
+        // Lệnh shell vẫn đi đường thẻ quyền như thường.
+        assert_eq!(
+            h.add_permission_requests(a, &[bash("cargo test")])
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Agent có nhãn Code: sửa file trong thư mục dự án được cho luôn như acceptEdits;
+        // ngoài thư mục dự án vẫn phải xin phép qua thẻ.
+        assert!(matches!(
+            h.ask_permission_in_turn(&kb, "Edit", &edit("C:/code/perm/src/y.rs"), wait)
+                .await
+                .unwrap(),
+            PromptOutcome::Allow
+        ));
+        assert!(matches!(
+            h.ask_permission_in_turn(&kb, "Edit", &edit("C:/elsewhere/y.rs"), wait)
+                .await
+                .unwrap(),
+            PromptOutcome::Deny(m) if m.contains("chưa duyệt")
+        ));
+        assert!(
+            h.request_permission(&kb, "Edit", "C:/elsewhere/z.rs", None)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn permission_request_reason_reads_reason_or_description() {
+        let (h, code, a, _) = setup();
+        let ka = key_of(&h, a);
+        h.request_permission(&ka, "Bash", "cargo test", Some("  Chạy test đơn vị  "))
+            .unwrap();
+        h.add_permission_requests(
+            a,
+            &[
+                Denial {
+                    tool_name: "Bash".into(),
+                    input: json!({"command": "npm ci", "description": "  Cài gói phụ thuộc "}),
+                },
+                Denial {
+                    tool_name: "Bash".into(),
+                    input: json!({
+                        "command": "git diff",
+                        "reason": "Xem khác biệt",
+                        "description": "Mô tả khác",
+                    }),
+                },
+                Denial {
+                    tool_name: "Bash".into(),
+                    input: json!({"command": "git status", "reason": "   "}),
+                },
+                bash("ls"),
+            ],
+        )
+        .unwrap();
+
+        let list = h.permission_requests(&code).unwrap();
+        let reasons: Vec<(&str, Option<&str>)> = list
+            .iter()
+            .map(|r| (r.command.as_str(), r.reason.as_deref()))
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![
+                ("cargo test", Some("Chạy test đơn vị")),
+                ("npm ci", Some("Cài gói phụ thuộc")),
+                ("git diff", Some("Xem khác biệt")),
+                ("git status", None),
+                ("ls", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn comma_arguments_produce_valid_rules_or_allow_in_turn_once() {
+        assert_eq!(
+            suggest_rules(
+                "PowerShell",
+                &json!({"command": r#"agy --help 2>&1 | Select-String -Pattern "effort|model" -Context 0,2"#})
+            ),
+            vec![
+                "PowerShell(agy --help)".to_string(),
+                "PowerShell(Select-String -Pattern:*)".to_string(),
+            ]
+        );
+        assert_eq!(
+            suggest_rules("Bash", &json!({"command": "echo a,b"})),
+            vec!["Bash(echo:*)".to_string()]
+        );
+        // Lệnh eval / nguy hiểm / ghép không tách được có dấu phẩy: không gợi ý quy tắc lỗi.
+        assert!(suggest_rules("Bash", &json!({"command": "python -c \"print(1,2)\""})).is_empty());
+        assert!(suggest_rules("Bash", &json!({"command": "rm -rf a,b"})).is_empty());
+        assert!(suggest_rules("Bash", &json!({"command": "for i in 1,2; do echo $i; done"})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn existing_comma_rule_can_still_allow_once_in_turn() {
+        let (h, _code, a, _) = setup();
+        let h = std::sync::Arc::new(h);
+        let key = key_of(&h, a);
+        let input = json!({"command": r#"Select-String -Pattern "a|b" -Context 0,2"#});
+        let waiter = {
+            let h = h.clone();
+            let key = key.clone();
+            let input = input.clone();
+            tokio::spawn(async move {
+                h.ask_permission_in_turn(&key, "PowerShell", &input, std::time::Duration::from_secs(5))
+                    .await
+                    .unwrap()
+            })
+        };
+        let mut id = None;
+        for _ in 0..50 {
+            if let Some(req) = h.permission_requests(&_code).unwrap().into_iter().next() {
+                id = Some(req.id);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let id = id.unwrap();
+        // Giả lập thẻ cũ trong DB còn lưu quy tắc chứa dấu phẩy.
+        let comma_rule = r#"PowerShell(Select-String -Pattern "a|b" -Context 0,2)"#;
+        assert!(h.decide_permission(id, "always", Some(comma_rule), None).is_err());
+        h.decide_permission(id, "once", Some(comma_rule), None).unwrap();
+        assert_eq!(waiter.await.unwrap(), PromptOutcome::Allow);
     }
 }
