@@ -78,6 +78,10 @@ export interface CliInfo {
   path: string | null;
   version: string | null;
   models: string[];
+  /** Đã đăng nhập chưa; `null` khi CLI không cho biết (agy). */
+  logged_in: boolean | null;
+  /** Hạn phiên đăng nhập (ISO 8601) nếu CLI cho biết. */
+  login_expires_at: string | null;
 }
 
 export interface LibraryRole {
