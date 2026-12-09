@@ -5,6 +5,8 @@ import {
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import AgentActivity from "./AgentActivity";
+import AgentMessage from "./AgentMessage";
+import type { FileRef } from "../../lib/reply";
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const IMAGE_CACHE = new Map<number, string>();
@@ -353,6 +355,8 @@ export default function Chat(props: {
   hasFolder?: boolean;
   onChanged: () => void;
   onOpenFile: (f: Attachment) => void;
+  /** Bấm file chip trong tin của agent: xem nội dung file trên máy. */
+  onOpenPath: (f: FileRef) => void;
 }) {
   const { code } = props;
   const [messages, setMessages] = useState<Message[]>([]);
@@ -713,17 +717,13 @@ export default function Chat(props: {
               );
             }
             return (
-              <div key={it.key} className="them">
-                <div className="meta">
-                  <b style={{ color: roleColor(m.role) }}>{m.role ?? m.from}</b>
-                  {m.role && <span>{m.from}</span>}
-                  <span>{timeOf(m.created_at)}</span>
-                </div>
-                <div className="bubble">
-                  {m.body.trim() && <pre style={{ lineHeight: 1.6 }}>{m.body}</pre>}
-                  <MessageAttachments items={atts} onOpen={props.onOpenFile} />
-                </div>
-              </div>
+              <AgentMessage key={it.key} body={m.body} onOpenFile={props.onOpenPath} meta={<>
+                <b style={{ color: roleColor(m.role) }}>{m.role ?? m.from}</b>
+                {m.role && <span>{m.from}</span>}
+                <span>{timeOf(m.created_at)}</span>
+              </>}>
+                <MessageAttachments items={atts} onOpen={props.onOpenFile} />
+              </AgentMessage>
             );
           })}
           {proposed.map((h) => (

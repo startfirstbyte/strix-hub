@@ -341,6 +341,9 @@ export const hub = {
   updateRole: (id: number, instructions: string) => call("POST", `/roles/${id}`, { instructions }),
   file: (id: number) =>
     invoke<{ mime: string; text: string | null; data_url: string | null }>("api_file", { path: `/files/${id}` }),
+  /** Đọc file trên máy để xem trong app (file chip). Chỉ đọc, không mở bằng chương trình ngoài. */
+  localFile: (path: string) =>
+    invoke<{ path: string; mime: string; text: string | null; data_url: string | null; truncated: boolean }>("read_local_file", { path }),
 };
 
 /** URL cho iframe artboard: giao thức riêng `strixcanvas`, mang header CSP sandbox. */

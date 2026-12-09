@@ -1,30 +1,70 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { marked } from "marked";
 import { hub, type Attachment } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import type { FileRef } from "../../lib/reply";
 
-/** Xem file đính kèm: ảnh có zoom, markdown có Preview và Source, chữ thường hiện nguyên văn. */
-export default function FileViewer({ file, onClose }: { file: Attachment; onClose: () => void }) {
-  const [data, setData] = useState<{ text: string | null; data_url: string | null } | null>(null);
+interface Loaded {
+  text: string | null;
+  data_url: string | null;
+  mime?: string;
+  path?: string;
+  truncated?: boolean;
+}
+
+/** `185–239` / `185` → [185, 239] / [185, 185]. */
+function lineRange(lines: string | null | undefined): [number, number] | null {
+  const m = /^(\d+)(?:–(\d+))?$/.exec(lines ?? "");
+  if (!m) return null;
+  const a = Number(m[1]);
+  return [a, m[2] ? Number(m[2]) : a];
+}
+
+/**
+ * Xem file: file đính kèm (`file`) hoặc file trên máy từ file chip trong Chat (`local`). Chỉ hiển
+ * thị nội dung, không mở bằng chương trình ngoài: ảnh có zoom, markdown có Preview và Source,
+ * chữ khác hiện nguyên văn (file chip có khoảng dòng thì đánh số và tô sáng khoảng đó).
+ */
+export default function FileViewer({ file, local, onClose }: { file?: Attachment; local?: FileRef; onClose: () => void }) {
+  const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [source, setSource] = useState(false);
   const [zoom, setZoom] = useState(1);
-  useEffect(() => { hub.file(file.id).then(setData).catch((e) => setError(String(e))); }, [file.id]);
+  const firstHit = useRef<HTMLSpanElement>(null);
+  const key = file ? `a${file.id}` : `l${local?.path}`;
 
-  const isMd = /\.(md|markdown)$/i.test(file.name);
+  useEffect(() => {
+    setData(null);
+    setError(null);
+    const load: Promise<Loaded> = file ? hub.file(file.id) : hub.localFile(local!.path);
+    load.then(setData).catch((e) => setError(String(e)));
+  }, [key]);
+
+  const name = file?.name ?? local?.name ?? "";
+  const path = file ? `${file.path}${file.from ? `, ${file.from}` : ""}` : (data?.path ?? local?.path ?? "");
+  const mime = file?.mime ?? data?.mime ?? "";
+  const range = local ? lineRange(local.lines) : null;
+  const isMd = /\.(md|markdown|mdx)$/i.test(name);
+  // Có khoảng dòng thì xem nguồn để thấy đúng dòng được nhắc.
+  const showSource = source || !!range;
   // Markdown do agent viết hiện trong iframe sandbox, không chạy script, không chung origin.
-  const html = data?.text && isMd ? marked.parse(data.text, { async: false }) as string : "";
+  const html = data?.text && isMd && !showSource ? marked.parse(data.text, { async: false }) as string : "";
   const doc = `<!doctype html><meta charset="utf-8"><style>body{font:16px/1.7 system-ui,sans-serif;color:#1F2B28;margin:24px;max-width:72ch}pre,code{font-family:ui-monospace,monospace;font-size:14px}pre{background:#E6EBE8;padding:12px;border-radius:8px;overflow:auto}img{max-width:100%}table{border-collapse:collapse}td,th{border:1px solid #C9D2CD;padding:4px 8px}</style>${html}`;
+
+  useEffect(() => { firstHit.current?.scrollIntoView({ block: "center" }); }, [data, showSource]);
 
   return (
     <div className="scrim" onClick={onClose}>
       <div className="dialog wide" role="dialog" aria-labelledby="fv" onClick={(e) => e.stopPropagation()} style={{ height: "86vh" }}>
         <div className="row">
-          <div className="grow"><h2 id="fv">{file.name}</h2><div className="small muted">{file.path}{file.from ? `, ${file.from}` : ""}</div></div>
+          <div className="grow" style={{ minWidth: 0 }}>
+            <h2 id="fv">{name}{range && <span className="muted small"> :{local?.lines}</span>}</h2>
+            <div className="small muted" style={{ overflowWrap: "anywhere" }}>{path}</div>
+          </div>
           {isMd && (
             <div className="seg" role="group" aria-label="View">
-              <button aria-pressed={!source} onClick={() => setSource(false)}>Preview</button>
-              <button aria-pressed={source} onClick={() => setSource(true)}>Source</button>
+              <button aria-pressed={!showSource} onClick={() => setSource(false)} disabled={!!range}>Preview</button>
+              <button aria-pressed={showSource} onClick={() => setSource(true)}>Source</button>
             </div>
           )}
           {data?.data_url && (
@@ -35,17 +75,30 @@ export default function FileViewer({ file, onClose }: { file: Attachment; onClos
           )}
           <button className="btn icon-btn" aria-label="Close" onClick={onClose}>{Icon.x()}</button>
         </div>
+        {data?.truncated && <p className="small muted" style={{ margin: 0 }}>Showing the first 2 MB of this file.</p>}
         <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
           {error && <p className="err">{error}</p>}
           {!data && !error && <p className="muted">Loading…</p>}
-          {data?.data_url && file.mime.startsWith("image/") && (
-            <img className="viewer-img" src={data.data_url} alt={file.name} style={{ transform: `scale(${zoom})`, transformOrigin: "top center" }} />
+          {data?.data_url && mime.startsWith("image/") && (
+            <img className="viewer-img" src={data.data_url} alt={name} style={{ transform: `scale(${zoom})`, transformOrigin: "top center" }} />
           )}
-          {data?.data_url && !file.mime.startsWith("image/") && <p className="muted">This file type can't be previewed. Open it from the project folder.</p>}
-          {data?.text != null && isMd && !source && (
-            <iframe title={file.name} sandbox="" srcDoc={doc} style={{ width: "100%", height: "100%", border: 0, background: "#fff", borderRadius: 8 }} />
+          {data?.data_url && !mime.startsWith("image/") && <p className="muted">This file type can't be previewed. Open it from the project folder.</p>}
+          {data?.text != null && isMd && !showSource && (
+            <iframe title={name} sandbox="" srcDoc={doc} style={{ width: "100%", height: "100%", border: 0, background: "#fff", borderRadius: 8 }} />
           )}
-          {data?.text != null && (!isMd || source) && <pre>{data.text}</pre>}
+          {data?.text != null && (!isMd || showSource) && (range ? (
+            <pre className="fv-lines">
+              {data.text.split("\n").map((line, i) => {
+                const n = i + 1;
+                const hit = n >= range[0] && n <= range[1];
+                return (
+                  <span key={i} ref={hit && n === range[0] ? firstHit : undefined} className={hit ? "fv-line hit" : "fv-line"}>
+                    <span className="fv-no">{n}</span>{line}{"\n"}
+                  </span>
+                );
+              })}
+            </pre>
+          ) : <pre>{data.text}</pre>)}
         </div>
       </div>
     </div>
