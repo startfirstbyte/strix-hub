@@ -1,0 +1,276 @@
+//! Kiểm thử phiên đăng nhập PTY với CLI giả (shell script).
+#![cfg(unix)]
+
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
+
+use strix::{
+    agents::Provider,
+    login::{LoginEvent, LoginOptions, LoginSession, start_login_with},
+};
+
+const SESSION: u64 = 42;
+
+fn script(dir: &tempfile::TempDir, body: &str) -> PathBuf {
+    let path = dir.path().join("fake-cli.sh");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn opts() -> LoginOptions {
+    LoginOptions {
+        timeout: Duration::from_secs(60),
+        needs_input_after: Duration::from_secs(60),
+    }
+}
+
+fn start(
+    provider: Provider,
+    body: &str,
+    opts: LoginOptions,
+) -> (tempfile::TempDir, LoginSession, Receiver<LoginEvent>) {
+    let dir = tempfile::tempdir().unwrap();
+    let prog = script(&dir, body);
+    let (tx, rx) = mpsc::channel();
+    let session = start_login_with(&prog, provider, SESSION, opts, move |ev| {
+        let _ = tx.send(ev);
+    })
+    .unwrap();
+    (dir, session, rx)
+}
+
+fn session_of(ev: &LoginEvent) -> u64 {
+    match ev {
+        LoginEvent::Output { session, .. }
+        | LoginEvent::Url { session, .. }
+        | LoginEvent::NeedsInput { session, .. }
+        | LoginEvent::Done { session, .. } => *session,
+    }
+}
+
+/// Đọc sự kiện tới khi gặp `Done` (trả về mọi sự kiện, kể cả Done) hoặc quá hạn.
+fn collect_until_done(rx: &Receiver<LoginEvent>, limit: Duration) -> Vec<LoginEvent> {
+    let start = Instant::now();
+    let mut evs = Vec::new();
+    while let Some(left) = limit.checked_sub(start.elapsed()) {
+        match rx.recv_timeout(left) {
+            Ok(ev) => {
+                assert_eq!(session_of(&ev), SESSION);
+                let done = matches!(ev, LoginEvent::Done { .. });
+                evs.push(ev);
+                if done {
+                    return evs;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    panic!("không có Done trong {limit:?}; sự kiện: {evs:?}");
+}
+
+fn done_of(evs: &[LoginEvent]) -> (bool, Option<String>) {
+    match evs.last() {
+        Some(LoginEvent::Done {
+            success, message, ..
+        }) => (*success, message.clone()),
+        other => panic!("sự kiện cuối không phải Done: {other:?}"),
+    }
+}
+
+#[test]
+fn claude_happy_path_url_then_success() {
+    let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=s1";
+    let body = format!(
+        r#"echo "? for shortcuts"
+read line
+if [ "$line" = "/login" ]; then
+  printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
+fi
+sleep 0.3
+echo "Login successful"
+sleep 30"#
+    );
+    let (_d, session, rx) = start(Provider::Claude, &body, opts());
+    let t = Instant::now();
+    let evs = collect_until_done(&rx, Duration::from_secs(10));
+    assert!(t.elapsed() < Duration::from_secs(8), "Done phải đến nhanh");
+
+    let url_pos = evs
+        .iter()
+        .position(|e| matches!(e, LoginEvent::Url { url: u, .. } if u == url))
+        .unwrap_or_else(|| panic!("thiếu Url: {evs:?}"));
+    assert!(url_pos < evs.len() - 1, "Url phải trước Done: {evs:?}");
+    assert_eq!(done_of(&evs), (true, None));
+
+    // Done chỉ phát một lần, kể cả sau cancel.
+    session.cancel();
+    assert!(session.is_finished());
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(
+        rx.try_iter().all(|e| !matches!(e, LoginEvent::Done { .. })),
+        "Done phát nhiều lần"
+    );
+}
+
+#[test]
+fn cancel_emits_done_failure() {
+    let (_d, session, rx) = start(Provider::Claude, "sleep 30", opts());
+    assert_eq!(session.id(), SESSION);
+    std::thread::sleep(Duration::from_millis(300));
+    session.cancel();
+    let evs = collect_until_done(&rx, Duration::from_secs(2));
+    let (ok, msg) = done_of(&evs);
+    assert!(!ok);
+    assert_eq!(msg.as_deref(), Some("Đã huỷ đăng nhập."));
+    assert!(session.is_finished());
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(rx.try_iter().all(|e| !matches!(e, LoginEvent::Done { .. })));
+}
+
+#[test]
+fn drop_inside_callback_does_not_deadlock() {
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir().unwrap();
+    let prog = script(&dir, "echo hi\nexit 0");
+    let slot: Arc<Mutex<Option<LoginSession>>> = Arc::new(Mutex::new(None));
+    let (tx, rx) = mpsc::channel();
+    let slot2 = slot.clone();
+    let session = start_login_with(&prog, Provider::Claude, SESSION, opts(), move |ev| {
+        if matches!(ev, LoginEvent::Done { .. }) {
+            // Drop phiên ngay trong callback Done.
+            drop(slot2.lock().unwrap().take());
+            let _ = tx.send(ev);
+        }
+    })
+    .unwrap();
+    *slot.lock().unwrap() = Some(session);
+    let ev = rx.recv_timeout(Duration::from_secs(5)).expect("deadlock");
+    assert!(matches!(ev, LoginEvent::Done { success: true, .. }));
+}
+
+#[test]
+fn natural_exit_failure_reports_last_line() {
+    let (_d, _s, rx) = start(Provider::Claude, "echo 'boom error'\nexit 3", opts());
+    let evs = collect_until_done(&rx, Duration::from_secs(10));
+    let (ok, msg) = done_of(&evs);
+    assert!(!ok);
+    assert!(msg.unwrap().contains("boom error"));
+}
+
+#[test]
+fn natural_exit_success() {
+    let (_d, _s, rx) = start(Provider::Claude, "exit 0", opts());
+    let evs = collect_until_done(&rx, Duration::from_secs(10));
+    assert_eq!(done_of(&evs), (true, None));
+}
+
+#[test]
+fn timeout_kills_and_reports() {
+    let o = LoginOptions {
+        timeout: Duration::from_secs(1),
+        needs_input_after: Duration::from_secs(60),
+    };
+    let (_d, _s, rx) = start(Provider::Claude, "sleep 30", o);
+    let t = Instant::now();
+    let evs = collect_until_done(&rx, Duration::from_secs(4));
+    assert!(t.elapsed() < Duration::from_secs(4));
+    let (ok, msg) = done_of(&evs);
+    assert!(!ok);
+    assert!(msg.unwrap().contains("Quá thời gian"));
+}
+
+#[test]
+fn trust_prompt_emits_needs_input() {
+    let (_d, session, rx) = start(
+        Provider::Antigravity,
+        "echo 'Do you trust the files in this folder?'\nsleep 30",
+        opts(),
+    );
+    let start = Instant::now();
+    loop {
+        let left = Duration::from_secs(5)
+            .checked_sub(start.elapsed())
+            .expect("không có NeedsInput");
+        match rx.recv_timeout(left).expect("không có NeedsInput") {
+            LoginEvent::NeedsInput { session, provider } => {
+                assert_eq!(session, SESSION);
+                assert_eq!(provider, Provider::Antigravity);
+                break;
+            }
+            LoginEvent::Done { .. } => panic!("Done sớm"),
+            _ => {}
+        }
+    }
+    session.cancel();
+}
+
+#[test]
+fn silent_cli_emits_needs_input_after_timer() {
+    let o = LoginOptions {
+        timeout: Duration::from_secs(60),
+        needs_input_after: Duration::from_millis(500),
+    };
+    let (_d, _s, rx) = start(Provider::Antigravity, "sleep 30", o);
+    let start = Instant::now();
+    loop {
+        let left = Duration::from_secs(4)
+            .checked_sub(start.elapsed())
+            .expect("không có NeedsInput");
+        if let LoginEvent::NeedsInput { .. } = rx.recv_timeout(left).expect("không có NeedsInput")
+        {
+            break;
+        }
+    }
+}
+
+#[test]
+fn reconnect_ignores_startup_logged_in_as() {
+    let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=s2";
+    let body = format!(
+        r#"echo "Logged in as old@example.com"
+echo "? for shortcuts"
+read line
+if [ "$line" = "/login" ]; then
+  printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
+fi
+sleep 0.2
+echo "Logged in as new@example.com"
+sleep 30"#
+    );
+    let (_d, _s, rx) = start(Provider::Claude, &body, opts());
+    let evs = collect_until_done(&rx, Duration::from_secs(10));
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, LoginEvent::Url { url: u, .. } if u == url)),
+        "phải đợi /login và phát Url trước khi Done: {evs:?}"
+    );
+    assert_eq!(done_of(&evs), (true, None));
+}
+
+#[test]
+fn auth_error_while_running_emits_needs_input_instead_of_killing() {
+    let (_d, session, rx) = start(
+        Provider::Antigravity,
+        "echo 'Authentication failed, enter code again:'\nread code\necho 'Login successful'\nsleep 30",
+        opts(),
+    );
+    let start = Instant::now();
+    loop {
+        let left = Duration::from_secs(5)
+            .checked_sub(start.elapsed())
+            .expect("không có NeedsInput");
+        match rx.recv_timeout(left).expect("không có NeedsInput") {
+            LoginEvent::NeedsInput { .. } => break,
+            LoginEvent::Done { .. } => panic!("không được kill ngay khi CLI còn chờ nhập lại"),
+            _ => {}
+        }
+    }
+    session.send_input("123456\r").unwrap();
+    let evs = collect_until_done(&rx, Duration::from_secs(5));
+    assert_eq!(done_of(&evs), (true, None));
+}
