@@ -11,11 +11,15 @@ const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
 
   strix serve                       chạy Hub (mặc định khi không có lệnh)
   strix setup                       in cách nối Claude Code và Antigravity với Hub
-  strix room new <việc cần làm> [--folder ...] [--name ...] [--auto]
+  strix room new [<việc cần làm>] [--team] [--folder ...] [--name ...] [--auto]
   strix rooms                       danh sách phòng đang mở
-  strix show <mã>                   thành viên và đề xuất giao việc
+  strix show <mã>                   thành viên, nhãn/vai và đề xuất giao việc
+  strix tasks <mã>                  kế hoạch và công việc trong phòng dùng nhãn
   strix log <mã> [--follow]         xem biên bản
   strix say <mã> <nội dung>         nhắn vào phòng; gọi @vai để chỉ đánh thức vai đó
+  strix labels                      danh sách nhãn có sẵn
+  strix label <id thành viên> <nhãn>  gán nhãn (phân tách dấu phẩy, hoặc none)
+  strix master <mã> <id thành viên>   chọn Master trong phòng dùng nhãn
   strix role <id thành viên> <vai>  gán vai; vai = quan-sat để chỉ quan sát
   strix replace <id thành viên>     in lời mời thay phiên: phiên mới nhận vai, phiên cũ rời phòng
   strix remove <id thành viên>      cho thành viên rời phòng
@@ -41,27 +45,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["setup"] => setup(),
-        ["room", "new", goal, rest @ ..] => {
-            let name = flag(rest, "--name").unwrap_or_default();
-            let folder = flag(rest, "--folder");
-            let mode = if rest.contains(&"--auto") {
-                "auto"
-            } else {
-                "review"
-            };
-            let r = call(
-                "POST",
-                "/rooms",
-                Some(json!({"name": name, "goal": goal, "folder": folder, "mode": mode})),
-            )?;
-            println!(
-                "Đã tạo phòng {} ({}).\n\nLời mời, dán vào mỗi phiên agent:\n{}",
-                r["code"].as_str().unwrap_or("?"),
-                r["name"].as_str().unwrap_or(""),
-                r["invite_text"].as_str().unwrap_or("")
-            );
-            Ok(())
-        }
+        ["room", "new", rest @ ..] if !rest.is_empty() => room_new(rest),
         ["rooms"] => {
             for r in call("GET", "/rooms", None)?
                 .as_array()
@@ -79,23 +63,57 @@ fn main() -> Result<()> {
         }
         ["show", code] => {
             let r = call("GET", &format!("/rooms/{code}"), None)?;
-            println!(
-                "{} ({})",
-                r["room"]["name"].as_str().unwrap_or(""),
-                r["room"]["mode"].as_str().unwrap_or("")
-            );
-            for m in r["members"].as_array().cloned().unwrap_or_default() {
+            let flow = r["room"]["flow"].as_str().unwrap_or("roles");
+            if flow == "labels" {
                 println!(
-                    "  #{} {}  vai: {}  {}",
-                    m["id"],
-                    m["label"].as_str().unwrap_or(""),
-                    m["role"].as_str().unwrap_or("chưa có"),
-                    if m["asleep"] == true {
-                        "đang ngủ (có thể đóng cửa sổ)"
-                    } else {
-                        status_vi(m["status"].as_str().unwrap_or(""))
-                    }
+                    "{} ({}, {})",
+                    r["room"]["name"].as_str().unwrap_or(""),
+                    r["room"]["mode"].as_str().unwrap_or(""),
+                    flow
                 );
+            } else {
+                println!(
+                    "{} ({})",
+                    r["room"]["name"].as_str().unwrap_or(""),
+                    r["room"]["mode"].as_str().unwrap_or("")
+                );
+            }
+            for m in r["members"].as_array().cloned().unwrap_or_default() {
+                let status = if m["asleep"] == true {
+                    "đang ngủ (có thể đóng cửa sổ)"
+                } else {
+                    status_vi(m["status"].as_str().unwrap_or(""))
+                };
+                let label_names: Vec<&str> = m["labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l["name"].as_str())
+                    .collect();
+                let master_tag = if m["master"] == true { " (Master)" } else { "" };
+                if flow == "labels" || !label_names.is_empty() {
+                    let labels_text = if label_names.is_empty() {
+                        "chưa có".to_string()
+                    } else {
+                        label_names.join(", ")
+                    };
+                    println!(
+                        "  #{} {}{}  nhãn: {}  {}",
+                        m["id"],
+                        m["label"].as_str().unwrap_or(""),
+                        master_tag,
+                        labels_text,
+                        status
+                    );
+                } else {
+                    println!(
+                        "  #{} {}  vai: {}  {}",
+                        m["id"],
+                        m["label"].as_str().unwrap_or(""),
+                        m["role"].as_str().unwrap_or("chưa có"),
+                        status
+                    );
+                }
             }
             for h in r["handoffs"].as_array().cloned().unwrap_or_default() {
                 if h["status"] == "proposed" {
@@ -110,6 +128,12 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        ["tasks", code] => {
+            let list = call("GET", &format!("/rooms/{code}/tasks"), None)?;
+            let plans = list.as_array().map(Vec::as_slice).unwrap_or(&[]);
+            print!("{}", format_tasks(plans));
+            Ok(())
+        }
         ["log", code, rest @ ..] => log(code, rest.contains(&"--follow")),
         ["say", code, words @ ..] if !words.is_empty() => {
             let r = call(
@@ -118,6 +142,66 @@ fn main() -> Result<()> {
                 Some(json!({"text": words.join(" ")})),
             )?;
             println!("đã gửi vào phòng #{}", r["id"]);
+            Ok(())
+        }
+        ["labels"] => {
+            for l in call("GET", "/labels", None)?
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+            {
+                let code_tag = if l["writes_code"] == true { " [Code]" } else { "" };
+                let custom_tag = if l["builtin"] == false { " (tự tạo)" } else { "" };
+                println!(
+                    "#{} {}{}{}",
+                    l["id"],
+                    l["name"].as_str().unwrap_or(""),
+                    code_tag,
+                    custom_tag
+                );
+            }
+            Ok(())
+        }
+        ["label", id, labels @ ..] if !labels.is_empty() => {
+            let member_id: i64 = id.parse()?;
+            let raw = labels.join(" ");
+            let parts = split_label_names(&raw);
+            let mut label_ids = Vec::new();
+            if !parts.is_empty() {
+                let all_labels = call("GET", "/labels", None)?
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                for part in parts {
+                    let found = all_labels.iter().find(|l| {
+                        l["name"]
+                            .as_str()
+                            .is_some_and(|n| strix::text::same_name(part, n))
+                    });
+                    let lid = found
+                        .and_then(|l| l["id"].as_i64())
+                        .ok_or_else(|| anyhow!("không có nhãn \"{part}\""))?;
+                    if !label_ids.contains(&lid) {
+                        label_ids.push(lid);
+                    }
+                }
+            }
+            call(
+                "POST",
+                &format!("/members/{member_id}/labels"),
+                Some(json!({"label_ids": label_ids})),
+            )?;
+            println!("ok");
+            Ok(())
+        }
+        ["master", code, id] => {
+            let member_id: i64 = id.parse()?;
+            call(
+                "POST",
+                &format!("/rooms/{code}/master"),
+                Some(json!({"member_id": member_id})),
+            )?;
+            println!("ok");
             Ok(())
         }
         ["role", id, role] => {
@@ -456,5 +540,235 @@ fn status_vi(s: &str) -> &str {
         "working" => "đang làm",
         "offline" => "MẤT KẾT NỐI",
         other => other,
+    }
+}
+
+struct RoomNewArgs {
+    team: bool,
+    auto: bool,
+    name: Option<String>,
+    folder: Option<String>,
+    goal: String,
+}
+
+fn parse_room_new(rest: &[&str]) -> Result<RoomNewArgs> {
+    let mut team = false;
+    let mut auto = false;
+    let mut name = None;
+    let mut folder = None;
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--team" => team = true,
+            "--auto" => auto = true,
+            "--name" => {
+                let val = rest
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow!("thiếu giá trị cho --name"))?;
+                name = Some((*val).to_string());
+                i += 1;
+            }
+            "--folder" => {
+                let val = rest
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow!("thiếu giá trị cho --folder"))?;
+                folder = Some((*val).to_string());
+                i += 1;
+            }
+            w => words.push(w),
+        }
+        i += 1;
+    }
+    Ok(RoomNewArgs {
+        team,
+        auto,
+        name,
+        folder,
+        goal: words.join(" "),
+    })
+}
+
+fn room_new(rest: &[&str]) -> Result<()> {
+    let args = parse_room_new(rest)?;
+    if args.team {
+        let folder = match args.folder {
+            Some(f) => f,
+            None => std::env::current_dir()
+                .map_err(|e| anyhow!("không xác định được thư mục hiện tại: {e}"))?
+                .to_string_lossy()
+                .into_owned(),
+        };
+        let defaults = call("GET", "/room-defaults", None)?;
+        let providers: Vec<Value> = defaults["providers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["enabled"] == true)
+            .cloned()
+            .collect();
+        let mut r = call(
+            "POST",
+            "/rooms",
+            Some(json!({"folder": folder, "providers": providers})),
+        )?;
+        let goal = args.goal.trim();
+        if !goal.is_empty() {
+            let code = r["code"].as_str().unwrap_or("");
+            call(
+                "POST",
+                &format!("/rooms/{code}/messages"),
+                Some(json!({"text": goal})),
+            )?;
+            let detail = call("GET", &format!("/rooms/{code}"), None)?;
+            if detail["room"].is_object() {
+                r = detail["room"].clone();
+            }
+        }
+        println!(
+            "Đã tạo phòng {} ({}).\nURL mời: {}",
+            r["code"].as_str().unwrap_or("?"),
+            r["name"].as_str().unwrap_or(""),
+            r["invite_url"].as_str().unwrap_or("")
+        );
+        return Ok(());
+    }
+
+    let mode = if args.auto { "auto" } else { "review" };
+    let r = call(
+        "POST",
+        "/rooms",
+        Some(json!({
+            "name": args.name.unwrap_or_default(),
+            "goal": args.goal,
+            "folder": args.folder,
+            "mode": mode,
+        })),
+    )?;
+    println!(
+        "Đã tạo phòng {} ({}).\n\nLời mời, dán vào mỗi phiên agent:\n{}",
+        r["code"].as_str().unwrap_or("?"),
+        r["name"].as_str().unwrap_or(""),
+        r["invite_text"].as_str().unwrap_or("")
+    );
+    Ok(())
+}
+
+fn split_label_names(raw: &str) -> Vec<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    trimmed
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn format_tasks(plans: &[Value]) -> String {
+    if plans.is_empty() {
+        return "chưa có kế hoạch nào\n".to_string();
+    }
+    let mut out = String::new();
+    for plan in plans {
+        let pid = plan["id"].as_i64().unwrap_or(0);
+        out.push_str(&format!("Plan #{pid}\n"));
+        for t in plan["tasks"].as_array().into_iter().flatten() {
+            let tid = t["id"].as_i64().unwrap_or(0);
+            let state = t["state"].as_str().unwrap_or("");
+            let provider = t["provider"].as_str().unwrap_or("");
+            let label = t["label"].as_str().unwrap_or("");
+            let title = t["title"].as_str().unwrap_or("");
+            out.push_str(&format!("  #{tid} [{state}] {provider} · {label}: {title}"));
+            if let Some(w) = t["waiting_for"].as_str().filter(|s| !s.is_empty()) {
+                out.push_str(&format!("  (chờ {w})"));
+            }
+            let secs = t["run_seconds"].as_i64().unwrap_or(0);
+            let tools = t["tool_count"].as_i64().unwrap_or(0);
+            if secs > 0 || tools > 0 {
+                out.push_str(&format!("  ({secs}s, {tools} tool)"));
+            }
+            out.push('\n');
+            if let Some(note) = t["note"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                out.push_str(&format!("    {note}\n"));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_room_new_handles_team_and_roles_flags() {
+        let a = parse_room_new(&["--team", "--folder", "/tmp/proj", "xây", "màn", "mới"]).unwrap();
+        assert!(a.team);
+        assert_eq!(a.folder.as_deref(), Some("/tmp/proj"));
+        assert_eq!(a.goal, "xây màn mới");
+
+        let b = parse_room_new(&["làm api", "--name", "API", "--auto"]).unwrap();
+        assert!(!b.team);
+        assert!(b.auto);
+        assert_eq!(b.name.as_deref(), Some("API"));
+        assert_eq!(b.goal, "làm api");
+
+        assert!(parse_room_new(&["--team", "--folder"]).is_err());
+    }
+
+    #[test]
+    fn split_label_names_handles_empty_none_and_csv() {
+        assert!(split_label_names("").is_empty());
+        assert!(split_label_names("none").is_empty());
+        assert!(split_label_names(" NONE ").is_empty());
+        assert_eq!(
+            split_label_names("Planning, Code review, "),
+            vec!["Planning", "Code review"]
+        );
+    }
+
+    #[test]
+    fn format_tasks_renders_plans_and_optional_fields() {
+        assert_eq!(format_tasks(&[]), "chưa có kế hoạch nào\n");
+        let plans = vec![json!({
+            "id": 1,
+            "tasks": [
+                {
+                    "id": 3,
+                    "state": "done",
+                    "provider": "Antigravity",
+                    "label": "Design",
+                    "title": "Vẽ Login",
+                    "waiting_for": null,
+                    "run_seconds": 12,
+                    "tool_count": 4,
+                    "note": "DONE ok"
+                },
+                {
+                    "id": 4,
+                    "state": "waiting_dep",
+                    "provider": "Claude",
+                    "label": "Code",
+                    "title": "Code Login",
+                    "waiting_for": "Design",
+                    "run_seconds": 0,
+                    "tool_count": 0,
+                    "note": null
+                }
+            ]
+        })];
+        let rendered = format_tasks(&plans);
+        assert!(rendered.contains("Plan #1\n"), "{rendered}");
+        assert!(
+            rendered.contains("  #3 [done] Antigravity · Design: Vẽ Login  (12s, 4 tool)\n    DONE ok\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("  #4 [waiting_dep] Claude · Code: Code Login  (chờ Design)\n"),
+            "{rendered}"
+        );
+        assert!(HELP.contains("tasks <mã>"));
     }
 }

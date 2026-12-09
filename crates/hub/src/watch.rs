@@ -312,18 +312,21 @@ impl Hub {
         }
     }
 
-    /// Ước lượng phần cố định của gói bối cảnh (mục tiêu phòng, hướng dẫn vai).
+    /// Ước lượng phần cố định của gói bối cảnh (mục tiêu phòng, hướng dẫn vai hoặc nhãn).
     fn context_estimate(&self, room: i64) -> Result<usize> {
         let conn = self.conn();
         let mut parts: Vec<String> = vec![];
         parts.push(conn.query_row("SELECT goal FROM rooms WHERE id=?1", [room], |r| r.get(0))?);
-        let mut stmt = conn.prepare(
+        for sql in [
             "SELECT DISTINCT ro.instructions FROM members m JOIN roles ro ON ro.id = m.role_id WHERE m.room_id = ?1 AND m.status != 'removed'",
-        )?;
-        let rows: Vec<String> = stmt
-            .query_map([room], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        parts.extend(rows);
+            "SELECT DISTINCT l.instructions FROM member_labels ml JOIN labels l ON l.id = ml.label_id JOIN members m ON m.id = ml.member_id WHERE m.room_id = ?1 AND m.status != 'removed'",
+        ] {
+            let mut stmt = conn.prepare(sql)?;
+            let rows: Vec<String> = stmt
+                .query_map([room], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            parts.extend(rows);
+        }
         Ok(parts.iter().map(|p| text::estimate_tokens(p)).sum())
     }
 
@@ -544,5 +547,78 @@ pub async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
             _ = tokio::time::sleep(TICK) => {}
             _ = hub.git_kick.notified() => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_estimate_sums_distinct_label_instructions() {
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let goal = "thêm phân công theo nhãn";
+        let room = hub.create_room("", goal, None, "review").unwrap();
+        let (plan_instr, code_instr): (String, String) = {
+            let conn = hub.conn();
+            conn.execute("UPDATE rooms SET flow = 'labels' WHERE id = ?1", [room.id])
+                .unwrap();
+            let (pid, pi): (i64, String) = conn
+                .query_row(
+                    "SELECT id, instructions FROM labels WHERE name = 'Planning'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            let (cid, ci): (i64, String) = conn
+                .query_row(
+                    "SELECT id, instructions FROM labels WHERE name = 'Code'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            conn.execute(
+                "INSERT INTO members(room_id, app, label, session_key, status) VALUES (?1, 'claude_code', 'Claude', 'mk_c', 'waiting')",
+                [room.id],
+            )
+            .unwrap();
+            let c_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO members(room_id, app, label, session_key, status) VALUES (?1, 'antigravity', 'Antigravity', 'mk_a', 'waiting')",
+                [room.id],
+            )
+            .unwrap();
+            let a_id = conn.last_insert_rowid();
+            for (mid, lid) in [(c_id, pid), (c_id, cid), (a_id, cid)] {
+                conn.execute(
+                    "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
+                    params![mid, lid],
+                )
+                .unwrap();
+            }
+            (pi, ci)
+        };
+        let want = text::estimate_tokens(goal)
+            + text::estimate_tokens(&plan_instr)
+            + text::estimate_tokens(&code_instr);
+        assert_eq!(hub.context_estimate(room.id).unwrap(), want);
+
+        let env = hub.environment(&room.code).unwrap();
+        assert_eq!(env["context"]["used"], want);
+        let members = env["members"].as_array().unwrap();
+        assert_eq!(members.len(), 2);
+        assert!(members[0]["role"].is_null());
+        assert_eq!(members[0]["label"], "Claude");
+
+        // Thành viên đã rời phòng không còn đóng góp hướng dẫn nhãn.
+        hub.conn()
+            .execute(
+                "UPDATE members SET status = 'removed' WHERE session_key = 'mk_c'",
+                [],
+            )
+            .unwrap();
+        let want_after_remove =
+            text::estimate_tokens(goal) + text::estimate_tokens(&code_instr);
+        assert_eq!(hub.context_estimate(room.id).unwrap(), want_after_remove);
     }
 }

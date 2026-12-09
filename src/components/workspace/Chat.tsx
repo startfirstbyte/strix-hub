@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import {
   hub, roleColor, timeOf,
-  type Attachment, type Handoff, type Member, type Message, type PermissionDecision, type PermissionRequest,
+  type Attachment, type Handoff, type Member, type Message, type PermissionDecision, type PermissionRequest, type PlanView,
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import AgentActivity from "./AgentActivity";
 import AgentMessage from "./AgentMessage";
+import TaskBlock from "./TaskBlock";
 import type { FileRef } from "../../lib/reply";
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
@@ -167,7 +168,16 @@ function MessageAttachments({ items, onOpen }: { items: Attachment[]; onOpen: (f
 
 type Item =
   | { kind: "msg"; at: number; key: string; m: Message }
-  | { kind: "perm"; at: number; key: string; p: PermissionRequest };
+  | { kind: "perm"; at: number; key: string; p: PermissionRequest }
+  | { kind: "plan"; at: number; key: string; plan: PlanView };
+
+function compareItems(a: Item, b: Item): number {
+  if (a.at !== b.at) return a.at - b.at;
+  if (a.kind === "msg" && b.kind === "msg") return a.m.id - b.m.id;
+  if (a.kind === "perm" && b.kind === "perm") return a.p.id - b.p.id;
+  if (a.kind === "plan" && b.kind === "plan") return a.plan.id - b.plan.id;
+  return a.key.localeCompare(b.key);
+}
 
 /** Dòng sự kiện cho yêu cầu quyền đã quyết định. */
 const PERM_VERB: Record<string, string> = {
@@ -248,9 +258,10 @@ function PermissionCard(props: {
       <div><b>{p.from}</b>{p.role && <> ({p.role})</>} needs permission to run:</div>
       {p.dangerous && <div className="err small"><b>Risky command</b></div>}
       <pre className="perm-cmd mono">{p.command}</pre>
+      {p.reason && <p className="perm-reason">{p.reason}</p>}
       {denyOnly || noRule ? (
         <p className="small muted" style={{ margin: 0 }}>
-          {noRule && !denyOnly && "This multi-line command can't be split safely, and no rule can match it. "}
+          {noRule && !denyOnly && "This command can't be matched by a rule safely (multi-line or comma). "}
           Run it yourself in a terminal if you trust it.
         </p>
       ) : (
@@ -346,6 +357,16 @@ function saveDraft(code: string, text: string) {
   } catch { /* bộ nhớ đầy hoặc bị chặn: bỏ qua, nháp chỉ còn trong phiên */ }
 }
 
+/** Tìm token `@query` ngay trước con trỏ (ở đầu dòng hoặc sau khoảng trắng). */
+function matchMention(value: string, pos: number): { start: number; end: number; query: string } | null {
+  const clamped = Math.max(0, Math.min(pos, value.length));
+  const before = value.slice(0, clamped);
+  const m = /(?:^|\s)@([^\s]*)$/.exec(before);
+  if (!m) return null;
+  const start = m.index + (m[0].startsWith("@") ? 0 : 1);
+  return { start, end: clamped, query: m[1] };
+}
+
 export default function Chat(props: {
   code: string;
   members: Member[];
@@ -353,25 +374,39 @@ export default function Chat(props: {
   files: Attachment[];
   compact?: boolean;
   hasFolder?: boolean;
+  isLabels?: boolean;
   onChanged: () => void;
   onOpenFile: (f: Attachment) => void;
   /** Bấm file chip trong tin của agent: xem nội dung file trên máy. */
   onOpenPath: (f: FileRef) => void;
+  onOpenCanvas?: () => void;
 }) {
   const { code } = props;
   const [messages, setMessages] = useState<Message[]>([]);
   const [perms, setPerms] = useState<PermissionRequest[]>([]);
+  const [plans, setPlans] = useState<PlanView[]>([]);
+  const [tasksLoaded, setTasksLoaded] = useState(false);
+  const [tasksError, setTasksError] = useState<string | null>(null);
   const [text, setText] = useState(() => loadDraft(code));
+  const [cursor, setCursor] = useState(0);
+  const [suggestIdx, setSuggestIdx] = useState(0);
+  const [dismissedStart, setDismissedStart] = useState<number | null>(null);
   const [pending, setPending] = useState<PendingFile[]>([]);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const lastId = useRef(0);
+  const isLabelsRef = useRef(!!props.isLabels);
+  isLabelsRef.current = !!props.isLabels;
+  const tasksPolledFor = useRef<string | null>(null);
+  const tasksSeq = useRef(0);
   const bottom = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const pendingCursor = useRef<number | null>(null);
   const dragDepth = useRef(0);
   const pendingRef = useRef<PendingFile[]>([]);
   pendingRef.current = pending;
@@ -387,6 +422,9 @@ export default function Chat(props: {
     discardAll(draftFor.current);
     draftFor.current = code;
     setText(loadDraft(code));
+    setCursor(0);
+    setSuggestIdx(0);
+    setDismissedStart(null);
     setPending((old) => {
       old.forEach((p) => { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
       return [];
@@ -559,7 +597,14 @@ export default function Chat(props: {
     lastId.current = 0;
     setMessages([]);
     setPerms([]);
+    setPlans([]);
+    setTasksLoaded(false);
+    setTasksError(null);
+    tasksPolledFor.current = null;
+    tasksSeq.current += 1;
     async function tick() {
+      const wantTasks = isLabelsRef.current;
+      if (wantTasks) tasksPolledFor.current = code;
       try {
         const fresh = await hub.messages(code, lastId.current);
         if (!alive) return;
@@ -575,26 +620,130 @@ export default function Chat(props: {
         const ps = await hub.permissions(code);
         if (alive) setPerms(ps);
       } catch { /* bỏ qua, lần sau thử lại */ }
+      if (wantTasks || isLabelsRef.current) {
+        tasksPolledFor.current = code;
+        const seq = ++tasksSeq.current;
+        try {
+          const ts = await hub.tasks(code);
+          if (alive && seq === tasksSeq.current) {
+            setPlans(ts);
+            setTasksLoaded(true);
+            setTasksError(null);
+          }
+        } catch (e) {
+          if (alive && seq === tasksSeq.current) setTasksError(String(e));
+        }
+      }
     }
     void tick();
     const t = window.setInterval(() => void tick(), 2000);
     return () => { alive = false; window.clearInterval(t); };
   }, [code]);
 
+  // Nếu Chat dựng trước khi Room kịp trả lời `flow === "labels"`, tải ngay kế hoạch khi vừa bật.
+  useEffect(() => {
+    if (!props.isLabels) {
+      tasksSeq.current += 1;
+      setPlans([]);
+      setTasksLoaded(false);
+      setTasksError(null);
+      return;
+    }
+    if (tasksPolledFor.current === code) return;
+    tasksPolledFor.current = code;
+    let alive = true;
+    const seq = ++tasksSeq.current;
+    void hub.tasks(code).then(
+      (ts) => {
+        if (alive && seq === tasksSeq.current) {
+          setPlans(ts);
+          setTasksLoaded(true);
+          setTasksError(null);
+        }
+      },
+      (e) => {
+        if (alive && seq === tasksSeq.current) setTasksError(String(e));
+      },
+    );
+    return () => { alive = false; };
+  }, [code, props.isLabels]);
+
+  const hideTaskMessages = !!props.isLabels && tasksLoaded && !tasksError;
+  const visiblePlans = props.isLabels ? plans : [];
+  const knownTaskIds = new Set<number>();
+  for (const p of visiblePlans) {
+    for (const t of p.tasks) knownTaskIds.add(t.id);
+  }
+  const allTaskMessages = new Map<number, Message[]>();
+  for (const m of messages) {
+    if (m.task_id != null) {
+      let list = allTaskMessages.get(m.task_id);
+      if (!list) {
+        list = [];
+        allTaskMessages.set(m.task_id, list);
+      }
+      list.push(m);
+    }
+  }
+  const visibleMessages = messages.filter(
+    (m) => m.kind !== "handoff" && !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),
+  );
+  const visibleMessageIds = new Set(visibleMessages.map((m) => m.id));
+  const plansByMessageId = new Map<number, PlanView[]>();
+  const standalonePlans: PlanView[] = [];
+  for (const plan of visiblePlans) {
+    if (!plan.tasks.length) continue;
+    if (plan.message_id != null && visibleMessageIds.has(plan.message_id)) {
+      let group = plansByMessageId.get(plan.message_id);
+      if (!group) {
+        group = [];
+        plansByMessageId.set(plan.message_id, group);
+      }
+      group.push(plan);
+    } else {
+      standalonePlans.push(plan);
+    }
+  }
+  for (const group of plansByMessageId.values()) {
+    group.sort((a, b) => a.id - b.id);
+  }
+
   const items: Item[] = [
-    ...messages.filter((m) => m.kind !== "handoff").map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
+    ...visibleMessages.map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
     // Yêu cầu đã quyết định thành dòng sự kiện (bỏ expired); yêu cầu đang chờ hiện thành thẻ ở cuối.
     ...perms.filter((p) => p.status in PERM_VERB).map((p) => ({ kind: "perm" as const, at: p.decided_at ?? p.created_at, key: `p${p.id}`, p })),
-  ].sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
+    ...standalonePlans.map((plan) => ({ kind: "plan" as const, at: plan.created_at, key: `t${plan.id}`, plan })),
+  ].sort(compareItems);
   const pendingPerms = perms.filter((p) => p.status === "pending");
-  const master = props.members.find((m) => m.master);
+  const providers = props.isLabels ? props.members.filter((m) => m.status !== "removed") : [];
+  const master = (props.isLabels ? providers : props.members).find((m) => m.master);
+  const runningTaskMemberIds = new Set<number>();
+  if (hideTaskMessages) {
+    for (const p of visiblePlans) {
+      for (const t of p.tasks) {
+        if (t.state === "running") runningTaskMemberIds.add(t.member_id);
+      }
+    }
+  }
   // Agent Strix mở đang chạy một lượt; câu trả lời của lượt sẽ tự hiện trong chat. Hub gửi
   // `activity` suốt lượt, kể cả khi agent tự báo done/waiting giữa chừng.
-  const working = props.members.filter((m) => m.launched && (m.activity || m.status === "working"));
+  const working = props.members.filter(
+    (m) => m.launched && (m.activity || m.status === "working") && !runningTaskMemberIds.has(m.id),
+  );
+
+  useLayoutEffect(() => {
+    const pos = pendingCursor.current;
+    if (pos === null) return;
+    pendingCursor.current = null;
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(pos, pos);
+  }, [text, cursor]);
 
   useEffect(() => {
     if (stick.current) bottom.current?.scrollIntoView({ block: "end" });
-  }, [items.length, pendingPerms.length, working.length]);
+  }, [items.length, visiblePlans.length, pendingPerms.length, working.length]);
 
   // Nội dung cao lên mà số mục không đổi (thẻ tiến độ thêm bước, mở danh sách, ảnh tải xong):
   // đang ở cuối thì giữ ở cuối, đang đọc phía trên thì không đụng vào.
@@ -626,7 +775,12 @@ export default function Chat(props: {
       // Chỉ xóa nháp nếu người dùng chưa gõ thêm trong lúc đang gửi.
       if (draftFor.current !== room ? loadDraft(room).trim() === t : latest.current.trim() === t) {
         saveDraft(room, "");
-        if (draftFor.current === room) setText("");
+        if (draftFor.current === room) {
+          setText("");
+          setCursor(0);
+          setSuggestIdx(0);
+          setDismissedStart(null);
+        }
       }
       if (draftFor.current === room && sentLocalIds.size > 0) {
         setPending((old) => {
@@ -669,7 +823,101 @@ export default function Chat(props: {
     }
   }
 
-  const proposed = props.handoffs.filter((h) => h.status === "proposed");
+  async function handleTaskAction(taskId: number, action: "retry" | "cancel" | "done") {
+    setError(null);
+    const roomCode = code;
+    try {
+      await hub.taskAction(taskId, action);
+      props.onChanged();
+      const seq = ++tasksSeq.current;
+      const ts = await hub.tasks(roomCode);
+      if (mounted.current && draftFor.current === roomCode && seq === tasksSeq.current) {
+        setPlans(ts);
+        setTasksLoaded(true);
+        setTasksError(null);
+      }
+    } catch (e) {
+      if (mounted.current && draftFor.current === roomCode) setError(String(e));
+    }
+  }
+
+  function renderTaskBlock(plan: PlanView, key: string) {
+    return (
+      <TaskBlock
+        key={key}
+        plan={plan}
+        members={props.members}
+        messages={plan.tasks.flatMap((t) => allTaskMessages.get(t.id) ?? [])}
+        compact={props.compact}
+        onAction={handleTaskAction}
+        onOpenFile={props.onOpenFile}
+        onOpenPath={props.onOpenPath}
+        onOpenCanvas={props.onOpenCanvas}
+      />
+    );
+  }
+
+  const proposed = props.isLabels ? [] : props.handoffs.filter((h) => h.status === "proposed");
+  const isEmpty = props.isLabels
+    ? (items.length === 0 && pendingPerms.length === 0 && working.length === 0)
+    : items.length === 0;
+  const mention = props.isLabels ? matchMention(text, cursor) : null;
+  const suggestMatches = mention
+    ? providers.filter((m) => m.label.toLowerCase().startsWith(mention.query.toLowerCase()))
+    : [];
+  const isDismissed = mention !== null && dismissedStart === mention.start;
+  const suggestOpen = !!props.isLabels && !!mention && !isDismissed && suggestMatches.length > 0;
+  const activeSuggestIdx = suggestMatches.length > 0 ? Math.min(suggestIdx, suggestMatches.length - 1) : 0;
+
+  useEffect(() => {
+    if (dismissedStart !== null && (!mention || mention.start !== dismissedStart)) {
+      setDismissedStart(null);
+    }
+  }, [dismissedStart, mention?.start]);
+
+  function applyMention(start: number, end: number, label: string, prefixSpace = false) {
+    const beforeHead = text.slice(0, start);
+    const after = text.slice(end);
+    const suffix = after.startsWith(" ") ? after.slice(1) : after;
+    const token = `${prefixSpace ? " " : ""}@${label} `;
+    const next = beforeHead + token + suffix;
+    const nextPos = beforeHead.length + token.length;
+    pendingCursor.current = nextPos;
+    edit(next);
+    setCursor(nextPos);
+    setSuggestIdx(0);
+    setDismissedStart(null);
+  }
+
+  function insertAutocompleteMention(label: string) {
+    if (!mention) return;
+    applyMention(mention.start, mention.end, label);
+  }
+
+  function insertChipMention(label: string) {
+    const el = inputRef.current;
+    const pos = el && document.activeElement === el
+      ? (el.selectionStart ?? cursor)
+      : Math.min(cursor, text.length);
+    const active = matchMention(text, pos);
+    if (active) {
+      applyMention(active.start, active.end, label);
+      return;
+    }
+    const before = text.slice(0, pos);
+    const needSpace = before.length > 0 && !/\s$/.test(before);
+    applyMention(pos, pos, label, needSpace);
+  }
+
+  const placeholder = props.isLabels
+    ? (props.compact
+      ? (master ? `Message ${master.label}, or @` : "Message, or @")
+      : (master
+        ? `Message ${master.label} (Master), or @Claude / @Antigravity (paste image or drop files)`
+        : "Message the room (paste image or drop files)"))
+    : (master
+      ? (props.compact ? "Message Master, or @role (paste image or drop files)" : "Message Master, or @role to reach another agent (paste image or drop files)")
+      : (props.compact ? "Message, or @role" : "Message the room, or @role to wake one agent (paste image or drop files)"));
 
   return (
     <div className="chat-shell"
@@ -688,13 +936,17 @@ export default function Chat(props: {
       <div className="scroll" ref={scroller}
         onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
         <div className="timeline" ref={timeline}>
-          {items.length === 0 && (
+          {isEmpty && (
             <div className="empty" style={{ height: 240 }}>
               <p>No messages yet.</p>
               <p className="small">
-                {master
-                  ? "Describe what you need. Master answers and brings in other agents."
-                  : "Add a Master agent first with the button at the top right, then describe what you need."}
+                {props.isLabels
+                  ? (master
+                    ? `Describe what you need. ${master.label} plans and splits the work.`
+                    : "Describe what you need.")
+                  : (master
+                    ? "Describe what you need. Master answers and brings in other agents."
+                    : "Add a Master agent first with the button at the top right, then describe what you need.")}
               </p>
             </div>
           )}
@@ -702,28 +954,43 @@ export default function Chat(props: {
             if (it.kind === "perm") {
               return <div key={it.key} className="event">{PERM_VERB[it.p.status]}: <span className="mono">{rulesText(it.p)}</span></div>;
             }
+            if (it.kind === "plan") {
+              return renderTaskBlock(it.plan, it.key);
+            }
             const m = it.m;
-            if (m.kind === "event") return <div key={it.key} className="event">{m.body}</div>;
-            const atts = attachmentsOf(m, props.files);
-            if (isMine(m)) {
-              return (
-                <div key={it.key} className="me">
-                  <div className="bubble">
-                    {m.body.trim() && <div className="msg-body">{m.body}</div>}
-                    <MessageAttachments items={atts} onOpen={props.onOpenFile} />
+            const attachedPlans = plansByMessageId.get(m.id);
+            let node;
+            if (m.kind === "event") {
+              node = <div className="event">{m.body}</div>;
+            } else {
+              const atts = attachmentsOf(m, props.files);
+              if (isMine(m)) {
+                node = (
+                  <div className="me">
+                    <div className="bubble">
+                      {m.body.trim() && <div className="msg-body">{m.body}</div>}
+                      <MessageAttachments items={atts} onOpen={props.onOpenFile} />
+                    </div>
+                    <div className="meta">{timeOf(m.created_at)}</div>
                   </div>
-                  <div className="meta">{timeOf(m.created_at)}</div>
-                </div>
-              );
+                );
+              } else {
+                node = (
+                  <AgentMessage body={m.body} onOpenFile={props.onOpenPath} meta={<>
+                    <b style={{ color: roleColor(m.role) }}>{m.role ?? m.from}</b>
+                    {m.role && <span>{m.from}</span>}
+                    <span>{timeOf(m.created_at)}</span>
+                  </>}>
+                    <MessageAttachments items={atts} onOpen={props.onOpenFile} />
+                  </AgentMessage>
+                );
+              }
             }
             return (
-              <AgentMessage key={it.key} body={m.body} onOpenFile={props.onOpenPath} meta={<>
-                <b style={{ color: roleColor(m.role) }}>{m.role ?? m.from}</b>
-                {m.role && <span>{m.from}</span>}
-                <span>{timeOf(m.created_at)}</span>
-              </>}>
-                <MessageAttachments items={atts} onOpen={props.onOpenFile} />
-              </AgentMessage>
+              <Fragment key={it.key}>
+                {node}
+                {attachedPlans?.map((plan) => renderTaskBlock(plan, `t${plan.id}`))}
+              </Fragment>
             );
           })}
           {proposed.map((h) => (
@@ -770,6 +1037,47 @@ export default function Chat(props: {
             ))}
           </div>
         )}
+        {suggestOpen && (
+          <div className="suggest-bar" role="listbox" aria-label="Mention a provider">
+            {suggestMatches.map((m, i) => {
+              const labelsText = m.labels?.length ? m.labels.map((l) => l.name).join(", ") : "No labels";
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  className="sug"
+                  role="option"
+                  aria-selected={i === activeSuggestIdx}
+                  onMouseEnter={() => setSuggestIdx(i)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertAutocompleteMention(m.label)}
+                >
+                  <span className={`pdot ${m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
+                  <b>@{m.label}</b>
+                  <span className="muted">
+                    {m.master ? `Master · ${labelsText}` : labelsText}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {!suggestOpen && props.isLabels && props.compact && providers.length > 0 && (
+          <div className="suggest-bar" aria-label="Mention a provider">
+            {providers.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className="sug-chip"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => insertChipMention(m.label)}
+              >
+                <span className={`pdot ${m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
+                @{m.label}
+              </button>
+            ))}
+          </div>
+        )}
         <form onSubmit={(e) => { e.preventDefault(); void send(); }}>
           <input ref={fileInput} type="file" multiple className="sr" tabIndex={-1}
             onChange={(e) => {
@@ -783,16 +1091,54 @@ export default function Chat(props: {
             {Icon.paperclip(18)}
           </button>
           <label htmlFor="msg" className="sr">Message</label>
-          <textarea id="msg" className="field" rows={1} value={text}
-            placeholder={master
-              ? (props.compact ? "Message Master, or @role (paste image or drop files)" : "Message Master, or @role to reach another agent (paste image or drop files)")
-              : (props.compact ? "Message, or @role" : "Message the room, or @role to wake one agent (paste image or drop files)")}
-            onChange={(e) => edit(e.target.value)}
+          <textarea ref={inputRef} id="msg" className="field" rows={1} value={text}
+            placeholder={placeholder}
+            onChange={(e) => {
+              const el = e.currentTarget;
+              edit(el.value);
+              setCursor(el.selectionStart ?? el.value.length);
+              setSuggestIdx(0);
+            }}
+            onSelect={(e) => setCursor(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+            onClick={(e) => setCursor(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+            onKeyUp={(e) => setCursor(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
             onPaste={handlePaste}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} />
+            onKeyDown={(e) => {
+              if (suggestOpen && !e.nativeEvent.isComposing) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setSuggestIdx((activeSuggestIdx + 1) % suggestMatches.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setSuggestIdx((activeSuggestIdx - 1 + suggestMatches.length) % suggestMatches.length);
+                  return;
+                }
+                if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                  e.preventDefault();
+                  insertAutocompleteMention(suggestMatches[activeSuggestIdx].label);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setDismissedStart(mention!.start);
+                  return;
+                }
+              }
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void send();
+              }
+            }} />
           <button className="pri icon-btn" style={{ padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             aria-label="Send" disabled={sending || hasUploading || (!text.trim() && readyFiles.length === 0)}>{Icon.send()}</button>
         </form>
+        {props.isLabels && master && !props.compact && (
+          <div className="composer-hint">
+            Without @, your message goes to {master.label} (Master).
+          </div>
+        )}
       </div>
     </div>
   );

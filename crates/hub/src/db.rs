@@ -1,4 +1,4 @@
-//! Mở SQLite, tạo lược đồ lần đầu và gieo các vai mặc định.
+//! Mở SQLite, tạo lược đồ lần đầu và gieo các vai, nhãn mặc định.
 
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
@@ -31,6 +31,8 @@ const MIGRATE_13: &str = include_str!("../../../db/migrations/013_idle_window.sq
 const MIGRATE_14: &str = include_str!("../../../db/migrations/014_remove_secretary.sql");
 /// Nâng từ v14 lên v15: vai Master.
 const MIGRATE_15: &str = include_str!("../../../db/migrations/015_master_role.sql");
+/// Nâng từ v15 lên v16: luồng phân công theo nhãn và công việc (#63).
+const MIGRATE_16: &str = include_str!("../../../db/migrations/016_labels_tasks.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -57,6 +59,7 @@ fn prepare(conn: Connection) -> Result<Connection> {
         conn.execute_batch(SCHEMA).context("tạo lược đồ")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
+        seed_labels(&conn)?;
     } else if (5..SCHEMA_VERSION).contains(&version) {
         if version <= 5 {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_6};COMMIT;"))
@@ -101,8 +104,13 @@ fn prepare(conn: Connection) -> Result<Connection> {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_15};COMMIT;"))
                 .context("nâng lược đồ lên v15")?;
         }
+        if !has_column(&conn, "rooms", "flow")? {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_16};COMMIT;"))
+                .context("nâng lược đồ lên v16")?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
+        seed_labels(&conn)?;
     } else if version != SCHEMA_VERSION {
         anyhow::bail!(
             "database đang ở lược đồ {version}, bản này cần {SCHEMA_VERSION}; chưa có migration"
@@ -217,6 +225,61 @@ const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
     ),
 ];
 
+struct LabelSeed {
+    name: &'static str,
+    writes_code: i64,
+    instructions: &'static str,
+}
+
+const LABELS: &[LabelSeed] = &[
+    LabelSeed {
+        name: "Planning",
+        writes_code: 0,
+        instructions: "Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu rõ quyết định. Không tự sửa code nếu không có nhãn Code.",
+    },
+    LabelSeed {
+        name: "Code",
+        writes_code: 1,
+        instructions: "Sửa code trong thư mục dự án, chạy kiểm tra liên quan, báo kết quả kèm đường dẫn file, không dán code.",
+    },
+    LabelSeed {
+        name: "Design",
+        writes_code: 0,
+        instructions: "Thiết kế giao diện bằng file HTML tự chứa trong .strix/canvas/<page>/<Tên>.html của thư mục dự án (mỗi thư mục con là một page, mỗi file là một artboard). Không tải script hay font ngoài. Báo kết quả kèm đường dẫn file.",
+    },
+    LabelSeed {
+        name: "Design review",
+        writes_code: 0,
+        instructions: "Đọc thiết kế/giao diện, kiểm tra bố cục, trải nghiệm, tính nhất quán và chỉ ra điểm cần sửa cụ thể. Không sửa code nếu không có nhãn Code.",
+    },
+    LabelSeed {
+        name: "Code review",
+        writes_code: 0,
+        instructions: "Đọc thay đổi code, chỉ ra lỗi và rủi ro cụ thể theo file:dòng. Không sửa code nếu không có nhãn Code. Không thấy vấn đề thì nói ngắn như vậy.",
+    },
+    LabelSeed {
+        name: "Testing",
+        writes_code: 0,
+        instructions: "Viết hoặc chạy test cho phần được giao, báo kết quả ngắn gọn: bao nhiêu test, cái nào hỏng, vì sao.",
+    },
+];
+
+fn seed_labels(conn: &Connection) -> Result<()> {
+    let mut insert = conn.prepare(
+        "INSERT OR IGNORE INTO labels(name, builtin, writes_code, instructions)
+         VALUES (?1, 1, ?2, ?3)",
+    )?;
+    let mut update = conn.prepare(
+        "UPDATE labels SET writes_code = ?2, instructions = ?3
+         WHERE name = ?1 AND builtin = 1",
+    )?;
+    for l in LABELS {
+        insert.execute(params![l.name, l.writes_code, l.instructions])?;
+        update.execute(params![l.name, l.writes_code, l.instructions])?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +291,152 @@ mod tests {
             .query_row("SELECT count(*) FROM roles", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, ROLES.len() as i64);
+    }
+
+    #[test]
+    fn schema_applies_and_seeds_labels() {
+        let conn = open_in_memory().unwrap();
+        let rows: Vec<(String, i64, i64, String)> = conn
+            .prepare("SELECT name, builtin, writes_code, instructions FROM labels ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(
+            rows.iter()
+                .map(|r| r.0.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Planning",
+                "Code",
+                "Design",
+                "Design review",
+                "Code review",
+                "Testing"
+            ]
+        );
+        for (name, builtin, writes_code, instructions) in &rows {
+            assert_eq!(*builtin, 1, "{name} phải là builtin");
+            assert!(!instructions.trim().is_empty(), "{name} thiếu hướng dẫn");
+            assert_eq!(
+                *writes_code,
+                i64::from(name == "Code"),
+                "{name} sai writes_code"
+            );
+        }
+        // Gieo lại nhiều lần không nhân đôi và không đè nhãn tự tạo.
+        conn.execute(
+            "INSERT INTO labels(name, builtin, writes_code, instructions) VALUES ('Custom', 0, 0, 'riêng')",
+            [],
+        )
+        .unwrap();
+        seed_labels(&conn).unwrap();
+        let total: i64 = conn
+            .query_row("SELECT count(*) FROM labels", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 7);
+        let custom: String = conn
+            .query_row(
+                "SELECT instructions FROM labels WHERE name = 'custom'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(custom, "riêng");
+    }
+
+    #[test]
+    fn migrates_v15_database_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v15.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let v15 = SCHEMA
+                .replace("\r\n", "\n")
+                .replace(
+                    "  flow        TEXT NOT NULL DEFAULT 'roles' CHECK (flow IN ('roles','labels')),\n",
+                    "",
+                )
+                .replace("  master_member_id INTEGER,\n", "")
+                .replace(
+                    "  task_id     INTEGER REFERENCES tasks(id) ON DELETE SET NULL,\n",
+                    "",
+                );
+            let cut = v15
+                .find("-- Nhãn công việc cho luồng phân công theo provider")
+                .unwrap();
+            let end = v15.find("-- Không còn dùng (đã bỏ Memo)").unwrap();
+            let v15 = format!("{}{}", &v15[..cut], &v15[end..]);
+            conn.execute_batch(&v15).unwrap();
+            conn.pragma_update(None, "user_version", 15).unwrap();
+            assert!(!has_column(&conn, "rooms", "flow").unwrap());
+            assert!(
+                conn.prepare("SELECT 1 FROM labels").is_err(),
+                "lược đồ v15 giả lập không được có bảng labels"
+            );
+            conn.execute_batch(
+                "INSERT INTO rooms(id, code, name) VALUES (1, 'aaa', 'Phòng cũ');
+                 INSERT INTO members(id, room_id, app, label, session_key, status)
+                   VALUES (1, 1, 'claude_code', 'Claude Code 1', 'sk_1', 'waiting');
+                 INSERT INTO messages(id, room_id, member_id, body)
+                   VALUES (1, 1, 1, 'xin chào');",
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        assert!(has_column(&conn, "rooms", "flow").unwrap());
+        assert!(has_column(&conn, "rooms", "master_member_id").unwrap());
+        assert!(has_column(&conn, "messages", "task_id").unwrap());
+
+        let (name, flow, master): (String, String, Option<i64>) = conn
+            .query_row(
+                "SELECT name, flow, master_member_id FROM rooms WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "Phòng cũ");
+        assert_eq!(flow, "roles");
+        assert_eq!(master, None);
+
+        let member_label: String = conn
+            .query_row("SELECT label FROM members WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(member_label, "Claude Code 1");
+
+        let (body, task_id): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT body, task_id FROM messages WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(body, "xin chào");
+        assert_eq!(task_id, None);
+
+        let label_count: i64 = conn
+            .query_row("SELECT count(*) FROM labels WHERE builtin = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(label_count, 6);
+
+        for t in ["labels", "member_labels", "plans", "tasks", "task_deps"] {
+            conn.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
+        }
+        let fk_errors: i64 = conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(fk_errors, 0);
     }
 
     #[test]
