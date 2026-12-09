@@ -22,6 +22,8 @@ use tauri::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod local_file;
+
 /// Thông tin để gọi Hub: cổng và token.
 struct HubConn {
     port: u16,
@@ -144,6 +146,15 @@ struct SetupInfo {
 }
 
 /// Lệnh và cấu hình để nối Claude Code và Antigravity với Hub (màn Connections).
+/// Đọc một file trên máy để hiển thị trong app (file chip trong Chat). Chỉ đọc, không bao giờ
+/// mở file bằng chương trình của hệ điều hành (xem `local_file`).
+#[tauri::command]
+async fn read_local_file(path: String) -> Result<local_file::LocalFile, String> {
+    tauri::async_runtime::spawn_blocking(move || local_file::read_local_file(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn setup_info() -> Result<SetupInfo, String> {
     let h = hub()?;
@@ -438,7 +449,8 @@ pub fn run() {
             connect_claude_code,
             start_login,
             send_login_input,
-            cancel_login
+            cancel_login,
+            read_local_file
         ])
         .setup(|_app| {
             #[cfg(windows)]

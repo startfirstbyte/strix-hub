@@ -126,6 +126,78 @@ body.resizing iframe { pointer-events: none !important; }
 .them .bubble { background: var(--ground); border-radius: 16px 16px 16px 4px; padding: 8px 14px; }
 .meta { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: baseline; }
 .meta b { font-weight: 600; }
+/* Phản hồi của agent dạng Markdown (#67). min-width: 0 để code, bảng và chip không đẩy
+   khung chat (320–420px khi chia đôi với Canvas) tràn ngang. */
+.them { min-width: 0; }
+.them:has(.reply-card) { width: 80%; max-width: 76ch; }
+.room.split .them:has(.reply-card) { width: 100%; max-width: 100%; }
+.them .meta { flex-wrap: wrap; row-gap: 0; }
+.them .meta > * { white-space: nowrap; }
+.msg-actions { margin-left: auto; display: inline-flex; gap: 2px; opacity: .7; }
+.them:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
+.mini-act {
+  border: 1px solid transparent; background: none; color: var(--muted); border-radius: 6px;
+  padding: 2px 7px; font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+}
+.mini-act:hover { background: var(--sunk); color: var(--ink); border-color: var(--line); }
+.mini-act[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); }
+.them .bubble.reply-card { min-width: 0; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+.reply-raw { font-size: 13.5px; line-height: 1.6; }
+.status-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.status-row.has-body { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.badge-status {
+  flex: none; display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase; padding: 2px 9px; border-radius: 999px; margin-top: 2px;
+}
+.st-done { background: var(--accent-soft); color: var(--accent); }
+.st-ask { background: var(--warn-bg); color: var(--warn); }
+.st-blocked { background: color-mix(in srgb, var(--err) 15%, var(--ground)); color: var(--err); }
+.st-plan { background: color-mix(in srgb, var(--test) 15%, var(--ground)); color: var(--test); }
+.st-wip { background: color-mix(in srgb, var(--rev) 15%, var(--ground)); color: var(--rev); }
+.lead { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.md-reply { display: flex; flex-direction: column; gap: 10px; line-height: 1.65; min-width: 0; overflow-wrap: anywhere; }
+.md-reply p, .md-reply ul, .md-reply ol, .md-reply blockquote, .md-reply hr { margin: 0; }
+.md-reply ul, .md-reply ol { padding-left: 24px; display: flex; flex-direction: column; gap: 4px; }
+.md-reply li > ul, .md-reply li > ol { margin-top: 4px; }
+.md-reply li > p + p { margin-top: 6px; }
+.md-reply li.task { list-style: none; margin-left: -20px; }
+.md-reply li.task input { margin: 0 6px 0 0; vertical-align: -1px; }
+.md-reply .md-h { margin: 4px 0 0; font-weight: 600; line-height: 1.35; }
+.md-reply h1.md-h { font-size: 18px; }
+.md-reply h2.md-h { font-size: 16.5px; }
+.md-reply h3.md-h, .md-reply h4.md-h, .md-reply h5.md-h, .md-reply h6.md-h { font-size: 15px; }
+.md-reply blockquote { border-left: 3px solid var(--line); padding: 2px 0 2px 12px; color: var(--ink-2); display: flex; flex-direction: column; gap: 6px; }
+.md-reply hr { border: 0; border-top: 1px solid var(--line); }
+.md-reply strong { font-weight: 600; }
+.md-html { color: var(--ink-2); }
+.md-table { overflow-x: auto; max-width: 100%; }
+.md-table table { border-collapse: collapse; font-size: 14px; }
+.md-table th, .md-table td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top; }
+.md-table th { background: var(--sunk); font-weight: 600; }
+.inline-code {
+  font-size: 13px; background: var(--sunk); border: 1px solid var(--line); padding: 0 5px; border-radius: 6px;
+  overflow-wrap: anywhere; box-decoration-break: clone; -webkit-box-decoration-break: clone;
+}
+.code-block { border: 1px solid var(--line); border-radius: 10px; background: var(--sunk); min-width: 0; overflow: hidden; }
+.cb-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 2px 12px; border-bottom: 1px solid var(--line); }
+.cb-lang { font-size: 12px; color: var(--muted); }
+.code-block pre { padding: 10px 12px; overflow-x: auto; white-space: pre; word-break: normal; font-size: 13px; line-height: 1.55; }
+.md-link {
+  border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px; text-align: left; overflow-wrap: anywhere;
+}
+.file-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; vertical-align: bottom;
+  font: 12.5px/1.5 "JetBrains Mono", ui-monospace, monospace; color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--ground)); border: 1px solid var(--line);
+  padding: 0 7px 0 5px; border-radius: 7px; cursor: pointer;
+}
+.file-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
+.file-chip.off { cursor: default; color: var(--ink-2); }
+.file-chip.off:hover { border-color: var(--line); background: color-mix(in srgb, var(--accent-soft) 45%, var(--ground)); }
+.file-chip svg { flex: none; }
+.fc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip .ln { flex: none; color: var(--muted); font-size: 11.5px; }
 .event { text-align: center; font-size: 14px; color: var(--muted); }
 .strip { background: var(--warn-bg); border-radius: 10px; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; max-width: 68ch; }
 /* Tiến độ lượt của agent: thẻ bước + dòng công cụ. position: relative để .sr không nhảy ra ngoài khung cuộn. */
@@ -284,3 +356,8 @@ body.resizing iframe { pointer-events: none !important; }
 .viewer-img { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 8px; }
 .snippet { background: var(--sunk); border-radius: 8px; padding: 10px 12px; position: relative; }
 .page { padding: 32px; max-width: 860px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }
+/* Xem file từ file chip: đánh số dòng, tô sáng khoảng dòng agent nhắc tới (#67). */
+.fv-lines { font-size: 13px; line-height: 1.55; }
+.fv-line { display: block; padding-right: 8px; }
+.fv-line.hit { background: var(--accent-soft); }
+.fv-no { display: inline-block; min-width: 4ch; margin-right: 12px; text-align: right; color: var(--muted); user-select: none; }
