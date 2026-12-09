@@ -7,15 +7,19 @@
 //! CSP `sandbox` của Hub, để HTML do agent viết không chạy chung origin với app.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
 use base64::Engine;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::http::{Response, StatusCode};
+use tauri::{
+    Emitter,
+    http::{Response, StatusCode},
+};
 use tokio_util::sync::CancellationToken;
 
 /// Thông tin để gọi Hub: cổng và token.
@@ -165,47 +169,101 @@ async fn connect_claude_code() -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Người dùng bấm Sign in ở màn Connections: mở một cửa sổ terminal hiện hẳn ra
-/// chạy CLI của provider để đăng nhập (gõ `/login` nếu là Claude Code).
+static LOGIN_SESSIONS: OnceLock<Mutex<HashMap<String, Arc<strix::login::LoginSession>>>> =
+    OnceLock::new();
+
+fn login_sessions() -> &'static Mutex<HashMap<String, Arc<strix::login::LoginSession>>> {
+    LOGIN_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Gỡ phiên `id` của `key` khỏi bảng nếu đúng là phiên đó. Giá trị bị gỡ được trả
+/// ra để bên gọi thả (Drop → cancel) SAU khi đã nhả khoá, tránh deadlock vì
+/// callback sự kiện cũng khoá bảng này.
+fn take_login_if(key: &str, id: u64) -> Option<Arc<strix::login::LoginSession>> {
+    let mut map = login_sessions().lock().ok()?;
+    if map.get(key).is_some_and(|s| s.id() == id) {
+        map.remove(key)
+    } else {
+        None
+    }
+}
+
+/// Người dùng bấm Sign in / Reconnect ở màn Connections: chạy CLI của provider
+/// qua ConPTY / pseudo-terminal ngay trong ứng dụng và phát sự kiện `login-event`.
+/// `session` do giao diện sinh để khớp các sự kiện đến trước khi lệnh này trả về.
+/// Không bao giờ gọi `strix::login::start_login` hay `cancel()` khi đang giữ khoá bảng.
 #[tauri::command]
-async fn open_login(provider: String) -> Result<(), String> {
-    let provider = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
-    let program = strix::agents::find_cli(provider).ok_or_else(|| match provider {
-        strix::agents::Provider::Claude => {
-            "không tìm thấy lệnh claude; hãy cài Claude Code rồi thử lại"
-        }
-        strix::agents::Provider::Antigravity => {
-            "không tìm thấy lệnh agy; hãy cài Antigravity CLI rồi thử lại"
-        }
-    })?;
+async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> Result<(), String> {
+    let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
+    let key = prov.app().to_string();
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/c", "start", "Strix sign-in"])
-            .arg(&program)
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW cho cmd trung gian
-            .spawn()
-            .map_err(|e| format!("không mở được cửa sổ đăng nhập: {e}"))?;
-        return Ok(());
+    // Huỷ phiên cũ của provider này: gỡ khỏi bảng trong khoá, huỷ ngoài khoá
+    // (cancel phát Done đồng bộ → callback khoá lại bảng).
+    let prev = login_sessions().lock().ok().and_then(|mut m| m.remove(&key));
+    if let Some(prev) = prev {
+        prev.cancel();
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .args(["-a", "Terminal"])
-            .arg(&program)
-            .spawn()
-            .map_err(|e| format!("không mở được Terminal: {e}"))?;
-        return Ok(());
-    }
+    let app_handle = app.clone();
+    let cb_key = key.clone();
+    let login = Arc::new(
+        strix::login::start_login(prov, session, move |ev| {
+            let done = matches!(ev, strix::login::LoginEvent::Done { .. });
+            let _ = app_handle.emit("login-event", &ev);
+            if done {
+                // Chỉ gỡ đúng phiên này; thả ngoài khoá.
+                drop(take_login_if(&cb_key, session));
+            }
+        })
+        .map_err(|e| format!("{e:#}"))?,
+    );
 
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = program;
-        Err("chưa hỗ trợ mở terminal tự động trên hệ điều hành này; hãy mở terminal và chạy CLI để đăng nhập".into())
+    // Hai lần Sign in chồng nhau có thể để lại phiên khác trong bảng: huỷ ngoài khoá.
+    let replaced = login_sessions()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.insert(key.clone(), login));
+    if let Some(prev) = replaced {
+        prev.cancel();
     }
+    // Done có thể đã chạy trước khi insert: lúc đó callback không thấy gì để gỡ.
+    let finished = login_sessions()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&key).map(|s| s.id() == session && s.is_finished()))
+        .unwrap_or(false);
+    if finished {
+        drop(take_login_if(&key, session));
+    }
+    Ok(())
+}
+
+/// Gửi phím/dữ liệu người dùng nhập vào phiên đăng nhập PTY đang chạy.
+#[tauri::command]
+async fn send_login_input(provider: String, input: String) -> Result<(), String> {
+    let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
+    let key = prov.app().to_string();
+    let session = {
+        let map = login_sessions()
+            .lock()
+            .map_err(|_| "không khoá được phiên đăng nhập".to_string())?;
+        map.get(&key)
+            .cloned()
+            .ok_or_else(|| "không có phiên đăng nhập nào đang chạy".to_string())?
+    };
+    session.send_input(&input).map_err(|e| format!("{e:#}"))
+}
+
+/// Huỷ phiên đăng nhập PTY đang chạy cho `provider`.
+#[tauri::command]
+async fn cancel_login(provider: String) -> Result<(), String> {
+    let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
+    let key = prov.app().to_string();
+    let prev = login_sessions().lock().ok().and_then(|mut m| m.remove(&key));
+    if let Some(session) = prev {
+        session.cancel();
+    }
+    Ok(())
 }
 
 /// Chạy Hub trong luồng riêng. Nếu cổng đã có Hub khác (ví dụ `strix serve`
@@ -341,7 +399,9 @@ pub fn run() {
             api_file,
             setup_info,
             connect_claude_code,
-            open_login
+            start_login,
+            send_login_input,
+            cancel_login
         ])
         .setup(|_app| {
             #[cfg(windows)]
@@ -354,6 +414,15 @@ pub fn run() {
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
             stop.cancel();
+            // Rút hết phiên ra khỏi bảng rồi mới thả (Drop → cancel → callback
+            // khoá bảng) để không deadlock.
+            let sessions: Vec<_> = login_sessions()
+                .lock()
+                .map(|mut m| m.drain().map(|(_, v)| v).collect())
+                .unwrap_or_default();
+            for session in sessions {
+                session.cancel();
+            }
         }
     });
 }

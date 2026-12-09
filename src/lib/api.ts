@@ -67,6 +67,12 @@ export interface MemoryPause {
 
 export type Provider = "claude" | "antigravity";
 
+export type LoginEvent =
+  | { kind: "output"; provider: Provider; session: number; text: string }
+  | { kind: "url"; provider: Provider; session: number; url: string }
+  | { kind: "needs_input"; provider: Provider; session: number }
+  | { kind: "done"; provider: Provider; session: number; success: boolean; message: string | null };
+
 export interface CliInfo {
   provider: Provider;
   path: string | null;
@@ -309,8 +315,14 @@ export const hub = {
   setup: () => invoke<SetupInfo>("setup_info"),
   /** Chạy `claude mcp add` (người dùng bấm nút); lệnh Tauri riêng, không qua `/api`. */
   connectClaudeCode: () => invoke<void>("connect_claude_code"),
-  /** Mở cửa sổ terminal chạy CLI của provider để người dùng đăng nhập. */
-  openLogin: (provider: Provider) => invoke<void>("open_login", { provider }),
+  /** Chạy CLI của provider qua ConPTY/PTY ngay trong ứng dụng để đăng nhập. */
+  startLogin: (provider: Provider, session: number) =>
+    invoke<void>("start_login", { provider, session }),
+  /** Gửi phím/văn bản vào phiên đăng nhập PTY đang chạy. */
+  sendLoginInput: (provider: Provider, input: string) =>
+    invoke<void>("send_login_input", { provider, input }),
+  /** Huỷ phiên đăng nhập PTY đang chạy. */
+  cancelLogin: (provider: Provider) => invoke<void>("cancel_login", { provider }),
   providers: (refresh = false) => call<CliInfo[]>("GET", refresh ? "/providers?refresh=1" : "/providers"),
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
