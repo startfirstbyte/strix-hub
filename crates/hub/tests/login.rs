@@ -227,3 +227,50 @@ fn silent_cli_emits_needs_input_after_timer() {
         }
     }
 }
+
+#[test]
+fn reconnect_ignores_startup_logged_in_as() {
+    let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=s2";
+    let body = format!(
+        r#"echo "Logged in as old@example.com"
+echo "? for shortcuts"
+read line
+if [ "$line" = "/login" ]; then
+  printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
+fi
+sleep 0.2
+echo "Logged in as new@example.com"
+sleep 30"#
+    );
+    let (_d, _s, rx) = start(Provider::Claude, &body, opts());
+    let evs = collect_until_done(&rx, Duration::from_secs(10));
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, LoginEvent::Url { url: u, .. } if u == url)),
+        "phải đợi /login và phát Url trước khi Done: {evs:?}"
+    );
+    assert_eq!(done_of(&evs), (true, None));
+}
+
+#[test]
+fn auth_error_while_running_emits_needs_input_instead_of_killing() {
+    let (_d, session, rx) = start(
+        Provider::Antigravity,
+        "echo 'Authentication failed, enter code again:'\nread code\necho 'Login successful'\nsleep 30",
+        opts(),
+    );
+    let start = Instant::now();
+    loop {
+        let left = Duration::from_secs(5)
+            .checked_sub(start.elapsed())
+            .expect("không có NeedsInput");
+        match rx.recv_timeout(left).expect("không có NeedsInput") {
+            LoginEvent::NeedsInput { .. } => break,
+            LoginEvent::Done { .. } => panic!("không được kill ngay khi CLI còn chờ nhập lại"),
+            _ => {}
+        }
+    }
+    session.send_input("123456\r").unwrap();
+    let evs = collect_until_done(&rx, Duration::from_secs(5));
+    assert_eq!(done_of(&evs), (true, None));
+}
