@@ -1,7 +1,10 @@
 //! API quản lý cho người dùng (giao diện Tauri sẽ gọi qua lệnh nội bộ; tạm thời
 //! dùng qua HTTP và lệnh `strix` trong terminal).
 
-use std::sync::Arc;
+use std::sync::{
+    Arc, LazyLock, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 use axum::{
     Json, Router,
@@ -22,6 +25,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}", get(room))
         .route("/rooms/{code}/messages", get(messages).post(say))
         .route("/rooms/{code}/writer", post(set_writer))
+        .route("/rooms/{code}/master", post(set_master))
+        .route("/rooms/{code}/tasks", get(room_tasks))
+        .route("/tasks/{id}", post(task_action))
         .route("/rooms/{code}/pin", post(set_pinned))
         .route("/rooms/{code}/env", get(env))
         .route("/rooms/{code}/env/refresh", post(refresh_env))
@@ -39,12 +45,15 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}/canvas/{page}/{file}", get(canvas_file))
         .route("/rooms/{code}/agents", post(launch_agent))
         .route("/providers", get(providers))
+        .route("/labels", get(list_labels).post(create_label))
+        .route("/room-defaults", get(room_defaults))
         .route("/roles", get(roles).post(create_role))
         .route("/roles/library", get(role_library).post(add_library_role))
         .route("/roles/{id}", post(update_role))
         .route("/members/{id}/restart", post(restart_agent))
         .route("/members/{id}/resume", post(resume_agent))
         .route("/members/{id}/role", post(assign_role))
+        .route("/members/{id}/labels", post(update_member_labels))
         .route("/members/{id}/remove", post(remove_member))
         .route("/members/{id}/replace", post(replace_member))
         .route("/handoffs/{id}", post(decide_handoff))
@@ -90,7 +99,19 @@ fn review() -> String {
     "review".into()
 }
 
-async fn create_room(State(h): State<Arc<Hub>>, Json(r): Json<NewRoom>) -> ApiResult {
+async fn create_room(State(h): State<Arc<Hub>>, Json(v): Json<serde_json::Value>) -> ApiResult {
+    if let Some(providers_val) = v.get("providers").filter(|p| !p.is_null()) {
+        let folder = v
+            .get("folder")
+            .and_then(|f| f.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("phòng dùng nhãn cần thư mục dự án"))?;
+        let providers: Vec<crate::hub::NewRoomProvider> =
+            serde_json::from_value(providers_val.clone())?;
+        return Ok(Json(json!(h.create_labels_room(folder, &providers)?)));
+    }
+    let r: NewRoom = serde_json::from_value(v)?;
     Ok(Json(json!(h.create_room(
         &r.name,
         &r.goal,
@@ -412,11 +433,35 @@ struct LaunchAgent {
     effort: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct LaunchLabelsAgent {
+    provider: String,
+    #[serde(default)]
+    label_ids: Vec<i64>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
 async fn launch_agent(
     State(h): State<Arc<Hub>>,
     Path(code): Path<String>,
-    Json(a): Json<LaunchAgent>,
+    Json(v): Json<serde_json::Value>,
 ) -> ApiResult {
+    if v.get("label_ids").is_some_and(|l| !l.is_null())
+        || v.get("role").is_none_or(serde_json::Value::is_null)
+    {
+        let a: LaunchLabelsAgent = serde_json::from_value(v)?;
+        let p = crate::agents::Provider::parse(&a.provider)?;
+        let id = h.launch_labels_agent(
+            &code,
+            p,
+            &a.label_ids,
+            a.model.as_deref(),
+            a.effort.as_deref(),
+        )?;
+        return Ok(Json(json!({"id": id})));
+    }
+    let a: LaunchAgent = serde_json::from_value(v)?;
     let p = crate::agents::Provider::parse(&a.provider)?;
     let id = h.launch_agent(&code, p, &a.role, a.model.as_deref(), a.effort.as_deref())?;
     Ok(Json(json!({"id": id})))
@@ -427,12 +472,252 @@ async fn launch_agent(
 /// tự mở tiến trình cập nhật nền, và tiến trình đó tạo cửa sổ nháy trên Windows.
 const PROVIDERS_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Một CLI đã đọc: (lúc đọc, đường dẫn đã chạy, kết quả). Khóa theo đường dẫn nên đổi
-/// `STRIX_CLAUDE_CMD` / `STRIX_AGY_CMD` thì không dùng nhầm kết quả cũ.
-type CachedCli = Option<(std::time::Instant, String, serde_json::Value)>;
+struct CachedEntry {
+    at: std::time::Instant,
+    path: String,
+    info: crate::agents::CliInfo,
+}
 
-/// Hai ô: Claude, Antigravity. Khóa chỉ giữ lúc đọc/ghi, không giữ lúc chạy lệnh.
-static PROVIDERS_CACHE: std::sync::Mutex<[CachedCli; 2]> = std::sync::Mutex::new([None, None]);
+struct InFlightEntry {
+    id: u64,
+    path: Option<String>,
+    rx: tokio::sync::watch::Receiver<Option<crate::agents::CliInfo>>,
+}
+
+#[derive(Default)]
+struct ProviderSlot {
+    cached: Option<CachedEntry>,
+    in_flight: Option<InFlightEntry>,
+}
+
+/// Dọn `in_flight` nếu task thăm dò bị hủy hoặc panic trước khi hoàn tất,
+/// tránh làm mọi request tiếp theo bị kẹt hoặc chờ nhầm kênh đã đóng.
+struct InFlightGuard {
+    slot: Arc<Mutex<ProviderSlot>>,
+    id: u64,
+    tx: tokio::sync::watch::Sender<Option<crate::agents::CliInfo>>,
+    completed: bool,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.in_flight.as_ref().is_some_and(|f| f.id == self.id) {
+                slot.in_flight = None;
+            }
+        }
+    }
+}
+
+pub(crate) struct ProviderCache {
+    slots: [Arc<Mutex<ProviderSlot>>; 2],
+    next_flight_id: AtomicU64,
+}
+
+impl Default for ProviderCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+static PROVIDERS_CACHE: LazyLock<ProviderCache> = LazyLock::new(ProviderCache::new);
+
+async fn wait_in_flight(
+    rx: &mut tokio::sync::watch::Receiver<Option<crate::agents::CliInfo>>,
+) -> Option<crate::agents::CliInfo> {
+    loop {
+        if let Some(info) = rx.borrow_and_update().clone() {
+            return Some(info);
+        }
+        if rx.changed().await.is_err() {
+            return rx.borrow().clone();
+        }
+    }
+}
+
+impl ProviderCache {
+    pub fn new() -> Self {
+        Self {
+            slots: [
+                Arc::new(Mutex::new(ProviderSlot::default())),
+                Arc::new(Mutex::new(ProviderSlot::default())),
+            ],
+            next_flight_id: AtomicU64::new(1),
+        }
+    }
+
+    fn slot(&self, p: crate::agents::Provider) -> &Arc<Mutex<ProviderSlot>> {
+        match p {
+            crate::agents::Provider::Claude => &self.slots[0],
+            crate::agents::Provider::Antigravity => &self.slots[1],
+        }
+    }
+
+    pub async fn provider_info(
+        &self,
+        p: crate::agents::Provider,
+        refresh: bool,
+    ) -> crate::agents::CliInfo {
+        self.provider_info_with(
+            p,
+            refresh,
+            PROVIDERS_TTL,
+            |provider| crate::agents::find_cli(provider).map(|path| path.display().to_string()),
+            |provider, path| async move {
+                crate::agents::probe_cli_at(provider, path.map(std::path::PathBuf::from)).await
+            },
+            |path| async move { crate::agents::claude_auth(Some(path)).await },
+        )
+        .await
+    }
+
+    pub async fn provider_info_with<F, P, PFut, A, AFut>(
+        &self,
+        p: crate::agents::Provider,
+        refresh: bool,
+        ttl: std::time::Duration,
+        mut find_path: F,
+        mut probe: P,
+        mut check_auth: A,
+    ) -> crate::agents::CliInfo
+    where
+        F: FnMut(crate::agents::Provider) -> Option<String>,
+        P: FnMut(crate::agents::Provider, Option<String>) -> PFut,
+        PFut: std::future::Future<Output = crate::agents::CliProbe> + Send + 'static,
+        A: FnMut(std::path::PathBuf) -> AFut,
+        AFut: std::future::Future<Output = Option<crate::agents::AuthStatus>>,
+    {
+        use crate::agents::{CliProbe, Provider};
+
+        let slot = self.slot(p);
+        loop {
+            let path = find_path(p);
+
+            // 1. Khi không ép làm mới và tìm thấy CLI, kiểm tra cache cùng `path` còn hạn.
+            if !refresh && let Some(ref current_path) = path {
+                let hit = {
+                    let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .cached
+                        .as_ref()
+                        .filter(|c| &c.path == current_path && c.at.elapsed() < ttl)
+                        .map(|c| c.info.clone())
+                };
+                if let Some(mut info) = hit {
+                    // Trạng thái đăng nhập không lấy từ cache: người dùng có thể vừa đăng nhập/
+                    // đăng xuất ngoài app. Chỉ chạy `claude auth status`, không chạy lại `agy` (tránh cửa sổ nháy).
+                    if p == Provider::Claude {
+                        let auth = check_auth(std::path::PathBuf::from(current_path)).await;
+                        info.logged_in = auth.as_ref().map(|a| a.logged_in);
+                        info.login_expires_at = auth.and_then(|a| a.expires_at);
+                    }
+                    return info;
+                }
+            }
+
+            // 2. Cache miss hoặc `refresh=1`: ghép các yêu cầu đồng thời cùng `path` vào một probe duy nhất.
+            enum Action {
+                Wait(tokio::sync::watch::Receiver<Option<crate::agents::CliInfo>>),
+                Lead {
+                    flight_id: u64,
+                    tx: tokio::sync::watch::Sender<Option<crate::agents::CliInfo>>,
+                },
+            }
+
+            let action = {
+                let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(ref existing) = guard.in_flight
+                    && existing.path == path
+                {
+                    Action::Wait(existing.rx.clone())
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    let flight_id = self.next_flight_id.fetch_add(1, Ordering::Relaxed);
+                    guard.in_flight = Some(InFlightEntry {
+                        id: flight_id,
+                        path: path.clone(),
+                        rx,
+                    });
+                    Action::Lead { flight_id, tx }
+                }
+            };
+
+            match action {
+                Action::Wait(mut rx) => {
+                    if let Some(info) = wait_in_flight(&mut rx).await {
+                        return info;
+                    }
+                    // Lượt dẫn đầu bị panic hoặc hủy trước khi gửi kết quả: quay lại vòng lặp.
+                    continue;
+                }
+                Action::Lead { flight_id, tx } => {
+                    let fut = probe(p, path.clone());
+                    let slot_arc = Arc::clone(slot);
+                    let expected_path = path.clone();
+                    let handle = tokio::spawn(async move {
+                        let mut in_flight_guard = InFlightGuard {
+                            slot: Arc::clone(&slot_arc),
+                            id: flight_id,
+                            tx,
+                            completed: false,
+                        };
+                        let probe_res = fut.await;
+                        let info = {
+                            let mut guard = slot_arc.lock().unwrap_or_else(|e| e.into_inner());
+                            let is_current = guard
+                                .in_flight
+                                .as_ref()
+                                .is_some_and(|f| f.id == flight_id);
+                            let info = match &probe_res {
+                                CliProbe::Ready(info) => {
+                                    if is_current
+                                        && let Some(ref probed_path) = info.path
+                                        && expected_path.as_deref() == Some(probed_path.as_str())
+                                    {
+                                        guard.cached = Some(CachedEntry {
+                                            at: std::time::Instant::now(),
+                                            path: probed_path.clone(),
+                                            info: info.clone(),
+                                        });
+                                    }
+                                    info.clone()
+                                }
+                                CliProbe::NotFound(info) | CliProbe::Failed(info) => {
+                                    if is_current
+                                        && (refresh
+                                            || expected_path.is_none()
+                                            || guard.cached.as_ref().is_some_and(|c| {
+                                                Some(c.path.as_str()) == expected_path.as_deref()
+                                            }))
+                                    {
+                                        guard.cached = None;
+                                    }
+                                    info.clone()
+                                }
+                            };
+                            if is_current {
+                                guard.in_flight = None;
+                            }
+                            info
+                        };
+                        let _ = in_flight_guard.tx.send(Some(info.clone()));
+                        in_flight_guard.completed = true;
+                        info
+                    });
+
+                    match handle.await {
+                        Ok(info) => return info,
+                        Err(err) if err.is_panic() => {
+                            std::panic::resume_unwind(err.into_panic());
+                        }
+                        Err(_) => continue,
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct ProvidersQuery {
@@ -441,46 +726,13 @@ struct ProvidersQuery {
     refresh: u8,
 }
 
-/// Thông tin một CLI, dùng cache nếu còn mới. CLI chưa cài thì không có lệnh nào để chạy nên
-/// tìm lại luôn (cài xong thấy ngay); đọc phiên bản hỏng thì không cache.
-async fn provider_info(slot: usize, p: crate::agents::Provider, refresh: bool) -> serde_json::Value {
-    let path = crate::agents::find_cli(p).map(|p| p.display().to_string());
-    if !refresh && let Some(path) = &path {
-        let hit = {
-            let cache = PROVIDERS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            match &cache[slot] {
-                Some((at, key, v)) if key == path && at.elapsed() < PROVIDERS_TTL => Some(v.clone()),
-                _ => None,
-            }
-        };
-        if let Some(mut v) = hit {
-            // Trạng thái đăng nhập không lấy từ cache: người dùng có thể vừa đăng nhập/đăng xuất
-            // ngoài app. Chỉ chạy `claude auth status`, không chạy lại `agy` (tránh cửa sổ nháy).
-            if p == crate::agents::Provider::Claude {
-                let auth = crate::agents::claude_auth(Some(std::path::PathBuf::from(path))).await;
-                v["logged_in"] = json!(auth.as_ref().map(|a| a.logged_in));
-                v["login_expires_at"] = json!(auth.and_then(|a| a.expires_at));
-            }
-            return v;
-        }
-    }
-    let v = json!(crate::agents::cli_info(p).await);
-    if let Some(path) = path
-        && !v["version"].is_null()
-    {
-        let mut cache = PROVIDERS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        cache[slot] = Some((std::time::Instant::now(), path, v.clone()));
-    }
-    v
-}
-
 /// CLI của Claude và Antigravity trên máy: đường dẫn, phiên bản, model gợi ý.
 async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
     use crate::agents::Provider;
     let refresh = q.refresh != 0;
     let (c, a) = tokio::join!(
-        provider_info(0, Provider::Claude, refresh),
-        provider_info(1, Provider::Antigravity, refresh)
+        PROVIDERS_CACHE.provider_info(Provider::Claude, refresh),
+        PROVIDERS_CACHE.provider_info(Provider::Antigravity, refresh),
     );
     Ok(Json(json!([c, a])))
 }
@@ -530,6 +782,86 @@ async fn update_role(
 
 async fn restart_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     h.restart_agent(id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn list_labels(State(h): State<Arc<Hub>>) -> ApiResult {
+    Ok(Json(json!(h.list_labels()?)))
+}
+
+#[derive(Deserialize)]
+struct NewLabel {
+    name: String,
+}
+
+async fn create_label(State(h): State<Arc<Hub>>, Json(body): Json<NewLabel>) -> ApiResult {
+    Ok(Json(json!(h.create_label(&body.name)?)))
+}
+
+async fn room_defaults(State(h): State<Arc<Hub>>) -> ApiResult {
+    Ok(Json(json!(h.room_defaults()?)))
+}
+
+fn deserialize_double_option<'de, T, D>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(de).map(Some)
+}
+
+#[derive(Deserialize)]
+struct UpdateMemberLabels {
+    label_ids: Vec<i64>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    effort: Option<Option<String>>,
+}
+
+async fn update_member_labels(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(body): Json<UpdateMemberLabels>,
+) -> ApiResult {
+    h.update_member_labels(
+        id,
+        &body.label_ids,
+        body.model.as_ref().map(|o| o.as_deref()),
+        body.effort.as_ref().map(|o| o.as_deref()),
+    )?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct SetMaster {
+    member_id: i64,
+}
+
+async fn set_master(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(body): Json<SetMaster>,
+) -> ApiResult {
+    h.set_master(&code, body.member_id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn room_tasks(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(json!(h.room_tasks(&code)?)))
+}
+
+#[derive(Deserialize)]
+struct TaskAction {
+    action: String,
+}
+
+async fn task_action(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(body): Json<TaskAction>,
+) -> ApiResult {
+    h.task_action(id, &body.action)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -660,6 +992,1379 @@ mod tests {
             content_disposition("báo \"cáo\".txt"),
             "inline; filename=\"b_o _c_o_.txt\"; filename*=UTF-8''b%C3%A1o%20%22c%C3%A1o%22.txt"
         );
+    }
+
+    fn make_cli_info(
+        p: crate::agents::Provider,
+        path: Option<&str>,
+        version: Option<&str>,
+        logged_in: Option<bool>,
+        login_expires_at: Option<&str>,
+    ) -> crate::agents::CliInfo {
+        crate::agents::CliInfo {
+            provider: p,
+            path: path.map(String::from),
+            version: version.map(String::from),
+            models: crate::agents::default_models(p)
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            logged_in,
+            login_expires_at: login_expires_at.map(String::from),
+        }
+    }
+
+    #[tokio::test]
+    async fn caches_ready_provider_independently_from_not_found_provider() {
+        use std::sync::atomic::AtomicUsize;
+        use crate::agents::{CliProbe, Provider};
+
+        let cache = ProviderCache::new();
+        let claude_probes = Arc::new(AtomicUsize::new(0));
+        let agy_probes = Arc::new(AtomicUsize::new(0));
+        let ttl = std::time::Duration::from_secs(60);
+
+        let run = |p: Provider, claude_n: &Arc<AtomicUsize>, agy_n: &Arc<AtomicUsize>| {
+            let claude_n = Arc::clone(claude_n);
+            let agy_n = Arc::clone(agy_n);
+            cache.provider_info_with(
+                p,
+                false,
+                ttl,
+                |prov| match prov {
+                    Provider::Claude => Some("/a/claude".into()),
+                    Provider::Antigravity => None,
+                },
+                move |prov, path| {
+                    let claude_n = Arc::clone(&claude_n);
+                    let agy_n = Arc::clone(&agy_n);
+                    async move {
+                        match prov {
+                            Provider::Claude => {
+                                claude_n.fetch_add(1, Ordering::SeqCst);
+                                CliProbe::Ready(make_cli_info(
+                                    prov,
+                                    path.as_deref(),
+                                    Some("1.0.0"),
+                                    Some(true),
+                                    None,
+                                ))
+                            }
+                            Provider::Antigravity => {
+                                agy_n.fetch_add(1, Ordering::SeqCst);
+                                CliProbe::NotFound(make_cli_info(prov, None, None, None, None))
+                            }
+                        }
+                    }
+                },
+                |_| async {
+                    Some(crate::agents::AuthStatus {
+                        logged_in: true,
+                        expires_at: None,
+                    })
+                },
+            )
+        };
+
+        let c1 = run(Provider::Claude, &claude_probes, &agy_probes).await;
+        let a1 = run(Provider::Antigravity, &claude_probes, &agy_probes).await;
+        assert_eq!(c1.version.as_deref(), Some("1.0.0"));
+        assert_eq!(a1.path, None);
+        assert_eq!(claude_probes.load(Ordering::SeqCst), 1);
+        assert_eq!(agy_probes.load(Ordering::SeqCst), 1);
+
+        // Lần gọi thứ 2: Claude hit cache, Antigravity chưa cài vẫn thăm dò lại.
+        let c2 = run(Provider::Claude, &claude_probes, &agy_probes).await;
+        let a2 = run(Provider::Antigravity, &claude_probes, &agy_probes).await;
+        assert_eq!(c2.version.as_deref(), Some("1.0.0"));
+        assert_eq!(a2.path, None);
+        assert_eq!(claude_probes.load(Ordering::SeqCst), 1);
+        assert_eq!(agy_probes.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn does_not_cache_not_found_or_failed_probes() {
+        use std::sync::atomic::AtomicUsize;
+        use crate::agents::{CliProbe, Provider};
+
+        let cache = ProviderCache::new();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let ttl = std::time::Duration::from_secs(60);
+
+        for attempt in 1..=3 {
+            let probes_ref = Arc::clone(&probes);
+            let info = cache
+                .provider_info_with(
+                    Provider::Antigravity,
+                    false,
+                    ttl,
+                    |_| Some("/bin/agy".into()),
+                    move |prov, path| {
+                        let probes_ref = Arc::clone(&probes_ref);
+                        async move {
+                            let n = probes_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                            if n < 3 {
+                                CliProbe::Failed(make_cli_info(
+                                    prov,
+                                    path.as_deref(),
+                                    None,
+                                    None,
+                                    None,
+                                ))
+                            } else {
+                                CliProbe::Ready(make_cli_info(
+                                    prov,
+                                    path.as_deref(),
+                                    Some("2.0.0"),
+                                    None,
+                                    None,
+                                ))
+                            }
+                        }
+                    },
+                    |_| async { None },
+                )
+                .await;
+            if attempt < 3 {
+                assert_eq!(info.version, None);
+            } else {
+                assert_eq!(info.version.as_deref(), Some("2.0.0"));
+            }
+            assert_eq!(probes.load(Ordering::SeqCst), attempt);
+        }
+
+        // Lần 4 sau khi đã Ready: hit cache, không probe lại.
+        let probes_ref = Arc::clone(&probes);
+        let cached = cache
+            .provider_info_with(
+                Provider::Antigravity,
+                false,
+                ttl,
+                |_| Some("/bin/agy".into()),
+                move |prov, path| {
+                    let probes_ref = Arc::clone(&probes_ref);
+                    async move {
+                        probes_ref.fetch_add(1, Ordering::SeqCst);
+                        CliProbe::Ready(make_cli_info(prov, path.as_deref(), Some("9.9.9"), None, None))
+                    }
+                },
+                |_| async { None },
+            )
+            .await;
+        assert_eq!(cached.version.as_deref(), Some("2.0.0"));
+        assert_eq!(probes.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn changing_cli_path_invalidates_previous_cache() {
+        use std::sync::atomic::AtomicUsize;
+        use crate::agents::{CliProbe, Provider};
+
+        let cache = ProviderCache::new();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let current_path = Arc::new(Mutex::new("/a/claude".to_string()));
+        let ttl = std::time::Duration::from_secs(60);
+
+        let call = |path_lock: &Arc<Mutex<String>>, probes: &Arc<AtomicUsize>| {
+            let path_lock = Arc::clone(path_lock);
+            let probes = Arc::clone(probes);
+            cache.provider_info_with(
+                Provider::Claude,
+                false,
+                ttl,
+                move |_| Some(path_lock.lock().unwrap().clone()),
+                move |prov, path| {
+                    let probes = Arc::clone(&probes);
+                    async move {
+                        probes.fetch_add(1, Ordering::SeqCst);
+                        let ver = match path.as_deref() {
+                            Some("/a/claude") => "1.0-a",
+                            Some("/b/claude") => "2.0-b",
+                            _ => "unknown",
+                        };
+                        CliProbe::Ready(make_cli_info(
+                            prov,
+                            path.as_deref(),
+                            Some(ver),
+                            Some(true),
+                            None,
+                        ))
+                    }
+                },
+                |_| async {
+                    Some(crate::agents::AuthStatus {
+                        logged_in: true,
+                        expires_at: None,
+                    })
+                },
+            )
+        };
+
+        let r1 = call(&current_path, &probes).await;
+        assert_eq!(r1.path.as_deref(), Some("/a/claude"));
+        assert_eq!(r1.version.as_deref(), Some("1.0-a"));
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+
+        // Đổi đường dẫn sang `/b/claude`: phải bỏ qua cache cũ của `/a/claude`.
+        *current_path.lock().unwrap() = "/b/claude".to_string();
+        let r2 = call(&current_path, &probes).await;
+        assert_eq!(r2.path.as_deref(), Some("/b/claude"));
+        assert_eq!(r2.version.as_deref(), Some("2.0-b"));
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn refresh_bypasses_cache_and_clears_stale_entry_on_failure() {
+        use std::sync::atomic::AtomicUsize;
+        use crate::agents::{CliProbe, Provider};
+
+        let cache = ProviderCache::new();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let ttl = std::time::Duration::from_secs(60);
+
+        let fetch = |refresh: bool, fail: bool, probes: &Arc<AtomicUsize>| {
+            let probes = Arc::clone(probes);
+            cache.provider_info_with(
+                Provider::Antigravity,
+                refresh,
+                ttl,
+                |_| Some("/bin/agy".into()),
+                move |prov, path| {
+                    let probes = Arc::clone(&probes);
+                    async move {
+                        let n = probes.fetch_add(1, Ordering::SeqCst) + 1;
+                        if fail {
+                            CliProbe::Failed(make_cli_info(prov, path.as_deref(), None, None, None))
+                        } else {
+                            CliProbe::Ready(make_cli_info(
+                                prov,
+                                path.as_deref(),
+                                Some(&format!("v{n}")),
+                                None,
+                                None,
+                            ))
+                        }
+                    }
+                },
+                |_| async { None },
+            )
+        };
+
+        let first = fetch(false, false, &probes).await;
+        assert_eq!(first.version.as_deref(), Some("v1"));
+
+        // `refresh=true` bỏ qua cache và cập nhật bản mới.
+        let refreshed = fetch(true, false, &probes).await;
+        assert_eq!(refreshed.version.as_deref(), Some("v2"));
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+
+        // Nếu `refresh=true` thất bại: không trả về cache cũ ở lần gọi thường sau đó.
+        let failed = fetch(true, true, &probes).await;
+        assert_eq!(failed.version, None);
+        assert_eq!(probes.load(Ordering::SeqCst), 3);
+
+        let after_failure = fetch(false, false, &probes).await;
+        assert_eq!(after_failure.version.as_deref(), Some("v4"));
+        assert_eq!(probes.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn cache_hit_refreshes_claude_auth_only_for_claude() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        use crate::agents::{AuthStatus, CliProbe, Provider};
+
+        let cache = ProviderCache::new();
+        let probes = Arc::new(AtomicUsize::new(0));
+        let auth_calls = Arc::new(AtomicUsize::new(0));
+        let logged_in_flag = Arc::new(AtomicBool::new(false));
+        let ttl = std::time::Duration::from_secs(60);
+
+        let run = |p: Provider| {
+            let probes = Arc::clone(&probes);
+            let auth_calls = Arc::clone(&auth_calls);
+            let logged_in_flag = Arc::clone(&logged_in_flag);
+            cache.provider_info_with(
+                p,
+                false,
+                ttl,
+                |prov| match prov {
+                    Provider::Claude => Some("/bin/claude".into()),
+                    Provider::Antigravity => Some("/bin/agy".into()),
+                },
+                move |prov, path| {
+                    let probes = Arc::clone(&probes);
+                    async move {
+                        probes.fetch_add(1, Ordering::SeqCst);
+                        CliProbe::Ready(make_cli_info(
+                            prov,
+                            path.as_deref(),
+                            Some("1.0.0"),
+                            (prov == Provider::Claude).then_some(false),
+                            None,
+                        ))
+                    }
+                },
+                move |_| {
+                    let auth_calls = Arc::clone(&auth_calls);
+                    let logged_in_flag = Arc::clone(&logged_in_flag);
+                    async move {
+                        auth_calls.fetch_add(1, Ordering::SeqCst);
+                        let li = logged_in_flag.load(Ordering::SeqCst);
+                        Some(AuthStatus {
+                            logged_in: li,
+                            expires_at: li.then(|| "2030-01-01T00:00:00Z".to_string()),
+                        })
+                    }
+                },
+            )
+        };
+
+        // Lần đầu: cả hai miss cache.
+        let c1 = run(Provider::Claude).await;
+        let a1 = run(Provider::Antigravity).await;
+        assert_eq!(c1.logged_in, Some(false));
+        assert_eq!(a1.logged_in, None);
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        assert_eq!(auth_calls.load(Ordering::SeqCst), 0);
+
+        // Người dùng đăng nhập xong; lần gọi tiếp theo hit cache: Claude hỏi lại auth, Antigravity không.
+        logged_in_flag.store(true, Ordering::SeqCst);
+        let c2 = run(Provider::Claude).await;
+        let a2 = run(Provider::Antigravity).await;
+        assert_eq!(c2.logged_in, Some(true));
+        assert_eq!(c2.login_expires_at.as_deref(), Some("2030-01-01T00:00:00Z"));
+        assert_eq!(a2.logged_in, None);
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        assert_eq!(auth_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn deduplicates_concurrent_miss_and_concurrent_refresh_per_provider() {
+        use std::sync::atomic::AtomicUsize;
+        use crate::agents::{CliProbe, Provider};
+
+        let cache = Arc::new(ProviderCache::new());
+        let probes = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let ttl = std::time::Duration::from_secs(60);
+
+        let spawn_req = |refresh: bool| {
+            let cache = Arc::clone(&cache);
+            let probes = Arc::clone(&probes);
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            tokio::spawn(async move {
+                cache
+                    .provider_info_with(
+                        Provider::Claude,
+                        refresh,
+                        ttl,
+                        |_| Some("/bin/claude".into()),
+                        move |prov, path| {
+                            let probes = Arc::clone(&probes);
+                            let entered = Arc::clone(&entered);
+                            let release = Arc::clone(&release);
+                            async move {
+                                let n = probes.fetch_add(1, Ordering::SeqCst) + 1;
+                                entered.notify_one();
+                                release.notified().await;
+                                CliProbe::Ready(make_cli_info(
+                                    prov,
+                                    path.as_deref(),
+                                    Some(&format!("v{n}")),
+                                    Some(true),
+                                    None,
+                                ))
+                            }
+                        },
+                        |_| async { None },
+                    )
+                    .await
+            })
+        };
+
+        // 1. Hai request đồng thời gặp cache miss -> probe chạy đúng 1 lần.
+        let h1 = spawn_req(false);
+        entered.notified().await;
+        let h2 = spawn_req(false);
+        tokio::task::yield_now().await;
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        release.notify_waiters();
+        let (r1, r2) = tokio::join!(h1, h2);
+        assert_eq!(r1.unwrap().version.as_deref(), Some("v1"));
+        assert_eq!(r2.unwrap().version.as_deref(), Some("v1"));
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+
+        // 2. Hai request đồng thời gửi `refresh=1` -> probe chạy đúng 1 lần nữa.
+        let h3 = spawn_req(true);
+        entered.notified().await;
+        let h4 = spawn_req(true);
+        tokio::task::yield_now().await;
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        release.notify_waiters();
+        let (r3, r4) = tokio::join!(h3, h4);
+        assert_eq!(r3.unwrap().version.as_deref(), Some("v2"));
+        assert_eq!(r4.unwrap().version.as_deref(), Some("v2"));
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn different_providers_probe_in_parallel_without_blocking_each_other() {
+        use crate::agents::{CliProbe, Provider};
+
+        let cache = Arc::new(ProviderCache::new());
+        // Barrier(2): chỉ vượt qua được nếu Claude và Antigravity chạy đồng thời.
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let ttl = std::time::Duration::from_secs(60);
+
+        let run = |p: Provider| {
+            let cache = Arc::clone(&cache);
+            let barrier = Arc::clone(&barrier);
+            async move {
+                cache
+                    .provider_info_with(
+                        p,
+                        false,
+                        ttl,
+                        |prov| match prov {
+                            Provider::Claude => Some("/bin/claude".into()),
+                            Provider::Antigravity => Some("/bin/agy".into()),
+                        },
+                        move |prov, path| {
+                            let barrier = Arc::clone(&barrier);
+                            async move {
+                                barrier.wait().await;
+                                CliProbe::Ready(make_cli_info(
+                                    prov,
+                                    path.as_deref(),
+                                    Some("ok"),
+                                    None,
+                                    None,
+                                ))
+                            }
+                        },
+                        |_| async { None },
+                    )
+                    .await
+            }
+        };
+
+        let (c, a) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            async { tokio::join!(run(Provider::Claude), run(Provider::Antigravity)) },
+        )
+        .await
+        .expect("Claude và Antigravity phải probe song song, không được khóa chéo nhau");
+        assert_eq!(c.version.as_deref(), Some("ok"));
+        assert_eq!(a.version.as_deref(), Some("ok"));
+    }
+
+    #[tokio::test]
+    async fn path_change_during_in_flight_does_not_return_stale_path_result() {
+        use crate::agents::{CliProbe, Provider};
+
+        let cache = Arc::new(ProviderCache::new());
+        let entered_a = Arc::new(tokio::sync::Notify::new());
+        let release_a = Arc::new(tokio::sync::Notify::new());
+        let ttl = std::time::Duration::from_secs(60);
+
+        let cache_a = Arc::clone(&cache);
+        let entered_a_clone = Arc::clone(&entered_a);
+        let release_a_clone = Arc::clone(&release_a);
+        let req_a = tokio::spawn(async move {
+            cache_a
+                .provider_info_with(
+                    Provider::Claude,
+                    false,
+                    ttl,
+                    |_| Some("/a/claude".into()),
+                    move |prov, path| {
+                        let entered_a = Arc::clone(&entered_a_clone);
+                        let release_a = Arc::clone(&release_a_clone);
+                        async move {
+                            entered_a.notify_one();
+                            release_a.notified().await;
+                            CliProbe::Ready(make_cli_info(
+                                prov,
+                                path.as_deref(),
+                                Some("1.0-a"),
+                                None,
+                                None,
+                            ))
+                        }
+                    },
+                    |_| async { None },
+                )
+                .await
+        });
+
+        entered_a.notified().await;
+
+        // Trong khi `/a/claude` đang chạy, một request khác tới với `/b/claude`.
+        let res_b = cache
+            .provider_info_with(
+                Provider::Claude,
+                false,
+                ttl,
+                |_| Some("/b/claude".into()),
+                |prov, path| async move {
+                    CliProbe::Ready(make_cli_info(
+                        prov,
+                        path.as_deref(),
+                        Some("2.0-b"),
+                        None,
+                        None,
+                    ))
+                },
+                |_| async { None },
+            )
+            .await;
+        assert_eq!(res_b.path.as_deref(), Some("/b/claude"));
+        assert_eq!(res_b.version.as_deref(), Some("2.0-b"));
+
+        // Thả `/a/claude` hoàn tất muộn: không ghi đè cache của `/b/claude`.
+        release_a.notify_one();
+        let res_a = req_a.await.unwrap();
+        assert_eq!(res_a.path.as_deref(), Some("/a/claude"));
+        assert_eq!(res_a.version.as_deref(), Some("1.0-a"));
+
+        let res_b_cached = cache
+            .provider_info_with(
+                Provider::Claude,
+                false,
+                ttl,
+                |_| Some("/b/claude".into()),
+                |_, _| async { panic!("không được probe lại khi /b/claude đã nằm trong cache") },
+                |_| async { None },
+            )
+            .await;
+        assert_eq!(res_b_cached.version.as_deref(), Some("2.0-b"));
+    }
+
+    #[tokio::test]
+    async fn cleans_in_flight_on_probe_panic_and_request_cancellation() {
+        use crate::agents::{CliProbe, Provider};
+
+        let cache = Arc::new(ProviderCache::new());
+        let ttl = std::time::Duration::from_secs(60);
+
+        // 1. Task probe bị panic -> `in_flight` phải được dọn sạch cho request tiếp theo.
+        let cache_panic = Arc::clone(&cache);
+        let panicked = tokio::spawn(async move {
+            cache_panic
+                .provider_info_with(
+                    Provider::Claude,
+                    false,
+                    ttl,
+                    |_| Some("/bin/claude".into()),
+                    |_, _| async { panic!("lỗi đột ngột trong prober") },
+                    |_| async { None },
+                )
+                .await
+        })
+        .await;
+        assert!(panicked.is_err());
+
+        let after_panic = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            cache.provider_info_with(
+                Provider::Claude,
+                false,
+                ttl,
+                |_| Some("/bin/claude".into()),
+                |prov, path| async move {
+                    CliProbe::Ready(make_cli_info(
+                        prov,
+                        path.as_deref(),
+                        Some("recovered"),
+                        None,
+                        None,
+                    ))
+                },
+                |_| async { None },
+            ),
+        )
+        .await
+        .expect("request sau panic không được bị kẹt");
+        assert_eq!(after_panic.version.as_deref(), Some("recovered"));
+
+        // 2. Request đơn lẻ bị hủy giữa chừng -> task probe trong `tokio::spawn` vẫn hoàn tất và dọn `in_flight`.
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let cache_abort = Arc::clone(&cache);
+        let entered_clone = Arc::clone(&entered);
+        let release_clone = Arc::clone(&release);
+        let aborted_handle = tokio::spawn(async move {
+            cache_abort
+                .provider_info_with(
+                    Provider::Antigravity,
+                    false,
+                    ttl,
+                    |_| Some("/bin/agy".into()),
+                    move |prov, path| {
+                        let entered = Arc::clone(&entered_clone);
+                        let release = Arc::clone(&release_clone);
+                        async move {
+                            entered.notify_one();
+                            release.notified().await;
+                            CliProbe::Ready(make_cli_info(
+                                prov,
+                                path.as_deref(),
+                                Some("1.5.0"),
+                                None,
+                                None,
+                            ))
+                        }
+                    },
+                    |_| async { None },
+                )
+                .await
+        });
+        entered.notified().await;
+        aborted_handle.abort();
+        let _ = aborted_handle.await;
+        release.notify_one();
+
+        let after_abort = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            cache.provider_info_with(
+                Provider::Antigravity,
+                false,
+                ttl,
+                |_| Some("/bin/agy".into()),
+                |prov, path| async move {
+                    CliProbe::Ready(make_cli_info(
+                        prov,
+                        path.as_deref(),
+                        Some("fallback"),
+                        None,
+                        None,
+                    ))
+                },
+                |_| async { None },
+            ),
+        )
+        .await
+        .expect("request sau khi caller bị hủy không được bị kẹt");
+        assert_eq!(after_abort.version.as_deref(), Some("1.5.0"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn providers_http_route_switches_cli_when_env_changes_and_supports_refresh() {
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        struct EnvGuard {
+            claude: Option<std::ffi::OsString>,
+            agy: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                // SAFETY: tests using `STRIX_*_CMD` are serialized by `ENV_LOCK` and no other tests mutate them.
+                unsafe {
+                    match &self.claude {
+                        Some(v) => std::env::set_var("STRIX_CLAUDE_CMD", v),
+                        None => std::env::remove_var("STRIX_CLAUDE_CMD"),
+                    }
+                    match &self.agy {
+                        Some(v) => std::env::set_var("STRIX_AGY_CMD", v),
+                        None => std::env::remove_var("STRIX_AGY_CMD"),
+                    }
+                }
+            }
+        }
+
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env_guard = EnvGuard {
+            claude: std::env::var_os("STRIX_CLAUDE_CMD"),
+            agy: std::env::var_os("STRIX_AGY_CMD"),
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (claude_a, claude_b, agy) = {
+            let ca = dir.path().join("claude-a.cmd");
+            std::fs::write(
+                &ca,
+                "@echo off\r\nif \"%1\"==\"--version\" (\r\n  echo 1.0.0-a\r\n  exit /b 0\r\n)\r\nif \"%1\"==\"auth\" (\r\n  echo {\"loggedIn\":true,\"loginExpiresAt\":\"2030-01-01T00:00:00Z\"}\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n",
+            )
+            .unwrap();
+            let cb = dir.path().join("claude-b.cmd");
+            std::fs::write(
+                &cb,
+                "@echo off\r\nif \"%1\"==\"--version\" (\r\n  echo 2.0.0-b\r\n  exit /b 0\r\n)\r\nif \"%1\"==\"auth\" (\r\n  echo {\"loggedIn\":false}\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n",
+            )
+            .unwrap();
+            let ag = dir.path().join("agy.cmd");
+            std::fs::write(
+                &ag,
+                "@echo off\r\nif \"%1\"==\"--version\" (\r\n  echo 0.9.0\r\n  exit /b 0\r\n)\r\nif \"%1\"==\"models\" (\r\n  echo gemini-2.5-pro\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n",
+            )
+            .unwrap();
+            (ca, cb, ag)
+        };
+        #[cfg(unix)]
+        let (claude_a, claude_b, agy) = {
+            use std::os::unix::fs::PermissionsExt;
+            let write_sh = |name: &str, body: &str| {
+                let p = dir.path().join(name);
+                std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+                p
+            };
+            let ca = write_sh(
+                "claude-a.sh",
+                "if [ \"$1\" = \"--version\" ]; then echo 1.0.0-a; exit 0; fi\nif [ \"$1\" = \"auth\" ]; then echo '{\"loggedIn\":true,\"loginExpiresAt\":\"2030-01-01T00:00:00Z\"}'; exit 0; fi\nexit 1",
+            );
+            let cb = write_sh(
+                "claude-b.sh",
+                "if [ \"$1\" = \"--version\" ]; then echo 2.0.0-b; exit 0; fi\nif [ \"$1\" = \"auth\" ]; then echo '{\"loggedIn\":false}'; exit 0; fi\nexit 1",
+            );
+            let ag = write_sh(
+                "agy.sh",
+                "if [ \"$1\" = \"--version\" ]; then echo 0.9.0; exit 0; fi\nif [ \"$1\" = \"models\" ]; then echo gemini-2.5-pro; exit 0; fi\nexit 1",
+            );
+            (ca, cb, ag)
+        };
+
+        // SAFETY: serialized by `ENV_LOCK`.
+        unsafe {
+            std::env::set_var("STRIX_CLAUDE_CMD", &claude_a);
+            std::env::set_var("STRIX_AGY_CMD", &agy);
+        }
+
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+
+        let first: serde_json::Value = tokio::task::spawn_blocking(move || {
+            ureq::get(&format!("http://{addr}/providers"))
+                .call()
+                .unwrap()
+                .body_mut()
+                .read_json()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        let arr = first.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["provider"], "claude");
+        assert_eq!(arr[0]["version"], "1.0.0-a");
+        assert_eq!(arr[0]["logged_in"], true);
+        assert_eq!(arr[1]["provider"], "antigravity");
+        assert_eq!(arr[1]["version"], "0.9.0");
+        assert_eq!(arr[1]["models"], json!(["gemini-2.5-pro"]));
+
+        // Đổi STRIX_CLAUDE_CMD sang claude_b: không dùng nhầm cache của claude_a.
+        // SAFETY: serialized by `ENV_LOCK`.
+        unsafe {
+            std::env::set_var("STRIX_CLAUDE_CMD", &claude_b);
+        }
+        let second: serde_json::Value = tokio::task::spawn_blocking(move || {
+            ureq::get(&format!("http://{addr}/providers"))
+                .call()
+                .unwrap()
+                .body_mut()
+                .read_json()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(second[0]["version"], "2.0.0-b");
+        assert_eq!(second[0]["logged_in"], false);
+        assert_eq!(second[1]["version"], "0.9.0");
+
+        let refreshed: serde_json::Value = tokio::task::spawn_blocking(move || {
+            ureq::get(&format!("http://{addr}/providers?refresh=1"))
+                .call()
+                .unwrap()
+                .body_mut()
+                .read_json()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(refreshed[0]["version"], "2.0.0-b");
+        assert_eq!(refreshed[1]["version"], "0.9.0");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn labels_and_room_defaults_api() {
+        let proj = tempfile::tempdir().unwrap();
+        let folder = proj.path().to_str().unwrap().to_string();
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router_hub = Arc::clone(&hub);
+        tokio::spawn(async move { axum::serve(listener, router(router_hub)).await.unwrap() });
+
+        tokio::task::spawn_blocking(move || {
+            let client: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into();
+            let get = |path: &str| -> (u16, serde_json::Value) {
+                let mut r = client.get(&format!("http://{addr}{path}")).call().unwrap();
+                let status = r.status().as_u16();
+                let body = r.body_mut().read_json().unwrap();
+                (status, body)
+            };
+            let post = |path: &str, payload: serde_json::Value| -> (u16, serde_json::Value) {
+                let mut r = client
+                    .post(&format!("http://{addr}{path}"))
+                    .send_json(payload)
+                    .unwrap();
+                let status = r.status().as_u16();
+                let body = r.body_mut().read_json().unwrap();
+                (status, body)
+            };
+
+            // 1. GET /labels
+            let (st, labels) = get("/labels");
+            assert_eq!(st, 200);
+            let list = labels.as_array().unwrap();
+            assert_eq!(list.len(), 6);
+            let label_id = |name: &str| -> i64 {
+                list.iter()
+                    .find(|l| l["name"] == name)
+                    .unwrap()["id"]
+                    .as_i64()
+                    .unwrap()
+            };
+            let planning_id = label_id("Planning");
+            let code_id = label_id("Code");
+            let design_id = label_id("Design");
+            let design_review_id = label_id("Design review");
+            assert!(
+                list.iter()
+                    .find(|l| l["id"] == code_id)
+                    .unwrap()["writes_code"]
+                    == true
+            );
+
+            // 2. POST /labels (tạo mới + trùng tên trả về cùng id)
+            let (st, created) = post("/labels", json!({ "name": "  QA Automation  " }));
+            assert_eq!(st, 200);
+            assert_eq!(created["name"], "QA Automation");
+            assert_eq!(created["builtin"], false);
+            assert_eq!(created["writes_code"], false);
+            let custom_id = created["id"].as_i64().unwrap();
+
+            let (st, dup) = post("/labels", json!({ "name": "qaautomation" }));
+            assert_eq!(st, 200);
+            assert_eq!(dup["id"].as_i64().unwrap(), custom_id);
+
+            let (st, bad_label) = post("/labels", json!({ "name": "   " }));
+            assert_eq!(st, 400);
+            assert!(bad_label["error"].as_str().is_some());
+
+            // 3. GET /room-defaults trước khi có phòng
+            let (st, d0) = get("/room-defaults");
+            assert_eq!(st, 200);
+            assert!(d0["from_room"].is_null());
+            assert_eq!(d0["providers"][0]["provider"], "claude");
+            assert_eq!(d0["providers"][0]["enabled"], true);
+            assert_eq!(d0["providers"][0]["master"], true);
+            assert_eq!(
+                d0["providers"][0]["label_ids"],
+                json!([planning_id, code_id])
+            );
+            assert_eq!(d0["providers"][1]["provider"], "antigravity");
+            assert_eq!(d0["providers"][1]["enabled"], true);
+            assert_eq!(d0["providers"][1]["master"], false);
+            assert_eq!(
+                d0["providers"][1]["label_ids"],
+                json!([design_id, design_review_id])
+            );
+
+            // 4. POST /rooms với providers lỗi phải rollback hoàn toàn (0 phòng)
+            let (st, err_missing_folder) = post(
+                "/rooms",
+                json!({
+                    "providers": [{ "provider": "claude", "master": true, "label_ids": [code_id] }]
+                }),
+            );
+            assert_eq!(st, 400);
+            assert!(
+                err_missing_folder["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("thư mục")
+            );
+
+            let (st, err_blank_folder) = post(
+                "/rooms",
+                json!({
+                    "folder": "   ",
+                    "providers": [{ "provider": "claude", "master": true, "label_ids": [code_id] }]
+                }),
+            );
+            assert_eq!(st, 400);
+            assert!(
+                err_blank_folder["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("thư mục")
+            );
+
+            let (st, _) = post(
+                "/rooms",
+                json!({
+                    "folder": folder,
+                    "providers": [{ "provider": "claude", "master": true, "label_ids": [999_999] }]
+                }),
+            );
+            assert_eq!(st, 400);
+            let (st, rooms_empty) = get("/rooms");
+            assert_eq!(st, 200);
+            assert_eq!(rooms_empty.as_array().unwrap().len(), 0);
+            {
+                let conn = hub.conn();
+                let r_cnt: i64 = conn
+                    .query_row("SELECT count(*) FROM rooms", [], |r| r.get(0))
+                    .unwrap();
+                let p_cnt: i64 = conn
+                    .query_row("SELECT count(*) FROM projects", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!((r_cnt, p_cnt), (0, 0));
+            }
+
+            // 5. Tạo phòng dùng nhãn, đổi tên qua tin đầu, đóng lại -> GET /room-defaults lấy từ phòng đó
+            let (st, r1) = post(
+                "/rooms",
+                json!({
+                    "folder": folder,
+                    "providers": [{
+                        "provider": "claude",
+                        "master": true,
+                        "label_ids": [planning_id, code_id],
+                        "model": "opus",
+                        "effort": "high"
+                    }]
+                }),
+            );
+            assert_eq!(st, 200);
+            assert_eq!(r1["flow"], "labels");
+            assert_eq!(r1["name"], "New room");
+            let r1_code = r1["code"].as_str().unwrap().to_string();
+            let r1_id = r1["id"].as_i64().unwrap();
+
+            let (st, _) = post(
+                &format!("/rooms/{r1_code}/messages"),
+                json!({ "text": "Làm thanh toán mới" }),
+            );
+            assert_eq!(st, 200);
+
+            {
+                let conn = hub.conn();
+                conn.execute("UPDATE rooms SET status = 'closed' WHERE id = ?1", [r1_id])
+                    .unwrap();
+            }
+
+            let (st, d1) = get("/room-defaults");
+            assert_eq!(st, 200);
+            assert_eq!(d1["from_room"]["name"], "Làm thanh toán mới");
+            assert_eq!(d1["providers"][0]["provider"], "claude");
+            assert_eq!(d1["providers"][0]["enabled"], true);
+            assert_eq!(d1["providers"][0]["master"], true);
+            assert_eq!(
+                d1["providers"][0]["label_ids"],
+                json!([planning_id, code_id])
+            );
+            assert_eq!(d1["providers"][0]["model"], "opus");
+            assert_eq!(d1["providers"][0]["effort"], "high");
+            assert_eq!(d1["providers"][1]["provider"], "antigravity");
+            assert_eq!(d1["providers"][1]["enabled"], false);
+            assert_eq!(d1["providers"][1]["master"], false);
+            assert_eq!(d1["providers"][1]["label_ids"], json!([]));
+
+            // 6. Tạo phòng mới để kiểm tra /agents, /members/{id}/labels, /master
+            let (st, r2) = post(
+                "/rooms",
+                json!({
+                    "folder": folder,
+                    "providers": [{
+                        "provider": "claude",
+                        "master": true,
+                        "label_ids": [planning_id],
+                        "model": "sonnet",
+                        "effort": "medium"
+                    }]
+                }),
+            );
+            assert_eq!(st, 200);
+            let code2 = r2["code"].as_str().unwrap().to_string();
+
+            let (st, detail) = get(&format!("/rooms/{code2}"));
+            assert_eq!(st, 200);
+            let claude_id = detail["members"][0]["id"].as_i64().unwrap();
+            assert_eq!(detail["members"][0]["master"], true);
+
+            // Thêm provider còn thiếu (antigravity) -> 200; thêm trùng -> 400
+            let (st, launched) = post(
+                &format!("/rooms/{code2}/agents"),
+                json!({ "provider": "antigravity", "label_ids": [design_id] }),
+            );
+            assert_eq!(st, 200);
+            let agy_id = launched["id"].as_i64().unwrap();
+
+            let (st, _) = post(
+                &format!("/rooms/{code2}/agents"),
+                json!({ "provider": "antigravity", "label_ids": [design_id] }),
+            );
+            assert_eq!(st, 400);
+
+            let (st, _) = post(
+                &format!("/rooms/{code2}/agents"),
+                json!({ "provider": "claude" }),
+            );
+            assert_eq!(st, 400);
+
+            // Tạo phòng dùng vai bình thường vẫn tương thích POST /rooms và POST /rooms/{code}/agents
+            let (st, r_roles) = post(
+                "/rooms",
+                json!({ "name": "Phòng vai", "goal": "test", "folder": folder }),
+            );
+            assert_eq!(st, 200);
+            assert_eq!(r_roles["flow"], "roles");
+            let roles_code = r_roles["code"].as_str().unwrap().to_string();
+            let (st, _) = post(
+                &format!("/rooms/{roles_code}/agents"),
+                json!({ "provider": "claude", "role": "Coder" }),
+            );
+            assert_eq!(st, 200);
+
+            // 7. POST /members/{id}/labels: bỏ trống model/effort giữ nguyên; null xóa đi
+            let (st, _) = post(
+                &format!("/members/{claude_id}/labels"),
+                json!({ "label_ids": [planning_id, code_id] }),
+            );
+            assert_eq!(st, 200);
+            let (st, detail) = get(&format!("/rooms/{code2}"));
+            assert_eq!(st, 200);
+            let claude_m = detail["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["id"] == claude_id)
+                .unwrap();
+            assert_eq!(claude_m["model"], "sonnet");
+            assert_eq!(claude_m["effort"], "medium");
+            assert_eq!(claude_m["writer"], true);
+            assert_eq!(claude_m["labels"].as_array().unwrap().len(), 2);
+
+            // Xóa model (null), đổi effort ("high")
+            let (st, _) = post(
+                &format!("/members/{claude_id}/labels"),
+                json!({ "label_ids": [code_id], "model": null, "effort": "high" }),
+            );
+            assert_eq!(st, 200);
+            let (st, detail) = get(&format!("/rooms/{code2}"));
+            assert_eq!(st, 200);
+            let claude_m = detail["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["id"] == claude_id)
+                .unwrap();
+            assert!(claude_m["model"].is_null());
+            assert_eq!(claude_m["effort"], "high");
+
+            // Xóa effort (null), bỏ trống model (vẫn là null), xóa sạch nhãn
+            let (st, _) = post(
+                &format!("/members/{claude_id}/labels"),
+                json!({ "label_ids": [], "effort": null }),
+            );
+            assert_eq!(st, 200);
+            let (st, detail) = get(&format!("/rooms/{code2}"));
+            assert_eq!(st, 200);
+            let claude_m = detail["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["id"] == claude_id)
+                .unwrap();
+            assert!(claude_m["model"].is_null());
+            assert!(claude_m["effort"].is_null());
+            assert_eq!(claude_m["writer"], false);
+            assert_eq!(claude_m["labels"].as_array().unwrap().len(), 0);
+
+            // 8. POST /rooms/{code}/master
+            let (st, _) = post(
+                &format!("/rooms/{code2}/master"),
+                json!({ "member_id": agy_id }),
+            );
+            assert_eq!(st, 200);
+            let (st, detail) = get(&format!("/rooms/{code2}"));
+            assert_eq!(st, 200);
+            let members = detail["members"].as_array().unwrap();
+            assert_eq!(
+                members.iter().find(|m| m["id"] == claude_id).unwrap()["master"],
+                false
+            );
+            assert_eq!(
+                members.iter().find(|m| m["id"] == agy_id).unwrap()["master"],
+                true
+            );
+
+            let (st, _) = post(
+                &format!("/rooms/{code2}/master"),
+                json!({ "member_id": 999_999 }),
+            );
+            assert_eq!(st, 400);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn room_tasks_and_task_actions_api() {
+        use crate::tasks::TaskSpec;
+
+        let proj = tempfile::tempdir().unwrap();
+        let folder = proj.path().to_str().unwrap().to_string();
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router_hub = Arc::clone(&hub);
+        tokio::spawn(async move { axum::serve(listener, router(router_hub)).await.unwrap() });
+
+        tokio::task::spawn_blocking(move || {
+            let client: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into();
+            let get = |path: &str| -> (u16, serde_json::Value) {
+                let mut r = client.get(&format!("http://{addr}{path}")).call().unwrap();
+                let status = r.status().as_u16();
+                let body = r.body_mut().read_json().unwrap();
+                (status, body)
+            };
+            let post = |path: &str, payload: serde_json::Value| -> (u16, serde_json::Value) {
+                let mut r = client
+                    .post(&format!("http://{addr}{path}"))
+                    .send_json(payload)
+                    .unwrap();
+                let status = r.status().as_u16();
+                let body = r.body_mut().read_json().unwrap();
+                (status, body)
+            };
+
+            let (st, labels) = get("/labels");
+            assert_eq!(st, 200);
+            let label_id = |name: &str| -> i64 {
+                labels
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|l| l["name"] == name)
+                    .unwrap()["id"]
+                    .as_i64()
+                    .unwrap()
+            };
+            let planning_id = label_id("Planning");
+            let code_id = label_id("Code");
+            let design_id = label_id("Design");
+
+            let (st, room) = post(
+                "/rooms",
+                json!({
+                    "folder": folder,
+                    "providers": [
+                        { "provider": "claude", "master": true, "label_ids": [planning_id, code_id] },
+                        { "provider": "antigravity", "master": false, "label_ids": [design_id] }
+                    ]
+                }),
+            );
+            assert_eq!(st, 200);
+            let code = room["code"].as_str().unwrap().to_string();
+
+            let (st, empty_tasks) = get(&format!("/rooms/{code}/tasks"));
+            assert_eq!(st, 200);
+            assert_eq!(empty_tasks, json!([]));
+            let (st, _) = get("/rooms/nope/tasks");
+            assert_eq!(st, 400);
+
+            let (st, detail) = get(&format!("/rooms/{code}"));
+            assert_eq!(st, 200);
+            let members = detail["members"].as_array().unwrap();
+            let claude_id = members
+                .iter()
+                .find(|m| m["label"] == "Claude")
+                .unwrap()["id"]
+                .as_i64()
+                .unwrap();
+            let agy_id = members
+                .iter()
+                .find(|m| m["label"] == "Antigravity")
+                .unwrap()["id"]
+                .as_i64()
+                .unwrap();
+            let key_of = |mid: i64| -> String {
+                hub.conn()
+                    .query_row("SELECT session_key FROM members WHERE id = ?1", [mid], |r| {
+                        r.get(0)
+                    })
+                    .unwrap()
+            };
+            let ck = key_of(claude_id);
+            let ak = key_of(agy_id);
+            hub.read(&ck).unwrap();
+            hub.read(&ak).unwrap();
+
+            hub.post_user(&code, "Thiết kế và code tính năng mới").unwrap();
+            let m_turn = hub.turn_start(claude_id).unwrap();
+            hub.begin_task_turn(claude_id, &m_turn).unwrap();
+            hub.read(&ck).unwrap();
+            hub.create_tasks(
+                &ck,
+                &[
+                    TaskSpec {
+                        ref_id: Some("d".into()),
+                        label: "Design".into(),
+                        provider: None,
+                        title: "Vẽ UI".into(),
+                        brief: Some("Vẽ màn hình".into()),
+                        after: None,
+                    },
+                    TaskSpec {
+                        ref_id: Some("c".into()),
+                        label: "Code".into(),
+                        provider: None,
+                        title: "Viết API".into(),
+                        brief: None,
+                        after: Some(vec!["d".into()]),
+                    },
+                    TaskSpec {
+                        ref_id: Some("p".into()),
+                        label: "Planning".into(),
+                        provider: None,
+                        title: "Tổng kết".into(),
+                        brief: None,
+                        after: Some(vec!["c".into()]),
+                    },
+                ],
+            )
+            .unwrap();
+            let master_msg_id = hub
+                .post_turn_reply(claude_id, &m_turn, "Đã chia 3 việc.")
+                .unwrap()
+                .unwrap();
+            hub.settle_task_turn(
+                claude_id,
+                std::time::Instant::now(),
+                false,
+                &m_turn,
+                Some("Đã chia 3 việc."),
+                None,
+            )
+            .unwrap();
+
+            let (st, plans) = get(&format!("/rooms/{code}/tasks"));
+            assert_eq!(st, 200);
+            let plans_arr = plans.as_array().unwrap();
+            assert_eq!(plans_arr.len(), 1);
+            assert_eq!(plans_arr[0]["message_id"], master_msg_id);
+            let tasks = plans_arr[0]["tasks"].as_array().unwrap();
+            assert_eq!(tasks.len(), 3);
+            let t1_id = tasks[0]["id"].as_i64().unwrap();
+            let t2_id = tasks[1]["id"].as_i64().unwrap();
+            let t3_id = tasks[2]["id"].as_i64().unwrap();
+            assert_eq!(tasks[0]["state"], "queued");
+            assert_eq!(tasks[0]["provider"], "Antigravity");
+            assert_eq!(tasks[0]["label"], "Design");
+            assert_eq!(tasks[1]["state"], "waiting_dep");
+            assert_eq!(tasks[1]["waiting_for"], "Design");
+            assert_eq!(tasks[2]["state"], "waiting_dep");
+            assert_eq!(tasks[2]["waiting_for"], "Code");
+
+            // Antigravity chạy việc #1, gửi tin và xin quyền kèm `reason`.
+            let t1_turn = hub.turn_start(agy_id).unwrap();
+            hub.begin_task_turn(agy_id, &t1_turn).unwrap();
+            hub.read(&ak).unwrap();
+            hub.post_agent(&ak, "WIP đang kiểm tra", None).unwrap();
+            hub.request_permission(&ak, "Bash", "npx stylelint .", Some("Kiểm tra CSS"))
+                .unwrap();
+
+            let (st, perms) = get(&format!("/rooms/{code}/permissions"));
+            assert_eq!(st, 200);
+            let perms_arr = perms.as_array().unwrap();
+            assert_eq!(perms_arr.len(), 1);
+            assert_eq!(perms_arr[0]["reason"], "Kiểm tra CSS");
+            assert_eq!(perms_arr[0]["tool_name"], "Bash");
+            assert_eq!(perms_arr[0]["status"], "pending");
+
+            let (st, msgs) = get(&format!("/rooms/{code}/messages?after=0"));
+            assert_eq!(st, 200);
+            let msgs_arr = msgs.as_array().unwrap();
+            let master_msg = msgs_arr.iter().find(|m| m["id"] == master_msg_id).unwrap();
+            assert!(master_msg["task_id"].is_null());
+            let wip_msg = msgs_arr
+                .iter()
+                .find(|m| m["body"] == "WIP đang kiểm tra")
+                .unwrap();
+            assert_eq!(wip_msg["task_id"], t1_id);
+
+            let (st, plans) = get(&format!("/rooms/{code}/tasks"));
+            assert_eq!(st, 200);
+            assert_eq!(plans[0]["tasks"][0]["state"], "needs_user");
+
+            // Chốt lượt #1 lỗi -> failed, sau đó test retry, done, cancel qua POST /tasks/{id}.
+            hub.settle_task_turn(
+                agy_id,
+                std::time::Instant::now(),
+                false,
+                &t1_turn,
+                None,
+                Some("mất kết nối"),
+            )
+            .unwrap();
+            let (st, plans) = get(&format!("/rooms/{code}/tasks"));
+            assert_eq!(st, 200);
+            assert_eq!(plans[0]["tasks"][0]["state"], "failed");
+            assert_eq!(plans[0]["tasks"][0]["note"], "mất kết nối");
+
+            let (st, res) = post(&format!("/tasks/{t1_id}"), json!({ "action": "retry" }));
+            assert_eq!(st, 200);
+            assert_eq!(res, json!({ "ok": true }));
+            let (st, plans) = get(&format!("/rooms/{code}/tasks"));
+            assert_eq!(st, 200);
+            assert_eq!(plans[0]["tasks"][0]["state"], "queued");
+            assert!(plans[0]["tasks"][0]["note"].is_null());
+
+            let (st, res) = post(&format!("/tasks/{t1_id}"), json!({ "action": "done" }));
+            assert_eq!(st, 200);
+            assert_eq!(res, json!({ "ok": true }));
+            let (st, plans) = get(&format!("/rooms/{code}/tasks"));
+            assert_eq!(st, 200);
+            assert_eq!(plans[0]["tasks"][0]["state"], "done");
+            assert_eq!(plans[0]["tasks"][1]["state"], "queued");
+            assert!(plans[0]["tasks"][1]["waiting_for"].is_null());
+
+            let (st, res) = post(&format!("/tasks/{t2_id}"), json!({ "action": "cancel" }));
+            assert_eq!(st, 200);
+            assert_eq!(res, json!({ "ok": true }));
+            let (st, plans) = get(&format!("/rooms/{code}/tasks"));
+            assert_eq!(st, 200);
+            assert_eq!(plans[0]["tasks"][1]["id"], t2_id);
+            assert_eq!(plans[0]["tasks"][1]["state"], "cancelled");
+            assert_eq!(plans[0]["tasks"][2]["id"], t3_id);
+            assert_eq!(plans[0]["tasks"][2]["state"], "cancelled");
+
+            let (st, _) = post(&format!("/tasks/{t1_id}"), json!({ "action": "retry" }));
+            assert_eq!(st, 400);
+            let (st, _) = post(&format!("/tasks/{t1_id}"), json!({ "action": "invalid" }));
+            assert_eq!(st, 400);
+        })
+        .await
+        .unwrap();
     }
 }
 

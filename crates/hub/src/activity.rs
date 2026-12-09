@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::hub::Hub;
@@ -39,7 +39,7 @@ const DETAIL_KEYS: [&str; 14] = [
     "description",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepStatus {
     Pending,
@@ -58,7 +58,7 @@ impl StepStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub title: String,
     pub status: StepStatus,
@@ -71,7 +71,7 @@ pub struct CurrentTool {
     pub started_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DoneTool {
     pub tool: String,
     pub detail: String,
@@ -89,6 +89,15 @@ pub struct Activity {
     pub recent: Vec<DoneTool>,
 }
 
+/// Ảnh chụp tiến độ của một lượt tại thời điểm đọc.
+#[derive(Debug, Clone)]
+pub(crate) struct ActivitySnapshot {
+    pub elapsed_secs: i64,
+    pub total_tools: i64,
+    pub steps: Vec<Step>,
+    pub recent: Vec<DoneTool>,
+}
+
 #[derive(Debug)]
 struct Running {
     id: String,
@@ -102,6 +111,7 @@ struct Running {
 #[derive(Debug)]
 pub(crate) struct TurnActivity {
     started_at: i64,
+    total_tools: i64,
     steps: Vec<Step>,
     /// Theo thứ tự bắt đầu.
     running: Vec<Running>,
@@ -176,6 +186,7 @@ impl TurnActivity {
     pub(crate) fn new() -> Self {
         Self {
             started_at: unix_now(),
+            total_tools: 0,
             steps: Vec::new(),
             running: Vec::new(),
             recent: VecDeque::new(),
@@ -191,6 +202,15 @@ impl TurnActivity {
                 detail: r.detail.clone(),
                 started_at: r.started_at,
             }),
+            recent: self.recent.iter().cloned().collect(),
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> ActivitySnapshot {
+        ActivitySnapshot {
+            elapsed_secs: (unix_now() - self.started_at).max(0),
+            total_tools: self.total_tools,
+            steps: self.steps.clone(),
             recent: self.recent.iter().cloned().collect(),
         }
     }
@@ -230,6 +250,7 @@ impl TurnActivity {
         };
         let r = self.running.remove(i);
         let seconds = seconds.unwrap_or_else(|| r.since.elapsed().as_secs_f64());
+        self.total_tools += 1;
         self.recent.push_back(DoneTool {
             tool: r.tool,
             detail: r.detail,
@@ -361,6 +382,14 @@ impl Hub {
             .expect("activity")
             .get(&member_id)
             .map(TurnActivity::view)
+    }
+
+    pub(crate) fn snapshot_activity(&self, member_id: i64) -> Option<ActivitySnapshot> {
+        self.activity
+            .lock()
+            .expect("activity")
+            .get(&member_id)
+            .map(TurnActivity::snapshot)
     }
 
     /// Một dòng stdout của lượt đang chạy. Dòng không phải sự kiện thì bỏ qua.
@@ -558,5 +587,70 @@ mod tests {
         // Dòng tới muộn không dựng lại activity.
         hub.note_agent_output(id, tool_result("1").to_string().as_bytes());
         assert!(hub.activity_view(id).is_none());
+    }
+
+    #[test]
+    fn snapshot_activity_counts_all_tools_and_clears_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "việc", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let key = hub.agent_job(id).unwrap().unwrap().key;
+        assert!(hub.snapshot_activity(id).is_none());
+
+        let turn = hub.begin_activity(id);
+        hub.plan(
+            &key,
+            &[
+                ("Đọc code".into(), "done".into()),
+                ("Sửa lỗi".into(), "in_progress".into()),
+            ],
+        )
+        .unwrap();
+        for i in 0..25 {
+            hub.note_agent_output(
+                id,
+                tool_use(&i.to_string(), &format!("T{i}"), json!({}))
+                    .to_string()
+                    .as_bytes(),
+            );
+            hub.note_agent_output(id, tool_result(&i.to_string()).to_string().as_bytes());
+        }
+        // Công cụ đang chạy chưa xong không tính vào `total_tools`.
+        hub.note_agent_output(
+            id,
+            tool_use("running", "Bash", json!({"command": "cargo test"}))
+                .to_string()
+                .as_bytes(),
+        );
+
+        let snap = hub.snapshot_activity(id).unwrap();
+        assert!(snap.elapsed_secs >= 0);
+        assert_eq!(snap.total_tools, 25);
+        assert_eq!(snap.recent.len(), MAX_RECENT);
+        assert_eq!(
+            (snap.recent[0].tool.as_str(), snap.recent[19].tool.as_str()),
+            ("T5", "T24")
+        );
+        assert_eq!(snap.steps.len(), 2);
+        assert_eq!(snap.steps[0].title, "Đọc code");
+        assert_eq!(snap.steps[0].status, StepStatus::Done);
+        assert_eq!(snap.steps[1].status, StepStatus::InProgress);
+
+        // Kiểm tra `Step` và `DoneTool` hỗ trợ `Deserialize` cùng `Serialize`.
+        let steps_json = serde_json::to_string(&snap.steps).unwrap();
+        let parsed_steps: Vec<Step> = serde_json::from_str(&steps_json).unwrap();
+        assert_eq!(parsed_steps, snap.steps);
+        let recent_json = serde_json::to_string(&snap.recent).unwrap();
+        let parsed_recent: Vec<DoneTool> = serde_json::from_str(&recent_json).unwrap();
+        assert_eq!(parsed_recent.len(), MAX_RECENT);
+        assert_eq!(parsed_recent[0].tool, "T5");
+
+        drop(turn);
+        assert!(hub.snapshot_activity(id).is_none());
     }
 }

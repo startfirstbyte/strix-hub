@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { canvasUrl, hub, type Canvas, type RoomInfo } from "../../lib/api";
+import { canvasUrl, hub, type Canvas, type Member, type RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { usePoll } from "../../stores/poll";
 
@@ -31,8 +31,26 @@ const MAX_AUTO_H = 4000;
 
 const clampScale = (s: number) => Math.max(MIN_SCALE, Math.min(MAX_SCALE, s));
 
+type MemberWithLabels = Member & { labels?: { name: string }[] };
+
+/** Chọn `@mention` cho nút Ask Designer trong phòng dùng nhãn: ưu tiên agent có nhãn Design, rồi Master, rồi thành viên đầu. */
+function askDesignerTarget(members?: Member[]): string {
+  const active: readonly MemberWithLabels[] = (members ?? []).filter((m) => m.status !== "removed");
+  const byDesign = active.find((m) => m.labels?.some((l) => l.name.trim().toLowerCase() === "design"));
+  const chosen = byDesign ?? active.find((m) => m.master) ?? active[0];
+  return chosen ? chosen.label : "Claude";
+}
+
 /** Bảng canvas bên phải chat: mỗi artboard là một iframe sandbox nạp qua `strixcanvas://`. */
-export default function CanvasPanel(props: { code: string; version: number; full: boolean; onExpand: () => void; onClose: () => void }) {
+export default function CanvasPanel(props: {
+  code: string;
+  version: number;
+  full: boolean;
+  isLabels?: boolean;
+  members?: Member[];
+  onExpand: () => void;
+  onClose: () => void;
+}) {
   const { code } = props;
   const canvas = usePoll<Canvas>(() => hub.canvas(code), 3000, [code]);
   const room = usePoll<{ room: RoomInfo }>(() => hub.room(code), 30000, [code]);
@@ -250,12 +268,14 @@ export default function CanvasPanel(props: { code: string; version: number; full
     }
   }
 
+  const askMention = props.isLabels ? askDesignerTarget(props.members) : "Designer";
+
   async function sendAsk() {
     if (!askText.trim()) return;
     const where = current ? ` [.strix/canvas/${current.name}]` : "";
     try {
-      await hub.say(code, `@Designer${where} ${askText.trim()}`);
-      say("Sent to Designer");
+      await hub.say(code, `@${askMention}${where} ${askText.trim()}`);
+      say(`Sent to ${askMention}`);
       setAsk(false);
       setAskText("");
     } catch (e) {
@@ -408,7 +428,7 @@ export default function CanvasPanel(props: { code: string; version: number; full
           {ask ? (
             <form className="row" onSubmit={(e) => { e.preventDefault(); void sendAsk(); }}>
               <input className="field" autoFocus style={{ width: 260, padding: "6px 10px" }} value={askText}
-                onChange={(e) => setAskText(e.target.value)} placeholder="Ask the Designer" onKeyDown={(e) => { if (e.key === "Escape") setAsk(false); }} />
+                onChange={(e) => setAskText(e.target.value)} placeholder={props.isLabels ? `Ask ${askMention}` : "Ask the Designer"} onKeyDown={(e) => { if (e.key === "Escape") setAsk(false); }} />
               <button className="pri" disabled={!askText.trim()}>Send</button>
             </form>
           ) : (

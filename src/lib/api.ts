@@ -9,6 +9,7 @@ export interface RoomInfo {
   name: string;
   goal: string;
   mode: Mode;
+  flow: "roles" | "labels";
   project: string | null;
   folder: string | null;
   invite_url: string;
@@ -19,6 +20,12 @@ export interface RoomInfo {
   project_id?: number | null;
   /** Người dùng đã ghim phòng lên đầu menu trái. */
   pinned: boolean;
+}
+
+export interface MemberLabel {
+  id: number;
+  name: string;
+  writes_code: boolean;
 }
 
 export interface Member {
@@ -39,8 +46,40 @@ export interface Member {
   asleep: boolean;
   /** Đang giữ vai Master: đầu mối nói chuyện với người dùng, mỗi phòng một người. */
   master: boolean;
+  /** Nhãn được gắn cho thành viên (trong phòng dùng nhãn). */
+  labels: MemberLabel[];
   /** Tiến độ lượt đang chạy của agent Strix mở; null/thiếu = chưa có (hoặc Hub cũ). */
   activity?: Activity | null;
+}
+
+export interface Label {
+  id: number;
+  name: string;
+  builtin: boolean;
+  writes_code: boolean;
+  instructions: string;
+}
+
+export interface NewRoomProvider {
+  provider: Provider;
+  master: boolean;
+  label_ids: number[];
+  model: string | null;
+  effort: string | null;
+}
+
+export interface RoomDefaultProvider {
+  provider: Provider;
+  enabled: boolean;
+  master: boolean;
+  label_ids: number[];
+  model: string | null;
+  effort: string | null;
+}
+
+export interface RoomDefaults {
+  from_room: { name: string } | null;
+  providers: RoomDefaultProvider[];
 }
 
 export interface ActivityStep {
@@ -139,6 +178,41 @@ export interface Message {
   reply_to: number | null;
   created_at: number;
   attachments?: Attachment[];
+  task_id?: number | null;
+}
+
+export type TaskState =
+  | "waiting_dep"
+  | "queued"
+  | "running"
+  | "needs_user"
+  | "waiting_provider"
+  | "done"
+  | "blocked"
+  | "failed"
+  | "cancelled";
+
+export interface TaskView {
+  id: number;
+  member_id: number;
+  provider: Provider;
+  label: string;
+  title: string;
+  brief: string;
+  state: TaskState;
+  waiting_for: string | null;
+  note: string | null;
+  run_seconds: number;
+  tool_count: number;
+  steps: ActivityStep[];
+  tools: { tool: string; detail: string; seconds: number }[];
+}
+
+export interface PlanView {
+  id: number;
+  message_id: number | null;
+  created_at: number;
+  tasks: TaskView[];
 }
 
 /** `always_role`: luôn cho phép, nhưng chỉ với agent đang giữ vai của agent xin quyền (chỉ Claude). */
@@ -162,6 +236,7 @@ export interface PermissionRequest {
   provider: Provider;
   tool_name: string;
   command: string;
+  reason?: string | null;
   rule: string;
   agy_rule: string | null;
   rules: PermissionRuleOption[];
@@ -286,6 +361,21 @@ export const hub = {
   rooms: () => call<RoomInfo[]>("GET", "/rooms"),
   createRoom: (goal: string, folder: string | null, mode: Mode) =>
     call<RoomInfo>("POST", "/rooms", { goal, folder, mode }),
+  labels: () => call<Label[]>("GET", "/labels"),
+  createLabel: (name: string) => call<Label>("POST", "/labels", { name }),
+  roomDefaults: () => call<RoomDefaults>("GET", "/room-defaults"),
+  createLabelsRoom: (folder: string, providers: NewRoomProvider[]) =>
+    call<RoomInfo>("POST", "/rooms", { folder, providers }),
+  launchLabelsAgent: (code: string, provider: Provider, labelIds: number[], model: string | null, effort: string | null) =>
+    call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, label_ids: labelIds, model, effort }),
+  updateMemberLabels: (memberId: number, labelIds: number[], model?: string | null, effort?: string | null) =>
+    call("POST", `/members/${memberId}/labels`, {
+      label_ids: labelIds,
+      ...(model !== undefined ? { model } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+    }),
+  setMaster: (code: string, memberId: number) =>
+    call("POST", `/rooms/${enc(code)}/master`, { member_id: memberId }),
   room: (code: string) =>
     call<{ room: RoomInfo; members: Member[]; handoffs: Handoff[]; memory_pause?: MemoryPause | null }>("GET", `/rooms/${enc(code)}`),
   setPinned: (code: string, pinned: boolean) => call("POST", `/rooms/${enc(code)}/pin`, { pinned }),
@@ -310,6 +400,9 @@ export const hub = {
   remove: (memberId: number) => call("POST", `/members/${memberId}/remove`),
   replace: (memberId: number) => call<{ invite_text: string }>("POST", `/members/${memberId}/replace`),
   decideHandoff: (id: number, approve: boolean) => call("POST", `/handoffs/${id}`, { approve }),
+  tasks: (code: string) => call<PlanView[]>("GET", `/rooms/${enc(code)}/tasks`),
+  taskAction: (taskId: number, action: "retry" | "cancel" | "done") =>
+    call<void>("POST", `/tasks/${taskId}`, { action }),
   permissions: (code: string) => call<PermissionRequest[]>("GET", `/rooms/${enc(code)}/permissions`),
   /** `rule`: các quy tắc đã chọn, mỗi dòng một cái; bỏ trống = dùng quy tắc đề xuất. */
   decidePermission: (id: number, decision: PermissionDecision, rule?: string, note?: string) =>
@@ -371,4 +464,19 @@ export const ROLE_COLOR: Record<string, string> = {
 
 export function roleColor(role: string | null | undefined): string {
   return (role && ROLE_COLOR[role]) || "var(--ink-2)";
+}
+
+/** Gấp dấu và hạ chữ thường để lọc tìm kiếm nhãn tiếng Việt/Anh không phân biệt hoa thường hay dấu. */
+export function foldText(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase();
+}
+
+/** So tên nhãn bỏ qua khoảng trắng và hoa thường, khớp với `text::same_name` phía Hub. */
+export function sameLabelName(a: string, b: string): boolean {
+  const norm = (s: string) => s.replace(/\s+/g, "").toLowerCase();
+  return norm(a) === norm(b);
 }

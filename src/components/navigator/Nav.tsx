@@ -105,9 +105,6 @@ export default function Nav(props: {
         <button className="btn" aria-current={view.kind === "connections" ? "page" : undefined} onClick={() => onView({ kind: "connections" })}>
           {Icon.plug()}Connections
         </button>
-        <button className="btn" aria-current={view.kind === "roles" ? "page" : undefined} onClick={() => onView({ kind: "roles" })}>
-          {Icon.addAgent()}Roles
-        </button>
       </div>
       {props.error && <p className="small err" style={{ padding: "0 12px" }}>Hub not reachable: {props.error}</p>}
       {pinError && <p className="small err" role="alert" style={{ padding: "0 12px" }}>Could not pin: {pinError}</p>}
