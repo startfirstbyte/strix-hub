@@ -17,6 +17,7 @@ pub mod permissions;
 pub mod proctree;
 pub mod role_library;
 pub mod runner;
+pub mod tasks;
 pub mod text;
 pub mod watch;
 

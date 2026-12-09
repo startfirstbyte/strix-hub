@@ -8,13 +8,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    hub::{Hub, MAX_MESSAGE_TOKENS, check_turn_limit, post_inner, room_id},
+    hub::{Hub, MAX_MESSAGE_TOKENS, check_turn_limit, room_id},
     text,
 };
 
@@ -413,7 +413,7 @@ impl Hub {
         if m.observer {
             bail!("thành viên chỉ quan sát không gửi file vào phòng");
         }
-        if m.role_id.is_none() {
+        if m.role_name.is_none() {
             bail!("bạn chưa có vai. Gọi hub_wait để chờ người dùng gán vai.");
         }
         let Some(project) = self.project_folder(m.room_id)? else {
@@ -468,7 +468,7 @@ impl Hub {
         let (msg_id, woken) = {
             let conn = self.conn();
             check_turn_limit(&conn, &m)?;
-            let (id, woken) = post_inner(&conn, m.room_id, Some(&m), "chat", &body, None)?;
+            let (id, woken) = self.post_member_message(&conn, &m, &body, None)?;
             conn.execute(
                 "INSERT INTO attachments(room_id, message_id, member_id, path, name, mime, bytes, sha256, note)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -687,11 +687,58 @@ impl Hub {
         if comment.is_empty() {
             bail!("comment trống");
         }
-        let role = role
-            .map(str::trim)
-            .filter(|r| !r.is_empty())
-            .unwrap_or(DEFAULT_CANVAS_ROLE);
-        let rid = room_id(&self.conn(), code)?;
+        let (rid, flow, master_member_id): (i64, String, Option<i64>) = {
+            let conn = self.conn();
+            conn.query_row(
+                "SELECT id, flow, master_member_id FROM rooms WHERE code = ?1",
+                [code],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("không có phòng {code}"))?
+        };
+        let explicit_role = role.map(str::trim).filter(|r| !r.is_empty());
+        let target: String = if let Some(r) = explicit_role {
+            r.to_string()
+        } else if flow == "labels" {
+            let conn = self.conn();
+            let members: Vec<(i64, String)> = conn
+                .prepare(
+                    "SELECT m.id, m.label FROM members m
+                     WHERE m.room_id = ?1 AND m.status != 'removed' ORDER BY m.id",
+                )?
+                .query_map([rid], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            let mut label_stmt = conn.prepare(
+                "SELECT l.name FROM member_labels ml JOIN labels l ON l.id = ml.label_id
+                 WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
+            )?;
+            let mut design_member: Option<String> = None;
+            'find_design: for (mid, mlabel) in &members {
+                let names: Vec<String> = label_stmt
+                    .query_map([mid], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for name in names {
+                    if text::same_name(&name, "Design") {
+                        design_member = Some(mlabel.clone());
+                        break 'find_design;
+                    }
+                }
+            }
+            if let Some(label) = design_member {
+                label
+            } else if let Some(master_id) = master_member_id
+                && let Some((_, master_label)) = members.iter().find(|(mid, _)| *mid == master_id)
+            {
+                master_label.clone()
+            } else if members.len() == 1 {
+                members[0].1.clone()
+            } else {
+                DEFAULT_CANVAS_ROLE.to_string()
+            }
+        } else {
+            DEFAULT_CANVAS_ROLE.to_string()
+        };
         let dir = match self.project_folder(rid)? {
             Some(f) => canvas_dir_name(&f),
             None => CANVAS_DIR,
@@ -702,7 +749,7 @@ impl Hub {
         };
         self.post_user(
             code,
-            &format!("@{} [{place}] {comment}", role.replace(' ', "")),
+            &format!("@{} [{place}] {comment}", target.replace(' ', "")),
         )
     }
 }
@@ -994,5 +1041,84 @@ mod tests {
         for (id, data) in saved {
             assert!(h.attachment_content(id).unwrap().2 == data, "file #{id} bị ghi đè");
         }
+    }
+
+    #[test]
+    fn canvas_comment_and_attach_work_in_labels_rooms() {
+        let proj = tempfile::tempdir().unwrap();
+        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let labels = h.list_labels().unwrap();
+        let id_of = |name: &str| labels.iter().find(|l| l.name == name).unwrap().id;
+        let folder = proj.path().to_str().unwrap();
+
+        // Design nằm ở Antigravity -> comment mặc định gọi @Antigravity.
+        let r1 = h
+            .create_labels_room(
+                folder,
+                &[
+                    crate::hub::NewRoomProvider {
+                        provider: "claude".into(),
+                        master: true,
+                        label_ids: vec![id_of("Planning"), id_of("Code")],
+                        model: None,
+                        effort: None,
+                    },
+                    crate::hub::NewRoomProvider {
+                        provider: "antigravity".into(),
+                        master: false,
+                        label_ids: vec![id_of("Design")],
+                        model: None,
+                        effort: None,
+                    },
+                ],
+            )
+            .unwrap();
+        let msg_id = h
+            .canvas_comment(&r1.code, "home", "Main.html", Some(".btn"), "to hơn", None)
+            .unwrap();
+        let msg = h.messages(&r1.code, msg_id - 1).unwrap().remove(0);
+        assert!(msg.body.starts_with("@Antigravity "), "{:?}", msg.body);
+
+        // Không có nhãn Design -> lùi về Master (@Claude).
+        let members = h.members(&r1.code).unwrap();
+        let agy_id = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        h.update_member_labels(agy_id, &[], None, None).unwrap();
+        let msg_id2 = h
+            .canvas_comment(&r1.code, "home", "Main.html", None, "đổi màu", Some("  "))
+            .unwrap();
+        let msg2 = h.messages(&r1.code, msg_id2 - 1).unwrap().remove(0);
+        assert!(msg2.body.starts_with("@Claude "), "{:?}", msg2.body);
+
+        // Thành viên trong phòng dùng nhãn gửi file đính kèm được bằng hub_attach.
+        std::fs::write(proj.path().join("spec.md"), "ok").unwrap();
+        let claude_id = members.iter().find(|m| m.label == "Claude").unwrap().id;
+        let claude_key: String = h
+            .conn()
+            .query_row("SELECT session_key FROM members WHERE id = ?1", [claude_id], |r| r.get(0))
+            .unwrap();
+        let out = h.attach(&claude_key, "spec.md", Some("đặc tả")).unwrap();
+        assert!(out.contains("spec.md"), "{out}");
+
+        // Phòng chỉ còn 1 thành viên không phải Master -> fallback về thành viên duy nhất đó.
+        let r2 = h
+            .create_labels_room(
+                folder,
+                &[crate::hub::NewRoomProvider {
+                    provider: "antigravity".into(),
+                    master: true,
+                    label_ids: vec![id_of("Code review")],
+                    model: None,
+                    effort: None,
+                }],
+            )
+            .unwrap();
+        h.conn()
+            .execute("UPDATE rooms SET master_member_id = NULL WHERE id = ?1", [r2.id])
+            .unwrap();
+        let msg_id3 = h
+            .canvas_comment(&r2.code, "home", "Main.html", None, "căn giữa", None)
+            .unwrap();
+        let msg3 = h.messages(&r2.code, msg_id3 - 1).unwrap().remove(0);
+        assert!(msg3.body.starts_with("@Antigravity "), "{:?}", msg3.body);
     }
 }

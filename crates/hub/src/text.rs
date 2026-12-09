@@ -215,6 +215,7 @@ mod tests {
             reply_to: None,
             created_at: 0,
             attachments: vec![att.clone()],
+            task_id: None,
         };
         assert_eq!(
             format_message(&with_text),

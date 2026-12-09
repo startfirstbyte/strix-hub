@@ -56,6 +56,8 @@ export default function Connections() {
   const [info, setInfo] = useState<SetupInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [clis, setClis] = useState<CliInfo[] | null>(null);
+  const [checkingClis, setCheckingClis] = useState(true);
+  const [clisError, setClisError] = useState<string | null>(null);
   const [activeProvider, setActiveProvider] = useState<Provider | null>(null);
   const [login, setLogin] = useState<LoginState>(INITIAL_LOGIN);
   const [showTerminal, setShowTerminal] = useState(false);
@@ -66,10 +68,30 @@ export default function Connections() {
   // Phiên đăng nhập đang chạy (id do UI sinh); sự kiện của phiên khác bị bỏ qua.
   const activeSessionRef = useRef<number | null>(null);
   const lastSessionRef = useRef(0);
+  const cliCheckSeqRef = useRef(0);
+
+  const checkClis = (refresh: boolean) => {
+    const seq = ++cliCheckSeqRef.current;
+    setCheckingClis(true);
+    setClisError(null);
+    hub.providers(refresh)
+      .then((list) => {
+        if (cliCheckSeqRef.current !== seq) return;
+        setClis(list);
+        setClisError(null);
+      })
+      .catch((e) => {
+        if (cliCheckSeqRef.current !== seq) return;
+        setClisError(String(e));
+      })
+      .finally(() => {
+        if (cliCheckSeqRef.current === seq) setCheckingClis(false);
+      });
+  };
 
   useEffect(() => {
     hub.setup().then(setInfo).catch((e) => setError(String(e)));
-    hub.providers().then(setClis).catch(() => setClis([]));
+    checkClis(false);
   }, []);
 
   useEffect(() => {
@@ -96,7 +118,12 @@ export default function Connections() {
         }));
         // Thành công: làm mới hẳn (phiên bản, model). Lỗi: chỉ cần trạng thái đăng nhập,
         // `/providers` luôn đọc lại trạng thái này kể cả khi trả kết quả cache.
-        hub.providers(ev.success).then(setClis).catch(() => {});
+        hub.providers(ev.success)
+          .then((list) => {
+            setClis(list);
+            setClisError(null);
+          })
+          .catch(() => {});
       }
     });
     return () => {
@@ -137,7 +164,10 @@ export default function Connections() {
     void hub.cancelLogin(provider)
       .catch(() => {})
       .then(() => hub.providers())
-      .then(setClis)
+      .then((list) => {
+        setClis(list);
+        setClisError(null);
+      })
       .catch(() => {});
   };
 
@@ -191,7 +221,17 @@ export default function Connections() {
       <p className="muted">Connect each agent app once. They reach Strix at <code>{info?.mcp_url ?? "…"}</code> with a local token.</p>
       {error && <p className="err">{error}</p>}
       <div>
-        <h2 style={{ fontSize: 18, marginBottom: 8 }}>Agents Strix can start</h2>
+        <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+          <h2 style={{ fontSize: 18 }}>Agents Strix can start</h2>
+          <button
+            className="btn"
+            onClick={() => checkClis(true)}
+            disabled={checkingClis}
+          >
+            {Icon.refresh(16)}
+            {checkingClis ? "Checking…" : "Check again"}
+          </button>
+        </div>
         <p className="small muted">Add agent runs these command-line tools in the project folder, signed in with your own accounts. For Antigravity, Strix adds the strix server to Antigravity's MCP config and allows its tools in Antigravity CLI settings (a .strix-bak copy is kept).</p>
         <ul className="list">
           {(clis ?? []).map((c) => {
@@ -224,10 +264,9 @@ export default function Connections() {
               </li>
             );
           })}
-          {clis === null && <li className="small muted">Checking…</li>}
+          {clis === null && checkingClis && <li className="small muted">Checking…</li>}
         </ul>
-        <button className="btn" style={{ marginTop: 8 }} disabled={clis === null}
-          onClick={() => { setClis(null); hub.providers(true).then(setClis).catch(() => setClis([])); }}>Check again</button>
+        {clisError && <p role="alert" className="small err" style={{ marginTop: 8 }}>Could not check CLI status: {clisError}</p>}
 
         {activeProvider && login.status !== "idle" && (
           <div className="snippet" style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>

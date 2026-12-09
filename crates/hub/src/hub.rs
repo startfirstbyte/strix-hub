@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use rand::Rng;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::text;
@@ -66,6 +66,10 @@ pub struct Hub {
     pub(crate) memory: Mutex<crate::memguard::MemoryGuard>,
     /// Việc đang làm của các lượt đang chạy (xem `activity.rs`), không ghi DB.
     pub(crate) activity: Mutex<HashMap<i64, crate::activity::TurnActivity>>,
+    /// Thông tin đầu lượt của các lượt agent Strix mở đang chạy (`member_id` → `TurnStart`).
+    pub(crate) active_turns: Mutex<HashMap<i64, TurnStart>>,
+    /// Việc vừa được `hub_task_update` cập nhật trong lượt đang chạy (`member_id` → `task_id`).
+    pub(crate) task_updated_in_turn: Mutex<HashMap<i64, i64>>,
     /// Giữ từ lúc ghi (hoặc nhận) file đính kèm tới khi có bản ghi trong DB, và trong lúc xoá:
     /// không xoá nhầm file đang được tải lên hay `hub_attach`. Lấy trước khoá DB.
     pub(crate) files: Mutex<()>,
@@ -83,8 +87,58 @@ pub struct Member {
     pub read_upto: Option<i64>,
     pub key: String,
     pub status: String,
+    pub flow: String,
+    pub is_master: bool,
     /// Cần nhận đủ gói bối cảnh ở lượt đọc tới (cột `summary_seen_version` = -1).
     needs_full: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LabelView {
+    pub id: i64,
+    pub name: String,
+    pub builtin: bool,
+    pub writes_code: bool,
+    pub instructions: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MemberLabelView {
+    pub id: i64,
+    pub name: String,
+    pub writes_code: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewRoomProvider {
+    pub provider: String,
+    #[serde(default)]
+    pub master: bool,
+    #[serde(default)]
+    pub label_ids: Vec<i64>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RoomDefaultSource {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RoomDefaultProvider {
+    pub provider: String,
+    pub enabled: bool,
+    pub master: bool,
+    pub label_ids: Vec<i64>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RoomDefaults {
+    pub from_room: Option<RoomDefaultSource>,
+    pub providers: Vec<RoomDefaultProvider>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,6 +148,7 @@ pub struct RoomInfo {
     pub name: String,
     pub goal: String,
     pub mode: String,
+    pub flow: String,
     pub project: Option<String>,
     /// Số của dự án (để lấy quy tắc cấp quyền theo dự án); None nếu phòng chưa có thư mục.
     pub project_id: Option<i64>,
@@ -117,6 +172,7 @@ pub struct MessageView {
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::files::AttachmentView>,
+    pub task_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,6 +195,8 @@ pub struct MemberView {
     pub asleep: bool,
     /// Đang giữ vai Master.
     pub master: bool,
+    /// Nhãn được gắn cho thành viên (trong phòng dùng nhãn).
+    pub labels: Vec<MemberLabelView>,
     /// Việc đang làm trong lượt; chỉ có khi agent Strix mở đang `working`.
     pub activity: Option<crate::activity::Activity>,
 }
@@ -177,6 +235,8 @@ impl Hub {
             answered_in_turn: Mutex::new(Default::default()),
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
             activity: Mutex::new(HashMap::new()),
+            active_turns: Mutex::new(HashMap::new()),
+            task_updated_in_turn: Mutex::new(HashMap::new()),
             files: Mutex::new(()),
         }
     }
@@ -245,11 +305,11 @@ impl Hub {
 
     pub fn room_info(&self, code: &str) -> Result<RoomInfo> {
         let conn = self.conn();
-        let (id, name, goal, mode, project, folder, project_id, pinned) = conn
+        let (id, name, goal, mode, flow, project, folder, project_id, pinned) = conn
             .query_row(
-                "SELECT r.id, r.name, r.goal, r.mode, p.name, p.folder, r.project_id, r.pinned FROM rooms r LEFT JOIN projects p ON p.id = r.project_id WHERE r.code = ?1",
+                "SELECT r.id, r.name, r.goal, r.mode, r.flow, p.name, p.folder, r.project_id, r.pinned FROM rooms r LEFT JOIN projects p ON p.id = r.project_id WHERE r.code = ?1",
                 [code],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<i64>>(6)?, r.get::<_, bool>(7)?)),
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<i64>>(7)?, r.get::<_, bool>(8)?)),
             )
             .optional()?
             .ok_or_else(|| anyhow!("không có phòng {code}"))?;
@@ -264,6 +324,7 @@ impl Hub {
             name,
             goal,
             mode,
+            flow,
             project,
             project_id,
             folder,
@@ -303,32 +364,475 @@ impl Hub {
         Ok(())
     }
 
-    pub fn members(&self, code: &str) -> Result<Vec<MemberView>> {
+    pub fn list_labels(&self) -> Result<Vec<LabelView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error, r.writer_member_id IS m.id, m.slept_at IS NOT NULL, ro.template_id IS ?2 FROM members m JOIN rooms r ON r.id = m.room_id
-             LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
+            "SELECT id, name, builtin, writes_code, instructions FROM labels ORDER BY builtin DESC, id ASC",
         )?;
-        let mut rows: Vec<MemberView> = stmt
-            .query_map(params![code, MASTER_TEMPLATE], |r| {
-                Ok(MemberView {
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(LabelView {
                     id: r.get(0)?,
-                    label: r.get(1)?,
-                    app: r.get(2)?,
-                    role: r.get(3)?,
-                    status: r.get(4)?,
-                    observer: r.get::<_, i64>(5)? != 0,
-                    launched: r.get::<_, i64>(6)? != 0,
-                    model: r.get(7)?,
-                    effort: r.get(8)?,
-                    wake_error: r.get(9)?,
-                    writer: r.get(10)?,
-                    asleep: r.get(11)?,
-                    master: r.get(12)?,
-                    activity: None,
+                    name: r.get(1)?,
+                    builtin: r.get::<_, i64>(2)? != 0,
+                    writes_code: r.get::<_, i64>(3)? != 0,
+                    instructions: r.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_label(&self, name: &str) -> Result<LabelView> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 30 || trimmed.contains(['\n', '\r']) {
+            bail!("tên nhãn cần 1 đến 30 ký tự, không xuống dòng");
+        }
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, builtin, writes_code, instructions FROM labels ORDER BY builtin DESC, id ASC",
+        )?;
+        let existing: Vec<LabelView> = stmt
+            .query_map([], |r| {
+                Ok(LabelView {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    builtin: r.get::<_, i64>(2)? != 0,
+                    writes_code: r.get::<_, i64>(3)? != 0,
+                    instructions: r.get(4)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        if let Some(found) = existing.into_iter().find(|l| text::same_name(trimmed, &l.name)) {
+            return Ok(found);
+        }
+        conn.execute(
+            "INSERT INTO labels(name, builtin, writes_code, instructions) VALUES (?1, 0, 0, '')",
+            [trimmed],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(LabelView {
+            id,
+            name: trimmed.to_string(),
+            builtin: false,
+            writes_code: false,
+            instructions: String::new(),
+        })
+    }
+
+    pub fn room_defaults(&self) -> Result<RoomDefaults> {
+        let conn = self.conn();
+        let latest: Option<(i64, String, Option<i64>)> = conn
+            .query_row(
+                "SELECT id, name, master_member_id FROM rooms WHERE flow = 'labels' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((rid, name, master_member_id)) = latest {
+            let mut label_stmt = conn.prepare(
+                "SELECT ml.label_id FROM member_labels ml JOIN labels l ON l.id = ml.label_id
+                 WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
+            )?;
+            let mut providers = Vec::with_capacity(2);
+            for (provider_name, app) in [("claude", "claude_code"), ("antigravity", "antigravity")] {
+                let member: Option<(i64, Option<String>, Option<String>)> = conn
+                    .query_row(
+                        "SELECT id, model, effort FROM members
+                         WHERE room_id = ?1 AND app = ?2 AND status != 'removed' ORDER BY id LIMIT 1",
+                        params![rid, app],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                let item = match member {
+                    Some((mid, model, effort)) => {
+                        let label_ids: Vec<i64> = label_stmt
+                            .query_map([mid], |r| r.get(0))?
+                            .collect::<Result<_, _>>()?;
+                        RoomDefaultProvider {
+                            provider: provider_name.to_string(),
+                            enabled: true,
+                            master: master_member_id == Some(mid),
+                            label_ids,
+                            model,
+                            effort,
+                        }
+                    }
+                    None => RoomDefaultProvider {
+                        provider: provider_name.to_string(),
+                        enabled: false,
+                        master: false,
+                        label_ids: vec![],
+                        model: None,
+                        effort: None,
+                    },
+                };
+                providers.push(item);
+            }
+            return Ok(RoomDefaults {
+                from_room: Some(RoomDefaultSource { name }),
+                providers,
+            });
+        }
+
+        let label_ids_for = |names: &[&str]| -> Result<Vec<i64>> {
+            let mut ids = Vec::new();
+            for name in names {
+                if let Some(id) = conn
+                    .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| r.get(0))
+                    .optional()?
+                {
+                    ids.push(id);
+                }
+            }
+            Ok(ids)
+        };
+        Ok(RoomDefaults {
+            from_room: None,
+            providers: vec![
+                RoomDefaultProvider {
+                    provider: "claude".to_string(),
+                    enabled: true,
+                    master: true,
+                    label_ids: label_ids_for(&["Planning", "Code"])?,
+                    model: None,
+                    effort: None,
+                },
+                RoomDefaultProvider {
+                    provider: "antigravity".to_string(),
+                    enabled: true,
+                    master: false,
+                    label_ids: label_ids_for(&["Design", "Design review"])?,
+                    model: None,
+                    effort: None,
+                },
+            ],
+        })
+    }
+
+    pub fn create_labels_room(&self, folder: &str, providers: &[NewRoomProvider]) -> Result<RoomInfo> {
+        let folder = folder.trim();
+        if folder.is_empty() {
+            bail!("cần chọn thư mục dự án");
+        }
+        if providers.is_empty() || providers.len() > 2 {
+            bail!("cần chọn 1 hoặc 2 provider");
+        }
+        struct ParsedProvider {
+            provider: crate::agents::Provider,
+            master: bool,
+            label_ids: Vec<i64>,
+            model: Option<String>,
+            effort: Option<String>,
+        }
+        let mut parsed = Vec::with_capacity(providers.len());
+        let mut master_count = 0usize;
+        for item in providers {
+            let provider = crate::agents::Provider::parse(&item.provider)?;
+            if parsed.iter().any(|p: &ParsedProvider| p.provider == provider) {
+                bail!("mỗi provider chỉ được chọn một lần trong phòng");
+            }
+            if item.master {
+                master_count += 1;
+            }
+            let (model, effort) = crate::agents::normalize_provider_opts(
+                provider,
+                item.model.as_deref(),
+                item.effort.as_deref(),
+            )?;
+            let mut label_ids = Vec::with_capacity(item.label_ids.len());
+            for &lid in &item.label_ids {
+                if !label_ids.contains(&lid) {
+                    label_ids.push(lid);
+                }
+            }
+            parsed.push(ParsedProvider {
+                provider,
+                master: item.master,
+                label_ids,
+                model,
+                effort,
+            });
+        }
+        if master_count > 1 {
+            bail!("mỗi phòng chỉ có một Master");
+        }
+        if master_count == 0 {
+            parsed[0].master = true;
+        }
+
+        let code = {
+            let conn = self.conn();
+            let tx = conn.unchecked_transaction()?;
+            let project_id = upsert_project(&tx, folder)?;
+            let code = loop {
+                let c = random_code(4);
+                let taken: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM rooms WHERE code=?1)",
+                    [&c],
+                    |r| r.get(0),
+                )?;
+                if !taken {
+                    break c;
+                }
+            };
+            tx.execute(
+                "INSERT INTO rooms(code, project_id, name, goal, mode, flow, last_opened_at)
+                 VALUES (?1, ?2, 'New room', '', 'review', 'labels', unixepoch())",
+                params![code, project_id],
+            )?;
+            let rid = tx.last_insert_rowid();
+
+            let mut label_names: HashMap<i64, String> = HashMap::new();
+            for item in &parsed {
+                for &lid in &item.label_ids {
+                    if !label_names.contains_key(&lid) {
+                        let name: String = tx
+                            .query_row("SELECT name FROM labels WHERE id = ?1", [lid], |r| r.get(0))
+                            .optional()?
+                            .ok_or_else(|| anyhow!("không có nhãn #{lid}"))?;
+                        label_names.insert(lid, name);
+                    }
+                }
+            }
+
+            let mut master_member_id: Option<i64> = None;
+            for item in &parsed {
+                let app = item.provider.app();
+                let label = provider_display(app);
+                let key = format!("mk_{}", random_code(10));
+                let session = crate::agents::initial_cli_session(item.provider);
+                tx.execute(
+                    "INSERT INTO members(room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 1, 'resume', 'waiting', unixepoch(), -1, ?8)",
+                    params![rid, app, label, item.model, item.effort, folder, key, session],
+                )?;
+                let mid = tx.last_insert_rowid();
+                for &lid in &item.label_ids {
+                    tx.execute(
+                        "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
+                        params![mid, lid],
+                    )?;
+                }
+                if item.master {
+                    master_member_id = Some(mid);
+                }
+                let names: Vec<&str> = item
+                    .label_ids
+                    .iter()
+                    .filter_map(|id| label_names.get(id).map(String::as_str))
+                    .collect();
+                let mut parts = Vec::new();
+                if !names.is_empty() {
+                    parts.push(names.join(", "));
+                }
+                if item.master {
+                    parts.push("Master".to_string());
+                }
+                let event = if parts.is_empty() {
+                    format!("Strix đã mở {label}.")
+                } else {
+                    format!("Strix đã mở {label} ({}).", parts.join("; "))
+                };
+                insert_event(&tx, rid, &event)?;
+            }
+            tx.execute(
+                "UPDATE rooms SET master_member_id = ?1 WHERE id = ?2",
+                params![master_member_id, rid],
+            )?;
+            tx.commit()?;
+            code
+        };
+        self.room_info(&code)
+    }
+
+    pub fn set_master(&self, code: &str, member_id: i64) -> Result<()> {
+        let conn = self.conn();
+        let (rid, flow): (i64, String) = conn
+            .query_row(
+                "SELECT id, flow FROM rooms WHERE code = ?1",
+                [code],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("không có phòng {code}"))?;
+        if flow != "labels" {
+            bail!("phòng này dùng vai, hãy gán vai Master thay vì đổi Master theo nhãn");
+        }
+        let m = member_by_id(&conn, member_id)?;
+        if m.room_id != rid || m.status == "removed" {
+            bail!("thành viên không ở phòng này");
+        }
+        if m.observer {
+            bail!("thành viên chỉ quan sát không làm Master được");
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE rooms SET master_member_id = ?1 WHERE id = ?2",
+            params![member_id, rid],
+        )?;
+        tx.execute(
+            "UPDATE members SET summary_seen_version = -1 WHERE room_id = ?1 AND status != 'removed'",
+            [rid],
+        )?;
+        insert_event(&tx, rid, &format!("{} làm Master.", m.label))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_member_labels(
+        &self,
+        member_id: i64,
+        label_ids: &[i64],
+        model: Option<Option<&str>>,
+        effort: Option<Option<&str>>,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let m = member_by_id(&conn, member_id)?;
+        if m.status == "removed" {
+            bail!("{} đã rời phòng", m.label);
+        }
+        if m.flow != "labels" {
+            bail!("phòng này dùng vai, không dùng nhãn");
+        }
+        let provider = crate::agents::Provider::parse(&m.app)?;
+        let (cur_model, cur_effort): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT model, effort FROM members WHERE id = ?1",
+            [member_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (new_model, new_effort) = if model.is_some() || effort.is_some() {
+            let req_model = match model {
+                Some(inner) => inner,
+                None => cur_model.as_deref(),
+            };
+            let req_effort = match effort {
+                Some(inner) => inner,
+                None => cur_effort.as_deref(),
+            };
+            let (norm_model, norm_effort) =
+                crate::agents::normalize_provider_opts(provider, req_model, req_effort)?;
+            (
+                if model.is_some() { norm_model } else { cur_model },
+                if effort.is_some() { norm_effort } else { cur_effort },
+            )
+        } else {
+            (cur_model, cur_effort)
+        };
+
+        let mut unique_ids = Vec::with_capacity(label_ids.len());
+        for &lid in label_ids {
+            if !unique_ids.contains(&lid) {
+                unique_ids.push(lid);
+            }
+        }
+        let mut names = Vec::with_capacity(unique_ids.len());
+        for &lid in &unique_ids {
+            let name: String = conn
+                .query_row("SELECT name FROM labels WHERE id = ?1", [lid], |r| r.get(0))
+                .optional()?
+                .ok_or_else(|| anyhow!("không có nhãn #{lid}"))?;
+            names.push(name);
+        }
+
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM member_labels WHERE member_id = ?1", [member_id])?;
+        for &lid in &unique_ids {
+            tx.execute(
+                "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
+                params![member_id, lid],
+            )?;
+        }
+        if model.is_some() || effort.is_some() {
+            tx.execute(
+                "UPDATE members SET model = ?2, effort = ?3 WHERE id = ?1",
+                params![member_id, new_model, new_effort],
+            )?;
+        }
+        tx.execute(
+            "UPDATE members SET summary_seen_version = -1 WHERE room_id = ?1 AND status != 'removed'",
+            [m.room_id],
+        )?;
+        let event = if names.is_empty() {
+            format!("{}: không có nhãn", m.label)
+        } else {
+            format!("{}: {}", m.label, names.join(", "))
+        };
+        insert_event(&tx, m.room_id, &event)?;
+        let woken = crate::tasks::on_member_labels_changed(&tx, m.room_id, member_id, &unique_ids)?;
+        tx.commit()?;
+        drop(conn);
+        self.wake(&woken);
+        Ok(())
+    }
+
+    pub fn members(&self, code: &str) -> Result<Vec<MemberView>> {
+        let mut rows = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error,
+                        r.flow, r.master_member_id, r.writer_member_id, m.slept_at IS NOT NULL, ro.template_id
+                 FROM members m JOIN rooms r ON r.id = m.room_id
+                 LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
+            )?;
+            let raw: Vec<(MemberView, String, Option<i64>, Option<i64>, Option<String>)> = stmt
+                .query_map([code], |r| {
+                    Ok((
+                        MemberView {
+                            id: r.get(0)?,
+                            label: r.get(1)?,
+                            app: r.get(2)?,
+                            role: r.get(3)?,
+                            status: r.get(4)?,
+                            observer: r.get::<_, i64>(5)? != 0,
+                            launched: r.get::<_, i64>(6)? != 0,
+                            model: r.get(7)?,
+                            effort: r.get(8)?,
+                            wake_error: r.get(9)?,
+                            writer: false,
+                            asleep: r.get(13)?,
+                            master: false,
+                            labels: Vec::new(),
+                            activity: None,
+                        },
+                        r.get::<_, String>(10)?,
+                        r.get::<_, Option<i64>>(11)?,
+                        r.get::<_, Option<i64>>(12)?,
+                        r.get::<_, Option<String>>(14)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?;
+            let mut label_stmt = conn.prepare(
+                "SELECT l.id, l.name, l.writes_code
+                 FROM member_labels ml JOIN labels l ON l.id = ml.label_id
+                 WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
+            )?;
+            let mut out = Vec::with_capacity(raw.len());
+            for (mut view, flow, master_member_id, writer_member_id, template_id) in raw {
+                let labels: Vec<MemberLabelView> = label_stmt
+                    .query_map([view.id], |r| {
+                        Ok(MemberLabelView {
+                            id: r.get(0)?,
+                            name: r.get(1)?,
+                            writes_code: r.get::<_, i64>(2)? != 0,
+                        })
+                    })?
+                    .collect::<Result<_, _>>()?;
+                view.master = if flow == "labels" {
+                    master_member_id == Some(view.id)
+                } else {
+                    template_id.as_deref() == Some(MASTER_TEMPLATE)
+                };
+                view.writer = if flow == "labels" {
+                    labels.iter().any(|l| l.writes_code)
+                } else {
+                    writer_member_id == Some(view.id)
+                };
+                view.labels = labels;
+                out.push(view);
+            }
+            out
+        };
         // Theo lượt còn chạy, không theo `status`: agent có thể tự báo done/waiting giữa lượt.
         for m in rows.iter_mut() {
             m.activity = self.activity_view(m.id);
@@ -370,43 +874,88 @@ impl Hub {
         let code = parse_room_ref(a.room)?;
         let replace = replace_token(a.room);
         let conn = self.conn();
-        let rid = room_id(&conn, &code)?;
+        let (rid, flow): (i64, String) = conn
+            .query_row(
+                "SELECT id, flow FROM rooms WHERE code = ?1",
+                [&code],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("không có phòng {code}"))?;
         if let Some(key) = a.member_key
             && let Some(m) = find_member(&conn, key)?
         {
-            {
-                if m.room_id != rid {
-                    bail!("member_key này thuộc phòng khác");
-                }
-                conn.execute(
-                    "UPDATE members SET status = CASE WHEN role_id IS NULL AND observer = 0 THEN 'waiting_role' ELSE 'waiting' END,
-                     last_seen_at = unixepoch(), summary_seen_version = -1, idle_since = NULL, slept_at = NULL WHERE id = ?1",
-                    [m.id],
-                )?;
-                let m = find_member(&conn, key)?.expect("vừa đọc");
-                return briefing(&conn, &m);
+            if m.room_id != rid {
+                bail!("member_key này thuộc phòng khác");
             }
+            conn.execute(
+                "UPDATE members SET status = CASE WHEN (SELECT flow FROM rooms WHERE id = members.room_id) = 'roles' AND role_id IS NULL AND observer = 0 THEN 'waiting_role' ELSE 'waiting' END,
+                 last_seen_at = unixepoch(), summary_seen_version = -1, idle_since = NULL, slept_at = NULL WHERE id = ?1",
+                [m.id],
+            )?;
+            let m = find_member(&conn, key)?.expect("vừa đọc");
+            return briefing(&conn, &m);
         }
         let app = a.app.trim();
         if !matches!(app, "claude_code" | "antigravity") {
             bail!("app phải là claude_code hoặc antigravity");
         }
-        let label = match a.label.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(l) => l.to_string(),
-            None => {
-                let n: i64 = conn.query_row(
-                    "SELECT count(*) FROM members WHERE room_id=?1 AND app=?2",
-                    params![rid, app],
-                    |r| r.get(0),
-                )?;
-                format!("{} {}", app_display(app), n + 1)
+        let label = if flow == "labels" {
+            let label = provider_display(app).to_string();
+            let replace_target: Option<i64> = if let Some(ref token) = replace {
+                let key = format!("replace:{token}");
+                let old_id: Option<i64> = conn
+                    .query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()?
+                    .and_then(|v| v.parse::<i64>().ok());
+                match old_id {
+                    Some(oid) => {
+                        let old = member_by_id(&conn, oid)?;
+                        if old.room_id == rid && old.status != "removed" {
+                            Some(old.id)
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let dup: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM members WHERE room_id = ?1 AND app = ?2 AND status != 'removed' AND id IS NOT ?3)",
+                params![rid, app, replace_target],
+                |r| r.get(0),
+            )?;
+            if dup {
+                bail!("Phòng đã có {label}; hãy dùng lời mời Replace (thay phiên) hoặc cho {label} rời phòng trước.");
             }
+            label
+        } else {
+            match a.label.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(l) => l.to_string(),
+                None => {
+                    let n: i64 = conn.query_row(
+                        "SELECT count(*) FROM members WHERE room_id=?1 AND app=?2",
+                        params![rid, app],
+                        |r| r.get(0),
+                    )?;
+                    format!("{} {}", app_display(app), n + 1)
+                }
+            }
+        };
+        let initial_status = if flow == "labels" {
+            "waiting"
+        } else {
+            "waiting_role"
         };
         let key = format!("mk_{}", random_code(10));
         conn.execute(
             "INSERT INTO members(room_id, app, label, model, folder, session_key, wake_mode, status, last_seen_at, summary_seen_version)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'listen', 'waiting_role', unixepoch(), -1)",
-            params![rid, app, label, a.model, a.folder, key],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'listen', ?7, unixepoch(), -1)",
+            params![rid, app, label, a.model, a.folder, key, initial_status],
         )?;
         let mid = conn.last_insert_rowid();
         let replaced = match replace {
@@ -414,7 +963,12 @@ impl Hub {
             None => false,
         };
         if !replaced {
-            insert_event(&conn, rid, &format!("{label} vừa vào phòng, chưa có vai."))?;
+            let msg = if flow == "labels" {
+                format!("{label} vừa vào phòng, chưa có nhãn.")
+            } else {
+                format!("{label} vừa vào phòng, chưa có vai.")
+            };
+            insert_event(&conn, rid, &msg)?;
         }
         let m = member_by_id(&conn, mid)?;
         briefing(&conn, &m)
@@ -443,7 +997,7 @@ impl Hub {
         )?;
         if m.status == "offline" {
             conn.execute(
-                "UPDATE members SET status = CASE WHEN role_id IS NULL AND observer = 0 THEN 'waiting_role' ELSE 'waiting' END WHERE id = ?1",
+                "UPDATE members SET status = CASE WHEN (SELECT flow FROM rooms WHERE id = members.room_id) = 'roles' AND role_id IS NULL AND observer = 0 THEN 'waiting_role' ELSE 'waiting' END WHERE id = ?1",
                 [m.id],
             )?;
             insert_event(&conn, m.room_id, &format!("{} đã kết nối lại.", m.label))?;
@@ -455,6 +1009,9 @@ impl Hub {
     pub fn assign_role(&self, member_id: i64, role: Option<&str>) -> Result<()> {
         let conn = self.conn();
         let m = member_by_id(&conn, member_id)?;
+        if m.flow == "labels" {
+            bail!("phòng này phân công theo nhãn, không dùng vai; hãy chỉnh nhãn của thành viên");
+        }
         match role {
             None => {
                 conn.execute("UPDATE members SET role_id=NULL, observer=1, status='waiting', summary_seen_version=-1 WHERE id=?1", [member_id])?;
@@ -492,7 +1049,17 @@ impl Hub {
     /// mở khác bị chặn sửa file ngoài `.strix/` từ lượt sau; agent nối từ cửa sổ chỉ được báo.
     pub fn set_writer(&self, code: &str, member_id: Option<i64>) -> Result<()> {
         let conn = self.conn();
-        let rid = room_id(&conn, code)?;
+        let (rid, flow): (i64, String) = conn
+            .query_row(
+                "SELECT id, flow FROM rooms WHERE code = ?1",
+                [code],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("không có phòng {code}"))?;
+        if flow == "labels" {
+            bail!("phòng này phân công theo nhãn, quyền sửa code đi theo nhãn Code");
+        }
         let text = match member_id {
             Some(id) => {
                 let m = member_by_id(&conn, id)?;
@@ -584,7 +1151,7 @@ impl Hub {
         if m.observer {
             bail!("thành viên chỉ quan sát không gửi tin vào phòng");
         }
-        if m.role_id.is_none() {
+        if m.role_name.is_none() {
             bail!("bạn chưa có vai. Gọi hub_wait để chờ người dùng gán vai.");
         }
         let tokens = text::estimate_tokens(body);
@@ -596,7 +1163,7 @@ impl Hub {
         let (id, woken) = {
             let conn = self.conn();
             check_turn_limit(&conn, &m)?;
-            post_inner(&conn, m.room_id, Some(&m), "chat", body, reply_to)?
+            self.post_member_message(&conn, &m, body, reply_to)?
         };
         self.wake(&woken);
         if let Err(e) = self.link_prs_from_text(m.room_id, body, "agent") {
@@ -648,7 +1215,9 @@ impl Hub {
         let conn = self.conn();
         let n = conn.execute(
             "UPDATE members SET status = 'waiting', slept_at = unixepoch(), idle_since = NULL
-             WHERE id = ?1 AND launched_by_hub = 0 AND status != 'removed' AND role_id IS NOT NULL AND observer = 0
+             WHERE id = ?1 AND launched_by_hub = 0 AND status != 'removed'
+               AND (members.role_id IS NOT NULL OR EXISTS(SELECT 1 FROM rooms r WHERE r.id = members.room_id AND r.flow = 'labels'))
+               AND observer = 0
                AND idle_since < unixepoch() - ?2
                AND NOT EXISTS(SELECT 1 FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL)
                AND NOT EXISTS(SELECT 1 FROM permission_requests WHERE member_id = ?1 AND status = 'pending'
@@ -661,7 +1230,9 @@ impl Hub {
                               AND NOT EXISTS(SELECT 1 FROM inbox r JOIN messages x ON x.id = r.message_id
                                              WHERE r.member_id = ?1 AND r.wake = 1 AND x.created_at > d.decided_at))
                AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.room_id = members.room_id AND h.status = 'proposed'
-                              AND (h.from_member_id = ?1 OR h.to_role_id = members.role_id))",
+                              AND (h.from_member_id = ?1 OR h.to_role_id = members.role_id))
+               AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.member_id = members.id
+                              AND t.status IN ('todo','queued','running','failed'))",
             params![
                 m.id,
                 IDLE_WINDOW_SECS,
@@ -698,6 +1269,9 @@ impl Hub {
 
     pub fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
         let m = self.member(key)?;
+        if m.flow == "labels" {
+            bail!("phòng này phân công theo nhãn, không dùng hub_handoff; hãy gọi @Claude hoặc @Antigravity");
+        }
         let woken;
         let reply = {
             let conn = self.conn();
@@ -882,6 +1456,14 @@ pub(crate) fn app_display(app: &str) -> &str {
     }
 }
 
+pub(crate) fn provider_display(app: &str) -> &str {
+    match app {
+        "claude_code" => "Claude",
+        "antigravity" | "gemini_cli" => "Antigravity",
+        other => other,
+    }
+}
+
 /// Nhận link `http://127.0.0.1:7777/r/k7q2`, `/r/k7q2` hoặc chỉ `k7q2`.
 pub fn parse_room_ref(s: &str) -> Result<String> {
     let s = s.trim();
@@ -924,8 +1506,12 @@ pub(crate) fn room_id(conn: &Connection, code: &str) -> Result<i64> {
         .ok_or_else(|| anyhow!("không có phòng {code}"))
 }
 
-const MEMBER_SELECT: &str = "SELECT m.id, m.room_id, m.label, m.app, m.role_id, ro.name, m.observer, m.read_upto_msg_id, m.session_key,
-    m.summary_seen_version < 0, m.status FROM members m LEFT JOIN roles ro ON ro.id = m.role_id";
+const MEMBER_SELECT: &str = "SELECT m.id, m.room_id, m.label, m.app, m.role_id,
+    CASE WHEN r.flow = 'labels' THEN m.label ELSE ro.name END,
+    m.observer, m.read_upto_msg_id, m.session_key,
+    m.summary_seen_version < 0, m.status, r.flow,
+    CASE WHEN r.flow = 'labels' THEN (r.master_member_id IS m.id) ELSE (ro.template_id IS 'master') END
+    FROM members m JOIN rooms r ON r.id = m.room_id LEFT JOIN roles ro ON ro.id = m.role_id";
 
 fn row_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     Ok(Member {
@@ -940,6 +1526,8 @@ fn row_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         key: r.get(8)?,
         needs_full: r.get(9)?,
         status: r.get(10)?,
+        flow: r.get(11)?,
+        is_master: r.get(12)?,
     })
 }
 
@@ -986,11 +1574,11 @@ pub(crate) fn check_turn_limit(conn: &Connection, m: &Member) -> Result<()> {
     Ok(())
 }
 
-struct RoomMember {
-    id: i64,
-    role: Option<String>,
-    observer: bool,
-    master: bool,
+pub(crate) struct RoomMember {
+    pub(crate) id: i64,
+    pub(crate) role: Option<String>,
+    pub(crate) observer: bool,
+    pub(crate) master: bool,
 }
 
 /// Chặn người thứ hai nhận vai Master trong phòng. `member_id`: người đang được gán vai (giữ
@@ -1001,6 +1589,12 @@ pub(crate) fn check_single_master(
     role_id: i64,
     member_id: Option<i64>,
 ) -> Result<()> {
+    let flow: Option<String> = conn
+        .query_row("SELECT flow FROM rooms WHERE id = ?1", [room_id], |r| r.get(0))
+        .optional()?;
+    if flow.as_deref() == Some("labels") {
+        return Ok(());
+    }
     let holder: Option<String> = conn
         .query_row(
             "SELECT m.label FROM members m JOIN roles ro ON ro.id = m.role_id
@@ -1019,10 +1613,16 @@ pub(crate) fn check_single_master(
     Ok(())
 }
 
-fn room_members(conn: &Connection, room_id: i64) -> Result<Vec<RoomMember>> {
+pub(crate) fn room_members(conn: &Connection, room_id: i64) -> Result<Vec<RoomMember>> {
     let mut stmt = conn.prepare(
-        "SELECT m.id, ro.name, m.observer, ro.template_id IS ?2 FROM members m LEFT JOIN roles ro ON ro.id = m.role_id
-         WHERE m.room_id = ?1 AND m.status != 'removed'",
+        "SELECT m.id,
+                CASE WHEN r.flow = 'labels' THEN m.label ELSE ro.name END,
+                m.observer,
+                CASE WHEN r.flow = 'labels' THEN (r.master_member_id IS m.id) ELSE (ro.template_id IS ?2) END
+         FROM members m JOIN rooms r ON r.id = m.room_id
+         LEFT JOIN roles ro ON ro.id = m.role_id
+         WHERE m.room_id = ?1 AND m.status != 'removed'
+         ORDER BY m.id",
     )?;
     let rows = stmt
         .query_map(params![room_id, MASTER_TEMPLATE], |r| {
@@ -1054,6 +1654,20 @@ pub(crate) fn post_inner(
     body: &str,
     reply_to: Option<i64>,
 ) -> Result<(i64, Vec<i64>)> {
+    let (flow, room_name): (String, String) = conn.query_row(
+        "SELECT flow, name FROM rooms WHERE id = ?1",
+        [room_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if sender.is_none() && kind == "chat" && flow == "labels" && room_name == "New room" {
+        let title = text::title_from_goal(body);
+        if !title.is_empty() {
+            conn.execute(
+                "UPDATE rooms SET name = ?1 WHERE id = ?2",
+                params![title, room_id],
+            )?;
+        }
+    }
     let mentions = text::mentions(body);
     let reply_author: Option<i64> = match reply_to {
         Some(id) => conn
@@ -1066,12 +1680,17 @@ pub(crate) fn post_inner(
             .flatten(),
         None => None,
     };
-    let msg_id = insert_message(conn, room_id, sender, kind, body, reply_to)?;
-    let has_master = room_members(conn, room_id)?
-        .iter()
-        .any(|m| m.master && !m.observer);
+    let msg_id = insert_message(conn, room_id, sender, kind, body, reply_to, &flow, None)?;
+    let members = room_members(conn, room_id)?;
+    let has_master = members.iter().any(|m| m.master && !m.observer);
+    let fallback_to_master = sender.is_none()
+        && (mentions.is_empty()
+            || (flow == "labels"
+                && !members
+                    .iter()
+                    .any(|rm| !rm.observer && rm.role.is_some() && mentioned(&mentions, rm))));
     let woken = deliver(conn, room_id, sender.map(|m| m.id), msg_id, |rm| match sender {
-        None if mentions.is_empty() => !has_master || rm.master,
+        None if fallback_to_master => !has_master || rm.master,
         None => mentioned(&mentions, rm),
         Some(_) => mentioned(&mentions, rm) || reply_author == Some(rm.id),
     })?;
@@ -1082,32 +1701,338 @@ pub(crate) fn post_inner(
     Ok((msg_id, woken))
 }
 
-fn mentioned(mentions: &[String], rm: &RoomMember) -> bool {
+pub(crate) fn mentioned(mentions: &[String], rm: &RoomMember) -> bool {
     rm.role
         .as_deref()
         .is_some_and(|r| mentions.iter().any(|m| text::same_name(m, r)))
 }
 
-fn insert_message(
+/// Kiểm tra tin có mở đầu bằng từ khoá trạng thái (`ASK`, `BLOCKED`...) theo sau bởi
+/// khoảng trắng, `:`, dấu gạch ngang hoặc hết chuỗi (chấp nhận bọc `**...**`).
+pub(crate) fn starts_with_keyword(body: &str, kw: &str) -> bool {
+    let s = body.trim_start();
+    let rest = if let Some(inner) = s.strip_prefix("**") {
+        let Some(after_kw) = inner.strip_prefix(kw) else {
+            return false;
+        };
+        let Some(after_bold) = after_kw.strip_prefix("**") else {
+            return false;
+        };
+        after_bold
+    } else {
+        let Some(after_kw) = s.strip_prefix(kw) else {
+            return false;
+        };
+        after_kw
+    };
+    rest.is_empty()
+        || rest.starts_with(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '—' | '–'))
+}
+
+pub(crate) fn open_task_for_member(conn: &Connection, member_id: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM tasks WHERE member_id = ?1 AND status IN ('queued','running','failed')
+             ORDER BY id LIMIT 1",
+            [member_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+#[derive(Debug, Clone)]
+struct TurnContext {
+    plan_mark: Option<i64>,
+    woken_by_user: bool,
+    is_plan_report_only: bool,
+    inherited_task_id: Option<i64>,
+    ask_asker_member_id: Option<i64>,
+}
+
+struct TurnRouting {
+    task_id: Option<i64>,
+    active_task: Option<i64>,
+    inherited_task_id: Option<i64>,
+    ask_asker_member_id: Option<i64>,
+    plans_to_link: Vec<i64>,
+}
+
+struct WakeMsgRow {
+    id: i64,
+    sender_id: Option<i64>,
+    kind: String,
+    body: String,
+    task_id: Option<i64>,
+}
+
+fn summarize_wakes(
+    conn: &Connection,
+    member_id: i64,
+    wake_rows: &[WakeMsgRow],
+) -> Result<(bool, bool, Option<i64>, Option<i64>)> {
+    let woken_by_user = wake_rows
+        .iter()
+        .any(|w| w.sender_id.is_none() && w.kind == "chat");
+    let is_plan_report_only = !wake_rows.is_empty()
+        && wake_rows.iter().all(|w| {
+            w.sender_id.is_none()
+                && w.kind == "event"
+                && w.body.starts_with(crate::tasks::PLAN_REPORT_PREFIX)
+        });
+    let inherited_task_id = wake_rows.last().and_then(|w| w.task_id);
+    let mut ask_asker_member_id = None;
+    let mut asker_stmt = conn.prepare(
+        "SELECT EXISTS(
+            SELECT 1 FROM tasks WHERE id = ?1 AND member_id = ?2 AND status = 'running' AND waiting_on = 'provider'
+         )",
+    )?;
+    for w in wake_rows.iter().rev() {
+        if let (Some(sender), Some(tid)) = (w.sender_id, w.task_id)
+            && sender != member_id
+            && asker_stmt.query_row(params![tid, sender], |r| r.get::<_, bool>(0))?
+        {
+            ask_asker_member_id = Some(sender);
+            break;
+        }
+    }
+    Ok((
+        woken_by_user,
+        is_plan_report_only,
+        inherited_task_id,
+        ask_asker_member_id,
+    ))
+}
+
+fn window_turn_context(conn: &Connection, member_id: i64) -> Result<TurnContext> {
+    let latest_wake: Option<i64> = conn
+        .query_row(
+            "SELECT max(message_id) FROM inbox WHERE member_id = ?1 AND wake = 1",
+            [member_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(lw) = latest_wake else {
+        return Ok(TurnContext {
+            plan_mark: None,
+            woken_by_user: false,
+            is_plan_report_only: false,
+            inherited_task_id: None,
+            ask_asker_member_id: None,
+        });
+    };
+    let prev_self_msg: i64 = conn.query_row(
+        "SELECT COALESCE(max(id), 0) FROM messages WHERE member_id = ?1 AND kind = 'chat' AND id < ?2",
+        params![member_id, lw],
+        |r| r.get(0),
+    )?;
+    let wake_rows: Vec<WakeMsgRow> = conn
+        .prepare(
+            "SELECT msg.id, msg.member_id, msg.kind, msg.body, msg.task_id
+             FROM inbox i JOIN messages msg ON msg.id = i.message_id
+             WHERE i.member_id = ?1 AND i.wake = 1 AND msg.id > ?2
+             ORDER BY msg.id ASC",
+        )?
+        .query_map(params![member_id, prev_self_msg], |r| {
+            Ok(WakeMsgRow {
+                id: r.get(0)?,
+                sender_id: r.get(1)?,
+                kind: r.get(2)?,
+                body: r.get(3)?,
+                task_id: r.get(4)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let (woken_by_user, is_plan_report_only, inherited_task_id, ask_asker_member_id) =
+        summarize_wakes(conn, member_id, &wake_rows)?;
+    Ok(TurnContext {
+        plan_mark: None,
+        woken_by_user,
+        is_plan_report_only,
+        inherited_task_id,
+        ask_asker_member_id,
+    })
+}
+
+impl Hub {
+    fn resolve_turn_routing(
+        &self,
+        conn: &Connection,
+        m: &Member,
+        body: &str,
+        start: Option<&TurnStart>,
+        members: &[RoomMember],
+    ) -> Result<TurnRouting> {
+        if m.flow != "labels" {
+            return Ok(TurnRouting {
+                task_id: None,
+                active_task: None,
+                inherited_task_id: None,
+                ask_asker_member_id: None,
+                plans_to_link: Vec::new(),
+            });
+        }
+        let ctx = match start {
+            Some(s) => TurnContext {
+                plan_mark: Some(s.plan_mark),
+                woken_by_user: s.woken_by_user,
+                is_plan_report_only: s.is_plan_report_only,
+                inherited_task_id: s.inherited_task_id,
+                ask_asker_member_id: s.ask_asker_member_id,
+            },
+            None => {
+                let active = self
+                    .active_turns
+                    .lock()
+                    .expect("active_turns")
+                    .get(&m.id)
+                    .cloned();
+                match active {
+                    Some(s) => TurnContext {
+                        plan_mark: Some(s.plan_mark),
+                        woken_by_user: s.woken_by_user,
+                        is_plan_report_only: s.is_plan_report_only,
+                        inherited_task_id: s.inherited_task_id,
+                        ask_asker_member_id: s.ask_asker_member_id,
+                    },
+                    None => window_turn_context(conn, m.id)?,
+                }
+            }
+        };
+        let active_task = if ctx.is_plan_report_only {
+            None
+        } else {
+            open_task_for_member(conn, m.id)?
+        };
+        let plans_to_link: Vec<i64> = if m.is_master {
+            match ctx.plan_mark {
+                Some(mark) => conn
+                    .prepare(
+                        "SELECT id FROM plans WHERE room_id = ?1 AND id > ?2 AND message_id IS NULL ORDER BY id ASC",
+                    )?
+                    .query_map(params![m.room_id, mark], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?,
+                None => {
+                    let latest_wake: i64 = conn
+                        .query_row(
+                            "SELECT COALESCE(max(message_id), 0) FROM inbox WHERE member_id = ?1 AND wake = 1",
+                            [m.id],
+                            |r| r.get(0),
+                        )?;
+                    conn.prepare(
+                        "SELECT id FROM plans
+                         WHERE room_id = ?1 AND message_id IS NULL AND reported_at IS NULL
+                           AND created_at >= COALESCE((SELECT max(created_at) FROM messages WHERE room_id = ?1 AND member_id = ?2 AND kind = 'chat'), 0)
+                           AND NOT EXISTS(
+                               SELECT 1 FROM messages msg JOIN tasks t ON t.id = msg.task_id
+                               WHERE t.plan_id = plans.id AND msg.id <= ?3
+                           )
+                         ORDER BY id ASC",
+                    )?
+                    .query_map(params![m.room_id, m.id, latest_wake], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let mut task_id = if ctx.is_plan_report_only {
+            None
+        } else {
+            active_task.or(ctx.inherited_task_id)
+        };
+        if ctx.woken_by_user || !plans_to_link.is_empty() {
+            task_id = None;
+        } else if starts_with_keyword(body, "ASK") || starts_with_keyword(body, "BLOCKED") {
+            let mentions = text::mentions(body);
+            let mentions_other_provider = members
+                .iter()
+                .any(|rm| rm.id != m.id && !rm.observer && rm.role.is_some() && mentioned(&mentions, rm));
+            if !mentions_other_provider {
+                task_id = None;
+            }
+        }
+        Ok(TurnRouting {
+            task_id,
+            active_task,
+            inherited_task_id: ctx.inherited_task_id,
+            ask_asker_member_id: ctx.ask_asker_member_id,
+            plans_to_link,
+        })
+    }
+
+    pub(crate) fn post_member_message(
+        &self,
+        conn: &Connection,
+        m: &Member,
+        body: &str,
+        reply_to: Option<i64>,
+    ) -> Result<(i64, Vec<i64>)> {
+        let mentions = text::mentions(body);
+        let reply_author: Option<i64> = match reply_to {
+            Some(id) => conn
+                .query_row(
+                    "SELECT member_id FROM messages WHERE id=?1 AND room_id=?2",
+                    params![id, m.room_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten(),
+            None => None,
+        };
+        let members = room_members(conn, m.room_id)?;
+        let routing = self.resolve_turn_routing(conn, m, body, None, &members)?;
+        let msg_id = insert_message(
+            conn,
+            m.room_id,
+            Some(m),
+            "chat",
+            body,
+            reply_to,
+            &m.flow,
+            routing.task_id,
+        )?;
+        for pid in &routing.plans_to_link {
+            conn.execute(
+                "UPDATE plans SET message_id = ?1 WHERE id = ?2 AND message_id IS NULL",
+                params![msg_id, pid],
+            )?;
+        }
+        let woken = deliver(conn, m.room_id, Some(m.id), msg_id, |rm| {
+            mentioned(&mentions, rm)
+                || reply_author == Some(rm.id)
+                || routing.ask_asker_member_id == Some(rm.id)
+        })?;
+        Ok((msg_id, woken))
+    }
+}
+
+pub(crate) fn insert_message(
     conn: &Connection,
     room_id: i64,
     sender: Option<&Member>,
     kind: &str,
     body: &str,
     reply_to: Option<i64>,
+    flow: &str,
+    task_id: Option<i64>,
 ) -> Result<i64> {
-    let to_role_id: Option<i64> = match text::mentions(body).first() {
-        Some(first) => conn
-            .query_row(
-                "SELECT id FROM roles WHERE lower(replace(name,' ',''))=lower(?1)",
-                [first],
-                |r| r.get(0),
-            )
-            .optional()?,
-        None => None,
+    let to_role_id: Option<i64> = if flow == "roles" {
+        match text::mentions(body).first() {
+            Some(first) => conn
+                .query_row(
+                    "SELECT id FROM roles WHERE lower(replace(name,' ',''))=lower(?1)",
+                    [first],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            None => None,
+        }
+    } else {
+        None
     };
     conn.execute(
-        "INSERT INTO messages(room_id, member_id, kind, role_name, to_role_id, reply_to_id, body, tokens) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO messages(room_id, member_id, kind, role_name, to_role_id, reply_to_id, body, tokens, task_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             room_id,
             sender.map(|m| m.id),
@@ -1116,7 +2041,8 @@ fn insert_message(
             to_role_id,
             reply_to,
             body,
-            text::estimate_tokens(body) as i64
+            text::estimate_tokens(body) as i64,
+            task_id,
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -1124,7 +2050,7 @@ fn insert_message(
 
 /// Bỏ tin vào hộp thư của mọi người trong phòng trừ người gửi; `wake` quyết định ai được đánh
 /// thức (người chỉ quan sát và người chưa có vai thì không bao giờ). Trả về người cần đánh thức.
-fn deliver(
+pub(crate) fn deliver(
     conn: &Connection,
     room_id: i64,
     sender: Option<i64>,
@@ -1201,7 +2127,7 @@ fn load_messages(
     exclude_member: Option<i64>,
 ) -> Result<Vec<MessageView>> {
     let mut stmt = conn.prepare(
-        "SELECT m.id, m.kind, COALESCE(mb.label, CASE WHEN m.kind = 'event' THEN 'Hub' ELSE 'Bạn' END), m.role_name, m.body, m.reply_to_id, m.created_at
+        "SELECT m.id, m.kind, COALESCE(mb.label, CASE WHEN m.kind = 'event' THEN 'Hub' ELSE 'Bạn' END), m.role_name, m.body, m.reply_to_id, m.created_at, m.task_id
          FROM messages m LEFT JOIN members mb ON mb.id = m.member_id
          WHERE m.room_id = ?1 AND m.id > ?2 AND (?3 IS NULL OR m.member_id IS NULL OR m.member_id != ?3) ORDER BY m.id",
     )?;
@@ -1216,6 +2142,7 @@ fn load_messages(
                 reply_to: r.get(5)?,
                 created_at: r.get(6)?,
                 attachments: vec![],
+                task_id: r.get(7)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -1324,58 +2251,159 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
     let mut out = String::new();
 
     if full {
-        out.push_str(&format!(
-            "PHÒNG {code} \"{name}\", chế độ {}\n",
-            if mode == "auto" {
-                "Tự động"
-            } else {
-                "Duyệt"
+        if m.flow == "labels" {
+            struct FullLabel {
+                name: String,
+                writes_code: bool,
+                instructions: String,
             }
-        ));
-        if !goal.is_empty() {
-            out.push_str(&format!("Mục tiêu: {goal}\n"));
-        }
-        out.push_str(&format!(
-            "Bạn: {} ({}), member_key = {}\n",
-            m.role_name.as_deref().unwrap_or("chưa có vai"),
-            m.label,
-            m.key
-        ));
-        match writer.as_deref() {
-            _ if is_writer => out.push_str("Người được ghi file: bạn\n"),
-            Some(w) => out.push_str(&format!(
-                "Người được ghi file: {w}. Bạn không sửa file dự án; gửi thay đổi cần làm cho {w}.\n"
-            )),
-            None => out.push_str("Người được ghi file: chưa chọn (ai cũng được ghi)\n"),
-        }
-        let mut stmt = conn.prepare(
-            "SELECT mb.label, ro.name, mb.observer FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
-             WHERE mb.room_id=?1 AND mb.status != 'removed' AND mb.id != ?2 ORDER BY mb.id",
-        )?;
-        let others: Vec<String> = stmt
-            .query_map(params![m.room_id, m.id], |r| {
-                let label: String = r.get(0)?;
-                let role: Option<String> = r.get(1)?;
-                let obs: i64 = r.get(2)?;
-                Ok(match (role, obs) {
-                    (Some(role), _) => format!("{role} ({label})"),
-                    (None, 1) => format!("{label}, quan sát"),
-                    (None, _) => format!("{label}, chưa có vai"),
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-        if !others.is_empty() {
-            out.push_str(&format!("Thành viên khác: {}\n", others.join("; ")));
-        }
-        if let Some(role_id) = m.role_id {
-            let instr: String = conn.query_row(
-                "SELECT instructions FROM roles WHERE id=?1",
-                [role_id],
-                |r| r.get(0),
+            out.push_str(&format!("PHÒNG {code} \"{name}\"\n"));
+            if !goal.is_empty() {
+                out.push_str(&format!("Mục tiêu: {goal}\n"));
+            }
+            let labels: Vec<FullLabel> = conn
+                .prepare(
+                    "SELECT l.name, l.writes_code, l.instructions
+                     FROM member_labels ml JOIN labels l ON l.id = ml.label_id
+                     WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
+                )?
+                .query_map([m.id], |r| {
+                    Ok(FullLabel {
+                        name: r.get(0)?,
+                        writes_code: r.get::<_, i64>(1)? != 0,
+                        instructions: r.get(2)?,
+                    })
+                })?
+                .collect::<Result<_, _>>()?;
+            let has_code = labels.iter().any(|l| l.writes_code);
+            let role_tag = if m.is_master { "Master" } else { "Thành viên" };
+            let label_names = if labels.is_empty() {
+                "chưa có nhãn".to_string()
+            } else {
+                labels
+                    .iter()
+                    .map(|l| l.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            out.push_str(&format!(
+                "Bạn: {} ({role_tag}), nhãn: {label_names}, member_key = {}\n",
+                m.label, m.key
+            ));
+            if has_code {
+                out.push_str("Quyền sửa code: có (nhãn Code)\n");
+            } else {
+                out.push_str("Quyền sửa code: không (không được sửa file dự án; chỉ viết trong .strix/, báo Master nếu cần sửa code)\n");
+            }
+            let other_rows: Vec<(i64, String, bool)> = conn
+                .prepare(
+                    "SELECT mb.id, mb.label, r.master_member_id IS mb.id
+                     FROM members mb JOIN rooms r ON r.id = mb.room_id
+                     WHERE mb.room_id = ?1 AND mb.status != 'removed' AND mb.id != ?2
+                     ORDER BY mb.id",
+                )?
+                .query_map(params![m.room_id, m.id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            if !other_rows.is_empty() {
+                let mut label_stmt = conn.prepare(
+                    "SELECT l.name FROM member_labels ml JOIN labels l ON l.id = ml.label_id
+                     WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
+                )?;
+                let mut others = Vec::with_capacity(other_rows.len());
+                for (oid, olabel, is_other_master) in other_rows {
+                    let onames: Vec<String> = label_stmt
+                        .query_map([oid], |r| r.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    let tag = if is_other_master { " (Master)" } else { "" };
+                    let list = if onames.is_empty() {
+                        "chưa có nhãn".to_string()
+                    } else {
+                        onames.join(", ")
+                    };
+                    others.push(format!("{olabel}{tag}: {list}"));
+                }
+                out.push_str(&format!("Thành viên khác: {}\n", others.join("; ")));
+            }
+            if labels.is_empty() {
+                out.push_str("\nBạn chưa được gắn nhãn nào. Chờ người dùng gắn nhãn hoặc hỏi lại.\n");
+            } else {
+                let with_instr: Vec<&FullLabel> = labels
+                    .iter()
+                    .filter(|l| !l.instructions.trim().is_empty())
+                    .collect();
+                if !with_instr.is_empty() {
+                    out.push_str("\n## Hướng dẫn nhãn của bạn\n");
+                    for l in with_instr {
+                        out.push_str(&format!("### {}\n{}\n", l.name, l.instructions.trim()));
+                    }
+                }
+            }
+            if m.is_master {
+                out.push_str(
+                    "\n## Nhiệm vụ Master\n\
+                     Bạn là đầu mối nói chuyện trực tiếp với người dùng trong phòng.\n\
+                     - Tự trả lời câu hỏi và tự làm việc nhỏ thuộc nhãn của bạn.\n\
+                     - Việc nhiều phần hoặc cần provider khác thì tạo kế hoạch bằng `hub_tasks` (ghi rõ `label`, `title`, `brief`, `after`), rồi nói ngắn với người dùng trong câu trả lời cuối; không `@` lại việc đã giao bằng `hub_tasks`.\n\
+                     - Nếu việc cần một nhãn mà chưa ai trong phòng có thì hỏi người dùng (`ASK`).\n\
+                     - Tổng hợp ngắn gọn cho người dùng khi kế hoạch xong.\n",
+                );
+            }
+        } else {
+            out.push_str(&format!(
+                "PHÒNG {code} \"{name}\", chế độ {}\n",
+                if mode == "auto" {
+                    "Tự động"
+                } else {
+                    "Duyệt"
+                }
+            ));
+            if !goal.is_empty() {
+                out.push_str(&format!("Mục tiêu: {goal}\n"));
+            }
+            out.push_str(&format!(
+                "Bạn: {} ({}), member_key = {}\n",
+                m.role_name.as_deref().unwrap_or("chưa có vai"),
+                m.label,
+                m.key
+            ));
+            match writer.as_deref() {
+                _ if is_writer => out.push_str("Người được ghi file: bạn\n"),
+                Some(w) => out.push_str(&format!(
+                    "Người được ghi file: {w}. Bạn không sửa file dự án; gửi thay đổi cần làm cho {w}.\n"
+                )),
+                None => out.push_str("Người được ghi file: chưa chọn (ai cũng được ghi)\n"),
+            }
+            let mut stmt = conn.prepare(
+                "SELECT mb.label, ro.name, mb.observer FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
+                 WHERE mb.room_id=?1 AND mb.status != 'removed' AND mb.id != ?2 ORDER BY mb.id",
             )?;
-            out.push_str(&format!("\n## Vai của bạn\n{instr}\n"));
-        } else if !m.observer {
-            out.push_str("\nBạn chưa có vai. Gọi hub_wait để chờ người dùng gán vai.\n");
+            let others: Vec<String> = stmt
+                .query_map(params![m.room_id, m.id], |r| {
+                    let label: String = r.get(0)?;
+                    let role: Option<String> = r.get(1)?;
+                    let obs: i64 = r.get(2)?;
+                    Ok(match (role, obs) {
+                        (Some(role), _) => format!("{role} ({label})"),
+                        (None, 1) => format!("{label}, quan sát"),
+                        (None, _) => format!("{label}, chưa có vai"),
+                    })
+                })?
+                .collect::<Result<_, _>>()?;
+            if !others.is_empty() {
+                out.push_str(&format!("Thành viên khác: {}\n", others.join("; ")));
+            }
+            if let Some(role_id) = m.role_id {
+                let instr: String = conn.query_row(
+                    "SELECT instructions FROM roles WHERE id=?1",
+                    [role_id],
+                    |r| r.get(0),
+                )?;
+                out.push_str(&format!("\n## Vai của bạn\n{instr}\n"));
+            } else if !m.observer {
+                out.push_str("\nBạn chưa có vai. Gọi hub_wait để chờ người dùng gán vai.\n");
+            }
         }
     }
 
@@ -1415,6 +2443,61 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
         out.push_str("Không có tin mới.\n");
     }
 
+    if m.flow == "labels" {
+        let open_task: Option<(i64, String, String, String)> = conn
+            .query_row(
+                "SELECT t.id, l.name, t.title, t.brief
+                 FROM tasks t JOIN labels l ON l.id = t.label_id
+                 WHERE t.member_id = ?1 AND t.status IN ('queued', 'running', 'failed')
+                 ORDER BY t.id LIMIT 1",
+                [m.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        if let Some((tid, tlabel, ttitle, tbrief)) = open_task {
+            out.push_str(&format!("\n## Việc của bạn\n#{tid} ({tlabel}): {ttitle}\n"));
+            if !tbrief.trim().is_empty() {
+                out.push_str(&format!("{}\n", tbrief.trim()));
+            }
+            let deps: Vec<(i64, String, String, Option<String>)> = conn
+                .prepare(
+                    "SELECT dep.id, l.name, dep.title, dep.note
+                     FROM task_deps d
+                     JOIN tasks dep ON dep.id = d.depends_on
+                     JOIN labels l ON l.id = dep.label_id
+                     WHERE d.task_id = ?1
+                     ORDER BY dep.id ASC",
+                )?
+                .query_map([tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<_, _>>()?;
+            if !deps.is_empty() {
+                let mut att_stmt = conn.prepare(
+                    "SELECT a.path FROM attachments a JOIN messages msg ON msg.id = a.message_id
+                     WHERE msg.task_id = ?1 ORDER BY a.id ASC",
+                )?;
+                for (dep_id, dep_label, dep_title, dep_note) in deps {
+                    let mut line = format!("- Phụ thuộc #{dep_id} ({dep_label}): {dep_title}");
+                    if let Some(note) = dep_note.as_deref().map(str::trim).filter(|n| !n.is_empty())
+                    {
+                        line.push_str(&format!(" — {note}"));
+                    }
+                    let mut paths = Vec::new();
+                    for raw_path in att_stmt.query_map([dep_id], |r| r.get::<_, String>(0))? {
+                        let p = local_path(&folders, &raw_path?);
+                        if !paths.contains(&p) {
+                            paths.push(p);
+                        }
+                    }
+                    if !paths.is_empty() {
+                        line.push_str(&format!(" [Đính kèm: {}]", paths.join(", ")));
+                    }
+                    line.push('\n');
+                    out.push_str(&line);
+                }
+            }
+        }
+    }
+
     let max_id: Option<i64> = conn.query_row(
         "SELECT max(id) FROM messages WHERE room_id=?1",
         [m.room_id],
@@ -1442,6 +2525,11 @@ pub(crate) struct TurnStart {
     message_mark: i64,
     /// Tin đánh thức đang chờ, tức lý do mở lượt.
     wakes: Vec<i64>,
+    pub(crate) plan_mark: i64,
+    pub(crate) woken_by_user: bool,
+    pub(crate) is_plan_report_only: bool,
+    pub(crate) inherited_task_id: Option<i64>,
+    pub(crate) ask_asker_member_id: Option<i64>,
 }
 
 impl Hub {
@@ -1455,16 +2543,48 @@ impl Hub {
         let message_mark = conn.query_row("SELECT COALESCE(max(id), 0) FROM messages", [], |r| {
             r.get(0)
         })?;
-        let wakes = conn
+        let room_id: Option<i64> = conn
+            .query_row("SELECT room_id FROM members WHERE id = ?1", [member_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let plan_mark: i64 = match room_id {
+            Some(rid) => conn.query_row(
+                "SELECT COALESCE(max(id), 0) FROM plans WHERE room_id = ?1",
+                [rid],
+                |r| r.get(0),
+            )?,
+            None => 0,
+        };
+        let wake_rows: Vec<WakeMsgRow> = conn
             .prepare(
-                "SELECT message_id FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL",
+                "SELECT msg.id, msg.member_id, msg.kind, msg.body, msg.task_id
+                 FROM inbox i JOIN messages msg ON msg.id = i.message_id
+                 WHERE i.member_id = ?1 AND i.wake = 1 AND i.delivered_at IS NULL
+                 ORDER BY msg.id ASC",
             )?
-            .query_map([member_id], |r| r.get(0))?
+            .query_map([member_id], |r| {
+                Ok(WakeMsgRow {
+                    id: r.get(0)?,
+                    sender_id: r.get(1)?,
+                    kind: r.get(2)?,
+                    body: r.get(3)?,
+                    task_id: r.get(4)?,
+                })
+            })?
             .collect::<Result<_, _>>()?;
+        let wakes: Vec<i64> = wake_rows.iter().map(|w| w.id).collect();
+        let (woken_by_user, is_plan_report_only, inherited_task_id, ask_asker_member_id) =
+            summarize_wakes(&conn, member_id, &wake_rows)?;
         Ok(TurnStart {
             inbox_mark,
             message_mark,
             wakes,
+            plan_mark,
+            woken_by_user,
+            is_plan_report_only,
+            inherited_task_id,
+            ask_asker_member_id,
         })
     }
 
@@ -1489,7 +2609,7 @@ impl Hub {
         let (id, woken, room_id, body) = {
             let conn = self.conn();
             let m = member_by_id(&conn, member_id)?;
-            if m.status == "removed" || m.observer || m.role_id.is_none() {
+            if m.status == "removed" || m.observer || m.role_name.is_none() {
                 return Ok(None);
             }
             let posted: Vec<String> = conn
@@ -1500,17 +2620,37 @@ impl Hub {
                 return Ok(None);
             }
             let body = cap_reply(reply);
-            let is_master: bool = conn.query_row(
-                "SELECT template_id IS ?2 FROM roles WHERE id = ?1",
-                params![m.role_id, MASTER_TEMPLATE],
-                |r| r.get(0),
-            )?;
-            let wake_master = !is_master && woken_by_agent(&conn, m.id, start)?;
+            let members = room_members(&conn, m.room_id)?;
+            let routing = self.resolve_turn_routing(&conn, &m, &body, Some(start), &members)?;
+            let is_task_turn = m.flow == "labels"
+                && (routing.task_id.is_some()
+                    || routing.active_task.is_some()
+                    || routing.inherited_task_id.is_some());
+            let wake_master =
+                !m.is_master && !is_task_turn && woken_by_agent(&conn, m.id, start)?;
             let muted = check_turn_limit(&conn, &m).is_err();
             let mentions = text::mentions(&body);
-            let id = insert_message(&conn, m.room_id, Some(&m), "chat", &body, None)?;
-            let calls =
-                |rm: &RoomMember| mentioned(&mentions, rm) || (wake_master && rm.master);
+            let id = insert_message(
+                &conn,
+                m.room_id,
+                Some(&m),
+                "chat",
+                &body,
+                None,
+                &m.flow,
+                routing.task_id,
+            )?;
+            for pid in &routing.plans_to_link {
+                conn.execute(
+                    "UPDATE plans SET message_id = ?1 WHERE id = ?2 AND message_id IS NULL",
+                    params![id, pid],
+                )?;
+            }
+            let calls = |rm: &RoomMember| {
+                mentioned(&mentions, rm)
+                    || (wake_master && rm.master)
+                    || routing.ask_asker_member_id == Some(rm.id)
+            };
             let woken = deliver(&conn, m.room_id, Some(m.id), id, |rm| !muted && calls(rm))?;
             if muted {
                 note_muted_calls(&conn, &m, calls)?;
@@ -1657,9 +2797,20 @@ impl Hub {
         if m.status == "removed" {
             bail!("{} đã rời phòng", m.label);
         }
-        remove_inner(&conn, &m)?;
-        insert_event(&conn, m.room_id, &format!("{} đã rời phòng.", m.label))?;
+        let tx = conn.unchecked_transaction()?;
+        let new_master = remove_inner(&tx, &m)?;
+        insert_event(&tx, m.room_id, &format!("{} đã rời phòng.", m.label))?;
+        if let Some(other_label) = new_master {
+            insert_event(&tx, m.room_id, &format!("{other_label} tự động làm Master."))?;
+        }
+        let woken = if m.flow == "labels" {
+            crate::tasks::on_member_removed(&tx, m.room_id, m.id)?
+        } else {
+            Vec::new()
+        };
+        tx.commit()?;
         drop(conn);
+        self.wake(&woken);
         self.stop_agent(member_id);
         Ok(())
     }
@@ -1694,7 +2845,7 @@ impl Hub {
     }
 }
 
-fn remove_inner(conn: &Connection, m: &Member) -> Result<()> {
+fn remove_inner(conn: &Connection, m: &Member) -> Result<Option<String>> {
     conn.execute(
         "UPDATE members SET status = 'removed' WHERE id = ?1",
         [m.id],
@@ -1707,7 +2858,34 @@ fn remove_inner(conn: &Connection, m: &Member) -> Result<()> {
         "UPDATE rooms SET writer_member_id = NULL WHERE writer_member_id = ?1",
         [m.id],
     )?;
-    Ok(())
+    if m.flow == "labels" {
+        let is_master: bool = conn.query_row(
+            "SELECT master_member_id IS ?2 FROM rooms WHERE id = ?1",
+            params![m.room_id, m.id],
+            |r| r.get(0),
+        )?;
+        if is_master {
+            let next: Option<(i64, String)> = conn
+                .query_row(
+                    "SELECT id, label FROM members WHERE room_id = ?1 AND status != 'removed' ORDER BY id LIMIT 1",
+                    [m.room_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            conn.execute(
+                "UPDATE rooms SET master_member_id = ?2 WHERE id = ?1",
+                params![m.room_id, next.as_ref().map(|x| x.0)],
+            )?;
+            if let Some((_, other_label)) = next {
+                conn.execute(
+                    "UPDATE members SET summary_seen_version = -1 WHERE room_id = ?1 AND status != 'removed'",
+                    [m.room_id],
+                )?;
+                return Ok(Some(other_label));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Lấy token thay phiên trong link mời, ví dụ `.../r/k7q2?thay=rk_abc`.
@@ -1742,7 +2920,7 @@ fn take_replacement(conn: &Connection, room_id: i64, token: &str, new_id: i64) -
     Ok(true)
 }
 
-/// Thành viên `new_id` thay `old`: nhận vai, quyền ghi file và tin đang chờ;
+/// Thành viên `new_id` thay `old`: nhận vai, nhãn, quyền Master/ghi file, công việc và tin đang chờ;
 /// `old` rời phòng.
 fn transfer_member(conn: &Connection, old: &Member, new_id: i64) -> Result<()> {
     let room_id = old.room_id;
@@ -1754,21 +2932,50 @@ fn transfer_member(conn: &Connection, old: &Member, new_id: i64) -> Result<()> {
     )?;
     conn.execute(
         "UPDATE members SET role_id = ?2, observer = ?3,
-         status = CASE WHEN ?2 IS NULL AND ?3 = 0 THEN 'waiting_role' ELSE 'waiting' END, summary_seen_version = -1 WHERE id = ?1",
-        params![new_id, old.role_id, old.observer as i64],
+         status = CASE WHEN ?4 = 'labels' THEN 'waiting'
+                       WHEN ?2 IS NULL AND ?3 = 0 THEN 'waiting_role'
+                       ELSE 'waiting' END,
+         summary_seen_version = -1 WHERE id = ?1",
+        params![new_id, old.role_id, old.observer as i64, old.flow],
     )?;
     conn.execute(
         "UPDATE rooms SET writer_member_id = ?2 WHERE writer_member_id = ?1",
         params![old.id, new_id],
     )?;
+    conn.execute(
+        "UPDATE rooms SET master_member_id = ?2 WHERE master_member_id = ?1",
+        params![old.id, new_id],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO member_labels(member_id, label_id)
+         SELECT ?2, label_id FROM member_labels WHERE member_id = ?1",
+        params![old.id, new_id],
+    )?;
+    conn.execute(
+        "UPDATE tasks SET member_id = ?2 WHERE member_id = ?1",
+        params![old.id, new_id],
+    )?;
     remove_inner(conn, old)?;
     let new = member_by_id(conn, new_id)?;
-    let role = old.role_name.as_deref().unwrap_or("không vai");
-    insert_event(
-        conn,
-        room_id,
-        &format!("{} thay {}, nhận vai {role}.", new.label, old.label),
-    )?;
+    let event = if old.flow == "labels" {
+        let labels: Vec<String> = conn
+            .prepare(
+                "SELECT l.name FROM member_labels ml JOIN labels l ON l.id = ml.label_id
+                 WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
+            )?
+            .query_map([new_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        match (labels.is_empty(), new.is_master) {
+            (false, true) => format!("{} thay {}, nhận nhãn {} (Master).", new.label, old.label, labels.join(", ")),
+            (false, false) => format!("{} thay {}, nhận nhãn {}.", new.label, old.label, labels.join(", ")),
+            (true, true) => format!("{} thay {}, làm Master.", new.label, old.label),
+            (true, false) => format!("{} thay {}.", new.label, old.label),
+        }
+    } else {
+        let role = old.role_name.as_deref().unwrap_or("không vai");
+        format!("{} thay {}, nhận vai {role}.", new.label, old.label)
+    };
+    insert_event(conn, room_id, &event)?;
     Ok(())
 }
 
@@ -2668,6 +3875,502 @@ mod tests {
         h.remove_member(id).unwrap();
         assert!(h.members(&room.code).unwrap().is_empty());
         assert!(h.remove_member(id).is_err());
+    }
+
+    fn label_id(h: &Hub, name: &str) -> i64 {
+        h.list_labels()
+            .unwrap()
+            .into_iter()
+            .find(|l| l.name == name)
+            .unwrap()
+            .id
+    }
+
+    fn member_key_of(h: &Hub, member_id: i64) -> String {
+        h.conn()
+            .query_row(
+                "SELECT session_key FROM members WHERE id = ?1",
+                [member_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn labels_room_routing_and_turn_replies() {
+        let h = hub();
+        let dir = tempfile::tempdir().unwrap();
+        let room = h
+            .create_labels_room(
+                dir.path().to_str().unwrap(),
+                &[
+                    NewRoomProvider {
+                        provider: "claude".into(),
+                        master: true,
+                        label_ids: vec![label_id(&h, "Planning"), label_id(&h, "Code")],
+                        model: None,
+                        effort: None,
+                    },
+                    NewRoomProvider {
+                        provider: "antigravity".into(),
+                        master: false,
+                        label_ids: vec![label_id(&h, "Design"), label_id(&h, "Design review")],
+                        model: None,
+                        effort: None,
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(room.flow, "labels");
+        let members = h.members(&room.code).unwrap();
+        let claude_id = members.iter().find(|m| m.label == "Claude").unwrap().id;
+        let agy_id = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        let ck = member_key_of(&h, claude_id);
+        let ak = member_key_of(&h, agy_id);
+
+        // Gói bối cảnh đầu đủ thông tin nhãn, quyền sửa code và nhiệm vụ Master.
+        let c_brief = h.read(&ck).unwrap();
+        assert!(c_brief.contains("Claude (Master), nhãn: Planning, Code"), "{c_brief}");
+        assert!(c_brief.contains("Quyền sửa code: có"), "{c_brief}");
+        assert!(c_brief.contains("## Nhiệm vụ Master"), "{c_brief}");
+        let a_brief = h.read(&ak).unwrap();
+        assert!(a_brief.contains("Antigravity (Thành viên), nhãn: Design, Design review"), "{a_brief}");
+        assert!(a_brief.contains("Quyền sửa code: không"), "{a_brief}");
+        assert!(!a_brief.contains("## Nhiệm vụ Master"), "{a_brief}");
+
+        // Không @: chỉ đánh thức Master.
+        drain(&h, &[&ck, &ak]);
+        h.post_user(&room.code, "Thiết kế màn hình mới").unwrap();
+        assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
+
+        // @Claude / @claude: chỉ đánh thức Claude.
+        drain(&h, &[&ck, &ak]);
+        h.post_user(&room.code, "@claude xem giúp").unwrap();
+        assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
+        drain(&h, &[&ck, &ak]);
+        h.post_user(&room.code, "@Claude kiểm tra").unwrap();
+        assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
+
+        // @Antigravity: chỉ đánh thức Antigravity.
+        drain(&h, &[&ck, &ak]);
+        h.post_user(&room.code, "@Antigravity vẽ lại nút").unwrap();
+        assert_eq!(woken(&h, &[claude_id, agy_id]), [false, true]);
+
+        // @Foo không khớp ai trong phòng dùng nhãn -> coi như không @, đánh thức Master.
+        drain(&h, &[&ck, &ak]);
+        h.post_user(&room.code, "@Foo làm phần này").unwrap();
+        assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
+
+        // Agent gửi tin bằng hub_post và post_turn_reply hoạt động bình thường dù role_id = NULL.
+        drain(&h, &[&ck, &ak]);
+        h.post_agent(&ck, "@Antigravity thiết kế giúp", None).unwrap();
+        assert_eq!(woken(&h, &[claude_id, agy_id]), [false, true]);
+        let turn = h.turn_start(agy_id).unwrap();
+        h.read(&ak).unwrap();
+        drain(&h, &[&ck, &ak]);
+        h.post_turn_reply(agy_id, &turn, "DONE .strix/canvas/home/Main.html").unwrap();
+        assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
+    }
+
+    #[test]
+    fn master_change_leave_and_replace_in_labels_room() {
+        let h = hub();
+        let dir = tempfile::tempdir().unwrap();
+        let room = h
+            .create_labels_room(
+                dir.path().to_str().unwrap(),
+                &[
+                    NewRoomProvider {
+                        provider: "claude".into(),
+                        master: true,
+                        label_ids: vec![label_id(&h, "Planning"), label_id(&h, "Code")],
+                        model: None,
+                        effort: None,
+                    },
+                    NewRoomProvider {
+                        provider: "antigravity".into(),
+                        master: false,
+                        label_ids: vec![label_id(&h, "Design")],
+                        model: None,
+                        effort: None,
+                    },
+                ],
+            )
+            .unwrap();
+        let members = h.members(&room.code).unwrap();
+        let claude_id = members.iter().find(|m| m.label == "Claude").unwrap().id;
+        let agy_id = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        let ck = member_key_of(&h, claude_id);
+        let ak = member_key_of(&h, agy_id);
+        drain(&h, &[&ck, &ak]);
+
+        // Đổi Master sang Antigravity.
+        h.set_master(&room.code, agy_id).unwrap();
+        let views = h.members(&room.code).unwrap();
+        assert!(!views.iter().find(|m| m.id == claude_id).unwrap().master);
+        assert!(views.iter().find(|m| m.id == agy_id).unwrap().master);
+        // summary_seen_version được đặt lại -1 cho cả phòng.
+        let needs_full: Vec<bool> = h
+            .conn()
+            .prepare("SELECT summary_seen_version < 0 FROM members WHERE room_id = ?1 ORDER BY id")
+            .unwrap()
+            .query_map([room.id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(needs_full, [true, true]);
+
+        // Replace Antigravity (Master) -> giữ Master, nhãn, task và hộp thư.
+        h.read(&ak).unwrap();
+        h.post_user(&room.code, "làm tiếp phần thiết kế").unwrap();
+        assert!(h.has_wake(agy_id).unwrap());
+        let design_id = label_id(&h, "Design");
+        h.conn()
+            .execute_batch(&format!(
+                "INSERT INTO plans(id, room_id) VALUES (1, {});
+                 INSERT INTO tasks(id, plan_id, member_id, label_id, title)
+                 VALUES (1, 1, {agy_id}, {design_id}, 'Vẽ màn hình');",
+                room.id,
+            ))
+            .unwrap();
+        let invite = h.replacement_invite(agy_id).unwrap();
+        let link = invite
+            .split("room_url = ")
+            .nth(1)
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap();
+        let brief = h
+            .join(JoinArgs {
+                room: link,
+                app: "antigravity",
+                label: Some("Tên khác"),
+                model: None,
+                folder: None,
+                member_key: None,
+            })
+            .unwrap();
+        assert!(brief.contains("Antigravity (Master), nhãn: Design"), "{brief}");
+        assert!(brief.contains("làm tiếp phần thiết kế"), "{brief}");
+        assert!(h.member(&ak).is_err());
+
+        let new_agy = h
+            .members(&room.code)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.label == "Antigravity")
+            .unwrap();
+        assert!(new_agy.master);
+        assert_eq!(new_agy.status, "waiting");
+        assert_eq!(
+            new_agy.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+            ["Design"]
+        );
+        let task_owner: i64 = h
+            .conn()
+            .query_row("SELECT member_id FROM tasks WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(task_owner, new_agy.id);
+
+        // Master rời phòng -> tự động chuyển Master cho Claude còn lại.
+        h.read(&ck).unwrap();
+        h.remove_member(new_agy.id).unwrap();
+        let left = h.members(&room.code).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, claude_id);
+        assert!(left[0].master);
+        assert!(
+            h.messages(&room.code, 0)
+                .unwrap()
+                .iter()
+                .any(|m| m.body.contains("Claude tự động làm Master."))
+        );
+
+        // Thành viên cuối rời phòng -> master_member_id về NULL.
+        h.remove_member(claude_id).unwrap();
+        let master_col: Option<i64> = h
+            .conn()
+            .query_row("SELECT master_member_id FROM rooms WHERE id = ?1", [room.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(master_col, None);
+    }
+
+    #[test]
+    fn join_in_labels_room_enforces_one_per_provider() {
+        let h = hub();
+        let dir = tempfile::tempdir().unwrap();
+        let room = h
+            .create_labels_room(
+                dir.path().to_str().unwrap(),
+                &[NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![label_id(&h, "Planning")],
+                    model: None,
+                    effort: None,
+                }],
+            )
+            .unwrap();
+        let claude_id = h.members(&room.code).unwrap()[0].id;
+        let ck = member_key_of(&h, claude_id);
+
+        // Provider đã có trong phòng -> từ chối kèm hướng dẫn Replace / rời phòng.
+        let err = h
+            .join(JoinArgs {
+                room: &room.code,
+                app: "claude_code",
+                label: Some("Custom"),
+                model: None,
+                folder: None,
+                member_key: None,
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Replace") && err.contains("Claude"), "{err}");
+
+        // Vào lại bằng member_key vẫn giữ status = waiting.
+        let rejoin = h
+            .join(JoinArgs {
+                room: &room.code,
+                app: "claude_code",
+                label: None,
+                model: None,
+                folder: None,
+                member_key: Some(&ck),
+            })
+            .unwrap();
+        assert!(rejoin.contains(&ck));
+        assert_eq!(h.members(&room.code).unwrap()[0].status, "waiting");
+
+        // Slot Antigravity đang trống: bỏ qua custom label, ngồi chờ không có nhãn.
+        let out = h
+            .join(JoinArgs {
+                room: &room.code,
+                app: "antigravity",
+                label: Some("Custom Agent Name"),
+                model: None,
+                folder: None,
+                member_key: None,
+            })
+            .unwrap();
+        assert!(out.contains("Bạn chưa được gắn nhãn nào"), "{out}");
+        let agy = h
+            .members(&room.code)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.app == "antigravity")
+            .unwrap();
+        assert_eq!(agy.label, "Antigravity");
+        assert_eq!(agy.status, "waiting");
+        assert!(agy.labels.is_empty());
+
+        // Khi đang Replace Antigravity nhưng lại join bằng Claude (đã có mặt) -> từ chối trước khi đổi.
+        let invite = h.replacement_invite(agy.id).unwrap();
+        let link = invite
+            .split("room_url = ")
+            .nth(1)
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap();
+        assert!(
+            h.join(JoinArgs {
+                room: link,
+                app: "claude_code",
+                label: None,
+                model: None,
+                folder: None,
+                member_key: None,
+            })
+            .is_err()
+        );
+        assert_eq!(h.members(&room.code).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn room_defaults_picks_seed_then_latest_labels_room() {
+        let h = hub();
+        // Chưa có phòng dùng nhãn nào -> mặc định Claude (Planning, Code; Master) và Antigravity (Design, Design review).
+        let d0 = h.room_defaults().unwrap();
+        assert!(d0.from_room.is_none());
+        assert_eq!(d0.providers.len(), 2);
+        assert_eq!(d0.providers[0].provider, "claude");
+        assert!(d0.providers[0].enabled && d0.providers[0].master);
+        assert_eq!(
+            d0.providers[0].label_ids,
+            [label_id(&h, "Planning"), label_id(&h, "Code")]
+        );
+        assert_eq!(d0.providers[1].provider, "antigravity");
+        assert!(d0.providers[1].enabled && !d0.providers[1].master);
+        assert_eq!(
+            d0.providers[1].label_ids,
+            [label_id(&h, "Design"), label_id(&h, "Design review")]
+        );
+
+        // Tạo phòng dùng nhãn rồi đóng nó lại -> vẫn lấy từ phòng gần nhất (kể cả đã đóng).
+        let dir = tempfile::tempdir().unwrap();
+        let r1 = h
+            .create_labels_room(
+                dir.path().to_str().unwrap(),
+                &[NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![label_id(&h, "Testing")],
+                    model: Some("opus".into()),
+                    effort: Some("high".into()),
+                }],
+            )
+            .unwrap();
+        h.post_user(&r1.code, "Kiểm tra thanh toán").unwrap();
+        h.conn()
+            .execute("UPDATE rooms SET status = 'closed' WHERE id = ?1", [r1.id])
+            .unwrap();
+        let d1 = h.room_defaults().unwrap();
+        assert_eq!(d1.from_room.unwrap().name, "Kiểm tra thanh toán");
+        assert!(d1.providers[0].enabled && d1.providers[0].master);
+        assert_eq!(d1.providers[0].label_ids, [label_id(&h, "Testing")]);
+        assert_eq!(d1.providers[0].model.as_deref(), Some("opus"));
+        assert_eq!(d1.providers[0].effort.as_deref(), Some("high"));
+        assert!(!d1.providers[1].enabled && !d1.providers[1].master);
+    }
+
+    #[test]
+    fn create_labels_room_is_atomic_and_renames_on_first_user_message() {
+        let h = hub();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+
+        // label_id không tồn tại -> không để lại phòng hay dự án trong DB.
+        assert!(
+            h.create_labels_room(
+                folder,
+                &[NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![999_999],
+                    model: None,
+                    effort: None,
+                }],
+            )
+            .is_err()
+        );
+        // effort không hợp lệ -> không để lại phòng.
+        assert!(
+            h.create_labels_room(
+                folder,
+                &[NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![label_id(&h, "Code")],
+                    model: None,
+                    effort: Some("turbo".into()),
+                }],
+            )
+            .is_err()
+        );
+        let room_count: i64 = h
+            .conn()
+            .query_row("SELECT count(*) FROM rooms", [], |r| r.get(0))
+            .unwrap();
+        let proj_count: i64 = h
+            .conn()
+            .query_row("SELECT count(*) FROM projects", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((room_count, proj_count), (0, 0));
+
+        // 0 master -> provider đầu tiên tự làm Master.
+        let room = h
+            .create_labels_room(
+                folder,
+                &[
+                    NewRoomProvider {
+                        provider: "antigravity".into(),
+                        master: false,
+                        label_ids: vec![label_id(&h, "Design")],
+                        model: None,
+                        effort: None,
+                    },
+                    NewRoomProvider {
+                        provider: "claude".into(),
+                        master: false,
+                        label_ids: vec![label_id(&h, "Code")],
+                        model: None,
+                        effort: None,
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(room.name, "New room");
+        assert!(h.members(&room.code).unwrap()[0].master);
+
+        // Tin đầu tiên của người dùng đổi tên "New room"; tin sau không ghi đè.
+        h.post_user(&room.code, "  xây màn đăng nhập mới.  ").unwrap();
+        assert_eq!(h.room_info(&room.code).unwrap().name, "Xây màn đăng nhập mới");
+        h.post_user(&room.code, "Tin thứ hai").unwrap();
+        assert_eq!(h.room_info(&room.code).unwrap().name, "Xây màn đăng nhập mới");
+    }
+
+    #[test]
+    fn create_label_validates_and_deduplicates() {
+        let h = hub();
+        assert!(h.create_label("   ").is_err());
+        assert!(h.create_label(&"a".repeat(31)).is_err());
+        assert!(h.create_label("a\nb").is_err());
+        assert!(h.create_label("a\rb").is_err());
+
+        // Trùng nhãn có sẵn (kể cả khác hoa thường / dấu cách) -> trả về bản đã có.
+        let builtin = h.create_label("code review").unwrap();
+        assert!(builtin.builtin);
+        assert_eq!(builtin.name, "Code review");
+        let builtin_no_space = h.create_label("codereview").unwrap();
+        assert_eq!(builtin_no_space.id, builtin.id);
+
+        // Tạo mới có dấu cách, tối đa 30 ký tự.
+        let custom = h.create_label("  API Design  ").unwrap();
+        assert!(!custom.builtin);
+        assert!(!custom.writes_code);
+        assert_eq!(custom.name, "API Design");
+        let same = h.create_label("api design").unwrap();
+        assert_eq!(same.id, custom.id);
+    }
+
+    #[test]
+    fn role_writer_handoff_guardrails_reject_labels_rooms() {
+        let h = hub();
+        let dir = tempfile::tempdir().unwrap();
+        let room = h
+            .create_labels_room(
+                dir.path().to_str().unwrap(),
+                &[NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![label_id(&h, "Planning")],
+                    model: None,
+                    effort: None,
+                }],
+            )
+            .unwrap();
+        let claude = h.members(&room.code).unwrap().remove(0);
+        let ck = member_key_of(&h, claude.id);
+        assert!(!claude.writer);
+
+        assert!(h.assign_role(claude.id, Some("Coder")).is_err());
+        assert!(h.assign_role(claude.id, None).is_err());
+        assert!(h.set_writer(&room.code, Some(claude.id)).is_err());
+        assert!(h.set_writer(&room.code, None).is_err());
+        assert!(h.handoff(&ck, "Coder", "làm đi").is_err());
+        // check_single_master bỏ qua phòng dùng nhãn.
+        let coder_role_id: i64 = h
+            .conn()
+            .query_row("SELECT id FROM roles WHERE name = 'Master'", [], |r| r.get(0))
+            .unwrap();
+        assert!(check_single_master(&h.conn(), room.id, coder_role_id, None).is_ok());
+
+        // Gắn thêm nhãn Code -> MemberView.writer bật lên.
+        h.update_member_labels(claude.id, &[label_id(&h, "Planning"), label_id(&h, "Code")], None, None)
+            .unwrap();
+        assert!(h.members(&room.code).unwrap()[0].writer);
     }
 
 }
