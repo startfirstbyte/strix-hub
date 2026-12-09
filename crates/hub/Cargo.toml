@@ -19,6 +19,7 @@ axum = "0.8"
 base64 = "0.22"
 dirs = "6"
 hex = "0.4"
+portable-pty = "0.9"
 rand = "0.9"
 rmcp = { version = "3.12", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
 rusqlite = { version = "0.37", features = ["bundled"] }

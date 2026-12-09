@@ -7,15 +7,19 @@
 //! CSP `sandbox` của Hub, để HTML do agent viết không chạy chung origin với app.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
 use base64::Engine;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::http::{Response, StatusCode};
+use tauri::{
+    Emitter,
+    http::{Response, StatusCode},
+};
 use tokio_util::sync::CancellationToken;
 
 /// Thông tin để gọi Hub: cổng và token.
@@ -165,47 +169,63 @@ async fn connect_claude_code() -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Người dùng bấm Sign in ở màn Connections: mở một cửa sổ terminal hiện hẳn ra
-/// chạy CLI của provider để đăng nhập (gõ `/login` nếu là Claude Code).
+static LOGIN_SESSIONS: OnceLock<Mutex<HashMap<String, strix::login::LoginSession>>> =
+    OnceLock::new();
+
+fn login_sessions() -> &'static Mutex<HashMap<String, strix::login::LoginSession>> {
+    LOGIN_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Người dùng bấm Sign in / Reconnect ở màn Connections: chạy CLI của provider
+/// qua ConPTY / pseudo-terminal ngay trong ứng dụng và phát sự kiện `login-event`.
 #[tauri::command]
-async fn open_login(provider: String) -> Result<(), String> {
-    let provider = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
-    let program = strix::agents::find_cli(provider).ok_or_else(|| match provider {
-        strix::agents::Provider::Claude => {
-            "không tìm thấy lệnh claude; hãy cài Claude Code rồi thử lại"
-        }
-        strix::agents::Provider::Antigravity => {
-            "không tìm thấy lệnh agy; hãy cài Antigravity CLI rồi thử lại"
-        }
-    })?;
+async fn start_login(app: tauri::AppHandle, provider: String) -> Result<(), String> {
+    let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
+    let key = prov.app().to_string();
 
-    #[cfg(windows)]
+    if let Ok(mut map) = login_sessions().lock()
+        && let Some(prev) = map.remove(&key)
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/c", "start", "Strix sign-in"])
-            .arg(&program)
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW cho cmd trung gian
-            .spawn()
-            .map_err(|e| format!("không mở được cửa sổ đăng nhập: {e}"))?;
-        return Ok(());
+        drop(map);
+        prev.cancel();
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .args(["-a", "Terminal"])
-            .arg(&program)
-            .spawn()
-            .map_err(|e| format!("không mở được Terminal: {e}"))?;
-        return Ok(());
-    }
+    let app_handle = app.clone();
+    let session = strix::login::start_login(prov, move |ev| {
+        let _ = app_handle.emit("login-event", &ev);
+    })
+    .map_err(|e| format!("{e:#}"))?;
 
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = program;
-        Err("chưa hỗ trợ mở terminal tự động trên hệ điều hành này; hãy mở terminal và chạy CLI để đăng nhập".into())
+    if let Ok(mut map) = login_sessions().lock() {
+        map.insert(key, session);
     }
+    Ok(())
+}
+
+/// Gửi phím/dữ liệu người dùng nhập vào phiên đăng nhập PTY đang chạy.
+#[tauri::command]
+async fn send_login_input(provider: String, input: String) -> Result<(), String> {
+    let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
+    let key = prov.app().to_string();
+    let map = login_sessions()
+        .lock()
+        .map_err(|_| "không khoá được phiên đăng nhập".to_string())?;
+    let session = map
+        .get(&key)
+        .ok_or_else(|| "không có phiên đăng nhập nào đang chạy".to_string())?;
+    session.send_input(&input).map_err(|e| format!("{e:#}"))
+}
+
+/// Huỷ phiên đăng nhập PTY đang chạy cho `provider`.
+#[tauri::command]
+async fn cancel_login(provider: String) -> Result<(), String> {
+    let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
+    let key = prov.app().to_string();
+    let prev = login_sessions().lock().ok().and_then(|mut m| m.remove(&key));
+    if let Some(session) = prev {
+        session.cancel();
+    }
+    Ok(())
 }
 
 /// Chạy Hub trong luồng riêng. Nếu cổng đã có Hub khác (ví dụ `strix serve`
@@ -341,7 +361,9 @@ pub fn run() {
             api_file,
             setup_info,
             connect_claude_code,
-            open_login
+            start_login,
+            send_login_input,
+            cancel_login
         ])
         .setup(|_app| {
             #[cfg(windows)]
@@ -354,6 +376,9 @@ pub fn run() {
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
             stop.cancel();
+            if let Ok(mut map) = login_sessions().lock() {
+                map.clear();
+            }
         }
     });
 }

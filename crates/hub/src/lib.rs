@@ -10,6 +10,7 @@ pub mod db;
 pub mod files;
 pub mod git;
 pub mod hub;
+pub mod login;
 pub mod mcp;
 pub mod memguard;
 pub mod permissions;
