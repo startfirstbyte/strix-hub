@@ -427,46 +427,62 @@ async fn launch_agent(
 /// tự mở tiến trình cập nhật nền, và tiến trình đó tạo cửa sổ nháy trên Windows.
 const PROVIDERS_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-static PROVIDERS_CACHE: tokio::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>> =
-    tokio::sync::Mutex::const_new(None);
+/// Một CLI đã đọc: (lúc đọc, đường dẫn đã chạy, kết quả). Khóa theo đường dẫn nên đổi
+/// `STRIX_CLAUDE_CMD` / `STRIX_AGY_CMD` thì không dùng nhầm kết quả cũ.
+type CachedCli = Option<(std::time::Instant, String, serde_json::Value)>;
+
+/// Hai ô: Claude, Antigravity. Khóa chỉ giữ lúc đọc/ghi, không giữ lúc chạy lệnh.
+static PROVIDERS_CACHE: std::sync::Mutex<[CachedCli; 2]> = std::sync::Mutex::new([None, None]);
 
 #[derive(Deserialize)]
 struct ProvidersQuery {
-    /// `1` bỏ cache và chạy lại các lệnh (nút làm mới model).
+    /// `1` bỏ cache và chạy lại các lệnh (nút làm mới).
     #[serde(default)]
     refresh: u8,
 }
 
+/// Thông tin một CLI, dùng cache nếu còn mới. CLI chưa cài thì không có lệnh nào để chạy nên
+/// tìm lại luôn (cài xong thấy ngay); đọc phiên bản hỏng thì không cache.
+async fn provider_info(slot: usize, p: crate::agents::Provider, refresh: bool) -> serde_json::Value {
+    let path = crate::agents::find_cli(p).map(|p| p.display().to_string());
+    if !refresh && let Some(path) = &path {
+        let hit = {
+            let cache = PROVIDERS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            match &cache[slot] {
+                Some((at, key, v)) if key == path && at.elapsed() < PROVIDERS_TTL => Some(v.clone()),
+                _ => None,
+            }
+        };
+        if let Some(mut v) = hit {
+            // Trạng thái đăng nhập không lấy từ cache: người dùng có thể vừa đăng nhập/đăng xuất
+            // ngoài app. Chỉ chạy `claude auth status`, không chạy lại `agy` (tránh cửa sổ nháy).
+            if p == crate::agents::Provider::Claude {
+                let auth = crate::agents::claude_auth(Some(std::path::PathBuf::from(path))).await;
+                v["logged_in"] = json!(auth.as_ref().map(|a| a.logged_in));
+                v["login_expires_at"] = json!(auth.and_then(|a| a.expires_at));
+            }
+            return v;
+        }
+    }
+    let v = json!(crate::agents::cli_info(p).await);
+    if let Some(path) = path
+        && !v["version"].is_null()
+    {
+        let mut cache = PROVIDERS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache[slot] = Some((std::time::Instant::now(), path, v.clone()));
+    }
+    v
+}
+
 /// CLI của Claude và Antigravity trên máy: đường dẫn, phiên bản, model gợi ý.
 async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
-    use crate::agents::{Provider, cli_info};
-    // Giữ khóa suốt lúc chạy lệnh để hai yêu cầu cùng lúc không chạy lệnh hai lần.
-    let mut cache = PROVIDERS_CACHE.lock().await;
-    if q.refresh == 0
-        && let Some((at, v)) = cache.as_ref()
-        && at.elapsed() < PROVIDERS_TTL
-        // CLI chưa cài thì không có lệnh nào để chạy: tìm lại luôn, để cài xong thấy ngay.
-        && v.as_array().is_some_and(|l| l.iter().all(|c| !c["path"].is_null()))
-    {
-        let mut v = v.clone();
-        drop(cache);
-        // Trạng thái đăng nhập không lấy từ cache: người dùng có thể vừa đăng nhập/đăng xuất
-        // ngoài app. Chỉ chạy `claude auth status`, không chạy lại `agy` (tránh cửa sổ nháy).
-        if let Some(c) = v
-            .as_array_mut()
-            .and_then(|l| l.iter_mut().find(|c| c["provider"] == "claude"))
-            && let Some(path) = c["path"].as_str().map(std::path::PathBuf::from)
-        {
-            let auth = crate::agents::claude_auth(Some(path)).await;
-            c["logged_in"] = json!(auth.as_ref().map(|a| a.logged_in));
-            c["login_expires_at"] = json!(auth.and_then(|a| a.expires_at));
-        }
-        return Ok(Json(v));
-    }
-    let (c, a) = tokio::join!(cli_info(Provider::Claude), cli_info(Provider::Antigravity));
-    let v = json!([c, a]);
-    *cache = Some((std::time::Instant::now(), v.clone()));
-    Ok(Json(v))
+    use crate::agents::Provider;
+    let refresh = q.refresh != 0;
+    let (c, a) = tokio::join!(
+        provider_info(0, Provider::Claude, refresh),
+        provider_info(1, Provider::Antigravity, refresh)
+    );
+    Ok(Json(json!([c, a])))
 }
 
 async fn roles(State(h): State<Arc<Hub>>) -> ApiResult {
