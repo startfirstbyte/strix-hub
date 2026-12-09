@@ -176,28 +176,60 @@ fn login_sessions() -> &'static Mutex<HashMap<String, strix::login::LoginSession
     LOGIN_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Gỡ phiên `id` của `key` khỏi bảng nếu đúng là phiên đó. Giá trị bị gỡ được trả
+/// ra để bên gọi thả (Drop → cancel) SAU khi đã nhả khoá, tránh deadlock vì
+/// callback sự kiện cũng khoá bảng này.
+fn take_login_if(key: &str, id: u64) -> Option<strix::login::LoginSession> {
+    let mut map = login_sessions().lock().ok()?;
+    if map.get(key).is_some_and(|s| s.id() == id) {
+        map.remove(key)
+    } else {
+        None
+    }
+}
+
 /// Người dùng bấm Sign in / Reconnect ở màn Connections: chạy CLI của provider
 /// qua ConPTY / pseudo-terminal ngay trong ứng dụng và phát sự kiện `login-event`.
+/// `session` do giao diện sinh để khớp các sự kiện đến trước khi lệnh này trả về.
+/// Không bao giờ gọi `strix::login::start_login` hay `cancel()` khi đang giữ khoá bảng.
 #[tauri::command]
-async fn start_login(app: tauri::AppHandle, provider: String) -> Result<(), String> {
+async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> Result<(), String> {
     let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
     let key = prov.app().to_string();
 
-    if let Ok(mut map) = login_sessions().lock()
-        && let Some(prev) = map.remove(&key)
-    {
-        drop(map);
+    // Huỷ phiên cũ của provider này: gỡ khỏi bảng trong khoá, huỷ ngoài khoá
+    // (cancel phát Done đồng bộ → callback khoá lại bảng).
+    let prev = login_sessions().lock().ok().and_then(|mut m| m.remove(&key));
+    if let Some(prev) = prev {
         prev.cancel();
     }
 
     let app_handle = app.clone();
-    let session = strix::login::start_login(prov, move |ev| {
+    let cb_key = key.clone();
+    let login = strix::login::start_login(prov, session, move |ev| {
+        let done = matches!(ev, strix::login::LoginEvent::Done { .. });
         let _ = app_handle.emit("login-event", &ev);
+        if done {
+            // Chỉ gỡ đúng phiên này; thả ngoài khoá.
+            drop(take_login_if(&cb_key, session));
+        }
     })
     .map_err(|e| format!("{e:#}"))?;
 
-    if let Ok(mut map) = login_sessions().lock() {
-        map.insert(key, session);
+    // Hai lần Sign in chồng nhau có thể để lại phiên khác trong bảng: thả nó ngoài khoá.
+    let replaced = login_sessions()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.insert(key.clone(), login));
+    drop(replaced);
+    // Done có thể đã chạy trước khi insert: lúc đó callback không thấy gì để gỡ.
+    let finished = login_sessions()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&key).map(|s| s.id() == session && s.is_finished()))
+        .unwrap_or(false);
+    if finished {
+        drop(take_login_if(&key, session));
     }
     Ok(())
 }
@@ -376,9 +408,13 @@ pub fn run() {
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
             stop.cancel();
-            if let Ok(mut map) = login_sessions().lock() {
-                map.clear();
-            }
+            // Rút hết phiên ra khỏi bảng rồi mới thả (Drop → cancel → callback
+            // khoá bảng) để không deadlock.
+            let sessions: Vec<_> = login_sessions()
+                .lock()
+                .map(|mut m| m.drain().map(|(_, v)| v).collect())
+                .unwrap_or_default();
+            drop(sessions);
         }
     });
 }

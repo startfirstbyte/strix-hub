@@ -226,7 +226,7 @@ async fn failed_turn_reports_and_backs_off() {
         .iter()
         .find(|m| m.body.contains("chưa chạy được"))
         .unwrap();
-    assert!(err.body.contains("/login"), "{}", err.body);
+    assert!(err.body.contains("Sign in"), "{}", err.body);
     // Lượt hỏng không đăng gì thay agent.
     assert!(!msgs.iter().any(|m| m.kind == "chat" && m.role.is_some()));
     tokio::time::sleep(Duration::from_millis(3000)).await;

@@ -47,9 +47,10 @@ interface LoginState {
   url: string | null;
   logs: string;
   message: string | null;
+  needsInput: boolean;
 }
 
-const INITIAL_LOGIN: LoginState = { status: "idle", url: null, logs: "", message: null };
+const INITIAL_LOGIN: LoginState = { status: "idle", url: null, logs: "", message: null, needsInput: false };
 
 export default function Connections() {
   const [info, setInfo] = useState<SetupInfo | null>(null);
@@ -62,6 +63,9 @@ export default function Connections() {
   const logRef = useRef<HTMLPreElement | null>(null);
   const activeRef = useRef<Provider | null>(null);
   activeRef.current = activeProvider;
+  // Phiên đăng nhập đang chạy (id do UI sinh); sự kiện của phiên khác bị bỏ qua.
+  const activeSessionRef = useRef<number | null>(null);
+  const lastSessionRef = useRef(0);
 
   useEffect(() => {
     hub.setup().then(setInfo).catch((e) => setError(String(e)));
@@ -71,6 +75,7 @@ export default function Connections() {
   useEffect(() => {
     const unlistenPromise = listen<LoginEvent>("login-event", (event) => {
       const ev = event.payload;
+      if (ev.session !== activeSessionRef.current) return;
       if (ev.kind === "output") {
         setLogin((prev) => {
           const next = (prev.logs + ev.text).slice(-8000);
@@ -79,7 +84,11 @@ export default function Connections() {
       } else if (ev.kind === "url") {
         setLogin((prev) => ({ ...prev, url: ev.url }));
         void openUrl(ev.url);
+      } else if (ev.kind === "needs_input") {
+        setShowTerminal(true);
+        setLogin((prev) => ({ ...prev, needsInput: true }));
       } else if (ev.kind === "done") {
+        activeSessionRef.current = null;
         setLogin((prev) => ({
           ...prev,
           status: ev.success ? "success" : "error",
@@ -92,7 +101,8 @@ export default function Connections() {
     });
     return () => {
       void unlistenPromise.then((unlisten) => unlisten());
-      if (activeRef.current) {
+      if (activeSessionRef.current !== null && activeRef.current) {
+        activeSessionRef.current = null;
         void hub.cancelLogin(activeRef.current);
       }
     };
@@ -108,14 +118,23 @@ export default function Connections() {
     setActiveProvider(provider);
     setShowTerminal(false);
     setTermInput("");
-    setLogin({ status: "running", url: null, logs: "", message: null });
-    hub.startLogin(provider).catch((e) => {
-      setLogin({ status: "error", url: null, logs: "", message: String(e) });
+    setLogin({ ...INITIAL_LOGIN, status: "running" });
+    // Id duy nhất, tăng dần, < 2^53; chặn trùng khi bấm nhiều lần trong cùng 1 ms.
+    const session = Math.max(Date.now(), lastSessionRef.current + 1);
+    lastSessionRef.current = session;
+    activeSessionRef.current = session;
+    hub.startLogin(provider, session).catch((e) => {
+      if (activeSessionRef.current !== session) return;
+      activeSessionRef.current = null;
+      setLogin({ ...INITIAL_LOGIN, status: "error", message: String(e) });
     });
   };
 
   const cancelSignIn = (provider: Provider) => {
-    void hub.cancelLogin(provider);
+    // Cập nhật UI ngay và bỏ qua Done muộn của phiên cũ.
+    activeSessionRef.current = null;
+    setLogin((prev) => ({ ...prev, status: "error", message: "Sign-in cancelled." }));
+    void hub.cancelLogin(provider).catch(() => {});
   };
 
   const sendInput = (text: string) => {
@@ -176,7 +195,11 @@ export default function Connections() {
             <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
               <span className="small" role="status">
                 <b>{providerName(activeProvider)}:</b>{" "}
-                {login.status === "running" && (login.url ? "Browser opened — complete sign-in there." : "Starting sign-in session…")}
+                {login.status === "running" && (login.url
+                  ? "Browser opened — complete sign-in there."
+                  : login.needsInput
+                    ? "The CLI is waiting for input — answer in the terminal below."
+                    : "Starting sign-in session…")}
                 {login.status === "success" && <span style={{ color: "var(--accent)" }}>{login.message}</span>}
                 {login.status === "error" && <span className="err">{login.message}</span>}
               </span>
