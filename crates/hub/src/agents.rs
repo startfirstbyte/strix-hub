@@ -168,11 +168,13 @@ pub fn claude_auth_status_blocking(program: &Path, timeout: Duration) -> Option<
     }
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
-    // Đọc stdout ở luồng riêng để CLI không bị chặn khi output lớn hơn bộ đệm pipe.
-    let reader = std::thread::spawn(move || {
+    // Đọc stdout ở luồng riêng để CLI không bị chặn khi output lớn hơn bộ đệm pipe. Kết quả
+    // gửi qua channel để chờ có hạn: tiến trình cháu còn giữ stdout thì EOF không bao giờ tới.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = std::io::Read::read_to_end(&mut stdout, &mut buf);
-        buf
+        let _ = tx.send(buf);
     });
     let deadline = Instant::now() + timeout;
     loop {
@@ -189,7 +191,19 @@ pub fn claude_auth_status_blocking(program: &Path, timeout: Duration) -> Option<
         }
     }
     // Khi chưa đăng nhập `claude auth status` có thể thoát mã khác 0 nhưng vẫn in JSON.
-    parse_claude_auth_status(&reader.join().ok()?)
+    let left = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(500));
+    parse_claude_auth_status(&rx.recv_timeout(left).ok()?)
+}
+
+/// Trạng thái đăng nhập của Claude Code (không cache), chạy trên luồng blocking.
+pub async fn claude_auth(program: Option<PathBuf>) -> Option<AuthStatus> {
+    let prog = program?;
+    tokio::task::spawn_blocking(move || claude_auth_status_blocking(&prog, Duration::from_secs(20)))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Tìm Antigravity CLI `agy`: biến `STRIX_AGY_CMD`, PATH, rồi chỗ bộ cài đặt nó
@@ -274,6 +288,10 @@ pub async fn cli_info(p: Provider) -> CliInfo {
     let path = find_cli(p);
     let mut version = None;
     let mut models: Vec<String> = default_models(p).into_iter().map(String::from).collect();
+    // Trạng thái đăng nhập: chỉ Claude có lệnh xem; chạy song song với `--version`.
+    let auth = tokio::spawn(claude_auth(
+        path.clone().filter(|_| p == Provider::Claude),
+    ));
     if let Some(prog) = &path {
         let mut cmd = command(prog);
         cmd.arg("--version").stdin(Stdio::null());
@@ -299,19 +317,7 @@ pub async fn cli_info(p: Provider) -> CliInfo {
             }
         }
     }
-    // Trạng thái đăng nhập: chỉ Claude có lệnh xem (`claude auth status --json`).
-    let auth = match (&path, p, &version) {
-        (Some(prog), Provider::Claude, Some(_)) => {
-            let prog = prog.clone();
-            tokio::task::spawn_blocking(move || {
-                claude_auth_status_blocking(&prog, Duration::from_secs(20))
-            })
-            .await
-            .ok()
-            .flatten()
-        }
-        _ => None,
-    };
+    let auth = auth.await.ok().flatten();
     CliInfo {
         provider: p,
         path: path.map(|p| p.display().to_string()),
