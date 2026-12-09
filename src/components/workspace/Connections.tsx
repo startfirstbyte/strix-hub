@@ -86,7 +86,7 @@ export default function Connections() {
           message: ev.success ? "Signed in successfully." : (ev.message ?? "Sign-in failed."),
         }));
         if (ev.success) {
-          hub.providers().then(setClis).catch(() => {});
+          hub.providers(true).then(setClis).catch(() => {});
         }
       }
     });

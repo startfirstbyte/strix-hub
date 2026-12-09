@@ -27,10 +27,10 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
   const [error, setError] = useState<string | null>(null);
   const [invite, setInvite] = useState(false);
 
-  async function refresh() {
+  async function refresh(force = false) {
     setRefreshing(true);
     try {
-      const list = await hub.providers();
+      const list = await hub.providers(force);
       const next: Record<Provider, CliInfo | undefined> = {
         claude: list.find((c) => c.provider === "claude"),
         antigravity: list.find((c) => c.provider === "antigravity"),
@@ -105,7 +105,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
                   {models.map((m) => <option key={m}>{m}</option>)}
                 </select>
                 <button className="btn icon-btn" aria-label="Refresh models" title={cli?.version ? `${cli.version}` : "Refresh models"}
-                  disabled={refreshing} onClick={() => void refresh()}>{Icon.refresh(18)}</button>
+                  disabled={refreshing} onClick={() => void refresh(true)}>{Icon.refresh(18)}</button>
               </div>
               <span className="small muted">Effort</span>
               <div className="seg" role="group" aria-label="Effort">
