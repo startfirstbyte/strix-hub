@@ -8,6 +8,20 @@ import AgentActivity from "./AgentActivity";
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const IMAGE_CACHE = new Map<number, string>();
+// Giới hạn theo dung lượng chứ không theo số ảnh: một ảnh gốc có thể tới 25 MB.
+const IMAGE_CACHE_CHARS = 48 * 1024 * 1024;
+let imageCacheSize = 0;
+
+function cacheImage(id: number, url: string) {
+  if (IMAGE_CACHE.has(id) || url.length > IMAGE_CACHE_CHARS) return;
+  for (const [oldId, old] of IMAGE_CACHE) {
+    if (imageCacheSize + url.length <= IMAGE_CACHE_CHARS) break;
+    IMAGE_CACHE.delete(oldId);
+    imageCacheSize -= old.length;
+  }
+  IMAGE_CACHE.set(id, url);
+  imageCacheSize += url.length;
+}
 
 interface PendingFile {
   localId: string;
@@ -76,11 +90,7 @@ function AttachmentImage({ file }: { file: Attachment }) {
       .then((res) => {
         if (!alive) return;
         if (res.data_url) {
-          if (IMAGE_CACHE.size >= 120) {
-            const first = IMAGE_CACHE.keys().next().value;
-            if (first !== undefined) IMAGE_CACHE.delete(first);
-          }
-          IMAGE_CACHE.set(file.id, res.data_url);
+          cacheImage(file.id, res.data_url);
           setSrc(res.data_url);
         } else {
           setFailed(true);
@@ -469,6 +479,8 @@ export default function Chat(props: {
     removedIds.current.add(localId);
     const id = uploadedIds.current.get(localId);
     if (id !== undefined) discardUpload(code, id);
+    // SQLite dùng lại id vừa xoá: giữ lại thì lúc rời phòng xoá nhầm file tải lên sau đó.
+    uploadedIds.current.delete(localId);
     setPending((old) => {
       const victim = old.find((p) => p.localId === localId);
       if (victim?.previewUrl) URL.revokeObjectURL(victim.previewUrl);

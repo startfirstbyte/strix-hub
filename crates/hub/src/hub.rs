@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -779,9 +780,9 @@ impl Hub {
         }
         let limit = limit.clamp(1, 20) as i64;
         let conn = self.conn();
-        let mut out = String::new();
+        let mut hits: Vec<(i64, String, String, String)> = vec![];
         let mut stmt = conn.prepare(
-            "SELECT m.id, COALESCE(m.role_name, CASE WHEN m.member_id IS NULL THEN 'Bạn' ELSE 'agent' END), snippet(messages_fts, 0, '[', ']', '…', 16)
+            "SELECT m.id, COALESCE(m.role_name, CASE WHEN m.member_id IS NULL THEN 'Bạn' ELSE 'agent' END), snippet(messages_fts, 0, '[', ']', '…', 16), m.body
              FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
              WHERE messages_fts MATCH ?1 AND m.room_id = ?2 ORDER BY rank LIMIT ?3",
         )?;
@@ -790,11 +791,68 @@ impl Hub {
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
             ))
         })?;
         for row in rows {
-            let (id, who, snip) = row?;
-            out.push_str(&format!("#{id} {who}: {snip}\n"));
+            hits.push(row?);
+        }
+
+        let folders = work_folders(&conn, m.id)?;
+        let mut files: HashMap<i64, Vec<String>> = HashMap::new();
+        // Mới nhất trước, để tin khớp theo tên file lấy bản gần đây khi vượt `limit`.
+        let mut by_name: Vec<i64> = vec![];
+        let words: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        let mut stmt = conn.prepare(
+            "SELECT message_id, path FROM attachments WHERE room_id = ?1 AND message_id IS NOT NULL
+             ORDER BY message_id DESC, id",
+        )?;
+        let rows = stmt.query_map([m.room_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, path) = row?;
+            let lower = path.to_lowercase();
+            if words.iter().all(|w| lower.contains(w.as_str())) && by_name.last() != Some(&id) {
+                by_name.push(id);
+            }
+            files.entry(id).or_default().push(path);
+        }
+        // Tin chỉ có file không có chữ cho FTS: tìm thêm theo tên file.
+        for id in by_name {
+            if hits.len() as i64 >= limit {
+                break;
+            }
+            if hits.iter().any(|h| h.0 == id) {
+                continue;
+            }
+            hits.push(conn.query_row(
+                "SELECT id, COALESCE(role_name, CASE WHEN member_id IS NULL THEN 'Bạn' ELSE 'agent' END), substr(body, 1, 80), body
+                 FROM messages WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?);
+        }
+
+        let mut out = String::new();
+        for (id, who, snip, body) in hits {
+            let paths: Vec<String> = files
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .map(|p| local_path(&folders, p))
+                .filter(|p| !body.contains(p.as_str()))
+                .collect();
+            let list = match (paths.is_empty(), snip.is_empty()) {
+                (true, _) => String::new(),
+                (false, true) => format!("[Đính kèm: {}]", paths.join(", ")),
+                (false, false) => format!(" [Đính kèm: {}]", paths.join(", ")),
+            };
+            out.push_str(&format!("#{id} {who}: {snip}{list}\n"));
         }
         Ok(if out.is_empty() {
             "không tìm thấy.".into()
@@ -1196,6 +1254,30 @@ fn load_messages(
     Ok(rows)
 }
 
+/// Thư mục làm việc của thành viên và thư mục dự án của phòng, nếu biết cả hai.
+fn work_folders(conn: &Connection, member_id: i64) -> Result<Option<(PathBuf, PathBuf)>> {
+    Ok(conn
+        .query_row(
+            "SELECT mb.folder, p.folder FROM members mb JOIN rooms r ON r.id = mb.room_id
+             JOIN projects p ON p.id = r.project_id WHERE mb.id = ?1 AND mb.folder IS NOT NULL",
+            [member_id],
+            |r| Ok((r.get::<_, String>(0)?.into(), r.get::<_, String>(1)?.into())),
+        )
+        .optional()?)
+}
+
+/// Agent làm ở thư mục khác (worktree) không có file chỉ nằm trong dự án (`.strix/files/`
+/// bị gitignore): đưa đường dẫn đầy đủ thay cho đường dẫn tương đối không mở được.
+fn local_path(folders: &Option<(PathBuf, PathBuf)>, rel: &str) -> String {
+    if let Some((mine, project)) = folders {
+        let full = project.join(rel);
+        if !mine.join(rel).exists() && full.is_file() {
+            return full.to_string_lossy().replace('\\', "/");
+        }
+    }
+    rel.to_string()
+}
+
 /// `member_id` thôi làm người ghi file (chuyển sang quan sát): bỏ chọn người
 /// ghi, báo trong phòng và gửi lại phần đầu gói bối cảnh cho mọi người như `set_writer`.
 fn clear_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<()> {
@@ -1299,7 +1381,11 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
 
     // Tin mới sau lần đọc trước; giữ trong ngân sách, mới nhất trước.
     let after = m.read_upto.unwrap_or(0);
-    let msgs = load_messages(conn, m.room_id, after, Some(m.id))?;
+    let mut msgs = load_messages(conn, m.room_id, after, Some(m.id))?;
+    let folders = work_folders(conn, m.id)?;
+    for a in msgs.iter_mut().flat_map(|msg| &mut msg.attachments) {
+        a.path = local_path(&folders, &a.path);
+    }
     let mut lines: Vec<String> = vec![];
     let mut used = 0usize;
     let mut dropped = 0usize;
