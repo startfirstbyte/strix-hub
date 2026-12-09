@@ -10,6 +10,7 @@ import {
   type TaskView,
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import { groupRuns, shortDetail } from "../../lib/activity";
 import { linkTarget, splitStatus, type FileRef } from "../../lib/reply";
 
 export interface TaskBlockProps {
@@ -339,7 +340,7 @@ function TaskRow({
         statusContent = (
           <>
             <span>Running {cur.tool}</span>
-            {cur.detail && <span className="mono" title={cur.detail}>{cur.detail}</span>}
+            {cur.detail && <span className="mono" title={cur.detail}>{shortDetail(cur.detail)}</span>}
             {since !== undefined && <Elapsed key={since} since={since} />}
           </>
         );
@@ -493,17 +494,17 @@ function TaskRow({
               <div>
                 <h2>Recent tools</h2>
                 <ul className="task-tools">
-                  {tools.map((t, i) => (
+                  {groupRuns(tools).map((t, i) => (
                     <li key={i}>
                       <b>{t.tool}</b>
-                      <span className="mono" title={t.detail}>{t.detail}</span>
-                      <span className="num">{duration(t.seconds)}</span>
+                      <span className="mono" title={t.detail}>{shortDetail(t.detail)}{t.count > 1 && ` ×${t.count}`}</span>
+                      <span className="num">{t.seconds >= 1 ? duration(t.seconds) : ""}</span>
                     </li>
                   ))}
                   {currentTool && (
                     <li className="cur">
                       <b>{currentTool.tool}</b>
-                      <span className="mono" title={currentTool.detail}>{currentTool.detail}</span>
+                      <span className="mono" title={currentTool.detail}>{shortDetail(currentTool.detail)}</span>
                       <Elapsed key={currentTool.started_at} since={currentTool.started_at} className="num" />
                     </li>
                   )}
