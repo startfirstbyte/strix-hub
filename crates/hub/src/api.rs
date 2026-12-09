@@ -448,7 +448,20 @@ async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
         // CLI chưa cài thì không có lệnh nào để chạy: tìm lại luôn, để cài xong thấy ngay.
         && v.as_array().is_some_and(|l| l.iter().all(|c| !c["path"].is_null()))
     {
-        return Ok(Json(v.clone()));
+        let mut v = v.clone();
+        drop(cache);
+        // Trạng thái đăng nhập không lấy từ cache: người dùng có thể vừa đăng nhập/đăng xuất
+        // ngoài app. Chỉ chạy `claude auth status`, không chạy lại `agy` (tránh cửa sổ nháy).
+        if let Some(c) = v
+            .as_array_mut()
+            .and_then(|l| l.iter_mut().find(|c| c["provider"] == "claude"))
+            && let Some(path) = c["path"].as_str().map(std::path::PathBuf::from)
+        {
+            let auth = crate::agents::claude_auth(Some(path)).await;
+            c["logged_in"] = json!(auth.as_ref().map(|a| a.logged_in));
+            c["login_expires_at"] = json!(auth.and_then(|a| a.expires_at));
+        }
+        return Ok(Json(v));
     }
     let (c, a) = tokio::join!(cli_info(Provider::Claude), cli_info(Provider::Antigravity));
     let v = json!([c, a]);

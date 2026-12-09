@@ -94,9 +94,9 @@ export default function Connections() {
           status: ev.success ? "success" : "error",
           message: ev.success ? "Signed in successfully." : (ev.message ?? "Sign-in failed."),
         }));
-        if (ev.success) {
-          hub.providers(true).then(setClis).catch(() => {});
-        }
+        // Thành công: làm mới hẳn (phiên bản, model). Lỗi: chỉ cần trạng thái đăng nhập,
+        // `/providers` luôn đọc lại trạng thái này kể cả khi trả kết quả cache.
+        hub.providers(ev.success).then(setClis).catch(() => {});
       }
     });
     return () => {
@@ -134,7 +134,11 @@ export default function Connections() {
     // Cập nhật UI ngay và bỏ qua Done muộn của phiên cũ.
     activeSessionRef.current = null;
     setLogin((prev) => ({ ...prev, status: "error", message: "Sign-in cancelled." }));
-    void hub.cancelLogin(provider).catch(() => {});
+    void hub.cancelLogin(provider)
+      .catch(() => {})
+      .then(() => hub.providers())
+      .then(setClis)
+      .catch(() => {});
   };
 
   const sendInput = (text: string) => {
