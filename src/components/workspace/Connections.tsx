@@ -83,7 +83,7 @@ export default function Connections() {
         });
       } else if (ev.kind === "url") {
         setLogin((prev) => ({ ...prev, url: ev.url }));
-        void openUrl(ev.url);
+        launchBrowser(ev.url);
       } else if (ev.kind === "needs_input") {
         setShowTerminal(true);
         setLogin((prev) => ({ ...prev, needsInput: true }));
@@ -150,6 +150,13 @@ export default function Connections() {
     setTermInput("");
   };
 
+  const launchBrowser = (url: string) => {
+    void openUrl(url).catch((e) => {
+      setShowTerminal(true);
+      setLogin((prev) => ({ ...prev, message: `Could not open browser: ${String(e)}` }));
+    });
+  };
+
   const providerName = (p: Provider) => (p === "claude" ? "Claude Code" : "Antigravity CLI");
 
   return (
@@ -200,12 +207,13 @@ export default function Connections() {
                   : login.needsInput
                     ? "The CLI is waiting for input — answer in the terminal below."
                     : "Starting sign-in session…")}
+                {login.status === "running" && login.message && <span className="err"> ({login.message})</span>}
                 {login.status === "success" && <span style={{ color: "var(--accent)" }}>{login.message}</span>}
                 {login.status === "error" && <span className="err">{login.message}</span>}
               </span>
               <div className="row">
                 {login.url && (
-                  <button className="btn" onClick={() => void openUrl(login.url!)}>
+                  <button className="btn" onClick={() => launchBrowser(login.url!)}>
                     Open browser
                   </button>
                 )}

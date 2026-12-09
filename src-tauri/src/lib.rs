@@ -169,17 +169,17 @@ async fn connect_claude_code() -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-static LOGIN_SESSIONS: OnceLock<Mutex<HashMap<String, strix::login::LoginSession>>> =
+static LOGIN_SESSIONS: OnceLock<Mutex<HashMap<String, Arc<strix::login::LoginSession>>>> =
     OnceLock::new();
 
-fn login_sessions() -> &'static Mutex<HashMap<String, strix::login::LoginSession>> {
+fn login_sessions() -> &'static Mutex<HashMap<String, Arc<strix::login::LoginSession>>> {
     LOGIN_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Gỡ phiên `id` của `key` khỏi bảng nếu đúng là phiên đó. Giá trị bị gỡ được trả
 /// ra để bên gọi thả (Drop → cancel) SAU khi đã nhả khoá, tránh deadlock vì
 /// callback sự kiện cũng khoá bảng này.
-fn take_login_if(key: &str, id: u64) -> Option<strix::login::LoginSession> {
+fn take_login_if(key: &str, id: u64) -> Option<Arc<strix::login::LoginSession>> {
     let mut map = login_sessions().lock().ok()?;
     if map.get(key).is_some_and(|s| s.id() == id) {
         map.remove(key)
@@ -206,22 +206,26 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
 
     let app_handle = app.clone();
     let cb_key = key.clone();
-    let login = strix::login::start_login(prov, session, move |ev| {
-        let done = matches!(ev, strix::login::LoginEvent::Done { .. });
-        let _ = app_handle.emit("login-event", &ev);
-        if done {
-            // Chỉ gỡ đúng phiên này; thả ngoài khoá.
-            drop(take_login_if(&cb_key, session));
-        }
-    })
-    .map_err(|e| format!("{e:#}"))?;
+    let login = Arc::new(
+        strix::login::start_login(prov, session, move |ev| {
+            let done = matches!(ev, strix::login::LoginEvent::Done { .. });
+            let _ = app_handle.emit("login-event", &ev);
+            if done {
+                // Chỉ gỡ đúng phiên này; thả ngoài khoá.
+                drop(take_login_if(&cb_key, session));
+            }
+        })
+        .map_err(|e| format!("{e:#}"))?,
+    );
 
-    // Hai lần Sign in chồng nhau có thể để lại phiên khác trong bảng: thả nó ngoài khoá.
+    // Hai lần Sign in chồng nhau có thể để lại phiên khác trong bảng: huỷ ngoài khoá.
     let replaced = login_sessions()
         .lock()
         .ok()
         .and_then(|mut map| map.insert(key.clone(), login));
-    drop(replaced);
+    if let Some(prev) = replaced {
+        prev.cancel();
+    }
     // Done có thể đã chạy trước khi insert: lúc đó callback không thấy gì để gỡ.
     let finished = login_sessions()
         .lock()
@@ -239,12 +243,14 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
 async fn send_login_input(provider: String, input: String) -> Result<(), String> {
     let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
     let key = prov.app().to_string();
-    let map = login_sessions()
-        .lock()
-        .map_err(|_| "không khoá được phiên đăng nhập".to_string())?;
-    let session = map
-        .get(&key)
-        .ok_or_else(|| "không có phiên đăng nhập nào đang chạy".to_string())?;
+    let session = {
+        let map = login_sessions()
+            .lock()
+            .map_err(|_| "không khoá được phiên đăng nhập".to_string())?;
+        map.get(&key)
+            .cloned()
+            .ok_or_else(|| "không có phiên đăng nhập nào đang chạy".to_string())?
+    };
     session.send_input(&input).map_err(|e| format!("{e:#}"))
 }
 
@@ -414,7 +420,9 @@ pub fn run() {
                 .lock()
                 .map(|mut m| m.drain().map(|(_, v)| v).collect())
                 .unwrap_or_default();
-            drop(sessions);
+            for session in sessions {
+                session.cancel();
+            }
         }
     });
 }

@@ -102,6 +102,9 @@ struct Shared {
     needs_input_sent: AtomicBool,
     /// Đoạn cuối output đã bóc ANSI (cho phát hiện kết quả và thông báo lỗi).
     tail: Mutex<String>,
+    /// Output kể từ khi luồng đăng nhập thực sự bắt đầu (`/login`, URL, hoặc người dùng nhập),
+    /// tránh khớp nhầm dòng "Logged in as ..." ở banner khởi động khi Reconnect.
+    outcome_tail: Mutex<String>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
@@ -209,7 +212,11 @@ impl LoginSession {
 
     /// Gửi dữ liệu nhập từ người dùng (ví dụ Enter, `/login`, lựa chọn, mã xác thực) vào PTY.
     pub fn send_input(&self, input: &str) -> Result<()> {
-        self.shared.user_interacted.store(true, Ordering::SeqCst);
+        if !self.shared.user_interacted.swap(true, Ordering::SeqCst)
+            && let Ok(mut ot) = self.shared.outcome_tail.lock()
+        {
+            ot.clear();
+        }
         self.shared.write_input(input)
     }
 
@@ -324,6 +331,7 @@ where
         auto_login_sent: AtomicBool::new(false),
         needs_input_sent: AtomicBool::new(false),
         tail: Mutex::new(String::new()),
+        outcome_tail: Mutex::new(String::new()),
         killer: Mutex::new(Some(killer)),
         master: Mutex::new(Some(pair.master)),
         writer: Mutex::new(Some(writer)),
@@ -420,7 +428,7 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
         let text = utf8.push(&buf[..n]);
         let Stripped { text: clean, links } = ansi.push(&text);
 
-        if !clean.trim().is_empty() {
+        if !clean.is_empty() {
             sh.emit(LoginEvent::Output {
                 provider: sh.provider,
                 session: sh.session,
@@ -429,23 +437,19 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
         }
 
         // Cập nhật đuôi rồi lấy bản sao để quét ngoài khoá.
-        let tail = {
-            let Ok(mut t) = sh.tail.lock() else { return };
-            t.push_str(&clean);
-            if t.len() > 8192 {
-                let cut = t.len() - 4096;
-                let start = t.ceil_char_boundary(cut);
-                t.drain(..start);
-            }
-            t.clone()
-        };
+        let tail = append_capped(&sh.tail, &clean);
+        let outcome_tail = append_capped(&sh.outcome_tail, &clean);
 
         // URL: liên kết OSC 8 (đầy đủ, đáng tin) rồi URL trong văn bản đã kết thúc.
         let mut candidates = links;
         candidates.extend(extract_terminated_urls(&tail));
         for url in candidates {
             if is_oauth_url(&url) && seen_urls.insert(url.clone()) {
-                sh.url_seen.store(true, Ordering::SeqCst);
+                if !sh.url_seen.swap(true, Ordering::SeqCst)
+                    && let Ok(mut ot) = sh.outcome_tail.lock()
+                {
+                    ot.clear();
+                }
                 sh.emit(LoginEvent::Url {
                     provider: sh.provider,
                     session: sh.session,
@@ -454,10 +458,21 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             }
         }
 
-        // Kết quả rõ ràng thì kết thúc luôn.
-        if let Some(outcome) = detect_login_outcome(&tail) {
-            sh.finish_with_outcome(outcome);
-            return;
+        let login_started = sh.url_seen.load(Ordering::SeqCst)
+            || sh.auto_login_sent.load(Ordering::SeqCst)
+            || sh.user_interacted.load(Ordering::SeqCst);
+
+        // Kết quả thành công rõ ràng thì kết thúc luôn; chỉ khớp "logged in as" /
+        // "signed in as" trên phần output sau khi phiên đăng nhập đã bắt đầu.
+        if let Some(outcome) = detect_login_outcome_scoped(&tail, &outcome_tail, login_started) {
+            match outcome {
+                LoginOutcome::Success => {
+                    sh.finish_with_outcome(LoginOutcome::Success);
+                    return;
+                }
+                // Lỗi khi CLI còn chạy: mở terminal để người dùng xem và thử lại hoặc huỷ.
+                LoginOutcome::Error(_) => sh.needs_input_once(),
+            }
         }
 
         let lower = tail.to_lowercase();
@@ -470,6 +485,9 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             && lower.contains(CLAUDE_IDLE_MARKER)
             && !sh.auto_login_sent.swap(true, Ordering::SeqCst)
         {
+            if let Ok(mut ot) = sh.outcome_tail.lock() {
+                ot.clear();
+            }
             let _ = sh.write_input("/login\r");
         }
 
@@ -478,6 +496,19 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             sh.needs_input_once();
         }
     }
+}
+
+fn append_capped(buf: &Mutex<String>, chunk: &str) -> String {
+    let Ok(mut t) = buf.lock() else {
+        return String::new();
+    };
+    t.push_str(chunk);
+    if t.len() > 8192 {
+        let cut = t.len() - 4096;
+        let start = t.ceil_char_boundary(cut);
+        t.drain(..start);
+    }
+    t.clone()
 }
 
 fn waiter_loop(
@@ -810,18 +841,32 @@ pub enum LoginOutcome {
 
 /// Phát hiện dấu hiệu đăng nhập thành công hoặc thất bại rõ ràng từ output CLI.
 pub fn detect_login_outcome(text: &str) -> Option<LoginOutcome> {
-    let lower = text.to_ascii_lowercase();
-    let success_markers = [
+    detect_login_outcome_scoped(text, text, true)
+}
+
+fn detect_login_outcome_scoped(
+    full_text: &str,
+    post_login_text: &str,
+    login_started: bool,
+) -> Option<LoginOutcome> {
+    let lower_full = full_text.to_ascii_lowercase();
+    let explicit_success = [
         "login successful",
         "successfully logged in",
-        "logged in as",
         "authentication successful",
         "successfully authenticated",
         "you are now logged in",
-        "signed in as",
     ];
-    if success_markers.iter().any(|m| lower.contains(m)) {
+    if explicit_success.iter().any(|m| lower_full.contains(m)) {
         return Some(LoginOutcome::Success);
+    }
+
+    if login_started {
+        let lower_post = post_login_text.to_ascii_lowercase();
+        let status_success = ["logged in as", "signed in as"];
+        if status_success.iter().any(|m| lower_post.contains(m)) {
+            return Some(LoginOutcome::Success);
+        }
     }
 
     let error_markers = [
@@ -830,8 +875,8 @@ pub fn detect_login_outcome(text: &str) -> Option<LoginOutcome> {
         "failed to authenticate",
         "oauth error",
     ];
-    if error_markers.iter().any(|m| lower.contains(m)) {
-        let msg = last_nonempty_line(text).unwrap_or_else(|| "Đăng nhập thất bại.".into());
+    if error_markers.iter().any(|m| lower_full.contains(m)) {
+        let msg = last_nonempty_line(full_text).unwrap_or_else(|| "Đăng nhập thất bại.".into());
         return Some(LoginOutcome::Error(msg));
     }
 
