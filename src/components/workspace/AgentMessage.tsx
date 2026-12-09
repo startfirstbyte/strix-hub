@@ -1,9 +1,8 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { marked, type MarkedToken, type Token, type Tokens } from "marked";
-import { invoke } from "@tauri-apps/api/core";
-import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { Icon } from "../../lib/icons";
-import { fileAction, linkTarget, splitStatus, type FileRef, type ReplyStatus } from "../../lib/reply";
+import { linkTarget, splitStatus, type FileRef, type ReplyStatus } from "../../lib/reply";
 
 // Phản hồi của agent dạng Markdown (#67). Không dùng dangerouslySetInnerHTML: lấy token từ
 // `marked.lexer` rồi dựng thẳng thành phần tử React, nên HTML trong tin chỉ hiện thành chữ
@@ -29,20 +28,11 @@ function CopyButton({ text, label = "Copy", className = "mini-act" }: { text: st
   );
 }
 
-/**
- * Mở file từ chip. File chữ: lệnh `open_text_file` (Rust kiểm tra lại đuôi, nội dung không nhị
- * phân, rồi mới mở bằng chương trình mặc định). File khác: chỉ hiện trong thư mục.
- */
-async function openFile(f: FileRef) {
-  try {
-    if (fileAction(f.path) === "open") await invoke("open_text_file", { path: f.path });
-    else await revealItemInDir(f.path);
-  } catch (e) {
-    console.warn("Không mở được file", f.path, e);
-  }
-}
+/** Mở khung xem nội dung file trong app. Strix không mở file bằng chương trình ngoài. */
+const OpenFileContext = createContext<((f: FileRef) => void) | null>(null);
 
 function FileChip({ file, text }: { file: FileRef; text: string }) {
+  const onOpen = useContext(OpenFileContext);
   const label = (
     <>
       {Icon.file(13)}
@@ -52,14 +42,11 @@ function FileChip({ file, text }: { file: FileRef; text: string }) {
   );
   const extra = text && text !== file.name && text !== file.path ? `\n${text}` : "";
   const title = `${file.path}${file.lines ? `:${file.lines}` : ""}${extra}`;
-  const action = fileAction(file.path);
-  if (!file.absolute || action === "none") {
-    const why = action === "none" ? "\nExecutable file, not opened" : "";
-    return <span className="file-chip off" title={`${title}${why}`}>{label}</span>;
+  if (!file.absolute || !onOpen) {
+    return <span className="file-chip off" title={title}>{label}</span>;
   }
   return (
-    <button type="button" className="file-chip" title={`${title}\n${action === "open" ? "Click to open" : "Click to show in folder"}`}
-      onClick={() => void openFile(file)}>
+    <button type="button" className="file-chip" title={`${title}\nClick to view`} onClick={() => onOpen(file)}>
       {label}
     </button>
   );
@@ -189,7 +176,13 @@ function blocks(tokens: Token[], tight = false): ReactNode[] {
 }
 
 /** Tin của agent trong timeline: hàng meta có Copy và Raw/Formatted, thân tin là Markdown. */
-export default function AgentMessage({ meta, body, children }: { meta: ReactNode; body: string; children?: ReactNode }) {
+export default function AgentMessage({ meta, body, onOpenFile, children }: {
+  meta: ReactNode;
+  body: string;
+  /** Bấm file chip: mở khung xem nội dung. Không có thì chip không bấm được. */
+  onOpenFile?: (f: FileRef) => void;
+  children?: ReactNode;
+}) {
   const [raw, setRaw] = useState(false);
   const parsed = useMemo(() => {
     const { status, rest } = splitStatus(body);
@@ -201,6 +194,7 @@ export default function AgentMessage({ meta, body, children }: { meta: ReactNode
   const hasBody = body.trim().length > 0;
 
   return (
+    <OpenFileContext.Provider value={onOpenFile ?? null}>
     <div className="them">
       <div className="meta">
         {meta}
@@ -229,5 +223,6 @@ export default function AgentMessage({ meta, body, children }: { meta: ReactNode
         {children}
       </div>
     </div>
+    </OpenFileContext.Provider>
   );
 }

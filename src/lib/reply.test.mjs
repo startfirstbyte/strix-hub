@@ -1,7 +1,7 @@
 // Test cho src/lib/reply.ts. Chạy: npm test (node --test, Node tự bỏ kiểu TS khi import).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fileAction, isExecutable, linkTarget, splitStatus } from "./reply.ts";
+import { linkTarget, splitStatus } from "./reply.ts";
 
 test("tách tiền tố trạng thái ở đầu tin", () => {
   assert.deepEqual(splitStatus("DONE — đã sửa xong"), { status: "done", rest: "đã sửa xong" });
@@ -79,26 +79,4 @@ test("chặn scheme nguy hiểm, kể cả khi ngụy trang", () => {
     assert.deepEqual(linkTarget(href), { kind: "none" }, href);
   }
   assert.deepEqual(linkTarget(null), { kind: "none" });
-});
-
-test("nhận ra file sẽ bị chạy khi mở", () => {
-  assert.equal(isExecutable("C:/x/setup.EXE"), true);
-  assert.equal(isExecutable("/tmp/run.sh"), true);
-  assert.equal(isExecutable("/Applications/X.app"), true);
-  assert.equal(isExecutable("C:/x/tool.py"), true);
-  assert.equal(isExecutable("/a/agents.rs"), false);
-  assert.equal(isExecutable("/a/README.md"), false);
-  assert.equal(isExecutable("/a/.bashrc"), false);
-});
-
-test("file chữ thì mở, file chạy được thì không, file khác chỉ hiện trong thư mục", () => {
-  assert.equal(fileAction("/a/crates/hub/src/agents.rs"), "open");
-  assert.equal(fileAction("C:/x/README.MD"), "open");
-  assert.equal(fileAction("/a/Makefile"), "open");
-  assert.equal(fileAction("/a/run.sh"), "none");
-  assert.equal(fileAction("C:/x/setup.exe"), "none");
-  assert.equal(fileAction("/a/app.js"), "none");
-  assert.equal(fileAction("/a/shot.png"), "reveal");
-  assert.equal(fileAction("/a/page.html"), "reveal");
-  assert.equal(fileAction("/a/noext"), "reveal");
 });

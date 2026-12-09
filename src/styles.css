@@ -356,3 +356,8 @@ body.resizing iframe { pointer-events: none !important; }
 .viewer-img { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 8px; }
 .snippet { background: var(--sunk); border-radius: 8px; padding: 10px 12px; position: relative; }
 .page { padding: 32px; max-width: 860px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }
+/* Xem file từ file chip: đánh số dòng, tô sáng khoảng dòng agent nhắc tới (#67). */
+.fv-lines { font-size: 13px; line-height: 1.55; }
+.fv-line { display: block; padding-right: 8px; }
+.fv-line.hit { background: var(--accent-soft); }
+.fv-no { display: inline-block; min-width: 4ch; margin-right: 12px; text-align: right; color: var(--muted); user-select: none; }

@@ -6,6 +6,7 @@ import {
 import { Icon } from "../../lib/icons";
 import AgentActivity from "./AgentActivity";
 import AgentMessage from "./AgentMessage";
+import type { FileRef } from "../../lib/reply";
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const IMAGE_CACHE = new Map<number, string>();
@@ -354,6 +355,8 @@ export default function Chat(props: {
   hasFolder?: boolean;
   onChanged: () => void;
   onOpenFile: (f: Attachment) => void;
+  /** Bấm file chip trong tin của agent: xem nội dung file trên máy. */
+  onOpenPath: (f: FileRef) => void;
 }) {
   const { code } = props;
   const [messages, setMessages] = useState<Message[]>([]);
@@ -714,7 +717,7 @@ export default function Chat(props: {
               );
             }
             return (
-              <AgentMessage key={it.key} body={m.body} meta={<>
+              <AgentMessage key={it.key} body={m.body} onOpenFile={props.onOpenPath} meta={<>
                 <b style={{ color: roleColor(m.role) }}>{m.role ?? m.from}</b>
                 {m.role && <span>{m.from}</span>}
                 <span>{timeOf(m.created_at)}</span>

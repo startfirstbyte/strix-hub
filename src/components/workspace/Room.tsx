@@ -10,6 +10,7 @@ import Members from "../inspector/Members";
 import AddAgent from "../inspector/AddAgent";
 import JoinRole from "../inspector/JoinRole";
 import FileViewer from "../inspector/FileViewer";
+import type { FileRef } from "../../lib/reply";
 
 /** Màu chấm trên nút nhánh: đỏ khi PR lỗi CI, vàng khi đang chạy. */
 function prDot(env: Env | null): string | null {
@@ -26,6 +27,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const [envOpen, setEnvOpen] = useState(false);
   const [dialog, setDialog] = useState<null | "members" | "invite">(null);
   const [file, setFile] = useState<Attachment | null>(null);
+  const [localFile, setLocalFile] = useState<FileRef | null>(null);
 
   const room = usePoll<{ room: RoomInfo; members: Member[]; handoffs: Handoff[]; memory_pause?: MemoryPause | null }>(() => hub.room(code), 3000, [code]);
   const env = usePoll<Env>(() => hub.env(code), 8000, [code]);
@@ -90,7 +92,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
         )}
         <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? []} files={files.data ?? []}
           compact={canvasOpen} hasFolder={info ? !!info.folder : undefined}
-          onChanged={() => { void room.reload(); void files.reload(); }} onOpenFile={setFile} />
+          onChanged={() => { void room.reload(); void files.reload(); }} onOpenFile={setFile} onOpenPath={setLocalFile} />
       </section>
       {canvasOpen && !canvasFull && <Splitter onResize={setChatWidth} />}
       {canvasOpen && (
@@ -104,6 +106,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
       {dialog === "invite" && info && <AddAgent room={info} hasMaster={hasMaster} onClose={() => setDialog(null)} onAdded={() => void room.reload()} />}
       {newcomer && dialog === null && <JoinRole member={newcomer} hasMaster={hasMaster} onDone={() => void room.reload()} />}
       {file && <FileViewer file={file} onClose={() => setFile(null)} />}
+      {localFile && <FileViewer local={localFile} onClose={() => setLocalFile(null)} />}
     </>
   );
 }
