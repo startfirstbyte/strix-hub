@@ -176,6 +176,15 @@ fn login_sessions() -> &'static Mutex<HashMap<String, Arc<strix::login::LoginSes
     LOGIN_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Phiên đăng nhập đang khởi động (đang lấy mốc trạng thái, chưa vào bảng) của mỗi provider.
+/// `cancel_login` hay một lần Sign in mới xoá/ghi đè mục này; khởi động xong mà mục không còn
+/// đúng `session` thì phiên vừa tạo bị huỷ ngay.
+static LOGIN_PENDING: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+fn login_pending() -> &'static Mutex<HashMap<String, u64>> {
+    LOGIN_PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Gỡ phiên `id` của `key` khỏi bảng nếu đúng là phiên đó. Giá trị bị gỡ được trả
 /// ra để bên gọi thả (Drop → cancel) SAU khi đã nhả khoá, tránh deadlock vì
 /// callback sự kiện cũng khoá bảng này.
@@ -204,9 +213,13 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
         prev.cancel();
     }
 
+    if let Ok(mut p) = login_pending().lock() {
+        p.insert(key.clone(), session);
+    }
     let app_handle = app.clone();
     let cb_key = key.clone();
-    let login = Arc::new(
+    // `start_login` có thể chặn vài giây (lấy mốc `claude auth status` trước khi chạy CLI).
+    let started = tauri::async_runtime::spawn_blocking(move || {
         strix::login::start_login(prov, session, move |ev| {
             let done = matches!(ev, strix::login::LoginEvent::Done { .. });
             let _ = app_handle.emit("login-event", &ev);
@@ -215,8 +228,28 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
                 drop(take_login_if(&cb_key, session));
             }
         })
-        .map_err(|e| format!("{e:#}"))?,
+    })
+    .await;
+    // Người dùng bấm Cancel hay Sign in lần nữa trong lúc khởi động: bỏ phiên này.
+    let still_wanted = login_pending()
+        .lock()
+        .map(|mut p| {
+            let wanted = p.get(&key) == Some(&session);
+            if wanted {
+                p.remove(&key);
+            }
+            wanted
+        })
+        .unwrap_or(true);
+    let login = Arc::new(
+        started
+            .map_err(|e| format!("{e}"))?
+            .map_err(|e| format!("{e:#}"))?,
     );
+    if !still_wanted {
+        login.cancel();
+        return Ok(());
+    }
 
     // Hai lần Sign in chồng nhau có thể để lại phiên khác trong bảng: huỷ ngoài khoá.
     let replaced = login_sessions()
@@ -259,6 +292,10 @@ async fn send_login_input(provider: String, input: String) -> Result<(), String>
 async fn cancel_login(provider: String) -> Result<(), String> {
     let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
     let key = prov.app().to_string();
+    // Phiên còn đang khởi động: xoá mục chờ để `start_login` huỷ nó khi khởi động xong.
+    if let Ok(mut p) = login_pending().lock() {
+        p.remove(&key);
+    }
     let prev = login_sessions().lock().ok().and_then(|mut m| m.remove(&key));
     if let Some(session) = prev {
         session.cancel();
