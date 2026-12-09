@@ -1,0 +1,47 @@
+name: Release
+description: Tạo bản phát hành mới cho Windows 64-bit và macOS
+title: "Release v"
+labels: ["release"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tạo issue này với nhãn `release` để tự động build bộ cài đặt cho **Windows 64-bit** (`NSIS`, `MSI`) và **macOS** (`DMG` Apple Silicon & Intel) cùng CLI `strix`, sau đó xuất bản lên GitHub Releases.
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Phiên bản semver (ví dụ `0.2.0` hoặc `0.2.0-beta.1`). Có thể để trống để tự lấy từ tiêu đề issue hoặc tự tăng patch từ tag mới nhất.
+      placeholder: "0.2.0"
+    validations:
+      required: false
+
+  - type: input
+    id: ref
+    attributes:
+      label: Branch / Ref
+      description: Nhánh, tag hoặc commit SHA cần build. Để trống sẽ build từ nhánh mặc định (`main`).
+      placeholder: "main"
+    validations:
+      required: false
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Release Notes
+      description: Ghi chú thay đổi bổ sung (tuỳ chọn; GitHub vẫn tự tổng hợp changelog từ các PR).
+      placeholder: |
+        - Tính năng mới...
+        - Sửa lỗi...
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: options
+    attributes:
+      label: Options
+      options:
+        - label: Prerelease
+          description: Đánh dấu bản thử nghiệm (tự động bật nếu version có hậu tố như `-beta.1`).
+          required: false

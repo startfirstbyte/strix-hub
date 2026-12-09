@@ -1,0 +1,622 @@
+name: Release
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: release-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare release
+    if: github.event.label.name == 'release' && github.event.issue.state == 'open'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve_version.outputs.version }}
+      tag: ${{ steps.resolve_version.outputs.tag }}
+      ref: ${{ steps.parse_issue.outputs.ref }}
+      sha: ${{ steps.parse_issue.outputs.sha }}
+      prerelease: ${{ steps.resolve_version.outputs.prerelease }}
+
+    steps:
+      - name: Check actor permission
+        id: check_permission
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+              owner,
+              repo,
+              username: context.actor,
+            });
+            if (!["admin", "maintain", "write"].includes(data.permission)) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body: `⛔ Tài khoản @${context.actor} không có quyền ghi (\`${data.permission}\`) nên không thể kích hoạt workflow release.`,
+              });
+              core.setFailed(`User ${context.actor} lacks write permission (${data.permission}).`);
+            }
+
+      - name: Parse release issue
+        id: parse_issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue = context.payload.issue;
+            const issue_number = issue.number;
+            const title = issue.title || "";
+            const body = (issue.body || "").replace(/\r\n/g, "\n");
+            const semverRe = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
+
+            function escapeRegex(s) {
+              return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            }
+
+            function extractSection(text, heading) {
+              const re = new RegExp(
+                `^###\\s+${escapeRegex(heading)}\\s*\\n([\\s\\S]*?)(?=\\n###\\s|$)`,
+                "m"
+              );
+              const m = text.match(re);
+              if (!m) return "";
+              const val = m[1].trim();
+              if (!val || val === "_No response_") return "";
+              return val;
+            }
+
+            async function failWithComment(message) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body: `❌ ${message}`,
+              });
+              core.setFailed(message);
+            }
+
+            // Xác định branch / ref mục tiêu
+            let ref = extractSection(body, "Branch / Ref");
+            if (!ref) {
+              const refMatch = body.match(/^(?:branch|ref):\s*(\S+)\s*$/im);
+              if (refMatch) {
+                ref = refMatch[1].trim();
+              }
+            }
+            if (!ref) {
+              ref = context.payload.repository.default_branch || "main";
+            }
+
+            let sha = "";
+            try {
+              const commitRes = await github.rest.repos.getCommit({ owner, repo, ref });
+              sha = commitRes.data.sha;
+            } catch (err) {
+              await failWithComment(
+                `Không tìm thấy ref/branch/commit \`${ref}\`. Vui lòng kiểm tra lại và gắn lại nhãn \`release\`.`
+              );
+              return;
+            }
+
+            // Xác định phiên bản chỉ định (nếu có)
+            let explicitVersion = "";
+            const versionSection = extractSection(body, "Version");
+            if (versionSection) {
+              const candidate = versionSection.split(/\s+/)[0].replace(/^v/, "");
+              if (!semverRe.test(candidate)) {
+                await failWithComment(
+                  `Phiên bản \`${versionSection}\` trong mục **Version** không hợp lệ. Cần định dạng semver như \`0.2.0\` hoặc \`0.2.0-beta.1\`.`
+                );
+                return;
+              }
+              explicitVersion = candidate;
+            } else {
+              const titleMatch = title.match(/\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)\b/);
+              if (titleMatch) {
+                explicitVersion = titleMatch[1];
+              } else {
+                const bodyVerMatch = body.match(
+                  /^version:\s*v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)\s*$/im
+                );
+                if (bodyVerMatch) {
+                  explicitVersion = bodyVerMatch[1];
+                }
+              }
+            }
+
+            const prereleaseCheckbox = /-\s*\[x\]\s*prerelease/i.test(body);
+
+            core.setOutput("ref", ref);
+            core.setOutput("sha", sha);
+            core.setOutput("explicit_version", explicitVersion);
+            core.setOutput("prerelease_checkbox", prereleaseCheckbox ? "true" : "false");
+
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.parse_issue.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Resolve version and validate tag
+        id: resolve_version
+        uses: actions/github-script@v7
+        env:
+          EXPLICIT_VERSION: ${{ steps.parse_issue.outputs.explicit_version }}
+          PRERELEASE_CHECKBOX: ${{ steps.parse_issue.outputs.prerelease_checkbox }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            const { execFileSync } = require("node:child_process");
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+
+            function parseStableSemver(v) {
+              const m = v.match(/^(\d+)\.(\d+)\.(\d+)$/);
+              if (!m) return null;
+              return [Number(m[1]), Number(m[2]), Number(m[3])];
+            }
+
+            function compareSemver(a, b) {
+              for (let i = 0; i < 3; i += 1) {
+                if (a[i] !== b[i]) return a[i] - b[i];
+              }
+              return 0;
+            }
+
+            async function failWithComment(message) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body: `❌ ${message}`,
+              });
+              core.setFailed(message);
+            }
+
+            let version = (process.env.EXPLICIT_VERSION || "").trim();
+
+            if (!version) {
+              let baseVersion = "0.1.0";
+              try {
+                const conf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+                if (conf && typeof conf.version === "string" && conf.version.trim()) {
+                  baseVersion = conf.version.trim();
+                }
+              } catch {
+                // Giữ mặc định 0.1.0 nếu không đọc được
+              }
+
+              const rawTags = execFileSync("git", ["tag", "-l", "v*"], { encoding: "utf8" });
+              const stableTags = rawTags
+                .split(/\r?\n/)
+                .map((t) => t.trim())
+                .filter(Boolean)
+                .map((t) => ({ tag: t, parts: parseStableSemver(t.slice(1)) }))
+                .filter((x) => x.parts !== null)
+                .sort((a, b) => compareSemver(a.parts, b.parts));
+
+              const baseParts = parseStableSemver(baseVersion);
+              const highest = stableTags.length > 0 ? stableTags[stableTags.length - 1] : null;
+
+              if (
+                baseParts &&
+                (!highest || compareSemver(baseParts, highest.parts) > 0)
+              ) {
+                version = baseVersion;
+              } else if (highest) {
+                const [maj, min, pat] = highest.parts;
+                version = `${maj}.${min}.${pat + 1}`;
+              } else {
+                version = baseVersion;
+              }
+            }
+
+            const tag = `v${version}`;
+            const prerelease =
+              version.includes("-") || process.env.PRERELEASE_CHECKBOX === "true";
+
+            let tagExists = false;
+            try {
+              execFileSync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], {
+                stdio: "ignore",
+              });
+              tagExists = true;
+            } catch {
+              tagExists = false;
+            }
+
+            let releaseExists = false;
+            try {
+              await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              releaseExists = true;
+            } catch (err) {
+              if (err.status !== 404) {
+                throw err;
+              }
+            }
+
+            if (tagExists || releaseExists) {
+              await failWithComment(
+                `Tag hoặc bản phát hành \`${tag}\` đã tồn tại. Vui lòng chọn phiên bản mới rồi gắn lại nhãn \`release\`.`
+              );
+              return;
+            }
+
+            core.setOutput("version", version);
+            core.setOutput("tag", tag);
+            core.setOutput("prerelease", prerelease ? "true" : "false");
+
+      - name: Comment build started
+        uses: actions/github-script@v7
+        env:
+          VERSION: ${{ steps.resolve_version.outputs.version }}
+          TAG: ${{ steps.resolve_version.outputs.tag }}
+          REF: ${{ steps.parse_issue.outputs.ref }}
+          SHA: ${{ steps.parse_issue.outputs.sha }}
+          PRERELEASE: ${{ steps.resolve_version.outputs.prerelease }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+            const version = process.env.VERSION;
+            const tag = process.env.TAG;
+            const ref = process.env.REF;
+            const shortSha = (process.env.SHA || "").slice(0, 7);
+            const isPre = process.env.PRERELEASE === "true";
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+
+            const winTargets = version.includes("-")
+              ? "NSIS (`.exe`), `strix` CLI (bỏ qua MSI vì là prerelease)"
+              : "NSIS (`.exe`), MSI (`.msi`), `strix` CLI";
+
+            const lines = [
+              `🚀 Bắt đầu build bản phát hành **Strix ${tag}**${isPre ? " _(prerelease)_" : ""}.`,
+              "",
+              `- **Ref / Commit:** \`${ref}\` (\`${shortSha}\`)`,
+              `- **Windows x64:** ${winTargets}`,
+              "- **macOS Apple Silicon (`aarch64-apple-darwin`):** DMG (`.dmg`), `strix` CLI",
+              "- **macOS Intel (`x86_64-apple-darwin`):** DMG (`.dmg`), `strix` CLI",
+              "",
+              `Theo dõi tiến trình tại [GitHub Actions run #${context.runId}](${runUrl}).`,
+            ];
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body: lines.join("\n"),
+            });
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows
+            bundles: nsis,msi
+          - name: macos-aarch64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            platform: macos
+            bundles: dmg
+          - name: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            platform: macos
+            bundles: dmg
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Sync release version
+        run: node .github/scripts/set-version.mjs "${{ needs.prepare.outputs.version }}"
+
+      - name: Build Tauri desktop bundles
+        shell: bash
+        env:
+          CI: "true"
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+          BASE_BUNDLES: ${{ matrix.bundles }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          BUNDLES="$BASE_BUNDLES"
+          if [ "$PLATFORM" = "windows" ] && [[ "$VERSION" == *-* ]]; then
+            # WiX MSI không hỗ trợ hậu tố semver prerelease (-beta, -rc...)
+            BUNDLES="nsis"
+          fi
+          npx tauri build --ci --target "$TARGET" --bundles "$BUNDLES"
+
+      - name: Build strix CLI binary
+        run: cargo build --release -p strix-hub --bin strix --target ${{ matrix.target }}
+
+      - name: Collect Windows release assets
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+
+          $nsisDir = "target/$env:TARGET/release/bundle/nsis"
+          if (Test-Path $nsisDir) {
+            Copy-Item "$nsisDir/*.exe" "release-assets/" -Force -ErrorAction SilentlyContinue
+          }
+
+          $msiDir = "target/$env:TARGET/release/bundle/msi"
+          if (Test-Path $msiDir) {
+            Copy-Item "$msiDir/*.msi" "release-assets/" -Force -ErrorAction SilentlyContinue
+          }
+
+          $exeCount = (Get-ChildItem "release-assets/*.exe" -ErrorAction SilentlyContinue | Measure-Object).Count
+          if ($exeCount -lt 1) {
+            Write-Error "Không tìm thấy bộ cài NSIS (.exe) trong $nsisDir"
+            exit 1
+          }
+
+          $cliBin = "target/$env:TARGET/release/strix.exe"
+          if (-not (Test-Path $cliBin)) {
+            Write-Error "Không tìm thấy file nhị phân CLI tại $cliBin"
+            exit 1
+          }
+          Compress-Archive -Path $cliBin -DestinationPath "release-assets/strix-cli_$($env:VERSION)_windows-x64.zip" -Force
+
+          Get-ChildItem "release-assets" | Format-Table Name, Length
+
+      - name: Collect macOS release assets
+        if: matrix.platform == 'macos'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          MATRIX_NAME: ${{ matrix.name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+
+          shopt -s nullglob
+          dmgs=("target/${TARGET}/release/bundle/dmg/"*.dmg)
+          if [ ${#dmgs[@]} -lt 1 ]; then
+            echo "Không tìm thấy file .dmg trong target/${TARGET}/release/bundle/dmg/" >&2
+            exit 1
+          fi
+          cp "${dmgs[@]}" release-assets/
+
+          cli_dir="target/${TARGET}/release"
+          if [ ! -f "${cli_dir}/strix" ]; then
+            echo "Không tìm thấy file nhị phân CLI tại ${cli_dir}/strix" >&2
+            exit 1
+          fi
+          tar -C "${cli_dir}" -czf "release-assets/strix-cli_${VERSION}_${MATRIX_NAME}.tar.gz" strix
+
+          ls -lh release-assets
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.name }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-assets-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Compose release notes
+        uses: actions/github-script@v7
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            const { owner, repo } = context.repo;
+            const issue = context.payload.issue;
+            const issue_number = issue.number;
+            const tag = process.env.TAG;
+            const sha = process.env.SHA;
+            const body = (issue.body || "").replace(/\r\n/g, "\n");
+
+            function extractSection(text, heading) {
+              const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const re = new RegExp(
+                `^###\\s+${escaped}\\s*\\n([\\s\\S]*?)(?=\\n###\\s|$)`,
+                "m"
+              );
+              const m = text.match(re);
+              if (!m) return "";
+              const val = m[1].trim();
+              if (!val || val === "_No response_") return "";
+              return val;
+            }
+
+            let customNotes = extractSection(body, "Release Notes");
+            if (!customNotes && body && !/^###\s+/m.test(body)) {
+              const cleaned = body
+                .split("\n")
+                .filter((line) => !/^(?:version|branch|ref):/i.test(line.trim()))
+                .join("\n")
+                .trim();
+              if (cleaned && cleaned !== "_No response_") {
+                customNotes = cleaned;
+              }
+            }
+
+            let autoNotes = "";
+            try {
+              const res = await github.rest.repos.generateReleaseNotes({
+                owner,
+                repo,
+                tag_name: tag,
+                target_commitish: sha,
+              });
+              autoNotes = (res.data && res.data.body) || "";
+            } catch (err) {
+              core.warning(`Không tạo được release notes tự động: ${err.message}`);
+            }
+
+            const parts = [];
+            if (customNotes) {
+              parts.push(customNotes);
+            }
+            if (autoNotes) {
+              parts.push(autoNotes);
+            }
+            parts.push(
+              "> **Lưu ý trên macOS:** Bộ cài `.dmg` hiện chưa được ký số Apple Developer. Nếu Gatekeeper cảnh báo khi mở app lần đầu, bạn có thể chạy:\n> ```bash\n> xattr -cr /Applications/Strix.app\n> ```"
+            );
+            parts.push(`Phát hành từ issue #${issue_number}.`);
+
+            fs.writeFileSync("release-notes.md", `${parts.join("\n\n")}\n`, "utf8");
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          args=("$TAG" release-assets/* --target "$SHA" --title "Strix $TAG" --notes-file release-notes.md)
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"
+
+      - name: Comment success and close issue
+        uses: actions/github-script@v7
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+            const tag = process.env.TAG;
+            const shortSha = (process.env.SHA || "").slice(0, 7);
+            const releaseUrl = `https://github.com/${owner}/${repo}/releases/tag/${tag}`;
+
+            const files = fs
+              .readdirSync("release-assets")
+              .sort()
+              .map((f) => `- \`${f}\``);
+
+            const body = [
+              `✅ Đã phát hành **Strix ${tag}** thành công!`,
+              "",
+              `- **Release:** [${tag}](${releaseUrl})`,
+              `- **Commit:** \`${shortSha}\``,
+              "- **Tệp đính kèm:**",
+              ...files,
+            ].join("\n");
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body,
+            });
+
+            await github.rest.issues.update({
+              owner,
+              repo,
+              issue_number,
+              state: "closed",
+              state_reason: "completed",
+            });
+
+  notify-failure:
+    name: Notify failure on issue
+    needs: [prepare, build, publish]
+    if: ${{ always() && needs.prepare.result == 'success' && (needs.build.result == 'failure' || needs.publish.result == 'failure') }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Comment failure details
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+
+            const failedJobs = [];
+            if ("${{ needs.build.result }}" === "failure") failedJobs.push("`build`");
+            if ("${{ needs.publish.result }}" === "failure") failedJobs.push("`publish`");
+
+            const body = [
+              `❌ Quá trình phát hành gặp lỗi ở job: ${failedJobs.join(", ") || "không xác định"}.`,
+              "",
+              `- Xem chi tiết log tại [GitHub Actions run #${context.runId}](${runUrl}).`,
+              "- Để chạy lại sau khi sửa, hãy gỡ nhãn `release` khỏi issue rồi gắn lại nhãn `release`.",
+            ].join("\n");
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body,
+            });
