@@ -109,3 +109,48 @@ Nếu chưa có câu trả lời, Coder làm theo phương án đề xuất ở 
 2. Phạm vi của "Always": theo dự án (đề xuất), hay theo vai (ví dụ chỉ Coder được `git commit`)? Theo vai chặt hơn nhưng giao diện rối hơn.
 3. Sau khi duyệt, tự đánh thức agent chạy lại ngay (đề xuất), hay chờ người dùng nhắn?
 4. Có làm giai đoạn 2 không? Nếu có, chấp nhận một lượt đang chờ duyệt chiếm suất chạy và đồng hồ 20 phút.
+
+## Nhận xét sau PR #3 (Architect, 2026-12-06)
+
+Dựa trên code `crates/hub/src/permissions.rs` và các yêu cầu quyền thật trong phòng t8dn (tin #49–#82). Xếp theo mức nghiêm trọng.
+
+### P1. Công cụ PowerShell được duyệt cả công cụ (lỗ hổng, sửa trước khi merge)
+`suggest_rule` chỉ xử lý `Bash` và các công cụ sửa file; công cụ khác trả về tên trần. `rule_too_broad` không có `PowerShell` trong danh sách, nên thẻ đề xuất `PowerShell` và người dùng đã duyệt (#75, #82). Duyệt như vậy tương đương `Bash(*)`: agent chạy được mọi lệnh PowerShell, kể cả `Remove-Item -Recurse`, và vượt luôn danh sách nguy hiểm.
+Sửa:
+- Coi `PowerShell` như `Bash`: đề xuất `PowerShell(<hai từ đầu>:*)`, chạy qua cùng kiểm tra nguy hiểm.
+- `rule_too_broad`: coi mọi tên công cụ chạy lệnh mà ghi trần là quá rộng (`Bash`, `PowerShell`, cùng các công cụ sửa file đã có). Hướng tổng quát hơn: chỉ cho tên trần với công cụ chỉ đọc (`WebFetch`, `WebSearch`...).
+- Migration dọn dữ liệu: quy tắc `PowerShell` trần đang có trong `permission_rules` thì đánh dấu thu hồi và báo người dùng.
+
+### P2. `git push:*`, `git reset:*`, `git clean:*` mở đường cho lệnh nguy hiểm (#90, Coder đã nêu)
+Claude khớp quy tắc theo tiền tố, nên Always `Bash(git push:*)` cũng cho `git push --force` chạy mà không hỏi.
+Sửa: lập danh sách "tiền tố có biến thể nguy hiểm": `git push`, `git reset`, `git clean`, `git checkout`, `git branch`, `git rebase`, `rm`, `del`, `Remove-Item`, `npm publish`, `cargo publish`. Với các tiền tố này:
+- quy tắc đề xuất khớp đúng nguyên lệnh, không có `:*`;
+- khi người dùng tự sửa thành `<tiền tố>:*` thì `decide_permission` chỉ cho Allow once.
+Test: `git push origin main` đề xuất `Bash(git push origin main)`; Always với `Bash(git push:*)` bị từ chối.
+
+### P3. Quy tắc đề xuất cho lệnh ghép quá hẹp, không dùng lại được
+Lệnh có `|`, `;`, `&&`, `2>&1`, `$(...)` thì đề xuất khớp nguyên văn (#57, #61, #62). Lần sau agent đổi một ký tự là phải xin lại. Claude Code tự tách lệnh ghép và kiểm tra từng lệnh con, nên:
+- Tách lệnh ghép thành các đoạn (bỏ qua dấu nằm trong nháy), đề xuất **một quy tắc cho mỗi đoạn** (`Bash(cargo test:*)`, `Bash(grep:*)`, `Bash(head:*)`). Thẻ hiện danh sách quy tắc và có ô chọn từng cái.
+- Bỏ đoạn đã được cho phép sẵn (đã có trong quy tắc Always của dự án).
+- Chuyển hướng (`2>&1`, `> file`) không thành quy tắc riêng. Ghi ra file vẫn phải qua quyền Edit/Write.
+- `for`/`while`/`$(...)` không tách an toàn được thì giữ khớp nguyên văn như hiện nay, và chỉ cho Allow once.
+
+### P4. Dấu `<`/`>` trong chuỗi giữ chỗ bị coi là lệnh ghép
+`git commit -m "<message>"` (#68) bị khớp nguyên văn vì `is_compound` thấy `<`, `>`. Quy tắc tạo ra (#73) không khớp lệnh commit thật nào. Sửa: `is_compound` và cách tách từ phải bỏ qua ký tự nằm trong nháy đơn hoặc nháy kép.
+
+### P5. Allow once có vẻ không có hiệu lực ở lượt chạy lại (#77, cần điều tra)
+`Bash(git add:*)` đã được duyệt (#72), nhưng ở lượt sau `git add` vẫn bị chặn. Giả thuyết, Coder kiểm từng cái:
+1. Lượt chạy lại đã bắt đầu trước khi người dùng bấm duyệt, nên `turn_rules` lấy lúc spawn chưa có quy tắc. Sau đó `mark_once_used` không đánh dấu nó, nhưng lượt kế tiếp lại do một yêu cầu khác đánh thức.
+2. Có nhiều yêu cầu trùng nhau (#66, #70, #71 cùng `git switch -c feat/permissions`): mỗi lần duyệt đánh thức một lượt, quy tắc once bị tiêu ở lượt không chạy lệnh đó.
+3. Agent chạy `git add` qua PowerShell chứ không qua Bash. Quy tắc `Bash(...)` không áp cho công cụ PowerShell (khớp với #83: "PowerShell chạy git được, Bash thì không").
+Sửa đề xuất:
+- Gộp các yêu cầu đang chờ theo `(member, rule)`.
+- Quy tắc once chỉ bị tiêu khi lượt có dùng tới nó. Không biết chắc thì để dùng được cho tới hết lượt đầu tiên **bắt đầu sau** lúc duyệt.
+- Duyệt nhiều thẻ của cùng một agent trong vài giây thì chỉ đánh thức một lần (gom như thư ký, khoảng 5 s).
+- Ghi các quy tắc truyền cho `--allowedTools` vào log của lượt để soát lại.
+
+### P6. Nhỏ
+- Dòng sự kiện "Đã cấp quyền ..." cắt lệnh còn 60 ký tự ở tin xin quyền, nhưng tin cấp quyền lại in nguyên quy tắc dài (#57). Nên cắt như nhau.
+- Thẻ nên báo khi quy tắc đề xuất trùng với quy tắc Always đã có (dấu hiệu quy tắc không có hiệu lực, như P5).
+
+Thứ tự làm: P1 và P2 sửa ngay trên PR #3 (lỗ hổng an toàn), sau đó P4, P3, P5. P6 để sau.

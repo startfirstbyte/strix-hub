@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strix — File</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&amp;family=JetBrains+Mono:wght@400&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+[data-theme=mist]{--ground:#E6EBE8;--surface:#EEF2EF;--sunk:#DFE5E1;--line:#C9D2CD;--ink:#1F2B28;--ink-2:#46534F;--muted:#5A6763;--accent:#2E6A63;--on-accent:#F1F5F2;--accent-soft:#D3E2DD;--warn:#7A5418;--warn-bg:#ECE5D2;--err:#93392D;--arch:#82522F;--coder:#4D6A2C;--rev:#5B4E86;--test:#2F5D85;--scrim:rgba(31,43,40,.35)}
+[data-theme=night]{--ground:#1F2624;--surface:#252D2A;--sunk:#2C3532;--line:#3A4541;--ink:#DDE6E1;--ink-2:#C2CDC8;--muted:#9FACA7;--accent:#8CC7BC;--on-accent:#1F2624;--accent-soft:#2F4440;--warn:#E2BE7E;--warn-bg:#363224;--err:#EBA092;--arch:#DDAE88;--coder:#B3CF8C;--rev:#BDB0E6;--test:#9EC3E6;--scrim:rgba(0,0,0,.45)}
+a{color:var(--accent)}
+.code{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:14px}
+.row{display:flex;align-items:center;gap:8px}
+.btn{font:inherit;font-size:16px;border:0;background:none;color:var(--ink-2);border-radius:8px;padding:8px 12px;min-height:44px;cursor:pointer}
+.btn:hover{background:var(--sunk);color:var(--ink)}
+.pri{font:inherit;font-size:16px;font-weight:500;border:0;background:var(--accent);color:var(--on-accent);border-radius:8px;padding:8px 18px;min-height:44px;cursor:pointer}
+.field{font:inherit;font-size:16px;color:var(--ink);background:var(--sunk);border:1px solid transparent;border-radius:8px;padding:10px 14px}
+.btn:focus-visible,.pri:focus-visible,a:focus-visible,.field:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.sr{position:absolute;left:-9999px}
+.select-wrap{position:relative;display:inline-flex}
+.select-wrap select{appearance:none;-webkit-appearance:none;padding-right:44px !important;width:100%}
+.select-wrap svg{position:absolute;right:14px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--ink-2)}
+h1,h2{line-height:1.3}
+p,li,h1,h2{text-wrap:pretty}
+</style>
+</helmet>
+<div data-theme="{{theme}}" style="min-height: 1140px; background: var(--surface); color: var(--ink); font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 16px; line-height: 1.6">
+<div style="position: relative; min-height: 1140px; overflow: hidden">
+<div aria-hidden="true" style="pointer-events: none"><dc-import name="Main" hint-size="100%,1140px"></dc-import></div>
+<aside aria-labelledby="fv-t" style="position: absolute; top: 0; right: 0; bottom: 0; width: 100%; max-width: 720px; background: var(--surface); border-left: 1px solid var(--line); box-sizing: border-box; display: flex; flex-direction: column">
+<div style="padding: 16px 16px 0 24px; display: flex; flex-direction: column; gap: 8px">
+<div class="row" style="gap: 4px">
+<span style="color: var(--arch); margin-right: 8px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M6 3h9l4 4v14H6z"></path><path d="M14 3v5h5"></path><path d="M9 13h6M9 17h6"></path></svg></span>
+<div style="flex: 1; min-width: 0"><h2 id="fv-t" style="margin: 0; font-size: 18px; font-weight: 600">payment-plan.md</h2>
+<div style="font-size: 14px; color: var(--muted); overflow-wrap: anywhere">docs/payment-plan.md, from Architect at 10:02, 1.4 KB</div></div>
+<button class="btn" aria-label="Copy path" title="Copy path" style="width: 44px; height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; text-decoration: none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg></button>
+<button class="btn" aria-label="Show in folder" title="Show in folder" style="width: 44px; height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; text-decoration: none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg></button>
+<a href="Main.dc.html" class="btn" aria-label="Close" title="Close" style="width: 44px; height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; text-decoration: none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M6 6l12 12M18 6L6 18"></path></svg></a>
+</div>
+<div role="tablist" aria-label="View" class="row" style="gap: 24px; border-bottom: 1px solid var(--line)">
+<button role="tab" aria-selected="{{ pOn }}" onClick="{{ toP }}" style="font: inherit; font-size: 16px; border: 0; background: none; padding: 10px 2px; min-height: 44px; cursor: pointer; color: {{ pInk }}; font-weight: {{ pW }}; border-bottom: 2px solid {{ pLine }}">Preview</button>
+<button role="tab" aria-selected="{{ sOn }}" onClick="{{ toS }}" style="font: inherit; font-size: 16px; border: 0; background: none; padding: 10px 2px; min-height: 44px; cursor: pointer; color: {{ sInk }}; font-weight: {{ sW }}; border-bottom: 2px solid {{ sLine }}">Source</button>
+</div>
+</div>
+<div style="flex: 1; min-height: 0; overflow-y: auto; padding: 24px">
+<sc-if value="{{ showP }}" hint-placeholder-val="{{ true }}"><article style="max-width: 68ch">
+<h1 style="margin: 0 0 12px; font-size: 26px; font-weight: 600">Payment split plan</h1>
+<p style="margin: 0 0 12px">Move payment logic out of <code class="code" style="background: var(--sunk); padding: 1px 6px; border-radius: 4px">OrderController</code> into its own service. Existing routes and response shapes stay the same.</p>
+<h2 style="margin: 24px 0 8px; font-size: 20px; font-weight: 600">Steps</h2>
+<ol style="margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px">
+<li><b style="font-weight: 600">PaymentService</b> with one strategy per gateway. Owner: Coder.</li>
+<li>Controller calls the service through <code class="code" style="background: var(--sunk); padding: 1px 6px; border-radius: 4px">PaymentPort</code>. Owner: Coder.</li>
+<li>Regression tests for card, wallet and refund. Owner: Tester.</li>
+</ol>
+<h2 style="margin: 24px 0 8px; font-size: 20px; font-weight: 600">Files</h2>
+<table style="border-collapse: collapse; width: 100%; font-size: 15px">
+<thead><tr><th style="text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-weight: 500">File</th><th style="text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-weight: 500">Change</th></tr></thead>
+<tbody><tr><td class="code" style="padding: 8px 10px; border-bottom: 1px solid var(--line)">src/payment/PaymentService.ts</td><td style="padding: 8px 10px; border-bottom: 1px solid var(--line)">new</td></tr>
+<tr><td class="code" style="padding: 8px 10px; border-bottom: 1px solid var(--line)">src/payment/gateways/*.ts</td><td style="padding: 8px 10px; border-bottom: 1px solid var(--line)">new, one per gateway</td></tr>
+<tr><td class="code" style="padding: 8px 10px; border-bottom: 1px solid var(--line)">src/order/OrderController.ts</td><td style="padding: 8px 10px; border-bottom: 1px solid var(--line)">calls PaymentPort</td></tr></tbody></table>
+<h2 style="margin: 24px 0 8px; font-size: 20px; font-weight: 600">Done when</h2>
+<pre class="code" style="margin: 0; padding: 12px 14px; background: var(--sunk); border-radius: 8px; line-height: 1.7; overflow-x: auto">npm test -- payment</pre>
+</article></sc-if>
+<sc-if value="{{ showS }}" hint-placeholder-val="{{ false }}"><pre class="code" style="margin: 0; white-space: pre-wrap; line-height: 1.7; color: var(--ink); max-width: 76ch"># Payment split plan
+
+Move payment logic out of `OrderController` into its own service.
+Existing routes and response shapes stay the same.
+
+## Steps
+
+1. **PaymentService** with one strategy per gateway. Owner: Coder.
+2. Controller calls the service through `PaymentPort`. Owner: Coder.
+3. Regression tests for card, wallet and refund. Owner: Tester.
+
+## Files
+
+| File | Change |
+|---|---|
+| src/payment/PaymentService.ts | new |
+| src/payment/gateways/*.ts | new, one per gateway |
+| src/order/OrderController.ts | calls PaymentPort |
+
+## Done when
+
+```
+npm test -- payment
+```</pre></sc-if>
+</div>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["mist","night"],"default":"mist"},"$preview":{"width":1440,"height":1140}}'>
+class Component extends DCLogic {
+renderVals() {
+const p=!(this.state && this.state.v==='s');
+const on='var(--accent)', off='transparent';
+return { theme: this.props.theme ?? 'mist',
+ showP: p, showS: !p, toP: () => this.setState({v:'p'}), toS: () => this.setState({v:'s'}),
+ pOn: p?'true':'false', sOn: p?'false':'true', pLine: p?on:off, sLine: p?off:on,
+ pInk: p?'var(--ink)':'var(--ink-2)', sInk: p?'var(--ink-2)':'var(--ink)', pW: p?500:400, sW: p?400:500 };
+}
+}
+</script>
+</body>
+</html>

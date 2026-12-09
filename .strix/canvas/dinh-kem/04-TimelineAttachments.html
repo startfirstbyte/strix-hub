@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:size" content="1440x1140">
+<title>Strix — Timeline Attachments &amp; Viewers</title>
+<style>
+:root{
+  --ground:#E6EBE8;--surface:#EEF2EF;--sunk:#DFE5E1;--line:#C9D2CD;
+  --ink:#1F2B28;--ink-2:#46534F;--muted:#5A6763;
+  --accent:#2E6A63;--on-accent:#F1F5F2;--accent-soft:#D3E2DD;
+  --arch:#82522F;--coder:#4D6A2C;--rev:#5B4E86;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --ground:#1F2624;--surface:#252D2A;--sunk:#2C3532;--line:#3A4541;
+    --ink:#DDE6E1;--ink-2:#C2CDC8;--muted:#9FACA7;
+    --accent:#8CC7BC;--on-accent:#1F2624;--accent-soft:#2F4440;
+    --arch:#DDAE88;--coder:#B3CF8C;--rev:#BDB0E6;
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--surface);color:var(--ink);font:16px/1.6 'Be Vietnam Pro',system-ui,-apple-system,'Segoe UI',sans-serif}
+code,.mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:13px}
+.app{display:flex;height:1140px;width:1440px;position:relative;overflow:hidden}
+.nav{flex:0 0 272px;background:var(--ground);padding:24px 12px;display:flex;flex-direction:column;gap:20px;border-right:1px solid var(--line)}
+.brand{font-size:20px;font-weight:600;padding:0 12px}
+.nav h2{margin:0;padding:0 12px 4px;font-size:13px;font-weight:500;color:var(--muted)}
+.nav-link{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:8px;color:var(--ink-2);text-decoration:none}
+.nav-link.active{background:var(--surface);color:var(--ink);font-weight:600}
+.nav-link.accent{color:var(--accent);font-weight:500}
+.room{flex:1;min-width:0;display:flex;flex-direction:column;height:100%}
+.room-head{padding:18px 36px 12px;display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--line)}
+.grow{flex:1;min-width:0}
+.small{font-size:14px}
+.muted{color:var(--muted)}
+.row{display:flex;align-items:center;gap:8px}
+h1{margin:0;font-size:22px;font-weight:600;line-height:1.3}
+.btn{border:0;background:none;color:var(--ink-2);border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font:inherit}
+.btn:hover{background:var(--sunk);color:var(--ink)}
+.icon-btn{width:40px;height:40px;padding:0;flex:none}
+.pri{border:0;background:var(--accent);color:var(--on-accent);border-radius:8px;padding:8px 18px;min-height:40px;font:inherit;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.scroll{flex:1;min-height:0;overflow-y:auto}
+.timeline{padding:24px 36px;display:flex;flex-direction:column;gap:16px;max-width:920px;margin:0 auto}
+.me{align-self:flex-end;max-width:74%;display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.me .bubble{background:var(--accent-soft);color:var(--ink);border-radius:16px 16px 4px 16px;padding:10px 14px;display:flex;flex-direction:column;gap:8px}
+.them{align-self:flex-start;max-width:80%;display:flex;flex-direction:column;gap:4px}
+.them .bubble{background:var(--ground);border-radius:16px 16px 16px 4px;padding:10px 16px}
+.meta{font-size:13px;color:var(--muted);display:flex;gap:8px;align-items:baseline}
+.att-grid{display:flex;flex-wrap:wrap;gap:8px}
+.img-card{
+  display:block;width:248px;text-align:left;padding:0;cursor:pointer;font:inherit;color:var(--ink);
+  background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden;
+}
+.img-card:hover{border-color:var(--accent)}
+.img-preview{height:152px;overflow:hidden;background:var(--sunk)}
+.img-foot{display:flex;align-items:center;gap:8px;padding:8px 10px;border-top:1px solid var(--line)}
+.file-card{
+  display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;
+  background:var(--surface);border:1px solid var(--line);cursor:pointer;text-align:left;
+  font:inherit;color:var(--ink);min-width:248px;max-width:340px;
+}
+.file-card:hover{border-color:var(--accent)}
+.composer-wrap{padding:8px 36px 24px;border-top:1px solid var(--line)}
+.composer{max-width:920px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
+.field{flex:1;min-width:0;font:inherit;color:var(--ink);background:var(--sunk);border:1px solid transparent;border-radius:10px;padding:10px 14px;min-height:44px}
+.attach-btn{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink-2)}
+/* Interactive viewer overlays matching ImageViewer.html and FileViewer.html */
+.viewer-hidden{display:none !important}
+.img-viewer{position:absolute;inset:0;background:rgba(20,26,24,.92);color:#DDE6E1;display:flex;flex-direction:column;z-index:20}
+.iv-bar{display:flex;align-items:center;gap:6px;padding:12px 16px 12px 24px}
+.iv-btn{width:44px;height:44px;border:0;border-radius:8px;background:none;color:#DDE6E1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.iv-btn:hover{background:rgba(255,255,255,.1)}
+.iv-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:24px}
+.iv-frame{width:760px;height:480px;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px rgba(255,255,255,.12);background:#EEF2EF}
+.file-drawer{position:absolute;top:0;right:0;bottom:0;width:100%;max-width:720px;background:var(--surface);border-left:1px solid var(--line);display:flex;flex-direction:column;z-index:20;box-shadow:-12px 0 32px rgba(0,0,0,.16)}
+.fv-head{padding:16px 16px 0 24px;display:flex;flex-direction:column;gap:8px}
+.fv-tabs{display:flex;gap:24px;border-bottom:1px solid var(--line)}
+.fv-tab{font:inherit;border:0;background:none;padding:10px 2px;min-height:44px;cursor:pointer;color:var(--ink);font-weight:500;border-bottom:2px solid var(--accent)}
+.fv-body{flex:1;min-height:0;overflow:auto;padding:24px}
+.fv-pre{margin:0;padding:14px 16px;background:var(--sunk);border-radius:10px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:13.5px;line-height:1.65;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<div class="app">
+  <nav class="nav" aria-label="Rooms">
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <div class="brand">Strix</div>
+      <a href="#" class="nav-link accent">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M12 8.5v7M8.5 12h7"/></svg>
+        New room
+      </a>
+    </div>
+    <section style="display:flex;flex-direction:column;gap:2px">
+      <h2>Pinned</h2>
+      <a href="#" class="nav-link active">Chat file attachments</a>
+      <a href="#" class="nav-link">Payment redesign</a>
+    </section>
+    <div style="margin-top:auto;display:flex;flex-direction:column;gap:2px">
+      <a href="#" class="nav-link">Roles</a>
+      <a href="#" class="nav-link">Connections</a>
+    </div>
+  </nav>
+
+  <main class="room">
+    <header class="room-head">
+      <div class="grow">
+        <div class="small muted">strix</div>
+        <div class="row" style="gap:12px;align-items:baseline">
+          <h1>Chat file attachments</h1>
+          <span class="small muted">3 agents</span>
+        </div>
+      </div>
+      <div class="row" style="gap:4px">
+        <button class="btn icon-btn" aria-label="Environment"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-12 8"/></svg></button>
+        <button class="btn icon-btn" aria-label="Open canvas"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg></button>
+        <button class="pri icon-btn" aria-label="Add agent"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M19 8v6M16 11h6"/></svg></button>
+      </div>
+    </header>
+
+    <div class="scroll">
+      <div class="timeline">
+        <div class="me">
+          <div class="bubble">
+            <div>Here is the screenshot of the clipped Send button, plus the console output. @Coder</div>
+            <div class="att-grid">
+              <button type="button" class="img-card" onclick="openImg('toolbar-clip.png', '418 KB · 1280 × 720', 'You at 14:22')">
+                <div class="img-preview">
+                  <svg viewBox="0 0 248 152" width="100%" height="100%" aria-hidden="true">
+                    <rect width="248" height="152" fill="#E6EBE8"/>
+                    <rect x="14" y="14" width="56" height="124" rx="6" fill="#DFE5E1"/>
+                    <rect x="80" y="14" width="154" height="84" rx="8" fill="#EEF2EF" stroke="#C9D2CD"/>
+                    <rect x="94" y="28" width="84" height="12" rx="4" fill="#2E6A63"/>
+                    <rect x="94" y="48" width="124" height="8" rx="3" fill="#C9D2CD"/>
+                    <rect x="80" y="108" width="154" height="30" rx="8" fill="#D3E2DD"/>
+                    <circle cx="218" cy="123" r="8" fill="#93392D"/>
+                  </svg>
+                </div>
+                <div class="img-foot">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" style="color:var(--muted);flex:none"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
+                  <span class="grow small" style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">toolbar-clip.png</span>
+                  <span class="small muted" style="font-size:12px">418 KB</span>
+                </div>
+              </button>
+
+              <button type="button" class="file-card" style="align-self:flex-start" onclick="openFile()">
+                <span style="color:var(--accent);display:inline-flex;flex:none">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/></svg>
+                </span>
+                <span class="grow">
+                  <span style="display:block;font-weight:500;font-size:14px">webview-console.log</span>
+                  <span class="muted mono" style="display:block;font-size:12px">18.4 KB · .strix/uploads/</span>
+                </span>
+              </button>
+            </div>
+          </div>
+          <div class="meta">14:22</div>
+        </div>
+
+        <div class="me">
+          <div class="bubble">
+            <button type="button" class="img-card" onclick="openImg('paste-20261208-214512.png', '312 KB · 1180 × 740', 'You at 14:23')">
+              <div class="img-preview">
+                <svg viewBox="0 0 248 152" width="100%" height="100%" aria-hidden="true">
+                  <rect width="248" height="152" fill="#1F2624"/>
+                  <rect x="16" y="16" width="216" height="120" rx="8" fill="#252D2A" stroke="#3A4541"/>
+                  <rect x="30" y="30" width="90" height="12" rx="4" fill="#8CC7BC"/>
+                  <rect x="30" y="52" width="176" height="44" rx="6" fill="#2C3532" stroke="#EBA092"/>
+                  <rect x="40" y="68" width="120" height="10" rx="3" fill="#EBA092"/>
+                </svg>
+              </div>
+              <div class="img-foot">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" style="color:var(--muted);flex:none"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
+                <span class="grow small mono" style="font-weight:500;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">paste-20261208-214512.png</span>
+                <span class="small muted" style="font-size:12px">312 KB</span>
+              </div>
+            </button>
+          </div>
+          <div class="meta">14:23 · Image only</div>
+        </div>
+
+        <div class="them">
+          <div class="meta"><b style="color:var(--coder)">Coder</b><span>Claude Code 4</span><span>14:24</span></div>
+          <div class="bubble">Received both screenshots and <span class="mono">.strix/uploads/webview-console.log</span>. Looking at the toolbar overflow now.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer-wrap">
+      <div class="composer">
+        <button type="button" class="btn icon-btn attach-btn" aria-label="Attach files"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
+        <input class="field" placeholder="Message Master, or @role to reach another agent" aria-label="Message">
+        <button type="button" class="pri" style="height:44px">Send</button>
+      </div>
+    </div>
+  </main>
+
+  <div id="imgViewer" class="img-viewer viewer-hidden" role="dialog" aria-modal="true" aria-labelledby="iv-title">
+    <div class="iv-bar">
+      <div class="grow">
+        <div id="iv-title" style="font-size:18px;font-weight:600">toolbar-clip.png</div>
+        <div id="iv-sub" style="font-size:14px;color:#9FACA7">From You at 14:22, 418 KB · 1280 × 720</div>
+      </div>
+      <button type="button" class="iv-btn" aria-label="Close" onclick="closeViewers()">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="iv-stage">
+      <div class="iv-frame">
+        <svg viewBox="0 0 760 480" width="100%" height="100%">
+          <rect width="760" height="480" fill="#E6EBE8"/>
+          <rect x="28" y="28" width="180" height="424" rx="12" fill="#DFE5E1"/>
+          <rect x="228" y="28" width="504" height="296" rx="14" fill="#EEF2EF" stroke="#C9D2CD"/>
+          <rect x="258" y="58" width="240" height="26" rx="6" fill="#2E6A63"/>
+          <rect x="258" y="104" width="410" height="16" rx="4" fill="#C9D2CD"/>
+          <rect x="228" y="348" width="504" height="104" rx="14" fill="#D3E2DD"/>
+          <circle cx="688" cy="400" r="24" fill="#93392D"/>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <aside id="fileViewer" class="file-drawer viewer-hidden" aria-labelledby="fv-title">
+    <div class="fv-head">
+      <div class="row">
+        <span style="color:var(--accent);display:inline-flex"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/></svg></span>
+        <div class="grow">
+          <div id="fv-title" style="font-size:18px;font-weight:600">webview-console.log</div>
+          <div class="small muted">.strix/uploads/webview-console.log, from You at 14:22, 18.4 KB</div>
+        </div>
+        <button type="button" class="btn icon-btn" aria-label="Close" onclick="closeViewers()">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="fv-tabs">
+        <button type="button" class="fv-tab">Source</button>
+      </div>
+    </div>
+    <div class="fv-body">
+      <pre class="fv-pre">[14:21:03] ResizeObserver: canvas width = 492px
+[14:21:04] Toolbar overflow detected on .toolbar > button.pri
+[14:21:05] Computed right edge 514px exceeds container 492px</pre>
+    </div>
+  </aside>
+</div>
+<script>
+function openImg(name, meta, who) {
+  document.getElementById('iv-title').textContent = name;
+  document.getElementById('iv-sub').textContent = 'From ' + who + ', ' + meta;
+  document.getElementById('fileViewer').classList.add('viewer-hidden');
+  document.getElementById('imgViewer').classList.remove('viewer-hidden');
+}
+function openFile() {
+  document.getElementById('imgViewer').classList.add('viewer-hidden');
+  document.getElementById('fileViewer').classList.remove('viewer-hidden');
+}
+function closeViewers() {
+  document.getElementById('imgViewer').classList.add('viewer-hidden');
+  document.getElementById('fileViewer').classList.add('viewer-hidden');
+}
+</script>
+</body>
+</html>

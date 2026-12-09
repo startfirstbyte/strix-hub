@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strix — Reconnect agent</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&amp;family=JetBrains+Mono:wght@400&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+[data-theme=mist]{--ground:#E6EBE8;--surface:#EEF2EF;--sunk:#DFE5E1;--line:#C9D2CD;--ink:#1F2B28;--ink-2:#46534F;--muted:#5A6763;--accent:#2E6A63;--on-accent:#F1F5F2;--accent-soft:#D3E2DD;--warn:#7A5418;--warn-bg:#ECE5D2;--err:#93392D;--arch:#82522F;--coder:#4D6A2C;--rev:#5B4E86;--test:#2F5D85;--scrim:rgba(31,43,40,.35)}
+[data-theme=night]{--ground:#1F2624;--surface:#252D2A;--sunk:#2C3532;--line:#3A4541;--ink:#DDE6E1;--ink-2:#C2CDC8;--muted:#9FACA7;--accent:#8CC7BC;--on-accent:#1F2624;--accent-soft:#2F4440;--warn:#E2BE7E;--warn-bg:#363224;--err:#EBA092;--arch:#DDAE88;--coder:#B3CF8C;--rev:#BDB0E6;--test:#9EC3E6;--scrim:rgba(0,0,0,.45)}
+a{color:var(--accent)}
+.code{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:14px}
+.row{display:flex;align-items:center;gap:8px}
+.btn{font:inherit;font-size:16px;border:0;background:none;color:var(--ink-2);border-radius:8px;padding:8px 12px;min-height:44px;cursor:pointer}
+.btn:hover{background:var(--sunk);color:var(--ink)}
+.pri{font:inherit;font-size:16px;font-weight:500;border:0;background:var(--accent);color:var(--on-accent);border-radius:8px;padding:8px 18px;min-height:44px;cursor:pointer}
+.field{font:inherit;font-size:16px;color:var(--ink);background:var(--sunk);border:1px solid transparent;border-radius:8px;padding:10px 14px}
+.btn:focus-visible,.pri:focus-visible,a:focus-visible,.field:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.sr{position:absolute;left:-9999px}
+.select-wrap{position:relative;display:inline-flex}
+.select-wrap select{appearance:none;-webkit-appearance:none;padding-right:44px !important;width:100%}
+.select-wrap svg{position:absolute;right:14px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--ink-2)}
+h1,h2{line-height:1.3}
+p,li,h1,h2{text-wrap:pretty}
+</style>
+</helmet>
+<div data-theme="{{ theme }}" style="min-height: 1140px; background: var(--surface); color: var(--ink); font-family: 'Be Vietnam Pro', system-ui, sans-serif; font-size: 16px; line-height: 1.6">
+<div style="position: relative; min-height: 1140px; overflow: hidden">
+<div aria-hidden="true" style="pointer-events: none"><dc-import name="Main" hint-size="100%,1140px"></dc-import></div>
+<aside aria-labelledby="rc-title" style="position: absolute; top: 0; right: 0; bottom: 0; width: 100%; max-width: 480px; background: var(--surface); border-left: 1px solid var(--line); box-sizing: border-box; padding: 24px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto">
+<div class="row" style="align-items: flex-start">
+<div style="flex: 1; min-width: 0"><h2 id="rc-title" style="margin: 0; font-size: 20px; font-weight: 600">Members</h2>
+<p style="margin: 0; font-size: 14px; color: {{ summaryColor }}">{{ summary }}</p></div>
+<a href="Main.dc.html" class="btn" aria-label="Close" title="Close" style="width: 44px; height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; text-decoration: none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></a>
+</div>
+
+<sc-if value="{{ showList }}" hint-placeholder-val="{{ true }}">
+<ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px">
+<sc-for list="{{ rows }}" as="r" hint-placeholder-count="4">
+<li style="background: {{ r.bg }}; border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px">
+<div class="row" style="gap: 12px; align-items: flex-start">
+<span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: {{ r.dot }}; margin-top: 9px; flex: none"></span>
+<div style="flex: 1; min-width: 0"><div><span style="font-weight: 600; color: {{ r.roleColor }}">{{ r.role }}</span> <span style="color: var(--ink-2)">{{ r.label }}</span></div>
+<div style="font-size: 14px; color: {{ r.statusColor }}">{{ r.status }}</div></div>
+</div>
+<sc-if value="{{ r.hasNote }}" hint-placeholder-val="{{ false }}"><p style="margin: 0 0 0 20px; font-size: 14px; color: var(--ink-2)">{{ r.note }}</p></sc-if>
+<sc-if value="{{ r.hasActions }}" hint-placeholder-val="{{ false }}">
+<div class="row" style="gap: 8px; flex-wrap: wrap; margin-left: 20px">
+<button class="pri" onClick="{{ r.reopen }}">Reopen</button>
+<button class="btn" onClick="{{ r.replace }}" style="background: var(--surface); color: var(--ink)">Replace session</button>
+<button class="btn" onClick="{{ r.remove }}" style="color: var(--err)">Remove from room</button>
+</div>
+</sc-if>
+<sc-if value="{{ r.confirmRemove }}" hint-placeholder-val="{{ false }}">
+<div style="margin-left: 20px; display: flex; flex-direction: column; gap: 8px">
+<p style="margin: 0">Remove Claude Code 2 from the room? The Coder role will be empty; the log stays.</p>
+<div class="row" style="gap: 8px"><button class="pri" onClick="{{ r.doRemove }}" style="background: var(--err)">Remove from room</button><button class="btn" onClick="{{ r.cancel }}">Cancel</button></div>
+</div>
+</sc-if>
+</li>
+</sc-for>
+</ul>
+</sc-if>
+
+<sc-if value="{{ showReplace }}" hint-placeholder-val="{{ false }}">
+<section aria-labelledby="rp" style="display: flex; flex-direction: column; gap: 20px">
+<div><h3 id="rp" style="margin: 0 0 4px; font-size: 16px; font-weight: 600">Replace the session for <span style="color: var(--coder)">Coder</span></h3>
+<p style="margin: 0; color: var(--ink-2)">The new session takes the Coder role as soon as it joins, with the summary, project memory and recent messages. Claude Code 2 leaves; file-write permission moves to the new session.</p></div>
+<fieldset style="border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px">
+<legend style="font-weight: 600; padding: 0 0 8px">Open with</legend>
+<sc-for list="{{ apps }}" as="a" hint-placeholder-count="3">
+<label class="row" style="gap: 14px; padding: 12px 14px; border-radius: 10px; cursor: pointer; background: {{ a.bg }}">
+<input type="radio" name="app" checked="{{ a.selected }}" onChange="{{ a.pick }}" style="width: 20px; height: 20px; accent-color: var(--accent); margin: 0">
+<span><span style="font-weight: 600">{{ a.name }}</span><span style="display: block; font-size: 14px; color: var(--ink-2)">{{ a.note }}</span></span>
+</label>
+</sc-for>
+</fieldset>
+<div style="display: flex; flex-direction: column; gap: 4px"><span style="font-weight: 600">Working folder</span><span style="padding: 10px 14px; background: var(--sunk); border-radius: 8px; overflow-wrap: anywhere">C:\Users\user\Poc\project</span><span style="font-size: 14px; color: var(--muted)">Same as the old session</span></div>
+<div class="row" style="gap: 8px; flex-wrap: wrap"><button class="pri" onClick="{{ doReplace }}" style="min-height: 48px">{{ replaceCta }}</button><button class="btn" onClick="{{ back }}">Cancel</button></div>
+</section>
+</sc-if>
+
+<sc-if value="{{ showDone }}" hint-placeholder-val="{{ false }}">
+<div role="status" style="background: var(--accent-soft); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<span style="font-weight: 600">{{ doneTitle }}</span><span style="color: var(--ink-2)">{{ doneText }}</span>
+</div>
+<sc-if value="{{ roleEmpty }}" hint-placeholder-val="{{ false }}"><a href="AddSession.dc.html" class="pri" style="text-decoration: none; display: inline-flex; align-items: center; align-self: flex-start; box-sizing: border-box">Add an agent for Coder</a></sc-if>
+</sc-if>
+
+<p style="margin: auto 0 0; font-size: 14px; color: var(--muted)">A windowed session that doesn't call the Hub for 2 minutes counts as disconnected. Messages for it are kept until it comes back.</p>
+<button class="btn" onClick="{{ reset }}" style="align-self: flex-start; font-size: 14px; color: var(--muted); padding: 8px 0">Start over</button>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["mist","night"],"default":"mist"},"$preview":{"width":1440,"height":1140}}'>
+class Component extends DCLogic {
+renderVals() {
+const st=(this.state&&this.state.step)||'list';
+const app=(this.state&&this.state.app)||'cc';
+const go=(step)=>()=>this.setState({step});
+const ok='var(--accent)', warn='var(--warn)', mute='var(--muted)';
+const base=(role,roleColor,label,status,statusColor,dot)=>({role,roleColor,label,status,statusColor,dot,bg:'transparent',note:'',hasNote:false,hasActions:false,confirmRemove:false,reopen:go('reopened'),replace:go('replace'),remove:go('confirm'),doRemove:go('removed'),cancel:go('list')});
+const arch=base('Architect','var(--arch)','Claude Code 1','Listening',ok,ok);
+const rev=base('Reviewer','var(--rev)','Antigravity 1','Asleep, woken when called',mute,'var(--line)');
+const nr=base('No role yet','var(--ink)','Antigravity 2','Waiting for you to pick a role',mute,'var(--line)');
+let coder=base('Coder','var(--coder)','Claude Code 2','Disconnected since 10:20',warn,warn);
+if(st==='list'||st==='confirm'){
+ coder={...coder,bg:'var(--warn-bg)',note:'Opened by the Hub. 2 messages waiting for Coder.',hasNote:true,hasActions:st==='list',confirmRemove:st==='confirm'};
+}
+if(st==='reopened') coder={...coder,status:'Working, read 2 waiting messages',statusColor:ok,dot:ok};
+if(st==='replaced') coder={...coder,label:'Claude Code 3',status:'Reading room context',statusColor:ok,dot:ok};
+const rows= st==='removed' ? [arch,rev,nr] : [arch,coder,rev,nr];
+const apps=[
+ {id:'cc',name:'Claude Code',note:'The Hub opens a new session that joins on its own'},
+ {id:'ag',name:'Antigravity',note:'The Hub opens an Antigravity window that joins on its own'},
+ {id:'paste',name:'Open it yourself',note:'Copy a replacement invite to paste into a session you open'}];
+const done={
+ reopened:['Claude Code 2 reconnected','The Hub reopened the same session with --resume. Coder keeps its role and file-write permission.'],
+ replaced:['Claude Code 3 took the Coder role','Claude Code 2 left the room. File-write permission moved to Claude Code 3.'],
+ removed:['Claude Code 2 left the room','The Coder role is empty. The log and notes stay.']}[st];
+const offline = (st==='list'||st==='confirm'||st==='replace');
+return { theme: this.props.theme ?? 'mist',
+ summary: st==='removed' ? '3 agents' : (offline ? '4 agents, 1 disconnected' : '4 agents'),
+ summaryColor: offline ? warn : mute,
+ rows, showList: st!=='replace', showReplace: st==='replace', showDone: !!done,
+ doneTitle: done?done[0]:'', doneText: done?done[1]:'', roleEmpty: st==='removed',
+ apps: apps.map(a=>({...a, selected:a.id===app, bg:a.id===app?'var(--accent-soft)':'transparent', pick:()=>this.setState({app:a.id})})),
+ replaceCta: app==='paste' ? 'Copy replacement invite' : 'Open ' + (app==='cc'?'Claude Code':'Antigravity'),
+ doReplace: go('replaced'), back: go('list'), reset: ()=>this.setState({step:'list', app:'cc'}) };
+}
+}
+</script>
+</body>
+</html>
