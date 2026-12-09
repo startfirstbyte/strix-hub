@@ -165,7 +165,7 @@ export default function Connections() {
 
   /** Trạng thái đăng nhập từ `claude auth status`; `null` khi CLI không cho biết (agy). */
   const authState = (c: CliInfo): "signed-in" | "expired" | "signed-out" | null => {
-    if (c.logged_in === null) return null;
+    if (c.logged_in == null) return null;
     if (!c.logged_in) return "signed-out";
     const exp = c.login_expires_at ? Date.parse(c.login_expires_at) : NaN;
     return !Number.isNaN(exp) && exp <= Date.now() ? "expired" : "signed-in";
