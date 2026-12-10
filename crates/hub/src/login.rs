@@ -64,7 +64,7 @@ pub enum LoginEvent {
 pub struct LoginOptions {
     /// Quá hạn này thì kill CLI và báo thất bại.
     pub timeout: Duration,
-    /// Sau khoảng này mà chưa có URL và Strix chưa tự gõ gì thì báo `NeedsInput`.
+    /// Thời gian chờ trước khi mở terminal dự phòng cho Claude và Antigravity.
     pub needs_input_after: Duration,
     /// Chu kỳ hỏi `claude auth status --json` để biết đăng nhập xong (chỉ Claude);
     /// `None` thì chỉ dựa vào output của CLI.
@@ -483,6 +483,7 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
     let mut utf8 = Utf8Carry::default();
     let mut ansi = AnsiStripper::default();
     let mut seen_urls: HashSet<String> = HashSet::new();
+    let mut awaiting_initial_cursor = cfg!(windows);
 
     loop {
         if sh.is_done() {
@@ -493,7 +494,14 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             Ok(n) => n,
         };
         let text = utf8.push(&buf[..n]);
-        let Stripped { text: clean, links } = ansi.push(&text);
+        let stripped = ansi.push(&text);
+        if awaiting_initial_cursor && stripped.cursor_position_requested {
+            // portable-pty bật INHERIT_CURSOR. ConPTY chờ vị trí con trỏ trước khi
+            // khởi động CLI. Terminal mới của Strix bắt đầu ở hàng 1, cột 1.
+            let _ = sh.write_input("\x1b[1;1R");
+            awaiting_initial_cursor = false;
+        }
+        let clean = stripped.text;
 
         if !clean.is_empty() {
             sh.emit(LoginEvent::Output {
@@ -508,7 +516,7 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
         let outcome_tail = append_capped(&sh.outcome_tail, &clean);
 
         // URL: liên kết OSC 8 (đầy đủ, đáng tin) rồi URL trong văn bản đã kết thúc.
-        let mut candidates = links;
+        let mut candidates = stripped.links;
         candidates.extend(extract_terminated_urls(&tail));
         for url in candidates {
             if is_oauth_url(&url) && seen_urls.insert(url.clone()) {
@@ -633,7 +641,9 @@ fn watchdog_loop(sh: &Arc<Shared>, opts: LoginOptions, started: Instant) {
             sh.drop_master_async();
             return;
         }
-        if elapsed >= opts.needs_input_after
+        // Codex có thể im lặng trong lúc khởi động luồng đăng nhập bằng trình duyệt.
+        if sh.provider != Provider::Codex
+            && elapsed >= opts.needs_input_after
             && !sh.url_seen.load(Ordering::SeqCst)
             && !sh.auto_login_sent.load(Ordering::SeqCst)
             && !sh.needs_code_sent.load(Ordering::SeqCst)
@@ -722,6 +732,8 @@ pub struct Stripped {
     pub text: String,
     /// URI (không rỗng) của các liên kết OSC 8 hoàn chỉnh trong lần push này.
     pub links: Vec<String>,
+    /// Terminal nhận được truy vấn vị trí con trỏ (CSI 6 n).
+    pub cursor_position_requested: bool,
 }
 
 /// Bóc mã ANSI (CSI, OSC, ESC...) và chuẩn hoá xuống dòng, giữ trạng thái giữa các lần
@@ -758,6 +770,7 @@ impl AnsiStripper {
                         }
                     }
                     Escape::Done { end, link } => {
+                        out.cursor_position_requested |= &raw[i..end] == "\x1b[6n";
                         if let Some(l) = link {
                             out.links.push(l);
                         }
@@ -1040,6 +1053,16 @@ mod tests {
         let b = s.push("2mgreen\x1b");
         let c = s.push("[0m!");
         assert_eq!(format!("{}{}{}", a.text, b.text, c.text), "Hi green!");
+    }
+
+    #[test]
+    fn detects_split_cursor_position_query() {
+        let mut ansi = AnsiStripper::default();
+        assert!(!ansi.push("\x1b[6").cursor_position_requested);
+        let output = ansi.push("nReady\x1b[0m");
+        assert!(output.cursor_position_requested);
+        assert_eq!(output.text, "Ready");
+        assert!(!ansi.push("6n").cursor_position_requested);
     }
 
     #[test]

@@ -205,7 +205,6 @@ export default function Connections() {
 
   const launchBrowser = (url: string) => {
     void openUrl(url).catch((e) => {
-      setShowTerminal(true);
       setLogin((prev) => ({ ...prev, message: `Could not open browser: ${String(e)}` }));
     });
   };
@@ -258,12 +257,14 @@ export default function Connections() {
             const isRunning = isThis && login.status === "running";
             const isDone = isThis && login.status === "success";
             const auth = authState(c) ?? (isDone ? "signed-in" : null);
-            const label = c.path ? authLabel(c, auth) : "CLI not found";
-            const statusColor = !c.path || auth === "signed-out" || auth === "expired"
+            const actionLabel = isDone || auth === "signed-in" || auth === "expired" ? "Reconnect" : "Sign in";
+            const label = isRunning
+              ? (actionLabel === "Reconnect" ? "Reconnecting…" : "Signing in…")
+              : c.path ? authLabel(c, auth) : "CLI not found";
+            const statusColor = isRunning ? "var(--muted)" : !c.path || auth === "signed-out" || auth === "expired"
               ? "var(--err)"
               : auth === "signed-in" ? "var(--accent)" : "var(--muted)";
             const metadata = [c.version, c.path].filter(Boolean).join(" · ");
-            const actionLabel = isDone || auth === "signed-in" || auth === "expired" ? "Reconnect" : "Sign in";
             return (
               <li key={c.provider} className="row">
                 <div className="grow" style={{ display: "grid", gap: 4 }}>
@@ -306,13 +307,15 @@ export default function Connections() {
                   ? "Completing sign-in…"
                   : login.needsCode
                     ? (login.url
-                      ? "Browser opened — sign in, then paste the authorization code or callback URL below."
+                      ? "Finish signing in through your browser, then paste the authorization code or callback URL below."
                       : "Paste the authorization code or callback URL below.")
                     : login.url
-                      ? "Browser opened — complete sign-in there."
+                      ? "Continue in your browser to finish signing in."
                       : login.needsInput
-                        ? "The CLI is waiting for input — answer below."
-                        : "Starting sign-in session…")}
+                        ? "Check the message from the CLI in the details."
+                        : activeProvider === "codex"
+                          ? "Waiting for Codex to provide a sign-in link…"
+                          : "Starting sign-in session…")}
                 {login.status === "running" && login.message && <span className="err"> ({login.message})</span>}
                 {login.status === "success" && <span style={{ color: "var(--accent)" }}>{login.message}</span>}
                 {login.status === "error" && <span className="err">{login.message}</span>}
@@ -372,7 +375,7 @@ export default function Connections() {
                 >
                   {login.logs || "Waiting for CLI output…"}
                 </pre>
-                {login.status === "running" && !login.needsCode && (
+                {login.status === "running" && !login.needsCode && (activeProvider !== "codex" || login.logs.trim() !== "") && (
                   <form className="row" onSubmit={submitInput}>
                     <input
                       className="grow"
