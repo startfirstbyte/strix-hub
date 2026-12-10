@@ -64,7 +64,8 @@ pub(crate) async fn auth(program: &Path) -> Option<AuthStatus> {
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     let prog = eng
         .codex
-        .as_ref()
+        .clone()
+        .or_else(find_cli)
         .context("không tìm thấy lệnh codex; cài Codex CLI và đăng nhập")?;
     let config: Value = serde_json::from_slice(&std::fs::read(&eng.claude_mcp)?)?;
     let server = &config["mcpServers"]["strix"];
@@ -73,7 +74,7 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         .as_str()
         .and_then(|s| s.strip_prefix("Bearer "))
         .context("thiếu token MCP Strix")?;
-    let mut cmd = command(prog);
+    let mut cmd = command(&prog);
     cmd.arg("exec");
     if let Some(session) = &job.session {
         cmd.args(["resume", session]);
@@ -220,7 +221,7 @@ mod tests {
     #[test]
     fn commands_resume_exact_thread_and_keep_token_out_of_arguments() {
         let dir = tempfile::tempdir().unwrap();
-        let (_hub, mut job, mut eng) = fixture(dir.path());
+        let (_hub, mut job, eng) = fixture(dir.path());
         assert_eq!(job.provider, Provider::Codex);
         assert!(job.session.is_none());
         for can_write in [false, true] {
@@ -255,8 +256,6 @@ mod tests {
                 assert_eq!(cmd.as_std().get_current_dir(), Some(dir.path()));
             }
         }
-        eng.codex = None;
-        assert!(build_command(&job, &eng).is_err());
         assert!(
             crate::agents::normalize_provider_opts(Provider::Codex, None, Some("max")).is_err()
         );

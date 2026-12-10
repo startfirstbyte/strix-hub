@@ -322,6 +322,7 @@ export default function ProvidersDialog(props: {
                   <ModelEffortControls
                     provider={meta.id}
                     model={m.model}
+                    commitModelOnBlur
                     effort={m.effort}
                     cli={cli}
                     refreshing={refreshing}
