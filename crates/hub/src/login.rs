@@ -1,4 +1,4 @@
-//! Đăng nhập CLI của provider (`claude`, `agy`) qua pseudo-terminal (`portable-pty`)
+//! Đăng nhập CLI của provider (`claude`, `agy`, `codex`) qua pseudo-terminal (`portable-pty`)
 //! ngay trong ứng dụng, không cần mở cửa sổ terminal ngoài.
 //!
 //! Trên Windows dùng ConPTY, hoàn toàn không bật cửa sổ `cmd`. Mỗi phiên có 3 luồng:
@@ -46,6 +46,15 @@ pub enum LoginEvent {
         session: u64,
         url: String,
     },
+    /// CLI đang chờ người dùng dán mã xác thực / URL callback từ trình duyệt (UI hiện ô nhập gọn, không mở terminal).
+    /// `optional = true` với prompt kiểu "paste code here if prompted" (Claude: thường tự hoàn tất qua
+    /// callback localhost, chỉ cần mã khi trình duyệt hiện mã); `false` khi bắt buộc dán (Antigravity).
+    /// Phát lại mỗi khi CLI hỏi lại sau một lần người dùng nhập (ví dụ gửi sai mã).
+    NeedsCode {
+        provider: Provider,
+        session: u64,
+        optional: bool,
+    },
     /// CLI đang chờ người dùng nhập (prompt trust/theme/menu...) mà Strix không tự trả lời: UI nên mở terminal.
     NeedsInput { provider: Provider, session: u64 },
     /// Phiên đăng nhập đã kết thúc (thành công, lỗi, hoặc bị huỷ).
@@ -62,7 +71,7 @@ pub enum LoginEvent {
 pub struct LoginOptions {
     /// Quá hạn này thì kill CLI và báo thất bại.
     pub timeout: Duration,
-    /// Sau khoảng này mà chưa có URL và Strix chưa tự gõ gì thì báo `NeedsInput`.
+    /// Thời gian chờ trước khi mở terminal dự phòng cho Claude và Antigravity.
     pub needs_input_after: Duration,
     /// Chu kỳ hỏi `claude auth status --json` để biết đăng nhập xong (chỉ Claude);
     /// `None` thì chỉ dựa vào output của CLI.
@@ -82,11 +91,90 @@ impl Default for LoginOptions {
 /// Giới hạn thời gian cho một lần chạy `claude auth status`.
 const STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Dấu hiệu CLI Claude đang ở màn hình nhập lệnh rảnh, an toàn để gõ `/login`.
-const CLAUDE_IDLE_MARKER: &str = "? for shortcuts";
+/// Prompt yêu cầu dán mã xác thực / URL callback từ trình duyệt sau khi đăng nhập OAuth.
+/// Cờ thứ hai là `optional`. Marker optional phải đứng trước marker bắt buộc cùng tiền tố
+/// (`"paste code here if prompted"` trước `"paste code here"`).
+const CODE_PROMPT_MARKERS: &[(&str, bool)] = &[
+    ("paste code here if prompted", true),
+    ("paste the authorization code", false),
+    ("paste code here", false),
+    ("enter the authorization code", false),
+    ("enter authorization code", false),
+];
+
+/// Lowercase và bỏ mọi khoảng trắng. ConPTY thường thay dấu cách bằng lệnh dời con trỏ và
+/// xếp dòng bằng định vị tuyệt đối, nên output đã bóc ANSI có thể dính chữ ("Doyoutrust"):
+/// so marker trên dạng này để không phụ thuộc khoảng trắng.
+fn squash(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// `squashed` (kết quả của `squash`) có chứa `marker` không, bỏ qua khoảng trắng và hoa/thường.
+fn contains_loose(squashed: &str, marker: &str) -> bool {
+    squashed.contains(&squash(marker))
+}
+
+/// Nhận diện prompt dán mã trong `squashed` (kết quả của `squash`). `Some(optional)` nếu khớp.
+fn detect_code_prompt(squashed: &str) -> Option<bool> {
+    CODE_PROMPT_MARKERS
+        .iter()
+        .find(|(m, _)| contains_loose(squashed, m))
+        .map(|&(_, optional)| optional)
+}
+
+/// Mô tả riêng từng provider cho phiên đăng nhập, để không rải `match provider` khắp nơi.
+struct LoginSpec {
+    /// Tham số dòng lệnh thêm vào sau lệnh khởi chạy.
+    args: &'static [&'static str],
+    /// Biến môi trường thêm cho CLI.
+    env: &'static [(&'static str, &'static str)],
+    /// Watchdog được phát `NeedsInput` khi CLI im lặng quá `needs_input_after`.
+    open_terminal_when_silent: bool,
+    /// Có chạy `status_loop` (hỏi `claude auth status`) để biết đăng nhập xong.
+    poll_claude_auth: bool,
+}
+
+static CLAUDE_SPEC: LoginSpec = LoginSpec {
+    // `claude auth login` không mở TUI: không có hộp thoại tin cậy thư mục (thư mục home
+    // không được lưu tin cậy nên TUI hỏi lại mỗi lần), không phải gõ `/login`. CLI in URL,
+    // "Paste code here if prompted >", rồi "Login successful." và tự thoát.
+    args: &["auth", "login"],
+    env: &[],
+    open_terminal_when_silent: true,
+    poll_claude_auth: true,
+};
+
+static ANTIGRAVITY_SPEC: LoginSpec = LoginSpec {
+    args: &["acp", "--login"],
+    // Ngăn `agy acp --login` tự mở thêm một tab trình duyệt ngoài Strix; Strix tự mở
+    // đúng một lần qua `openUrl` khi bắt được URL OAuth từ output.
+    env: &[("SSH_CONNECTION", "1")],
+    open_terminal_when_silent: true,
+    poll_claude_auth: false,
+};
+
+static CODEX_SPEC: LoginSpec = LoginSpec {
+    args: &["login"],
+    env: &[],
+    // Codex có thể im lặng trong lúc khởi động luồng đăng nhập bằng trình duyệt.
+    open_terminal_when_silent: false,
+    poll_claude_auth: false,
+};
+
+fn login_spec(p: Provider) -> &'static LoginSpec {
+    match p {
+        Provider::Claude => &CLAUDE_SPEC,
+        Provider::Antigravity => &ANTIGRAVITY_SPEC,
+        Provider::Codex => &CODEX_SPEC,
+    }
+}
 
 /// Prompt mà Strix không tự trả lời: cần người dùng nhập.
 const INPUT_PROMPT_MARKERS: &[&str] = &[
+    "one you trust",
     "do you trust",
     "trust the files",
     "choose the text style",
@@ -99,17 +187,22 @@ const INPUT_PROMPT_MARKERS: &[&str] = &[
 /// khi gọi `on_event`.
 struct Shared {
     provider: Provider,
+    spec: &'static LoginSpec,
     session: u64,
     on_event: Arc<dyn Fn(LoginEvent) + Send + Sync>,
     done: AtomicBool,
     cancelled: AtomicBool,
     user_interacted: AtomicBool,
     url_seen: AtomicBool,
-    auto_login_sent: AtomicBool,
+    needs_code_sent: AtomicBool,
     needs_input_sent: AtomicBool,
     /// Đoạn cuối output đã bóc ANSI (cho phát hiện kết quả và thông báo lỗi).
     tail: Mutex<String>,
-    /// Output kể từ khi luồng đăng nhập thực sự bắt đầu (`/login`, URL, hoặc người dùng nhập),
+    /// Output đã bóc ANSI kể từ lần người dùng nhập gần nhất (`send_input`); phát hiện prompt
+    /// dán mã / nhập liệu chỉ dựa vào đây, nên CLI hỏi lại sau khi gửi sai mã vẫn được nhận ra
+    /// và prompt cũ không bị phát lại.
+    since_input: Mutex<String>,
+    /// Output kể từ khi luồng đăng nhập thực sự bắt đầu (URL, hoặc người dùng nhập),
     /// tránh khớp nhầm dòng "Logged in as ..." ở banner khởi động khi Reconnect.
     outcome_tail: Mutex<String>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
@@ -176,6 +269,16 @@ impl Shared {
         Ok(())
     }
 
+    fn needs_code_once(&self, optional: bool) {
+        if !self.needs_code_sent.swap(true, Ordering::SeqCst) {
+            self.emit(LoginEvent::NeedsCode {
+                provider: self.provider,
+                session: self.session,
+                optional,
+            });
+        }
+    }
+
     fn needs_input_once(&self) {
         if !self.needs_input_sent.swap(true, Ordering::SeqCst) {
             self.emit(LoginEvent::NeedsInput {
@@ -218,7 +321,15 @@ impl LoginSession {
     }
 
     /// Gửi dữ liệu nhập từ người dùng (ví dụ Enter, `/login`, lựa chọn, mã xác thực) vào PTY.
+    ///
+    /// Mỗi lần gọi mở một "lượt nhập" mới: xoá `since_input` và cho phép phát lại `NeedsCode` /
+    /// `NeedsInput` nếu CLI hỏi lại.
     pub fn send_input(&self, input: &str) -> Result<()> {
+        if let Ok(mut si) = self.shared.since_input.lock() {
+            si.clear();
+        }
+        self.shared.needs_code_sent.store(false, Ordering::SeqCst);
+        self.shared.needs_input_sent.store(false, Ordering::SeqCst);
         if !self.shared.user_interacted.swap(true, Ordering::SeqCst)
             && let Ok(mut ot) = self.shared.outcome_tail.lock()
         {
@@ -249,8 +360,9 @@ impl Drop for LoginSession {
 
 /// Mở phiên đăng nhập tương tác headless qua PTY cho `provider`.
 ///
-/// - Với `claude`: chỉ tự gửi `/login\r` khi thấy màn hình nhập lệnh rảnh của CLI.
-/// - Với `agy`: chạy `agy` trong PTY để CLI tự mở luồng đăng nhập khi chưa có phiên.
+/// - Với `claude`: chạy `claude auth login` (không TUI, không hộp thoại tin cậy thư mục).
+/// - Với `agy`: chạy `agy acp --login` với `SSH_CONNECTION=1` để in URL OAuth và chờ dán mã, không bật TUI hay tự mở tab trùng.
+/// - Với `codex`: chạy `codex login`.
 pub fn start_login<F>(provider: Provider, session: u64, on_event: F) -> Result<LoginSession>
 where
     F: Fn(LoginEvent) + Send + Sync + 'static,
@@ -283,8 +395,9 @@ where
     // Mốc trạng thái đăng nhập lấy TRƯỚC khi khởi chạy CLI, để mốc không lỡ chứa một lần
     // đăng nhập hay làm mới token xảy ra trong lúc CLI khởi động. Chặn tối đa
     // `STATUS_PROBE_TIMEOUT`, nên bên gọi async cần chạy hàm này trên luồng blocking.
-    let status_poll = match (provider, opts.status_poll) {
-        (Provider::Claude, Some(every)) => {
+    let spec = login_spec(provider);
+    let status_poll = match (spec.poll_claude_auth, opts.status_poll) {
+        (true, Some(every)) => {
             match crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT) {
                 Some(baseline) => Some((baseline, every)),
                 None => {
@@ -312,7 +425,10 @@ where
     for arg in &launch.prefix {
         cmd.arg(arg);
     }
-    if provider == Provider::Codex { cmd.arg("login"); }
+    cmd.args(spec.args);
+    for (k, v) in spec.env {
+        cmd.env(k, v);
+    }
     cmd.env("TERM", "xterm-256color");
     // Chạy ở thư mục home để CLI không hỏi "trust" một thư mục dự án ngẫu nhiên.
     if let Some(home) = dirs::home_dir() {
@@ -347,15 +463,17 @@ where
 
     let shared = Arc::new(Shared {
         provider,
+        spec,
         session,
         on_event: Arc::new(on_event),
         done: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
         user_interacted: AtomicBool::new(false),
         url_seen: AtomicBool::new(false),
-        auto_login_sent: AtomicBool::new(false),
+        needs_code_sent: AtomicBool::new(false),
         needs_input_sent: AtomicBool::new(false),
         tail: Mutex::new(String::new()),
+        since_input: Mutex::new(String::new()),
         outcome_tail: Mutex::new(String::new()),
         killer: Mutex::new(Some(killer)),
         master: Mutex::new(Some(pair.master)),
@@ -450,6 +568,7 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
     let mut utf8 = Utf8Carry::default();
     let mut ansi = AnsiStripper::default();
     let mut seen_urls: HashSet<String> = HashSet::new();
+    let mut awaiting_initial_cursor = cfg!(windows);
 
     loop {
         if sh.is_done() {
@@ -460,7 +579,14 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             Ok(n) => n,
         };
         let text = utf8.push(&buf[..n]);
-        let Stripped { text: clean, links } = ansi.push(&text);
+        let stripped = ansi.push(&text);
+        if awaiting_initial_cursor && stripped.cursor_position_requested {
+            // portable-pty bật INHERIT_CURSOR. ConPTY chờ vị trí con trỏ trước khi
+            // khởi động CLI. Terminal mới của Strix bắt đầu ở hàng 1, cột 1.
+            let _ = sh.write_input("\x1b[1;1R");
+            awaiting_initial_cursor = false;
+        }
+        let clean = stripped.text;
 
         if !clean.is_empty() {
             sh.emit(LoginEvent::Output {
@@ -473,9 +599,10 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
         // Cập nhật đuôi rồi lấy bản sao để quét ngoài khoá.
         let tail = append_capped(&sh.tail, &clean);
         let outcome_tail = append_capped(&sh.outcome_tail, &clean);
+        let since_input = append_capped(&sh.since_input, &clean);
 
         // URL: liên kết OSC 8 (đầy đủ, đáng tin) rồi URL trong văn bản đã kết thúc.
-        let mut candidates = links;
+        let mut candidates = stripped.links;
         candidates.extend(extract_terminated_urls(&tail));
         for url in candidates {
             if is_oauth_url(&url) && seen_urls.insert(url.clone()) {
@@ -492,9 +619,8 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             }
         }
 
-        let login_started = sh.url_seen.load(Ordering::SeqCst)
-            || sh.auto_login_sent.load(Ordering::SeqCst)
-            || sh.user_interacted.load(Ordering::SeqCst);
+        let login_started =
+            sh.url_seen.load(Ordering::SeqCst) || sh.user_interacted.load(Ordering::SeqCst);
 
         // Kết quả thành công rõ ràng thì kết thúc luôn; chỉ khớp "logged in as" /
         // "signed in as" trên phần output sau khi phiên đăng nhập đã bắt đầu.
@@ -505,28 +631,37 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
                     return;
                 }
                 // Lỗi khi CLI còn chạy: mở terminal để người dùng xem và thử lại hoặc huỷ.
-                LoginOutcome::Error(_) => sh.needs_input_once(),
+                // Chỉ xét lỗi trong lượt nhập hiện tại, để dòng lỗi cũ còn trong `tail` không
+                // phát lại `NeedsInput` ngay sau khi người dùng gửi lại mã.
+                LoginOutcome::Error(_)
+                    if matches!(
+                        detect_login_outcome(&since_input),
+                        Some(LoginOutcome::Error(_))
+                    ) =>
+                {
+                    sh.needs_input_once()
+                }
+                LoginOutcome::Error(_) => {}
             }
         }
 
-        let lower = tail.to_lowercase();
         let url_seen = sh.url_seen.load(Ordering::SeqCst);
 
-        // Claude: chỉ gõ `/login` khi thấy màn hình nhập lệnh rảnh, đúng một lần.
-        if sh.provider == Provider::Claude
-            && !url_seen
-            && !sh.user_interacted.load(Ordering::SeqCst)
-            && lower.contains(CLAUDE_IDLE_MARKER)
-            && !sh.auto_login_sent.swap(true, Ordering::SeqCst)
-        {
-            if let Ok(mut ot) = sh.outcome_tail.lock() {
-                ot.clear();
-            }
-            let _ = sh.write_input("/login\r");
+        // Các prompt dưới đây chỉ xét output của lượt nhập hiện tại (kể từ lần `send_input` gần nhất).
+        let squashed_input = squash(&since_input);
+
+        // CLI yêu cầu dán mã xác thực từ trình duyệt: báo UI hiện ô nhập mã gọn, không mở terminal.
+        if let Some(optional) = detect_code_prompt(&squashed_input) {
+            sh.needs_code_once(optional);
         }
 
         // Prompt mà Strix không tự trả lời: nhờ UI mở terminal.
-        if !url_seen && INPUT_PROMPT_MARKERS.iter().any(|m| lower.contains(m)) {
+        if !url_seen
+            && !sh.needs_code_sent.load(Ordering::SeqCst)
+            && INPUT_PROMPT_MARKERS
+                .iter()
+                .any(|m| contains_loose(&squashed_input, m))
+        {
             sh.needs_input_once();
         }
     }
@@ -592,9 +727,11 @@ fn watchdog_loop(sh: &Arc<Shared>, opts: LoginOptions, started: Instant) {
             sh.drop_master_async();
             return;
         }
-        if elapsed >= opts.needs_input_after
+        // Provider nào im lặng là bình thường thì `open_terminal_when_silent = false`.
+        if sh.spec.open_terminal_when_silent
+            && elapsed >= opts.needs_input_after
             && !sh.url_seen.load(Ordering::SeqCst)
-            && !sh.auto_login_sent.load(Ordering::SeqCst)
+            && !sh.needs_code_sent.load(Ordering::SeqCst)
             && !sh.user_interacted.load(Ordering::SeqCst)
         {
             sh.needs_input_once();
@@ -623,9 +760,8 @@ fn status_loop(
         if sh.is_done() {
             return;
         }
-        let login_started = sh.url_seen.load(Ordering::SeqCst)
-            || sh.auto_login_sent.load(Ordering::SeqCst)
-            || sh.user_interacted.load(Ordering::SeqCst);
+        let login_started =
+            sh.url_seen.load(Ordering::SeqCst) || sh.user_interacted.load(Ordering::SeqCst);
         // Từ chưa đăng nhập sang đã đăng nhập: chắc chắn là lần đăng nhập mới.
         if !baseline.logged_in && now.logged_in {
             sh.finish_with_outcome(LoginOutcome::Success);
@@ -633,8 +769,8 @@ fn status_loop(
         }
         // Reconnect khi đang có phiên: CLI vừa khởi động có thể tự làm mới token và đổi
         // `loginExpiresAt` mà người dùng chưa đăng nhập lại. Vì vậy mốc so sánh được cập nhật
-        // cho tới lần đọc đầu tiên SAU KHI luồng đăng nhập bắt đầu (gõ `/login`, thấy URL,
-        // người dùng nhập); đăng nhập qua trình duyệt không thể xong trong một chu kỳ.
+        // cho tới lần đọc đầu tiên SAU KHI luồng đăng nhập bắt đầu (thấy URL, người dùng
+        // nhập); đăng nhập qua trình duyệt không thể xong trong một chu kỳ.
         if !started_seen {
             reference = now;
             started_seen = login_started;
@@ -680,6 +816,8 @@ pub struct Stripped {
     pub text: String,
     /// URI (không rỗng) của các liên kết OSC 8 hoàn chỉnh trong lần push này.
     pub links: Vec<String>,
+    /// Terminal nhận được truy vấn vị trí con trỏ (CSI 6 n).
+    pub cursor_position_requested: bool,
 }
 
 /// Bóc mã ANSI (CSI, OSC, ESC...) và chuẩn hoá xuống dòng, giữ trạng thái giữa các lần
@@ -716,6 +854,14 @@ impl AnsiStripper {
                         }
                     }
                     Escape::Done { end, link } => {
+                        let seq = &raw[i..end];
+                        out.cursor_position_requested |= seq == "\x1b[6n";
+                        // ConPTY vẽ khoảng trắng bằng CSI n C (dời con trỏ sang phải): giữ thành
+                        // dấu cách để chữ không dính liền.
+                        if let Some(n) = cursor_forward_cols(seq) {
+                            out.text.extend(std::iter::repeat_n(' ', n));
+                            self.skip_lf = false;
+                        }
                         if let Some(l) = link {
                             out.links.push(l);
                         }
@@ -746,6 +892,19 @@ impl AnsiStripper {
         }
         out
     }
+}
+
+/// Số cột của lệnh dời con trỏ sang phải (`ESC [ n C`, mặc định 1), giới hạn để chuỗi
+/// escape lạ không sinh quá nhiều dấu cách. `None` nếu không phải lệnh này.
+fn cursor_forward_cols(seq: &str) -> Option<usize> {
+    let params = seq.strip_prefix("\x1b[")?.strip_suffix('C')?;
+    if params.is_empty() {
+        return Some(1);
+    }
+    if !params.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(params.parse::<usize>().unwrap_or(1).clamp(1, 256))
 }
 
 enum Escape {
@@ -1001,6 +1160,16 @@ mod tests {
     }
 
     #[test]
+    fn detects_split_cursor_position_query() {
+        let mut ansi = AnsiStripper::default();
+        assert!(!ansi.push("\x1b[6").cursor_position_requested);
+        let output = ansi.push("nReady\x1b[0m");
+        assert!(output.cursor_position_requested);
+        assert_eq!(output.text, "Ready");
+        assert!(!ansi.push("6n").cursor_position_requested);
+    }
+
+    #[test]
     fn ansi_stripper_handles_split_osc_and_captures_link() {
         let mut s = AnsiStripper::default();
         let a = s.push("A\x1b]8;;https://claude.ai/oauth/auth");
@@ -1114,6 +1283,45 @@ mod tests {
         );
         assert!(long.len() > 300);
         assert!(is_oauth_url(&long));
+    }
+
+    #[test]
+    fn detect_code_prompt_distinguishes_optional() {
+        let detect = |s: &str| detect_code_prompt(&squash(s));
+        assert_eq!(detect("Paste code here if prompted >"), Some(true));
+        assert_eq!(
+            detect(
+                "Then paste the authorization code, or the full URL of the page, and press Enter:"
+            ),
+            Some(false)
+        );
+        assert_eq!(detect("paste code here:"), Some(false));
+        assert_eq!(detect("waiting for browser..."), None);
+        // Output ConPTY dính chữ vẫn nhận ra.
+        assert_eq!(detect("Pastecodehereifprompted>"), Some(true));
+    }
+
+    #[test]
+    fn cursor_forward_becomes_spaces() {
+        assert_eq!(strip_ansi("Do\x1b[1Cyou\x1b[Ctrust\x1b[3Cit"), "Do you trust   it");
+        // Tham số lạ (không phải số) không sinh dấu cách.
+        assert_eq!(strip_ansi("a\x1b[?1Cb"), "ab");
+        // Giới hạn số dấu cách.
+        assert_eq!(strip_ansi("\x1b[99999C").len(), 256);
+    }
+
+    #[test]
+    fn input_prompt_markers_match_glued_conpty_output() {
+        // Hộp thoại tin cậy thư mục của Claude TUI (output ConPTY thật, dính chữ).
+        let glued = squash(
+            "Accessingworkspace:C:\\Users\\userQuicksafetycheck:Isthisaprojectyoucreated\
+             oroneyoutrust?❯No,exitYes,Itrustthisfolderentertoconfirm·esctocancel",
+        );
+        assert!(INPUT_PROMPT_MARKERS.iter().any(|m| contains_loose(&glued, m)));
+        assert!(contains_loose(&squash("PressEnterto continue"), "press enter to continue"));
+        assert!(!INPUT_PROMPT_MARKERS
+            .iter()
+            .any(|m| contains_loose(&squash("Opening browser to sign in…"), m)));
     }
 
     #[test]
