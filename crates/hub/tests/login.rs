@@ -462,12 +462,17 @@ fn codex_uses_login_subcommand_emits_url_and_finishes() {
     let url = "https://auth.openai.com/oauth/authorize?client_id=abc&response_type=code&state=s3";
     let body = format!(
         r#"[ "$1" = "login" ] || exit 9
+sleep 1
 printf '{url}\n'
 sleep 0.2
 echo "Successfully logged in"
 exit 0"#
     );
-    let (_d, _s, rx) = start(Provider::Codex, &body, opts());
+    let opts = LoginOptions {
+        needs_input_after: Duration::from_millis(100),
+        ..opts()
+    };
+    let (_d, _s, rx) = start(Provider::Codex, &body, opts);
     let evs = collect_until_done(&rx, Duration::from_secs(5));
     assert!(
         evs.iter()
