@@ -103,6 +103,16 @@ impl Provider {
         }
     }
 
+    /// Khi cache còn hạn, có đọc lại trạng thái đăng nhập không. Claude và Codex đọc nhanh, không
+    /// hiện cửa sổ; Antigravity thì không, vì chạy `agy` có thể làm nó mở tiến trình cập nhật nền
+    /// và nháy cửa sổ trên Windows.
+    pub fn reads_auth_on_cache_hit(self) -> bool {
+        match self {
+            Self::Claude | Self::Codex => true,
+            Self::Antigravity => false,
+        }
+    }
+
     /// Mức effort hợp lệ của nhà cung cấp.
     pub fn efforts(self) -> &'static [&'static str] {
         match self {
@@ -127,7 +137,7 @@ pub struct CliInfo {
     pub path: Option<String>,
     pub version: Option<String>,
     pub models: Vec<String>,
-    /// Đã đăng nhập chưa; `None` khi không hỏi được (agy chưa có lệnh xem trạng thái).
+    /// Đã đăng nhập chưa; `None` khi CLI không cho biết trạng thái.
     pub logged_in: Option<bool>,
     /// Hạn của phiên đăng nhập (ISO 8601) nếu CLI cho biết.
     pub login_expires_at: Option<String>,
@@ -210,6 +220,17 @@ pub async fn claude_auth(program: Option<PathBuf>) -> Option<AuthStatus> {
         .flatten()
 }
 
+/// Đọc trạng thái đăng nhập của `p` bằng CLI tại `prog` (không cache). Đây là chỗ `match`
+/// provider duy nhất cho việc này. Antigravity trả `None`: trạng thái của nó chỉ suy từ
+/// `agy models` lúc probe (xem `parse_agy_models_auth`), chạy `agy` thêm lần nữa sẽ nháy cửa sổ.
+pub async fn auth_status(p: Provider, prog: &Path) -> Option<AuthStatus> {
+    match p {
+        Provider::Claude => claude_auth(Some(prog.to_path_buf())).await,
+        Provider::Codex => crate::codex::auth(prog).await,
+        Provider::Antigravity => None,
+    }
+}
+
 /// Tìm Antigravity CLI `agy`: biến `STRIX_AGY_CMD`, PATH, rồi chỗ bộ cài đặt nó
 /// (`%LOCALAPPDATA%\agy`, `%LOCALAPPDATA%\Antigravity`, `%LOCALAPPDATA%\Programs\Antigravity IDE\bin`
 /// trên Windows; `~/.gemini/antigravity/bin`, `~/.local/bin` trên mọi hệ điều hành).
@@ -265,6 +286,44 @@ pub fn parse_model_list(out: &str) -> Vec<String> {
         .collect();
     v.dedup();
     v
+}
+
+/// Suy ra trạng thái đăng nhập của Antigravity từ kết quả chạy `agy models`.
+/// - Thành công kèm danh sách model không rỗng => đã đăng nhập (`true`).
+/// - Thất bại kèm thông báo yêu cầu đăng nhập => chưa đăng nhập (`false`).
+/// - Lỗi khác (mạng, timeout...) => `None` để không báo nhầm chưa đăng nhập.
+pub fn parse_agy_models_auth(
+    success: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+    models: &[String],
+) -> Option<AuthStatus> {
+    if success && !models.is_empty() {
+        return Some(AuthStatus {
+            logged_in: true,
+            expires_at: None,
+        });
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    )
+    .to_ascii_lowercase();
+    let signed_out = [
+        "please sign in",
+        "not signed in",
+        "not logged in",
+        "unauthenticated",
+        "authentication required",
+    ];
+    if signed_out.iter().any(|m| combined.contains(m)) {
+        return Some(AuthStatus {
+            logged_in: false,
+            expires_at: None,
+        });
+    }
+    None
 }
 
 pub fn find_cli(p: Provider) -> Option<PathBuf> {
@@ -335,10 +394,13 @@ pub async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe {
         });
     };
     let mut version = None;
-    // Trạng thái đăng nhập: chỉ Claude có lệnh xem; chạy song song với `--version`.
-    let auth = tokio::spawn(claude_auth(
-        Some(prog.clone()).filter(|_| p == Provider::Claude),
-    ));
+    let mut agy_auth = None;
+    // Trạng thái đăng nhập: Claude chạy song song với `--version`, Antigravity suy từ `agy models`,
+    // Codex đọc sau `--version`.
+    let claude_auth_task = (p == Provider::Claude).then(|| {
+        let prog = prog.clone();
+        tokio::spawn(async move { auth_status(p, &prog).await })
+    });
     let mut cmd = command(&prog);
     cmd.arg("--version").stdin(Stdio::null());
     if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(20), cmd.output()).await
@@ -350,17 +412,27 @@ pub async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe {
     if p == Provider::Antigravity && version.is_some() {
         let mut cmd = command(&prog);
         cmd.arg("models").stdin(Stdio::null());
-        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(30), cmd.output()).await
-            && out.status.success()
-        {
-            let list = parse_model_list(&String::from_utf8_lossy(&out.stdout));
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(30), cmd.output()).await {
+            let list = if out.status.success() {
+                parse_model_list(&String::from_utf8_lossy(&out.stdout))
+            } else {
+                Vec::new()
+            };
+            agy_auth =
+                parse_agy_models_auth(out.status.success(), &out.stdout, &out.stderr, &list);
             if !list.is_empty() {
                 models = list;
             }
         }
     }
-    let auth = auth.await.ok().flatten();
-    let auth = if p == Provider::Codex { crate::codex::auth(&prog).await } else { auth };
+    let auth = match p {
+        Provider::Claude => match claude_auth_task {
+            Some(task) => task.await.ok().flatten(),
+            None => None,
+        },
+        Provider::Antigravity => agy_auth,
+        Provider::Codex => auth_status(p, &prog).await,
+    };
     let info = CliInfo {
         provider: p,
         path: Some(prog.display().to_string()),
@@ -2838,6 +2910,38 @@ dòng hỏng
         );
         assert_eq!(super::parse_claude_auth_status(b"Not logged in"), None);
         assert_eq!(super::parse_claude_auth_status(br#"{"authMethod":"x"}"#), None);
+    }
+
+    #[test]
+    fn parses_agy_models_auth_status() {
+        let models = vec!["gemini-4-neon-high".to_string()];
+        assert_eq!(
+            super::parse_agy_models_auth(true, b"gemini-4-neon-high", b"", &models),
+            Some(super::AuthStatus {
+                logged_in: true,
+                expires_at: None,
+            })
+        );
+        assert_eq!(
+            super::parse_agy_models_auth(
+                false,
+                b"",
+                b"Error: Please sign in to view available models. Launch the CLI without arguments to sign in.",
+                &[],
+            ),
+            Some(super::AuthStatus {
+                logged_in: false,
+                expires_at: None,
+            })
+        );
+        assert_eq!(
+            super::parse_agy_models_auth(false, b"", b"network timeout", &[]),
+            None
+        );
+        assert_eq!(
+            super::parse_agy_models_auth(true, b"", b"", &[]),
+            None
+        );
     }
 
     #[test]

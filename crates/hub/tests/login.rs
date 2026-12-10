@@ -49,6 +49,7 @@ fn session_of(ev: &LoginEvent) -> u64 {
     match ev {
         LoginEvent::Output { session, .. }
         | LoginEvent::Url { session, .. }
+        | LoginEvent::NeedsCode { session, .. }
         | LoginEvent::NeedsInput { session, .. }
         | LoginEvent::Done { session, .. } => *session,
     }
@@ -87,11 +88,8 @@ fn done_of(evs: &[LoginEvent]) -> (bool, Option<String>) {
 fn claude_happy_path_url_then_success() {
     let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=s1";
     let body = format!(
-        r#"echo "? for shortcuts"
-read line
-if [ "$line" = "/login" ]; then
-  printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
-fi
+        r#"if [ "$1" = auth ] && [ "$2" = login ]; then :; else echo "args sai: $*"; exit 1; fi
+printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
 sleep 0.3
 echo "Login successful"
 sleep 30"#
@@ -235,12 +233,9 @@ fn silent_cli_emits_needs_input_after_timer() {
 fn reconnect_ignores_startup_logged_in_as() {
     let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=s2";
     let body = format!(
-        r#"echo "Logged in as old@example.com"
-echo "? for shortcuts"
-read line
-if [ "$line" = "/login" ]; then
-  printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
-fi
+        r#"if [ "$1" = auth ] && [ "$2" = login ]; then :; else echo "args sai: $*"; exit 1; fi
+echo "Logged in as old@example.com"
+printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
 sleep 0.2
 echo "Logged in as new@example.com"
 sleep 30"#
@@ -250,7 +245,7 @@ sleep 30"#
     assert!(
         evs.iter()
             .any(|e| matches!(e, LoginEvent::Url { url: u, .. } if u == url)),
-        "phải đợi /login và phát Url trước khi Done: {evs:?}"
+        "dòng Logged in as lúc khởi động không được kết thúc phiên; phải phát Url trước khi Done: {evs:?}"
     );
     assert_eq!(done_of(&evs), (true, None));
 }
@@ -278,11 +273,12 @@ fn auth_error_while_running_emits_needs_input_instead_of_killing() {
     assert_eq!(done_of(&evs), (true, None));
 }
 
-/// CLI giả: `auth status --json` đọc file đánh dấu. Phiên tương tác hiện prompt rảnh để Strix
-/// gõ `/login`; `login` thì chờ rồi "đăng nhập" bằng cách ghi file đánh dấu, `refresh` thì
-/// ghi file ngay lúc khởi động (như CLI tự làm mới token) rồi không đăng nhập. Không in dấu
-/// hiệu thành công nào, nên chỉ việc hỏi trạng thái mới kết thúc được phiên.
+/// CLI giả: `auth status --json` đọc file đánh dấu. `auth login` in URL OAuth ngay (để Strix
+/// coi là đã bắt đầu đăng nhập) rồi chờ và "đăng nhập" bằng cách ghi file đánh dấu; `refresh`
+/// thì ghi file ngay lúc khởi động (như CLI tự làm mới token) rồi không đăng nhập. Không in
+/// dấu hiệu thành công nào, nên chỉ việc hỏi trạng thái mới kết thúc được phiên.
 fn status_script(dir: &tempfile::TempDir, before: &str, after: &str, refresh: bool) -> PathBuf {
+    let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=st";
     let mark = dir.path().join("logged-in");
     let (early, late) = if refresh {
         (format!("touch '{}'", mark.display()), "sleep 30".to_string())
@@ -293,13 +289,13 @@ fn status_script(dir: &tempfile::TempDir, before: &str, after: &str, refresh: bo
         )
     };
     let body = format!(
-        r#"if [ "$1" = auth ]; then
+        r#"if [ "$1" = auth ] && [ "$2" = status ]; then
   if [ -f '{mark}' ]; then echo '{after}'; else echo '{before}'; fi
   exit 0
 fi
+if [ "$1" = auth ] && [ "$2" = login ]; then :; else echo "args sai: $*"; exit 1; fi
 {early}
-echo "? for shortcuts"
-read line
+printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
 {late}"#,
         mark = mark.display()
     );
@@ -374,4 +370,159 @@ fn token_refresh_at_startup_is_not_a_new_login() {
         "CLI tự làm mới token lúc khởi động không phải lần đăng nhập mới",
     );
     s.cancel();
+}
+
+#[test]
+fn antigravity_uses_acp_login_emits_url_and_needs_code_then_finishes_on_code_submit() {
+    let url = "https://accounts.google.com/o/oauth2/auth?client_id=123&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s1";
+    let body = format!(
+        r#"[ "$1" = "acp" ] && [ "$2" = "--login" ] && [ -n "$SSH_CONNECTION" ] || exit 9
+printf '%s\n\n  %s\n\n%s\n' \
+  'Open this link in a browser to log in with Google:' \
+  '{url}' \
+  'Then paste the authorization code, or the full URL of the page you land on, and press Enter:'
+IFS= read -r code
+code=$(printf '%s' "$code" | tr -d '\r')
+[ "$code" = "my-auth-code" ] || exit 8
+exit 0"#
+    );
+    let (_d, session, rx) = start(Provider::Antigravity, &body, opts());
+    let start_t = Instant::now();
+    let mut got_url = false;
+    let mut got_code = false;
+    while !(got_url && got_code) {
+        let left = Duration::from_secs(5)
+            .checked_sub(start_t.elapsed())
+            .expect("thiếu Url hoặc NeedsCode");
+        match rx.recv_timeout(left).expect("thiếu Url hoặc NeedsCode") {
+            LoginEvent::Url { url: u, .. } if u == url => got_url = true,
+            LoginEvent::NeedsCode {
+                provider, optional, ..
+            } => {
+                assert_eq!(provider, Provider::Antigravity);
+                assert!(!optional, "agy bắt buộc dán mã");
+                got_code = true;
+            }
+            LoginEvent::NeedsInput { .. } => {
+                panic!("Antigravity acp --login không được phát NeedsInput");
+            }
+            LoginEvent::Done { .. } => panic!("Done sớm trước khi nhập mã"),
+            _ => {}
+        }
+    }
+
+    session.send_input("my-auth-code\r").unwrap();
+    let evs = collect_until_done(&rx, Duration::from_secs(5));
+    assert!(
+        evs.iter()
+            .all(|e| !matches!(e, LoginEvent::NeedsInput { .. })),
+        "không được phát NeedsInput sau khi gửi mã: {evs:?}"
+    );
+    assert_eq!(done_of(&evs), (true, None));
+}
+
+#[test]
+fn antigravity_bad_code_reports_cli_error() {
+    let url = "https://accounts.google.com/o/oauth2/auth?client_id=123&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s2";
+    let body = format!(
+        r#"printf '%s\n\n  %s\n\n%s\n' \
+  'Open this link in a browser to log in with Google:' \
+  '{url}' \
+  'Then paste the authorization code, or the full URL of the page you land on, and press Enter:'
+IFS= read -r code
+printf "\ncouldn't log in: token exchange failed: oauth2: \"invalid_grant\" \"Malformed auth code.\"\n"
+exit 1"#
+    );
+    let (_d, session, rx) = start(Provider::Antigravity, &body, opts());
+    let start_t = Instant::now();
+    loop {
+        let left = Duration::from_secs(5)
+            .checked_sub(start_t.elapsed())
+            .expect("không có NeedsCode");
+        match rx.recv_timeout(left).expect("không có NeedsCode") {
+            LoginEvent::NeedsCode { .. } => break,
+            LoginEvent::Done { .. } => panic!("Done sớm trước khi nhập mã"),
+            _ => {}
+        }
+    }
+    session.send_input("bad-code\r").unwrap();
+    let evs = collect_until_done(&rx, Duration::from_secs(5));
+    let (ok, msg) = done_of(&evs);
+    assert!(!ok);
+    assert!(
+        msg.as_deref().is_some_and(|m| m.contains("invalid_grant")),
+        "lỗi phải chứa invalid_grant: {msg:?}"
+    );
+}
+
+#[test]
+fn codex_uses_login_subcommand_emits_url_and_finishes() {
+    let url = "https://auth.openai.com/oauth/authorize?client_id=abc&response_type=code&state=s3";
+    let body = format!(
+        r#"[ "$1" = "login" ] || exit 9
+sleep 1
+printf '{url}\n'
+sleep 0.2
+echo "Successfully logged in"
+exit 0"#
+    );
+    let opts = LoginOptions {
+        needs_input_after: Duration::from_millis(100),
+        ..opts()
+    };
+    let (_d, _s, rx) = start(Provider::Codex, &body, opts);
+    let evs = collect_until_done(&rx, Duration::from_secs(5));
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, LoginEvent::Url { url: u, .. } if u == url)),
+        "thiếu Url: {evs:?}"
+    );
+    assert!(
+        evs.iter()
+            .all(|e| !matches!(e, LoginEvent::NeedsCode { .. } | LoginEvent::NeedsInput { .. })),
+        "Codex không cần NeedsCode hay NeedsInput: {evs:?}"
+    );
+    assert_eq!(done_of(&evs), (true, None));
+}
+
+#[test]
+fn antigravity_reprompt_after_bad_code_emits_needs_code_again() {
+    let url = "https://accounts.google.com/o/oauth2/auth?client_id=123&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s4";
+    let body = format!(
+        r#"prompt() {{
+  printf '%s\n\n  %s\n\n%s\n' \
+    'Open this link in a browser to log in with Google:' \
+    '{url}' \
+    'Then paste the authorization code, or the full URL of the page you land on, and press Enter:'
+}}
+prompt
+IFS= read -r code
+code=$(printf '%s' "$code" | tr -d '\r')
+[ "$code" = "good-code" ] && exit 0
+echo "Invalid code, try again."
+prompt
+IFS= read -r code
+code=$(printf '%s' "$code" | tr -d '\r')
+[ "$code" = "good-code" ] || exit 8
+exit 0"#
+    );
+    let (_d, session, rx) = start(Provider::Antigravity, &body, opts());
+
+    let wait_needs_code = |what: &str| loop {
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| panic!("{what}")) {
+            LoginEvent::NeedsCode { optional, .. } => {
+                assert!(!optional);
+                break;
+            }
+            LoginEvent::NeedsInput { .. } => panic!("không được phát NeedsInput"),
+            LoginEvent::Done { .. } => panic!("Done sớm: {what}"),
+            _ => {}
+        }
+    };
+    wait_needs_code("thiếu NeedsCode lần 1");
+    session.send_input("bad-code\r").unwrap();
+    wait_needs_code("thiếu NeedsCode lần 2 sau khi CLI hỏi lại");
+    session.send_input("good-code\r").unwrap();
+    let evs = collect_until_done(&rx, Duration::from_secs(5));
+    assert_eq!(done_of(&evs), (true, None));
 }

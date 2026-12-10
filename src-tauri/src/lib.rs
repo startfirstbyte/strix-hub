@@ -8,7 +8,6 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -28,7 +27,6 @@ mod local_file;
 struct HubConn {
     port: u16,
     token: String,
-    data_dir: PathBuf,
 }
 
 static HUB: OnceLock<HubConn> = OnceLock::new();
@@ -136,17 +134,6 @@ async fn api_file(path: String) -> Result<DataFile, String> {
     .map_err(|e| e.to_string())?
 }
 
-#[derive(Serialize)]
-struct SetupInfo {
-    mcp_url: String,
-    claude_command: String,
-    antigravity_command: String,
-    antigravity_json: String,
-    codex_toml: String,
-    data_dir: String,
-}
-
-/// Lệnh và cấu hình để nối Claude Code và Antigravity với Hub (màn Connections).
 /// Đọc một file trên máy để hiển thị trong app (file chip trong Chat). Chỉ đọc, không bao giờ
 /// mở file bằng chương trình của hệ điều hành (xem `local_file`).
 #[tauri::command]
@@ -154,32 +141,6 @@ async fn read_local_file(path: String) -> Result<local_file::LocalFile, String> 
     tauri::async_runtime::spawn_blocking(move || local_file::read_local_file(&path))
         .await
         .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-fn setup_info() -> Result<SetupInfo, String> {
-    let h = hub()?;
-    let s = strix::connect_snippets(&h.token, h.port);
-    Ok(SetupInfo {
-        mcp_url: format!("http://127.0.0.1:{}/mcp", h.port),
-        claude_command: s.claude_command,
-        antigravity_command: s.antigravity_command,
-        antigravity_json: s.antigravity_json,
-        codex_toml: s.codex_toml,
-        data_dir: h.data_dir.display().to_string(),
-    })
-}
-
-/// Người dùng bấm nút ở màn Connections: chạy `claude mcp add` để khai báo máy chủ
-/// strix cho Claude Code của họ. Cố ý không có route `/api` cho việc này.
-#[tauri::command]
-async fn connect_claude_code() -> Result<(), String> {
-    let h = hub()?;
-    let program = strix::agents::find_cli(strix::agents::Provider::Claude)
-        .ok_or("không tìm thấy lệnh claude; hãy cài Claude Code rồi thử lại")?;
-    strix::claude_mcp::register(&program, &h.token, h.port)
-        .await
-        .map_err(|e| format!("{e:#}"))
 }
 
 static LOGIN_SESSIONS: OnceLock<Mutex<HashMap<String, Arc<strix::login::LoginSession>>>> =
@@ -326,7 +287,6 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
     let _ = HUB.set(HubConn {
         port,
         token,
-        data_dir: data_dir.clone(),
     });
     std::thread::Builder::new()
         .name("strix-hub".into())
@@ -447,8 +407,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             api,
             api_file,
-            setup_info,
-            connect_claude_code,
             start_login,
             send_login_input,
             cancel_login,

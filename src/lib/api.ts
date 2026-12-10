@@ -109,6 +109,7 @@ export type Provider = "claude" | "antigravity" | "codex";
 export type LoginEvent =
   | { kind: "output"; provider: Provider; session: number; text: string }
   | { kind: "url"; provider: Provider; session: number; url: string }
+  | { kind: "needs_code"; provider: Provider; session: number; optional: boolean }
   | { kind: "needs_input"; provider: Provider; session: number }
   | { kind: "done"; provider: Provider; session: number; success: boolean; message: string | null };
 
@@ -117,7 +118,7 @@ export interface CliInfo {
   path: string | null;
   version: string | null;
   models: string[];
-  /** Đã đăng nhập chưa; `null` khi CLI không cho biết (agy). */
+  /** Đã đăng nhập chưa; `null` khi CLI không cho biết. */
   logged_in: boolean | null;
   /** Hạn phiên đăng nhập (ISO 8601) nếu CLI cho biết. */
   login_expires_at: string | null;
@@ -351,15 +352,6 @@ export interface Canvas {
   pages: { name: string; boards: CanvasBoard[] }[];
 }
 
-export interface SetupInfo {
-  mcp_url: string;
-  claude_command: string;
-  antigravity_command: string;
-  antigravity_json: string;
-  codex_toml: string;
-  data_dir: string;
-}
-
 function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
   return invoke<T>("api", { method, path, body: body ?? null });
 }
@@ -418,9 +410,6 @@ export const hub = {
     call("POST", `/permissions/${id}`, { decision, rule, note }),
   permissionRules: (projectId: number) => call<PermissionRule[]>("GET", `/projects/${projectId}/permission-rules`),
   revokePermissionRule: (id: number) => call("DELETE", `/permission-rules/${id}`),
-  setup: () => invoke<SetupInfo>("setup_info"),
-  /** Chạy `claude mcp add` (người dùng bấm nút); lệnh Tauri riêng, không qua `/api`. */
-  connectClaudeCode: () => invoke<void>("connect_claude_code"),
   /** Chạy CLI của provider qua ConPTY/PTY ngay trong ứng dụng để đăng nhập. */
   startLogin: (provider: Provider, session: number) =>
     invoke<void>("start_login", { provider, session }),
@@ -429,7 +418,9 @@ export const hub = {
     invoke<void>("send_login_input", { provider, input }),
   /** Huỷ phiên đăng nhập PTY đang chạy. */
   cancelLogin: (provider: Provider) => invoke<void>("cancel_login", { provider }),
-  providers: (refresh = false) => call<CliInfo[]>("GET", refresh ? "/providers?refresh=1" : "/providers"),
+  providers: (refresh = false) => call<CliInfo[]>("GET", `/providers${refresh ? "?refresh=1" : ""}`),
+  /** Probe lại đúng một provider (không dùng lại probe đang chạy). */
+  refreshProvider: (provider: Provider) => call<CliInfo>("POST", `/providers/${enc(provider)}/refresh`),
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),
