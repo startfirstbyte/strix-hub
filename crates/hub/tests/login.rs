@@ -88,11 +88,8 @@ fn done_of(evs: &[LoginEvent]) -> (bool, Option<String>) {
 fn claude_happy_path_url_then_success() {
     let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=s1";
     let body = format!(
-        r#"echo "? for shortcuts"
-read line
-if [ "$line" = "/login" ]; then
-  printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
-fi
+        r#"if [ "$1" = auth ] && [ "$2" = login ]; then :; else echo "args sai: $*"; exit 1; fi
+printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
 sleep 0.3
 echo "Login successful"
 sleep 30"#
@@ -236,12 +233,9 @@ fn silent_cli_emits_needs_input_after_timer() {
 fn reconnect_ignores_startup_logged_in_as() {
     let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=s2";
     let body = format!(
-        r#"echo "Logged in as old@example.com"
-echo "? for shortcuts"
-read line
-if [ "$line" = "/login" ]; then
-  printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
-fi
+        r#"if [ "$1" = auth ] && [ "$2" = login ]; then :; else echo "args sai: $*"; exit 1; fi
+echo "Logged in as old@example.com"
+printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
 sleep 0.2
 echo "Logged in as new@example.com"
 sleep 30"#
@@ -251,7 +245,7 @@ sleep 30"#
     assert!(
         evs.iter()
             .any(|e| matches!(e, LoginEvent::Url { url: u, .. } if u == url)),
-        "phải đợi /login và phát Url trước khi Done: {evs:?}"
+        "dòng Logged in as lúc khởi động không được kết thúc phiên; phải phát Url trước khi Done: {evs:?}"
     );
     assert_eq!(done_of(&evs), (true, None));
 }
@@ -279,11 +273,12 @@ fn auth_error_while_running_emits_needs_input_instead_of_killing() {
     assert_eq!(done_of(&evs), (true, None));
 }
 
-/// CLI giả: `auth status --json` đọc file đánh dấu. Phiên tương tác hiện prompt rảnh để Strix
-/// gõ `/login`; `login` thì chờ rồi "đăng nhập" bằng cách ghi file đánh dấu, `refresh` thì
-/// ghi file ngay lúc khởi động (như CLI tự làm mới token) rồi không đăng nhập. Không in dấu
-/// hiệu thành công nào, nên chỉ việc hỏi trạng thái mới kết thúc được phiên.
+/// CLI giả: `auth status --json` đọc file đánh dấu. `auth login` in URL OAuth ngay (để Strix
+/// coi là đã bắt đầu đăng nhập) rồi chờ và "đăng nhập" bằng cách ghi file đánh dấu; `refresh`
+/// thì ghi file ngay lúc khởi động (như CLI tự làm mới token) rồi không đăng nhập. Không in
+/// dấu hiệu thành công nào, nên chỉ việc hỏi trạng thái mới kết thúc được phiên.
 fn status_script(dir: &tempfile::TempDir, before: &str, after: &str, refresh: bool) -> PathBuf {
+    let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=st";
     let mark = dir.path().join("logged-in");
     let (early, late) = if refresh {
         (format!("touch '{}'", mark.display()), "sleep 30".to_string())
@@ -294,13 +289,13 @@ fn status_script(dir: &tempfile::TempDir, before: &str, after: &str, refresh: bo
         )
     };
     let body = format!(
-        r#"if [ "$1" = auth ]; then
+        r#"if [ "$1" = auth ] && [ "$2" = status ]; then
   if [ -f '{mark}' ]; then echo '{after}'; else echo '{before}'; fi
   exit 0
 fi
+if [ "$1" = auth ] && [ "$2" = login ]; then :; else echo "args sai: $*"; exit 1; fi
 {early}
-echo "? for shortcuts"
-read line
+printf '\033]8;;{url}\033\\Sign in\033]8;;\033\\\n'
 {late}"#,
         mark = mark.display()
     );
