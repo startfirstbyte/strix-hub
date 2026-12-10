@@ -606,3 +606,6 @@ body.resizing iframe { pointer-events: none !important; }
 .fv-no { display: inline-block; min-width: 4ch; margin-right: 12px; text-align: right; color: var(--muted); user-select: none; }
 
 .c-codex { color: #10a37f; }
+
+/* Ô nhập văn bản trong màn Connections (mã đăng nhập, nhập vào terminal). */
+.field { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-size: 13px; }

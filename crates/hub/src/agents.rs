@@ -103,6 +103,16 @@ impl Provider {
         }
     }
 
+    /// Khi cache còn hạn, có đọc lại trạng thái đăng nhập không. Claude và Codex đọc nhanh, không
+    /// hiện cửa sổ; Antigravity thì không, vì chạy `agy` có thể làm nó mở tiến trình cập nhật nền
+    /// và nháy cửa sổ trên Windows.
+    pub fn reads_auth_on_cache_hit(self) -> bool {
+        match self {
+            Self::Claude | Self::Codex => true,
+            Self::Antigravity => false,
+        }
+    }
+
     /// Mức effort hợp lệ của nhà cung cấp.
     pub fn efforts(self) -> &'static [&'static str] {
         match self {
@@ -208,6 +218,17 @@ pub async fn claude_auth(program: Option<PathBuf>) -> Option<AuthStatus> {
         .await
         .ok()
         .flatten()
+}
+
+/// Đọc trạng thái đăng nhập của `p` bằng CLI tại `prog` (không cache). Đây là chỗ `match`
+/// provider duy nhất cho việc này. Antigravity trả `None`: trạng thái của nó chỉ suy từ
+/// `agy models` lúc probe (xem `parse_agy_models_auth`), chạy `agy` thêm lần nữa sẽ nháy cửa sổ.
+pub async fn auth_status(p: Provider, prog: &Path) -> Option<AuthStatus> {
+    match p {
+        Provider::Claude => claude_auth(Some(prog.to_path_buf())).await,
+        Provider::Codex => crate::codex::auth(prog).await,
+        Provider::Antigravity => None,
+    }
 }
 
 /// Tìm Antigravity CLI `agy`: biến `STRIX_AGY_CMD`, PATH, rồi chỗ bộ cài đặt nó
@@ -374,10 +395,12 @@ pub async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe {
     };
     let mut version = None;
     let mut agy_auth = None;
-    // Trạng thái đăng nhập: Claude chạy song song với `--version`, Antigravity suy từ `agy models`.
-    let auth = tokio::spawn(claude_auth(
-        Some(prog.clone()).filter(|_| p == Provider::Claude),
-    ));
+    // Trạng thái đăng nhập: Claude chạy song song với `--version`, Antigravity suy từ `agy models`,
+    // Codex đọc sau `--version`.
+    let claude_auth_task = (p == Provider::Claude).then(|| {
+        let prog = prog.clone();
+        tokio::spawn(async move { auth_status(p, &prog).await })
+    });
     let mut cmd = command(&prog);
     cmd.arg("--version").stdin(Stdio::null());
     if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(20), cmd.output()).await
@@ -403,15 +426,12 @@ pub async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe {
         }
     }
     let auth = match p {
-        Provider::Claude => auth.await.ok().flatten(),
-        Provider::Antigravity => {
-            let _ = auth.await;
-            agy_auth
-        }
-        Provider::Codex => {
-            let _ = auth.await;
-            crate::codex::auth(&prog).await
-        }
+        Provider::Claude => match claude_auth_task {
+            Some(task) => task.await.ok().flatten(),
+            None => None,
+        },
+        Provider::Antigravity => agy_auth,
+        Provider::Codex => auth_status(p, &prog).await,
     };
     let info = CliInfo {
         provider: p,

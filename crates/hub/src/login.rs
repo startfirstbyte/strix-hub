@@ -47,7 +47,14 @@ pub enum LoginEvent {
         url: String,
     },
     /// CLI đang chờ người dùng dán mã xác thực / URL callback từ trình duyệt (UI hiện ô nhập gọn, không mở terminal).
-    NeedsCode { provider: Provider, session: u64 },
+    /// `optional = true` với prompt kiểu "paste code here if prompted" (Claude: thường tự hoàn tất qua
+    /// callback localhost, chỉ cần mã khi trình duyệt hiện mã); `false` khi bắt buộc dán (Antigravity).
+    /// Phát lại mỗi khi CLI hỏi lại sau một lần người dùng nhập (ví dụ gửi sai mã).
+    NeedsCode {
+        provider: Provider,
+        session: u64,
+        optional: bool,
+    },
     /// CLI đang chờ người dùng nhập (prompt trust/theme/menu...) mà Strix không tự trả lời: UI nên mở terminal.
     NeedsInput { provider: Provider, session: u64 },
     /// Phiên đăng nhập đã kết thúc (thành công, lỗi, hoặc bị huỷ).
@@ -88,12 +95,82 @@ const STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLAUDE_IDLE_MARKER: &str = "? for shortcuts";
 
 /// Prompt yêu cầu dán mã xác thực / URL callback từ trình duyệt sau khi đăng nhập OAuth.
-const CODE_PROMPT_MARKERS: &[&str] = &[
-    "paste the authorization code",
-    "paste code here",
-    "enter the authorization code",
-    "enter authorization code",
+/// Cờ thứ hai là `optional`. Marker optional phải đứng trước marker bắt buộc cùng tiền tố
+/// (`"paste code here if prompted"` trước `"paste code here"`).
+const CODE_PROMPT_MARKERS: &[(&str, bool)] = &[
+    ("paste code here if prompted", true),
+    ("paste the authorization code", false),
+    ("paste code here", false),
+    ("enter the authorization code", false),
+    ("enter authorization code", false),
 ];
+
+/// Nhận diện prompt dán mã trong `lower` (đã lowercase). `Some(optional)` nếu khớp.
+fn detect_code_prompt(lower: &str) -> Option<bool> {
+    CODE_PROMPT_MARKERS
+        .iter()
+        .find(|(m, _)| lower.contains(m))
+        .map(|&(_, optional)| optional)
+}
+
+/// Chuỗi tự gõ vào PTY khi thấy `marker` (CLI đang ở màn hình rảnh).
+struct AutoInput {
+    marker: &'static str,
+    input: &'static str,
+}
+
+/// Mô tả riêng từng provider cho phiên đăng nhập, để không rải `match provider` khắp nơi.
+struct LoginSpec {
+    /// Tham số dòng lệnh thêm vào sau lệnh khởi chạy.
+    args: &'static [&'static str],
+    /// Biến môi trường thêm cho CLI.
+    env: &'static [(&'static str, &'static str)],
+    /// Tự gõ khi thấy dấu hiệu rảnh, chỉ một lần, chỉ khi chưa thấy URL và người dùng chưa nhập.
+    auto_input: Option<AutoInput>,
+    /// Watchdog được phát `NeedsInput` khi CLI im lặng quá `needs_input_after`.
+    open_terminal_when_silent: bool,
+    /// Có chạy `status_loop` (hỏi `claude auth status`) để biết đăng nhập xong.
+    poll_claude_auth: bool,
+}
+
+static CLAUDE_SPEC: LoginSpec = LoginSpec {
+    args: &[],
+    env: &[],
+    // Chỉ gõ `/login` khi thấy màn hình nhập lệnh rảnh của CLI.
+    auto_input: Some(AutoInput {
+        marker: CLAUDE_IDLE_MARKER,
+        input: "/login\r",
+    }),
+    open_terminal_when_silent: true,
+    poll_claude_auth: true,
+};
+
+static ANTIGRAVITY_SPEC: LoginSpec = LoginSpec {
+    args: &["acp", "--login"],
+    // Ngăn `agy acp --login` tự mở thêm một tab trình duyệt ngoài Strix; Strix tự mở
+    // đúng một lần qua `openUrl` khi bắt được URL OAuth từ output.
+    env: &[("SSH_CONNECTION", "1")],
+    auto_input: None,
+    open_terminal_when_silent: true,
+    poll_claude_auth: false,
+};
+
+static CODEX_SPEC: LoginSpec = LoginSpec {
+    args: &["login"],
+    env: &[],
+    auto_input: None,
+    // Codex có thể im lặng trong lúc khởi động luồng đăng nhập bằng trình duyệt.
+    open_terminal_when_silent: false,
+    poll_claude_auth: false,
+};
+
+fn login_spec(p: Provider) -> &'static LoginSpec {
+    match p {
+        Provider::Claude => &CLAUDE_SPEC,
+        Provider::Antigravity => &ANTIGRAVITY_SPEC,
+        Provider::Codex => &CODEX_SPEC,
+    }
+}
 
 /// Prompt mà Strix không tự trả lời: cần người dùng nhập.
 const INPUT_PROMPT_MARKERS: &[&str] = &[
@@ -109,6 +186,7 @@ const INPUT_PROMPT_MARKERS: &[&str] = &[
 /// khi gọi `on_event`.
 struct Shared {
     provider: Provider,
+    spec: &'static LoginSpec,
     session: u64,
     on_event: Arc<dyn Fn(LoginEvent) + Send + Sync>,
     done: AtomicBool,
@@ -120,6 +198,10 @@ struct Shared {
     needs_input_sent: AtomicBool,
     /// Đoạn cuối output đã bóc ANSI (cho phát hiện kết quả và thông báo lỗi).
     tail: Mutex<String>,
+    /// Output đã bóc ANSI kể từ lần người dùng nhập gần nhất (`send_input`); phát hiện prompt
+    /// dán mã / nhập liệu chỉ dựa vào đây, nên CLI hỏi lại sau khi gửi sai mã vẫn được nhận ra
+    /// và prompt cũ không bị phát lại.
+    since_input: Mutex<String>,
     /// Output kể từ khi luồng đăng nhập thực sự bắt đầu (`/login`, URL, hoặc người dùng nhập),
     /// tránh khớp nhầm dòng "Logged in as ..." ở banner khởi động khi Reconnect.
     outcome_tail: Mutex<String>,
@@ -187,11 +269,12 @@ impl Shared {
         Ok(())
     }
 
-    fn needs_code_once(&self) {
+    fn needs_code_once(&self, optional: bool) {
         if !self.needs_code_sent.swap(true, Ordering::SeqCst) {
             self.emit(LoginEvent::NeedsCode {
                 provider: self.provider,
                 session: self.session,
+                optional,
             });
         }
     }
@@ -238,7 +321,15 @@ impl LoginSession {
     }
 
     /// Gửi dữ liệu nhập từ người dùng (ví dụ Enter, `/login`, lựa chọn, mã xác thực) vào PTY.
+    ///
+    /// Mỗi lần gọi mở một "lượt nhập" mới: xoá `since_input` và cho phép phát lại `NeedsCode` /
+    /// `NeedsInput` nếu CLI hỏi lại.
     pub fn send_input(&self, input: &str) -> Result<()> {
+        if let Ok(mut si) = self.shared.since_input.lock() {
+            si.clear();
+        }
+        self.shared.needs_code_sent.store(false, Ordering::SeqCst);
+        self.shared.needs_input_sent.store(false, Ordering::SeqCst);
         if !self.shared.user_interacted.swap(true, Ordering::SeqCst)
             && let Ok(mut ot) = self.shared.outcome_tail.lock()
         {
@@ -304,8 +395,9 @@ where
     // Mốc trạng thái đăng nhập lấy TRƯỚC khi khởi chạy CLI, để mốc không lỡ chứa một lần
     // đăng nhập hay làm mới token xảy ra trong lúc CLI khởi động. Chặn tối đa
     // `STATUS_PROBE_TIMEOUT`, nên bên gọi async cần chạy hàm này trên luồng blocking.
-    let status_poll = match (provider, opts.status_poll) {
-        (Provider::Claude, Some(every)) => {
+    let spec = login_spec(provider);
+    let status_poll = match (spec.poll_claude_auth, opts.status_poll) {
+        (true, Some(every)) => {
             match crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT) {
                 Some(baseline) => Some((baseline, every)),
                 None => {
@@ -333,17 +425,9 @@ where
     for arg in &launch.prefix {
         cmd.arg(arg);
     }
-    match provider {
-        Provider::Codex => {
-            cmd.arg("login");
-        }
-        Provider::Antigravity => {
-            cmd.args(["acp", "--login"]);
-            // Ngăn `agy acp --login` tự mở thêm một tab trình duyệt ngoài Strix; Strix tự mở
-            // đúng một lần qua `openUrl` khi bắt được URL OAuth từ output.
-            cmd.env("SSH_CONNECTION", "1");
-        }
-        Provider::Claude => {}
+    cmd.args(spec.args);
+    for (k, v) in spec.env {
+        cmd.env(k, v);
     }
     cmd.env("TERM", "xterm-256color");
     // Chạy ở thư mục home để CLI không hỏi "trust" một thư mục dự án ngẫu nhiên.
@@ -379,6 +463,7 @@ where
 
     let shared = Arc::new(Shared {
         provider,
+        spec,
         session,
         on_event: Arc::new(on_event),
         done: AtomicBool::new(false),
@@ -389,6 +474,7 @@ where
         needs_code_sent: AtomicBool::new(false),
         needs_input_sent: AtomicBool::new(false),
         tail: Mutex::new(String::new()),
+        since_input: Mutex::new(String::new()),
         outcome_tail: Mutex::new(String::new()),
         killer: Mutex::new(Some(killer)),
         master: Mutex::new(Some(pair.master)),
@@ -514,6 +600,7 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
         // Cập nhật đuôi rồi lấy bản sao để quét ngoài khoá.
         let tail = append_capped(&sh.tail, &clean);
         let outcome_tail = append_capped(&sh.outcome_tail, &clean);
+        let since_input = append_capped(&sh.since_input, &clean);
 
         // URL: liên kết OSC 8 (đầy đủ, đáng tin) rồi URL trong văn bản đã kết thúc.
         let mut candidates = stripped.links;
@@ -546,35 +633,48 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
                     return;
                 }
                 // Lỗi khi CLI còn chạy: mở terminal để người dùng xem và thử lại hoặc huỷ.
-                LoginOutcome::Error(_) => sh.needs_input_once(),
+                // Chỉ xét lỗi trong lượt nhập hiện tại, để dòng lỗi cũ còn trong `tail` không
+                // phát lại `NeedsInput` ngay sau khi người dùng gửi lại mã.
+                LoginOutcome::Error(_)
+                    if matches!(
+                        detect_login_outcome(&since_input),
+                        Some(LoginOutcome::Error(_))
+                    ) =>
+                {
+                    sh.needs_input_once()
+                }
+                LoginOutcome::Error(_) => {}
             }
         }
 
         let lower = tail.to_lowercase();
         let url_seen = sh.url_seen.load(Ordering::SeqCst);
 
-        // Claude: chỉ gõ `/login` khi thấy màn hình nhập lệnh rảnh, đúng một lần.
-        if sh.provider == Provider::Claude
+        // Tự gõ (Claude: `/login`) khi thấy màn hình nhập lệnh rảnh, đúng một lần.
+        if let Some(auto) = &sh.spec.auto_input
             && !url_seen
             && !sh.user_interacted.load(Ordering::SeqCst)
-            && lower.contains(CLAUDE_IDLE_MARKER)
+            && lower.contains(auto.marker)
             && !sh.auto_login_sent.swap(true, Ordering::SeqCst)
         {
             if let Ok(mut ot) = sh.outcome_tail.lock() {
                 ot.clear();
             }
-            let _ = sh.write_input("/login\r");
+            let _ = sh.write_input(auto.input);
         }
 
+        // Các prompt dưới đây chỉ xét output của lượt nhập hiện tại (kể từ lần `send_input` gần nhất).
+        let lower_input = since_input.to_lowercase();
+
         // CLI yêu cầu dán mã xác thực từ trình duyệt: báo UI hiện ô nhập mã gọn, không mở terminal.
-        if CODE_PROMPT_MARKERS.iter().any(|m| lower.contains(m)) {
-            sh.needs_code_once();
+        if let Some(optional) = detect_code_prompt(&lower_input) {
+            sh.needs_code_once(optional);
         }
 
         // Prompt mà Strix không tự trả lời: nhờ UI mở terminal.
         if !url_seen
             && !sh.needs_code_sent.load(Ordering::SeqCst)
-            && INPUT_PROMPT_MARKERS.iter().any(|m| lower.contains(m))
+            && INPUT_PROMPT_MARKERS.iter().any(|m| lower_input.contains(m))
         {
             sh.needs_input_once();
         }
@@ -641,8 +741,8 @@ fn watchdog_loop(sh: &Arc<Shared>, opts: LoginOptions, started: Instant) {
             sh.drop_master_async();
             return;
         }
-        // Codex có thể im lặng trong lúc khởi động luồng đăng nhập bằng trình duyệt.
-        if sh.provider != Provider::Codex
+        // Provider nào im lặng là bình thường thì `open_terminal_when_silent = false`.
+        if sh.spec.open_terminal_when_silent
             && elapsed >= opts.needs_input_after
             && !sh.url_seen.load(Ordering::SeqCst)
             && !sh.auto_login_sent.load(Ordering::SeqCst)
@@ -1179,6 +1279,19 @@ mod tests {
         );
         assert!(long.len() > 300);
         assert!(is_oauth_url(&long));
+    }
+
+    #[test]
+    fn detect_code_prompt_distinguishes_optional() {
+        assert_eq!(detect_code_prompt("paste code here if prompted >"), Some(true));
+        assert_eq!(
+            detect_code_prompt(
+                "then paste the authorization code, or the full url of the page, and press enter:"
+            ),
+            Some(false)
+        );
+        assert_eq!(detect_code_prompt("paste code here:"), Some(false));
+        assert_eq!(detect_code_prompt("waiting for browser..."), None);
     }
 
     #[test]

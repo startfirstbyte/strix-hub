@@ -45,6 +45,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}/canvas/{page}/{file}", get(canvas_file))
         .route("/rooms/{code}/agents", post(launch_agent))
         .route("/providers", get(providers))
+        .route("/providers/{provider}/refresh", post(refresh_provider))
         .route("/labels", get(list_labels).post(create_label))
         .route("/room-defaults", get(room_defaults))
         .route("/roles", get(roles).post(create_role))
@@ -481,6 +482,8 @@ struct CachedEntry {
 struct InFlightEntry {
     id: u64,
     path: Option<String>,
+    /// Flight này do yêu cầu `Supersede` mở.
+    supersede: bool,
     rx: tokio::sync::watch::Receiver<Option<crate::agents::CliInfo>>,
 }
 
@@ -494,7 +497,10 @@ struct ProviderSlot {
 enum ProviderRefresh {
     Cached,
     Refresh,
-    AfterLogin,
+    /// Probe mới, không chờ probe đang chạy: probe đó có thể đã đọc trạng thái trước khi đăng
+    /// nhập xong. Kết quả của probe cũ không ghi đè cache. Hai yêu cầu `Supersede` sát nhau
+    /// thì dùng chung một probe.
+    Supersede,
 }
 
 /// Dọn `in_flight` nếu task thăm dò bị hủy hoặc panic trước khi hoàn tất,
@@ -576,10 +582,7 @@ impl ProviderCache {
             |provider, path| async move {
                 crate::agents::probe_cli_at(provider, path.map(std::path::PathBuf::from)).await
             },
-            |path| async move {
-                if p == crate::agents::Provider::Codex { crate::codex::auth(&path).await }
-                else { crate::agents::claude_auth(Some(path)).await }
-            },
+            |path| async move { crate::agents::auth_status(p, &path).await },
         )
         .await
     }
@@ -600,7 +603,7 @@ impl ProviderCache {
         A: FnMut(std::path::PathBuf) -> AFut,
         AFut: std::future::Future<Output = Option<crate::agents::AuthStatus>>,
     {
-        use crate::agents::{CliProbe, Provider};
+        use crate::agents::CliProbe;
 
         let slot = self.slot(p);
         loop {
@@ -618,8 +621,8 @@ impl ProviderCache {
                 };
                 if let Some(mut info) = hit {
                     // Trạng thái đăng nhập không lấy từ cache: người dùng có thể vừa đăng nhập/
-                    // đăng xuất ngoài app. Chỉ chạy `claude auth status`, không chạy lại `agy` (tránh cửa sổ nháy).
-                    if matches!(p, Provider::Claude | Provider::Codex) {
+                    // đăng xuất ngoài app. Chỉ đọc lại với provider đọc được nhẹ, không chạy lại `agy` (tránh cửa sổ nháy).
+                    if p.reads_auth_on_cache_hit() {
                         let auth = check_auth(std::path::PathBuf::from(current_path)).await;
                         info.logged_in = auth.as_ref().map(|a| a.logged_in);
                         info.login_expires_at = auth.and_then(|a| a.expires_at);
@@ -639,13 +642,15 @@ impl ProviderCache {
 
             let action = {
                 let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-                if refresh != ProviderRefresh::AfterLogin
-                    && let Some(ref existing) = guard.in_flight
-                    && existing.path == path
-                {
+                // Supersede chỉ chờ một flight Supersede khác cùng path (hai yêu cầu sát nhau
+                // cùng đến sau đăng nhập); flight thường có thể đã đọc trạng thái cũ.
+                let joinable = guard.in_flight.as_ref().filter(|f| {
+                    f.path == path && (refresh != ProviderRefresh::Supersede || f.supersede)
+                });
+                if let Some(existing) = joinable {
                     Action::Wait(existing.rx.clone())
                 } else {
-                    if refresh == ProviderRefresh::AfterLogin {
+                    if refresh == ProviderRefresh::Supersede {
                         guard.cached = None;
                     }
                     let (tx, rx) = tokio::sync::watch::channel(None);
@@ -653,6 +658,7 @@ impl ProviderCache {
                     guard.in_flight = Some(InFlightEntry {
                         id: flight_id,
                         path: path.clone(),
+                        supersede: refresh == ProviderRefresh::Supersede,
                         rx,
                     });
                     Action::Lead { flight_id, tx }
@@ -740,12 +746,9 @@ struct ProvidersQuery {
     /// `1` bỏ cache và chạy lại các lệnh (nút làm mới).
     #[serde(default)]
     refresh: u8,
-    /// Phiên đăng nhập Antigravity vừa kết thúc. Probe cũ có thể đã đọc trạng thái trước đó.
-    #[serde(default)]
-    after_agy_login: bool,
 }
 
-/// CLI của Claude và Antigravity trên máy: đường dẫn, phiên bản, model gợi ý.
+/// CLI của Claude, Antigravity và Codex trên máy: đường dẫn, phiên bản, model gợi ý.
 async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
     use crate::agents::Provider;
     let refresh = if q.refresh != 0 {
@@ -753,17 +756,22 @@ async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
     } else {
         ProviderRefresh::Cached
     };
-    let agy_refresh = if q.after_agy_login {
-        ProviderRefresh::AfterLogin
-    } else {
-        refresh
-    };
     let (c, a, x) = tokio::join!(
         PROVIDERS_CACHE.provider_info(Provider::Claude, refresh),
-        PROVIDERS_CACHE.provider_info(Provider::Antigravity, agy_refresh),
+        PROVIDERS_CACHE.provider_info(Provider::Antigravity, refresh),
         PROVIDERS_CACHE.provider_info(Provider::Codex, refresh),
     );
     Ok(Json(json!([c, a, x])))
+}
+
+/// Probe lại đúng một provider (`claude`/`antigravity`/`codex`). UI gọi sau khi một phiên đăng
+/// nhập kết thúc, để không phải chạy lại cả ba CLI.
+async fn refresh_provider(Path(provider): Path<String>) -> ApiResult {
+    let p = crate::agents::Provider::parse(&provider)?;
+    let info = PROVIDERS_CACHE
+        .provider_info(p, ProviderRefresh::Supersede)
+        .await;
+    Ok(Json(json!(info)))
 }
 
 async fn roles(State(h): State<Arc<Hub>>) -> ApiResult {
@@ -1439,6 +1447,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_supersede_requests_share_one_probe() {
+        use crate::agents::{CliProbe, Provider};
+        use std::sync::atomic::AtomicUsize;
+
+        let cache = Arc::new(ProviderCache::new());
+        let probes = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let ttl = std::time::Duration::from_secs(60);
+
+        let spawn_req = || {
+            let cache = Arc::clone(&cache);
+            let probes = Arc::clone(&probes);
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            tokio::spawn(async move {
+                cache
+                    .provider_info_with(
+                        Provider::Antigravity,
+                        ProviderRefresh::Supersede,
+                        ttl,
+                        |_| Some("/bin/agy".into()),
+                        move |prov, path| {
+                            let probes = Arc::clone(&probes);
+                            let entered = Arc::clone(&entered);
+                            let release = Arc::clone(&release);
+                            async move {
+                                let n = probes.fetch_add(1, Ordering::SeqCst) + 1;
+                                entered.notify_one();
+                                release.notified().await;
+                                CliProbe::Ready(make_cli_info(
+                                    prov,
+                                    path.as_deref(),
+                                    Some(&format!("v{n}")),
+                                    Some(true),
+                                    None,
+                                ))
+                            }
+                        },
+                        |_| async { None },
+                    )
+                    .await
+            })
+        };
+
+        let h1 = spawn_req();
+        entered.notified().await;
+        let h2 = spawn_req();
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        release.notify_waiters();
+        let (r1, r2) = tokio::join!(h1, h2);
+        assert_eq!(r1.unwrap().version.as_deref(), Some("v1"));
+        assert_eq!(r2.unwrap().version.as_deref(), Some("v1"));
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn agy_probe_after_login_supersedes_in_flight_result() {
         use crate::agents::{CliProbe, Provider};
         use std::time::Duration;
@@ -1478,7 +1545,7 @@ mod tests {
             Duration::from_secs(5),
             cache.provider_info_with(
                 Provider::Antigravity,
-                ProviderRefresh::AfterLogin,
+                ProviderRefresh::Supersede,
                 ttl,
                 find_path,
                 |provider, path| async move {
@@ -1887,6 +1954,31 @@ mod tests {
         .unwrap();
         assert_eq!(refreshed[0]["version"], "2.0.0-b");
         assert_eq!(refreshed[1]["version"], "0.9.0");
+
+        // POST /providers/{provider}/refresh: chỉ probe lại đúng provider đó.
+        let (ok_status, ok_body, bad_status) = tokio::task::spawn_blocking(move || {
+            let client: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into();
+            let mut ok = client
+                .post(&format!("http://{addr}/providers/antigravity/refresh"))
+                .send_json(json!({}))
+                .unwrap();
+            let ok_status = ok.status().as_u16();
+            let ok_body: serde_json::Value = ok.body_mut().read_json().unwrap();
+            let bad = client
+                .post(&format!("http://{addr}/providers/nope/refresh"))
+                .send_json(json!({}))
+                .unwrap();
+            (ok_status, ok_body, bad.status().as_u16())
+        })
+        .await
+        .unwrap();
+        assert_eq!(ok_status, 200);
+        assert_eq!(ok_body["provider"], "antigravity");
+        assert_eq!(ok_body["version"], "0.9.0");
+        assert!((400..500).contains(&bad_status), "provider lạ phải trả 4xx, được {bad_status}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
