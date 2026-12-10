@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "strix"
 path = "src/main.rs"
 
+[features]
+# Chỉ để test tích hợp: mở các hàm dựng dữ liệu thử (vd Hub::add_test_member).
+test-util = []
+
 [dependencies]
 anyhow = "1"
 axum = "0.8"
@@ -46,5 +50,6 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+strix-hub = { path = ".", features = ["test-util"] }
 rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile = "3"

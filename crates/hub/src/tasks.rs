@@ -622,12 +622,6 @@ impl Hub {
             bail!("phát hiện vòng phụ thuộc trong danh sách việc");
         }
 
-        let launched_master: bool = conn.query_row(
-            "SELECT launched_by_hub != 0 FROM members WHERE id = ?1",
-            [m.id],
-            |r| r.get(0),
-        )?;
-
         let tx = conn.unchecked_transaction()?;
         tx.execute("INSERT INTO plans(room_id) VALUES (?1)", [m.room_id])?;
         let plan_id = tx.last_insert_rowid();
@@ -656,16 +650,8 @@ impl Hub {
                 )?;
             }
         }
-        let woken = if !launched_master {
-            dispatch_and_report(&tx, m.room_id)?
-        } else {
-            Vec::new()
-        };
+        // Master do Strix mở: Hub giao việc khi lượt của Master kết thúc.
         tx.commit()?;
-        drop(conn);
-        if !woken.is_empty() {
-            self.wake(&woken);
-        }
         Ok(format!("đã tạo việc {}", summary_parts.join(", ")))
     }
 
@@ -1337,6 +1323,15 @@ impl Hub {
     }
 }
 
+/// Test: giao việc ngay như khi lượt của Master (agent do Strix mở) kết thúc.
+#[cfg(test)]
+impl Hub {
+    pub(crate) fn dispatch_for_test(&self, code: &str) {
+        let room_id = self.room_info(code).unwrap().id;
+        dispatch_and_report(&self.conn(), room_id).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
@@ -1344,7 +1339,7 @@ mod tests {
     use super::*;
     use crate::{
         db,
-        hub::{IDLE_WINDOW_SECS, JoinArgs, NewRoomProvider},
+        hub::NewRoomProvider,
     };
 
     fn hub() -> Hub {
@@ -1560,10 +1555,6 @@ mod tests {
     fn cascade_cancel_and_member_remove_and_label_loss() {
         let h = hub();
         let (code, claude, ck, agy, _) = setup_room(&h);
-        // Cửa sổ để create_tasks giao ngay.
-        h.conn()
-            .execute("UPDATE members SET launched_by_hub = 0 WHERE id = ?1", [claude])
-            .unwrap();
         h.create_tasks(
             &ck,
             &[
@@ -1619,11 +1610,9 @@ mod tests {
     #[test]
     fn turn_status_table_covers_every_outcome() {
         let h = hub();
-        let (code, claude, ck, agy, ak) = setup_room(&h);
-        h.conn()
-            .execute("UPDATE members SET launched_by_hub = 0 WHERE id = ?1", [claude])
-            .unwrap();
+        let (code, _claude, ck, agy, ak) = setup_room(&h);
         h.create_tasks(&ck, &[spec(None, "Design", "Việc 1", None)]).unwrap();
+        h.dispatch_for_test(&code);
         h.read(&ak).unwrap();
 
         // 1. plan-report-only không đụng việc đang mở.
@@ -1720,10 +1709,8 @@ mod tests {
     fn message_grouping_and_asker_wake_follow_section_5() {
         let h = hub();
         let (code, claude, ck, agy, ak) = setup_room(&h);
-        h.conn()
-            .execute("UPDATE members SET launched_by_hub = 0 WHERE id = ?1", [claude])
-            .unwrap();
         h.create_tasks(&ck, &[spec(None, "Design", "Vẽ trang chủ", None)]).unwrap();
+        h.dispatch_for_test(&code);
         h.read(&ck).unwrap();
 
         // Antigravity chạy việc #1.
@@ -1776,66 +1763,10 @@ mod tests {
         assert_eq!(h.messages(&code, ureply - 1).unwrap()[0].task_id, None);
     }
 
-    #[tokio::test]
-    async fn window_session_with_open_task_stays_awake() {
-        let h = hub();
-        let (code, claude, ck, _, _) = setup_room(&h);
-        let dir = tempfile::tempdir().unwrap();
-        let room2 = h
-            .create_labels_room(
-                dir.path().to_str().unwrap(),
-                &[NewRoomProvider {
-                    provider: "claude".into(),
-                    master: true,
-                    label_ids: vec![label_id(&h, "Planning")],
-                    model: None,
-                    effort: None,
-                }],
-            )
-            .unwrap();
-        let wk = h
-            .join(JoinArgs {
-                room: &room2.code,
-                app: "antigravity",
-                label: None,
-                model: None,
-                folder: None,
-                member_key: None,
-            })
-            .unwrap();
-        let wk = wk.split("member_key = ").nth(1).unwrap().lines().next().unwrap().to_string();
-        let wid = h.member(&wk).unwrap().id;
-        h.update_member_labels(wid, &[label_id(&h, "Design")], None, None).unwrap();
-        let master2 = h.members(&room2.code).unwrap().into_iter().find(|m| m.master).unwrap().id;
-        let mk2 = member_key(&h, master2);
-        h.conn().execute("UPDATE members SET launched_by_hub = 0 WHERE id = ?1", [master2]).unwrap();
-        h.read(&mk2).unwrap();
-        h.read(&wk).unwrap();
-
-        h.create_tasks(&mk2, &[spec(None, "Design", "Giữ thức", None)]).unwrap();
-        h.read(&wk).unwrap();
-        h.conn()
-            .execute(
-                "UPDATE members SET idle_since = unixepoch() - ?2, last_seen_at = unixepoch() WHERE id = ?1",
-                params![wid, IDLE_WINDOW_SECS + 60],
-            )
-            .unwrap();
-        let wait_out = h.wait(&wk, 1).await.unwrap();
-        assert!(wait_out.contains("Chưa có tin"), "{wait_out}");
-        let view = h.members(&room2.code).unwrap().into_iter().find(|m| m.id == wid).unwrap();
-        assert!(!view.asleep);
-
-        // Phòng 1 không đụng: giữ biến không bị unused warning.
-        let _ = (code, claude, ck);
-    }
-
     #[test]
     fn reset_interrupted_tasks_requeues_running_and_adds_missing_wake() {
         let h = hub();
-        let (code, claude, ck, agy, ak) = setup_room(&h);
-        h.conn()
-            .execute("UPDATE members SET launched_by_hub = 0 WHERE id = ?1", [claude])
-            .unwrap();
+        let (code, _claude, ck, agy, ak) = setup_room(&h);
         h.create_tasks(
             &ck,
             &[
@@ -1844,13 +1775,14 @@ mod tests {
             ],
         )
         .unwrap();
+        h.dispatch_for_test(&code);
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
         h.read(&ak).unwrap();
         assert!(!h.has_wake(agy).unwrap());
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "running");
 
-        // Đặt lại: việc running của agent Strix mở về queued, tạo tin wake nếu thiếu; window session giữ nguyên.
+        // Đặt lại: việc running của agent Strix mở về queued, tạo tin wake nếu thiếu; việc của phiên khác giữ nguyên.
         let count = h.reset_interrupted_tasks().unwrap();
         assert_eq!(count, 1);
         assert_eq!(h.reset_interrupted_tasks().unwrap(), 0);
@@ -1890,9 +1822,6 @@ mod tests {
         let ak = member_key(&h, agy);
         h.read(&ck).unwrap();
         h.read(&ak).unwrap();
-        h.conn()
-            .execute("UPDATE members SET launched_by_hub = 0 WHERE id = ?1", [claude])
-            .unwrap();
 
         // Hai provider đều có nhãn Code: bỏ trống provider -> ưu tiên không phải Master (Antigravity);
         // chỉ định provider sai nhãn -> lỗi ASK.
@@ -1921,6 +1850,7 @@ mod tests {
             ],
         )
         .unwrap();
+        h.dispatch_for_test(&room.code);
         let plans = h.room_tasks(&room.code).unwrap();
         assert_eq!(plans[0].tasks[1].member_id, agy);
 

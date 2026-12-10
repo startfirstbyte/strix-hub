@@ -26,7 +26,6 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [invite, setInvite] = useState(false);
 
   async function refresh(force = false) {
     setRefreshing(true);
@@ -87,58 +86,43 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
     <div className="scrim" onClick={onClose}>
       <div className="dialog" role="dialog" aria-labelledby="aa" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
         <div className="row"><h2 id="aa">Add agent</h2><button className="btn icon-btn" aria-label="Close" onClick={onClose}>{Icon.x()}</button></div>
-        {!invite ? (
-          <>
-            <div style={grid}>
-              <span className="small muted">Provider</span>
-              <div className="seg" role="group" aria-label="Provider">
-                <button aria-pressed={provider === "claude"} onClick={() => setProvider("claude")}>Claude</button>
-                <button aria-pressed={provider === "codex"} onClick={() => setProvider("codex")}>Codex</button>
-                <button aria-pressed={provider === "antigravity"} onClick={() => setProvider("antigravity")}>Antigravity</button>
-              </div>
-              <label className="small muted" htmlFor="aa-role">Role</label>
-              <select id="aa-role" className="field" style={{ padding: "8px 10px" }} value={role} onChange={(e) => setRole(e.target.value)}>
-                {roles.map((r) => (
-                  <option key={r.id} value={r.name} disabled={hasMaster && isMasterRole(r)}>
-                    {hasMaster && isMasterRole(r) ? `${r.name} (already in this room)` : r.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <ModelEffortControls
-              provider={provider}
-              model={model || null}
-              effort={effort || null}
-              cli={cli}
-              refreshing={refreshing}
-              disabled={busy}
-              labelWidth={80}
-              onRefresh={() => void refresh(true)}
-              onChange={(m, e) => {
-                setModel(m ?? "");
-                setEffort(e ?? "");
-              }}
-            />
-            {missing && <p className="small err" style={{ margin: 0 }}>{provider === "codex" ? "Codex CLI is not installed on this computer." : provider === "claude" ? "Claude Code is not installed on this computer." : "Antigravity CLI (agy) is not installed on this computer."}</p>}
-            {!room.folder && <p className="small err" style={{ margin: 0 }}>This room has no project folder, so agents can't work here.</p>}
-            {error && <p className="small err" style={{ margin: 0 }}>{error}</p>}
-            <div className="row">
-              <button className="btn small" onClick={() => setInvite(true)}>Invite a session instead</button>
-              <span className="grow" />
-              <button className="pri" disabled={busy || !!missing || !room.folder || !role} onClick={() => void add()}>Add</button>
-            </div>
-          </>
-        ) : (
-          <>
-            <p className="small muted" style={{ margin: 0 }}>Open a Claude Code or Antigravity session in the project folder and paste this. The agent joins and waits for a role.</p>
-            <div className="snippet"><pre>{room.invite_text}</pre></div>
-            <div className="row">
-              <button className="btn small" onClick={() => setInvite(false)}>Back</button>
-              <span className="grow" />
-              <button className="pri" onClick={() => void navigator.clipboard.writeText(room.invite_text)}>Copy invite</button>
-            </div>
-          </>
-        )}
+        <div style={grid}>
+          <span className="small muted">Provider</span>
+          <div className="seg" role="group" aria-label="Provider">
+            <button aria-pressed={provider === "claude"} onClick={() => setProvider("claude")}>Claude</button>
+            <button aria-pressed={provider === "codex"} onClick={() => setProvider("codex")}>Codex</button>
+            <button aria-pressed={provider === "antigravity"} onClick={() => setProvider("antigravity")}>Antigravity</button>
+          </div>
+          <label className="small muted" htmlFor="aa-role">Role</label>
+          <select id="aa-role" className="field" style={{ padding: "8px 10px" }} value={role} onChange={(e) => setRole(e.target.value)}>
+            {roles.map((r) => (
+              <option key={r.id} value={r.name} disabled={hasMaster && isMasterRole(r)}>
+                {hasMaster && isMasterRole(r) ? `${r.name} (already in this room)` : r.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <ModelEffortControls
+          provider={provider}
+          model={model || null}
+          effort={effort || null}
+          cli={cli}
+          refreshing={refreshing}
+          disabled={busy}
+          labelWidth={80}
+          onRefresh={() => void refresh(true)}
+          onChange={(m, e) => {
+            setModel(m ?? "");
+            setEffort(e ?? "");
+          }}
+        />
+        {missing && <p className="small err" style={{ margin: 0 }}>{provider === "codex" ? "Codex CLI is not installed on this computer." : provider === "claude" ? "Claude Code is not installed on this computer." : "Antigravity CLI (agy) is not installed on this computer."}</p>}
+        {!room.folder && <p className="small err" style={{ margin: 0 }}>This room has no project folder, so agents can't work here.</p>}
+        {error && <p className="small err" style={{ margin: 0 }}>{error}</p>}
+        <div className="row">
+          <span className="grow" />
+          <button className="pri" disabled={busy || !!missing || !room.folder || !role} onClick={() => void add()}>Add</button>
+        </div>
       </div>
     </div>
   );
