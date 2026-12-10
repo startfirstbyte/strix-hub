@@ -2191,31 +2191,14 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{db, hub::JoinArgs};
+    use crate::db;
 
     fn hub() -> Hub {
         Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
     }
 
     fn join(h: &Hub, code: &str, app: &str, role: &str) -> (String, i64) {
-        let out = h
-            .join(JoinArgs {
-                room: code,
-                app,
-                label: None,
-                model: None,
-                folder: None,
-                member_key: None,
-            })
-            .unwrap();
-        let key = out
-            .split("member_key = ")
-            .nth(1)
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap()
-            .to_string();
+        let key = h.add_test_member(code, app, None).unwrap().1;
         let id = h.member(&key).unwrap().id;
         h.assign_role(id, Some(role)).unwrap();
         h.read(&key).unwrap();

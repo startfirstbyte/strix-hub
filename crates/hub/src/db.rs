@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
@@ -33,6 +33,8 @@ const MIGRATE_14: &str = include_str!("../../../db/migrations/014_remove_secreta
 const MIGRATE_15: &str = include_str!("../../../db/migrations/015_master_role.sql");
 /// Nâng từ v15 lên v16: luồng phân công theo nhãn và công việc (#63).
 const MIGRATE_16: &str = include_str!("../../../db/migrations/016_labels_tasks.sql");
+/// Nâng từ v16 lên v17: bỏ phiên cửa sổ vào phòng bằng link mời, chỉ còn agent do Strix mở.
+const MIGRATE_17: &str = include_str!("../../../db/migrations/017_drop_window_members.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -107,6 +109,12 @@ fn prepare(conn: Connection) -> Result<Connection> {
         if !has_column(&conn, "rooms", "flow")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_16};COMMIT;"))
                 .context("nâng lược đồ lên v16")?;
+        }
+        if version <= 16 {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_17};COMMIT;"))
+                .context("nâng lược đồ lên v17")?;
+            crate::hub::remove_window_members(&conn)
+                .context("cho thành viên cửa sổ cũ rời phòng")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
@@ -677,8 +685,8 @@ mod tests {
                  -- 1: thư ký của Hub; 2: agent thật được gán vai thư ký; 3: Coder.
                  INSERT INTO members(id, room_id, app, label, session_key, role_id, observer, launched_by_hub, status) VALUES
                    (1, 1, 'secretary', 'Thư ký', 'mk_s', 50, 1, 1, 'waiting'),
-                   (2, 1, 'claude_code', 'Claude Code 1', 'mk_a', 50, 1, 0, 'waiting'),
-                   (3, 1, 'claude_code', 'Claude Code 2', 'mk_c', (SELECT id FROM roles WHERE name = 'Coder'), 0, 0, 'waiting');
+                   (2, 1, 'claude_code', 'Claude Code 1', 'mk_a', 50, 1, 1, 'waiting'),
+                   (3, 1, 'claude_code', 'Claude Code 2', 'mk_c', (SELECT id FROM roles WHERE name = 'Coder'), 0, 1, 'waiting');
                  UPDATE rooms SET secretary_member_id = 1 WHERE id = 1;
                  INSERT INTO messages(id, room_id, member_id, kind, to_role_id, body) VALUES
                    (1, 1, 3, 'handoff', 50, 'đề xuất giao việc'),
@@ -920,5 +928,103 @@ mod tests {
         let e2 = events(2);
         assert_eq!(e2.len(), 1, "{e2:?}");
         assert!(e2[0].contains("Bash(rm:*)"));
+    }
+
+    #[test]
+    fn migrates_v16_database_drops_window_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v16.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO rooms(id, code, name, flow) VALUES (1, 'aaa', 'Phòng cũ', 'labels');
+                 INSERT INTO members(id, room_id, app, label, session_key, status, wake_mode, launched_by_hub)
+                   VALUES (1, 1, 'claude_code', 'Claude', 'sk_1', 'waiting', 'listen', 0),
+                          (2, 1, 'codex', 'Codex', 'sk_2', 'waiting', 'resume', 1),
+                          (3, 1, 'antigravity', 'Antigravity', 'sk_3', 'waiting', 'resume', 1);
+                 UPDATE rooms SET writer_member_id = 1, master_member_id = 1 WHERE id = 1;
+                 UPDATE members SET summary_seen_version = 3 WHERE id IN (2, 3);
+                 INSERT INTO plans(id, room_id) VALUES (1, 1);
+                 INSERT INTO tasks(id, plan_id, member_id, label_id, title, status)
+                   VALUES (1, 1, 1, 1, 'việc của cửa sổ', 'todo'),
+                          (2, 1, 2, 1, 'việc phụ thuộc', 'todo');
+                 INSERT INTO task_deps(task_id, depends_on) VALUES (2, 1);
+                 INSERT INTO rooms(id, code, name, flow) VALUES (2, 'bbb', 'Phòng vai', 'roles');
+                 INSERT INTO members(id, room_id, app, label, session_key, status, wake_mode, launched_by_hub)
+                   VALUES (4, 2, 'claude_code', 'Cửa sổ', 'sk_4', 'waiting', 'listen', 0);
+                 UPDATE rooms SET writer_member_id = 4 WHERE id = 2;
+                 INSERT INTO messages(id, room_id, member_id, body) VALUES (1, 1, 1, 'xin chào');
+                 INSERT INTO inbox(member_id, message_id, wake) VALUES (1, 1, 1);
+                 INSERT INTO settings(key, value) VALUES ('replace:rk_abc', '1'), ('khac', 'giu');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 16).unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let status = |id: i64| -> String {
+            conn.query_row("SELECT status FROM members WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(status(1), "removed");
+        assert_eq!(status(2), "waiting");
+        let (writer, master): (Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT writer_member_id, master_member_id FROM rooms WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(writer, None);
+        assert_eq!(master, Some(2));
+        let pending: i64 = conn
+            .query_row("SELECT count(*) FROM inbox WHERE member_id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pending, 0);
+        let settings: Vec<String> = conn
+            .prepare("SELECT key FROM settings WHERE key LIKE 'replace:%' OR key = 'khac'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(settings, ["khac"]);
+
+        let seen: i64 = conn
+            .query_row("SELECT summary_seen_version FROM members WHERE id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seen, -1);
+        let task_status = |id: i64| -> String {
+            conn.query_row("SELECT status FROM tasks WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(task_status(1), "cancelled");
+        assert_eq!(task_status(2), "cancelled");
+        let reported: Option<i64> = conn
+            .query_row("SELECT reported_at FROM plans WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(reported.is_some());
+        let events = |room: i64| -> Vec<String> {
+            conn.prepare("SELECT body FROM messages WHERE room_id = ?1 AND kind = 'event'")
+                .unwrap()
+                .query_map([room], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let e1 = events(1);
+        assert!(e1.iter().any(|e| e == "Claude đã rời phòng."), "{e1:?}");
+        assert!(e1.iter().any(|e| e == "Codex tự động làm Master."), "{e1:?}");
+        // Phòng dùng vai: người ghi là thành viên cửa sổ nên bị bỏ trống và có sự kiện.
+        let writer2: Option<i64> = conn
+            .query_row("SELECT writer_member_id FROM rooms WHERE id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(writer2, None);
+        let e2 = events(2);
+        assert!(e2.iter().any(|e| e == "Cửa sổ đã rời phòng."), "{e2:?}");
+        assert!(e2.iter().any(|e| e.contains("Người ghi duy nhất")), "{e2:?}");
     }
 }

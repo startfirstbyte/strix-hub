@@ -1094,32 +1094,26 @@ impl Hub {
         self.wake_now.lock().expect("wake now").insert(member_id);
     }
 
-    /// Mở lại phiên cũ (#19). Agent Strix mở: dừng lượt đang chạy (nếu có), xoá lỗi đánh
-    /// thức và thời gian chờ thử lại, giữ nguyên id phiên: lượt sau chạy `--resume` (Claude)
-    /// hoặc `--conversation` (Antigravity) nên agent nhớ việc đang làm. Tin chưa giao vẫn
-    /// còn nên agent được đánh thức ngay. Trả về None.
-    /// Agent nối từ cửa sổ: Strix không mở được cửa sổ đó, nên trả lời nhắn để dán vào
-    /// phiên cũ (hoặc một phiên mới) cho nó vào lại phòng với cùng `member_key`, cùng vai.
-    pub fn resume_agent(&self, member_id: i64) -> Result<Option<String>> {
-        let (m, launched, key, code) = {
+    /// Mở lại phiên cũ (#19): dừng lượt đang chạy (nếu có), xoá lỗi đánh thức và thời gian
+    /// chờ thử lại, giữ nguyên id phiên: lượt sau chạy `--resume` (Claude) hoặc
+    /// `--conversation` (Antigravity) nên agent nhớ việc đang làm. Tin chưa giao vẫn còn
+    /// nên agent được đánh thức ngay. Chỉ agent do Strix mở mới mở lại được.
+    pub fn resume_agent(&self, member_id: i64) -> Result<()> {
+        let (m, launched) = {
             let conn = self.conn();
             let m = member_by_id(&conn, member_id)?;
-            let (launched, key, code): (bool, String, String) = conn.query_row(
-                "SELECT mb.launched_by_hub, mb.session_key, r.code
-                 FROM members mb JOIN rooms r ON r.id = mb.room_id WHERE mb.id = ?1",
+            let launched: bool = conn.query_row(
+                "SELECT launched_by_hub FROM members WHERE id = ?1",
                 [member_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| r.get(0),
             )?;
-            (m, launched, key, code)
+            (m, launched)
         };
         if m.status == "removed" {
             bail!("{} đã rời phòng", m.label);
         }
         if !launched {
-            let url = format!("{}/r/{code}", self.base_url);
-            return Ok(Some(format!(
-                "Vào lại phòng Strix với vai cũ: gọi công cụ hub_join với room_url = {url} và member_key = {key}, rồi làm theo hướng dẫn nó trả về."
-            )));
+            bail!("{} không do Strix khởi chạy nên không mở lại được", m.label);
         }
         self.stop_agent(member_id);
         self.mark_resumed(member_id);
@@ -1149,7 +1143,7 @@ impl Hub {
             "INSERT OR IGNORE INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
             params![member_id, msg],
         )?;
-        Ok(None)
+        Ok(())
     }
 }
 
@@ -2738,9 +2732,6 @@ dòng hỏng
         let agy = ms.iter().find(|m| m.label == "Antigravity").unwrap().id;
         let ck = hub.agent_job(claude).unwrap().unwrap().key;
         let ak = hub.agent_job(agy).unwrap().unwrap().key;
-        hub.conn()
-            .execute("UPDATE members SET launched_by_hub = 0 WHERE id = ?1", [claude])
-            .unwrap();
         hub.read(&ck).unwrap();
         hub.read(&ak).unwrap();
         hub.create_tasks(
@@ -2755,6 +2746,7 @@ dòng hỏng
             }],
         )
         .unwrap();
+        hub.dispatch_for_test(&room.code);
 
         let t = hub.turn_start(agy).unwrap();
         hub.begin_task_turn(agy, &t).unwrap();

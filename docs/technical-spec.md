@@ -37,7 +37,7 @@ Hub lắng nghe `127.0.0.1:7777` (đổi bằng `STRIX_PORT`). Nếu cổng đã
 | `crates/hub/src/auth.rs` | token, từ chối request có `Origin` |
 | `crates/hub/src/db.rs` | mở database, migrate, seed vai |
 | `crates/hub/src/agents.rs` | mở agent Claude/Gemini, vòng lặp lượt, cấu hình `agy` |
-| `crates/hub/src/runner.rs` | tìm lệnh `claude`, cấu hình MCP gốc, kiểm tra mất kết nối |
+| `crates/hub/src/runner.rs` | tìm lệnh `claude`, cấu hình MCP gốc, dọn dữ liệu cũ (`cleanup_loop`) |
 | `crates/hub/src/watch.rs` | vòng dò git, PR, canvas |
 | `crates/hub/src/git.rs`, `files.rs`, `text.rs` | đọc git/`gh`; tệp đính kèm và canvas; tách `PR #n`, đếm token |
 | `crates/hub/src/main.rs` | lệnh `strix …` |
@@ -59,9 +59,9 @@ Vai được seed: Architect, Coder, Reviewer, Tester, Designer, Master (nhận 
 
 Streamable HTTP, bản MCP 2026-07-28 (không còn phiên; request cần `_meta` có `protocolVersion`/`clientCapabilities` và header `Mcp-Method`/`Mcp-Name`). Header `Authorization: Bearer <token>` bắt buộc.
 
-Agent được nhận ra bằng `member_key` do `hub_join` trả về; mọi công cụ khác đều cần nó.
+Agent được nhận ra bằng `member_key` do Hub tạo khi mở agent và đưa vào lời nhắc của mỗi lượt (kèm cấu hình MCP riêng cho lượt); mọi công cụ đều cần nó, `member_key` lạ bị báo lỗi rõ. Đã bỏ `hub_join`, `hub_wait` và luồng phiên tự mở bằng link mời (#83).
 
-- `hub_join`, `hub_wait` (tối đa 45 giây), `hub_read`, `hub_post`, `hub_handoff`, `hub_status`, `hub_search`, `hub_attach`, `hub_permission_request`; `hub_permission` chỉ dành cho `--permission-prompt-tool` của Claude Code.
+- `hub_read`, `hub_post`, `hub_handoff`, `hub_status`, `hub_search`, `hub_attach`, `hub_permission_request`; `hub_permission` chỉ dành cho `--permission-prompt-tool` của Claude Code.
 
 Giới hạn: tin tối đa khoảng 1.500 token; 30 lượt gửi/giờ/agent (mặc định); file đính kèm tối đa 25 MB; file canvas tối đa 5 MB. Gói bối cảnh khi vào phòng hoặc được đánh thức nằm trong ngân sách 8.000 token.
 
@@ -77,7 +77,7 @@ Dùng cho giao diện (qua lệnh Tauri `api`, vì Hub từ chối request có `
 | Môi trường | `GET …/env`, `POST …/env/refresh`, `POST …/prs` |
 | Tệp | `GET …/files`, `GET /files/{id}` |
 | Canvas | `GET …/canvas`, `POST …/canvas/comments`, `GET …/canvas/{page}/{file}` |
-| Agent | `POST …/agents`, `GET /providers`, `POST /members/{id}/restart`, `/resume`, `/role`, `/remove`, `/replace` |
+| Agent | `POST …/agents`, `GET /providers`, `POST /members/{id}/restart`, `/resume`, `/role`, `/remove` |
 | Vai | `GET/POST /roles`, `POST /roles/{id}` |
 | Duyệt | `POST /handoffs/{id}` |
 
@@ -100,7 +100,7 @@ Mỗi 10 giây với phòng hoạt động trong 1 giờ qua:
 - PR: `gh` với tài khoản đã đăng nhập; kiểm tra ngay khi thấy nhánh vừa push hoặc PR mới gắn, và mỗi 2 phút. PR gắn vào phòng theo ba cách: mở từ nhánh của phòng, được nhắc trong tin, gắn tay (`strix pr`). Trạng thái đổi (CI lỗi/qua, duyệt, yêu cầu sửa, conflict, merge, đóng) ghi một dòng sự kiện. Không có `gh` thì bỏ qua phần PR. Đường dẫn lệnh: `STRIX_GIT`, `STRIX_GH`.
 - Canvas: dấu vân tay các file trong `.strix/canvas/`; đổi thì tăng số phiên bản canvas của phòng để giao diện tải lại, không ghi thành tin.
 
-Phiên nghe quá 2 phút không gọi Hub bị đánh dấu mất kết nối (ghi sự kiện, tự trở lại khi gọi lại). Phiên cửa sổ nghe hơn 15 phút mà không có việc thì `hub_wait` bảo nó ngừng nghe và nó chuyển sang ngủ, không bị tính là mất kết nối.
+Không còn quét mất kết nối: phiên cửa sổ đã bỏ (#83), vòng nền `cleanup_loop` (`runner.rs`) chỉ dọn dữ liệu cũ.
 
 ## 8. Tệp đính kèm và canvas (`files.rs`)
 
@@ -119,14 +119,14 @@ Phiên nghe quá 2 phút không gọi Hub bị đánh dấu mất kết nối (g
 
 ## 10. CLI `strix`
 
-`serve` (mặc định), `setup`, `room new <việc>`, `rooms`, `say <mã> <nội dung>`, `env <mã> [--refresh]`, `pr <mã> <số|link>`, `files <mã>`, `canvas <mã>`, `replace <id>`, `remove <id>`.
+`serve` (mặc định), `room new <việc>`, `rooms`, `say <mã> <nội dung>`, `env <mã> [--refresh]`, `pr <mã> <số|link>`, `files <mã>`, `canvas <mã>`, `remove <id>`.
 
 ## 11. Giao diện (`src/`)
 
 React 19, TypeScript, Vite, `marked`, font Be Vietnam Pro và JetBrains Mono đóng gói sẵn. Giao diện hỏi Hub mỗi 2 đến 8 giây (`stores/poll.ts`), chưa dùng sự kiện Tauri.
 - `navigator/Nav.tsx`: phòng ghim, gần đây, danh sách dự án.
 - `workspace/`: `Lobby` (tạo phòng), `Room` (header, nút nhánh/PR, canvas bên phải), `Chat`, `Canvas`, `Connections`, `Roles`.
-- `inspector/`: `EnvPopover` (thư mục, nhánh, repo, agent, quyền, thay đổi), `Members`, `AddAgent`, `JoinRole`, `FileViewer`.
+- `inspector/`: `EnvPopover` (thư mục, nhánh, repo, agent, quyền, thay đổi), `Members`, `AddAgent`, `FileViewer`.
 
 ## 12. Build, chạy, kiểm thử
 
@@ -147,7 +147,7 @@ Test dùng CLI giả (claude/agy giả) nên chạy không cần đăng nhập t
 
 ## 13. Trạng thái và việc còn lại
 
-Đã có: Hub, MCP, SQLite, CLI, tệp đính kèm, canvas, git/PR, app Tauri, agent Claude và Gemini do Strix mở, màn Roles và thư viện vai, popup thêm agent, tham gia bằng vai, duyệt quyền, một người ghi file mỗi phòng, Resume phiên cũ, mở phiên mới khi phiên quá lớn, Job Object và canh RAM trên Windows, dọn inbox đã giao sau 14 ngày và yêu cầu quyền sau 90 ngày, ghim phòng, Gần đây và Dự án ở menu trái, nút Run trên canvas.
+Đã có: Hub, MCP, SQLite, CLI, tệp đính kèm, canvas, git/PR, app Tauri, agent Claude và Gemini do Strix mở, màn Roles và thư viện vai, popup thêm agent (thêm agent bằng cách mở nó), duyệt quyền, một người ghi file mỗi phòng, Resume phiên cũ, mở phiên mới khi phiên quá lớn, Job Object và canh RAM trên Windows, dọn inbox đã giao sau 14 ngày và yêu cầu quyền sau 90 ngày, ghim phòng, Gần đây và Dự án ở menu trái, nút Run trên canvas.
 
 Chưa kiểm chứng:
 - Claude và `agy` thật trên Windows mới thử một phần (xem [`decisions.md`](decisions.md)); lượt `agy` dài chưa thử.
