@@ -47,10 +47,20 @@ interface LoginState {
   url: string | null;
   logs: string;
   message: string | null;
+  needsCode: boolean;
   needsInput: boolean;
+  submittingCode: boolean;
 }
 
-const INITIAL_LOGIN: LoginState = { status: "idle", url: null, logs: "", message: null, needsInput: false };
+const INITIAL_LOGIN: LoginState = {
+  status: "idle",
+  url: null,
+  logs: "",
+  message: null,
+  needsCode: false,
+  needsInput: false,
+  submittingCode: false,
+};
 
 export default function Connections() {
   const [info, setInfo] = useState<SetupInfo | null>(null);
@@ -61,6 +71,7 @@ export default function Connections() {
   const [activeProvider, setActiveProvider] = useState<Provider | null>(null);
   const [login, setLogin] = useState<LoginState>(INITIAL_LOGIN);
   const [showTerminal, setShowTerminal] = useState(false);
+  const [codeInput, setCodeInput] = useState("");
   const [termInput, setTermInput] = useState("");
   const logRef = useRef<HTMLPreElement | null>(null);
   const activeRef = useRef<Provider | null>(null);
@@ -106,19 +117,22 @@ export default function Connections() {
       } else if (ev.kind === "url") {
         setLogin((prev) => ({ ...prev, url: ev.url }));
         launchBrowser(ev.url);
+      } else if (ev.kind === "needs_code") {
+        setLogin((prev) => ({ ...prev, needsCode: true, submittingCode: false }));
       } else if (ev.kind === "needs_input") {
         setShowTerminal(true);
-        setLogin((prev) => ({ ...prev, needsInput: true }));
+        setLogin((prev) => ({ ...prev, needsInput: true, submittingCode: false }));
       } else if (ev.kind === "done") {
         activeSessionRef.current = null;
         setLogin((prev) => ({
           ...prev,
           status: ev.success ? "success" : "error",
+          submittingCode: false,
           message: ev.success ? "Signed in successfully." : (ev.message ?? "Sign-in failed."),
         }));
-        // Thành công: làm mới hẳn (phiên bản, model). Lỗi: chỉ cần trạng thái đăng nhập,
-        // `/providers` luôn đọc lại trạng thái này kể cả khi trả kết quả cache.
-        hub.providers(ev.success)
+        // Thành công (hoặc Antigravity vốn chỉ kiểm tra auth khi probe lại): làm mới `/providers`
+        // để cập nhật trạng thái đăng nhập và model mới nhất.
+        hub.providers(ev.success || activeRef.current === "antigravity")
           .then((list) => {
             setClis(list);
             setClisError(null);
@@ -144,6 +158,7 @@ export default function Connections() {
   const startSignIn = (provider: Provider) => {
     setActiveProvider(provider);
     setShowTerminal(false);
+    setCodeInput("");
     setTermInput("");
     setLogin({ ...INITIAL_LOGIN, status: "running" });
     // Id duy nhất, tăng dần, < 2^53; chặn trùng khi bấm nhiều lần trong cùng 1 ms.
@@ -160,15 +175,27 @@ export default function Connections() {
   const cancelSignIn = (provider: Provider) => {
     // Cập nhật UI ngay và bỏ qua Done muộn của phiên cũ.
     activeSessionRef.current = null;
-    setLogin((prev) => ({ ...prev, status: "error", message: "Sign-in cancelled." }));
+    setCodeInput("");
+    setLogin((prev) => ({ ...prev, status: "error", submittingCode: false, message: "Sign-in cancelled." }));
     void hub.cancelLogin(provider)
       .catch(() => {})
-      .then(() => hub.providers())
+      .then(() => hub.providers(provider === "antigravity"))
       .then((list) => {
         setClis(list);
         setClisError(null);
       })
       .catch(() => {});
+  };
+
+  const submitCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = codeInput.trim();
+    if (!activeProvider || !trimmed) return;
+    setLogin((prev) => ({ ...prev, submittingCode: true, message: null }));
+    setCodeInput("");
+    void hub.sendLoginInput(activeProvider, trimmed + "\r").catch((err) => {
+      setLogin((prev) => ({ ...prev, submittingCode: false, message: String(err) }));
+    });
   };
 
   const sendInput = (text: string) => {
@@ -193,15 +220,15 @@ export default function Connections() {
 
   const providerName = (p: Provider) => (p === "codex" ? "Codex CLI" : p === "claude" ? "Claude Code" : "Antigravity CLI");
 
-  /** Trạng thái đăng nhập từ `claude auth status`; `null` khi CLI không cho biết (agy). */
+  /** Trạng thái đăng nhập do CLI trả về, nếu Strix đọc được. */
   const authState = (c: CliInfo): "signed-in" | "expired" | "signed-out" | null => {
     if (c.logged_in == null) return null;
     if (!c.logged_in) return "signed-out";
     const exp = c.login_expires_at ? Date.parse(c.login_expires_at) : NaN;
     return !Number.isNaN(exp) && exp <= Date.now() ? "expired" : "signed-in";
   };
-  const authLabel = (c: CliInfo) => {
-    switch (authState(c)) {
+  const authLabel = (c: CliInfo, auth: ReturnType<typeof authState>) => {
+    switch (auth) {
       case "signed-in": {
         const exp = c.login_expires_at ? new Date(c.login_expires_at) : null;
         return exp && !Number.isNaN(exp.getTime()) ? `Signed in · until ${exp.toLocaleDateString()}` : "Signed in";
@@ -211,7 +238,7 @@ export default function Connections() {
       case "signed-out":
         return "Not signed in";
       default:
-        return null;
+        return "Sign-in status unknown";
     }
   };
 
@@ -238,26 +265,36 @@ export default function Connections() {
             const isThis = activeProvider === c.provider;
             const isRunning = isThis && login.status === "running";
             const isDone = isThis && login.status === "success";
-            const auth = authState(c);
-            const label = c.path ? authLabel(c) : null;
-            const ok = c.path && auth !== "signed-out" && auth !== "expired";
+            const auth = authState(c) ?? (isDone ? "signed-in" : null);
+            const label = c.path ? authLabel(c, auth) : "CLI not found";
+            const statusColor = !c.path || auth === "signed-out" || auth === "expired"
+              ? "var(--err)"
+              : auth === "signed-in" ? "var(--accent)" : "var(--muted)";
+            const metadata = [c.version, c.path].filter(Boolean).join(" · ");
+            const actionLabel = isDone || auth === "signed-in" || auth === "expired" ? "Reconnect" : "Sign in";
             return (
               <li key={c.provider} className="row">
-                <span style={{ width: 8, height: 8, borderRadius: "50%", background: ok ? "var(--accent)" : "var(--err)" }} />
-                <span className="grow"><b>{providerName(c.provider)}</b>{" "}
-                  {label && <span className={`small ${ok ? "muted" : "err"}`}>{label} · </span>}
-                  <span className="small muted">{c.path ? `${c.version ?? ""} ${c.path}` : c.provider === "codex" ? "Not found. Install Codex CLI (npm install -g @openai/codex), then click Sign in." : c.provider === "claude" ? "Not found. Install Claude Code, then click Sign in." : "Not found. Install Antigravity CLI (irm https://antigravity.google/install.ps1 | iex), then click Sign in."}</span>
-                </span>
+                <div className="grow" style={{ display: "grid", gap: 4 }}>
+                  <b>{providerName(c.provider)}</b>
+                  <span className="row small" style={{ color: statusColor }}>
+                    <span aria-hidden="true" style={{ flex: "0 0 8px", height: 8, borderRadius: "50%", background: "currentColor" }} />
+                    {label}
+                  </span>
+                  <span className="small muted" style={{ overflowWrap: "anywhere" }}>
+                    {c.path ? metadata : c.provider === "codex" ? "Install Codex CLI (npm install -g @openai/codex)." : c.provider === "claude" ? "Install Claude Code." : "Install Antigravity CLI (irm https://antigravity.google/install.ps1 | iex)."}
+                  </span>
+                </div>
                 {c.path && (
                   isRunning ? (
                     <button className="btn" onClick={() => cancelSignIn(c.provider)}>Cancel</button>
                   ) : (
                     <button
                       className="btn"
+                      aria-label={actionLabel === "Reconnect" ? `Reconnect ${providerName(c.provider)}` : `Sign in to ${providerName(c.provider)}`}
                       onClick={() => startSignIn(c.provider)}
                       disabled={login.status === "running"}
                     >
-                      {isDone || auth === "signed-in" || auth === "expired" ? "Reconnect" : "Sign in"}
+                      {actionLabel}
                     </button>
                   )
                 )}
@@ -273,11 +310,17 @@ export default function Connections() {
             <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
               <span className="small" role="status">
                 <b>{providerName(activeProvider)}:</b>{" "}
-                {login.status === "running" && (login.url
-                  ? "Browser opened — complete sign-in there."
-                  : login.needsInput
-                    ? "The CLI is waiting for input — answer in the terminal below."
-                    : "Starting sign-in session…")}
+                {login.status === "running" && (login.submittingCode
+                  ? "Completing sign-in…"
+                  : login.needsCode
+                    ? (login.url
+                      ? "Browser opened — sign in, then paste the authorization code or callback URL below."
+                      : "Paste the authorization code or callback URL below.")
+                    : login.url
+                      ? "Browser opened — complete sign-in there."
+                      : login.needsInput
+                        ? "The CLI is waiting for input — answer below."
+                        : "Starting sign-in session…")}
                 {login.status === "running" && login.message && <span className="err"> ({login.message})</span>}
                 {login.status === "success" && <span style={{ color: "var(--accent)" }}>{login.message}</span>}
                 {login.status === "error" && <span className="err">{login.message}</span>}
@@ -289,10 +332,35 @@ export default function Connections() {
                   </button>
                 )}
                 <button className="btn" onClick={() => setShowTerminal((v) => !v)}>
-                  {showTerminal ? "Hide terminal" : "Show terminal"}
+                  {showTerminal ? "Hide details" : "Show details"}
                 </button>
               </div>
             </div>
+
+            {login.status === "running" && login.needsCode && (
+              <form className="row" onSubmit={submitCode}>
+                <input
+                  className="grow"
+                  type="text"
+                  autoFocus
+                  value={codeInput}
+                  disabled={login.submittingCode}
+                  onChange={(e) => setCodeInput(e.target.value)}
+                  placeholder="Paste authorization code or callback URL…"
+                  style={{
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    border: "1px solid var(--line)",
+                    background: "var(--bg)",
+                    color: "var(--ink)",
+                    fontSize: 13,
+                  }}
+                />
+                <button type="submit" className="pri" disabled={!codeInput.trim() || login.submittingCode}>
+                  {login.submittingCode ? "Connecting…" : "Submit"}
+                </button>
+              </form>
+            )}
 
             {showTerminal && (
               <>
@@ -312,7 +380,7 @@ export default function Connections() {
                 >
                   {login.logs || "Waiting for CLI output…"}
                 </pre>
-                {login.status === "running" && (
+                {login.status === "running" && !login.needsCode && (
                   <form className="row" onSubmit={submitInput}>
                     <input
                       className="grow"

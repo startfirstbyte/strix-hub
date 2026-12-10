@@ -1761,6 +1761,7 @@ mod tests {
         assert_eq!(arr[1]["provider"], "antigravity");
         assert_eq!(arr[1]["version"], "0.9.0");
         assert_eq!(arr[1]["models"], json!(["gemini-2.5-pro"]));
+        assert_eq!(arr[1]["logged_in"], true);
 
         // Đổi STRIX_CLAUDE_CMD sang claude_b: không dùng nhầm cache của claude_a.
         // SAFETY: serialized by `ENV_LOCK`.
