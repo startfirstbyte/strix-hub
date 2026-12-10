@@ -854,6 +854,7 @@ impl Hub {
     /// Chỉ dùng cho test: thêm thành viên vào phòng như agent vừa vào (không do Strix mở,
     /// `wake_mode = 'resume'` nên vòng agent không bao giờ mở lượt cho nó).
     /// Trả về (id, member_key).
+    #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
     pub fn add_test_member(
         &self,
@@ -2687,6 +2688,90 @@ fn remove_inner(conn: &Connection, m: &Member) -> Result<Option<String>> {
         }
     }
     Ok(None)
+}
+
+/// Migration v17: cho mọi thành viên cửa sổ cũ (`launched_by_hub = 0`) rời phòng, giống
+/// `Hub::remove_member` nhưng gộp theo phòng để Master mới không bao giờ rơi vào một
+/// thành viên cửa sổ khác. Mỗi phòng một giao dịch.
+pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
+    let rooms: Vec<i64> = conn
+        .prepare(
+            "SELECT DISTINCT room_id FROM members
+             WHERE launched_by_hub = 0 AND status != 'removed' ORDER BY room_id",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for room_id in rooms {
+        let tx = conn.unchecked_transaction()?;
+        let ids: Vec<i64> = tx
+            .prepare(
+                "SELECT id FROM members
+                 WHERE room_id = ?1 AND launched_by_hub = 0 AND status != 'removed' ORDER BY id",
+            )?
+            .query_map([room_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let members: Vec<Member> = ids
+            .iter()
+            .map(|&id| member_by_id(&tx, id))
+            .collect::<Result<_>>()?;
+        // Đánh dấu removed và bỏ tin chưa giao của cả nhóm trước, rồi mới chọn Master mới.
+        for m in &members {
+            tx.execute("UPDATE members SET status = 'removed' WHERE id = ?1", [m.id])?;
+            tx.execute(
+                "DELETE FROM inbox WHERE member_id = ?1 AND delivered_at IS NULL",
+                [m.id],
+            )?;
+        }
+        let (flow, writer, master): (String, Option<i64>, Option<i64>) = tx.query_row(
+            "SELECT flow, writer_member_id, master_member_id FROM rooms WHERE id = ?1",
+            [room_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        for m in &members {
+            insert_event(&tx, room_id, &format!("{} đã rời phòng.", m.label))?;
+        }
+        if writer.is_some_and(|w| ids.contains(&w)) {
+            tx.execute(
+                "UPDATE rooms SET writer_member_id = NULL WHERE id = ?1",
+                [room_id],
+            )?;
+            insert_event(
+                &tx,
+                room_id,
+                "Người ghi duy nhất đã rời phòng; hiện chưa có ai là người ghi.",
+            )?;
+        }
+        if flow == "labels" {
+            if master.is_some_and(|mm| ids.contains(&mm)) {
+                let next: Option<(i64, String)> = tx
+                    .query_row(
+                        "SELECT id, label FROM members
+                         WHERE room_id = ?1 AND status != 'removed' ORDER BY id LIMIT 1",
+                        [room_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                tx.execute(
+                    "UPDATE rooms SET master_member_id = ?2 WHERE id = ?1",
+                    params![room_id, next.as_ref().map(|x| x.0)],
+                )?;
+                if let Some((_, label)) = next {
+                    tx.execute(
+                        "UPDATE members SET summary_seen_version = -1
+                         WHERE room_id = ?1 AND status != 'removed'",
+                        [room_id],
+                    )?;
+                    insert_event(&tx, room_id, &format!("{label} tự động làm Master."))?;
+                }
+            }
+            for m in &members {
+                // Danh sách đánh thức bỏ qua: agent_loop tự đọc hộp thư từ DB.
+                crate::tasks::on_member_removed(&tx, room_id, m.id)?;
+            }
+        }
+        tx.commit()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
