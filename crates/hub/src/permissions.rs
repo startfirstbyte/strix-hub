@@ -1385,6 +1385,9 @@ impl Hub {
     ) -> Result<String> {
         let m = self.member(key)?;
         let command = command.trim();
+        if m.app == "codex" {
+            bail!("Strix chưa chuyển thẻ duyệt quyền sang sandbox Codex. Dừng thao tác bị chặn và báo người dùng; người dùng có thể thực hiện thao tác đó bên ngoài lượt agent.");
+        }
         if command.is_empty() {
             bail!("cần nêu lệnh hoặc đường dẫn cần quyền (tham số command)");
         }

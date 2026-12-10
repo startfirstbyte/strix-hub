@@ -256,6 +256,7 @@ where
     F: Fn(LoginEvent) + Send + Sync + 'static,
 {
     let program = find_cli(provider).with_context(|| match provider {
+        Provider::Codex => "không tìm thấy lệnh codex; hãy cài Codex CLI rồi thử lại",
         Provider::Claude => "không tìm thấy lệnh claude; hãy cài Claude Code rồi thử lại",
         Provider::Antigravity => "không tìm thấy lệnh agy; hãy cài Antigravity CLI rồi thử lại",
     })?;
@@ -311,6 +312,7 @@ where
     for arg in &launch.prefix {
         cmd.arg(arg);
     }
+    if provider == Provider::Codex { cmd.arg("login"); }
     cmd.env("TERM", "xterm-256color");
     // Chạy ở thư mục home để CLI không hỏi "trust" một thư mục dự án ngẫu nhiên.
     if let Some(home) = dirs::home_dir() {
@@ -871,6 +873,7 @@ pub fn extract_oauth_url(text: &str) -> Option<String> {
 
 /// Host (đúng hoặc subdomain) của các dịch vụ đăng nhập đã biết.
 const OAUTH_HOSTS: &[&str] = &[
+    "auth.openai.com",
     "claude.ai",
     "claude.com",
     "console.anthropic.com",

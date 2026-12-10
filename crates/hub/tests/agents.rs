@@ -96,6 +96,7 @@ async fn launched_agents_run_when_woken() {
         AgentEngine {
             claude: Some(claude),
             antigravity: Some(agy),
+            codex: None,
             claude_mcp: claude_mcp(&dir),
             timeout: Duration::from_secs(30),
         },
@@ -208,6 +209,7 @@ async fn failed_turn_reports_and_backs_off() {
         AgentEngine {
             claude: Some(claude),
             antigravity: None,
+            codex: None,
             claude_mcp: claude_mcp(&dir),
             timeout: Duration::from_secs(30),
         },
@@ -278,6 +280,7 @@ async fn antigravity_agents_run_through_agy() {
         AgentEngine {
             claude: None,
             antigravity: Some(agy),
+            codex: None,
             claude_mcp: dir.path().join("mcp.json"),
             timeout: Duration::from_secs(30),
         },

@@ -264,6 +264,29 @@ impl TurnActivity {
     /// Đọc một sự kiện NDJSON của Claude Code (`type`) hoặc agy (`event`).
     pub(crate) fn apply(&mut self, v: &Value) {
         match v["type"].as_str() {
+            Some("item.started" | "item.updated" | "item.completed") => {
+                let item = &v["item"];
+                let Some(id) = item["id"].as_str() else { return };
+                let kind = item["type"].as_str().unwrap_or("");
+                if kind == "todo_list" {
+                    if let Some(items) = item["items"].as_array() {
+                        self.set_steps(items.iter().map(|s| (s["text"].as_str().unwrap_or(""),
+                            if s["completed"] == true { "done" } else { "pending" })));
+                    }
+                    return;
+                }
+                let (tool, description) = match kind {
+                    "command_execution" => ("Shell".to_string(), detail(item)),
+                    "mcp_tool_call" => (tool_name(item["tool"].as_str().unwrap_or("MCP")), detail(&item["arguments"])),
+                    "file_change" => ("Edit".to_string(), item["changes"].as_array().map(|c| c.iter()
+                        .filter_map(|v| v["path"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
+                    "web_search" => ("Web search".to_string(), detail(item)),
+                    _ => return,
+                };
+                if is_plan_tool(&tool) { return; }
+                self.start(id, tool, one_line(&description, MAX_DETAIL_CHARS));
+                if v["type"] == "item.completed" { self.finish(id, None); }
+            }
             Some("assistant") => {
                 for c in content(v, "tool_use") {
                     let (Some(id), Some(name)) = (c["id"].as_str(), c["name"].as_str()) else {
@@ -424,6 +447,20 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn codex_events_show_tools_and_plan_without_agent_messages() {
+        let mut turn = super::TurnActivity::new();
+        turn.apply(&serde_json::json!({"type":"item.started","item":{"id":"1","type":"command_execution","command":"cargo test"}}));
+        assert_eq!(turn.view().current.unwrap().detail, "cargo test");
+        turn.apply(&serde_json::json!({"type":"item.completed","item":{"id":"1","type":"command_execution","command":"cargo test"}}));
+        assert!(turn.view().current.is_none());
+        assert_eq!(turn.snapshot().total_tools, 1);
+        turn.apply(&serde_json::json!({"type":"item.updated","item":{"id":"plan","type":"todo_list","items":[{"text":"Check","completed":true},{"text":"Build","completed":false}]}}));
+        assert_eq!(turn.view().steps[0].status, super::StepStatus::Done);
+        assert_eq!(turn.view().steps[1].status, super::StepStatus::Pending);
+        turn.apply(&serde_json::json!({"type":"item.completed","item":{"id":"reply","type":"agent_message","text":"Done"}}));
+        assert_eq!(turn.snapshot().total_tools, 1);
+    }
     use serde_json::json;
 
     use super::*;

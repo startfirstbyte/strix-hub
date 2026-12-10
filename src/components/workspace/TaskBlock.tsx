@@ -64,6 +64,7 @@ function providerMeta(provider: string, member?: Member): { name: string; colorC
   if (norm === "claude" || norm === "claude_code") {
     return { name: "Claude", colorClass: "c-claude" };
   }
+  if (norm === "codex" || member?.app === "codex") return { name: "Codex", colorClass: "c-codex" };
   if (norm === "antigravity") {
     return { name: "Antigravity", colorClass: "c-agy" };
   }
@@ -108,6 +109,7 @@ function findMentionedTarget(body: string, from: string, members: Member[]): { t
     if (mb) return { target: mb.label, token };
     if (!sameName(token, from)) {
       const lower = token.toLowerCase();
+      if (lower === "codex") return { target: "Codex", token };
       if (lower === "claude") return { target: "Claude", token };
       if (lower === "antigravity") return { target: "Antigravity", token };
     }

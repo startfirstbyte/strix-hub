@@ -118,10 +118,15 @@ enum LineKind {
 /// phần của JSON viết nhiều dòng.
 fn line_kind(line: &[u8]) -> LineKind {
     #[derive(Deserialize)]
+    struct ItemHead {
+        r#type: Option<String>,
+    }
+    #[derive(Deserialize)]
     struct Head {
         r#type: Option<Value>,
         subtype: Option<Value>,
         event: Option<Value>,
+        item: Option<ItemHead>,
         conversation_id: Option<IgnoredAny>,
         status: Option<IgnoredAny>,
     }
@@ -145,7 +150,10 @@ fn line_kind(line: &[u8]) -> LineKind {
         (None, Some(_)) => &head.r#type,
         (None, None) => return LineKind::Other,
     };
-    if is(name, "result") || is(name, "init") || is(&head.subtype, "init") {
+    if is(name, "result") || is(name, "init") || is(&head.subtype, "init")
+        || ["thread.started", "turn.completed", "turn.failed", "error"].iter().any(|n| is(name, n))
+        || (is(name, "item.completed") && head.item.as_ref().is_some_and(|v| v.r#type.as_deref() == Some("agent_message")))
+    {
         LineKind::Pin
     } else {
         LineKind::Drop

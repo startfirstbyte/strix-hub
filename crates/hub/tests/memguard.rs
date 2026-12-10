@@ -68,6 +68,7 @@ async fn agent_turns_wait_for_memory() {
         AgentEngine {
             claude: None,
             antigravity: None,
+            codex: None,
             claude_mcp: dir.path().join("mcp.json"),
             timeout: Duration::from_secs(30),
         },

@@ -191,7 +191,7 @@ export default function Connections() {
     });
   };
 
-  const providerName = (p: Provider) => (p === "claude" ? "Claude Code" : "Antigravity CLI");
+  const providerName = (p: Provider) => (p === "codex" ? "Codex CLI" : p === "claude" ? "Claude Code" : "Antigravity CLI");
 
   /** Trạng thái đăng nhập từ `claude auth status`; `null` khi CLI không cho biết (agy). */
   const authState = (c: CliInfo): "signed-in" | "expired" | "signed-out" | null => {
@@ -232,7 +232,7 @@ export default function Connections() {
             {checkingClis ? "Checking…" : "Check again"}
           </button>
         </div>
-        <p className="small muted">Add agent runs these command-line tools in the project folder, signed in with your own accounts. For Antigravity, Strix adds the strix server to Antigravity's MCP config and allows its tools in Antigravity CLI settings (a .strix-bak copy is kept).</p>
+        <p className="small muted">Add agent runs these command-line tools in the project folder, signed in with your own accounts. Codex uses its CLI login and a sandbox: project writes require the Code label or writer role; Strix approval cards cannot expand its sandbox. For Antigravity, Strix adds the strix server to Antigravity's MCP config and allows its tools in Antigravity CLI settings (a .strix-bak copy is kept).</p>
         <ul className="list">
           {(clis ?? []).map((c) => {
             const isThis = activeProvider === c.provider;
@@ -246,7 +246,7 @@ export default function Connections() {
                 <span style={{ width: 8, height: 8, borderRadius: "50%", background: ok ? "var(--accent)" : "var(--err)" }} />
                 <span className="grow"><b>{providerName(c.provider)}</b>{" "}
                   {label && <span className={`small ${ok ? "muted" : "err"}`}>{label} · </span>}
-                  <span className="small muted">{c.path ? `${c.version ?? ""} ${c.path}` : c.provider === "claude" ? "Not found. Install Claude Code, then click Sign in." : "Not found. Install Antigravity CLI (irm https://antigravity.google/install.ps1 | iex), then click Sign in."}</span>
+                  <span className="small muted">{c.path ? `${c.version ?? ""} ${c.path}` : c.provider === "codex" ? "Not found. Install Codex CLI (npm install -g @openai/codex), then click Sign in." : c.provider === "claude" ? "Not found. Install Claude Code, then click Sign in." : "Not found. Install Antigravity CLI (irm https://antigravity.google/install.ps1 | iex), then click Sign in."}</span>
                 </span>
                 {c.path && (
                   isRunning ? (
@@ -358,6 +358,11 @@ export default function Connections() {
             <Snippet text={info.antigravity_json} />
           </div>
           <p className="small muted">Data and token: <code>{info.data_dir}</code>. Do not share the token.</p>
+          <div>
+            <h2 style={{ fontSize: 18, marginBottom: 8 }}>Invite your own Codex sessions</h2>
+            <p className="small muted">Merge into <code>$CODEX_HOME/config.toml</code> (default: <code>~/.codex/config.toml</code>), then restart Codex. Agents started by Strix connect automatically.</p>
+            <Snippet text={info.codex_toml} />
+          </div>
         </>
       )}
     </section>

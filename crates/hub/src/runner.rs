@@ -62,7 +62,7 @@ pub(crate) fn explain(msg: &str) -> String {
         || lower.contains("not logged in")
     {
         format!(
-            "{msg}. Claude Code đã hết phiên đăng nhập: mở màn Connections, bấm Sign in để đăng nhập lại, rồi nhắn lại."
+            "{msg}. CLI có thể đã hết phiên đăng nhập: mở màn Connections, bấm Sign in để đăng nhập lại, rồi nhắn lại."
         )
     } else {
         msg.to_string()

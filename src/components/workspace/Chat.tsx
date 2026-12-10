@@ -1082,7 +1082,7 @@ export default function Chat(props: {
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => insertAutocompleteMention(m.label)}
                 >
-                  <span className={`pdot ${m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
+                  <span className={`pdot ${m.app === "codex" ? "c-codex" : m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
                   <b>@{m.label}</b>
                   <span className="muted">
                     {m.master ? `Master · ${labelsText}` : labelsText}
@@ -1102,7 +1102,7 @@ export default function Chat(props: {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => insertChipMention(m.label)}
               >
-                <span className={`pdot ${m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
+                <span className={`pdot ${m.app === "codex" ? "c-codex" : m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
                 @{m.label}
               </button>
             ))}

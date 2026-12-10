@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { EFFORTS, type CliInfo, type Provider } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
@@ -41,8 +41,10 @@ export default function ModelEffortControls(props: {
   onChange: (nextModel: string | null, nextEffort: string | null) => void;
   /** Bề rộng cột nhãn (px), để khớp lưới của popup chứa nó. */
   labelWidth?: number;
+  commitModelOnBlur?: boolean;
 }) {
   const selectId = useId();
+  const [modelDraft, setModelDraft] = useState<string | null>(null);
   const cliModels = props.cli?.models ?? [];
   const { order, variants } = modelFamilies(cliModels);
   // Model đang chọn thuộc dòng nào, ở mức nào (chỉ khi là biến thể có trong danh sách).
@@ -77,7 +79,36 @@ export default function ModelEffortControls(props: {
         Model
       </label>
       <div className="row" style={{ gap: 6 }}>
-        <select
+        {props.provider === "codex" ? (
+          <input
+            id={selectId}
+            className="field grow"
+            style={{ padding: "6px 10px" }}
+            placeholder="Default (Codex CLI)"
+            value={modelDraft ?? props.model ?? ""}
+            disabled={props.disabled}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (props.commitModelOnBlur) {
+                setModelDraft(value);
+              } else {
+                props.onChange(value || null, props.effort);
+              }
+            }}
+            onBlur={() => {
+              if (modelDraft === null) return;
+              setModelDraft(null);
+              const model = modelDraft.trim() || null;
+              if (model !== props.model) props.onChange(model, props.effort);
+            }}
+            onKeyDown={(e) => {
+              if (props.commitModelOnBlur && e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                e.currentTarget.blur();
+              }
+            }}
+          />
+        ) : <select
           id={selectId}
           className="field grow"
           style={{ padding: "6px 10px" }}
@@ -92,7 +123,7 @@ export default function ModelEffortControls(props: {
             </option>
           ))}
           {hasCustomModel && <option value={family}>{family}</option>}
-        </select>
+        </select>}
         <button
           type="button"
           className="btn icon-btn"

@@ -511,7 +511,7 @@ impl Drop for InFlightGuard {
 }
 
 pub(crate) struct ProviderCache {
-    slots: [Arc<Mutex<ProviderSlot>>; 2],
+    slots: [Arc<Mutex<ProviderSlot>>; 3],
     next_flight_id: AtomicU64,
 }
 
@@ -540,6 +540,7 @@ impl ProviderCache {
     pub fn new() -> Self {
         Self {
             slots: [
+                Arc::new(Mutex::new(ProviderSlot::default())), 
                 Arc::new(Mutex::new(ProviderSlot::default())),
                 Arc::new(Mutex::new(ProviderSlot::default())),
             ],
@@ -549,6 +550,7 @@ impl ProviderCache {
 
     fn slot(&self, p: crate::agents::Provider) -> &Arc<Mutex<ProviderSlot>> {
         match p {
+            crate::agents::Provider::Codex => &self.slots[2],
             crate::agents::Provider::Claude => &self.slots[0],
             crate::agents::Provider::Antigravity => &self.slots[1],
         }
@@ -567,7 +569,10 @@ impl ProviderCache {
             |provider, path| async move {
                 crate::agents::probe_cli_at(provider, path.map(std::path::PathBuf::from)).await
             },
-            |path| async move { crate::agents::claude_auth(Some(path)).await },
+            |path| async move {
+                if p == crate::agents::Provider::Codex { crate::codex::auth(&path).await }
+                else { crate::agents::claude_auth(Some(path)).await }
+            },
         )
         .await
     }
@@ -607,7 +612,7 @@ impl ProviderCache {
                 if let Some(mut info) = hit {
                     // Trạng thái đăng nhập không lấy từ cache: người dùng có thể vừa đăng nhập/
                     // đăng xuất ngoài app. Chỉ chạy `claude auth status`, không chạy lại `agy` (tránh cửa sổ nháy).
-                    if p == Provider::Claude {
+                    if matches!(p, Provider::Claude | Provider::Codex) {
                         let auth = check_auth(std::path::PathBuf::from(current_path)).await;
                         info.logged_in = auth.as_ref().map(|a| a.logged_in);
                         info.login_expires_at = auth.and_then(|a| a.expires_at);
@@ -730,11 +735,12 @@ struct ProvidersQuery {
 async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
     use crate::agents::Provider;
     let refresh = q.refresh != 0;
-    let (c, a) = tokio::join!(
+    let (c, a, x) = tokio::join!(
         PROVIDERS_CACHE.provider_info(Provider::Claude, refresh),
         PROVIDERS_CACHE.provider_info(Provider::Antigravity, refresh),
+        PROVIDERS_CACHE.provider_info(Provider::Codex, refresh),
     );
-    Ok(Json(json!([c, a])))
+    Ok(Json(json!([c, a, x])))
 }
 
 async fn roles(State(h): State<Arc<Hub>>) -> ApiResult {
@@ -1033,7 +1039,7 @@ mod tests {
                 ttl,
                 |prov| match prov {
                     Provider::Claude => Some("/a/claude".into()),
-                    Provider::Antigravity => None,
+                    Provider::Antigravity | Provider::Codex => None,
                 },
                 move |prov, path| {
                     let claude_n = Arc::clone(&claude_n);
@@ -1050,7 +1056,7 @@ mod tests {
                                     None,
                                 ))
                             }
-                            Provider::Antigravity => {
+                            Provider::Antigravity | Provider::Codex => {
                                 agy_n.fetch_add(1, Ordering::SeqCst);
                                 CliProbe::NotFound(make_cli_info(prov, None, None, None, None))
                             }
@@ -1289,7 +1295,7 @@ mod tests {
                 ttl,
                 |prov| match prov {
                     Provider::Claude => Some("/bin/claude".into()),
-                    Provider::Antigravity => Some("/bin/agy".into()),
+                    Provider::Antigravity | Provider::Codex => Some("/bin/agy".into()),
                 },
                 move |prov, path| {
                     let probes = Arc::clone(&probes);
@@ -1429,7 +1435,7 @@ mod tests {
                         ttl,
                         |prov| match prov {
                             Provider::Claude => Some("/bin/claude".into()),
-                            Provider::Antigravity => Some("/bin/agy".into()),
+                            Provider::Antigravity | Provider::Codex => Some("/bin/agy".into()),
                         },
                         move |prov, path| {
                             let barrier = Arc::clone(&barrier);
@@ -1748,7 +1754,7 @@ mod tests {
         .await
         .unwrap();
         let arr = first.as_array().unwrap();
-        assert_eq!(arr.len(), 2);
+        assert_eq!(arr.len(), 3);
         assert_eq!(arr[0]["provider"], "claude");
         assert_eq!(arr[0]["version"], "1.0.0-a");
         assert_eq!(arr[0]["logged_in"], true);
