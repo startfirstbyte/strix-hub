@@ -434,8 +434,8 @@ impl Hub {
                 "SELECT ml.label_id FROM member_labels ml JOIN labels l ON l.id = ml.label_id
                  WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
             )?;
-            let mut providers = Vec::with_capacity(2);
-            for (provider_name, app) in [("claude", "claude_code"), ("antigravity", "antigravity")] {
+            let mut providers = Vec::with_capacity(3);
+            for (provider_name, app) in [("claude", "claude_code"), ("antigravity", "antigravity"), ("codex", "codex")] {
                 let member: Option<(i64, Option<String>, Option<String>)> = conn
                     .query_row(
                         "SELECT id, model, effort FROM members
@@ -506,6 +506,14 @@ impl Hub {
                     model: None,
                     effort: None,
                 },
+                RoomDefaultProvider {
+                    provider: "codex".to_string(),
+                    enabled: false,
+                    master: false,
+                    label_ids: label_ids_for(&["Code"])?,
+                    model: None,
+                    effort: None,
+                },
             ],
         })
     }
@@ -515,8 +523,8 @@ impl Hub {
         if folder.is_empty() {
             bail!("cần chọn thư mục dự án");
         }
-        if providers.is_empty() || providers.len() > 2 {
-            bail!("cần chọn 1 hoặc 2 provider");
+        if providers.is_empty() || providers.len() > 3 {
+            bail!("cần chọn từ 1 đến 3 provider");
         }
         struct ParsedProvider {
             provider: crate::agents::Provider,
@@ -897,8 +905,8 @@ impl Hub {
             return briefing(&conn, &m);
         }
         let app = a.app.trim();
-        if !matches!(app, "claude_code" | "antigravity") {
-            bail!("app phải là claude_code hoặc antigravity");
+        if !matches!(app, "claude_code" | "antigravity" | "codex") {
+            bail!("app phải là claude_code, antigravity hoặc codex");
         }
         let label = if flow == "labels" {
             let label = provider_display(app).to_string();
@@ -1270,7 +1278,7 @@ impl Hub {
     pub fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
         let m = self.member(key)?;
         if m.flow == "labels" {
-            bail!("phòng này phân công theo nhãn, không dùng hub_handoff; hãy gọi @Claude hoặc @Antigravity");
+            bail!("phòng này phân công theo nhãn, không dùng hub_handoff; hãy gọi @Claude, @Antigravity hoặc @Codex");
         }
         let woken;
         let reply = {
@@ -1449,6 +1457,7 @@ pub(crate) fn random_code(n: usize) -> String {
 
 pub(crate) fn app_display(app: &str) -> &str {
     match app {
+        "codex" => "Codex",
         "claude_code" => "Claude Code",
         "gemini_cli" => "Gemini",
         "antigravity" => "Antigravity",
@@ -1458,6 +1467,7 @@ pub(crate) fn app_display(app: &str) -> &str {
 
 pub(crate) fn provider_display(app: &str) -> &str {
     match app {
+        "codex" => "Codex",
         "claude_code" => "Claude",
         "antigravity" | "gemini_cli" => "Antigravity",
         other => other,
@@ -4194,7 +4204,7 @@ mod tests {
         // Chưa có phòng dùng nhãn nào -> mặc định Claude (Planning, Code; Master) và Antigravity (Design, Design review).
         let d0 = h.room_defaults().unwrap();
         assert!(d0.from_room.is_none());
-        assert_eq!(d0.providers.len(), 2);
+        assert_eq!(d0.providers.len(), 3);
         assert_eq!(d0.providers[0].provider, "claude");
         assert!(d0.providers[0].enabled && d0.providers[0].master);
         assert_eq!(

@@ -1,0 +1,395 @@
+//! Codex CLI adapter. Credentials stay in the CLI's own auth store.
+use crate::agents::{AgentEngine, AgentJob, AuthStatus, SessionSize, command};
+use anyhow::{Context, Result};
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
+pub(crate) fn find_cli() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("STRIX_CODEX_CMD") {
+        return Some(p.into());
+    }
+    let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    if let Some(p) = dirs::data_local_dir() {
+        paths.push(p.join("Programs/OpenAI/Codex/bin"));
+    }
+    if let Some(p) = dirs::data_dir() {
+        paths.push(p.join("npm"));
+    }
+    if let Some(p) = dirs::home_dir() {
+        paths.push(p.join(".local/bin"));
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["codex.exe", "codex.cmd"]
+    } else {
+        &["codex"]
+    };
+    paths
+        .iter()
+        .flat_map(|p| names.iter().map(move |n| p.join(n)))
+        .find(|p| p.is_file())
+}
+
+pub(crate) async fn auth(program: &Path) -> Option<AuthStatus> {
+    let mut cmd = command(program);
+    cmd.args(["login", "status"]).stdin(Stdio::null());
+    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .to_lowercase();
+    let logged_in = if text.contains("not logged in") {
+        false
+    } else if out.status.success() && text.contains("logged in") {
+        true
+    } else {
+        return None;
+    };
+    Some(AuthStatus {
+        logged_in,
+        expires_at: None,
+    })
+}
+
+pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
+    let prog = eng
+        .codex
+        .as_ref()
+        .context("không tìm thấy lệnh codex; cài Codex CLI và đăng nhập")?;
+    let config: Value = serde_json::from_slice(&std::fs::read(&eng.claude_mcp)?)?;
+    let server = &config["mcpServers"]["strix"];
+    let url = server["url"].as_str().context("thiếu URL MCP Strix")?;
+    let token = server["headers"]["Authorization"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .context("thiếu token MCP Strix")?;
+    let mut cmd = command(prog);
+    cmd.arg("exec");
+    if let Some(session) = &job.session {
+        cmd.args(["resume", session]);
+    }
+    cmd.args(["--json", "--skip-git-repo-check"])
+        .args(["-c", "approval_policy=\"never\""])
+        .args([
+            "-c",
+            if job.can_write {
+                "sandbox_mode=\"workspace-write\""
+            } else {
+                "sandbox_mode=\"read-only\""
+            },
+        ])
+        // Override the whole Strix entry so a stale user entry cannot change its transport.
+        .arg("-c")
+        .arg(format!(
+            "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true}}",
+            serde_json::to_string(url)?
+        ))
+        .env("STRIX_MCP_TOKEN", token);
+    if let Some(model) = &job.model {
+        cmd.args(["--model", model]);
+    }
+    if let Some(effort) = &job.effort {
+        cmd.arg("-c").arg(format!(
+            "model_reasoning_effort={}",
+            serde_json::to_string(effort)?
+        ));
+    }
+    cmd.arg("-").current_dir(&job.folder);
+    Ok(cmd)
+}
+
+fn events(stdout: &[u8]) -> impl Iterator<Item = Value> + '_ {
+    stdout
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+}
+
+pub(crate) fn parse_output(
+    ok: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> (Option<String>, Option<String>) {
+    let mut session = None;
+    let mut completed = false;
+    let mut error = None;
+    for event in events(stdout) {
+        match event["type"].as_str() {
+            Some("thread.started") => {
+                session = event["thread_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            }
+            Some("turn.completed") => completed = true,
+            Some("turn.failed" | "error") => {
+                error = Some(
+                    event["error"]["message"]
+                        .as_str()
+                        .or_else(|| event["message"].as_str())
+                        .unwrap_or("Codex không hoàn thành lượt")
+                        .to_owned(),
+                )
+            }
+            _ => {}
+        }
+    }
+    if error.is_none() && (!ok || !completed) {
+        error = Some(
+            String::from_utf8_lossy(stderr)
+                .lines()
+                .find(|s| !s.trim().is_empty())
+                .unwrap_or("Codex kết thúc mà chưa hoàn thành lượt")
+                .chars()
+                .take(300)
+                .collect(),
+        );
+    }
+    (error, session)
+}
+
+pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
+    events(stdout)
+        .filter(|v| v["type"] == "item.completed" && v["item"]["type"] == "agent_message")
+        .filter_map(|v| {
+            v["item"]["text"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
+        .last()
+}
+
+pub(crate) fn session_size(stdout: &[u8]) -> Option<SessionSize> {
+    events(stdout)
+        .filter(|v| v["type"] == "turn.completed")
+        .last()
+        .and_then(|v| {
+            v["usage"]["input_tokens"].as_i64().map(|n| {
+                SessionSize::Exact(
+                    n.saturating_add(v["usage"]["output_tokens"].as_i64().unwrap_or(0)),
+                )
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        agents::Provider,
+        hub::{Hub, NewRoomProvider},
+        runner,
+    };
+    use tokio_util::sync::CancellationToken;
+
+    fn fixture(dir: &Path) -> (Hub, AgentJob, AgentEngine) {
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Codex", Some(dir.to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Codex, "Coder", None, Some("high"))
+            .unwrap();
+        let job = hub.agent_job(id).unwrap().unwrap();
+        let mcp = dir.join("mcp.json");
+        runner::write_mcp_config(&mcp, 7777, "test-token").unwrap();
+        let eng = AgentEngine {
+            claude: None,
+            antigravity: None,
+            codex: Some("codex".into()),
+            claude_mcp: mcp,
+            timeout: Duration::from_secs(20),
+        };
+        (hub, job, eng)
+    }
+
+    #[test]
+    fn commands_resume_exact_thread_and_keep_token_out_of_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_hub, mut job, mut eng) = fixture(dir.path());
+        assert_eq!(job.provider, Provider::Codex);
+        assert!(job.session.is_none());
+        for can_write in [false, true] {
+            job.can_write = can_write;
+            for session in [None, Some("thread-123".to_string())] {
+                job.session = session;
+                job.model = Some("custom-model".into());
+                let cmd = build_command(&job, &eng).unwrap();
+                let args: Vec<_> = cmd
+                    .as_std()
+                    .get_args()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                assert_eq!(args[0], "exec");
+                assert_eq!(args.last().unwrap(), "-");
+                assert_eq!(args.contains(&"resume".into()), job.session.is_some());
+                if job.session.is_some() {
+                    assert_eq!(&args[1..3], ["resume", "thread-123"]);
+                }
+                let sandbox = if can_write {
+                    "workspace-write"
+                } else {
+                    "read-only"
+                };
+                assert!(args.contains(&format!("sandbox_mode=\"{sandbox}\"")));
+                assert!(args.contains(&"model_reasoning_effort=\"high\"".into()));
+                assert!(args.windows(2).any(|w| w == ["--model", "custom-model"]));
+                assert!(!args.join(" ").contains("test-token"));
+                assert!(!args.iter().any(|a| a.contains("dangerously")));
+                assert!(cmd.as_std().get_envs().any(|(k, v)| k == "STRIX_MCP_TOKEN"
+                    && v == Some(std::ffi::OsStr::new("test-token"))));
+                assert_eq!(cmd.as_std().get_current_dir(), Some(dir.path()));
+            }
+        }
+        eng.codex = None;
+        assert!(build_command(&job, &eng).is_err());
+        assert!(
+            crate::agents::normalize_provider_opts(Provider::Codex, None, Some("max")).is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn fake_cli_turn_preserves_reply_session_and_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, job, mut eng) = fixture(dir.path());
+        let output = concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"thread-123\"}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"shell\",\"type\":\"command_execution\",\"command\":\"echo ok\"}}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"reply\",\"type\":\"agent_message\",\"text\":\"Done\"}}\n",
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":120,\"output_tokens\":5}}\n",
+        );
+        std::fs::write(dir.path().join("events.jsonl"), output).unwrap();
+        #[cfg(windows)]
+        let cli = {
+            let cli = dir.path().join("fake-codex.cmd");
+            std::fs::write(&cli, "@echo off\r\nif not \"%STRIX_MCP_TOKEN%\"==\"test-token\" exit /b 9\r\nif \"%2\"==\"resume\" (\r\n if not \"%3\"==\"thread-123\" exit /b 8\r\n echo resumed>\"%~dp0resumed\"\r\n)\r\ntype \"%~dp0events.jsonl\"\r\n").unwrap();
+            cli
+        };
+        #[cfg(unix)]
+        let cli = {
+            use std::os::unix::fs::PermissionsExt;
+            let cli = dir.path().join("fake-codex");
+            std::fs::write(&cli, "#!/bin/sh\n[ \"$STRIX_MCP_TOKEN\" = test-token ] || exit 9\nif [ \"$2\" = resume ]; then\n[ \"$3\" = thread-123 ] || exit 8\ntouch resumed\nfi\ncat events.jsonl\n").unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            cli
+        };
+        eng.codex = Some(cli);
+        for _ in 0..2 {
+            let next = hub.agent_job(job.member_id).unwrap().unwrap();
+            let reply = crate::agents::run_agent_turn(&hub, &eng, &next, CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(reply.as_deref(), Some("Done"));
+            assert_eq!(
+                hub.agent_job(job.member_id)
+                    .unwrap()
+                    .unwrap()
+                    .session
+                    .as_deref(),
+                Some("thread-123")
+            );
+        }
+        assert!(dir.path().join("resumed").exists());
+        hub.restart_agent(job.member_id).unwrap();
+        assert!(
+            hub.agent_job(job.member_id)
+                .unwrap()
+                .unwrap()
+                .session
+                .is_none()
+        );
+        std::fs::write(dir.path().join("events.jsonl"), "{\"type\":\"thread.started\",\"thread_id\":\"failed-thread\"}\n{\"type\":\"turn.failed\",\"error\":{\"message\":\"quota exceeded\"}}\n").unwrap();
+        let next = hub.agent_job(job.member_id).unwrap().unwrap();
+        let err = crate::agents::run_agent_turn(&hub, &eng, &next, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("quota exceeded"));
+        assert_eq!(
+            hub.agent_job(job.member_id)
+                .unwrap()
+                .unwrap()
+                .session
+                .as_deref(),
+            Some("failed-thread")
+        );
+    }
+
+    #[test]
+    fn codex_can_be_master_in_a_three_provider_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, _, _) = fixture(dir.path());
+        let providers: Vec<_> = ["claude", "antigravity", "codex"]
+            .iter()
+            .map(|p| NewRoomProvider {
+                provider: p.to_string(),
+                master: *p == "codex",
+                label_ids: vec![],
+                model: None,
+                effort: None,
+            })
+            .collect();
+        let room = hub
+            .create_labels_room(dir.path().to_str().unwrap(), &providers)
+            .unwrap();
+        let members = hub.members(&room.code).unwrap();
+        assert_eq!(members.len(), 3);
+        let codex = members.iter().find(|m| m.app == "codex").unwrap();
+        let job = hub.agent_job(codex.id).unwrap().unwrap();
+        assert!(job.is_master);
+        assert!(!job.can_write);
+        assert_eq!(job.label, "Codex");
+        assert!(
+            hub.request_permission(&job.key, "Bash", "git status", None)
+                .unwrap_err()
+                .to_string()
+                .contains("sandbox Codex")
+        );
+        assert!(hub.permission_requests(&room.code).unwrap().is_empty());
+        assert!(
+            hub.launch_labels_agent(&room.code, Provider::Codex, &[], None, None)
+                .is_err()
+        );
+        hub.post_user(&room.code, "@Codex check this").unwrap();
+        assert!(hub.agents_with_work().unwrap().contains(&codex.id));
+    }
+    #[test]
+    fn parses_success_failure_and_truncated_streams() {
+        let stream = b"{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Done\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":120,\"output_tokens\":5}}\n";
+        assert_eq!(
+            parse_output(true, stream, b""),
+            (None, Some("thread-1".into()))
+        );
+        assert_eq!(final_reply(stream).as_deref(), Some("Done"));
+        assert_eq!(session_size(stream), Some(SessionSize::Exact(125)));
+        assert!(parse_output(false, stream, b"exit failed").0.is_some());
+        assert!(
+            parse_output(true, b"{\"type\":\"turn.started\"}\n{", b"")
+                .0
+                .is_some()
+        );
+        assert_eq!(
+            parse_output(
+                true,
+                b"{\"type\":\"turn.failed\",\"error\":{\"message\":\"quota\"}}",
+                b""
+            )
+            .0
+            .as_deref(),
+            Some("quota")
+        );
+    }
+}

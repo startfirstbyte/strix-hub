@@ -104,7 +104,7 @@ export interface MemoryPause {
   resume_percent: number;
 }
 
-export type Provider = "claude" | "antigravity";
+export type Provider = "claude" | "antigravity" | "codex";
 
 export type LoginEvent =
   | { kind: "output"; provider: Provider; session: number; text: string }
@@ -145,6 +145,12 @@ export interface Role {
 export const isMasterRole = (r: Role) => r.template === "master";
 
 export const EFFORTS: Record<Provider, { id: string; label: string }[]> = {
+  codex: [
+    { id: "low", label: "Low" },
+    { id: "medium", label: "Med" },
+    { id: "high", label: "High" },
+    { id: "xhigh", label: "XHigh" },
+  ],
   claude: [
     { id: "low", label: "Low" },
     { id: "medium", label: "Med" },
@@ -350,6 +356,7 @@ export interface SetupInfo {
   claude_command: string;
   antigravity_command: string;
   antigravity_json: string;
+  codex_toml: string;
   data_dir: string;
 }
 

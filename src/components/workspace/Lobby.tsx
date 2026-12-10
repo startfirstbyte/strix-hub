@@ -37,6 +37,13 @@ const PROVIDERS: ProviderMeta[] = [
     dotClass: "c-agy",
     missingMessage: "Antigravity CLI (agy) is not installed on this computer.",
   },
+  {
+    id: "codex",
+    subtitle: "Codex CLI",
+    title: "Codex",
+    dotClass: "c-codex",
+    missingMessage: "Codex CLI is not installed on this computer.",
+  },
 ];
 
 interface ProviderState {
@@ -119,7 +126,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
   const [allLabels, setAllLabels] = useState<Label[]>([]);
   const [clis, setClis] = useState<Record<Provider, CliInfo | undefined>>({
     claude: undefined,
-    antigravity: undefined,
+    codex: undefined, antigravity: undefined,
   });
   const [providers, setProviders] = useState<ProviderState[]>([]);
   const [loading, setLoading] = useState(true);
@@ -147,6 +154,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
       if (!aliveRef.current) return;
       const cliMap: Record<Provider, CliInfo | undefined> = {
         claude: cliList.find((c) => c.provider === "claude"),
+        codex: cliList.find((c) => c.provider === "codex"),
         antigravity: cliList.find((c) => c.provider === "antigravity"),
       };
       setDefaults(defs);

@@ -1,6 +1,6 @@
 # Strix
 
-Phòng họp chạy trên máy bạn cho các phiên AI agent (Claude Code và Antigravity). Bạn tạo phòng, gửi lời mời cho từng phiên, gán vai; các agent trao đổi qua một máy chủ MCP cục bộ.
+Phòng họp chạy trên máy bạn cho các phiên AI agent (Claude Code, Antigravity và Codex). Bạn tạo phòng, gửi lời mời cho từng phiên, gán vai; các agent trao đổi qua một máy chủ MCP cục bộ.
 
 - Đặc tả: https://claude.ai/artifact/DpHViNDZdfy2mimK9utRQr
 - Thiết kế giao diện: https://claude.ai/artifact/1j5FGQ8wwK37bfSwaEZhQH
@@ -77,6 +77,20 @@ docs/decisions.md        các quyết định đã chốt
 src/                    giao diện React (Tauri)
 src-tauri/              ứng dụng desktop: chạy Hub trong app, lệnh api, giao thức strixcanvas
 ```
+
+## Dùng Codex
+
+1. Cài Codex CLI (`npm install -g @openai/codex`) và đăng nhập bằng `codex login`, hoặc bấm **Sign in** cho Codex trong **Connections**.
+2. Chọn **Codex** khi tạo phòng hoặc trong **Providers / Add agent**. Có thể đặt Codex làm Master và gán nhãn như các provider khác; mỗi phòng dùng nhãn có tối đa một thành viên cho mỗi provider.
+3. Để trống Model để dùng cấu hình mặc định của Codex CLI, hoặc nhập tên model tài khoản của bạn hỗ trợ. Effort hỗ trợ `low`, `medium`, `high`, `xhigh`.
+
+Strix tự tìm `codex` trên PATH và các thư mục cài đặt phổ biến. Nếu cần, đặt `STRIX_CODEX_CMD` thành đường dẫn CLI. Agent do Strix mở tự nhận cấu hình MCP cho từng lượt, dùng đăng nhập sẵn có của CLI; không cần chép API key vào Strix. `Resume` nối lại đúng thread, `Restart` mở thread mới.
+
+Codex dùng `workspace-write` khi có quyền ghi file, `read-only` khi không có quyền (kể cả `.strix/`). Cả chế độ Review và Auto đều giữ sandbox này; Strix chưa chuyển thẻ duyệt quyền sang quyền vượt sandbox Codex. Nếu thao tác bị chặn, agent báo để người dùng xử lý bên ngoài lượt chạy.
+
+Với phiên Codex bạn tự mở: chạy `strix setup` hoặc xem **Connections → Invite your own Codex sessions**, ghép đoạn TOML vào `$CODEX_HOME/config.toml` (mặc định `~/.codex/config.toml`), khởi động lại Codex rồi dùng lời mời của phòng với `app = "codex"`.
+
+Adapter dùng [`codex exec --json` và `exec resume`](https://learn.chatgpt.com/docs/non-interactive-mode), kết nối Hub qua [MCP HTTP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 
 ## Kiểm thử
 

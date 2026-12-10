@@ -9,9 +9,9 @@ const MODELS_KEY = "strix.models.v2";
 function cachedModels(): Record<Provider, CliInfo | undefined> {
   try {
     const raw = JSON.parse(localStorage.getItem(MODELS_KEY) ?? "{}") as Partial<Record<Provider, CliInfo>>;
-    return { claude: raw?.claude, antigravity: raw?.antigravity };
+    return { claude: raw?.claude, codex: raw?.codex, antigravity: raw?.antigravity };
   } catch {
-    return { claude: undefined, antigravity: undefined };
+    return { claude: undefined, codex: undefined, antigravity: undefined };
   }
 }
 
@@ -34,6 +34,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
       const list = await hub.providers(force);
       const next: Record<Provider, CliInfo | undefined> = {
         claude: list.find((c) => c.provider === "claude"),
+        codex: list.find((c) => c.provider === "codex"),
         antigravity: list.find((c) => c.provider === "antigravity"),
       };
       setClis(next);
@@ -59,7 +60,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
   const models = cli?.models ?? [];
   useEffect(() => {
     const first = models[0] ?? "";
-    setModel(first);
+    setModel(provider === "codex" && first === "default" ? "" : first);
     // Model đã mang mức effort trong tên (agy: `...-high`) thì không gửi effort riêng.
     setEffort(/-(low|medium|high|xhigh|max)$/.test(first) ? "" : "high");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -92,6 +93,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
               <span className="small muted">Provider</span>
               <div className="seg" role="group" aria-label="Provider">
                 <button aria-pressed={provider === "claude"} onClick={() => setProvider("claude")}>Claude</button>
+                <button aria-pressed={provider === "codex"} onClick={() => setProvider("codex")}>Codex</button>
                 <button aria-pressed={provider === "antigravity"} onClick={() => setProvider("antigravity")}>Antigravity</button>
               </div>
               <label className="small muted" htmlFor="aa-role">Role</label>
@@ -117,7 +119,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
                 setEffort(e ?? "");
               }}
             />
-            {missing && <p className="small err" style={{ margin: 0 }}>{provider === "claude" ? "Claude Code is not installed on this computer." : "Antigravity CLI (agy) is not installed on this computer."}</p>}
+            {missing && <p className="small err" style={{ margin: 0 }}>{provider === "codex" ? "Codex CLI is not installed on this computer." : provider === "claude" ? "Claude Code is not installed on this computer." : "Antigravity CLI (agy) is not installed on this computer."}</p>}
             {!room.folder && <p className="small err" style={{ margin: 0 }}>This room has no project folder, so agents can't work here.</p>}
             {error && <p className="small err" style={{ margin: 0 }}>{error}</p>}
             <div className="row">

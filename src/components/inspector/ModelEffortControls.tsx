@@ -77,7 +77,17 @@ export default function ModelEffortControls(props: {
         Model
       </label>
       <div className="row" style={{ gap: 6 }}>
-        <select
+        {props.provider === "codex" ? (
+          <input
+            id={selectId}
+            className="field grow"
+            style={{ padding: "6px 10px" }}
+            placeholder="Default (Codex CLI)"
+            value={props.model ?? ""}
+            disabled={props.disabled}
+            onChange={(e) => props.onChange(e.target.value || null, props.effort)}
+          />
+        ) : <select
           id={selectId}
           className="field grow"
           style={{ padding: "6px 10px" }}
@@ -92,7 +102,7 @@ export default function ModelEffortControls(props: {
             </option>
           ))}
           {hasCustomModel && <option value={family}>{family}</option>}
-        </select>
+        </select>}
         <button
           type="button"
           className="btn icon-btn"

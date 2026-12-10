@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
 
   strix serve                       chạy Hub (mặc định khi không có lệnh)
-  strix setup                       in cách nối Claude Code và Antigravity với Hub
+  strix setup                       in cách nối Claude Code, Antigravity và Codex với Hub
   strix room new [<việc cần làm>] [--team] [--folder ...] [--name ...] [--auto]
   strix rooms                       danh sách phòng đang mở
   strix show <mã>                   thành viên, nhãn/vai và đề xuất giao việc
@@ -467,6 +467,7 @@ fn setup() -> Result<()> {
     let token = auth::load_or_create_token(&dir)?;
     let s = strix::connect_snippets(&token, port());
     println!("Claude Code, chạy một lần:\n  {}\n", s.claude_command);
+    println!("Codex: thêm vào $CODEX_HOME/config.toml (mặc định ~/.codex/config.toml):\n{}", s.codex_toml);
     println!(
         "Antigravity CLI, chạy một lần:\n  {}\n",
         s.antigravity_command
