@@ -109,7 +109,7 @@ export type Provider = "claude" | "antigravity" | "codex";
 export type LoginEvent =
   | { kind: "output"; provider: Provider; session: number; text: string }
   | { kind: "url"; provider: Provider; session: number; url: string }
-  | { kind: "needs_code"; provider: Provider; session: number }
+  | { kind: "needs_code"; provider: Provider; session: number; optional: boolean }
   | { kind: "needs_input"; provider: Provider; session: number }
   | { kind: "done"; provider: Provider; session: number; success: boolean; message: string | null };
 
@@ -430,10 +430,9 @@ export const hub = {
     invoke<void>("send_login_input", { provider, input }),
   /** Huỷ phiên đăng nhập PTY đang chạy. */
   cancelLogin: (provider: Provider) => invoke<void>("cancel_login", { provider }),
-  providers: (refresh: boolean | "after-agy-login" = false) => {
-    const query = refresh === "after-agy-login" ? "?after_agy_login=true" : refresh ? "?refresh=1" : "";
-    return call<CliInfo[]>("GET", `/providers${query}`);
-  },
+  providers: (refresh = false) => call<CliInfo[]>("GET", `/providers${refresh ? "?refresh=1" : ""}`),
+  /** Probe lại đúng một provider (không dùng lại probe đang chạy). */
+  refreshProvider: (provider: Provider) => call<CliInfo>("POST", `/providers/${enc(provider)}/refresh`),
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),

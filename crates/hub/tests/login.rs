@@ -401,8 +401,11 @@ exit 0"#
             .expect("thiếu Url hoặc NeedsCode");
         match rx.recv_timeout(left).expect("thiếu Url hoặc NeedsCode") {
             LoginEvent::Url { url: u, .. } if u == url => got_url = true,
-            LoginEvent::NeedsCode { provider, .. } => {
+            LoginEvent::NeedsCode {
+                provider, optional, ..
+            } => {
                 assert_eq!(provider, Provider::Antigravity);
+                assert!(!optional, "agy bắt buộc dán mã");
                 got_code = true;
             }
             LoginEvent::NeedsInput { .. } => {
@@ -484,5 +487,47 @@ exit 0"#
             .all(|e| !matches!(e, LoginEvent::NeedsCode { .. } | LoginEvent::NeedsInput { .. })),
         "Codex không cần NeedsCode hay NeedsInput: {evs:?}"
     );
+    assert_eq!(done_of(&evs), (true, None));
+}
+
+#[test]
+fn antigravity_reprompt_after_bad_code_emits_needs_code_again() {
+    let url = "https://accounts.google.com/o/oauth2/auth?client_id=123&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s4";
+    let body = format!(
+        r#"prompt() {{
+  printf '%s\n\n  %s\n\n%s\n' \
+    'Open this link in a browser to log in with Google:' \
+    '{url}' \
+    'Then paste the authorization code, or the full URL of the page you land on, and press Enter:'
+}}
+prompt
+IFS= read -r code
+code=$(printf '%s' "$code" | tr -d '\r')
+[ "$code" = "good-code" ] && exit 0
+echo "Invalid code, try again."
+prompt
+IFS= read -r code
+code=$(printf '%s' "$code" | tr -d '\r')
+[ "$code" = "good-code" ] || exit 8
+exit 0"#
+    );
+    let (_d, session, rx) = start(Provider::Antigravity, &body, opts());
+
+    let wait_needs_code = |what: &str| loop {
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| panic!("{what}")) {
+            LoginEvent::NeedsCode { optional, .. } => {
+                assert!(!optional);
+                break;
+            }
+            LoginEvent::NeedsInput { .. } => panic!("không được phát NeedsInput"),
+            LoginEvent::Done { .. } => panic!("Done sớm: {what}"),
+            _ => {}
+        }
+    };
+    wait_needs_code("thiếu NeedsCode lần 1");
+    session.send_input("bad-code\r").unwrap();
+    wait_needs_code("thiếu NeedsCode lần 2 sau khi CLI hỏi lại");
+    session.send_input("good-code\r").unwrap();
+    let evs = collect_until_done(&rx, Duration::from_secs(5));
     assert_eq!(done_of(&evs), (true, None));
 }
