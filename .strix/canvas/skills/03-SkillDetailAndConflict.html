@@ -286,7 +286,7 @@ button,input{font:inherit;color:inherit}
           </div>
           <div>
             <h2 id="conflict-title">Existing skill folder not managed by Strix</h2>
-            <p id="conflict-desc"><code class="mono">~/.claude/skills/deploy-runbook</code> already exists without <code class="mono">.strix-managed.json</code>. Strix never overwrites unmanaged skills without your confirmation.</p>
+            <p id="conflict-desc"><code class="mono">~/.claude/skills/deploy-runbook</code> already exists without <code class="mono">.strix-managed.json</code>. Install the Strix copy under a new name or skip this provider.</p>
           </div>
         </header>
 
@@ -305,21 +305,20 @@ button,input{font:inherit;color:inherit}
 <span class="dl dl-add">+ 1. Confirm target URL, run scripts/healthcheck.sh, verify rollback tag.</span></pre>
           </div>
 
-          <!-- 3 Options: Replace / Keep both / Skip -->
           <div class="choices" role="radiogroup" aria-label="Conflict resolution">
-            <label class="choice selected" id="opt-replace" onclick="pickOpt('replace')">
-              <input type="radio" name="res" checked>
+            <label class="choice hidden" id="opt-replace" onclick="pickOpt('replace')">
+              <input type="radio" name="res" disabled>
               <div class="choice-body">
                 <div class="choice-top">
-                  <strong>Replace existing folder</strong>
+                  <strong>Replace modified Strix copy</strong>
                   <span class="api-tag mono">force: true</span>
                 </div>
-                <p>Atomically overwrite <code class="mono">~/.claude/skills/deploy-runbook</code> with the Strix library copy and write <code class="mono">.strix-managed.json</code>.</p>
+                <p>Restore the managed folder from the Strix library and update <code class="mono">.strix-managed.json</code>. This replaces the local edits.</p>
               </div>
             </label>
 
-            <label class="choice" id="opt-keep" onclick="pickOpt('keep')">
-              <input type="radio" name="res">
+            <label class="choice selected" id="opt-keep" onclick="pickOpt('keep')">
+              <input type="radio" name="res" checked>
               <div class="choice-body">
                 <div class="choice-top">
                   <strong>Keep both (rename Strix skill)</strong>
@@ -340,7 +339,7 @@ button,input{font:inherit;color:inherit}
                   <strong>Skip for Claude Code</strong>
                   <span class="api-tag mono">no changes</span>
                 </div>
-                <p>Keep the unmanaged folder as-is and leave the Claude toggle off. Antigravity stays enabled.</p>
+                <p>Keep the existing folder as-is. Antigravity stays enabled.</p>
               </div>
             </label>
           </div>
@@ -350,7 +349,7 @@ button,input{font:inherit;color:inherit}
           <span style="font-size:12px;color:var(--muted)">Atomic write: <code class="mono">&lt;dest&gt;.tmp-&lt;rand&gt; → rename</code></span>
           <div style="display:flex;gap:8px">
             <button type="button" class="btn">Cancel</button>
-            <button type="button" class="pri" id="btn-apply">Replace &amp; enable Claude</button>
+            <button type="button" class="pri" id="btn-apply">Install as renamed copy</button>
           </div>
         </footer>
       </div>
@@ -465,7 +464,7 @@ button,input{font:inherit;color:inherit}
             <span class="hist-dot err"></span>
             <div>
               <strong>Claude Code install paused — conflict</strong>
-              <div style="color:var(--ink-2)">Target folder exists without <code class="mono">.strix-managed.json</code>. Waiting for Replace / Keep both / Skip.</div>
+              <div style="color:var(--ink-2)">Target folder exists without <code class="mono">.strix-managed.json</code>. Waiting for Keep both / Skip.</div>
               <div class="hist-time">2026-12-09 16:41 · PUT /api/skills/deploy-runbook/install</div>
             </div>
           </li>
@@ -505,6 +504,8 @@ function setInspTab(tab){
   });
 }
 function pickOpt(opt){
+  const selected = document.querySelector('#opt-'+opt+' input');
+  if(selected.disabled) return;
   ['replace','keep','skip'].forEach(k=>{
     const el = document.getElementById('opt-'+k);
     el.classList.toggle('selected', k===opt);
@@ -522,10 +523,14 @@ function setScenario(sc){
   const title = document.getElementById('conflict-title');
   const desc = document.getElementById('conflict-desc');
   const dtitle = document.getElementById('diff-title');
+  const replace = document.getElementById('opt-replace');
+  replace.classList.toggle('hidden', sc==='conflict');
+  replace.querySelector('input').disabled = sc==='conflict';
+  pickOpt('keep');
   if(sc==='conflict'){
     icon.className = 'dlg-icon err';
     title.textContent = 'Existing skill folder not managed by Strix';
-    desc.innerHTML = '<code class="mono">~/.claude/skills/deploy-runbook</code> already exists without <code class="mono">.strix-managed.json</code>. Strix never overwrites unmanaged skills without your confirmation.';
+    desc.innerHTML = '<code class="mono">~/.claude/skills/deploy-runbook</code> already exists without <code class="mono">.strix-managed.json</code>. Install the Strix copy under a new name or skip this provider.';
     dtitle.textContent = 'SKILL.md · existing (Claude) vs. Strix library (sha:1b6d44)';
   } else {
     icon.className = 'dlg-icon warn';

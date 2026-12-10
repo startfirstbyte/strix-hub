@@ -490,6 +490,13 @@ struct ProviderSlot {
     in_flight: Option<InFlightEntry>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProviderRefresh {
+    Cached,
+    Refresh,
+    AfterLogin,
+}
+
 /// Dọn `in_flight` nếu task thăm dò bị hủy hoặc panic trước khi hoàn tất,
 /// tránh làm mọi request tiếp theo bị kẹt hoặc chờ nhầm kênh đã đóng.
 struct InFlightGuard {
@@ -556,10 +563,10 @@ impl ProviderCache {
         }
     }
 
-    pub async fn provider_info(
+    async fn provider_info(
         &self,
         p: crate::agents::Provider,
-        refresh: bool,
+        refresh: ProviderRefresh,
     ) -> crate::agents::CliInfo {
         self.provider_info_with(
             p,
@@ -577,10 +584,10 @@ impl ProviderCache {
         .await
     }
 
-    pub async fn provider_info_with<F, P, PFut, A, AFut>(
+    async fn provider_info_with<F, P, PFut, A, AFut>(
         &self,
         p: crate::agents::Provider,
-        refresh: bool,
+        refresh: ProviderRefresh,
         ttl: std::time::Duration,
         mut find_path: F,
         mut probe: P,
@@ -600,7 +607,7 @@ impl ProviderCache {
             let path = find_path(p);
 
             // 1. Khi không ép làm mới và tìm thấy CLI, kiểm tra cache cùng `path` còn hạn.
-            if !refresh && let Some(ref current_path) = path {
+            if refresh == ProviderRefresh::Cached && let Some(ref current_path) = path {
                 let hit = {
                     let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
                     guard
@@ -621,7 +628,7 @@ impl ProviderCache {
                 }
             }
 
-            // 2. Cache miss hoặc `refresh=1`: ghép các yêu cầu đồng thời cùng `path` vào một probe duy nhất.
+            // 2. Ghép các yêu cầu cùng `path`, trừ lần kiểm tra cần bắt đầu sau khi đăng nhập.
             enum Action {
                 Wait(tokio::sync::watch::Receiver<Option<crate::agents::CliInfo>>),
                 Lead {
@@ -632,11 +639,15 @@ impl ProviderCache {
 
             let action = {
                 let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(ref existing) = guard.in_flight
+                if refresh != ProviderRefresh::AfterLogin
+                    && let Some(ref existing) = guard.in_flight
                     && existing.path == path
                 {
                     Action::Wait(existing.rx.clone())
                 } else {
+                    if refresh == ProviderRefresh::AfterLogin {
+                        guard.cached = None;
+                    }
                     let (tx, rx) = tokio::sync::watch::channel(None);
                     let flight_id = self.next_flight_id.fetch_add(1, Ordering::Relaxed);
                     guard.in_flight = Some(InFlightEntry {
@@ -690,7 +701,7 @@ impl ProviderCache {
                                 }
                                 CliProbe::NotFound(info) | CliProbe::Failed(info) => {
                                     if is_current
-                                        && (refresh
+                                        && (refresh != ProviderRefresh::Cached
                                             || expected_path.is_none()
                                             || guard.cached.as_ref().is_some_and(|c| {
                                                 Some(c.path.as_str()) == expected_path.as_deref()
@@ -729,15 +740,27 @@ struct ProvidersQuery {
     /// `1` bỏ cache và chạy lại các lệnh (nút làm mới).
     #[serde(default)]
     refresh: u8,
+    /// Phiên đăng nhập Antigravity vừa kết thúc. Probe cũ có thể đã đọc trạng thái trước đó.
+    #[serde(default)]
+    after_agy_login: bool,
 }
 
 /// CLI của Claude và Antigravity trên máy: đường dẫn, phiên bản, model gợi ý.
 async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
     use crate::agents::Provider;
-    let refresh = q.refresh != 0;
+    let refresh = if q.refresh != 0 {
+        ProviderRefresh::Refresh
+    } else {
+        ProviderRefresh::Cached
+    };
+    let agy_refresh = if q.after_agy_login {
+        ProviderRefresh::AfterLogin
+    } else {
+        refresh
+    };
     let (c, a, x) = tokio::join!(
         PROVIDERS_CACHE.provider_info(Provider::Claude, refresh),
-        PROVIDERS_CACHE.provider_info(Provider::Antigravity, refresh),
+        PROVIDERS_CACHE.provider_info(Provider::Antigravity, agy_refresh),
         PROVIDERS_CACHE.provider_info(Provider::Codex, refresh),
     );
     Ok(Json(json!([c, a, x])))
@@ -1035,7 +1058,7 @@ mod tests {
             let agy_n = Arc::clone(agy_n);
             cache.provider_info_with(
                 p,
-                false,
+                ProviderRefresh::Cached,
                 ttl,
                 |prov| match prov {
                     Provider::Claude => Some("/a/claude".into()),
@@ -1102,7 +1125,7 @@ mod tests {
             let info = cache
                 .provider_info_with(
                     Provider::Antigravity,
-                    false,
+                    ProviderRefresh::Cached,
                     ttl,
                     |_| Some("/bin/agy".into()),
                     move |prov, path| {
@@ -1144,7 +1167,7 @@ mod tests {
         let cached = cache
             .provider_info_with(
                 Provider::Antigravity,
-                false,
+                ProviderRefresh::Cached,
                 ttl,
                 |_| Some("/bin/agy".into()),
                 move |prov, path| {
@@ -1176,7 +1199,7 @@ mod tests {
             let probes = Arc::clone(probes);
             cache.provider_info_with(
                 Provider::Claude,
-                false,
+                ProviderRefresh::Cached,
                 ttl,
                 move |_| Some(path_lock.lock().unwrap().clone()),
                 move |prov, path| {
@@ -1228,7 +1251,7 @@ mod tests {
         let probes = Arc::new(AtomicUsize::new(0));
         let ttl = std::time::Duration::from_secs(60);
 
-        let fetch = |refresh: bool, fail: bool, probes: &Arc<AtomicUsize>| {
+        let fetch = |refresh: ProviderRefresh, fail: bool, probes: &Arc<AtomicUsize>| {
             let probes = Arc::clone(probes);
             cache.provider_info_with(
                 Provider::Antigravity,
@@ -1256,20 +1279,20 @@ mod tests {
             )
         };
 
-        let first = fetch(false, false, &probes).await;
+        let first = fetch(ProviderRefresh::Cached, false, &probes).await;
         assert_eq!(first.version.as_deref(), Some("v1"));
 
         // `refresh=true` bỏ qua cache và cập nhật bản mới.
-        let refreshed = fetch(true, false, &probes).await;
+        let refreshed = fetch(ProviderRefresh::Refresh, false, &probes).await;
         assert_eq!(refreshed.version.as_deref(), Some("v2"));
         assert_eq!(probes.load(Ordering::SeqCst), 2);
 
         // Nếu `refresh=true` thất bại: không trả về cache cũ ở lần gọi thường sau đó.
-        let failed = fetch(true, true, &probes).await;
+        let failed = fetch(ProviderRefresh::Refresh, true, &probes).await;
         assert_eq!(failed.version, None);
         assert_eq!(probes.load(Ordering::SeqCst), 3);
 
-        let after_failure = fetch(false, false, &probes).await;
+        let after_failure = fetch(ProviderRefresh::Cached, false, &probes).await;
         assert_eq!(after_failure.version.as_deref(), Some("v4"));
         assert_eq!(probes.load(Ordering::SeqCst), 4);
     }
@@ -1291,7 +1314,7 @@ mod tests {
             let logged_in_flag = Arc::clone(&logged_in_flag);
             cache.provider_info_with(
                 p,
-                false,
+                ProviderRefresh::Cached,
                 ttl,
                 |prov| match prov {
                     Provider::Claude => Some("/bin/claude".into()),
@@ -1355,7 +1378,7 @@ mod tests {
         let release = Arc::new(tokio::sync::Notify::new());
         let ttl = std::time::Duration::from_secs(60);
 
-        let spawn_req = |refresh: bool| {
+        let spawn_req = |refresh: ProviderRefresh| {
             let cache = Arc::clone(&cache);
             let probes = Arc::clone(&probes);
             let entered = Arc::clone(&entered);
@@ -1391,9 +1414,9 @@ mod tests {
         };
 
         // 1. Hai request đồng thời gặp cache miss -> probe chạy đúng 1 lần.
-        let h1 = spawn_req(false);
+        let h1 = spawn_req(ProviderRefresh::Cached);
         entered.notified().await;
-        let h2 = spawn_req(false);
+        let h2 = spawn_req(ProviderRefresh::Cached);
         tokio::task::yield_now().await;
         assert_eq!(probes.load(Ordering::SeqCst), 1);
         release.notify_waiters();
@@ -1403,9 +1426,9 @@ mod tests {
         assert_eq!(probes.load(Ordering::SeqCst), 1);
 
         // 2. Hai request đồng thời gửi `refresh=1` -> probe chạy đúng 1 lần nữa.
-        let h3 = spawn_req(true);
+        let h3 = spawn_req(ProviderRefresh::Refresh);
         entered.notified().await;
-        let h4 = spawn_req(true);
+        let h4 = spawn_req(ProviderRefresh::Refresh);
         tokio::task::yield_now().await;
         assert_eq!(probes.load(Ordering::SeqCst), 2);
         release.notify_waiters();
@@ -1413,6 +1436,76 @@ mod tests {
         assert_eq!(r3.unwrap().version.as_deref(), Some("v2"));
         assert_eq!(r4.unwrap().version.as_deref(), Some("v2"));
         assert_eq!(probes.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn agy_probe_after_login_supersedes_in_flight_result() {
+        use crate::agents::{CliProbe, Provider};
+        use std::time::Duration;
+        use tokio::sync::oneshot;
+
+        let cache = Arc::new(ProviderCache::new());
+        let ttl = Duration::from_secs(60);
+        let find_path = |_| Some("/bin/agy".into());
+        let (started, wait_for_start) = oneshot::channel();
+        let (release, wait_for_release) = oneshot::channel();
+        let old_cache = Arc::clone(&cache);
+        let old = tokio::spawn(async move {
+            let mut signals = Some((started, wait_for_release));
+            old_cache
+                .provider_info_with(
+                    Provider::Antigravity,
+                    ProviderRefresh::Refresh,
+                    ttl,
+                    find_path,
+                    |provider, path| {
+                        let (started, wait_for_release) = signals.take().unwrap();
+                        async move {
+                            started.send(()).unwrap();
+                            wait_for_release.await.unwrap();
+                            CliProbe::Ready(make_cli_info(
+                                provider, path.as_deref(), Some("1.0"), Some(false), None,
+                            ))
+                        }
+                    },
+                    |_| async { None },
+                )
+                .await
+        });
+        wait_for_start.await.unwrap();
+
+        let fresh = tokio::time::timeout(
+            Duration::from_secs(5),
+            cache.provider_info_with(
+                Provider::Antigravity,
+                ProviderRefresh::AfterLogin,
+                ttl,
+                find_path,
+                |provider, path| async move {
+                    CliProbe::Ready(make_cli_info(
+                        provider, path.as_deref(), Some("1.0"), Some(true), None,
+                    ))
+                },
+                |_| async { None },
+            ),
+        )
+        .await
+        .expect("post-login request waited on the old probe");
+        assert_eq!(fresh.logged_in, Some(true));
+
+        release.send(()).unwrap();
+        assert_eq!(old.await.unwrap().logged_in, Some(false));
+        let cached = cache
+            .provider_info_with(
+                Provider::Antigravity,
+                ProviderRefresh::Cached,
+                ttl,
+                find_path,
+                |_, _| async { panic!("expected the post-login cache entry") },
+                |_| async { None },
+            )
+            .await;
+        assert_eq!(cached.logged_in, Some(true));
     }
 
     #[tokio::test]
@@ -1431,7 +1524,7 @@ mod tests {
                 cache
                     .provider_info_with(
                         p,
-                        false,
+                        ProviderRefresh::Cached,
                         ttl,
                         |prov| match prov {
                             Provider::Claude => Some("/bin/claude".into()),
@@ -1482,7 +1575,7 @@ mod tests {
             cache_a
                 .provider_info_with(
                     Provider::Claude,
-                    false,
+                    ProviderRefresh::Cached,
                     ttl,
                     |_| Some("/a/claude".into()),
                     move |prov, path| {
@@ -1511,7 +1604,7 @@ mod tests {
         let res_b = cache
             .provider_info_with(
                 Provider::Claude,
-                false,
+                ProviderRefresh::Cached,
                 ttl,
                 |_| Some("/b/claude".into()),
                 |prov, path| async move {
@@ -1538,7 +1631,7 @@ mod tests {
         let res_b_cached = cache
             .provider_info_with(
                 Provider::Claude,
-                false,
+                ProviderRefresh::Cached,
                 ttl,
                 |_| Some("/b/claude".into()),
                 |_, _| async { panic!("không được probe lại khi /b/claude đã nằm trong cache") },
@@ -1561,7 +1654,7 @@ mod tests {
             cache_panic
                 .provider_info_with(
                     Provider::Claude,
-                    false,
+                    ProviderRefresh::Cached,
                     ttl,
                     |_| Some("/bin/claude".into()),
                     |_, _| async { panic!("lỗi đột ngột trong prober") },
@@ -1576,7 +1669,7 @@ mod tests {
             std::time::Duration::from_secs(2),
             cache.provider_info_with(
                 Provider::Claude,
-                false,
+                ProviderRefresh::Cached,
                 ttl,
                 |_| Some("/bin/claude".into()),
                 |prov, path| async move {
@@ -1605,7 +1698,7 @@ mod tests {
             cache_abort
                 .provider_info_with(
                     Provider::Antigravity,
-                    false,
+                    ProviderRefresh::Cached,
                     ttl,
                     |_| Some("/bin/agy".into()),
                     move |prov, path| {
@@ -1636,7 +1729,7 @@ mod tests {
             std::time::Duration::from_secs(2),
             cache.provider_info_with(
                 Provider::Antigravity,
-                false,
+                ProviderRefresh::Cached,
                 ttl,
                 |_| Some("/bin/agy".into()),
                 |prov, path| async move {
