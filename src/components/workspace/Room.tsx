@@ -94,13 +94,14 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
 
   const hasClaude = activeAgents.some((m) => m.app === "claude_code");
   const hasAgy = activeAgents.some((m) => m.app === "antigravity");
+  const hasCodex = activeAgents.some((m) => m.app === "codex");
   const missingProviderLabel = !hasClaude && !hasAgy
     ? "Add provider"
     : !hasClaude
       ? "Add Claude"
       : !hasAgy
         ? "Add Antigravity"
-        : null;
+        : !hasCodex ? "Add Codex" : null;
 
   if (room.error && !info) {
     return <div className="empty"><p className="err">{room.error}</p></div>;
@@ -181,7 +182,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
                 style={{ cursor: "pointer" }}
                 onClick={() => setDialog("providers")}
               >
-                <span className={`pdot ${m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
+                <span className={`pdot ${m.app === "codex" ? "c-codex" : m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
                 <b>{m.label}</b>
                 {m.master && (
                   <span role="img" title="Master" aria-label="Master" style={{ color: "var(--accent)", display: "inline-flex" }}>
@@ -209,7 +210,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
                 onClick={() => setDialog("providers")}
               >
                 <span className="member-card-top">
-                  <span className={`pdot ${m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
+                  <span className={`pdot ${m.app === "codex" ? "c-codex" : m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
                   <b className="cut">{m.label}</b>
                   {m.master && (
                     <span role="img" title="Master" aria-label="Master" style={{ color: "var(--accent)", display: "inline-flex" }}>

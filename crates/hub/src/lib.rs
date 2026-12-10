@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod agents;
+mod codex;
 pub mod api;
 pub mod auth;
 pub mod claude_mcp;
@@ -70,6 +71,7 @@ pub struct ConnectSnippets {
     pub claude_command: String,
     pub antigravity_command: String,
     pub antigravity_json: String,
+    pub codex_toml: String,
 }
 
 /// Cách nối Claude Code và Antigravity với Hub.
@@ -93,6 +95,11 @@ pub fn connect_snippets(token: &str, port: u16) -> ConnectSnippets {
         claude_command,
         antigravity_command,
         antigravity_json,
+        codex_toml: format!(
+            "[mcp_servers.strix]\nurl = {}\nhttp_headers = {{ Authorization = {} }}\n",
+            serde_json::to_string(&url).unwrap(),
+            serde_json::to_string(&format!("Bearer {token}")).unwrap(),
+        ),
     }
 }
 
@@ -178,6 +185,7 @@ fn start_background(
         agents::AgentEngine {
             claude: runner::find_claude(),
             antigravity: agents::find_cli(agents::Provider::Antigravity),
+            codex: agents::find_cli(agents::Provider::Codex),
             claude_mcp,
             timeout: agents::TURN_TIMEOUT,
         },
@@ -243,6 +251,7 @@ mod tests {
     #[test]
     fn connect_snippets_builds_commands_and_valid_json() {
         let s = connect_snippets("tok123", 7777);
+        assert_eq!(s.codex_toml, "[mcp_servers.strix]\nurl = \"http://127.0.0.1:7777/mcp\"\nhttp_headers = { Authorization = \"Bearer tok123\" }\n");
         assert_eq!(
             s.claude_command,
             "claude mcp add --scope user --transport http strix http://127.0.0.1:7777/mcp --header \"Authorization: Bearer tok123\""
