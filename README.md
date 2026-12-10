@@ -88,7 +88,7 @@ Strix tự tìm `codex` trên PATH và các thư mục cài đặt phổ biến.
 
 Codex dùng `workspace-write` khi có quyền ghi file, `read-only` khi không có quyền (kể cả `.strix/`). Cả chế độ Review và Auto đều giữ sandbox này; Strix chưa chuyển thẻ duyệt quyền sang quyền vượt sandbox Codex. Nếu thao tác bị chặn, agent báo để người dùng xử lý bên ngoài lượt chạy.
 
-Với phiên Codex bạn tự mở: chạy `strix setup` hoặc xem **Connections → Invite your own Codex sessions**, ghép đoạn TOML vào `$CODEX_HOME/config.toml` (mặc định `~/.codex/config.toml`), khởi động lại Codex rồi dùng lời mời của phòng với `app = "codex"`.
+Với phiên Codex bạn tự mở: chạy `strix setup`, ghép đoạn TOML vào `$CODEX_HOME/config.toml` (mặc định `~/.codex/config.toml`), khởi động lại Codex rồi dùng lời mời của phòng với `app = "codex"`.
 
 Adapter dùng [`codex exec --json` và `exec resume`](https://learn.chatgpt.com/docs/non-interactive-mode), kết nối Hub qua [MCP HTTP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 

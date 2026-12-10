@@ -352,15 +352,6 @@ export interface Canvas {
   pages: { name: string; boards: CanvasBoard[] }[];
 }
 
-export interface SetupInfo {
-  mcp_url: string;
-  claude_command: string;
-  antigravity_command: string;
-  antigravity_json: string;
-  codex_toml: string;
-  data_dir: string;
-}
-
 function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
   return invoke<T>("api", { method, path, body: body ?? null });
 }
@@ -419,9 +410,6 @@ export const hub = {
     call("POST", `/permissions/${id}`, { decision, rule, note }),
   permissionRules: (projectId: number) => call<PermissionRule[]>("GET", `/projects/${projectId}/permission-rules`),
   revokePermissionRule: (id: number) => call("DELETE", `/permission-rules/${id}`),
-  setup: () => invoke<SetupInfo>("setup_info"),
-  /** Chạy `claude mcp add` (người dùng bấm nút); lệnh Tauri riêng, không qua `/api`. */
-  connectClaudeCode: () => invoke<void>("connect_claude_code"),
   /** Chạy CLI của provider qua ConPTY/PTY ngay trong ứng dụng để đăng nhập. */
   startLogin: (provider: Provider, session: number) =>
     invoke<void>("start_login", { provider, session }),
