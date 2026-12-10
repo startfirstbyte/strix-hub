@@ -43,7 +43,7 @@ Hub lắng nghe `127.0.0.1:7777` (đổi bằng `STRIX_PORT`). Nếu cổng đã
 | `crates/hub/src/main.rs` | lệnh `strix …` |
 | `crates/hub/tests` | `e2e.rs`, `watch.rs`, `agents.rs`, `memguard.rs`, `proctree.rs`, `reply.rs` |
 | `db/schema.sql`, `db/migrations` | lược đồ hiện tại (v15), migration 006 đến 015 |
-| `src-tauri` | package `strix-app`: Hub trong tiến trình, lệnh `api`, `api_file`, `setup_info`, giao thức `strixcanvas://` |
+| `src-tauri` | package `strix-app`: Hub trong tiến trình, lệnh `api`, `api_file`, giao thức `strixcanvas://` |
 | `src` | React: `App.tsx`, `lib/api.ts`, `stores/poll.ts`, `components/{navigator,workspace,inspector}` |
 | `docs` | tài liệu này, `decisions.md` |
 
@@ -147,7 +147,7 @@ Test dùng CLI giả (claude/agy giả) nên chạy không cần đăng nhập t
 
 ## 13. Trạng thái và việc còn lại
 
-Đã có: Hub, MCP, SQLite, CLI, tệp đính kèm, canvas, git/PR, app Tauri, agent Claude và Gemini do Strix mở, màn Roles và thư viện vai, popup thêm agent, tham gia bằng vai, duyệt quyền, một người ghi file mỗi phòng, Resume phiên cũ, mở phiên mới khi phiên quá lớn, Job Object và canh RAM trên Windows, dọn inbox đã giao sau 14 ngày và yêu cầu quyền sau 90 ngày, ghim phòng, Gần đây và Dự án ở menu trái, nút Run trên canvas, nút ở màn Connections chạy `claude mcp add` cho Claude Code của người dùng (`claude_mcp.rs`, lệnh Tauri `connect_claude_code`).
+Đã có: Hub, MCP, SQLite, CLI, tệp đính kèm, canvas, git/PR, app Tauri, agent Claude và Gemini do Strix mở, màn Roles và thư viện vai, popup thêm agent, tham gia bằng vai, duyệt quyền, một người ghi file mỗi phòng, Resume phiên cũ, mở phiên mới khi phiên quá lớn, Job Object và canh RAM trên Windows, dọn inbox đã giao sau 14 ngày và yêu cầu quyền sau 90 ngày, ghim phòng, Gần đây và Dự án ở menu trái, nút Run trên canvas.
 
 Chưa kiểm chứng:
 - Claude và `agy` thật trên Windows mới thử một phần (xem [`decisions.md`](decisions.md)); lượt `agy` dài chưa thử.
