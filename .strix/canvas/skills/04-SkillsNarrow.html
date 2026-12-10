@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:size" content="420x900">
+<title>Strix — Skills Narrow Pane (420px, Night Mist)</title>
+<style>
+:root{
+  --ground:#E6EBE8;--surface:#EEF2EF;--sunk:#DFE5E1;--line:#C9D2CD;
+  --ink:#1F2B28;--ink-2:#46534F;--muted:#5A6763;
+  --accent:#2E6A63;--on-accent:#F1F5F2;--accent-soft:#D3E2DD;
+  --warn:#7A5418;--warn-bg:#ECE5D2;--err:#93392D;--err-bg:#F3DFDC;
+  color-scheme:light;
+}
+[data-theme="dark"]{
+  --ground:#1F2624;--surface:#252D2A;--sunk:#2C3532;--line:#3A4541;
+  --ink:#DDE6E1;--ink-2:#C2CDC8;--muted:#9FACA7;
+  --accent:#8CC7BC;--on-accent:#1F2624;--accent-soft:#2F4440;
+  --warn:#E2BE7E;--warn-bg:#363224;--err:#EBA092;--err-bg:#3D2926;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--surface);color:var(--ink);font:14px/1.5 'Be Vietnam Pro',system-ui,-apple-system,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased}
+code,.mono{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Consolas,monospace}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+
+.pane{
+  width:420px;height:900px;background:var(--surface);border-right:1px solid var(--line);
+  display:flex;flex-direction:column;overflow:hidden;
+}
+
+/* Header */
+.head{
+  padding:14px 16px 12px;border-bottom:1px solid var(--line);background:var(--ground);
+  display:flex;align-items:center;gap:8px;
+}
+.head h1{margin:0;font-size:18px;font-weight:600;flex:1;min-width:0}
+.icon-btn{
+  width:34px;height:34px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink-2);
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;
+}
+.icon-btn:hover{background:var(--sunk);color:var(--ink)}
+.pri{
+  border:0;background:var(--accent);color:var(--on-accent);border-radius:8px;
+  padding:6px 12px;min-height:34px;cursor:pointer;font-size:13.5px;font-weight:500;
+  display:inline-flex;align-items:center;gap:5px;flex:none;
+}
+
+/* Sub-toolbar (tabs + search) */
+.controls{
+  padding:10px 16px;border-bottom:1px solid var(--line);background:var(--surface);
+  display:flex;flex-direction:column;gap:9px;
+}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:3px;gap:2px}
+.seg button{
+  border:0;background:none;padding:5px 8px;border-radius:6px;cursor:pointer;font-size:13px;font-weight:500;
+  color:var(--ink-2);display:inline-flex;align-items:center;justify-content:center;gap:5px;
+}
+.seg button[aria-pressed="true"]{background:var(--surface);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.cnt{font-size:11.5px;padding:0 6px;border-radius:999px;background:var(--ground);color:var(--muted)}
+.seg button[aria-pressed="true"] .cnt{background:var(--accent-soft);color:var(--accent)}
+
+.search-wrap{position:relative}
+.search-wrap svg{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.field{
+  width:100%;background:var(--sunk);border:1px solid transparent;border-radius:8px;
+  padding:7px 10px 7px 32px;font-size:13.5px;color:var(--ink);
+}
+.field:focus{outline:none;border-color:var(--accent);background:var(--ground)}
+.field::placeholder{color:var(--muted)}
+
+/* Scrollable cards */
+.scroll{flex:1;min-height:0;overflow-y:auto;padding:12px 16px 16px;display:flex;flex-direction:column;gap:10px}
+
+.scard{
+  background:var(--ground);border:1px solid var(--line);border-radius:12px;padding:12px;
+  display:flex;flex-direction:column;gap:8px;min-width:0;
+}
+.scard.is-err{border-color:color-mix(in srgb,var(--err) 52%,var(--line))}
+.scard-top{display:flex;align-items:center;gap:6px;min-width:0}
+.sname{
+  font-family:'JetBrains Mono',ui-monospace,monospace;font-weight:600;font-size:13.5px;color:var(--ink);
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.chip{
+  flex:none;font-size:11px;font-weight:500;padding:1px 7px;border-radius:999px;
+  background:var(--sunk);color:var(--ink-2);border:1px solid var(--line);
+}
+.chip-script{background:var(--warn-bg);color:var(--warn);border-color:color-mix(in srgb,var(--warn) 38%,transparent)}
+.more{
+  margin-left:auto;width:28px;height:28px;border:0;background:none;border-radius:7px;color:var(--muted);
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;
+}
+.more:hover{background:var(--sunk);color:var(--ink)}
+
+.sdesc{
+  margin:0;font-size:12.8px;color:var(--ink-2);line-height:1.45;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+
+/* Two-provider compact toggle grid */
+.pgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-top:4px;border-top:1px solid var(--line)}
+.pbox{
+  background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:7px 9px;
+  display:flex;flex-direction:column;gap:5px;min-width:0;
+}
+.pbox-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.pname{font-size:12px;font-weight:600;color:var(--ink)}
+
+.switch{
+  position:relative;width:34px;height:20px;border-radius:999px;border:1px solid var(--line);
+  background:var(--sunk);cursor:pointer;padding:0;flex:none;transition:background .15s;
+}
+.switch::after{
+  content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;
+  background:var(--ink-2);transition:transform .15s,background .15s;
+}
+.switch[aria-checked="true"]{background:var(--accent);border-color:var(--accent)}
+.switch[aria-checked="true"]::after{transform:translateX(14px);background:var(--on-accent)}
+.switch.is-warn[aria-checked="true"]{background:var(--warn);border-color:var(--warn)}
+.switch.is-err{background:var(--err-bg);border-color:var(--err)}
+.switch.is-err::after{background:var(--err)}
+
+.st-line{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0}
+.st-tag{font-size:11px;font-weight:600;padding:1px 6px;border-radius:999px;white-space:nowrap}
+.st-on{background:var(--accent-soft);color:var(--accent)}
+.st-off{color:var(--muted);padding-left:0;font-weight:500}
+.st-warn{background:var(--warn-bg);color:var(--warn)}
+.st-err{background:var(--err-bg);color:var(--err)}
+.st-miss{background:var(--sunk);color:var(--muted);border:1px dashed var(--line)}
+.mini-link{
+  border:0;background:none;padding:0;font-size:11px;font-weight:600;cursor:pointer;
+  text-decoration:underline;text-underline-offset:2px;white-space:nowrap;
+}
+.mini-link.warn{color:var(--warn)}
+.mini-link.err{color:var(--err)}
+
+/* On this machine narrow cards */
+.btn-import{
+  border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:8px;
+  padding:6px 10px;font-size:12.5px;font-weight:500;cursor:pointer;width:100%;
+}
+.btn-import:hover{background:var(--sunk)}
+.path-pill{
+  font-size:11px;color:var(--muted);background:var(--sunk);border:1px solid var(--line);
+  border-radius:6px;padding:3px 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+
+/* Footer note */
+.foot{
+  padding:9px 16px;border-top:1px solid var(--line);background:var(--ground);
+  font-size:12px;color:var(--muted);display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+.hidden{display:none !important}
+</style>
+</head>
+<body>
+<div class="pane" id="root" data-theme="dark">
+  <!-- Compact Header -->
+  <header class="head">
+    <button type="button" class="icon-btn" aria-label="Back to rooms">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>
+    </button>
+    <h1>Skills</h1>
+    <button type="button" class="icon-btn" id="theme-btn" onclick="toggleTheme()" title="Toggle Light / Dark" aria-label="Toggle Light and Dark theme">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </button>
+    <button type="button" class="pri">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      Add
+    </button>
+  </header>
+
+  <!-- Tabs + Search -->
+  <div class="controls">
+    <div class="seg" role="tablist">
+      <button type="button" id="t-lib" role="tab" aria-pressed="true" onclick="switchTab('lib')">Library <span class="cnt">6</span></button>
+      <button type="button" id="t-loc" role="tab" aria-pressed="false" onclick="switchTab('loc')">On this machine <span class="cnt">3</span></button>
+    </div>
+    <div class="search-wrap">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input class="field" type="search" placeholder="Filter skills…" oninput="filterCards(this.value)">
+    </div>
+  </div>
+
+  <!-- Library List (Stacked Cards for 420px) -->
+  <div class="scroll" id="list-lib">
+    <!-- Card 1: Both On -->
+    <article class="scard">
+      <div class="scard-top">
+        <span class="sname">code-review-checklist</span>
+        <span class="chip">GitHub</span>
+        <button type="button" class="more" aria-label="More options">⋯</button>
+      </div>
+      <p class="sdesc">Structured code review rubric covering correctness, error handling, edge cases, and test coverage.</p>
+      <div class="pgrid">
+        <div class="pbox">
+          <div class="pbox-row">
+            <span class="pname">Claude</span>
+            <button class="switch" role="switch" aria-checked="true" onclick="toggleSw(this)"></button>
+          </div>
+          <div class="st-line"><span class="st-tag st-on">On</span></div>
+        </div>
+        <div class="pbox">
+          <div class="pbox-row">
+            <span class="pname">Antigravity</span>
+            <button class="switch" role="switch" aria-checked="true" onclick="toggleSw(this)"></button>
+          </div>
+          <div class="st-line"><span class="st-tag st-on">On</span></div>
+        </div>
+      </div>
+    </article>
+
+    <!-- Card 2: Outdated + scripts -->
+    <article class="scard">
+      <div class="scard-top">
+        <span class="sname">release-notes-gen</span>
+        <span class="chip">.zip</span>
+        <span class="chip chip-script">⚠ scripts</span>
+        <button type="button" class="more" aria-label="More options">⋯</button>
+      </div>
+      <p class="sdesc">Generates categorized release notes from git commits and PR metadata with Python helpers.</p>
+      <div class="pgrid">
+        <div class="pbox">
+          <div class="pbox-row">
+            <span class="pname">Claude</span>
+            <button class="switch" role="switch" aria-checked="true" onclick="toggleSw(this)"></button>
+          </div>
+          <div class="st-line"><span class="st-tag st-on">On</span></div>
+        </div>
+        <div class="pbox">
+          <div class="pbox-row">
+            <span class="pname">Antigravity</span>
+            <button class="switch is-warn" role="switch" aria-checked="true" onclick="toggleSw(this)"></button>
+          </div>
+          <div class="st-line">
+            <span class="st-tag st-warn">Outdated</span>
+            <button type="button" class="mini-link warn">Update</button>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <!-- Card 3: Conflict -->
+    <article class="scard is-err">
+      <div class="scard-top">
+        <span class="sname">deploy-runbook</span>
+        <span class="chip">GitHub</span>
+        <span class="chip chip-script">⚠ scripts</span>
+        <button type="button" class="more" aria-label="More options">⋯</button>
+      </div>
+      <p class="sdesc">Pre-flight deployment checklist and rollback playbook with shell healthcheck scripts.</p>
+      <div class="pgrid">
+        <div class="pbox">
+          <div class="pbox-row">
+            <span class="pname">Claude</span>
+            <button class="switch is-err" role="switch" aria-checked="false"></button>
+          </div>
+          <div class="st-line">
+            <span class="st-tag st-err">Conflict</span>
+            <button type="button" class="mini-link err">Resolve</button>
+          </div>
+        </div>
+        <div class="pbox">
+          <div class="pbox-row">
+            <span class="pname">Antigravity</span>
+            <button class="switch" role="switch" aria-checked="true" onclick="toggleSw(this)"></button>
+          </div>
+          <div class="st-line"><span class="st-tag st-on">On</span></div>
+        </div>
+      </div>
+    </article>
+
+    <!-- Card 4: Modified outside -->
+    <article class="scard">
+      <div class="scard-top">
+        <span class="sname">sql-migration-guard</span>
+        <span class="chip">folder</span>
+        <button type="button" class="more" aria-label="More options">⋯</button>
+      </div>
+      <p class="sdesc">Validates SQLite and Postgres migrations for lock safety and SCHEMA_VERSION bumps.</p>
+      <div class="pgrid">
+        <div class="pbox">
+          <div class="pbox-row">
+            <span class="pname">Claude</span>
+            <button class="switch is-warn" role="switch" aria-checked="true" onclick="toggleSw(this)"></button>
+          </div>
+          <div class="st-line">
+            <span class="st-tag st-warn">Modified</span>
+            <button type="button" class="mini-link warn">Diff</button>
+          </div>
+        </div>
+        <div class="pbox">
+          <div class="pbox-row">
+            <span class="pname">Antigravity</span>
+            <button class="switch" role="switch" aria-checked="true" onclick="toggleSw(this)"></button>
+          </div>
+          <div class="st-line"><span class="st-tag st-on">On</span></div>
+        </div>
+      </div>
+    </article>
+
+    <!-- Card 5: Provider missing -->
+    <article class="scard">
+      <div class="scard-top">
+        <span class="sname">security-audit</span>
+        <span class="chip">folder</span>
+        <button type="button" class="more" aria-label="More options">⋯</button>
+      </div>
+      <p class="sdesc">Checks diffs for path traversal, command injection, unsafe URLs, and leaked secrets.</p>
+      <div class="pgrid">
+        <div class="pbox">
+          <div class="pbox-row">
+            <span class="pname">Claude</span>
+            <button class="switch" role="switch" aria-checked="true" onclick="toggleSw(this)"></button>
+          </div>
+          <div class="st-line"><span class="st-tag st-on">On</span></div>
+        </div>
+        <div class="pbox">
+          <div class="pbox-row">
+            <span class="pname">Antigravity</span>
+            <button class="switch" role="switch" aria-checked="true" onclick="toggleSw(this)"></button>
+          </div>
+          <div class="st-line"><span class="st-tag st-miss">CLI not found</span></div>
+        </div>
+      </div>
+    </article>
+  </div>
+
+  <!-- On This Machine (420px) -->
+  <div class="scroll hidden" id="list-loc">
+    <div style="font-size:12.5px;color:var(--ink-2);background:var(--ground);border:1px solid var(--line);border-radius:10px;padding:10px 12px">
+      Unmanaged skills on disk. Importing copies into Strix without editing the originals.
+    </div>
+    <article class="scard">
+      <div class="scard-top"><span class="sname">optimize-prompt</span><span class="chip">unmanaged</span></div>
+      <div class="path-pill mono">~/.gemini/config/skills/optimize-prompt</div>
+      <button type="button" class="btn-import" onclick="this.textContent='Imported to Strix ✓';this.disabled=true">Import to Strix</button>
+    </article>
+    <article class="scard">
+      <div class="scard-top"><span class="sname">rust-workspace-audit</span><span class="chip chip-script">⚠ scripts</span></div>
+      <div class="path-pill mono">~/.claude/skills/rust-workspace-audit</div>
+      <button type="button" class="btn-import" onclick="this.textContent='Imported to Strix ✓';this.disabled=true">Import to Strix</button>
+    </article>
+  </div>
+
+  <!-- Footer -->
+  <footer class="foot">
+    <span>Applies on agent's <strong>next turn</strong></span>
+    <span class="mono" id="mode-indicator">Night Mist · 420px</span>
+  </footer>
+</div>
+
+<script>
+function toggleTheme(){
+  const r = document.getElementById('root');
+  const dark = r.getAttribute('data-theme') === 'dark';
+  r.setAttribute('data-theme', dark ? 'light' : 'dark');
+  document.getElementById('mode-indicator').textContent = (dark ? 'Morning Mist' : 'Night Mist') + ' · 420px';
+}
+function switchTab(which){
+  document.getElementById('t-lib').setAttribute('aria-pressed', String(which==='lib'));
+  document.getElementById('t-loc').setAttribute('aria-pressed', String(which==='loc'));
+  document.getElementById('list-lib').classList.toggle('hidden', which!=='lib');
+  document.getElementById('list-loc').classList.toggle('hidden', which!=='loc');
+}
+function toggleSw(btn){
+  const on = btn.getAttribute('aria-checked') === 'true';
+  btn.setAttribute('aria-checked', String(!on));
+  btn.classList.remove('is-warn','is-err');
+  const st = btn.closest('.pbox').querySelector('.st-tag');
+  if(!on){ st.className='st-tag st-on'; st.textContent='On'; }
+  else{ st.className='st-tag st-off'; st.textContent='Off'; }
+}
+function filterCards(q){
+  const s = q.trim().toLowerCase();
+  document.querySelectorAll('#list-lib .scard').forEach(c=>{
+    c.classList.toggle('hidden', s && !c.textContent.toLowerCase().includes(s));
+  });
+}
+</script>
+</body>
+</html>

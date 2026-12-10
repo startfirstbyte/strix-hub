@@ -1,4 +1,4 @@
-//! Đăng nhập CLI của provider (`claude`, `agy`) qua pseudo-terminal (`portable-pty`)
+//! Đăng nhập CLI của provider (`claude`, `agy`, `codex`) qua pseudo-terminal (`portable-pty`)
 //! ngay trong ứng dụng, không cần mở cửa sổ terminal ngoài.
 //!
 //! Trên Windows dùng ConPTY, hoàn toàn không bật cửa sổ `cmd`. Mỗi phiên có 3 luồng:
@@ -46,6 +46,8 @@ pub enum LoginEvent {
         session: u64,
         url: String,
     },
+    /// CLI đang chờ người dùng dán mã xác thực / URL callback từ trình duyệt (UI hiện ô nhập gọn, không mở terminal).
+    NeedsCode { provider: Provider, session: u64 },
     /// CLI đang chờ người dùng nhập (prompt trust/theme/menu...) mà Strix không tự trả lời: UI nên mở terminal.
     NeedsInput { provider: Provider, session: u64 },
     /// Phiên đăng nhập đã kết thúc (thành công, lỗi, hoặc bị huỷ).
@@ -85,6 +87,14 @@ const STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Dấu hiệu CLI Claude đang ở màn hình nhập lệnh rảnh, an toàn để gõ `/login`.
 const CLAUDE_IDLE_MARKER: &str = "? for shortcuts";
 
+/// Prompt yêu cầu dán mã xác thực / URL callback từ trình duyệt sau khi đăng nhập OAuth.
+const CODE_PROMPT_MARKERS: &[&str] = &[
+    "paste the authorization code",
+    "paste code here",
+    "enter the authorization code",
+    "enter authorization code",
+];
+
 /// Prompt mà Strix không tự trả lời: cần người dùng nhập.
 const INPUT_PROMPT_MARKERS: &[&str] = &[
     "do you trust",
@@ -106,6 +116,7 @@ struct Shared {
     user_interacted: AtomicBool,
     url_seen: AtomicBool,
     auto_login_sent: AtomicBool,
+    needs_code_sent: AtomicBool,
     needs_input_sent: AtomicBool,
     /// Đoạn cuối output đã bóc ANSI (cho phát hiện kết quả và thông báo lỗi).
     tail: Mutex<String>,
@@ -174,6 +185,15 @@ impl Shared {
         w.write_all(input.as_bytes())?;
         w.flush()?;
         Ok(())
+    }
+
+    fn needs_code_once(&self) {
+        if !self.needs_code_sent.swap(true, Ordering::SeqCst) {
+            self.emit(LoginEvent::NeedsCode {
+                provider: self.provider,
+                session: self.session,
+            });
+        }
     }
 
     fn needs_input_once(&self) {
@@ -250,7 +270,8 @@ impl Drop for LoginSession {
 /// Mở phiên đăng nhập tương tác headless qua PTY cho `provider`.
 ///
 /// - Với `claude`: chỉ tự gửi `/login\r` khi thấy màn hình nhập lệnh rảnh của CLI.
-/// - Với `agy`: chạy `agy` trong PTY để CLI tự mở luồng đăng nhập khi chưa có phiên.
+/// - Với `agy`: chạy `agy acp --login` với `SSH_CONNECTION=1` để in URL OAuth và chờ dán mã, không bật TUI hay tự mở tab trùng.
+/// - Với `codex`: chạy `codex login`.
 pub fn start_login<F>(provider: Provider, session: u64, on_event: F) -> Result<LoginSession>
 where
     F: Fn(LoginEvent) + Send + Sync + 'static,
@@ -312,7 +333,18 @@ where
     for arg in &launch.prefix {
         cmd.arg(arg);
     }
-    if provider == Provider::Codex { cmd.arg("login"); }
+    match provider {
+        Provider::Codex => {
+            cmd.arg("login");
+        }
+        Provider::Antigravity => {
+            cmd.args(["acp", "--login"]);
+            // Ngăn `agy acp --login` tự mở thêm một tab trình duyệt ngoài Strix; Strix tự mở
+            // đúng một lần qua `openUrl` khi bắt được URL OAuth từ output.
+            cmd.env("SSH_CONNECTION", "1");
+        }
+        Provider::Claude => {}
+    }
     cmd.env("TERM", "xterm-256color");
     // Chạy ở thư mục home để CLI không hỏi "trust" một thư mục dự án ngẫu nhiên.
     if let Some(home) = dirs::home_dir() {
@@ -354,6 +386,7 @@ where
         user_interacted: AtomicBool::new(false),
         url_seen: AtomicBool::new(false),
         auto_login_sent: AtomicBool::new(false),
+        needs_code_sent: AtomicBool::new(false),
         needs_input_sent: AtomicBool::new(false),
         tail: Mutex::new(String::new()),
         outcome_tail: Mutex::new(String::new()),
@@ -525,8 +558,16 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             let _ = sh.write_input("/login\r");
         }
 
+        // CLI yêu cầu dán mã xác thực từ trình duyệt: báo UI hiện ô nhập mã gọn, không mở terminal.
+        if CODE_PROMPT_MARKERS.iter().any(|m| lower.contains(m)) {
+            sh.needs_code_once();
+        }
+
         // Prompt mà Strix không tự trả lời: nhờ UI mở terminal.
-        if !url_seen && INPUT_PROMPT_MARKERS.iter().any(|m| lower.contains(m)) {
+        if !url_seen
+            && !sh.needs_code_sent.load(Ordering::SeqCst)
+            && INPUT_PROMPT_MARKERS.iter().any(|m| lower.contains(m))
+        {
             sh.needs_input_once();
         }
     }
@@ -595,6 +636,7 @@ fn watchdog_loop(sh: &Arc<Shared>, opts: LoginOptions, started: Instant) {
         if elapsed >= opts.needs_input_after
             && !sh.url_seen.load(Ordering::SeqCst)
             && !sh.auto_login_sent.load(Ordering::SeqCst)
+            && !sh.needs_code_sent.load(Ordering::SeqCst)
             && !sh.user_interacted.load(Ordering::SeqCst)
         {
             sh.needs_input_once();

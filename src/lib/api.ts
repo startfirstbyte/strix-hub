@@ -109,6 +109,7 @@ export type Provider = "claude" | "antigravity" | "codex";
 export type LoginEvent =
   | { kind: "output"; provider: Provider; session: number; text: string }
   | { kind: "url"; provider: Provider; session: number; url: string }
+  | { kind: "needs_code"; provider: Provider; session: number }
   | { kind: "needs_input"; provider: Provider; session: number }
   | { kind: "done"; provider: Provider; session: number; success: boolean; message: string | null };
 
@@ -117,7 +118,7 @@ export interface CliInfo {
   path: string | null;
   version: string | null;
   models: string[];
-  /** Đã đăng nhập chưa; `null` khi CLI không cho biết (agy). */
+  /** Đã đăng nhập chưa; `null` khi CLI không cho biết. */
   logged_in: boolean | null;
   /** Hạn phiên đăng nhập (ISO 8601) nếu CLI cho biết. */
   login_expires_at: string | null;
