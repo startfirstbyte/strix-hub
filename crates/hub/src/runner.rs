@@ -69,29 +69,19 @@ pub(crate) fn explain(msg: &str) -> String {
     }
 }
 
-/// Mỗi 30 giây đánh dấu các phiên mất kết nối.
-pub async fn presence_loop(hub: Arc<Hub>, ct: CancellationToken) {
-    let mut tick = tokio::time::interval(Duration::from_secs(30));
-    // Dọn dữ liệu cũ lúc khởi động rồi mỗi 6 giờ.
-    let mut next_cleanup = tokio::time::Instant::now();
+/// Dọn dữ liệu cũ lúc khởi động rồi mỗi 6 giờ.
+pub async fn cleanup_loop(hub: Arc<Hub>, ct: CancellationToken) {
+    let mut tick = tokio::time::interval(CLEANUP_EVERY);
     loop {
         tokio::select! {
             _ = ct.cancelled() => break,
-            _ = tick.tick() => {
-                if let Err(e) = hub.sweep_presence() {
-                    tracing::warn!("kiểm tra kết nối: {e}");
-                }
-                if tokio::time::Instant::now() >= next_cleanup {
-                    next_cleanup = tokio::time::Instant::now() + CLEANUP_EVERY;
-                    match hub.sweep_old_data() {
-                        Ok((0, 0)) => {}
-                        Ok((requests, inbox)) => tracing::info!(
-                            "dọn dữ liệu cũ: {requests} yêu cầu quyền, {inbox} dòng inbox đã giao"
-                        ),
-                        Err(e) => tracing::warn!("dọn dữ liệu cũ: {e}"),
-                    }
-                }
-            }
+            _ = tick.tick() => match hub.sweep_old_data() {
+                Ok((0, 0)) => {}
+                Ok((requests, inbox)) => tracing::info!(
+                    "dọn dữ liệu cũ: {requests} yêu cầu quyền, {inbox} dòng inbox đã giao"
+                ),
+                Err(e) => tracing::warn!("dọn dữ liệu cũ: {e}"),
+            },
         }
     }
 }

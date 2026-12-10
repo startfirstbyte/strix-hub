@@ -88,8 +88,8 @@ CREATE TABLE members (
   effort      TEXT,                         -- mức effort đã chọn khi Strix mở agent
   wake_error  TEXT,                         -- agent Strix mở: lỗi của lượt hỏng gần nhất; NULL = lượt cuối chạy được
   wake_error_at INTEGER,
-  idle_since  INTEGER,                      -- phiên cửa sổ: nghe bằng hub_wait mà không có việc từ lúc này
-  slept_at    INTEGER,                      -- phiên cửa sổ: Hub đã bảo ngừng nghe (đang ngủ); NULL = bình thường
+  idle_since  INTEGER,                      -- không còn dùng (phiên cửa sổ đã bỏ)
+  slept_at    INTEGER,                      -- không còn dùng (phiên cửa sổ đã bỏ)
   joined_at   INTEGER NOT NULL DEFAULT (unixepoch()),
   UNIQUE (room_id, session_key)
 );

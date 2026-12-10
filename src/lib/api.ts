@@ -12,8 +12,6 @@ export interface RoomInfo {
   flow: "roles" | "labels";
   project: string | null;
   folder: string | null;
-  invite_url: string;
-  invite_text: string;
   /** Số yêu cầu quyền đang chờ người dùng duyệt. */
   pending_permissions: number;
   /** Id dự án của phòng (để xem quy tắc quyền); thiếu nếu Hub chưa trả. */
@@ -399,7 +397,6 @@ export const hub = {
   /** Người duy nhất được ghi file; null = ai cũng được ghi. */
   setWriter: (code: string, memberId: number | null) => call("POST", `/rooms/${enc(code)}/writer`, { member_id: memberId }),
   remove: (memberId: number) => call("POST", `/members/${memberId}/remove`),
-  replace: (memberId: number) => call<{ invite_text: string }>("POST", `/members/${memberId}/replace`),
   decideHandoff: (id: number, approve: boolean) => call("POST", `/handoffs/${id}`, { approve }),
   tasks: (code: string) => call<PlanView[]>("GET", `/rooms/${enc(code)}/tasks`),
   taskAction: (taskId: number, action: "retry" | "cancel" | "done") =>
@@ -424,8 +421,8 @@ export const hub = {
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),
-  /** Mở lại phiên cũ; agent nối từ cửa sổ nhận `rejoin_text` để dán vào cửa sổ. */
-  resume: (memberId: number) => call<{ rejoin_text: string | null }>("POST", `/members/${memberId}/resume`),
+  /** Mở lại phiên cũ của agent Strix đã mở. */
+  resume: (memberId: number) => call<{ ok: boolean }>("POST", `/members/${memberId}/resume`),
   /** Master đứng đầu danh sách. */
   roles: () => call<Role[]>("GET", "/roles").then((rs) => rs.sort((a, b) => Number(isMasterRole(b)) - Number(isMasterRole(a)))),
   createRole: (name: string, instructions: string) => call<{ id: number }>("POST", "/roles", { name, instructions }),

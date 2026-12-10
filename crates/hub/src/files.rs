@@ -414,7 +414,7 @@ impl Hub {
             bail!("thành viên chỉ quan sát không gửi file vào phòng");
         }
         if m.role_name.is_none() {
-            bail!("bạn chưa có vai. Gọi hub_wait để chờ người dùng gán vai.");
+            bail!("bạn chưa có vai. Chờ người dùng gán vai; Hub sẽ đánh thức bạn.");
         }
         let Some(project) = self.project_folder(m.room_id)? else {
             bail!("phòng chưa có thư mục dự án");
@@ -768,18 +768,12 @@ mod tests {
         let a = h.upload_user_file(&room.code, "báo cáo.txt", None, b"x").unwrap();
         h.post_user_with_attachments(&room.code, "", &[a.id]).unwrap();
         let join = |folder: &str| {
-            let out = h
-                .join(crate::hub::JoinArgs {
-                    room: &room.code,
-                    app: "claude_code",
-                    label: None,
-                    model: None,
-                    folder: Some(folder),
-                    member_key: None,
-                })
+            let (id, key) = h.add_test_member(&room.code, "claude_code", None).unwrap();
+            h.conn()
+                .execute("UPDATE members SET folder = ?2 WHERE id = ?1", params![id, folder])
                 .unwrap();
-            let key = out.split("member_key = ").nth(1).unwrap().split_whitespace().next().unwrap();
-            (key.to_string(), out)
+            let out = h.read(&key).unwrap();
+            (key, out)
         };
         let full = proj.path().join(&a.path).to_string_lossy().replace('\\', "/");
 
@@ -963,17 +957,8 @@ mod tests {
 
         // Agent ở phòng của dự án song sinh gửi đúng file chưa gửi đó: bỏ chip không xoá file.
         let shared = up(&room.code, "shared.txt", b"shared");
-        let joined = h
-            .join(crate::hub::JoinArgs {
-                room: &twin.code,
-                app: "claude_code",
-                label: None,
-                model: None,
-                folder: None,
-                member_key: None,
-            })
-            .unwrap();
-        let key = joined.split("member_key = ").nth(1).unwrap().split_whitespace().next().unwrap();
+        let (_, key) = h.add_test_member(&twin.code, "claude_code", None).unwrap();
+        let key = key.as_str();
         h.assign_role(h.member(key).unwrap().id, Some("Coder")).unwrap();
         h.attach(key, &shared.path, None).unwrap();
         h.delete_unsent_file(&room.code, shared.id).unwrap();

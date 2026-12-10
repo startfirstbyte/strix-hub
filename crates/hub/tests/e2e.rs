@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 const TOKEN: &str = "ah_test_token";
 
-async fn start() -> (String, CancellationToken) {
+async fn start() -> (String, CancellationToken, Arc<Hub>) {
     let hub = Arc::new(Hub::new(
         db::open_in_memory().unwrap(),
         "http://127.0.0.1:7777",
@@ -25,7 +25,7 @@ async fn start() -> (String, CancellationToken) {
     let ct = CancellationToken::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let router = app(hub, TOKEN, ct.clone());
+    let router = app(hub.clone(), TOKEN, ct.clone());
     let stop = ct.clone();
     tokio::spawn(async move {
         axum::serve(listener, router)
@@ -33,7 +33,7 @@ async fn start() -> (String, CancellationToken) {
             .await
             .unwrap();
     });
-    (format!("http://{addr}"), ct)
+    (format!("http://{addr}"), ct, hub)
 }
 
 async fn agent(base: &str) -> RunningService<rmcp::RoleClient, ClientConfig> {
@@ -107,87 +107,38 @@ async fn api(base: &str, method: &str, path: &str, body: Value) -> Value {
     .unwrap()
 }
 
-fn key_of(join_text: &str) -> String {
-    join_text
-        .split("member_key = ")
-        .nth(1)
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap()
-        .trim()
-        .to_string()
+/// Thêm một thành viên vào phòng (không do Strix mở) và trả về (id, member_key).
+fn member(hub: &Hub, code: &str, app: &str) -> (i64, String) {
+    hub.add_test_member(code, app, None).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_agents_meet_in_a_room() {
-    let (base, ct) = start().await;
+    let (base, ct, hub) = start().await;
     let room = api(&base, "POST", "/rooms", json!({"name": "Thiết kế lại thanh toán", "goal": "Tách service", "folder": "/tmp/shop-api"})).await;
-    let link = room["invite_url"].as_str().unwrap().to_string();
+    let code = room["code"].as_str().unwrap().to_string();
 
     let a = agent(&base).await;
     let b = agent(&base).await;
     let tools = a.list_all_tools().await.unwrap();
-    assert!(tools.iter().any(|t| t.name == "hub_wait"));
-
-    let ka = key_of(
-        &call(
-            &a,
-            "hub_join",
-            json!({"room_url": link, "app": "claude_code"}),
-        )
-        .await,
-    );
-    let kb = key_of(
-        &call(
-            &b,
-            "hub_join",
-            json!({"room_url": link, "app": "antigravity"}),
-        )
-        .await,
+    assert!(tools.iter().any(|t| t.name == "hub_read"));
+    // Agent không tự vào phòng hay chờ tin: không còn công cụ vào phòng và chờ.
+    assert!(
+        ["join", "wait"].iter().all(|n| tools.iter().all(|t| t.name != format!("hub_{n}"))),
+        "{tools:?}"
     );
 
-    let detail = api(
-        &base,
-        "GET",
-        &format!("/rooms/{}", room["code"].as_str().unwrap()),
-        json!(null),
-    )
-    .await;
-    let ids: Vec<i64> = detail["members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["id"].as_i64().unwrap())
-        .collect();
-    api(
-        &base,
-        "POST",
-        &format!("/members/{}/role", ids[0]),
-        json!({"role": "Architect"}),
-    )
-    .await;
-    api(
-        &base,
-        "POST",
-        &format!("/members/{}/role", ids[1]),
-        json!({"role": "Coder"}),
-    )
-    .await;
+    let (ia, ka) = member(&hub, &code, "claude_code");
+    let (ib, kb) = member(&hub, &code, "antigravity");
+    api(&base, "POST", &format!("/members/{ia}/role"), json!({"role": "Architect"})).await;
+    api(&base, "POST", &format!("/members/{ib}/role"), json!({"role": "Coder"})).await;
 
-    // Coder nhận vai qua hub_wait, kèm hướng dẫn vai
-    let got = call(&b, "hub_wait", json!({"member_key": kb, "timeout_s": 5})).await;
+    // Coder đọc được hướng dẫn vai.
+    let got = call(&b, "hub_read", json!({"member_key": kb})).await;
     assert!(got.contains("Bạn là Coder"), "{got}");
     call(&a, "hub_read", json!({"member_key": ka})).await;
 
-    // Coder nghe trong khi Architect gửi kế hoạch gọi tên Coder
-    let listener = {
-        let kb = kb.clone();
-        tokio::spawn(async move {
-            call(&b, "hub_wait", json!({"member_key": kb, "timeout_s": 10})).await
-        })
-    };
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // Architect gửi kế hoạch gọi tên Coder; Coder đọc được.
     let sent = call(
         &a,
         "hub_post",
@@ -195,16 +146,21 @@ async fn two_agents_meet_in_a_room() {
     )
     .await;
     assert!(sent.contains("đánh thức 1"), "{sent}");
-    let heard = listener.await.unwrap();
+    let heard = call(&b, "hub_read", json!({"member_key": kb})).await;
     assert!(
         heard.contains("#") && heard.contains("PLAN 1 PaymentService"),
         "{heard}"
     );
 
+    // member_key lạ bị từ chối, không nhắc tới việc vào phòng bằng link.
+    let (is_err, text) = call_raw(&a, "hub_read", json!({"member_key": "mk_khong_co"})).await;
+    assert_eq!(is_err, Some(true), "{text}");
+    assert!(text.contains("member_key không đúng") && !text.contains("link"), "{text}");
+
     let log = api(
         &base,
         "GET",
-        &format!("/rooms/{}/messages", room["code"].as_str().unwrap()),
+        &format!("/rooms/{code}/messages"),
         json!(null),
     )
     .await;
@@ -219,7 +175,7 @@ async fn two_agents_meet_in_a_room() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn permission_requests_flow_through_api() {
-    let (base, ct) = start().await;
+    let (base, ct, hub) = start().await;
     let room = api(
         &base,
         "POST",
@@ -233,16 +189,7 @@ async fn permission_requests_flow_through_api() {
     let a = agent(&base).await;
     let tools = a.list_all_tools().await.unwrap();
     assert!(tools.iter().any(|t| t.name == "hub_permission_request"));
-    let k = key_of(
-        &call(
-            &a,
-            "hub_join",
-            json!({"room_url": room["invite_url"], "app": "claude_code"}),
-        )
-        .await,
-    );
-    let detail = api(&base, "GET", &format!("/rooms/{code}"), json!(null)).await;
-    let member_id = detail["members"][0]["id"].as_i64().unwrap();
+    let (member_id, k) = member(&hub, &code, "claude_code");
     api(
         &base,
         "POST",
@@ -357,7 +304,7 @@ async fn permission_requests_flow_through_api() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn user_pins_a_room_through_the_api_only() {
-    let (base, ct) = start().await;
+    let (base, ct, _hub) = start().await;
     let old = api(&base, "POST", "/rooms", json!({"name": "cũ"})).await;
     api(&base, "POST", "/rooms", json!({"name": "mới"})).await;
     let code = old["code"].as_str().unwrap();
@@ -377,7 +324,7 @@ async fn user_pins_a_room_through_the_api_only() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn requests_without_token_or_from_browser_are_refused() {
-    let (base, ct) = start().await;
+    let (base, ct, _hub) = start().await;
     let url = format!("{base}/api/rooms");
     let codes = tokio::task::spawn_blocking(move || {
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -405,13 +352,12 @@ async fn requests_without_token_or_from_browser_are_refused() {
 /// `x-strix-member` trong cấu hình riêng; người dùng duyệt qua API thì lần gọi trả `allow`.
 #[tokio::test(flavor = "multi_thread")]
 async fn permission_prompt_tool_reads_member_header_over_http() {
-    let (base, ct) = start().await;
+    let (base, ct, hub) = start().await;
     let dir = tempfile::tempdir().unwrap();
     let room = api(&base, "POST", "/rooms", json!({"name": "Quyền", "folder": dir.path().to_str().unwrap()})).await;
     let code = room["code"].as_str().unwrap().to_string();
-    let link = room["invite_url"].as_str().unwrap().to_string();
     let a = agent(&base).await;
-    let key = key_of(&call(&a, "hub_join", json!({"room_url": link, "app": "claude_code"})).await);
+    let (_, key) = member(&hub, &code, "claude_code");
 
     // Không có header: Hub không biết ai hỏi, từ chối ngay.
     let out = call(&a, "hub_permission", json!({"tool_name": "Bash", "input": {"command": "npx tsc"}})).await;
@@ -452,7 +398,7 @@ async fn permission_prompt_tool_reads_member_header_over_http() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hub_tasks_requires_master_and_updates_in_labels_room() {
-    let (base, ct) = start().await;
+    let (base, ct, hub) = start().await;
     let dir = tempfile::tempdir().unwrap();
 
     let labels = api(&base, "GET", "/labels", json!(null)).await;
@@ -500,47 +446,19 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
         .as_i64()
         .unwrap();
 
-    let replace_url = |invite: &Value| -> String {
-        invite["invite_text"]
-            .as_str()
-            .unwrap()
-            .split("room_url = ")
-            .nth(1)
-            .unwrap()
-            .split(',')
-            .next()
-            .unwrap()
-            .trim()
-            .to_string()
-    };
-    let claude_invite = api(&base, "POST", &format!("/members/{claude_id}/replace"), json!(null)).await;
-    let agy_invite = api(&base, "POST", &format!("/members/{agy_id}/replace"), json!(null)).await;
-    let claude_url = replace_url(&claude_invite);
-    let agy_url = replace_url(&agy_invite);
-
     let claude = agent(&base).await;
     let agy = agent(&base).await;
     let tools = claude.list_all_tools().await.unwrap();
     assert!(tools.iter().any(|t| t.name == "hub_tasks"));
     assert!(tools.iter().any(|t| t.name == "hub_task_update"));
 
-    let join_claude = call(
-        &claude,
-        "hub_join",
-        json!({ "room_url": claude_url, "app": "claude_code" }),
-    )
-    .await;
-    assert!(join_claude.contains("Claude (Master)"), "{join_claude}");
-    let kc = key_of(&join_claude);
-
-    let join_agy = call(
-        &agy,
-        "hub_join",
-        json!({ "room_url": agy_url, "app": "antigravity" }),
-    )
-    .await;
-    assert!(join_agy.contains("Antigravity (Thành viên)"), "{join_agy}");
-    let ka = key_of(&join_agy);
+    // Agent do Strix mở nhận member_key trong lời nhắn của lượt.
+    let kc = hub.agent_job(claude_id).unwrap().unwrap().key;
+    let ka = hub.agent_job(agy_id).unwrap().unwrap().key;
+    let read_claude = call(&claude, "hub_read", json!({ "member_key": kc })).await;
+    assert!(read_claude.contains("Claude (Master)"), "{read_claude}");
+    let read_agy = call(&agy, "hub_read", json!({ "member_key": ka })).await;
+    assert!(read_agy.contains("Antigravity (Thành viên)"), "{read_agy}");
 
     // Non-Master (Antigravity) không được tạo việc qua hub_tasks.
     let (is_err, err_text) = call_raw(
@@ -555,7 +473,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert_eq!(is_err, Some(true), "{err_text}");
     assert!(err_text.contains("Master"), "{err_text}");
 
-    // Master (Claude) tạo việc -> giao ngay cho Antigravity.
+    // Master (Claude) tạo việc: Master do Strix mở nên việc giao khi lượt của Master kết thúc.
     let created = call(
         &claude,
         "hub_tasks",
@@ -575,14 +493,9 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     let plans = api(&base, "GET", &format!("/rooms/{code}/tasks"), json!(null)).await;
     let task = &plans[0]["tasks"][0];
     let task_id = task["id"].as_i64().unwrap();
-    assert_eq!(task["state"], "queued");
+    assert_eq!(task["state"], "todo");
     assert_eq!(task["provider"], "Antigravity");
     assert_eq!(task["label"], "Design");
-
-    let waited = call(&agy, "hub_wait", json!({ "member_key": ka, "timeout_s": 5 })).await;
-    assert!(waited.contains("## Việc của bạn"), "{waited}");
-    assert!(waited.contains(&format!("#{task_id} (Design): Thiết kế màn hình đăng nhập")), "{waited}");
-    assert!(waited.contains("Vẽ HTML trong .strix/canvas"), "{waited}");
 
     let updated = call(
         &agy,
@@ -601,7 +514,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert_eq!(plans_after[0]["tasks"][0]["state"], "done");
     assert_eq!(plans_after[0]["tasks"][0]["note"], "DONE đã vẽ xong");
 
-    let report = call(&claude, "hub_wait", json!({ "member_key": kc, "timeout_s": 5 })).await;
+    let report = call(&claude, "hub_read", json!({ "member_key": kc })).await;
     assert!(report.contains("Kế hoạch #") && report.contains("đã xong"), "{report}");
 
     ct.cancel();

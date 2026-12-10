@@ -8,7 +8,6 @@ import Splitter, { useChatWidth } from "./Splitter";
 import EnvPopover from "../inspector/EnvPopover";
 import Members from "../inspector/Members";
 import AddAgent from "../inspector/AddAgent";
-import JoinRole from "../inspector/JoinRole";
 import ProvidersDialog from "../inspector/ProvidersDialog";
 import FileViewer from "../inspector/FileViewer";
 import type { FileRef } from "../../lib/reply";
@@ -53,7 +52,6 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const activeAgents = isLabels ? agents.filter((m) => m.status !== "removed") : agents;
   const hasMaster = agents.some((m) => m.master);
   const dot = prDot(env.data);
-  const newcomer = agents.find((m) => m.status === "waiting_role" && !m.launched);
   const branch = env.data?.git?.branch;
 
   const loadPerms = useCallback(async () => {
@@ -247,7 +245,6 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
           onChanged={() => { void room.reload(); void env.reload(); }} />
       )}
       {!isLabels && dialog === "invite" && info && <AddAgent room={info} hasMaster={hasMaster} onClose={() => setDialog(null)} onAdded={() => void room.reload()} />}
-      {!isLabels && newcomer && dialog === null && <JoinRole member={newcomer} hasMaster={hasMaster} onDone={() => void room.reload()} />}
       {isLabels && dialog === "providers" && info && (
         <ProvidersDialog
           room={info}
