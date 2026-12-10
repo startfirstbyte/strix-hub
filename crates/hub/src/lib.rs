@@ -24,7 +24,7 @@ pub mod watch;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::Result;
-use axum::{Router, extract::Path, middleware, routing::get};
+use axum::{Router, middleware};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -64,45 +64,7 @@ pub fn port() -> u16 {
         .unwrap_or(DEFAULT_PORT)
 }
 
-/// Lệnh và cấu hình mẫu để nối Claude Code và Antigravity với Hub.
-#[derive(Debug, Clone)]
-pub struct ConnectSnippets {
-    pub claude_command: String,
-    pub antigravity_command: String,
-    pub antigravity_json: String,
-    pub codex_toml: String,
-}
-
-/// Cách nối Claude Code và Antigravity với Hub.
-pub fn connect_snippets(token: &str, port: u16) -> ConnectSnippets {
-    let url = format!("http://127.0.0.1:{port}/mcp");
-    let claude_command = format!(
-        "claude mcp add --scope user --transport http strix {url} --header \"Authorization: Bearer {token}\""
-    );
-    let antigravity_command =
-        format!("agy mcp add --header \"Authorization: Bearer {token}\" strix {url}");
-    let antigravity_json = serde_json::to_string_pretty(&serde_json::json!({
-        "mcpServers": {
-            "strix": {
-                "serverUrl": url,
-                "headers": {"Authorization": format!("Bearer {token}")}
-            }
-        }
-    }))
-    .unwrap_or_default();
-    ConnectSnippets {
-        claude_command,
-        antigravity_command,
-        antigravity_json,
-        codex_toml: format!(
-            "[mcp_servers.strix]\nurl = {}\nhttp_headers = {{ Authorization = {} }}\n",
-            serde_json::to_string(&url).unwrap(),
-            serde_json::to_string(&format!("Bearer {token}")).unwrap(),
-        ),
-    }
-}
-
-/// Dựng toàn bộ router: `/mcp` cho agent, `/api` cho người dùng, `/r/{code}` là link mời.
+/// Dựng toàn bộ router: `/mcp` cho agent do Strix mở, `/api` cho người dùng.
 pub fn app(hub: Arc<Hub>, token: &str, ct: CancellationToken) -> Router {
     let mcp_hub = hub.clone();
     let config = StreamableHttpServerConfig::default().with_cancellation_token(ct);
@@ -118,15 +80,7 @@ pub fn app(hub: Arc<Hub>, token: &str, ct: CancellationToken) -> Router {
         .route_service("/mcp", mcp)
         .nest("/api", api::router(hub))
         .layer(middleware::from_fn_with_state(guard, auth::require_token));
-    Router::new()
-        .route("/r/{code}", get(invite_page))
-        .merge(protected)
-}
-
-async fn invite_page(Path(code): Path<String>) -> String {
-    format!(
-        "Đây là link mời vào phòng {code} của Strix.\nAgent: gọi công cụ hub_join với room_url là link này.\nNgười dùng: dán link vào phiên agent đã bật kết nối Strix."
-    )
+    Router::new().merge(protected)
 }
 
 /// Chạy Hub cho tới khi `ct` bị huỷ.
@@ -147,7 +101,7 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
     Ok(())
 }
 
-/// Bật kiểm tra kết nối, theo dõi git/PR/canvas, và vòng chạy agent do Strix mở.
+/// Bật dọn dữ liệu cũ, theo dõi git/PR/canvas, và vòng chạy agent do Strix mở.
 fn start_background(
     hub: &Arc<Hub>,
     data_dir: &std::path::Path,
@@ -157,7 +111,7 @@ fn start_background(
 ) -> Result<()> {
     // Đặt trước các vòng chạy: thiếu RAM thì chúng không mở lượt mới.
     hub.guard_memory(memguard::MemoryGuard::from_env());
-    tokio::spawn(runner::presence_loop(hub.clone(), ct.clone()));
+    tokio::spawn(runner::cleanup_loop(hub.clone(), ct.clone()));
     tokio::spawn(watch::watch_loop(
         hub.clone(),
         watch::Tools::find(),
@@ -244,29 +198,6 @@ mod tests {
         assert_eq!(
             names.map(|n| dir.path().join(n).exists()),
             [false, false, true]
-        );
-    }
-
-    #[test]
-    fn connect_snippets_builds_commands_and_valid_json() {
-        let s = connect_snippets("tok123", 7777);
-        assert_eq!(s.codex_toml, "[mcp_servers.strix]\nurl = \"http://127.0.0.1:7777/mcp\"\nhttp_headers = { Authorization = \"Bearer tok123\" }\n");
-        assert_eq!(
-            s.claude_command,
-            "claude mcp add --scope user --transport http strix http://127.0.0.1:7777/mcp --header \"Authorization: Bearer tok123\""
-        );
-        assert_eq!(
-            s.antigravity_command,
-            "agy mcp add --header \"Authorization: Bearer tok123\" strix http://127.0.0.1:7777/mcp"
-        );
-        let v: serde_json::Value = serde_json::from_str(&s.antigravity_json).unwrap();
-        assert_eq!(
-            v["mcpServers"]["strix"]["serverUrl"],
-            "http://127.0.0.1:7777/mcp"
-        );
-        assert_eq!(
-            v["mcpServers"]["strix"]["headers"]["Authorization"],
-            "Bearer tok123"
         );
     }
 }

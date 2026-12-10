@@ -10,7 +10,6 @@ use tokio_util::sync::CancellationToken;
 const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
 
   strix serve                       chạy Hub (mặc định khi không có lệnh)
-  strix setup                       in cách nối Claude Code, Antigravity và Codex với Hub
   strix room new [<việc cần làm>] [--team] [--folder ...] [--name ...] [--auto]
   strix rooms                       danh sách phòng đang mở
   strix show <mã>                   thành viên, nhãn/vai và đề xuất giao việc
@@ -21,7 +20,6 @@ const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
   strix label <id thành viên> <nhãn>  gán nhãn (phân tách dấu phẩy, hoặc none)
   strix master <mã> <id thành viên>   chọn Master trong phòng dùng nhãn
   strix role <id thành viên> <vai>  gán vai; vai = quan-sat để chỉ quan sát
-  strix replace <id thành viên>     in lời mời thay phiên: phiên mới nhận vai, phiên cũ rời phòng
   strix remove <id thành viên>      cho thành viên rời phòng
   strix writer <mã> <id|none>       chọn người duy nhất được ghi file (none = ai cũng ghi)
   strix approve|decline <id>        duyệt đề xuất giao việc
@@ -44,7 +42,6 @@ fn main() -> Result<()> {
             println!("{HELP}");
             Ok(())
         }
-        ["setup"] => setup(),
         ["room", "new", rest @ ..] if !rest.is_empty() => room_new(rest),
         ["rooms"] => {
             for r in call("GET", "/rooms", None)?
@@ -216,14 +213,6 @@ fn main() -> Result<()> {
                 Some(json!({"role": role})),
             )?;
             println!("ok");
-            Ok(())
-        }
-        ["replace", id] => {
-            let r = call("POST", &format!("/members/{id}/replace"), None)?;
-            println!(
-                "Dán lời mời này vào phiên mới:\n{}",
-                r["invite_text"].as_str().unwrap_or("")
-            );
             Ok(())
         }
         ["remove", id] => {
@@ -456,31 +445,8 @@ fn serve() -> Result<()> {
             port(),
             data_dir().display()
         );
-        println!("Chạy `strix setup` trong cửa sổ khác để nối các app AI.");
         strix::serve(data_dir(), port(), ct).await
     })
-}
-
-fn setup() -> Result<()> {
-    let dir = data_dir();
-    std::fs::create_dir_all(&dir)?;
-    let token = auth::load_or_create_token(&dir)?;
-    let s = strix::connect_snippets(&token, port());
-    println!("Claude Code, chạy một lần:\n  {}\n", s.claude_command);
-    println!("Codex: thêm vào $CODEX_HOME/config.toml (mặc định ~/.codex/config.toml):\n{}", s.codex_toml);
-    println!(
-        "Antigravity CLI, chạy một lần:\n  {}\n",
-        s.antigravity_command
-    );
-    println!(
-        "Hoặc thêm vào %USERPROFILE%\\.gemini\\config\\mcp_config.json:\n{}\n",
-        s.antigravity_json
-    );
-    println!(
-        "Token nằm ở {}; đừng chia sẻ file này.",
-        dir.join("token").display()
-    );
-    Ok(())
 }
 
 fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value> {
@@ -627,10 +593,9 @@ fn room_new(rest: &[&str]) -> Result<()> {
             }
         }
         println!(
-            "Đã tạo phòng {} ({}).\nURL mời: {}",
+            "Đã tạo phòng {} ({}).",
             r["code"].as_str().unwrap_or("?"),
-            r["name"].as_str().unwrap_or(""),
-            r["invite_url"].as_str().unwrap_or("")
+            r["name"].as_str().unwrap_or("")
         );
         return Ok(());
     }
@@ -647,10 +612,9 @@ fn room_new(rest: &[&str]) -> Result<()> {
         })),
     )?;
     println!(
-        "Đã tạo phòng {} ({}).\n\nLời mời, dán vào mỗi phiên agent:\n{}",
+        "Đã tạo phòng {} ({}).",
         r["code"].as_str().unwrap_or("?"),
-        r["name"].as_str().unwrap_or(""),
-        r["invite_text"].as_str().unwrap_or("")
+        r["name"].as_str().unwrap_or("")
     );
     Ok(())
 }

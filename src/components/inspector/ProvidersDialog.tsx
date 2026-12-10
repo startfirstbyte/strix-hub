@@ -49,14 +49,12 @@ interface DraftConfig {
   labelIds: number[];
   model: string;
   effort: string;
-  inviteOpen: boolean;
 }
 
 const EMPTY_DRAFT: DraftConfig = {
   labelIds: [],
   model: "",
   effort: "",
-  inviteOpen: false,
 };
 
 function cachedModels(): Record<Provider, CliInfo | undefined> {
@@ -100,26 +98,18 @@ export default function ProvidersDialog(props: {
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [snippet, setSnippet] = useState<{
-    provider: Provider;
-    kind: "rejoin" | "replace";
-    text: string;
-  } | null>(null);
   const [drafts, setDrafts] = useState<Record<Provider, DraftConfig>>({
     claude: { ...EMPTY_DRAFT },
     antigravity: { ...EMPTY_DRAFT },
     codex: { ...EMPTY_DRAFT },
   });
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const aliveRef = useRef(true);
-  const copyTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
-      window.clearTimeout(copyTimerRef.current);
     };
   }, []);
 
@@ -169,17 +159,6 @@ export default function ProvidersDialog(props: {
       setError(String(e));
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function copyText(text: string, key: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1500);
-    } catch (e) {
-      setError(String(e));
     }
   }
 
@@ -270,19 +249,6 @@ export default function ProvidersDialog(props: {
                     {Icon.star(14, m.master)}
                     {m.master ? "Master" : "Make Master"}
                   </button>
-                  {!m.launched && (
-                    <span
-                      className="small muted"
-                      style={{
-                        border: "1px solid var(--line)",
-                        borderRadius: 999,
-                        padding: "1px 8px",
-                        fontSize: 12,
-                      }}
-                    >
-                      Window session
-                    </span>
-                  )}
                   <span className="grow" />
                   <span className={`small ${st.className}`}>
                     {st.spinning && Icon.spinner(14)}
@@ -343,16 +309,7 @@ export default function ProvidersDialog(props: {
                       type="button"
                       className="btn small"
                       disabled={busy}
-                      onClick={() =>
-                        void run(async () => {
-                          const res = await hub.resume(m.id);
-                          setSnippet(
-                            res.rejoin_text
-                              ? { provider: meta.id, kind: "rejoin", text: res.rejoin_text }
-                              : null,
-                          );
-                        })
-                      }
+                      onClick={() => void run(() => hub.resume(m.id))}
                     >
                       {Icon.play(15)}
                       Resume
@@ -363,45 +320,19 @@ export default function ProvidersDialog(props: {
                       type="button"
                       className="btn small"
                       disabled={busy}
-                      onClick={() =>
-                        void run(async () => {
-                          await hub.restart(m.id);
-                          setSnippet((prev) => (prev?.provider === meta.id ? null : prev));
-                        })
-                      }
+                      onClick={() => void run(() => hub.restart(m.id))}
                     >
                       {Icon.refresh(15)}
                       Restart
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="btn small"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(async () => {
-                        const res = await hub.replace(m.id);
-                        setSnippet({
-                          provider: meta.id,
-                          kind: "replace",
-                          text: res.invite_text,
-                        });
-                      })
-                    }
-                  >
-                    {Icon.link(15)}
-                    Replace
-                  </button>
                   <span className="grow" />
                   <button
                     type="button"
                     className="btn small err"
                     disabled={busy}
                     onClick={() =>
-                      void run(async () => {
-                        await hub.remove(m.id);
-                        setSnippet((prev) => (prev?.provider === meta.id ? null : prev));
-                      })
+                      void run(() => hub.remove(m.id))
                     }
                   >
                     {Icon.x(15)}
@@ -409,35 +340,6 @@ export default function ProvidersDialog(props: {
                   </button>
                 </div>
 
-                {snippet?.provider === meta.id && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <p className="small muted" style={{ margin: 0 }}>
-                      {snippet.kind === "rejoin"
-                        ? "Paste this into the agent's window to rejoin with its labels and waiting messages."
-                        : "Paste this into a new session to replace the current one."}
-                    </p>
-                    <div className="snippet">
-                      <pre>{snippet.text}</pre>
-                    </div>
-                    <div className="row">
-                      <button
-                        type="button"
-                        className="btn small"
-                        onClick={() => void copyText(snippet.text, `snippet-${meta.id}`)}
-                      >
-                        {copiedKey === `snippet-${meta.id}` ? Icon.check(16) : Icon.copy(16)}
-                        {copiedKey === `snippet-${meta.id}` ? "Copied" : "Copy"}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn small"
-                        onClick={() => setSnippet(null)}
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
             );
           }
@@ -488,14 +390,6 @@ export default function ProvidersDialog(props: {
               )}
 
               <div className="row" style={{ flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="btn small"
-                  aria-expanded={draft.inviteOpen}
-                  onClick={() => updateDraft(meta.id, { inviteOpen: !draft.inviteOpen })}
-                >
-                  Invite a session
-                </button>
                 <span className="grow" />
                 <button
                   type="button"
@@ -521,26 +415,6 @@ export default function ProvidersDialog(props: {
                 </button>
               </div>
 
-              {draft.inviteOpen && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <p className="small muted" style={{ margin: 0 }}>
-                    Open a {meta.title} session in the project folder and paste this to join the room.
-                  </p>
-                  <div className="snippet">
-                    <pre>{room.invite_text}</pre>
-                  </div>
-                  <div className="row">
-                    <button
-                      type="button"
-                      className="btn small"
-                      onClick={() => void copyText(room.invite_text, `invite-${meta.id}`)}
-                    >
-                      {copiedKey === `invite-${meta.id}` ? Icon.check(16) : Icon.copy(16)}
-                      {copiedKey === `invite-${meta.id}` ? "Copied" : "Copy invite"}
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
           );
         })}

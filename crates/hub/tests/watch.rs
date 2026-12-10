@@ -6,7 +6,7 @@ use std::{path::Path, process::Command, sync::Arc};
 use strix::{
     db,
     git::PrState,
-    hub::{Hub, JoinArgs},
+    hub::Hub,
     watch::{self, ActiveRoom, Tools},
 };
 
@@ -17,26 +17,10 @@ fn hub() -> Arc<Hub> {
     ))
 }
 
-fn key_of(briefing: &str) -> String {
-    let i = briefing.find("mk_").expect("member_key trong gói bối cảnh");
-    briefing[i..i + 13].to_string()
-}
-
-/// Vào phòng và nhận vai; trả về member_key.
-fn join_as(hub: &Hub, code: &str, folder: Option<&str>, role: &str) -> String {
-    let b = hub
-        .join(JoinArgs {
-            room: code,
-            app: "claude_code",
-            label: None,
-            model: None,
-            folder,
-            member_key: None,
-        })
-        .unwrap();
-    let key = key_of(&b);
-    let m = hub.member(&key).unwrap();
-    hub.assign_role(m.id, Some(role)).unwrap();
+/// Thêm thành viên vào phòng và nhận vai; trả về member_key.
+fn join_as(hub: &Hub, code: &str, role: &str) -> String {
+    let (id, key) = hub.add_test_member(code, "claude_code", None).unwrap();
+    hub.assign_role(id, Some(role)).unwrap();
     key
 }
 
@@ -69,12 +53,7 @@ fn attachments_inside_and_outside_project() {
             "review",
         )
         .unwrap();
-    let key = join_as(
-        &hub,
-        &room.code,
-        Some(proj.path().to_str().unwrap()),
-        "Architect",
-    );
+    let key = join_as(&hub, &room.code, "Architect");
 
     let r = hub.attach(&key, "docs/plan.md", Some("ba bước")).unwrap();
     assert!(r.contains("docs/plan.md"), "{r}");
@@ -116,8 +95,8 @@ fn canvas_comment_goes_to_designer() {
             "review",
         )
         .unwrap();
-    let designer = join_as(&hub, &room.code, None, "Designer");
-    let coder = join_as(&hub, &room.code, None, "Coder");
+    let designer = join_as(&hub, &room.code, "Designer");
+    let coder = join_as(&hub, &room.code, "Coder");
 
     let c = hub.canvas(&room.code).unwrap();
     assert_eq!(c["pages"][0]["name"], "checkout");
@@ -158,7 +137,7 @@ fn pr_changes_become_room_events() {
             "review",
         )
         .unwrap();
-    let key = join_as(&hub, &room.code, None, "Coder");
+    let key = join_as(&hub, &room.code, "Coder");
     hub.save_git(room.id, &Default::default(), Some("a/shop"))
         .unwrap();
 

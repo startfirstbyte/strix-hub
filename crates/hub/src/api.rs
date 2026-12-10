@@ -56,7 +56,6 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/members/{id}/role", post(assign_role))
         .route("/members/{id}/labels", post(update_member_labels))
         .route("/members/{id}/remove", post(remove_member))
-        .route("/members/{id}/replace", post(replace_member))
         .route("/handoffs/{id}", post(decide_handoff))
         .route("/rooms/{code}/permissions", get(permissions))
         .route("/permissions/{id}", post(decide_permission))
@@ -268,13 +267,10 @@ async fn remove_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiRes
     Ok(Json(json!({"ok": true})))
 }
 
-/// Mở lại phiên cũ: agent Strix mở chạy tiếp phiên; agent cửa sổ nhận lời nhắn để vào lại.
+/// Mở lại phiên cũ của agent Strix mở: chạy tiếp phiên.
 async fn resume_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
-    Ok(Json(json!({"ok": true, "rejoin_text": h.resume_agent(id)?})))
-}
-
-async fn replace_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
-    Ok(Json(json!({"invite_text": h.replacement_invite(id)?})))
+    h.resume_agent(id)?;
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn env(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
@@ -905,40 +901,6 @@ async fn task_action(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn resume_route_returns_rejoin_text_for_window_agents() {
-        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777"));
-        let room = hub.create_room("", "mở lại", None, "review").unwrap();
-        let out = hub
-            .join(crate::hub::JoinArgs {
-                room: &room.code,
-                app: "antigravity",
-                label: None,
-                model: None,
-                folder: None,
-                member_key: None,
-            })
-            .unwrap();
-        let key = out.split("member_key = ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
-        let id = hub.member(&key).unwrap().id;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
-        let body: serde_json::Value = tokio::task::spawn_blocking(move || {
-            ureq::post(&format!("http://{addr}/members/{id}/resume"))
-                .send_empty()
-                .unwrap()
-                .body_mut()
-                .read_json()
-                .unwrap()
-        })
-        .await
-        .unwrap();
-        let text = body["rejoin_text"].as_str().unwrap();
-        assert!(text.contains(&key), "{text}");
-        assert!(text.contains(&format!("/r/{}", room.code)), "{text}");
-    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_file_and_send_message_route_works() {
