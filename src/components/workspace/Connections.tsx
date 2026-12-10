@@ -81,7 +81,7 @@ export default function Connections() {
   const lastSessionRef = useRef(0);
   const cliCheckSeqRef = useRef(0);
 
-  const checkClis = (refresh: boolean) => {
+  const checkClis = (refresh: boolean | "after-agy-login") => {
     const seq = ++cliCheckSeqRef.current;
     setCheckingClis(true);
     setClisError(null);
@@ -130,14 +130,7 @@ export default function Connections() {
           submittingCode: false,
           message: ev.success ? "Signed in successfully." : (ev.message ?? "Sign-in failed."),
         }));
-        // Thành công (hoặc Antigravity vốn chỉ kiểm tra auth khi probe lại): làm mới `/providers`
-        // để cập nhật trạng thái đăng nhập và model mới nhất.
-        hub.providers(ev.success || activeRef.current === "antigravity")
-          .then((list) => {
-            setClis(list);
-            setClisError(null);
-          })
-          .catch(() => {});
+        checkClis(ev.provider === "antigravity" ? "after-agy-login" : ev.success);
       }
     });
     return () => {
@@ -179,12 +172,11 @@ export default function Connections() {
     setLogin((prev) => ({ ...prev, status: "error", submittingCode: false, message: "Sign-in cancelled." }));
     void hub.cancelLogin(provider)
       .catch(() => {})
-      .then(() => hub.providers(provider === "antigravity"))
-      .then((list) => {
-        setClis(list);
-        setClisError(null);
-      })
-      .catch(() => {});
+      .then(() => {
+        if (activeSessionRef.current === null) {
+          checkClis(provider === "antigravity" ? "after-agy-login" : false);
+        }
+      });
   };
 
   const submitCode = (e: React.FormEvent) => {

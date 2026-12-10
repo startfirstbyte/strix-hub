@@ -430,7 +430,10 @@ export const hub = {
     invoke<void>("send_login_input", { provider, input }),
   /** Huỷ phiên đăng nhập PTY đang chạy. */
   cancelLogin: (provider: Provider) => invoke<void>("cancel_login", { provider }),
-  providers: (refresh = false) => call<CliInfo[]>("GET", refresh ? "/providers?refresh=1" : "/providers"),
+  providers: (refresh: boolean | "after-agy-login" = false) => {
+    const query = refresh === "after-agy-login" ? "?after_agy_login=true" : refresh ? "?refresh=1" : "";
+    return call<CliInfo[]>("GET", `/providers${query}`);
+  },
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),

@@ -17,7 +17,7 @@ Vì cùng định dạng nên **một nguồn, cài ra hai nơi**, không cần 
 - **Thư viện Strix**: `<STRIX_HOME>/skills/<tên>/SKILL.md` là nguồn duy nhất của skill do Strix quản lý.
 - **Cài đặt (install)**: bật skill cho provider X = đặt bản sao vào thư mục skill của X. Mỗi provider bật/tắt độc lập (2 công tắc trên mỗi dòng).
 - **Cách đặt**: copy thư mục (không symlink, vì Windows cần quyền admin). Ghi `.strix-managed.json` trong thư mục đích: `{source, hash, installed_at}` để biết skill nào do Strix cài, phát hiện bị sửa tay (hash lệch → trạng thái "Đã sửa ngoài"), và gỡ an toàn.
-- **Không bao giờ ghi đè/xoá** thư mục skill không có `.strix-managed.json`; trùng tên thì báo xung đột và hỏi (đổi tên / bỏ qua / thay thế).
+- **Không bao giờ ghi đè/xoá** thư mục skill không có `.strix-managed.json`. Khi trùng tên, người dùng có thể cài bản Strix dưới tên mới hoặc bỏ qua. Chỉ cho phép thay thế bản đã được Strix quản lý và bị sửa ngoài sau khi người dùng xác nhận.
 - **Skill có sẵn trên máy** (đã nằm trong `~/.claude/skills` hoặc `~/.gemini/config/skills` mà Strix không quản lý): hiện ở mục "Trên máy", chỉ có nút **Nhập vào Strix** (copy về thư viện, không đổi bản gốc).
 
 ## 3. Nguồn thêm skill
@@ -45,6 +45,7 @@ POST   /api/skills/{name}/update       -> cài lại bản thư viện vào các
 ```
 
 `state` của mỗi provider: `off | on | outdated | modified | conflict | provider_missing`.
+`force` xác nhận thay thế bản đã được Strix quản lý và bị sửa ngoài. Nếu thư mục đích thiếu manifest, API vẫn trả `conflict`.
 Tauri: thêm lệnh chọn thư mục/zip qua dialog; webview vẫn chỉ gọi `api(...)` (xem `src/lib/api.ts`).
 
 ## 5. Logic triển khai
@@ -65,7 +66,7 @@ Vị trí: mục **Skills** trong navigator, cạnh Roles/Connections.
 1. **Skills (danh sách)**: ô tìm kiếm, tab `Library | On this machine`, mỗi dòng: tên, mô tả 1–2 dòng, chip nguồn (folder/zip/GitHub/created), badge `scripts`, **2 công tắc `Claude` / `Antigravity`** kèm trạng thái (outdated/modified/conflict/CLI not found), menu `…` (View, Update, Remove). Nút chính **Add skill**. Trạng thái rỗng có hướng dẫn.
 2. **Add skill (dialog/drawer 3 bước)**: chọn nguồn (4 thẻ) → **Preview** (frontmatter đã parse, cây file, cảnh báo script/kích thước, kết quả validate) → chọn provider cần bật (mặc định cả hai) → Add.
 3. **Chi tiết skill (inspector bên phải)**: SKILL.md render, cây file, đường dẫn đã cài của từng provider, lịch sử trạng thái, nút Update/Remove.
-4. **Xung đột / đã sửa ngoài**: hộp thoại chọn Replace / Keep both (đổi tên) / Skip, có diff ngắn.
+4. **Xung đột / đã sửa ngoài**: hộp thoại có diff ngắn và hai lựa chọn Keep both (đổi tên) / Skip. Hiện thêm Replace khi bản đã được Strix quản lý bị sửa ngoài.
 5. **Khung hẹp 420px** cho danh sách (khi canvas mở song song) và Dark/Light.
 6. **Artboard "Logic"**: sơ đồ luồng `Nguồn → Validate → Thư viện Strix → (copy) → ~/.claude/skills + ~/.gemini/config/skills`, bảng `state`, bảng API ở mục 4. Đây là phần "logic implement" nằm ngay trong thiết kế.
 
