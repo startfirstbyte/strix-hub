@@ -3,6 +3,12 @@
 Cách đọc: **Xong** = có code chạy được; **Một phần** = có nhưng thiếu ý trong quyết định; **Chưa** = không thấy trong code.
 Chỉ đối chiếu bằng đọc code, chưa chạy app hay test.
 
+### Bổ sung Codex (2026-12-10)
+
+Đã có provider `codex`: tìm CLI, đăng nhập qua PTY, trạng thái đăng nhập, chạy `exec --json`, nối đúng thread bằng `exec resume`, lưu phản hồi và hoạt động công cụ, chọn model/effort, Master và nhãn, cấu hình MCP cho agent Strix mở hoặc phiên mời bên ngoài. Phòng dùng nhãn hỗ trợ tối đa ba provider.
+
+Codex giữ sandbox `workspace-write` cho agent có quyền ghi và `read-only` cho agent còn lại, trong cả Review và Auto. Chưa tích hợp thẻ duyệt quyền Strix với sandbox Codex; yêu cầu quyền này trả lỗi giải thích thay vì tạo thẻ không có tác dụng. Có kiểm thử CLI giả lập cho chạy/nối phiên và kiểm thử phòng ba provider; chưa chạy lượt với dịch vụ Codex thật.
+
 ## 1. Docs ghi "giao diện"
 
 Không còn dòng nào. Bảng màu, UI tiếng Anh, Chat, xem file, canvas và popover Environment đều đã có; cột "Bản" đã được sửa.

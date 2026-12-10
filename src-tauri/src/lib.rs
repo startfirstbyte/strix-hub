@@ -142,6 +142,7 @@ struct SetupInfo {
     claude_command: String,
     antigravity_command: String,
     antigravity_json: String,
+    codex_toml: String,
     data_dir: String,
 }
 
@@ -164,6 +165,7 @@ fn setup_info() -> Result<SetupInfo, String> {
         claude_command: s.claude_command,
         antigravity_command: s.antigravity_command,
         antigravity_json: s.antigravity_json,
+        codex_toml: s.codex_toml,
         data_dir: h.data_dir.display().to_string(),
     })
 }

@@ -15,7 +15,7 @@ const MODELS_KEY = "strix.models.v2";
 
 interface ProviderMeta {
   id: Provider;
-  app: "claude_code" | "antigravity";
+  app: "claude_code" | "antigravity" | "codex";
   title: string;
   dotClass: string;
   missingMessage: string;
@@ -36,6 +36,13 @@ const PROVIDERS: ProviderMeta[] = [
     dotClass: "c-agy",
     missingMessage: "Antigravity CLI (agy) is not installed on this computer.",
   },
+  {
+    id: "codex",
+    app: "codex",
+    title: "Codex",
+    dotClass: "c-codex",
+    missingMessage: "Codex CLI is not installed on this computer.",
+  },
 ];
 
 interface DraftConfig {
@@ -55,9 +62,9 @@ const EMPTY_DRAFT: DraftConfig = {
 function cachedModels(): Record<Provider, CliInfo | undefined> {
   try {
     const raw = JSON.parse(localStorage.getItem(MODELS_KEY) ?? "{}") as Partial<Record<Provider, CliInfo>>;
-    return { claude: raw?.claude, antigravity: raw?.antigravity };
+    return { claude: raw?.claude, codex: raw?.codex, antigravity: raw?.antigravity };
   } catch {
-    return { claude: undefined, antigravity: undefined };
+    return { claude: undefined, codex: undefined, antigravity: undefined };
   }
 }
 
@@ -101,6 +108,7 @@ export default function ProvidersDialog(props: {
   const [drafts, setDrafts] = useState<Record<Provider, DraftConfig>>({
     claude: { ...EMPTY_DRAFT },
     antigravity: { ...EMPTY_DRAFT },
+    codex: { ...EMPTY_DRAFT },
   });
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -122,6 +130,7 @@ export default function ProvidersDialog(props: {
       if (!aliveRef.current) return;
       const next: Record<Provider, CliInfo | undefined> = {
         claude: list.find((c) => c.provider === "claude"),
+        codex: list.find((c) => c.provider === "codex"),
         antigravity: list.find((c) => c.provider === "antigravity"),
       };
       setClis(next);
@@ -313,6 +322,7 @@ export default function ProvidersDialog(props: {
                   <ModelEffortControls
                     provider={meta.id}
                     model={m.model}
+                    commitModelOnBlur
                     effort={m.effort}
                     cli={cli}
                     refreshing={refreshing}

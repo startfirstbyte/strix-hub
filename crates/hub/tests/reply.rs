@@ -51,6 +51,7 @@ async fn successful_turn_posts_its_final_answer() {
         AgentEngine {
             claude: Some(claude),
             antigravity: None,
+            codex: None,
             claude_mcp: mcp,
             timeout: Duration::from_secs(30),
         },

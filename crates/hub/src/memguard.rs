@@ -434,6 +434,7 @@ mod tests {
             AgentEngine {
                 claude: Some(gated_cli(dir.path())),
                 antigravity: None,
+                codex: None,
                 claude_mcp,
                 timeout: Duration::from_secs(300),
             },
