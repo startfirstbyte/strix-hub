@@ -217,7 +217,7 @@ function renderTalkBody(
       if (target.kind === "url") {
         out.push(
           <button key={key} type="button" className="md-link" title={target.url}
-            onClick={() => void openUrl(target.url).catch((e) => console.warn("Không mở được link", target.url, e))}>
+            onClick={() => void openUrl(target.url).catch((e) => console.warn("Could not open link", target.url, e))}>
             {label}
           </button>,
         );

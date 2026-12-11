@@ -117,7 +117,7 @@ async fn create_room(State(h): State<Arc<Hub>>, Json(v): Json<serde_json::Value>
             .and_then(|f| f.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("phòng dùng nhãn cần thư mục dự án"))?;
+            .ok_or_else(|| anyhow::anyhow!("A label-based room needs a project folder"))?;
         let providers: Vec<crate::hub::NewRoomProvider> =
             serde_json::from_value(providers_val.clone())?;
         return Ok(Json(json!(h.create_labels_room(folder, &providers)?)));
@@ -265,7 +265,7 @@ async fn revoke_permission_rule(State(h): State<Arc<Hub>>, Path(id): Path<i64>) 
     if r.provider == "antigravity" && !r.preexisting && r.written {
         if let Err(e) = crate::agents::remove_agy_rule(&r.rule) {
             tracing::warn!(
-                "không gỡ được quy tắc {} khỏi cấu hình Antigravity: {e}",
+                "Could not remove rule {} from the Antigravity configuration: {e}",
                 r.rule
             );
         }
@@ -328,7 +328,7 @@ async fn upload_file(
 ) -> ApiResult {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(f.data_base64.trim())
-        .map_err(|e| anyhow::anyhow!("dữ liệu file không hợp lệ: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("Invalid file data: {e}"))?;
     let view = h.upload_user_file(&code, &f.name, f.mime.as_deref(), &bytes)?;
     Ok(Json(json!(view)))
 }
@@ -949,7 +949,9 @@ mod tests {
                 let aid = up["id"].as_i64().unwrap();
                 let _: serde_json::Value =
                     ureq::post(&format!("http://{addr}/rooms/{code}/messages"))
-                        .send_json(json!({ "text": "Kèm ảnh", "attachment_ids": [aid] }))
+                        .send_json(
+                            json!({ "text": "See the attached image", "attachment_ids": [aid] }),
+                        )
                         .unwrap()
                         .body_mut()
                         .read_json()
@@ -977,7 +979,7 @@ mod tests {
             .unwrap();
         assert_eq!(uploaded["name"], "image.png");
         let last = msgs.as_array().unwrap().last().unwrap();
-        assert_eq!(last["body"], "Kèm ảnh");
+        assert_eq!(last["body"], "See the attached image");
         assert_eq!(last["attachments"][0]["name"], "image.png");
     }
 
@@ -986,7 +988,7 @@ mod tests {
         let proj = tempfile::tempdir().unwrap();
         let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777"));
         let room = hub
-            .create_room("", "tên file", Some(proj.path().to_str().unwrap()), "review")
+            .create_room("", "Filenames", Some(proj.path().to_str().unwrap()), "review")
             .unwrap();
         let files: Vec<(i64, String)> = ["Ảnh.png", "báo cáo.txt", "画像.png", "a\u{202f}b.png"]
             .iter()
@@ -1606,7 +1608,7 @@ mod tests {
             async { tokio::join!(run(Provider::Claude), run(Provider::Antigravity)) },
         )
         .await
-        .expect("Claude và Antigravity phải probe song song, không được khóa chéo nhau");
+        .expect("Claude and Antigravity should be probed concurrently without blocking each other");
         assert_eq!(c.version.as_deref(), Some("ok"));
         assert_eq!(a.version.as_deref(), Some("ok"));
     }
@@ -1686,7 +1688,7 @@ mod tests {
                 ProviderRefresh::Cached,
                 ttl,
                 |_| Some("/b/claude".into()),
-                |_, _| async { panic!("không được probe lại khi /b/claude đã nằm trong cache") },
+                |_, _| async { panic!("/b/claude should not be probed again while it is cached") },
                 |_| async { None },
             )
             .await;
@@ -1709,7 +1711,7 @@ mod tests {
                     ProviderRefresh::Cached,
                     ttl,
                     |_| Some("/bin/claude".into()),
-                    |_, _| async { panic!("lỗi đột ngột trong prober") },
+                    |_, _| async { panic!("unexpected probe failure") },
                     |_| async { None },
                 )
                 .await
@@ -1737,7 +1739,7 @@ mod tests {
             ),
         )
         .await
-        .expect("request sau panic không được bị kẹt");
+        .expect("request must complete after the earlier probe panics");
         assert_eq!(after_panic.version.as_deref(), Some("recovered"));
 
         // The single request was canceled in between -> task probe in `tokio::spawn` still completed and cleared `in_flight`.
@@ -1797,7 +1799,7 @@ mod tests {
             ),
         )
         .await
-        .expect("request sau khi caller bị hủy không được bị kẹt");
+        .expect("request must complete after cancelling the previous caller");
         assert_eq!(after_abort.version.as_deref(), Some("1.5.0"));
     }
 
@@ -1940,7 +1942,7 @@ mod tests {
         assert_eq!(ok_status, 200);
         assert_eq!(ok_body["provider"], "antigravity");
         assert_eq!(ok_body["version"], "0.9.0");
-        assert!((400..500).contains(&bad_status), "provider lạ phải trả 4xx, được {bad_status}");
+        assert!((400..500).contains(&bad_status), "Unknown provider should return 4xx, got {bad_status}");
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }
@@ -2049,7 +2051,7 @@ mod tests {
                 err_missing_folder["error"]
                     .as_str()
                     .unwrap()
-                    .contains("thư mục")
+                    .contains("folder")
             );
 
             let (st, err_blank_folder) = post(
@@ -2064,7 +2066,7 @@ mod tests {
                 err_blank_folder["error"]
                     .as_str()
                     .unwrap()
-                    .contains("thư mục")
+                    .contains("folder")
             );
 
             let (st, _) = post(
@@ -2111,7 +2113,7 @@ mod tests {
 
             let (st, _) = post(
                 &format!("/rooms/{r1_code}/messages"),
-                json!({ "text": "Làm thanh toán mới" }),
+                json!({ "text": "Build a new checkout flow" }),
             );
             assert_eq!(st, 200);
 
@@ -2123,7 +2125,7 @@ mod tests {
 
             let (st, d1) = get("/room-defaults");
             assert_eq!(st, 200);
-            assert_eq!(d1["from_room"]["name"], "Làm thanh toán mới");
+            assert_eq!(d1["from_room"]["name"], "Build a new checkout flow");
             assert_eq!(d1["providers"][0]["provider"], "claude");
             assert_eq!(d1["providers"][0]["enabled"], true);
             assert_eq!(d1["providers"][0]["master"], true);
@@ -2183,7 +2185,7 @@ mod tests {
             // Creating a normal role room is still compatible with POST /rooms and POST /rooms/{code}/agents
             let (st, r_roles) = post(
                 "/rooms",
-                json!({ "name": "Phòng vai", "goal": "test", "folder": folder }),
+                json!({ "name": "Role-based room", "goal": "test", "folder": folder }),
             );
             assert_eq!(st, 200);
             assert_eq!(r_roles["flow"], "roles");
@@ -2375,7 +2377,7 @@ mod tests {
             hub.read(&ck).unwrap();
             hub.read(&ak).unwrap();
 
-            hub.post_user(&code, "Thiết kế và code tính năng mới").unwrap();
+            hub.post_user(&code, "Design and implement the new feature").unwrap();
             let m_turn = hub.turn_start(claude_id).unwrap();
             hub.begin_task_turn(claude_id, &m_turn).unwrap();
             hub.read(&ck).unwrap();
@@ -2386,15 +2388,15 @@ mod tests {
                         ref_id: Some("d".into()),
                         label: "Design".into(),
                         provider: None,
-                        title: "Vẽ UI".into(),
-                        brief: Some("Vẽ màn hình".into()),
+                        title: "Design the UI".into(),
+                        brief: Some("Design the screen".into()),
                         after: None,
                     },
                     TaskSpec {
                         ref_id: Some("c".into()),
                         label: "Code".into(),
                         provider: None,
-                        title: "Viết API".into(),
+                        title: "Implement the API".into(),
                         brief: None,
                         after: Some(vec!["d".into()]),
                     },
@@ -2402,7 +2404,7 @@ mod tests {
                         ref_id: Some("p".into()),
                         label: "Planning".into(),
                         provider: None,
-                        title: "Tổng kết".into(),
+                        title: "Summarize the work".into(),
                         brief: None,
                         after: Some(vec!["c".into()]),
                     },
@@ -2410,7 +2412,7 @@ mod tests {
             )
             .unwrap();
             let master_msg_id = hub
-                .post_turn_reply(claude_id, &m_turn, "Đã chia 3 việc.")
+                .post_turn_reply(claude_id, &m_turn, "I created three tasks.")
                 .unwrap()
                 .unwrap();
             hub.settle_task_turn(
@@ -2418,7 +2420,7 @@ mod tests {
                 std::time::Instant::now(),
                 false,
                 &m_turn,
-                Some(("Đã chia 3 việc.", None)),
+                Some(("I created three tasks.", None)),
                 None,
             )
             .unwrap();
@@ -2445,15 +2447,15 @@ mod tests {
             let t1_turn = hub.turn_start(agy_id).unwrap();
             hub.begin_task_turn(agy_id, &t1_turn).unwrap();
             hub.read(&ak).unwrap();
-            hub.post_agent(&ak, "WIP đang kiểm tra", None).unwrap();
-            hub.request_permission(&ak, "Bash", "npx stylelint .", Some("Kiểm tra CSS"))
+            hub.post_agent(&ak, "WIP checking the changes", None).unwrap();
+            hub.request_permission(&ak, "Bash", "npx stylelint .", Some("Check CSS"))
                 .unwrap();
 
             let (st, perms) = get(&format!("/rooms/{code}/permissions"));
             assert_eq!(st, 200);
             let perms_arr = perms.as_array().unwrap();
             assert_eq!(perms_arr.len(), 1);
-            assert_eq!(perms_arr[0]["reason"], "Kiểm tra CSS");
+            assert_eq!(perms_arr[0]["reason"], "Check CSS");
             assert_eq!(perms_arr[0]["tool_name"], "Bash");
             assert_eq!(perms_arr[0]["status"], "pending");
 
@@ -2464,7 +2466,7 @@ mod tests {
             assert!(master_msg["task_id"].is_null());
             let wip_msg = msgs_arr
                 .iter()
-                .find(|m| m["body"] == "WIP đang kiểm tra")
+                .find(|m| m["body"] == "WIP checking the changes")
                 .unwrap();
             assert_eq!(wip_msg["task_id"], t1_id);
 
@@ -2479,13 +2481,13 @@ mod tests {
                 false,
                 &t1_turn,
                 None,
-                Some("mất kết nối"),
+                Some("disconnected"),
             )
             .unwrap();
             let (st, plans) = get(&format!("/rooms/{code}/tasks"));
             assert_eq!(st, 200);
             assert_eq!(plans[0]["tasks"][0]["state"], "failed");
-            assert_eq!(plans[0]["tasks"][0]["note"], "mất kết nối");
+            assert_eq!(plans[0]["tasks"][0]["note"], "disconnected");
 
             let (st, res) = post(&format!("/tasks/{t1_id}"), json!({ "action": "retry" }));
             assert_eq!(st, 200);

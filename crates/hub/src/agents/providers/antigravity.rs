@@ -46,7 +46,7 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.antigravity else {
         bail!(
-            "không tìm thấy lệnh agy (Antigravity CLI); cài Antigravity CLI và đăng nhập"
+            "Could not find agy. Install the Antigravity CLI and sign in"
         );
     };
     let mut cmd = command(prog);
@@ -137,7 +137,7 @@ pub(crate) fn parse_output(ok: bool, stdout: &[u8], stderr: &[u8]) -> (Option<St
             .map(String::from)
             .unwrap_or_else(|| {
                 if !status.is_empty() && !status.eq_ignore_ascii_case("success") {
-                    format!("agy trả về {status}")
+                    format!("agy returned {status}")
                 } else {
                     first_error_line(stdout, stderr)
                 }
@@ -183,7 +183,7 @@ mod tests {
         // Successful but unsuccessful: no apology, still retaining the ID.
         assert_eq!(parse_output(true, cut, b""), (None, Some("c-3".into())));
         // Empty: fault unknown, no shift.
-        assert_eq!(parse_output(false, b"", b""), (Some("không rõ lỗi".into()), None));
+        assert_eq!(parse_output(false, b"", b""), (Some("Unknown error".into()), None));
     }
 
     #[test]
@@ -217,7 +217,7 @@ mod tests {
         let cut = b"{\"event\":\"init\",\"conversation_id\":\"c-2\"}\n";
         assert_eq!(
             parse_output(false, cut, b""),
-            (Some("không rõ lỗi".into()), Some("c-2".into()))
+            (Some("Unknown error".into()), Some("c-2".into()))
         );
         assert_eq!(final_reply(cut), None);
     }
@@ -244,7 +244,7 @@ mod tests {
         let bad_status = br#"{"conversation_id":"c-10","status":"FAILED"}"#;
         assert_eq!(
             parse_output(false, bad_status, b""),
-            (Some("agy trả về FAILED".into()), Some("c-10".into()))
+            (Some("agy returned FAILED".into()), Some("c-10".into()))
         );
         assert_eq!(
             parse_output(

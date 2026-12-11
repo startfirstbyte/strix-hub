@@ -32,7 +32,7 @@ struct HubConn {
 static HUB: OnceLock<HubConn> = OnceLock::new();
 
 fn hub() -> Result<&'static HubConn, String> {
-    HUB.get().ok_or_else(|| "Hub chưa sẵn sàng".to_string())
+    HUB.get().ok_or_else(|| "The Hub is not ready".to_string())
 }
 
 fn agent() -> ureq::Agent {
@@ -59,7 +59,7 @@ fn call_raw(
         (_, Some(b)) => a.post(&url).header("Authorization", &auth).send_json(b),
         (_, None) => a.post(&url).header("Authorization", &auth).send_empty(),
     }
-    .map_err(|e| format!("không gọi được Hub: {e}"))?;
+    .map_err(|e| format!("Could not reach the Hub: {e}"))?;
     let status = res.status().as_u16();
     let ctype = res
         .headers()
@@ -83,7 +83,10 @@ async fn api(method: String, path: String, body: Option<Value>) -> Result<Value,
         let (status, _, bytes) = call_raw(&method, &path, body.as_ref())?;
         let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if status >= 400 {
-            return Err(v["error"].as_str().unwrap_or("Hub trả lỗi").to_string());
+            return Err(v["error"]
+                .as_str()
+                .unwrap_or("The Hub returned an error")
+                .to_string());
         }
         Ok(v)
     })
@@ -107,7 +110,10 @@ async fn api_file(path: String) -> Result<DataFile, String> {
         let (status, mime, bytes) = call_raw("GET", &path, None)?;
         if status >= 400 {
             let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            return Err(v["error"].as_str().unwrap_or("Hub trả lỗi").to_string());
+            return Err(v["error"]
+                .as_str()
+                .unwrap_or("The Hub returned an error")
+                .to_string());
         }
         let is_text = mime.starts_with("text/") || mime.starts_with("application/json");
         Ok(if is_text {
@@ -190,7 +196,7 @@ async fn send_login_input(provider: String, input: String) -> Result<(), String>
     let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
     let session = LOGIN_SESSIONS
         .active(prov.app())
-        .ok_or_else(|| "không có phiên đăng nhập nào đang chạy".to_string())?;
+        .ok_or_else(|| "No sign-in session is active".to_string())?;
     session.send_input(&input).map_err(|e| format!("{e:#}"))
 }
 
@@ -221,13 +227,13 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
             let rt = match tokio::runtime::Runtime::new() {
                 Ok(rt) => rt,
                 Err(e) => {
-                    tracing::error!("không tạo được runtime cho Hub: {e}");
+                    tracing::error!("Could not create the Hub runtime: {e}");
                     return;
                 }
             };
             if let Err(e) = rt.block_on(strix::serve(data_dir, port, ct)) {
                 tracing::warn!(
-                    "Hub trong app không chạy ({e}); dùng Hub đang chạy ở cổng {port} nếu có"
+                    "Could not start the embedded Hub ({e}). Using an existing Hub on port {port} if available"
                 );
             }
         })?;
@@ -260,7 +266,7 @@ fn canvas_response(path: &str) -> Response<Vec<u8>> {
             .expect("response")
     };
     if parts.len() != 3 {
-        return error(StatusCode::NOT_FOUND, "không có artboard");
+        return error(StatusCode::NOT_FOUND, "Artboard does not exist");
     }
     let api_path = format!("/rooms/{}/canvas/{}/{}", parts[0], parts[1], parts[2]);
     match call_raw("GET", &api_path, None) {
@@ -308,7 +314,7 @@ fn enable_pinch_events(app: &tauri::AppHandle) {
         }
     });
     if let Err(e) = done {
-        tracing::warn!("không bật được pinch của webview: {e}");
+        tracing::warn!("Could not enable pinch gestures in the webview: {e}");
     }
 }
 
@@ -321,7 +327,7 @@ pub fn run() {
         .try_init();
     let ct = CancellationToken::new();
     if let Err(e) = start_hub(ct.clone()) {
-        tracing::error!("không khởi động được Hub: {e}");
+        tracing::error!("Could not start the Hub: {e}");
     }
     let shutdown = Arc::new(ct);
     let app = tauri::Builder::default()
@@ -345,7 +351,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("không mở được cửa sổ Strix");
+        .expect("Could not open the Strix window");
     let stop = shutdown.clone();
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {

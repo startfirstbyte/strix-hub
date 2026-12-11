@@ -72,7 +72,7 @@ fn collect_until_done(rx: &Receiver<LoginEvent>, limit: Duration) -> Vec<LoginEv
             Err(_) => break,
         }
     }
-    panic!("không có Done trong {limit:?}; sự kiện: {evs:?}");
+    panic!("No Done event within {limit:?}. Events: {evs:?}");
 }
 
 fn done_of(evs: &[LoginEvent]) -> (bool, Option<String>) {
@@ -80,7 +80,7 @@ fn done_of(evs: &[LoginEvent]) -> (bool, Option<String>) {
         Some(LoginEvent::Done {
             success, message, ..
         }) => (*success, message.clone()),
-        other => panic!("sự kiện cuối không phải Done: {other:?}"),
+        other => panic!("Expected Done as the final event, got {other:?}"),
     }
 }
 
@@ -97,13 +97,16 @@ sleep 30"#
     let (_d, session, rx) = start(Provider::Claude, &body, opts());
     let t = Instant::now();
     let evs = collect_until_done(&rx, Duration::from_secs(10));
-    assert!(t.elapsed() < Duration::from_secs(8), "Done phải đến nhanh");
+    assert!(
+        t.elapsed() < Duration::from_secs(8),
+        "Done should arrive promptly"
+    );
 
     let url_pos = evs
         .iter()
         .position(|e| matches!(e, LoginEvent::Url { url: u, .. } if u == url))
-        .unwrap_or_else(|| panic!("thiếu Url: {evs:?}"));
-    assert!(url_pos < evs.len() - 1, "Url phải trước Done: {evs:?}");
+        .unwrap_or_else(|| panic!("Missing Url: {evs:?}"));
+    assert!(url_pos < evs.len() - 1, "Url must precede Done: {evs:?}");
     assert_eq!(done_of(&evs), (true, None));
 
     // Done only once, even after cancel.
@@ -112,7 +115,7 @@ sleep 30"#
     std::thread::sleep(Duration::from_millis(800));
     assert!(
         rx.try_iter().all(|e| !matches!(e, LoginEvent::Done { .. })),
-        "Done phát nhiều lần"
+        "Done was emitted more than once"
     );
 }
 
@@ -125,7 +128,7 @@ fn cancel_emits_done_failure() {
     let evs = collect_until_done(&rx, Duration::from_secs(2));
     let (ok, msg) = done_of(&evs);
     assert!(!ok);
-    assert_eq!(msg.as_deref(), Some("Đã huỷ đăng nhập."));
+    assert_eq!(msg.as_deref(), Some("Sign-in cancelled."));
     assert!(session.is_finished());
     std::thread::sleep(Duration::from_millis(800));
     assert!(rx.try_iter().all(|e| !matches!(e, LoginEvent::Done { .. })));
@@ -181,7 +184,7 @@ fn timeout_kills_and_reports() {
     assert!(t.elapsed() < Duration::from_secs(4));
     let (ok, msg) = done_of(&evs);
     assert!(!ok);
-    assert!(msg.unwrap().contains("Quá thời gian"));
+    assert!(msg.unwrap().contains("timed out"));
 }
 
 #[test]
@@ -195,14 +198,14 @@ fn trust_prompt_emits_needs_input() {
     loop {
         let left = Duration::from_secs(5)
             .checked_sub(start.elapsed())
-            .expect("không có NeedsInput");
-        match rx.recv_timeout(left).expect("không có NeedsInput") {
+            .expect("expected NeedsInput");
+        match rx.recv_timeout(left).expect("expected NeedsInput") {
             LoginEvent::NeedsInput { session, provider } => {
                 assert_eq!(session, SESSION);
                 assert_eq!(provider, Provider::Antigravity);
                 break;
             }
-            LoginEvent::Done { .. } => panic!("Done sớm"),
+            LoginEvent::Done { .. } => panic!("Done arrived too early"),
             _ => {}
         }
     }
@@ -221,9 +224,8 @@ fn silent_cli_emits_needs_input_after_timer() {
     loop {
         let left = Duration::from_secs(4)
             .checked_sub(start.elapsed())
-            .expect("không có NeedsInput");
-        if let LoginEvent::NeedsInput { .. } = rx.recv_timeout(left).expect("không có NeedsInput")
-        {
+            .expect("expected NeedsInput");
+        if let LoginEvent::NeedsInput { .. } = rx.recv_timeout(left).expect("expected NeedsInput") {
             break;
         }
     }
@@ -245,7 +247,7 @@ sleep 30"#
     assert!(
         evs.iter()
             .any(|e| matches!(e, LoginEvent::Url { url: u, .. } if u == url)),
-        "dòng Logged in as lúc khởi động không được kết thúc phiên; phải phát Url trước khi Done: {evs:?}"
+        "The startup Logged in as line must leave the session open. Url must precede Done: {evs:?}"
     );
     assert_eq!(done_of(&evs), (true, None));
 }
@@ -261,10 +263,12 @@ fn auth_error_while_running_emits_needs_input_instead_of_killing() {
     loop {
         let left = Duration::from_secs(5)
             .checked_sub(start.elapsed())
-            .expect("không có NeedsInput");
-        match rx.recv_timeout(left).expect("không có NeedsInput") {
+            .expect("expected NeedsInput");
+        match rx.recv_timeout(left).expect("expected NeedsInput") {
             LoginEvent::NeedsInput { .. } => break,
-            LoginEvent::Done { .. } => panic!("không được kill ngay khi CLI còn chờ nhập lại"),
+            LoginEvent::Done { .. } => {
+                panic!("Keep the CLI alive while it waits for another input")
+            }
             _ => {}
         }
     }
@@ -356,7 +360,7 @@ fn auth_status_unchanged_does_not_finish() {
     assert_no_done(
         &rx,
         Duration::from_secs(3),
-        "trạng thái không đổi thì không được coi là đăng nhập xong",
+        "An unchanged status must leave sign-in incomplete",
     );
     s.cancel();
 }
@@ -367,7 +371,7 @@ fn token_refresh_at_startup_is_not_a_new_login() {
     assert_no_done(
         &rx,
         Duration::from_secs(3),
-        "CLI tự làm mới token lúc khởi động không phải lần đăng nhập mới",
+        "Refreshing a token on startup must leave sign-in incomplete",
     );
     s.cancel();
 }
@@ -393,20 +397,20 @@ exit 0"#
     while !(got_url && got_code) {
         let left = Duration::from_secs(5)
             .checked_sub(start_t.elapsed())
-            .expect("thiếu Url hoặc NeedsCode");
-        match rx.recv_timeout(left).expect("thiếu Url hoặc NeedsCode") {
+            .expect("expected Url or NeedsCode");
+        match rx.recv_timeout(left).expect("expected Url or NeedsCode") {
             LoginEvent::Url { url: u, .. } if u == url => got_url = true,
             LoginEvent::NeedsCode {
                 provider, optional, ..
             } => {
                 assert_eq!(provider, Provider::Antigravity);
-                assert!(!optional, "agy bắt buộc dán mã");
+                assert!(!optional, "agy requires pasting a code");
                 got_code = true;
             }
             LoginEvent::NeedsInput { .. } => {
-                panic!("Antigravity acp --login không được phát NeedsInput");
+                panic!("Antigravity acp --login must not emit NeedsInput");
             }
-            LoginEvent::Done { .. } => panic!("Done sớm trước khi nhập mã"),
+            LoginEvent::Done { .. } => panic!("Done arrived before code entry"),
             _ => {}
         }
     }
@@ -416,7 +420,7 @@ exit 0"#
     assert!(
         evs.iter()
             .all(|e| !matches!(e, LoginEvent::NeedsInput { .. })),
-        "không được phát NeedsInput sau khi gửi mã: {evs:?}"
+        "NeedsInput must not be emitted after sending the code: {evs:?}"
     );
     assert_eq!(done_of(&evs), (true, None));
 }
@@ -438,10 +442,10 @@ exit 1"#
     loop {
         let left = Duration::from_secs(5)
             .checked_sub(start_t.elapsed())
-            .expect("không có NeedsCode");
-        match rx.recv_timeout(left).expect("không có NeedsCode") {
+            .expect("expected NeedsCode");
+        match rx.recv_timeout(left).expect("expected NeedsCode") {
             LoginEvent::NeedsCode { .. } => break,
-            LoginEvent::Done { .. } => panic!("Done sớm trước khi nhập mã"),
+            LoginEvent::Done { .. } => panic!("Done arrived before code entry"),
             _ => {}
         }
     }
@@ -451,7 +455,7 @@ exit 1"#
     assert!(!ok);
     assert!(
         msg.as_deref().is_some_and(|m| m.contains("invalid_grant")),
-        "lỗi phải chứa invalid_grant: {msg:?}"
+        "Expected invalid_grant in the error: {msg:?}"
     );
 }
 
@@ -475,12 +479,12 @@ exit 0"#
     assert!(
         evs.iter()
             .any(|e| matches!(e, LoginEvent::Url { url: u, .. } if u == url)),
-        "thiếu Url: {evs:?}"
+        "Missing Url: {evs:?}"
     );
     assert!(
         evs.iter()
             .all(|e| !matches!(e, LoginEvent::NeedsCode { .. } | LoginEvent::NeedsInput { .. })),
-        "Codex không cần NeedsCode hay NeedsInput: {evs:?}"
+        "Codex must not emit NeedsCode or NeedsInput: {evs:?}"
     );
     assert_eq!(done_of(&evs), (true, None));
 }
@@ -514,14 +518,14 @@ exit 0"#
                 assert!(!optional);
                 break;
             }
-            LoginEvent::NeedsInput { .. } => panic!("không được phát NeedsInput"),
-            LoginEvent::Done { .. } => panic!("Done sớm: {what}"),
+            LoginEvent::NeedsInput { .. } => panic!("Unexpected NeedsInput"),
+            LoginEvent::Done { .. } => panic!("Done arrived too early: {what}"),
             _ => {}
         }
     };
-    wait_needs_code("thiếu NeedsCode lần 1");
+    wait_needs_code("missing initial NeedsCode");
     session.send_input("bad-code\r").unwrap();
-    wait_needs_code("thiếu NeedsCode lần 2 sau khi CLI hỏi lại");
+    wait_needs_code("missing NeedsCode after the CLI asked again");
     session.send_input("good-code\r").unwrap();
     let evs = collect_until_done(&rx, Duration::from_secs(5));
     assert_eq!(done_of(&evs), (true, None));
