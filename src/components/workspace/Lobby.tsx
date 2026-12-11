@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   hub,
@@ -11,9 +12,12 @@ import {
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { indexProviders, PROVIDERS } from "../../lib/providers";
+import { labelListOptions } from "../../stores/libraryQueries";
+import { fetchProviderCatalog, providerCatalogOptions } from "../../stores/providerCatalog";
 import LabelPicker from "./LabelPicker";
 
 const RECENT_KEY = "strix.recentFolders";
+const EMPTY_PROVIDERS = indexProviders([]);
 
 interface ProviderState {
   provider: Provider;
@@ -81,6 +85,7 @@ function buildInitialProviders(
 }
 
 export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void }) {
+  const client = useQueryClient();
   const [folder, setFolder] = useState<string | null>(() => recentFolders()[0] ?? null);
   const [menu, setMenu] = useState(false);
   const [query, setQuery] = useState("");
@@ -88,8 +93,12 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
   const trigger = useRef<HTMLButtonElement>(null);
 
   const [defaults, setDefaults] = useState<RoomDefaults | null>(null);
-  const [allLabels, setAllLabels] = useState<Label[]>([]);
-  const [clis, setClis] = useState(() => indexProviders([]));
+  const { data: allLabels = [] } = useQuery({ ...labelListOptions, enabled: false });
+  const { data: clis = EMPTY_PROVIDERS } = useQuery({
+    ...providerCatalogOptions,
+    enabled: false,
+    select: indexProviders,
+  });
   const [selection, setSelection] = useState<ProviderSelection>({ providers: [], masterProviderId: null });
   const { providers, masterProviderId } = selection;
   const [loading, setLoading] = useState(true);
@@ -103,16 +112,14 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
     setLoading(true);
     setLoadError(null);
     try {
-      const [defs, labs, cliList] = await Promise.all([
-        hub.roomDefaults(),
-        hub.labels(),
-        hub.providers(),
+      const [defs, cliList] = await Promise.all([
+        client.fetchQuery({ queryKey: ["roomDefaults"], queryFn: hub.roomDefaults }),
+        fetchProviderCatalog(client),
+        client.fetchQuery(labelListOptions),
       ]);
       if (loadSequence.current !== sequence) return;
       const cliMap = indexProviders(cliList);
       setDefaults(defs);
-      setAllLabels(labs);
-      setClis(cliMap);
       setSelection(buildInitialProviders(defs, cliMap));
     } catch (e) {
       if (loadSequence.current !== sequence) return;
@@ -120,7 +127,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
     } finally {
       if (loadSequence.current === sequence) setLoading(false);
     }
-  }, []);
+  }, [client]);
 
   useEffect(() => {
     void load();
@@ -192,7 +199,6 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
   }
 
   function handleLabelCreated(target: Provider, label: Label) {
-    setAllLabels((prev) => prev.some((item) => item.id === label.id) ? prev : [...prev, label]);
     updateLabels(target, (ids) => ids.includes(label.id) ? ids : [...ids, label.id]);
   }
 

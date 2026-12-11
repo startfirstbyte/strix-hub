@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { hub, isMasterRole, roleColor, type Env, type Member, type Role } from "../../lib/api";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { hub, isMasterRole, roleColor, type Env, type Member } from "../../lib/api";
+import { roleListOptions } from "../../stores/libraryQueries";
 import { Icon } from "../../lib/icons";
 
 const STATUS: Record<string, string> = {
@@ -27,8 +29,7 @@ export default function Members(props: {
   onClose: () => void;
   onMemberEvent: (event: MemberEvent) => void;
 }) {
-  const [roles, setRoles] = useState<Role[]>([]);
-  useEffect(() => { hub.roles().then(setRoles).catch(() => undefined); }, []);
+  const { data: roles = [] } = useQuery(roleListOptions);
   const [error, setError] = useState<string | null>(null);
   const agents = props.members;
   const writer = agents.find((m) => m.writer);

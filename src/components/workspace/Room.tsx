@@ -1,7 +1,7 @@
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { hub, type Attachment, type Env, type Handoff, type Member, type PermissionRequest } from "../../lib/api";
 import { Icon } from "../../lib/icons";
-import { usePoll } from "../../stores/poll";
+import { useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
 import CanvasPanel from "./Canvas";
 import Splitter, { useChatWidth } from "./Splitter";
@@ -46,10 +46,10 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
 
-  const room = usePoll(useCallback(() => hub.room(code), [code]), 3000);
-  const env = usePoll(useCallback(() => hub.env(code), [code]), 8000);
-  const files = usePoll(useCallback(() => hub.files(code), [code]), 5000);
-  const permissions = usePoll(useCallback(() => hub.permissions(code), [code]), 2000);
+  const room = useHubQuery(["room", code, "detail"], () => hub.room(code), 3000);
+  const env = useHubQuery(["room", code, "env"], () => hub.env(code), 8000);
+  const files = useHubQuery(["room", code, "files"], () => hub.files(code), 5000);
+  const permissions = useHubQuery(["room", code, "permissions"], () => hub.permissions(code), 2000);
 
   const info = room.data?.room;
   const isLabels = info?.flow === "labels";
