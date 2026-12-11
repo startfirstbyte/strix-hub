@@ -8,7 +8,9 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { foldText, hub, sameLabelName, type Label } from "../../lib/api";
+import { rememberLabel } from "../../stores/libraryQueries";
 import { Icon } from "../../lib/icons";
 
 export interface LabelPickerProps {
@@ -59,6 +61,7 @@ export default function LabelPicker({
   onToggle,
   onLabelCreated,
 }: LabelPickerProps) {
+  const client = useQueryClient();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -160,6 +163,7 @@ export default function LabelPicker({
     setError(null);
     try {
       const created = await hub.createLabel(trimmed);
+      rememberLabel(client, created);
       onLabelCreated(created);
       closePopover(true);
     } catch (err) {

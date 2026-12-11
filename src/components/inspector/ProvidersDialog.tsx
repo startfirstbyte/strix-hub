@@ -1,49 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { labelListOptions } from "../../stores/libraryQueries";
 import {
   hub,
-  type CliInfo,
   type Label,
   type Member,
   type Provider,
   type RoomInfo,
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import { PROVIDERS } from "../../lib/providers";
 import LabelPicker from "../workspace/LabelPicker";
 import ModelEffortControls from "./ModelEffortControls";
-
-const MODELS_KEY = "strix.models.v2";
-
-interface ProviderMeta {
-  id: Provider;
-  app: "claude_code" | "antigravity" | "codex";
-  title: string;
-  dotClass: string;
-  missingMessage: string;
-}
-
-const PROVIDERS: ProviderMeta[] = [
-  {
-    id: "claude",
-    app: "claude_code",
-    title: "Claude",
-    dotClass: "c-claude",
-    missingMessage: "Claude Code is not installed on this computer.",
-  },
-  {
-    id: "antigravity",
-    app: "antigravity",
-    title: "Antigravity",
-    dotClass: "c-agy",
-    missingMessage: "Antigravity CLI (agy) is not installed on this computer.",
-  },
-  {
-    id: "codex",
-    app: "codex",
-    title: "Codex",
-    dotClass: "c-codex",
-    missingMessage: "Codex CLI is not installed on this computer.",
-  },
-];
+import type { useProviderChanges } from "./useProviderChanges";
+import { useProviderCatalog } from "./useProviderCatalog";
 
 interface DraftConfig {
   labelIds: number[];
@@ -56,15 +26,6 @@ const EMPTY_DRAFT: DraftConfig = {
   model: "",
   effort: "",
 };
-
-function cachedModels(): Record<Provider, CliInfo | undefined> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(MODELS_KEY) ?? "{}") as Partial<Record<Provider, CliInfo>>;
-    return { claude: raw?.claude, codex: raw?.codex, antigravity: raw?.antigravity };
-  } catch {
-    return { claude: undefined, codex: undefined, antigravity: undefined };
-  }
-}
 
 function memberStatus(
   m: Member,
@@ -90,77 +51,18 @@ export default function ProvidersDialog(props: {
   members: Member[];
   waitingPermissionIds?: Set<number>;
   onClose: () => void;
-  onChanged: () => void;
+  changes: ReturnType<typeof useProviderChanges>;
 }) {
-  const { room, members, waitingPermissionIds, onClose, onChanged } = props;
-  const [allLabels, setAllLabels] = useState<Label[]>([]);
-  const [clis, setClis] = useState<Record<Provider, CliInfo | undefined>>(cachedModels);
-  const [refreshing, setRefreshing] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { room, members, waitingPermissionIds, onClose, changes } = props;
+  const { busy, run } = changes;
+  const { data: allLabels = [], error: labelsError } = useQuery(labelListOptions);
+  const { clis, refreshing, error: catalogError, refresh } = useProviderCatalog();
+  const error = labelsError ?? catalogError;
   const [drafts, setDrafts] = useState<Record<Provider, DraftConfig>>({
     claude: { ...EMPTY_DRAFT },
     antigravity: { ...EMPTY_DRAFT },
     codex: { ...EMPTY_DRAFT },
   });
-
-  const aliveRef = useRef(true);
-
-  useEffect(() => {
-    aliveRef.current = true;
-    return () => {
-      aliveRef.current = false;
-    };
-  }, []);
-
-  const refreshProviders = useCallback(async (force = false) => {
-    setRefreshing(true);
-    try {
-      const list = await hub.providers(force);
-      if (!aliveRef.current) return;
-      const next: Record<Provider, CliInfo | undefined> = {
-        claude: list.find((c) => c.provider === "claude"),
-        codex: list.find((c) => c.provider === "codex"),
-        antigravity: list.find((c) => c.provider === "antigravity"),
-      };
-      setClis(next);
-      try {
-        localStorage.setItem(MODELS_KEY, JSON.stringify(next));
-      } catch {
-        /* browser memory may not be used; ignore */
-      }
-    } catch (e) {
-      if (!aliveRef.current) return;
-      setError(String(e));
-    } finally {
-      if (aliveRef.current) setRefreshing(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    hub
-      .labels()
-      .then((labs) => {
-        if (aliveRef.current) setAllLabels(labs);
-      })
-      .catch((e) => {
-        if (aliveRef.current) setError(String(e));
-      });
-    void refreshProviders(false);
-  }, [refreshProviders]);
-
-  async function run(fn: () => Promise<unknown>) {
-    setBusy(true);
-    setError(null);
-    try {
-      await fn();
-      onChanged();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   function updateDraft(provider: Provider, patch: Partial<DraftConfig>) {
     setDrafts((prev) => ({
@@ -178,7 +80,6 @@ export default function ProvidersDialog(props: {
   }
 
   function handleDraftLabelCreated(provider: Provider, label: Label) {
-    setAllLabels((prev) => (prev.some((l) => l.id === label.id) ? prev : [...prev, label]));
     setDrafts((prev) => {
       const cur = prev[provider].labelIds;
       if (cur.includes(label.id)) return prev;
@@ -243,7 +144,7 @@ export default function ProvidersDialog(props: {
                     aria-checked={m.master}
                     disabled={busy || m.observer}
                     onClick={() => {
-                      if (!m.master) void run(() => hub.setMaster(room.code, m.id));
+                      if (!m.master) run(() => hub.setMaster(room.code, m.id));
                     }}
                   >
                     {Icon.star(14, m.master)}
@@ -267,20 +168,9 @@ export default function ProvidersDialog(props: {
                   selectedIds={currentLabelIds}
                   providerName={meta.title}
                   disabled={busy}
-                  onToggle={(id) => {
-                    const nextIds = currentLabelIds.includes(id)
-                      ? currentLabelIds.filter((x) => x !== id)
-                      : [...currentLabelIds, id];
-                    void run(() => hub.updateMemberLabels(m.id, nextIds));
-                  }}
+                  onToggle={(id) => changes.toggleLabel(m.id, id)}
                   onLabelCreated={(label) => {
-                    setAllLabels((prev) =>
-                      prev.some((l) => l.id === label.id) ? prev : [...prev, label],
-                    );
-                    const nextIds = currentLabelIds.includes(label.id)
-                      ? currentLabelIds
-                      : [...currentLabelIds, label.id];
-                    void run(() => hub.updateMemberLabels(m.id, nextIds));
+                    changes.assignLabel(m.id, label.id);
                   }}
                 />
 
@@ -293,12 +183,10 @@ export default function ProvidersDialog(props: {
                     cli={cli}
                     refreshing={refreshing}
                     disabled={busy}
-                    onRefresh={() => void refreshProviders(true)}
+                    onRefresh={() => void refresh(true)}
                     onChange={(nextModel, nextEffort) => {
                       if ((m.model ?? null) === nextModel && (m.effort ?? null) === nextEffort) return;
-                      void run(() =>
-                        hub.updateMemberLabels(m.id, currentLabelIds, nextModel, nextEffort),
-                      );
+                      changes.updateModel(m.id, nextModel, nextEffort);
                     }}
                   />
                 )}
@@ -309,7 +197,7 @@ export default function ProvidersDialog(props: {
                       type="button"
                       className="btn small"
                       disabled={busy}
-                      onClick={() => void run(() => hub.resume(m.id))}
+                      onClick={() => run(() => hub.resume(m.id))}
                     >
                       {Icon.play(15)}
                       Resume
@@ -320,7 +208,7 @@ export default function ProvidersDialog(props: {
                       type="button"
                       className="btn small"
                       disabled={busy}
-                      onClick={() => void run(() => hub.restart(m.id))}
+                      onClick={() => run(() => hub.restart(m.id))}
                     >
                       {Icon.refresh(15)}
                       Restart
@@ -332,7 +220,7 @@ export default function ProvidersDialog(props: {
                     className="btn small err"
                     disabled={busy}
                     onClick={() =>
-                      void run(() => hub.remove(m.id))
+                      run(() => hub.remove(m.id))
                     }
                   >
                     {Icon.x(15)}
@@ -370,7 +258,7 @@ export default function ProvidersDialog(props: {
                   cli={cli}
                   refreshing={refreshing}
                   disabled={busy}
-                  onRefresh={() => void refreshProviders(true)}
+                  onRefresh={() => void refresh(true)}
                   onChange={(model, effort) =>
                     updateDraft(meta.id, { model: model ?? "", effort: effort ?? "" })
                   }
@@ -396,7 +284,7 @@ export default function ProvidersDialog(props: {
                   className="pri"
                   disabled={busy || cliMissing || !room.folder}
                   onClick={() =>
-                    void run(async () => {
+                    run(async () => {
                       await hub.launchLabelsAgent(
                         room.code,
                         meta.id,
@@ -421,9 +309,11 @@ export default function ProvidersDialog(props: {
 
         {error && (
           <p className="small err" role="alert" style={{ margin: 0 }}>
-            {error}
+            {String(error)}
           </p>
         )}
+        {changes.error && <p className="small err" role="alert">{changes.error}</p>}
+        {changes.retry && <button type="button" className="btn" onClick={changes.retry}>Reload room</button>}
 
         <div className="lobby-note small muted" style={{ alignItems: "center" }}>
           {Icon.edit(16)}

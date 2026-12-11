@@ -1,12 +1,16 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import {
   hub, roleColor, timeOf,
   type Attachment, type Handoff, type Member, type Message, type PermissionDecision, type PermissionRequest, type PlanView,
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import { useHubQuery } from "../../stores/hubQueries";
 import AgentActivity from "./AgentActivity";
 import AgentMessage from "./AgentMessage";
 import TaskBlock from "./TaskBlock";
+import { useRoomMessages } from "./useRoomMessages";
+import { clearSentDraft, loadDraft, saveDraft } from "./chatDrafts";
+import { buildChatTimeline, PERM_VERB } from "./chatTimeline";
 import type { FileRef } from "../../lib/reply";
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
@@ -26,18 +30,19 @@ function cacheImage(id: number, url: string) {
   imageCacheSize += url.length;
 }
 
-interface PendingFile {
+interface PendingFileDetails {
   localId: string;
   file: File;
   name: string;
   mime: string;
   bytes: number;
   previewUrl: string | null;
-  status: "uploading" | "ready" | "error";
-  attachment?: Attachment;
-  error?: string;
 }
 
+type UploadingFile = PendingFileDetails & { status: "uploading" };
+type PendingFile = UploadingFile
+  | (PendingFileDetails & { status: "ready"; attachment: Attachment })
+  | (PendingFileDetails & { status: "error"; error: string });
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
@@ -166,26 +171,6 @@ function MessageAttachments({ items, onOpen }: { items: Attachment[]; onOpen: (f
   );
 }
 
-type Item =
-  | { kind: "msg"; at: number; key: string; m: Message }
-  | { kind: "perm"; at: number; key: string; p: PermissionRequest }
-  | { kind: "plan"; at: number; key: string; plan: PlanView };
-
-function compareItems(a: Item, b: Item): number {
-  if (a.at !== b.at) return a.at - b.at;
-  if (a.kind === "msg" && b.kind === "msg") return a.m.id - b.m.id;
-  if (a.kind === "perm" && b.kind === "perm") return a.p.id - b.p.id;
-  if (a.kind === "plan" && b.kind === "plan") return a.plan.id - b.plan.id;
-  return a.key.localeCompare(b.key);
-}
-
-/** Event line for a decided permission request. */
-const PERM_VERB: Record<string, string> = {
-  approved_once: "Allowed once for",
-  approved_always: "Always allowed for",
-  denied: "Denied",
-};
-
 /** The rules of a request, summarized in a line (line of events). */
 const rulesText = (p: PermissionRequest) =>
   p.rules.length ? p.rules.map((o) => o.rule).join(", ") : p.rule;
@@ -195,12 +180,6 @@ function shortCommand(cmd: string, max = 64): string {
   const one = cmd.replace(/\s+/g, " ").trim();
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }
-
-/**
- * The Hub line writes to the agent about rights (rights, granted, denied).
- * "You allowed"... said that right to the user, so the chat room hides them.
- */
-const PERM_EVENT = /^(\S.* (?:requested permission|xin quyền): |Granted permission for |Allowed once |User denied permission for |Đã cấp quyền |Đã cho phép một lần |Người dùng từ chối quyền )/;
 
 /**
  * Convert the edited rule to Antigravity's `command(<name>)` form using the same logic as the
@@ -350,32 +329,6 @@ function PermissionCard(props: {
 /** User messages: Hub writes "Friends" for messages that are not sent by members. */
 const isMine = (m: Message) => m.kind === "chat" && (m.from === "You" || m.from === "Bạn");
 
-/** Unsubscribe, save to the room so you don't lose it when you move tabs or leave the chat screen. */
-const DRAFT_PREFIX = "strix.draft.";
-const draftKey = (code: string) => `${DRAFT_PREFIX}${code}`;
-
-/** The arrow of the rooms is no longer open, and the old model list key (previous strix.models.v2). */
-export function pruneDrafts(openCodes: string[]) {
-  try {
-    const open = new Set(openCodes.map(draftKey));
-    const stale: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && ((k.startsWith(DRAFT_PREFIX) && !open.has(k)) || k === "strix.models")) stale.push(k);
-    }
-    stale.forEach((k) => localStorage.removeItem(k));
-  } catch { /* LocalStorage blocked: ignored */ }
-}
-function loadDraft(code: string): string {
-  try { return localStorage.getItem(draftKey(code)) ?? ""; } catch { return ""; }
-}
-function saveDraft(code: string, text: string) {
-  try {
-    if (text) localStorage.setItem(draftKey(code), text);
-    else localStorage.removeItem(draftKey(code));
-  } catch { /* memory is full or blocked: ignored, only in session */ }
-}
-
 /** Find the `@query` token right in front of the pointer (at the beginning of the line or behind the white space). */
 function matchMention(value: string, pos: number): { start: number; end: number; query: string } | null {
   const clamped = Math.max(0, Math.min(pos, value.length));
@@ -386,26 +339,33 @@ function matchMention(value: string, pos: number): { start: number; end: number;
   return { start, end: clamped, query: m[1] };
 }
 
+const EMPTY_PLANS: readonly PlanView[] = [];
+
+export type ChatEvent =
+  | { kind: "messageSent"; hasAttachments: boolean }
+  | { kind: "uploadDiscarded" }
+  | { kind: "handoffDecided" }
+  | { kind: "taskUpdated" };
+
 export default function Chat(props: {
   code: string;
   members: Member[];
   handoffs: Handoff[];
   files: Attachment[];
+  permissions: PermissionRequest[];
+  onPermissionDecided: () => Promise<boolean>;
   compact?: boolean;
   hasFolder?: boolean;
   isLabels?: boolean;
-  onChanged: () => void;
+  onChatEvent: (event: ChatEvent) => void;
   onOpenFile: (f: Attachment) => void;
   /** Click the chip file in the agent's message: view the contents of the file on the machine. */
   onOpenPath: (f: FileRef) => void;
   onOpenCanvas?: () => void;
 }) {
-  const { code } = props;
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [perms, setPerms] = useState<PermissionRequest[]>([]);
-  const [plans, setPlans] = useState<PlanView[]>([]);
-  const [tasksLoaded, setTasksLoaded] = useState(false);
-  const [tasksError, setTasksError] = useState<string | null>(null);
+  const { code, permissions: perms } = props;
+  const { messages, error: messagesError } = useRoomMessages(code);
+  const tasks = useHubQuery(["room", code, "tasks"], () => hub.tasks(code), 2000, !!props.isLabels);
   const [text, setText] = useState(() => loadDraft(code));
   const [cursor, setCursor] = useState(0);
   const [suggestIdx, setSuggestIdx] = useState(0);
@@ -414,11 +374,6 @@ export default function Chat(props: {
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const lastId = useRef(0);
-  const isLabelsRef = useRef(!!props.isLabels);
-  isLabelsRef.current = !!props.isLabels;
-  const tasksPolledFor = useRef<string | null>(null);
-  const tasksSeq = useRef(0);
   const bottom = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
@@ -444,10 +399,8 @@ export default function Chat(props: {
     setCursor(0);
     setSuggestIdx(0);
     setDismissedStart(null);
-    setPending((old) => {
-      old.forEach((p) => { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
-      return [];
-    });
+    pendingRef.current.forEach((file) => { if (file.previewUrl) URL.revokeObjectURL(file.previewUrl); });
+    setPending([]);
     setError(null);
     setDragging(false);
     dragDepth.current = 0;
@@ -467,17 +420,14 @@ export default function Chat(props: {
     };
   }, []);
 
-  const latest = useRef(text);
-  latest.current = text;
   function edit(value: string) {
-    latest.current = value;
     setText(value);
     saveDraft(code, value);
   }
 
   /** The uploaded copy of the chip is removed; if it cannot be deleted, the file is only in `.strix/files/`. */
   function discardUpload(roomCode: string, id: number) {
-    hub.deleteFile(roomCode, id).then(props.onChanged).catch(() => {});
+    hub.deleteFile(roomCode, id).then(() => props.onChatEvent({ kind: "uploadDiscarded" })).catch(() => {});
   }
 
   function discardAll(roomCode: string) {
@@ -485,7 +435,7 @@ export default function Chat(props: {
     uploadedIds.current.clear();
   }
 
-  async function uploadItem(item: PendingFile, roomCode: string) {
+  async function uploadItem(item: UploadingFile, roomCode: string) {
     try {
       const b64 = await fileToBase64(item.file);
       const uploaded = await hub.uploadFile(roomCode, item.name, item.mime, b64);
@@ -495,14 +445,14 @@ export default function Chat(props: {
         return;
       }
       uploadedIds.current.set(item.localId, uploaded.id);
-      setPending((list) => list.map((p) => (p.localId === item.localId
-        ? { ...p, status: "ready", attachment: uploaded, error: undefined }
-        : p)));
+      setPending((list) => list.map((file) => file.localId === item.localId
+        ? { ...item, status: "ready", attachment: uploaded }
+        : file));
     } catch (e) {
-      if (draftFor.current !== roomCode) return;
-      setPending((list) => list.map((p) => (p.localId === item.localId
-        ? { ...p, status: "error", error: String(e) }
-        : p)));
+      if (!mounted.current || draftFor.current !== roomCode) return;
+      setPending((list) => list.map((file) => file.localId === item.localId
+        ? { ...item, status: "error", error: String(e) }
+        : file));
     }
   }
 
@@ -518,17 +468,17 @@ export default function Chat(props: {
       const name = fromPaste ? normalizePastedName(file, idx) : (file.name || "file");
       const mime = file.type || "application/octet-stream";
       const previewUrl = mime.startsWith("image/") ? URL.createObjectURL(file) : null;
-      const tooBig = file.size > MAX_ATTACHMENT_BYTES;
-      return {
+      const details: PendingFileDetails = {
         localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${idx}`,
         file,
         name,
         mime,
         bytes: file.size,
         previewUrl,
-        status: tooBig ? "error" : "uploading",
-        error: tooBig ? "Exceeds 25 MB limit" : undefined,
       };
+      return file.size > MAX_ATTACHMENT_BYTES
+        ? { ...details, status: "error", error: "Exceeds 25 MB limit" }
+        : { ...details, status: "uploading" };
     });
     setPending((old) => [...old, ...next]);
     for (const item of next) {
@@ -540,20 +490,20 @@ export default function Chat(props: {
     removedIds.current.add(localId);
     const id = uploadedIds.current.get(localId);
     if (id !== undefined) discardUpload(code, id);
-    // SQLite uses the deleted id again: keep it when you leave the deleted room and then upload the wrong file.
+    // The Hub can reuse a deleted attachment ID for a later upload.
     uploadedIds.current.delete(localId);
-    setPending((old) => {
-      const victim = old.find((p) => p.localId === localId);
-      if (victim?.previewUrl) URL.revokeObjectURL(victim.previewUrl);
-      return old.filter((p) => p.localId !== localId);
-    });
+    const victim = pending.find((file) => file.localId === localId);
+    if (victim?.previewUrl) URL.revokeObjectURL(victim.previewUrl);
+    setPending((files) => files.filter((file) => file.localId !== localId));
   }
 
   function retryPending(localId: string) {
     const item = pending.find((p) => p.localId === localId);
-    if (!item || item.bytes > MAX_ATTACHMENT_BYTES) return;
-    setPending((old) => old.map((p) => (p.localId === localId ? { ...p, status: "uploading", error: undefined } : p)));
-    void uploadItem({ ...item, status: "uploading", error: undefined }, code);
+    if (item?.status !== "error" || item.bytes > MAX_ATTACHMENT_BYTES) return;
+    const { error: _previousError, ...details } = item;
+    const retry: UploadingFile = { ...details, status: "uploading" };
+    setPending((files) => files.map((file) => file.localId === localId ? retry : file));
+    void uploadItem(retry, code);
   }
 
   function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
@@ -611,145 +561,14 @@ export default function Chat(props: {
     if (dropped.length) addFiles(dropped);
   }
 
-  useEffect(() => {
-    let alive = true;
-    lastId.current = 0;
-    setMessages([]);
-    setPerms([]);
-    setPlans([]);
-    setTasksLoaded(false);
-    setTasksError(null);
-    tasksPolledFor.current = null;
-    tasksSeq.current += 1;
-    async function tick() {
-      const wantTasks = isLabelsRef.current;
-      if (wantTasks) tasksPolledFor.current = code;
-      try {
-        const fresh = await hub.messages(code, lastId.current);
-        if (!alive) return;
-        if (fresh.length) {
-          lastId.current = fresh[fresh.length - 1].id;
-          setMessages((old) => [...old, ...fresh]);
-        }
-      } catch (e) {
-        if (alive) setError(String(e));
-      }
-      // Private request: Error (old hub not yet endpoint) does not corrupt the message.
-      try {
-        const ps = await hub.permissions(code);
-        if (alive) setPerms(ps);
-      } catch { /* I'll try again. */ }
-      if (wantTasks || isLabelsRef.current) {
-        tasksPolledFor.current = code;
-        const seq = ++tasksSeq.current;
-        try {
-          const ts = await hub.tasks(code);
-          if (alive && seq === tasksSeq.current) {
-            setPlans(ts);
-            setTasksLoaded(true);
-            setTasksError(null);
-          }
-        } catch (e) {
-          if (alive && seq === tasksSeq.current) setTasksError(String(e));
-        }
-      }
-    }
-    void tick();
-    const t = window.setInterval(() => void tick(), 2000);
-    return () => { alive = false; window.clearInterval(t); };
-  }, [code]);
-
-  // If the Chat is set up before the Room responds to `flow === "labels"`, download the plan as soon as it's turned on.
-  useEffect(() => {
-    if (!props.isLabels) {
-      tasksSeq.current += 1;
-      setPlans([]);
-      setTasksLoaded(false);
-      setTasksError(null);
-      return;
-    }
-    if (tasksPolledFor.current === code) return;
-    tasksPolledFor.current = code;
-    let alive = true;
-    const seq = ++tasksSeq.current;
-    void hub.tasks(code).then(
-      (ts) => {
-        if (alive && seq === tasksSeq.current) {
-          setPlans(ts);
-          setTasksLoaded(true);
-          setTasksError(null);
-        }
-      },
-      (e) => {
-        if (alive && seq === tasksSeq.current) setTasksError(String(e));
-      },
-    );
-    return () => { alive = false; };
-  }, [code, props.isLabels]);
-
-  const hideTaskMessages = !!props.isLabels && tasksLoaded && !tasksError;
-  const visiblePlans = props.isLabels ? plans : [];
-  const knownTaskIds = new Set<number>();
-  for (const p of visiblePlans) {
-    for (const t of p.tasks) knownTaskIds.add(t.id);
-  }
-  const allTaskMessages = new Map<number, Message[]>();
-  for (const m of messages) {
-    if (m.task_id != null) {
-      let list = allTaskMessages.get(m.task_id);
-      if (!list) {
-        list = [];
-        allTaskMessages.set(m.task_id, list);
-      }
-      list.push(m);
-    }
-  }
-  // Hub only returns the most recent rights requests: the oldest rights event line is
-  // the oldest request that is still in the list, so history doesn't go missing.
-  const permsSince = perms.reduce((min, p) => Math.min(min, p.created_at), Infinity);
-  const visibleMessages = messages.filter(
-    (m) =>
-      m.kind !== "handoff" &&
-      !(m.kind === "event" && m.created_at >= permsSince && PERM_EVENT.test(m.body)) &&
-      !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),
+  const visiblePlans = tasks.data ?? EMPTY_PLANS;
+  const hideTaskMessages = tasks.data !== null && !tasks.error;
+  const { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds } = useMemo(
+    () => buildChatTimeline(messages, perms, visiblePlans, hideTaskMessages),
+    [messages, perms, visiblePlans, hideTaskMessages],
   );
-  const visibleMessageIds = new Set(visibleMessages.map((m) => m.id));
-  const plansByMessageId = new Map<number, PlanView[]>();
-  const standalonePlans: PlanView[] = [];
-  for (const plan of visiblePlans) {
-    if (!plan.tasks.length) continue;
-    if (plan.message_id != null && visibleMessageIds.has(plan.message_id)) {
-      let group = plansByMessageId.get(plan.message_id);
-      if (!group) {
-        group = [];
-        plansByMessageId.set(plan.message_id, group);
-      }
-      group.push(plan);
-    } else {
-      standalonePlans.push(plan);
-    }
-  }
-  for (const group of plansByMessageId.values()) {
-    group.sort((a, b) => a.id - b.id);
-  }
-
-  const items: Item[] = [
-    ...visibleMessages.map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
-    // The request has been decided into the event line (expired); the request is waiting to appear as a card at the end.
-    ...perms.filter((p) => p.status in PERM_VERB).map((p) => ({ kind: "perm" as const, at: p.decided_at ?? p.created_at, key: `p${p.id}`, p })),
-    ...standalonePlans.map((plan) => ({ kind: "plan" as const, at: plan.created_at, key: `t${plan.id}`, plan })),
-  ].sort(compareItems);
-  const pendingPerms = perms.filter((p) => p.status === "pending");
   const providers = props.isLabels ? props.members.filter((m) => m.status !== "removed") : [];
   const master = (props.isLabels ? providers : props.members).find((m) => m.master);
-  const runningTaskMemberIds = new Set<number>();
-  if (hideTaskMessages) {
-    for (const p of visiblePlans) {
-      for (const t of p.tasks) {
-        if (t.state === "running") runningTaskMemberIds.add(t.member_id);
-      }
-    }
-  }
   // The open Strix agent is running a turn; the response to the turn will appear in the
   // chat. The Hub sends `activity` throughout the turn, even if the agent notifies itself done/waiting in between.
   const working = props.members.filter(
@@ -782,7 +601,7 @@ export default function Chat(props: {
     return () => observer.disconnect();
   }, []);
 
-  const readyFiles = pending.filter((p) => p.status === "ready" && p.attachment);
+  const readyFiles = pending.filter((file) => file.status === "ready");
   const hasUploading = pending.some((p) => p.status === "uploading");
 
   async function send() {
@@ -791,46 +610,44 @@ export default function Chat(props: {
     setSending(true);
     setError(null);
     const room = code;
-    const sentIds = readyFiles.map((p) => p.attachment!.id);
+    const clearDraft = clearSentDraft(room);
+    const composerIsActive = () => mounted.current && draftFor.current === room;
+    const sentIds = readyFiles.map((file) => file.attachment.id);
     const sentLocalIds = new Set(readyFiles.map((p) => p.localId));
     // It's no longer "not yet sent": leaving the room at this time is not deleted.
     sentLocalIds.forEach((id) => uploadedIds.current.delete(id));
     try {
       await hub.say(room, t, sentIds);
-      // Only delete the tab if the user hasn't typed more while sending.
-      if (draftFor.current !== room ? loadDraft(room).trim() === t : latest.current.trim() === t) {
-        saveDraft(room, "");
-        if (draftFor.current === room) {
-          setText("");
-          setCursor(0);
-          setSuggestIdx(0);
-          setDismissedStart(null);
-        }
+      const cleared = clearDraft();
+      if (!composerIsActive()) return;
+      if (cleared) {
+        setText("");
+        setCursor(0);
+        setSuggestIdx(0);
+        setDismissedStart(null);
       }
-      if (draftFor.current === room && sentLocalIds.size > 0) {
-        setPending((old) => {
-          old.forEach((p) => { if (sentLocalIds.has(p.localId) && p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
-          return old.filter((p) => !sentLocalIds.has(p.localId));
-        });
+      if (sentLocalIds.size > 0) {
+        readyFiles.forEach((file) => { if (file.previewUrl) URL.revokeObjectURL(file.previewUrl); });
+        setPending((files) => files.filter((file) => !sentLocalIds.has(file.localId)));
       }
       stick.current = true;
-      props.onChanged();
+      props.onChatEvent({ kind: "messageSent", hasAttachments: sentIds.length > 0 });
     } catch (e) {
       // It's broken: the chip is still unshipped, left the room, deleted.
-      readyFiles.forEach((p) => {
-        if (mounted.current && draftFor.current === room) uploadedIds.current.set(p.localId, p.attachment!.id);
-        else discardUpload(room, p.attachment!.id);
+      readyFiles.forEach((file) => {
+        if (composerIsActive()) uploadedIds.current.set(file.localId, file.attachment.id);
+        else discardUpload(room, file.attachment.id);
       });
-      setError(String(e));
+      if (composerIsActive()) setError(String(e));
     } finally {
-      setSending(false);
+      if (composerIsActive()) setSending(false);
     }
   }
 
   async function decide(id: number, approve: boolean) {
     try {
       await hub.decideHandoff(id, approve);
-      props.onChanged();
+      props.onChatEvent({ kind: "handoffDecided" });
     } catch (e) {
       setError(String(e));
     }
@@ -841,8 +658,10 @@ export default function Chat(props: {
     setError(null);
     try {
       await hub.decidePermission(id, decision, rule, note);
-      props.onChanged();
-      setPerms(await hub.permissions(code));
+      if (!mounted.current || draftFor.current !== code) return;
+      if (!(await props.onPermissionDecided()) && mounted.current && draftFor.current === code) {
+        setError("Decision saved. Could not reload permissions.");
+      }
     } catch (e) {
       setError(String(e));
     }
@@ -853,13 +672,10 @@ export default function Chat(props: {
     const roomCode = code;
     try {
       await hub.taskAction(taskId, action);
-      props.onChanged();
-      const seq = ++tasksSeq.current;
-      const ts = await hub.tasks(roomCode);
-      if (mounted.current && draftFor.current === roomCode && seq === tasksSeq.current) {
-        setPlans(ts);
-        setTasksLoaded(true);
-        setTasksError(null);
+      if (!mounted.current || draftFor.current !== roomCode) return;
+      props.onChatEvent({ kind: "taskUpdated" });
+      if (!(await tasks.reload()) && mounted.current && draftFor.current === roomCode) {
+        setError("Task action saved. Could not reload tasks.");
       }
     } catch (e) {
       if (mounted.current && draftFor.current === roomCode) setError(String(e));
@@ -1038,7 +854,7 @@ export default function Chat(props: {
         </div>
       </div>
       <div className="composer">
-        {error && <p className="err small" style={{ margin: "0 0 6px" }}>{error}</p>}
+        {(error ?? messagesError) && <p className="err small" style={{ margin: "0 0 6px" }}>{error ?? messagesError}</p>}
         {pending.length > 0 && (
           <div className="attach-strip" aria-label="Pending attachments">
             {pending.map((p) => (
@@ -1053,7 +869,7 @@ export default function Chat(props: {
                   <span className="attach-sub">
                     {p.status === "uploading" && "Uploading…"}
                     {p.status === "ready" && formatBytes(p.bytes)}
-                    {p.status === "error" && <span className="err" title={p.error}>{p.error ?? "Upload failed"}</span>}
+                    {p.status === "error" && <span className="err" title={p.error}>{p.error}</span>}
                   </span>
                 </div>
                 {p.status === "error" && p.bytes <= MAX_ATTACHMENT_BYTES && (

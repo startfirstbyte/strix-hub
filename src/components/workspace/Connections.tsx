@@ -1,9 +1,17 @@
-import { Fragment, useEffect, useReducer, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { hub, type CliInfo, type LoginEvent, type Provider } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import { fetchProviderCatalog, providerCatalogOptions, rememberProvider } from "../../stores/providerCatalog";
 import { INITIAL_LOGIN, PROVIDER_UI, isRunning, loginReducer, statusText } from "./providerLogin";
+
+interface LoginAttempt {
+  provider: Provider;
+  session: number;
+  prompt: { submitted: string | null } | null;
+}
 
 /** Complete the text to the clipboard; return Promise to the call center to handle the error. */
 function copyText(text: string): Promise<void> {
@@ -27,103 +35,111 @@ function CopyButton({ text, onError }: { text: string; onError?: (message: strin
 }
 
 export default function Connections() {
-  const [clis, setClis] = useState<CliInfo[] | null>(null);
-  const [checkingClis, setCheckingClis] = useState(true);
-  const [clisError, setClisError] = useState<string | null>(null);
+  const client = useQueryClient();
+  const catalog = useQuery(providerCatalogOptions);
+  const { data: clis = null, isFetching: checkingClis } = catalog;
+  const [cliActionError, setCliActionError] = useState<string | null>(null);
+  const clisError = cliActionError ?? (!checkingClis && catalog.error ? String(catalog.error) : null);
   const [activeProvider, setActiveProvider] = useState<Provider | null>(null);
   const [login, dispatch] = useReducer(loginReducer, INITIAL_LOGIN);
   // The provider has just logged in and is waiting for the check-in immediately afterwards (just to show "Signed in" is positive).
-  const [postLoginCheck, setPostLoginCheck] = useState<Provider | null>(null);
+  const [postLoginCheck, setPostLoginCheck] = useState<LoginAttempt | null>(null);
+  const [eventsReady, setEventsReady] = useState(false);
+  const [eventsError, setEventsError] = useState<string | null>(null);
   const [showTerminal, setShowTerminal] = useState(false);
   const [codeInput, setCodeInput] = useState("");
   const [termInput, setTermInput] = useState("");
   const logRef = useRef<HTMLPreElement | null>(null);
-  const activeRef = useRef<Provider | null>(null);
-  activeRef.current = activeProvider;
-  // The login version is running (UI-generated ID); the event of the other session is omitted.
-  const activeSessionRef = useRef<number | null>(null);
+  const activeAttempt = useRef<LoginAttempt | null>(null);
+  const pendingCancel = useRef<Promise<void> | null>(null);
   const lastSessionRef = useRef(0);
   const cliCheckSeqRef = useRef(0);
 
-  const checkClis = (refresh: boolean) => {
-    const seq = ++cliCheckSeqRef.current;
-    setCheckingClis(true);
-    setClisError(null);
-    hub.providers(refresh)
-      .then((list) => {
-        if (cliCheckSeqRef.current !== seq) return;
-        setClis(list);
-        setClisError(null);
-      })
-      .catch((e) => {
-        if (cliCheckSeqRef.current !== seq) return;
-        setClisError(String(e));
-      })
-      .finally(() => {
-        if (cliCheckSeqRef.current === seq) setCheckingClis(false);
-      });
-  };
+  const checkClis = useCallback((refresh: boolean) => {
+    cliCheckSeqRef.current += 1;
+    setCliActionError(null);
+    void fetchProviderCatalog(client, refresh).catch(() => {
+      // The catalog query exposes refresh errors.
+    });
+  }, [client]);
 
   /** Probe gets a provider after logging in and replaces its element in the list. */
-  const refreshOne = (provider: Provider) => {
+  const refreshOne = useCallback((attempt: LoginAttempt) => {
+    const { provider } = attempt;
     const seq = ++cliCheckSeqRef.current;
-    setCheckingClis(false);
+    setCliActionError(null);
     hub.refreshProvider(provider)
       .then((c) => {
         if (cliCheckSeqRef.current !== seq) return;
-        setClis((prev) => (prev ? prev.map((x) => (x.provider === provider ? c : x)) : prev));
-        setClisError(null);
+        rememberProvider(client, c);
       })
       .catch((e) => {
         if (cliCheckSeqRef.current !== seq) return;
-        setClisError(String(e));
+        setCliActionError(String(e));
       })
-      .finally(() => setPostLoginCheck((p) => (p === provider ? null : p)));
-  };
+      .finally(() => setPostLoginCheck((current) => current === attempt ? null : current));
+  }, [client]);
 
-  const launchBrowser = (url: string) => {
+  const launchBrowser = useCallback((url: string) => {
+    const attempt = activeAttempt.current;
+    const session = lastSessionRef.current;
     void openUrl(url).catch((e) => {
+      if (activeAttempt.current !== attempt || lastSessionRef.current !== session) return;
       dispatch({ type: "notice", message: `Could not open browser: ${String(e)}` });
     });
-  };
-
-  useEffect(() => {
-    checkClis(false);
   }, []);
 
+  useEffect(() => () => { cliCheckSeqRef.current += 1; }, []);
+
   useEffect(() => {
-    const unlistenPromise = listen<LoginEvent>("login-event", (event) => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listen<LoginEvent>("login-event", (event) => {
       const ev = event.payload;
-      if (ev.session !== activeSessionRef.current) return;
+      const attempt = activeAttempt.current;
+      if (!active || !attempt || ev.session !== attempt.session || ev.provider !== attempt.provider) return;
       if (ev.kind === "output") {
         dispatch({ type: "output", text: ev.text });
       } else if (ev.kind === "url") {
         dispatch({ type: "url", url: ev.url });
         launchBrowser(ev.url);
       } else if (ev.kind === "needs_code") {
+        const submitted = attempt.prompt?.submitted;
+        if (submitted) setCodeInput((current) => current.trim() === submitted ? "" : current);
+        attempt.prompt = { submitted: null };
         dispatch({ type: "needs_code", optional: ev.optional });
       } else if (ev.kind === "needs_input") {
+        attempt.prompt = null;
         setShowTerminal(true);
         dispatch({ type: "needs_input" });
       } else if (ev.kind === "done") {
-        activeSessionRef.current = null;
+        activeAttempt.current = null;
         dispatch({
           type: "done",
           success: ev.success,
           message: ev.success ? "Signed in successfully." : (ev.message ?? "Sign-in failed."),
         });
-        if (ev.success) setPostLoginCheck(ev.provider);
-        refreshOne(ev.provider);
+        if (ev.success) setPostLoginCheck(attempt);
+        refreshOne(attempt);
       }
+    }).then((stop) => {
+      if (!active) {
+        stop();
+        return;
+      }
+      unlisten = stop;
+      setEventsReady(true);
+    }).catch((error) => {
+      if (active) setEventsError(String(error));
     });
     return () => {
-      void unlistenPromise.then((unlisten) => unlisten());
-      if (activeSessionRef.current !== null && activeRef.current) {
-        activeSessionRef.current = null;
-        void hub.cancelLogin(activeRef.current);
-      }
+      active = false;
+      unlisten?.();
+      const attempt = activeAttempt.current;
+      activeAttempt.current = null;
+      if (attempt) void hub.cancelLogin(attempt.provider).catch(() => {});
     };
-  }, []);
+  }, [launchBrowser, refreshOne]);
 
   useEffect(() => {
     if (showTerminal && logRef.current) {
@@ -132,48 +148,66 @@ export default function Connections() {
   }, [login.logs, showTerminal]);
 
   const startSignIn = (provider: Provider) => {
+    if (!eventsReady || activeAttempt.current) return;
     setActiveProvider(provider);
     setShowTerminal(false);
     setCodeInput("");
     setTermInput("");
     dispatch({ type: "start" });
-    // Single, incremental id, < 2^53; block the infection by clicking multiple times in the same 1 ms.
     const session = Math.max(Date.now(), lastSessionRef.current + 1);
     lastSessionRef.current = session;
-    activeSessionRef.current = session;
-    hub.startLogin(provider, session).catch((e) => {
-      if (activeSessionRef.current !== session) return;
-      activeSessionRef.current = null;
+    const attempt: LoginAttempt = { provider, session, prompt: null };
+    activeAttempt.current = attempt;
+    void (async () => {
+      // The Tauri cancel command targets a provider, so finish it before starting again.
+      await pendingCancel.current;
+      if (activeAttempt.current === attempt) await hub.startLogin(provider, session);
+    })().catch((e) => {
+      if (activeAttempt.current !== attempt) return;
+      activeAttempt.current = null;
       dispatch({ type: "done", success: false, message: String(e) });
     });
   };
 
-  const cancelSignIn = (provider: Provider) => {
-    // Update the UI now and skip the late done of the old session.
-    activeSessionRef.current = null;
+  const cancelSignIn = () => {
+    const attempt = activeAttempt.current;
+    if (!attempt) return;
+    activeAttempt.current = null;
     setCodeInput("");
     dispatch({ type: "cancel" });
-    void hub.cancelLogin(provider)
-      .catch(() => {})
-      .then(() => {
-        if (activeSessionRef.current === null) checkClis(false);
-      });
+    const cancel = hub.cancelLogin(attempt.provider).catch(() => {});
+    pendingCancel.current = cancel;
+    void cancel.then(() => {
+      if (pendingCancel.current === cancel) pendingCancel.current = null;
+      if (lastSessionRef.current === attempt.session) checkClis(false);
+    });
   };
 
   const submitCode = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = codeInput.trim();
-    if (!activeProvider || !trimmed || login.phase.kind !== "code") return;
+    const attempt = activeAttempt.current;
+    const prompt = attempt?.prompt;
+    if (!attempt || !prompt || prompt.submitted !== null || !trimmed || login.phase.kind !== "code") return;
+    prompt.submitted = trimmed;
+    const isCurrent = () => activeAttempt.current === attempt && attempt.prompt === prompt;
     dispatch({ type: "submit" });
-    hub.sendLoginInput(activeProvider, trimmed + "\r")
-      .then(() => setCodeInput(""))
-      .catch((err) => dispatch({ type: "submit_failed", message: String(err) }));
+    void hub.sendLoginInput(attempt.provider, trimmed + "\r")
+      .then(() => {
+        if (isCurrent()) setCodeInput("");
+      })
+      .catch((err) => {
+        if (!isCurrent()) return;
+        prompt.submitted = null;
+        dispatch({ type: "submit_failed", message: String(err) });
+      });
   };
 
   const sendInput = (text: string) => {
-    if (!activeProvider) return;
-    void hub.sendLoginInput(activeProvider, text).catch((e) => {
-      dispatch({ type: "notice", message: String(e) });
+    const attempt = activeAttempt.current;
+    if (!attempt) return;
+    void hub.sendLoginInput(attempt.provider, text).catch((e) => {
+      if (activeAttempt.current === attempt) dispatch({ type: "notice", message: String(e) });
     });
   };
 
@@ -322,7 +356,7 @@ export default function Connections() {
             const isThis = activeProvider === c.provider;
             const rowRunning = isThis && running;
             // Only show "Signed in" optimistic while waiting for the check-in immediately after logging in; then follow the real logged_in.
-            const auth = postLoginCheck === c.provider ? "signed-in" : authState(c);
+            const auth = postLoginCheck?.provider === c.provider ? "signed-in" : authState(c);
             const actionLabel = auth === "signed-in" || auth === "expired" ? "Reconnect" : "Sign in";
             const label = rowRunning
               ? (actionLabel === "Reconnect" ? "Reconnecting…" : "Signing in…")
@@ -353,7 +387,7 @@ export default function Connections() {
                         {ui.installCommand && (
                           <>
                             <code>{ui.installCommand}</code>
-                            <CopyButton text={ui.installCommand} onError={(message) => setClisError(message)} />
+                            <CopyButton text={ui.installCommand} onError={setCliActionError} />
                           </>
                         )}
                       </span>
@@ -361,13 +395,13 @@ export default function Connections() {
                   </div>
                   {c.path && (
                     rowRunning ? (
-                      <button className="btn" onClick={() => cancelSignIn(c.provider)}>Cancel</button>
+                      <button className="btn" onClick={cancelSignIn}>Cancel</button>
                     ) : (
                       <button
                         className="btn"
                         aria-label={actionLabel === "Reconnect" ? `Reconnect ${ui.name}` : `Sign in to ${ui.name}`}
                         onClick={() => startSignIn(c.provider)}
-                        disabled={running}
+                        disabled={running || !eventsReady}
                       >
                         {actionLabel}
                       </button>
@@ -381,6 +415,7 @@ export default function Connections() {
           {clis === null && checkingClis && <li className="small muted">Checking…</li>}
         </ul>
         {clisError && <p role="alert" className="small err" style={{ marginTop: 8 }}>Could not check CLI status: {clisError}</p>}
+        {eventsError && <p role="alert" className="small err">Could not listen for sign-in events: {eventsError}</p>}
       </div>
     </section>
   );
