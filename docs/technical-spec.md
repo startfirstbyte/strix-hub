@@ -63,7 +63,7 @@ Agent được nhận ra bằng `member_key` do Hub tạo khi mở agent và đ�
 
 - `hub_read`, `hub_post`, `hub_status`, `hub_plan`, `hub_search`, `hub_history`, `hub_attach`, `hub_tasks`, `hub_task_update`, `hub_permission_request`. Claude Code dùng `hub_permission` qua `--permission-prompt-tool`.
 
-Giới hạn: tin tối đa khoảng 1.500 token; 30 lượt gửi/giờ/agent (mặc định); file đính kèm tối đa 25 MB; file canvas tối đa 5 MB. Gói bối cảnh khi vào phòng hoặc được đánh thức nằm trong ngân sách 8.000 token.
+Giới hạn: tin tối đa khoảng 1.500 token; 30 lượt gửi/giờ/agent (mặc định); file đính kèm tối đa 25 MB; file canvas tối đa 5 MB. Ngân sách tin trong gói bối cảnh là 32.000 token khi mở phiên mới và 8.000 khi nối phiên.
 
 Định tuyến tin: chỉ đánh thức người được gọi `@vai`, người được trả lời hoặc nhận giao việc. Tin người dùng không gọi tên chỉ đánh thức Master, phòng chưa có Master thì đánh thức cả phòng. Tin của thành viên khác là thông tin tham khảo, không phải lệnh; Master gọi `@vai` thì agent làm phần thuộc vai.
 
@@ -85,7 +85,7 @@ Dùng cho giao diện (qua lệnh Tauri `api`, vì Hub từ chối request có `
 
 Mỗi lượt một tiến trình rồi thoát (lúc rảnh không tốn RAM). Một lượt được mở khi agent có tin đánh thức. Tối đa 3 lượt song song, mỗi lượt tối đa 20 phút. Sau lượt, tin có từ trước coi như đã giao. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút. Xoá agent dừng lượt đang chạy; Restart mở lại với phiên mới; Resume chạy tiếp phiên cũ ngay, không đợi hết thời gian chờ. Lúc khởi động, agent còn ghi `working` (lượt bị cắt ngang) được đưa về chờ.
 
-**Việc đánh `done` giữa lượt** (phòng `labels`): Hub ghi vào bảng tạm `pending_results`; việc phụ thuộc và báo cáo kế hoạch đợi `settle_task_turn` (sau khi câu trả lời cuối đã đăng), và câu trả lời đó gắn vào việc vừa xong. Khởi động lại thì `reset_interrupted_tasks` giao các việc đang bị giữ.
+**Việc đánh `done` giữa lượt** (phòng `labels`): Hub ghi vào bảng tạm `pending_results`; việc phụ thuộc và báo cáo kế hoạch đợi `settle_task_turn` (sau khi câu trả lời cuối đã đăng), và Hub lưu ID câu trả lời cuối vào `tasks.result_msg_id` khi chốt việc. Việc hoàn tất mà thiếu câu trả lời cuối chỉ chuyển ghi chú cho việc phụ thuộc. Khởi động lại thì `reset_interrupted_tasks` giao các việc đang bị giữ.
 
 **Câu trả lời cuối:** lượt thành công thì `post_turn_reply` (`hub.rs`) đăng `result` (Claude) hoặc `response` (agy) thành tin chat của agent, tối đa 6.000 token. Đánh thức người được `@`; người gửi không phải Master mà lượt được agent hoặc giao việc gọi thì đánh thức thêm Master. Quá giới hạn tin mỗi giờ thì không đánh thức ai. Bỏ qua khi rỗng, trùng tin đã `hub_post` trong lượt, lượt bị dừng hoặc hỏng, agent đã rời phòng, chỉ quan sát hoặc chưa có vai.
 

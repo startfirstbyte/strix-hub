@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../../db/migrations/006_git_files.sql");
@@ -35,6 +35,8 @@ const MIGRATE_15: &str = include_str!("../../../../db/migrations/015_master_role
 const MIGRATE_16: &str = include_str!("../../../../db/migrations/016_labels_tasks.sql");
 /// Nâng từ v16 lên v17: bỏ phiên cửa sổ vào phòng bằng link mời, chỉ còn agent do Strix mở.
 const MIGRATE_17: &str = include_str!("../../../../db/migrations/017_drop_window_members.sql");
+/// Nâng từ v17 lên v18: lưu tin kết quả của việc (#66).
+const MIGRATE_18: &str = include_str!("../../../../db/migrations/018_task_result.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -117,6 +119,10 @@ fn prepare(conn: Connection) -> Result<Connection> {
                 .context("nâng lược đồ lên v17")?;
             crate::hub::remove_window_members(&conn)
                 .context("cho thành viên cửa sổ cũ rời phòng")?;
+        }
+        if !has_column(&conn, "tasks", "result_msg_id")? {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_18};COMMIT;"))
+                .context("nâng lược đồ lên v18")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
@@ -411,6 +417,7 @@ mod tests {
         assert!(has_column(&conn, "rooms", "flow").unwrap());
         assert!(has_column(&conn, "rooms", "master_member_id").unwrap());
         assert!(has_column(&conn, "messages", "task_id").unwrap());
+        assert!(has_column(&conn, "tasks", "result_msg_id").unwrap());
 
         let (name, flow, master): (String, String, Option<i64>) = conn
             .query_row(
