@@ -48,9 +48,9 @@ pub struct Hub {
     /// Lần người dùng mở lại (Resume, Restart) gần nhất của từng agent: lượt bắt đầu trước
     /// mốc này mà hỏng thì không ghi lỗi, không lùi lượt sau.
     pub(crate) resumed_at: Mutex<HashMap<i64, std::time::Instant>>,
-    /// Lần Claude Code đang chờ người dùng quyết định một thẻ quyền giữa lượt: id thẻ →
-    /// (thành viên, nơi gửi quyết định).
-    pub(crate) prompt_waiters: Mutex<HashMap<i64, (i64, crate::permissions::PromptWaiter)>>,
+    /// Lần Claude Code đang chờ người dùng quyết định một thẻ quyền giữa lượt (xem
+    /// `permissions/prompt_waits.rs`).
+    pub(crate) prompt_waits: crate::permissions::PromptWaits,
     /// Thẻ quyền đã được duyệt thẳng cho lượt đang chờ: sau lượt không cần tin gọi lại.
     pub(crate) answered_in_turn: Mutex<std::collections::HashSet<i64>>,
     /// Canh RAM trống: thiếu thì không mở lượt mới (xem `memguard.rs`).
@@ -211,7 +211,7 @@ impl Hub {
             agent_runs: Mutex::new(HashMap::new()),
             wake_now: Mutex::new(Default::default()),
             resumed_at: Mutex::new(HashMap::new()),
-            prompt_waiters: Mutex::new(HashMap::new()),
+            prompt_waits: Default::default(),
             answered_in_turn: Mutex::new(Default::default()),
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
             activity: Mutex::new(HashMap::new()),
