@@ -1,13 +1,13 @@
-//! Xử lý chữ: ước lượng token, tách @vai, câu truy vấn FTS, định dạng tin cho agent.
+//! Estimate tokens, parse role mentions, build FTS queries, and format messages for agents.
 
 use crate::hub::MessageView;
 
-/// Ước lượng thô: tiếng Việt có dấu tốn token hơn tiếng Anh, nên lấy 3 ký tự một token.
+/// Rough estimate: Vietnamese has more tokens than English, so take three characters per token.
 pub fn estimate_tokens(s: &str) -> usize {
     s.chars().count().div_ceil(3)
 }
 
-/// Lấy các tên sau `@`, ví dụ "@Coder làm tiếp" → ["Coder"].
+/// Take the names after `@`, for example "@Coder does next" → ["Coder"].
 pub fn mentions(s: &str) -> Vec<String> {
     let mut out = vec![];
     for (i, c) in s.char_indices() {
@@ -33,7 +33,7 @@ pub fn mentions(s: &str) -> Vec<String> {
     out
 }
 
-/// So tên vai, bỏ qua hoa thường và khoảng trắng ("@KiểmThử" khớp "Kiểm thử").
+/// Compare role names, skip regular flowers and white spaces ("@Test" to "Test").
 pub fn same_name(mention: &str, role: &str) -> bool {
     let norm = |x: &str| {
         x.chars()
@@ -44,8 +44,8 @@ pub fn same_name(mention: &str, role: &str) -> bool {
     norm(mention) == norm(role)
 }
 
-/// Biến câu người dùng gõ thành truy vấn FTS5 an toàn: mỗi từ thành một cụm trong ngoặc kép.
-/// FTS5 bỏ dấu nhưng không coi `đ` là `d`, nên từ bắt đầu bằng một trong hai thì tìm cả hai.
+/// Turn the user phrase into a safe FTS5 query: each word into a cluster in a binary.
+/// FTS5 removes accents but treats `đ` and `d` as distinct, so a term starting with either matches both.
 pub fn fts_query(q: &str) -> String {
     q.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -60,7 +60,7 @@ pub fn fts_query(q: &str) -> String {
         .join(" AND ")
 }
 
-/// Một dòng gọn cho agent: `#12 Coder: DONE 1` hoặc `#13 Hub: ...`.
+/// A short line for agent: `#12 Coder: DONE 1` or `#13 Hub: ...`.
 pub fn format_message(m: &MessageView) -> String {
     let who = match (&m.role, m.kind.as_str()) {
         (Some(role), _) => role.clone(),
@@ -71,9 +71,9 @@ pub fn format_message(m: &MessageView) -> String {
         .reply_to
         .map(|r| format!(" (trả lời #{r})"))
         .unwrap_or_default();
-    // Tin của `hub_attach` (`FILE <đường dẫn>`, file do agent gửi) đã có đường dẫn trong nội
-    // dung, trừ khi đường dẫn được đổi cho người đọc ở thư mục khác. File người dùng tải lên
-    // không có người gửi, kể cả khi họ gõ tin bắt đầu bằng "FILE ".
+    // A `hub_attach` message (`FILE <path>` for an agent attachment) already includes the path in its
+    // unless the path is switched to the reader in another folder.
+    // No one sends, even if they type a message that starts with "FILE".
     let from_hub_attach = m.body.starts_with("FILE ")
         && m.attachments.iter().all(|a| a.from.is_some() && m.body.contains(&a.path));
     let files = if !m.attachments.is_empty() && !from_hub_attach {
@@ -89,7 +89,7 @@ pub fn format_message(m: &MessageView) -> String {
     format!("#{} {who}{reply}: {}{files}", m.id, m.body)
 }
 
-/// Tên phòng lấy từ việc cần làm: dòng đầu, tối đa 8 từ và 48 ký tự.
+/// The name of the room is taken from the task: the first line, maximum 8 words and 48 characters.
 pub fn title_from_goal(goal: &str) -> String {
     let line = goal
         .lines()
@@ -114,8 +114,8 @@ pub fn title_from_goal(goal: &str) -> String {
     }
 }
 
-/// PR được nhắc trong tin: link `github.com/<owner>/<repo>/pull/<n>` (kèm repo)
-/// hoặc `PR #<n>`, `PR#<n>` (repo của phòng). Không trùng lặp.
+/// PR is mentioned in the messages: link `github.com/<owner>/<repo>/pull/<n>`
+/// or `PR #<n>`, `PR#<n>`.
 pub fn pr_refs(body: &str) -> Vec<(Option<String>, i64)> {
     let mut out: Vec<(Option<String>, i64)> = vec![];
     let mut push = |r: (Option<String>, i64)| {
@@ -241,7 +241,7 @@ mod tests {
             format_message(&only_file),
             "#7 Người dùng: [Đính kèm: .strix/files/shot.png]"
         );
-        // Người dùng gõ "FILE ..." vẫn phải có đường dẫn; tin của hub_attach thì không lặp lại.
+        // The user typing "FILE ..." must still have a path; the message of hub_attach is not repeated.
         let typed = MessageView {
             body: "FILE này lỗi".into(),
             ..with_text.clone()

@@ -1,6 +1,6 @@
-//! Việc một agent do Strix mở đang làm trong lượt: các bước kế hoạch, công cụ đang chạy và
-//! công cụ vừa xong. Đọc từ stdout dạng NDJSON của CLI (`--output-format stream-json`) và từ
-//! công cụ `hub_plan`. Chỉ giữ trong bộ nhớ, mất khi lượt kết thúc.
+//! In-memory activity for a Strix-launched agent turn, including plan steps and
+//! current and completed tool calls. Activity comes from the CLI's NDJSON output
+//! (`--output-format stream-json`) and `hub_plan` and is cleared when the turn ends.
 
 use std::{
     collections::VecDeque,
@@ -13,15 +13,15 @@ use serde_json::Value;
 
 use crate::hub::Hub;
 
-/// Số công cụ đã xong được giữ.
+/// The number of tools is kept.
 pub const MAX_RECENT: usize = 20;
-/// Số bước kế hoạch được giữ.
+/// The number of steps of the plan is kept.
 pub const MAX_STEPS: usize = 30;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_DETAIL_CHARS: usize = 120;
 const MAX_TOOL_CHARS: usize = 80;
 
-/// Tham số mang phần mô tả ngắn của một lời gọi công cụ, theo thứ tự ưu tiên.
+/// The numerator carries the short description portion of a tool call, in order of priority.
 const DETAIL_KEYS: [&str; 14] = [
     "command",
     "CommandLine",
@@ -48,7 +48,7 @@ pub enum StepStatus {
 }
 
 impl StepStatus {
-    /// Nhận cả vài cách viết khác; chữ lạ coi như chưa làm.
+    /// Use a few other spellings; unusual spellings are considered unused.
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "in_progress" | "in-progress" | "active" => Self::InProgress,
@@ -78,18 +78,18 @@ pub struct DoneTool {
     pub seconds: i64,
 }
 
-/// Dạng trả cho giao diện (`MemberView.activity`).
+/// The return form for the interface (`MemberView.activity`).
 #[derive(Debug, Clone, Serialize)]
 pub struct Activity {
     pub started_at: i64,
     pub steps: Vec<Step>,
-    /// Công cụ bắt đầu muộn nhất còn đang chạy.
+    /// The latest start-up is still running.
     pub current: Option<CurrentTool>,
-    /// Công cụ đã xong, cũ trước.
+    /// The tool is done, old one.
     pub recent: Vec<DoneTool>,
 }
 
-/// Ảnh chụp tiến độ của một lượt tại thời điểm đọc.
+/// It captures the progress of a turn at the time of reading.
 #[derive(Debug, Clone)]
 pub(crate) struct ActivitySnapshot {
     pub elapsed_secs: i64,
@@ -107,13 +107,13 @@ struct Running {
     since: Instant,
 }
 
-/// Trạng thái của một lượt đang chạy.
+/// The state of a running turn.
 #[derive(Debug)]
 pub(crate) struct TurnActivity {
     started_at: i64,
     total_tools: i64,
     steps: Vec<Step>,
-    /// Theo thứ tự bắt đầu.
+    /// The order in which they started.
     running: Vec<Running>,
     recent: VecDeque<DoneTool>,
 }
@@ -125,7 +125,7 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Gộp thành một dòng và cắt còn tối đa `max` ký tự.
+/// Combine into a line and cut up to a maximum of `max` characters.
 fn one_line(s: &str, max: usize) -> String {
     let mut out = String::new();
     let mut len = 0;
@@ -134,7 +134,7 @@ fn one_line(s: &str, max: usize) -> String {
             out.push(' ');
             len += 1;
         }
-        // Chỉ lấy thừa một ký tự để biết là phải cắt: lệnh có thể rất dài.
+        // Just take one extra character to know that it has to be cut: the command can be very long.
         for c in word.chars().take(max + 1) {
             out.push(c);
             len += 1;
@@ -155,7 +155,7 @@ fn tool_name(name: &str) -> String {
     one_line(name.strip_prefix("mcp__strix__").unwrap_or(name), MAX_TOOL_CHARS)
 }
 
-/// Lời gọi cập nhật kế hoạch: hiện ở `steps`, không hiện như một công cụ.
+/// Plan update call: current at `steps`, not available as a tool.
 fn is_plan_tool(tool: &str) -> bool {
     matches!(tool, "hub_plan" | "update_steps")
 }
@@ -169,13 +169,13 @@ fn detail(params: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Chuỗi có thể còn bọc trong dấu nháy kiểu JSON.
+/// The string can also be wrapped in a JSON flash.
 fn unquote(v: &Value) -> String {
     let s = v.as_str().unwrap_or("");
     serde_json::from_str::<String>(s).unwrap_or_else(|_| s.to_string())
 }
 
-/// Giá trị có thể được gửi dưới dạng chuỗi chứa JSON.
+/// Values can be sent as JSON-containing strings.
 fn decoded(v: &Value) -> Value {
     v.as_str()
         .and_then(|s| serde_json::from_str(s).ok())
@@ -215,7 +215,7 @@ impl TurnActivity {
         }
     }
 
-    /// Thay kế hoạch bằng danh sách mới (tiêu đề, trạng thái).
+    /// Replace the plan with a new list (title, status).
     pub(crate) fn set_steps<'a>(&mut self, steps: impl IntoIterator<Item = (&'a str, &'a str)>) {
         self.steps = steps
             .into_iter()
@@ -243,7 +243,7 @@ impl TurnActivity {
         });
     }
 
-    /// `seconds`: thời gian CLI tự đo; không có thì tính từ lúc thấy nó bắt đầu.
+    /// `seconds`: CLI time is self-measured; otherwise it is calculated from the time it starts.
     fn finish(&mut self, id: &str, seconds: Option<f64>) {
         let Some(i) = self.running.iter().position(|r| r.id == id) else {
             return;
@@ -261,7 +261,7 @@ impl TurnActivity {
         }
     }
 
-    /// Đọc một sự kiện NDJSON của Claude Code (`type`) hoặc agy (`event`).
+    /// Read an NDJSON event by Claude Code (`type`) or agy (`event`).
     pub(crate) fn apply(&mut self, v: &Value) {
         match v["type"].as_str() {
             Some("item.started" | "item.updated" | "item.completed") => {
@@ -322,7 +322,7 @@ impl TurnActivity {
         };
         let mut name = name.to_string();
         let mut params = s["tool_info"]["parameters"].clone();
-        // agy gọi công cụ MCP qua `call_mcp_tool` (ServerName, ToolName, Arguments).
+        // The MCP tool is called by `call_mcp_tool` (ServerName, ToolName, Arguments).
         if name == "call_mcp_tool" {
             let (server, tool) = (unquote(&params["ServerName"]), unquote(&params["ToolName"]));
             if !tool.is_empty() {
@@ -345,7 +345,7 @@ impl TurnActivity {
         if is_plan_tool(&tool) {
             return;
         }
-        // Tác tử con có `step_index` riêng nên khoá kèm id cuộc hội thoại.
+        // My grandson has his own `step_index`, so I'm gonna need to add a conversation ID.
         let id = format!(
             "{}:{}",
             s["conversation_id"].as_str().unwrap_or(""),
@@ -361,7 +361,7 @@ impl TurnActivity {
     }
 }
 
-/// Các khối `kind` trong `message.content` của một sự kiện Claude Code.
+/// The `kind` blocks in the `message.content` of a Claude Code event.
 fn content<'a>(v: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value> {
     v["message"]["content"]
         .as_array()
@@ -370,7 +370,7 @@ fn content<'a>(v: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value> {
         .filter(move |c| c["type"] == kind)
 }
 
-/// Giữ activity của một lượt; bỏ đi (xong, lỗi, quá giờ, bị dừng) là xoá.
+/// Keeping the activity of a turn; leaving (song, error, overtime, stopped) is deleted.
 pub(crate) struct ActivityGuard<'a> {
     hub: &'a Hub,
     member_id: i64,
@@ -383,7 +383,7 @@ impl Drop for ActivityGuard<'_> {
 }
 
 impl Hub {
-    /// Bắt đầu theo dõi một lượt mới của agent, xoá sạch những gì của lượt trước.
+    /// Start tracking a new turn of agents, erase what's in the previous turn.
     pub(crate) fn begin_activity(&self, member_id: i64) -> ActivityGuard<'_> {
         self.activity
             .lock()
@@ -415,7 +415,7 @@ impl Hub {
             .map(TurnActivity::snapshot)
     }
 
-    /// Một dòng stdout của lượt đang chạy. Dòng không phải sự kiện thì bỏ qua.
+    /// A stdout line of the turn is running.
     pub(crate) fn note_agent_output(&self, member_id: i64, line: &[u8]) {
         let line = line.trim_ascii();
         if !line.starts_with(b"{") {
@@ -429,7 +429,7 @@ impl Hub {
         }
     }
 
-    /// Công cụ `hub_plan`: agent báo kế hoạch của lượt (tiêu đề, trạng thái).
+    /// `hub_plan` tool: agent reporting the plan of turn (title, status).
     pub fn plan(&self, key: &str, steps: &[(String, String)]) -> Result<String> {
         let m = self.member(key)?;
         match self.activity.lock().expect("activity").get_mut(&m.id) {
@@ -487,7 +487,7 @@ mod tests {
         let v = a.view();
         let cur = v.current.unwrap();
         assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("Grep", "fn main"));
-        // Công cụ mới hơn xong trước: quay về công cụ còn chạy.
+        // The newer tool is done first: go back to the tool still running.
         a.apply(&tool_result("2"));
         let v = a.view();
         assert_eq!(v.current.unwrap().detail, "cargo test --all");
@@ -508,7 +508,7 @@ mod tests {
         a.apply(&tool_use("2", "mcp__strix__hub_read", json!({"member_key":"mk_x"})));
         let cur = a.view().current.unwrap();
         assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("hub_read", ""));
-        // Sự kiện lạ và nội dung dạng chuỗi không làm hỏng gì.
+        // Strange events and chain-shaped content don't damage anything.
         a.apply(&json!({"type":"user","message":{"content":"chữ"}}));
         a.apply(&json!({"type":"rate_limit_event"}));
         assert!(a.view().current.is_some());
@@ -553,7 +553,7 @@ mod tests {
         a.apply(&agy_tool(6, "ACTIVE", "call_mcp_tool",
             json!({"ServerName":"strix","ToolName":"hub_plan","Arguments":{}})));
         assert_eq!(a.view().current.unwrap().tool, "hub_search");
-        // Bước không phải công cụ.
+        // Steps are not tools.
         a.apply(&json!({"event":"step_update","step_update":{"step_index":7,"state":"ACTIVE","step_type":"agent_response"}}));
         assert_eq!(a.view().current.unwrap().tool, "hub_search");
     }
@@ -590,7 +590,7 @@ mod tests {
             hub.status(&key, s).unwrap();
         };
         let plan = [("Làm".to_string(), "in_progress".to_string())];
-        // Chưa có lượt: kế hoạch bị bỏ qua.
+        // It's not my turn yet: the plan has been abandoned.
         assert!(hub.plan(&key, &plan).unwrap().starts_with("Đã bỏ qua"));
         assert!(hub.plan("mk_sai", &plan).is_err());
 
@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(a["current"]["tool"], "Bash");
         assert_eq!(a["current"]["detail"], "ls");
         assert_eq!(a["recent"], json!([]));
-        // Agent tự báo done/waiting giữa lượt: lượt còn chạy nên tiến độ vẫn còn.
+        // The agent notifies itself done/waiting in the middle of the turn: the turn is still running so the progress is still.
         for s in ["done", "waiting"] {
             set_status(s);
             assert!(view().activity.is_some(), "{s}");
@@ -614,14 +614,14 @@ mod tests {
         drop(turn);
         assert!(serde_json::to_value(view()).unwrap()["activity"].is_null());
 
-        // Lượt mới bắt đầu sạch.
+        // The slide's just starting to clear.
         let _turn = hub.begin_activity(id);
         let a = view().activity.unwrap();
         assert!(a.steps.is_empty() && a.current.is_none() && a.recent.is_empty());
-        // Dừng, mở lại, xoá khỏi phòng đều xoá ngay.
+        // Stop, reopen, get out of the room. Get out of the room.
         hub.stop_agent(id);
         assert!(hub.activity_view(id).is_none());
-        // Dòng tới muộn không dựng lại activity.
+        // The late line doesn't rebuild activity.
         hub.note_agent_output(id, tool_result("1").to_string().as_bytes());
         assert!(hub.activity_view(id).is_none());
     }
@@ -657,7 +657,7 @@ mod tests {
             );
             hub.note_agent_output(id, tool_result(&i.to_string()).to_string().as_bytes());
         }
-        // Công cụ đang chạy chưa xong không tính vào `total_tools`.
+        // The machine is still running, not counting the `total_tools`.
         hub.note_agent_output(
             id,
             tool_use("running", "Bash", json!({"command": "cargo test"}))
@@ -678,7 +678,7 @@ mod tests {
         assert_eq!(snap.steps[0].status, StepStatus::Done);
         assert_eq!(snap.steps[1].status, StepStatus::InProgress);
 
-        // Kiểm tra `Step` và `DoneTool` hỗ trợ `Deserialize` cùng `Serialize`.
+        // Check that `Step` and `DoneTool` support `Deserialize` and `Serialize`.
         let steps_json = serde_json::to_string(&snap.steps).unwrap();
         let parsed_steps: Vec<Step> = serde_json::from_str(&steps_json).unwrap();
         assert_eq!(parsed_steps, snap.steps);

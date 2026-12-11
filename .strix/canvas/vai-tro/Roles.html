@@ -122,7 +122,7 @@ function renderNodes(nodes, scope, parent) {
       }
     }
     renderNodes(n.childNodes, scope, el);
-    // textarea, input, select: thuộc tính value không đổi giá trị đang hiện, phải gán thuộc tính DOM.
+    // textarea, input, select: the existing value unchanged property, must be assigned the DOM property.
     if (value !== undefined && "value" in el) el.value = value;
     parent.appendChild(el);
   }

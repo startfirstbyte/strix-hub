@@ -1,4 +1,4 @@
-// Logic thuần của luồng đăng nhập provider (không phụ thuộc React) để dùng lại và test.
+// The pure logic of the provider log-in stream (non-react dependent) for reuse and testing.
 import type { Provider } from "../../lib/api";
 
 export const PROVIDER_UI: Record<Provider, { name: string; installHint: string; installCommand: string | null }> = {
@@ -33,7 +33,7 @@ export interface LoginState {
   phase: LoginPhase;
   url: string | null;
   logs: string;
-  /** Lỗi phụ không làm hỏng phiên (không mở được trình duyệt, gửi mã lỗi...). */
+  /** A side error does not spoil the session (does not open the browser, sends the error code...). */
   notice: string | null;
 }
 
@@ -52,7 +52,7 @@ export type LoginAction =
   | { type: "dismiss" }
   | { type: "notice"; message: string };
 
-/** Phiên còn đang chạy (chưa có kết quả cuối). */
+/** The version is still running. */
 export function isRunning(phase: LoginPhase): boolean {
   return phase.kind !== "idle" && phase.kind !== "success" && phase.kind !== "error";
 }
@@ -67,14 +67,14 @@ export function loginReducer(state: LoginState, action: LoginAction): LoginState
     case "url":
       return { ...state, url: action.url, phase: phase.kind === "starting" ? { kind: "browser" } : phase };
     case "needs_code":
-      // Luôn mở lại ô nhập, kể cả khi đang gửi (CLI hỏi lại sau mã sai).
+      // Always reopen the input cell, even when sending (CLI re-quests after the wrong code).
       if (!isRunning(phase)) return state;
       return { ...state, phase: { kind: "code", optional: action.optional } };
     case "needs_input":
       if (!isRunning(phase)) return state;
       return { ...state, phase: { kind: "prompt" } };
     case "done":
-      // Bỏ qua Done muộn sau khi đã huỷ/kết thúc.
+      // Leave Done late after the end.
       if (!isRunning(phase)) return state;
       return { ...state, phase: action.success ? { kind: "success", message: action.message } : { kind: "error", message: action.message } };
     case "submit":
@@ -92,7 +92,7 @@ export function loginReducer(state: LoginState, action: LoginAction): LoginState
   }
 }
 
-/** Câu trạng thái hiển thị cho phiên đăng nhập hiện tại. */
+/** The status statement is displayed for the current login session. */
 export function statusText(provider: Provider, state: LoginState): string {
   const { phase } = state;
   switch (phase.kind) {

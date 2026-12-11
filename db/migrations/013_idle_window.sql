@@ -1,3 +1,3 @@
--- v12 -> v13: phiên cửa sổ nghe quá 15 phút không có việc thì chuyển sang ngủ (#20).
+-- v12 -> v13: the window session lasts 15 minutes without work and then goes to sleep (#20).
 ALTER TABLE members ADD COLUMN idle_since INTEGER;
 ALTER TABLE members ADD COLUMN slept_at INTEGER;

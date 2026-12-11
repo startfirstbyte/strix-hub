@@ -1,43 +1,43 @@
-//! Mở SQLite, tạo lược đồ lần đầu và gieo các vai, nhãn mặc định.
+//! Open SQLite, create or migrate the schema, and seed the default roles and labels.
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-/// Lược đồ đầy đủ, cùng file với `db/schema.sql` trong repo.
+/// Complete schema from `db/schema.sql`.
 pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
-/// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
+/// Current schema version, stored in `PRAGMA user_version`.
 pub const SCHEMA_VERSION: i64 = 19;
 
-/// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
+/// v5 to v6: attachments, Git branches, and pull requests.
 const MIGRATE_6: &str = include_str!("../../../../db/migrations/006_git_files.sql");
-/// Nâng từ v6 lên v7: agent do Strix tự mở.
+/// v6 to v7: agents launched by Strix.
 const MIGRATE_7: &str = include_str!("../../../../db/migrations/007_launched_agents.sql");
-/// Nâng từ v7 lên v8: duyệt cấp quyền cho agent.
+/// v7 to v8: agent permission approvals.
 const MIGRATE_8: &str = include_str!("../../../../db/migrations/008_permissions.sql");
-/// Nâng từ v8 lên v9: thu hồi quy tắc quyền trần (PowerShell...).
+/// v8 to v9: revoke bare tool permission rules, including PowerShell.
 const MIGRATE_9: &str = include_str!("../../../../db/migrations/009_revoke_bare_tool_rules.sql");
-/// Nâng từ v9 lên v10: thu hồi quy tắc Always khớp tiền tố nguy hiểm (phần xoá nằm trong Rust).
+/// v9 to v10: revoke Always Allow rules for dangerous prefixes. Rust handles deletion.
 const MIGRATE_10: &str = include_str!("../../../../db/migrations/010_revoke_risky_prefix_rules.sql");
-/// Nâng từ v10 lên v11: quy tắc Always theo vai.
+/// v10 to v11: role-scoped Always Allow rules.
 const MIGRATE_11: &str = include_str!("../../../../db/migrations/011_role_scoped_rules.sql");
-/// Nâng từ v11 lên v12: lỗi đánh thức của agent tách khỏi trạng thái mất kết nối.
+/// v11 to v12: store wake errors separately from connection status.
 const MIGRATE_12: &str = include_str!("../../../../db/migrations/012_wake_error.sql");
-/// Nâng từ v12 lên v13: phiên cửa sổ ngủ khi nghe quá lâu không có việc.
+/// v12 to v13: idle terminal-window sessions sleep after listening without work.
 const MIGRATE_13: &str = include_str!("../../../../db/migrations/013_idle_window.sql");
-/// Nâng từ v13 lên v14: bỏ thành viên và vai thư ký.
+/// v13 to v14: remove the secretary member type and role.
 const MIGRATE_14: &str = include_str!("../../../../db/migrations/014_remove_secretary.sql");
-/// Nâng từ v14 lên v15: vai Master.
+/// v14 to v15: add the Master role.
 const MIGRATE_15: &str = include_str!("../../../../db/migrations/015_master_role.sql");
-/// Nâng từ v15 lên v16: luồng phân công theo nhãn và công việc (#63).
+/// v15 to v16: add label-based task assignment (#63).
 const MIGRATE_16: &str = include_str!("../../../../db/migrations/016_labels_tasks.sql");
-/// Nâng từ v16 lên v17: bỏ phiên cửa sổ vào phòng bằng link mời, chỉ còn agent do Strix mở.
+/// v16 to v17: remove terminal-window agents joined by invite link and keep Strix-launched agents.
 const MIGRATE_17: &str = include_str!("../../../../db/migrations/017_drop_window_members.sql");
-/// Nâng từ v17 lên v18: lưu tin kết quả của việc (#66).
+/// v17 to v18: record the result message of each task (#66).
 const MIGRATE_18: &str = include_str!("../../../../db/migrations/018_task_result.sql");
-/// Nâng từ v18 lên v19: lưu cửa sổ ngữ cảnh đã đo để giữ ngưỡng đổi phiên khi Hub mở lại.
+/// v18 to v19: persist the measured context window across Hub restarts.
 const MIGRATE_19: &str = include_str!("../../../../db/migrations/019_session_context_window.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -60,7 +60,7 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
 fn prepare(conn: Connection) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
-    // Trước migration: có bước nâng cấp chạy luôn phần giao việc.
+    // Record whether the task assignment upgrade needs to run.
     crate::tasks::create_pending_results_table(&conn)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version == 0 {
@@ -91,7 +91,7 @@ fn prepare(conn: Connection) -> Result<Connection> {
             crate::permissions::revoke_risky_prefix_rules(&conn)
                 .context("thu hồi quy tắc khớp tiền tố nguy hiểm")?;
         }
-        // Test dựng lược đồ cũ từ schema.sql hiện tại nên cột có thể đã có sẵn.
+        // An old schema fixture built from the current schema.sql can already have this column.
         if !has_column(&conn, "permission_rules", "role_id")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_11};COMMIT;"))
                 .context("nâng lược đồ lên v11")?;
@@ -197,8 +197,8 @@ const ROLES: &[RoleSeed] = &[
 ];
 
 fn seed_roles(conn: &Connection) -> Result<()> {
-    // Vai mẫu nhận diện bằng template_id: đã có (kể cả vai "Master" người dùng tự tạo, được
-    // migration nhận làm Master) thì không thêm bản thứ hai.
+    // Match built-in roles by template_id. If a matching role already exists, including
+    // a custom Master role recognized by migration, keep it without seeding a duplicate.
     let mut stmt = conn.prepare(
         "INSERT OR IGNORE INTO roles(name, icon, color, template_id, instructions)
          SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS(SELECT 1 FROM roles WHERE template_id = ?4)",
@@ -210,14 +210,14 @@ fn seed_roles(conn: &Connection) -> Result<()> {
 }
 
 fn refresh_stock_role_instructions(conn: &Connection) -> Result<()> {
-    // Vai mẫu của bản cũ: thay bằng hướng dẫn hiện tại nếu người dùng chưa sửa.
+    // Replace older template instructions only when the user has not customized them.
     for r in ROLES {
         let mut old: Vec<String> = OLD_INSTRUCTIONS
             .iter()
             .filter(|(template, _)| *template == r.template)
             .map(|(_, text)| text.to_string())
             .collect();
-        // Designer mẫu của bản cũ trỏ tới canvas/ ở gốc dự án.
+        // The old Designer template pointed to canvas/ at the project root.
         if r.template == "designer" {
             old.push(r.instructions.replace(".strix/canvas/", "canvas/"));
         }
@@ -232,12 +232,12 @@ fn refresh_stock_role_instructions(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Hướng dẫn Architect của bản trước khi bỏ `hub_note`.
+/// Architect instructions from before `hub_note` was removed.
 const OLD_ARCHITECT: &str = "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, ghi quyết định bằng hub_note(kind=decision). Không tự sửa code; giao bước cho vai khác bằng hub_handoff.";
 const ARCHITECT_WITH_HANDOFF: &str = "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu rõ quyết định khi báo lại. Không tự sửa code; giao bước cho vai khác bằng hub_handoff.";
 
-/// Hướng dẫn mẫu của các bản trước, theo `template_id`. Bản cũ hơn bảo agent "gửi tin",
-/// làm câu trả lời bị đăng hai lần từ khi Strix tự đăng câu trả lời cuối của lượt.
+/// Old template instructions by `template_id`. They told agents to send a message,
+/// which caused duplicate replies once Strix started posting the final reply automatically.
 const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
     ("architect", OLD_ARCHITECT),
     ("architect", ARCHITECT_WITH_HANDOFF),
@@ -356,7 +356,7 @@ mod tests {
                 "{name} sai writes_code"
             );
         }
-        // Gieo lại nhiều lần không nhân đôi và không đè nhãn tự tạo.
+        // Repeated seeding preserves custom labels and avoids duplicates.
         conn.execute(
             "INSERT INTO labels(name, builtin, writes_code, instructions) VALUES ('Custom', 0, 0, 'riêng')",
             [],
@@ -394,10 +394,8 @@ mod tests {
                     "  task_id     INTEGER REFERENCES tasks(id) ON DELETE SET NULL,\n",
                     "",
                 );
-            let cut = v15
-                .find("-- Nhãn công việc cho luồng phân công theo provider")
-                .unwrap();
-            let end = v15.find("-- Không còn dùng (đã bỏ Memo)").unwrap();
+            let cut = v15.find("CREATE TABLE labels (").unwrap();
+            let end = v15.find("CREATE TABLE room_notes (").unwrap();
             let v15 = format!("{}{}", &v15[..cut], &v15[end..]);
             conn.execute_batch(&v15).unwrap();
             conn.pragma_update(None, "user_version", 15).unwrap();
@@ -476,16 +474,17 @@ mod tests {
         let path = dir.path().join("v5.db");
         {
             let conn = Connection::open(&path).unwrap();
-            // Lược đồ v5 = lược đồ hiện tại trừ phần thêm ở v6.
-            // Git trên Windows (core.autocrlf) có thể checkout schema.sql với CRLF.
-            let v5 = SCHEMA
-                .replace("\r\n", "\n")
-                .replace("  git_branch  TEXT,                         -- nhánh trong thư mục của phiên (worktree), Hub tự đọc\n", "")
-                .replace("  effort      TEXT,                         -- mức effort đã chọn khi Strix mở agent\n", "");
-            let cut = v5.find("-- File agent gửi").unwrap();
-            let end = v5.find("-- Token cục bộ Hub").unwrap();
+            // Derive the v5 fixture from the current schema using SQL declarations.
+            let v5: String = SCHEMA
+                .split_inclusive('\n')
+                .filter(|line| !line.starts_with("  git_branch ") && !line.starts_with("  effort "))
+                .collect();
+            let cut = v5.find("CREATE TABLE attachments (").unwrap();
+            let end = v5.find("CREATE TABLE settings (").unwrap();
             let v5 = format!("{}{}", &v5[..cut], &v5[end..]);
             conn.execute_batch(&v5).unwrap();
+            assert!(!has_column(&conn, "members", "git_branch").unwrap());
+            assert!(!has_column(&conn, "members", "effort").unwrap());
             conn.pragma_update(None, "user_version", 5).unwrap();
         }
         let conn = open(&path).unwrap();
@@ -515,11 +514,10 @@ mod tests {
         let path = dir.path().join("v7.db");
         {
             let conn = Connection::open(&path).unwrap();
-            // Lược đồ v7 = lược đồ hiện tại trừ hai bảng quyền thêm ở v8.
-            let v7 = SCHEMA.replace("\r\n", "\n");
-            let cut = v7.find("-- Yêu cầu cấp quyền của agent").unwrap();
-            let end = v7.find("-- Token cục bộ Hub").unwrap();
-            let v7 = format!("{}{}", &v7[..cut], &v7[end..]);
+            // The v7 schema predates the permission request and rule tables.
+            let cut = SCHEMA.find("CREATE TABLE permission_requests (").unwrap();
+            let end = SCHEMA.find("CREATE TABLE settings (").unwrap();
+            let v7 = format!("{}{}", &SCHEMA[..cut], &SCHEMA[end..]);
             conn.execute_batch(&v7).unwrap();
             conn.pragma_update(None, "user_version", 7).unwrap();
             assert!(
@@ -578,7 +576,7 @@ mod tests {
             rules,
             ["PowerShell(git status:*)", "WebFetch", "command(git)"]
         );
-        // Phòng mở của dự án bị ảnh hưởng được báo; dự án chỉ còn phòng đóng thì báo phòng đó.
+        // Notify the affected project's open room. If only a closed room remains, notify that room.
         let events: Vec<(i64, String)> = conn
             .prepare("SELECT room_id, body FROM messages WHERE kind='event'")
             .unwrap()
@@ -618,7 +616,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(after, new);
-        // Hướng dẫn người dùng đã sửa thì giữ nguyên.
+        // Preserve instructions customized by the user.
         conn.execute(
             "UPDATE roles SET instructions='tuỳ chỉnh' WHERE name='Designer'",
             [],
@@ -775,7 +773,7 @@ mod tests {
             count("SELECT count(*) FROM members WHERE id = 1 AND status = 'removed' AND role_id IS NULL"),
             1
         );
-        // Agent thật giữ vai thư ký ở lại phòng, thành người chỉ quan sát.
+        // A real agent with the secretary role stays in the room as an observer.
         assert_eq!(
             count("SELECT count(*) FROM members WHERE id = 2 AND status = 'waiting' AND role_id IS NULL AND observer = 1"),
             1
@@ -783,11 +781,11 @@ mod tests {
         assert_eq!(count("SELECT count(*) FROM rooms WHERE secretary_member_id IS NOT NULL"), 0);
         assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 1"), 0);
         assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 3"), 1);
-        // Đề xuất gửi cho vai thư ký bị bỏ; tin và các đề xuất khác còn nguyên.
+        // Remove handoff proposals for the secretary role and preserve other proposals and messages.
         assert_eq!(count("SELECT count(*) FROM handoffs"), 1);
         assert_eq!(count("SELECT count(*) FROM messages"), 2);
         assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
-        // Dữ liệu người dùng của tính năng đã bỏ được giữ lại.
+        // Preserve user data from the removed feature.
         for t in ["digests", "room_notes", "project_memory"] {
             assert_eq!(count(&format!("SELECT count(*) FROM {t}")), 1, "{t}");
         }
@@ -898,12 +896,12 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        // Quy tắc cũ giữ nguyên và là quy tắc cả dự án.
+        // Existing rules remain project-wide.
         let role: Option<i64> = conn
             .query_row("SELECT role_id FROM permission_rules", [], |r| r.get(0))
             .unwrap();
         assert_eq!(role, None);
-        // Xoá vai thì quy tắc của vai đi theo, không thành quy tắc cả dự án.
+        // Deleting the role deletes its rules instead of promoting them to project-wide rules.
         conn.execute_batch(
             "INSERT INTO roles(id, name, icon, instructions) VALUES (99, 'Tạm', 'x', '');
              INSERT INTO permission_rules(project_id, provider, rule, scope, role_id)
@@ -973,7 +971,7 @@ mod tests {
         assert_eq!(e1.len(), 1, "{e1:?}");
         assert!(e1[0].contains("Bash(git push:*)") && e1[0].contains("PowerShell(Remove-Item:*)"));
         assert!(!e1[0].contains("git status"));
-        // Dự án không còn phòng mở: báo vào phòng mới nhất.
+        // If the project has no open room, notify its most recent room.
         let e2 = events(2);
         assert_eq!(e2.len(), 1, "{e2:?}");
         assert!(e2[0].contains("Bash(rm:*)"));
@@ -1093,7 +1091,7 @@ mod tests {
         let e1 = events(1);
         assert!(e1.iter().any(|e| e == "Claude đã rời phòng."), "{e1:?}");
         assert!(e1.iter().any(|e| e == "Codex tự động làm Master."), "{e1:?}");
-        // Phòng dùng vai: người ghi là thành viên cửa sổ nên bị bỏ trống và có sự kiện.
+        // In a role-based room, clear the writer if it was a terminal-window member and post a notice.
         let writer2: Option<i64> = conn
             .query_row("SELECT writer_member_id FROM rooms WHERE id = 2", [], |r| r.get(0))
             .unwrap();

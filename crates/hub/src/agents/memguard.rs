@@ -1,8 +1,8 @@
-//! Canh RAM trống (#22). RAM vật lý còn trống xuống dưới ngưỡng thì vòng agent không mở
-//! lượt mới: lượt đang chạy vẫn tiếp tục, tin và yêu cầu được giữ, không tính là lượt hỏng. RAM hồi quá ngưỡng cộng [`RESUME_MARGIN_PCT`] thì tự chạy lại (hai
-//! ngưỡng khác nhau để không bật tắt liên tục).
+//! Guard available physical RAM (#22). Below the low-memory threshold, the agent runner stops
+//! starting new turns. Running turns continue and messages and requests remain queued.
+//! The runner resumes at the threshold plus [`RESUME_MARGIN_PCT`] to avoid repeated toggling.
 //!
-//! Chỉ đọc được RAM trên Windows; hệ khác luôn coi là đủ.
+//! RAM checks run on Windows. Other platforms always report enough available memory.
 
 use std::collections::HashSet;
 
@@ -10,15 +10,15 @@ use serde::Serialize;
 
 use crate::hub::{Hub, member_by_id};
 
-/// Biến đặt ngưỡng tạm dừng, tính bằng % RAM trống; `off` hoặc `0` là không canh.
+/// Set the pause threshold, calculated as the % of free RAM; `off` or `0` is unlocked.
 pub const MIN_FREE_ENV: &str = "STRIX_MEM_MIN_FREE_PCT";
 pub const DEFAULT_MIN_FREE_PCT: u8 = 15;
-/// Chạy lại khi RAM trống đạt ngưỡng tạm dừng cộng chừng này (%).
+/// Run when the empty RAM reaches this plus stop (%).
 pub const RESUME_MARGIN_PCT: u8 = 5;
-/// Ngưỡng cao nhất nhận từ biến môi trường, để ngưỡng chạy lại còn đạt tới được.
+/// The highest intensity received from the environmental variable, so that the running threshold can still be reached.
 const MAX_MIN_FREE_PCT: u8 = 90;
 
-/// RAM vật lý của máy, tính bằng byte.
+/// Physical RAM of the computer, computed in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryStatus {
     pub available: u64,
@@ -35,7 +35,7 @@ impl MemoryStatus {
     }
 }
 
-/// Đang tạm dừng vì thiếu RAM (cho giao diện).
+/// Pausing for lack of RAM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MemoryPause {
     pub free_percent: u8,
@@ -44,19 +44,19 @@ pub struct MemoryPause {
 
 type Reader = Box<dyn Fn() -> Option<MemoryStatus> + Send>;
 
-/// Trạng thái canh RAM của vòng agent.
+/// The state of the agent's RAM.
 pub struct MemoryGuard {
-    /// `None` là không canh.
+    /// `None` is not a guard.
     min_free_pct: Option<u8>,
     read: Reader,
     paused: Option<MemoryPause>,
-    /// Phòng đã được báo tạm dừng trong đợt này, để mỗi phòng chỉ một dòng.
+    /// The room was called off during this phase, so that each room was limited to one line.
     told: HashSet<i64>,
 }
 
 impl MemoryGuard {
-    /// Canh với ngưỡng `min_free_pct` (%), đọc RAM bằng `read`. `read` trả `None` (không
-    /// đọc được) thì coi là đủ RAM.
+    /// Watch with `min_free_pct` (%), read RAM with `read`. `read` pays `None` (no)
+    /// That's enough RAM.
     pub fn new(
         min_free_pct: Option<u8>,
         read: impl Fn() -> Option<MemoryStatus> + Send + 'static,
@@ -69,18 +69,18 @@ impl MemoryGuard {
         }
     }
 
-    /// Không canh.
+    /// Not on guard.
     pub fn off() -> Self {
         Self::new(None, || None)
     }
 
-    /// Canh RAM thật của máy với ngưỡng lấy từ [`MIN_FREE_ENV`].
+    /// Watch the actual RAM of the machine with the threshold taken from [`MIN_FREE_ENV`].
     pub fn from_env() -> Self {
         let min = parse_min_free(std::env::var(MIN_FREE_ENV).ok().as_deref());
         Self::new(min, read_memory)
     }
 
-    /// Đọc RAM và cập nhật trạng thái. Trả true nếu vừa hết tạm dừng.
+    /// Read the RAM and update the status.
     fn refresh(&mut self) -> bool {
         let was_paused = self.paused.is_some();
         self.paused = self.min_free_pct.and_then(|min| {
@@ -96,7 +96,7 @@ impl MemoryGuard {
     }
 }
 
-/// Đọc giá trị của [`MIN_FREE_ENV`]; `None` là không canh.
+/// Read the value of [`MIN_FREE_ENV`]; `None` is untrustworthy.
 fn parse_min_free(value: Option<&str>) -> Option<u8> {
     let v = value.map(str::trim).unwrap_or("");
     if v.is_empty() {
@@ -117,13 +117,13 @@ fn parse_min_free(value: Option<&str>) -> Option<u8> {
     }
 }
 
-/// RAM vật lý còn trống và tổng của máy.
+/// The physical RAM is empty and the total of the machine.
 #[cfg(windows)]
 pub fn read_memory() -> Option<MemoryStatus> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
-    // SAFETY: MEMORYSTATUSEX chỉ gồm số nguyên nên toàn số 0 là hợp lệ; `dwLength` được
-    // đặt đúng cỡ trước khi gọi và con trỏ trỏ tới biến cục bộ còn sống.
+    // SAFETY: MEMORYSTATUSEX consists only of integers so the integer 0 is valid; `dwLength` is set
+    // to the correct size before calling and the pointer points to the live local variable.
     unsafe {
         let mut s: MEMORYSTATUSEX = std::mem::zeroed();
         s.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
@@ -134,26 +134,26 @@ pub fn read_memory() -> Option<MemoryStatus> {
     }
 }
 
-/// Hệ khác Windows: không đọc, coi là đủ RAM.
+/// Another Windows system: not read, consider enough RAM.
 #[cfg(not(windows))]
 pub fn read_memory() -> Option<MemoryStatus> {
     None
 }
 
 impl Hub {
-    /// Đặt bộ canh RAM. `Hub::new` mặc định không canh; `serve` bật bằng
+    /// Set the RAM monitor. `Hub::new` is default; `serve` is enabled by
     /// [`MemoryGuard::from_env`].
     pub fn guard_memory(&self, guard: MemoryGuard) {
         *self.memory.lock().expect("memory guard") = guard;
     }
 
-    /// Đang tạm dừng vì thiếu RAM thì trả số liệu của lần đọc gần nhất.
+    /// Pausing for lack of RAM returns the most recent reading.
     pub fn memory_pause(&self) -> Option<MemoryPause> {
         self.memory.lock().expect("memory guard").paused
     }
 
-    /// Đọc RAM; true là không được mở lượt mới. Vừa hồi thì báo một dòng vào các phòng
-    /// đã được báo tạm dừng. Chỉ ghi dòng sự kiện, không đánh thức ai.
+    /// Read the RAM; true is not to open the new turn.
+    /// I've been suspended. Just recording the events, not waking anyone.
     pub(crate) fn memory_low(&self) -> bool {
         let mut guard = self.memory.lock().expect("memory guard");
         if guard.refresh() {
@@ -170,7 +170,7 @@ impl Hub {
         guard.paused.is_some()
     }
 
-    /// Phòng có agent đang phải chờ vì thiếu RAM: báo một dòng, mỗi đợt một lần.
+    /// The agent's room is waiting because of lack of RAM: report one line, one shot at a time.
     pub(crate) fn note_memory_hold(&self, room_id: i64) {
         let mut guard = self.memory.lock().expect("memory guard");
         let Some(p) = guard.paused else {
@@ -190,7 +190,7 @@ impl Hub {
         }
     }
 
-    /// Như [`Hub::note_memory_hold`], cho phòng của một agent đang chờ chạy.
+    /// Like [`Hub::note_memory_hold`], for an agent's room waiting to run.
     pub(crate) fn note_memory_hold_for(&self, member_id: i64) {
         let room = member_by_id(&self.conn(), member_id).map(|m| m.room_id);
         match room {
@@ -220,7 +220,7 @@ mod tests {
         runner::write_mcp_config,
     };
 
-    /// Máy giả có 100 đơn vị RAM; `free` chỉnh được trong lúc test.
+    /// The computer has 100 units of RAM; `free` is adjusted during the test.
     fn guard(min: Option<u8>, free: &Arc<AtomicU64>) -> MemoryGuard {
         let free = free.clone();
         MemoryGuard::new(min, move || {
@@ -253,10 +253,10 @@ mod tests {
         };
         assert_eq!(step(15), (false, false));
         assert_eq!(step(14), (true, false));
-        // Giữa hai ngưỡng: vẫn tạm dừng.
+        // Between two thresholds: still.
         assert_eq!(step(19), (true, false));
         assert_eq!(step(20), (false, true));
-        // Giữa hai ngưỡng khi đang chạy: vẫn chạy.
+        // Between two thresholds when running: still running.
         assert_eq!(step(16), (false, false));
     }
 
@@ -301,7 +301,7 @@ mod tests {
             free.store(50, Ordering::SeqCst);
             assert!(!hub.memory_low());
             assert!(!hub.memory_low());
-            // Hết tạm dừng thì không báo thêm.
+            // Stop and no more calls.
             hub.note_memory_hold(busy.id);
             assert_eq!(count(&busy.code, "Máy còn ít RAM"), round);
             assert_eq!(count(&busy.code, "RAM đã hồi"), round);
@@ -315,8 +315,8 @@ mod tests {
         assert_eq!(inbox, 0);
     }
 
-    /// Lệnh giả thay claude: mỗi lần chạy tạo thư mục `run<n>` (ghi lời nhắc vào đó), chờ
-    /// tới khi có file `go` rồi báo thành công.
+    /// False command instead of claude: every time you run the `run<n>` folder (remind it), wait
+    /// until the `go` file is filed and declared successful.
     fn gated_cli(dir: &Path) -> PathBuf {
         #[cfg(windows)]
         let (name, body) = (
@@ -363,7 +363,7 @@ mod tests {
         path
     }
 
-    /// Lời nhắc của các lần lệnh giả đã chạy.
+    /// The warning of the false orders has run.
     fn runs(dir: &Path) -> Vec<String> {
         (1..)
             .map(|n| dir.join(format!("run{n}")))
@@ -372,7 +372,7 @@ mod tests {
             .collect()
     }
 
-    /// Mỗi phòng đúng một lần chạy (lời nhắc có mã phòng).
+    /// Each room runs correctly once.
     fn assert_ran_once_each(dir: &Path, codes: &[String]) {
         let prompts = runs(dir);
         assert_eq!(prompts.len(), codes.len());
@@ -390,7 +390,7 @@ mod tests {
             .count()
     }
 
-    /// Chờ rộng tay: máy đang bận mở tiến trình có thể chậm.
+    /// Hold out your hand: the machine is busy opening the process may slow down.
     async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
         while !f() {
@@ -399,8 +399,8 @@ mod tests {
         }
     }
 
-    // Runtime một luồng (mặc định của `tokio::test`): vòng agent xếp xong cả đợt lượt rồi
-    // lượt đầu tiên mới chạy, nên chắc chắn có lượt đang chờ chỗ khi RAM tụt.
+    // Runtime one stream (defined by `tokio::test` ): the agent round completes the round and the first
+    // round starts running, so there must be a turn waiting when the RAM is down.
     #[tokio::test]
     async fn queued_agent_turns_are_put_back_when_memory_drops() {
         let dir = tempfile::tempdir().unwrap();
@@ -422,7 +422,7 @@ mod tests {
                 room.code
             })
             .collect();
-        // Không có id phiên thì Strix không tìm transcript trong `~/.claude`.
+        // Without the session id, the Strix won't find the transcript in `~/.claude`.
         hub.conn()
             .execute("UPDATE members SET cli_session_id = NULL", [])
             .unwrap();
@@ -456,7 +456,7 @@ mod tests {
                 .iter()
                 .all(|c| hub.members(c).unwrap().iter().all(|m| m.status == "waiting"))
         };
-        // Chỉ báo được khi lượt bị bỏ đã rời danh sách đang chạy của vòng agent.
+        // Indicates when a missed turn has left the agent's running list.
         wait_for("lượt chờ chỗ được trả về hàng chờ", || {
             held() == total - MAX_PARALLEL && idle()
         })
@@ -470,7 +470,7 @@ mod tests {
             runs(dir.path()).len() == total && idle() && hub.agent_runs.lock().unwrap().is_empty()
         })
         .await;
-        // Thêm vài nhịp: không ai chạy lần nữa.
+        // A few more beats: no one runs again.
         tokio::time::sleep(TICK * 2 + Duration::from_millis(500)).await;
         assert_ran_once_each(dir.path(), &codes);
         assert!(hub.agents_with_work().unwrap().is_empty());

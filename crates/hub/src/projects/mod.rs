@@ -1,4 +1,4 @@
-//! Theo dõi nhánh, pull request và canvas của dự án.
+//! Track project branches, pull requests, and canvas files.
 
 pub mod git;
 pub mod watch;

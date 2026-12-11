@@ -27,8 +27,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "3", features = ["json"] }
 
-# Bật lại pinch của WebView2 để canvas nhận cử chỉ chụm (xem `enable_pinch_events`).
-# Phiên bản phải khớp với bản tauri đang kéo theo (xem Cargo.lock).
+# Reverse the pinch of WebView2 to the canvas receiving the gesture (see `enable_pinch_events`).
+# The version must be compatible with the touring version (see Cargo.lock).
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
 windows = "0.62"

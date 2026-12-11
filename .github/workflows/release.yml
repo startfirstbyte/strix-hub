@@ -85,7 +85,7 @@ jobs:
               core.setFailed(message);
             }
 
-            // Xác định branch / ref mục tiêu
+            // Determine the target branch/ref
             let ref = extractSection(body, "Branch / Ref");
             if (!ref) {
               const refMatch = body.match(/^(?:branch|ref):\s*(\S+)\s*$/im);
@@ -108,7 +108,7 @@ jobs:
               return;
             }
 
-            // Xác định phiên bản chỉ định (nếu có)
+            // Specify the designated version (if any)
             let explicitVersion = "";
             const versionSection = extractSection(body, "Version");
             if (versionSection) {
@@ -193,7 +193,7 @@ jobs:
                   baseVersion = conf.version.trim();
                 }
               } catch {
-                // Giữ mặc định 0.1.0 nếu không đọc được
+                // Keep the default 0.1.0 if you can't read it.
               }
 
               const rawTags = execFileSync("git", ["tag", "-l", "v*"], { encoding: "utf8" });
@@ -360,7 +360,7 @@ jobs:
         run: |
           BUNDLES="$BASE_BUNDLES"
           if [ "$PLATFORM" = "windows" ] && [[ "$VERSION" == *-* ]]; then
-            # WiX MSI không hỗ trợ hậu tố semver prerelease (-beta, -rc...)
+            # WiX MSI does not support SemVer prerelease suffixes such as -beta or -rc.
             BUNDLES="nsis"
           fi
           npx tauri build --ci --target "$TARGET" --bundles "$BUNDLES"

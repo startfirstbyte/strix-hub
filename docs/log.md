@@ -1,0 +1,13 @@
+# Strix Documentation Log
+
+## 2026-12-11
+
+- Translate the documentation and repository guidance into English. Align domain terminology with the UI, API, and source.
+- Use identical [agent startup files](../AGENTS.md) and keep shared and CLI-specific rules in the [agent guide](playbooks/agent-guidance.md).
+- Group documentation by [architecture](architecture/index.md), [domain](domain/index.md), [design](design/index.md), [playbook](playbooks/index.md), and [archive](archive/index.md).
+- Add a [repository map](architecture/technical-spec.md#2-repository-map) covering domain code, shared layers, UI, configuration, and tests.
+- Add a [domain map](domain/index.md) with terminology, rules, and source entry points.
+- Consolidate document types. Use the [technical specification](architecture/technical-spec.md) for architecture, [decisions](design/decisions.md) for implementation status, and the [project README](../README.md) for startup.
+- Replace the [feature snapshot](archive/feature-status.md) and [permission design](archive/permissions-design.md) with links to their full copies in Git history.
+- Adopt OKF v0.2 under `docs/` and add the [index](index.md).
+- Pin the [technical specification](architecture/technical-spec.md) citations to the source revision used for review.

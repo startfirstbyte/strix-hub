@@ -1,10 +1,10 @@
-//! Ứng dụng desktop Strix: chạy Hub trong cùng tiến trình và cho giao diện gọi
-//! API của Hub qua lệnh Tauri.
+//! Strix desktop application: run the Hub in the same process and for the call interface
+//! The Hub's API is through Tauri's command.
 //!
-//! Hub từ chối mọi request có header `Origin` (từ trình duyệt), nên webview
-//! không gọi thẳng HTTP; lệnh `api` ở đây gọi thay, kèm token cục bộ.
-//! Artboard canvas được phục vụ qua giao thức riêng `strixcanvas`, mang header
-//! CSP `sandbox` của Hub, để HTML do agent viết không chạy chung origin với app.
+//! The hub rejects all requests with the `Origin` header, so webview
+//! not call HTTP directly; the `api` command here calls instead, with local tokens.
+//! Artboard canvas is served via `strixcanvas` protocol, carrying a header.
+//! Hub's CSP `sandbox`, so that the HTML written by the agent does not run in common origin with the app.
 
 use std::{
     collections::HashMap,
@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 mod local_file;
 
-/// Thông tin để gọi Hub: cổng và token.
+/// Hub call information: port and token.
 struct HubConn {
     port: u16,
     token: String,
@@ -43,7 +43,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-/// Gọi API Hub, trả về (mã trạng thái, loại nội dung, byte).
+/// Call the API Hub, return (power status, content type, byte).
 fn call_raw(
     method: &str,
     path: &str,
@@ -76,7 +76,7 @@ fn call_raw(
     Ok((status, ctype, bytes))
 }
 
-/// Gọi API JSON của Hub. Lỗi của Hub (`{"error": ...}`) trả về thành chuỗi lỗi.
+/// Call the Hub's JSON API. The error of the Hub (`{"error": ...}`) returns to the error string.
 #[tauri::command]
 async fn api(method: String, path: String, body: Option<Value>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -94,13 +94,13 @@ async fn api(method: String, path: String, body: Option<Value>) -> Result<Value,
 #[derive(Serialize)]
 struct DataFile {
     mime: String,
-    /// Nội dung dạng chữ, nếu là văn bản.
+    /// The content is in the form of text, if any.
     text: Option<String>,
-    /// `data:` URL, nếu là ảnh hay file nhị phân.
+    /// `data:` URL, if it's a picture or a binary file.
     data_url: Option<String>,
 }
 
-/// Lấy nội dung một file (đính kèm) từ Hub để hiển thị.
+/// Take the contents of a file (attachment) from the Hub to display.
 #[tauri::command]
 async fn api_file(path: String) -> Result<DataFile, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -134,8 +134,8 @@ async fn api_file(path: String) -> Result<DataFile, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Đọc một file trên máy để hiển thị trong app (file chip trong Chat). Chỉ đọc, không bao giờ
-/// mở file bằng chương trình của hệ điều hành (xem `local_file`).
+/// Read a file on the machine to be displayed in the app.
+/// Open the file with the operating system program (see `local_file`).
 #[tauri::command]
 async fn read_local_file(path: String) -> Result<local_file::LocalFile, String> {
     tauri::async_runtime::spawn_blocking(move || local_file::read_local_file(&path))
@@ -150,18 +150,18 @@ fn login_sessions() -> &'static Mutex<HashMap<String, Arc<strix::login::LoginSes
     LOGIN_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Phiên đăng nhập đang khởi động (đang lấy mốc trạng thái, chưa vào bảng) của mỗi provider.
-/// `cancel_login` hay một lần Sign in mới xoá/ghi đè mục này; khởi động xong mà mục không còn
-/// đúng `session` thì phiên vừa tạo bị huỷ ngay.
+/// Each provider's log-in version is running (taking the status mark, not yet in the table).
+/// `cancel_login` or once a new Sign in deleted this folder; booted and no more
+/// `session`, that's right, the new session is cancelled.
 static LOGIN_PENDING: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 
 fn login_pending() -> &'static Mutex<HashMap<String, u64>> {
     LOGIN_PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Gỡ phiên `id` của `key` khỏi bảng nếu đúng là phiên đó. Giá trị bị gỡ được trả
-/// ra để bên gọi thả (Drop → cancel) SAU khi đã nhả khoá, tránh deadlock vì
-/// callback sự kiện cũng khoá bảng này.
+/// Remove the `id` version of `key` from the table if that is the case.
+/// drop the call to cancel the call when it's off, avoid deadlock because
+/// The callback event also carries this table.
 fn take_login_if(key: &str, id: u64) -> Option<Arc<strix::login::LoginSession>> {
     let mut map = login_sessions().lock().ok()?;
     if map.get(key).is_some_and(|s| s.id() == id) {
@@ -171,17 +171,17 @@ fn take_login_if(key: &str, id: u64) -> Option<Arc<strix::login::LoginSession>> 
     }
 }
 
-/// Người dùng bấm Sign in / Reconnect ở màn Connections: chạy CLI của provider
-/// qua ConPTY / pseudo-terminal ngay trong ứng dụng và phát sự kiện `login-event`.
-/// `session` do giao diện sinh để khớp các sự kiện đến trước khi lệnh này trả về.
-/// Không bao giờ gọi `strix::login::start_login` hay `cancel()` khi đang giữ khoá bảng.
+/// The user clicks Sign in / Reconnect on the Connections screen: run the provider's CLI
+/// through the ConPTY/pseudo-terminal right in the app and play the `login-event` event.
+/// `session` due to the birth interface to match the events arriving before this order returns.
+/// Never call `strix::login::start_login` or `cancel()` when you're holding the keypad.
 #[tauri::command]
 async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> Result<(), String> {
     let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
     let key = prov.app().to_string();
 
-    // Huỷ phiên cũ của provider này: gỡ khỏi bảng trong khoá, huỷ ngoài khoá
-    // (cancel phát Done đồng bộ → callback khoá lại bảng).
+    // Delete the previous version of this provider: remove from the in-key table,
+    // delete outside the key (cancel synchronized Done output → callback re-key table).
     let prev = login_sessions().lock().ok().and_then(|mut m| m.remove(&key));
     if let Some(prev) = prev {
         prev.cancel();
@@ -192,19 +192,19 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
     }
     let app_handle = app.clone();
     let cb_key = key.clone();
-    // `start_login` có thể chặn vài giây (lấy mốc `claude auth status` trước khi chạy CLI).
+    // `start_login` can block for a few seconds (mark `claude auth status` before running CLI).
     let started = tauri::async_runtime::spawn_blocking(move || {
         strix::login::start_login(prov, session, move |ev| {
             let done = matches!(ev, strix::login::LoginEvent::Done { .. });
             let _ = app_handle.emit("login-event", &ev);
             if done {
-                // Chỉ gỡ đúng phiên này; thả ngoài khoá.
+                // Just undo this session; release the key.
                 drop(take_login_if(&cb_key, session));
             }
         })
     })
     .await;
-    // Người dùng bấm Cancel hay Sign in lần nữa trong lúc khởi động: bỏ phiên này.
+    // Users can click Cancel or Sign in again during boot time: cancel this session.
     let still_wanted = login_pending()
         .lock()
         .map(|mut p| {
@@ -225,7 +225,7 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
         return Ok(());
     }
 
-    // Hai lần Sign in chồng nhau có thể để lại phiên khác trong bảng: huỷ ngoài khoá.
+    // Two overlapping sign-ins can leave another session in the table: extra-key deletion.
     let replaced = login_sessions()
         .lock()
         .ok()
@@ -233,7 +233,7 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
     if let Some(prev) = replaced {
         prev.cancel();
     }
-    // Done có thể đã chạy trước khi insert: lúc đó callback không thấy gì để gỡ.
+    // Done may have been running before the insert: then the callback sees nothing to remove.
     let finished = login_sessions()
         .lock()
         .ok()
@@ -245,7 +245,7 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
     Ok(())
 }
 
-/// Gửi phím/dữ liệu người dùng nhập vào phiên đăng nhập PTY đang chạy.
+/// Send the user input key/data to the PTY login session running.
 #[tauri::command]
 async fn send_login_input(provider: String, input: String) -> Result<(), String> {
     let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
@@ -261,12 +261,12 @@ async fn send_login_input(provider: String, input: String) -> Result<(), String>
     session.send_input(&input).map_err(|e| format!("{e:#}"))
 }
 
-/// Huỷ phiên đăng nhập PTY đang chạy cho `provider`.
+/// The PTY log-in session is running for `provider`.
 #[tauri::command]
 async fn cancel_login(provider: String) -> Result<(), String> {
     let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
     let key = prov.app().to_string();
-    // Phiên còn đang khởi động: xoá mục chờ để `start_login` huỷ nó khi khởi động xong.
+    // The version is still running: delete the waiting list so that `start_login` can delete it when it's done.
     if let Ok(mut p) = login_pending().lock() {
         p.remove(&key);
     }
@@ -277,8 +277,8 @@ async fn cancel_login(provider: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Chạy Hub trong luồng riêng. Nếu cổng đã có Hub khác (ví dụ `strix serve`
-/// đang chạy), app dùng luôn Hub đó: cùng thư mục dữ liệu nên cùng token.
+/// Run the Hub in private stream. If the port already has another Hub (e.g. `strix serve`
+/// It's the same data folder, the same token.
 fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
     let data_dir = strix::data_dir();
     std::fs::create_dir_all(&data_dir)?;
@@ -307,12 +307,12 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Script đo cỡ nội dung artboard: sau khi tải xong gửi `{strixSize: {w, h}}` lên cửa sổ cha (lúc 150 ms và 1,2 s để bắt nội dung dựng muộn).
-/// Canvas dùng nó để hiện đủ thiết kế khi agent không khai báo `strix:size`.
-/// Script cũng chuyển pinch/Ctrl+lăn và Ctrl +/-/0 trong iframe lên cửa sổ cha để canvas zoom.
+/// The script measures the size of the artboard content: after the upload is complete sends `{strixSize: {w, h}}` to the parent window (during 150 ms and 1.2 s to capture the late build content).
+/// Canvas uses it to show enough design when the agent doesn't declare `strix:size`.
+/// The script also moves the pinch/Ctrl+wheel and Ctrl+/-/0 in the iframe to the parent window for canvas zoom.
 const SIZE_PROBE: &str = "<script id=\"strix-probe\">(function(){function live(){var s=document.scripts,i;for(i=0;i<s.length;i++){if(s[i].id!=='strix-probe')return true;}return !!document.querySelector('[onclick],[onchange],[oninput],[onsubmit],[onkeydown],[onpointerdown],[onmousedown]');}function send(){var d=document.documentElement,b=document.body;parent.postMessage({strixSize:{live:live(),w:Math.max(d.scrollWidth,b?b.scrollWidth:0),h:Math.max(d.scrollHeight,b?b.scrollHeight:0)}},'*');}addEventListener('load',function(){setTimeout(send,150);setTimeout(send,1200);});\naddEventListener('wheel',function(e){if(!(e.ctrlKey||e.metaKey))return;e.preventDefault();\nparent.postMessage({strixWheel:{dy:e.deltaY,x:e.clientX,y:e.clientY}},'*');},{passive:false});\naddEventListener('keydown',function(e){if(e.key==='Escape'){parent.postMessage({strixKey:'Escape'},'*');return;}if(!(e.ctrlKey||e.metaKey)||e.altKey)return;var k=e.key;\nif(k==='='||k==='+'||k==='-'||k==='_'||k==='0'){e.preventDefault();parent.postMessage({strixKey:k},'*');}});})();</script>";
 
-/// Chèn script đo trước `</body>` cuối cùng (không có thì nối vào cuối file).
+/// Insert the measured script before the last `</body>` (not connected to the end of the file).
 fn with_size_probe(mut html: Vec<u8>) -> Vec<u8> {
     let at = html
         .windows(7)
@@ -322,7 +322,7 @@ fn with_size_probe(mut html: Vec<u8>) -> Vec<u8> {
     html
 }
 
-/// Trả artboard canvas: `strixcanvas://localhost/<mã phòng>/<page>/<file>`.
+/// Serve a canvas artboard at `strixcanvas://localhost/<room code>/<page>/<file>`.
 fn canvas_response(path: &str) -> Response<Vec<u8>> {
     let parts: Vec<&str> = path.trim_start_matches('/').splitn(3, '/').collect();
     let error = |code: StatusCode, msg: &str| {
@@ -357,10 +357,10 @@ fn canvas_response(path: &str) -> Response<Vec<u8>> {
     }
 }
 
-/// wry tắt `IsPinchZoomEnabled` của WebView2 khi zoom bằng phím tắt bị tắt (mặc định của Tauri). Khi
-/// đó WebView2 bỏ luôn cử chỉ chụm hai ngón trên touchpad, trang không nhận được sự kiện nào. Bật lại
-/// để trang nhận pinch dưới dạng wheel + Ctrl như Chrome; giao diện tự `preventDefault` nên cả trang
-/// không bị phóng to (xem `src/main.tsx` và canvas). Zoom trang bằng Ctrl +/-/lăn vẫn tắt.
+/// wry turns off WebView2's `IsPinchZoomEnabled` when zooming by shortcut is turned off (Tauri's default). When
+/// That WebView2 left the two-fingered gesture on the touchpad, the page didn't receive any events.
+/// For pages to receive pinch as a wheel + Ctrl like Chrome; the interface itself `preventDefault` should be the entire page.
+/// No magnification (see `src/main.tsx` and canvas). Zoom the page with Ctrl +/-/roll still off.
 #[cfg(windows)]
 fn enable_pinch_events(app: &tauri::AppHandle) {
     use tauri::Manager;
@@ -385,7 +385,7 @@ fn enable_pinch_events(app: &tauri::AppHandle) {
     }
 }
 
-/// Bộ chạy ứng dụng.
+/// Running the app.
 pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -423,8 +423,8 @@ pub fn run() {
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
             stop.cancel();
-            // Rút hết phiên ra khỏi bảng rồi mới thả (Drop → cancel → callback
-            // khoá bảng) để không deadlock.
+            // Pull the session out of the table and release it
+            // (Drop → cancel → callback table key) to avoid deadlock.
             let sessions: Vec<_> = login_sessions()
                 .lock()
                 .map(|mut m| m.drain().map(|(_, v)| v).collect())
@@ -436,7 +436,7 @@ pub fn run() {
     });
 }
 
-/// Giải mã `%xx` trong đường dẫn (tên page hay file có dấu cách, chữ có dấu).
+/// Decode `%xx` in the path (page or file name marked, letter marked).
 fn urlencoding_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -471,8 +471,8 @@ mod tests {
         assert_eq!(urlencoding_decode("/a%2"), "/a%2");
     }
 
-    /// Tauri mặc định tự bắt kéo-thả, khi đó webview trên Windows không nhận sự kiện HTML5 nên
-    /// thả file vào chat không có tác dụng.
+    /// Tauri is default to self-pull and drop, so webview on Windows doesn't accept HTML5 events so
+    /// Releasing files into the chat doesn't work.
     #[test]
     fn html5_drag_drop_is_enabled() {
         let conf: serde_json::Value =
@@ -480,8 +480,8 @@ mod tests {
         assert_eq!(conf["app"]["windows"][0]["dragDropEnabled"], false);
     }
 
-    /// CSP của app phải cho nhúng artboard, nếu không bản cài đặt chỉ hiện khung bị chặn
-    /// (`tauri dev` không áp CSP này nên không lộ lỗi).
+    /// The CSP of the app must embed the artboard, otherwise the installation shows the blocked frame
+    /// (`tauri dev` doesn't press this CSP so it doesn't reveal a fault).
     #[test]
     fn csp_allows_canvas_frames() {
         let conf: serde_json::Value =
@@ -492,7 +492,7 @@ mod tests {
             .find_map(|d| d.trim().strip_prefix("frame-src "))
             .unwrap();
         let sources: Vec<&str> = frame_src.split_whitespace().collect();
-        // Windows dùng dạng http://<giao thức>.localhost, macOS và Linux dùng <giao thức>:.
+        // Windows uses the http://<format>.localhost, macOS and Linux use the <format>:
         assert!(sources.contains(&"http://strixcanvas.localhost"));
         assert!(sources.contains(&"strixcanvas:"));
     }

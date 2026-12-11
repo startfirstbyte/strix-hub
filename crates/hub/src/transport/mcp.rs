@@ -1,5 +1,5 @@
-//! Các công cụ MCP mà agent gọi. Mỗi công cụ cần `member_key` Strix đưa trong
-//! lời nhắn của lượt, vì Hub không dựa vào phiên MCP để nhận ra agent.
+//! MCP tools for agents. Strix includes the required `member_key` in the turn prompt.
+//! The Hub uses that key to identify the agent independently of the MCP transport session.
 
 use std::sync::Arc;
 
@@ -31,55 +31,55 @@ pub const SERVER_INSTRUCTIONS: &str = "Strix là phòng họp cục bộ cho nhi
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AttachReq {
-    /// member_key Strix đưa trong lời nhắn của lượt
+    /// member_key Strix included in the message of the turn
     pub member_key: String,
-    /// Đường dẫn file: tuyệt đối, hoặc tương đối với thư mục làm việc của bạn
+    /// File path: absolute, or relative to your working folder
     pub path: String,
-    /// Một dòng mô tả file, nếu cần
+    /// A file description line, if you need it.
     pub note: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct KeyReq {
-    /// member_key Strix đưa trong lời nhắn của lượt
+    /// member_key Strix included in the message of the turn
     pub member_key: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PostReq {
     pub member_key: String,
-    /// Nội dung tin, dạng gọn, tối đa khoảng 1.500 token
+    /// The messages content, in a concise format, is up to about 1,500 tokens.
     pub text: String,
-    /// Số tin đang trả lời (đánh thức người viết tin đó)
+    /// The number of messages being answered.
     pub reply_to: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct StatusReq {
     pub member_key: String,
-    /// working, waiting hoặc done
+    /// working, waiting or done
     pub state: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PlanStep {
-    /// Tên bước, một dòng ngắn
+    /// The name of the step, a short line
     pub title: String,
-    /// pending, in_progress hoặc done
+    /// pending, in_progress or done
     pub status: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PlanReq {
     pub member_key: String,
-    /// Toàn bộ các bước theo thứ tự, tối đa 30
+    /// The whole sequence of steps, up to 30.
     pub steps: Vec<PlanStep>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SearchReq {
     pub member_key: String,
-    /// Từ cần tìm, có hoặc không dấu
+    /// Word to be found, with or without stamps
     pub query: String,
     pub limit: Option<usize>,
 }
@@ -87,56 +87,56 @@ pub struct SearchReq {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct HistoryReq {
     pub member_key: String,
-    /// Số tin cần đọc nguyên văn
+    /// The number of texts needed to be read
     pub message_id: Option<i64>,
-    /// Liệt kê các tin sau số này
+    /// List the following messages:
     pub after_id: Option<i64>,
-    /// Số tin cuối của khoảng liệt kê
+    /// The final messages of the listing period
     pub through_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PermissionReq {
     pub member_key: String,
-    /// Công cụ bị từ chối, ví dụ Bash, Edit, Write
+    /// Rejected tools, for example Bash, Edit, Write
     pub tool: String,
-    /// Lệnh đầy đủ (với Bash) hoặc đường dẫn file (với Edit, Write)
+    /// Full command (with Bash) or file path (with Edit, Write)
     pub command: String,
-    /// Một câu: vì sao cần lệnh này
+    /// One question: Why do we need this order?
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TasksReq {
-    /// member_key Strix đưa trong lời nhắn của lượt
+    /// member_key Strix included in the message of the turn
     pub member_key: String,
-    /// Danh sách việc cần tạo theo nhãn và thứ tự phụ thuộc
+    /// List of tasks to be done by label and in dependent order
     pub tasks: Vec<crate::tasks::TaskSpec>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TaskUpdateReq {
-    /// member_key Strix đưa trong lời nhắn của lượt
+    /// member_key Strix included in the message of the turn
     pub member_key: String,
-    /// Id của việc cần cập nhật
+    /// ID of the need to update
     pub task_id: i64,
-    /// Trạng thái mới: done, waiting, blocked hoặc cancelled
+    /// New status: done, waiting, blocked or cancelled
     pub state: String,
-    /// Khi state là waiting: user hoặc provider
+    /// When state is waiting: user or provider
     pub waiting_on: Option<String>,
-    /// Ghi chú ngắn cho trạng thái mới
+    /// Short note for the new state
     pub note: Option<String>,
 }
 
-/// Header HTTP mang `member_key` của agent trong cấu hình MCP riêng mỗi lượt: input của
-/// `--permission-prompt-tool` không có `member_key`.
+/// The HTTP header carries the agent's `member_key` in its own MCP configuration each turn: input of
+/// `--permission-prompt-tool` has no `member_key`.
 pub const MEMBER_HEADER: &str = "x-strix-member";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PromptReq {
-    /// Tên công cụ cần quyền, ví dụ Bash
+    /// The name of the tool needs permission, Bash, for example.
     pub tool_name: String,
-    /// Tham số của lần gọi công cụ
+    /// Number the call to the tool
     #[serde(default)]
     pub input: serde_json::Value,
     pub tool_use_id: Option<String>,
@@ -278,7 +278,7 @@ impl HubMcp {
 
 }
 
-/// Câu trả lời cho Claude Code theo định dạng của `--permission-prompt-tool`.
+/// The answer to Claude Code is in the `--permission-prompt-tool` format.
 fn prompt_answer(outcome: &PromptOutcome, input: &serde_json::Value) -> String {
     match outcome {
         PromptOutcome::Allow => serde_json::json!({"behavior": "allow", "updatedInput": input}),

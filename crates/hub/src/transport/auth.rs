@@ -1,5 +1,5 @@
-//! Token cục bộ và lớp chặn request: cần `Authorization: Bearer <token>`,
-//! và từ chối mọi request có header `Origin` (tức là đến từ trình duyệt).
+//! Authenticate requests with a local `Authorization: Bearer <token>` header.
+//! Requests with an `Origin` header are rejected.
 
 use std::{fs, path::Path};
 
@@ -17,7 +17,7 @@ pub fn hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-/// Đọc token trong `<data_dir>/token`, tạo mới nếu chưa có.
+/// Read tokens in `<data_dir>/token`, create new ones if you haven't already.
 pub fn load_or_create_token(data_dir: &Path) -> Result<String> {
     let path = data_dir.join("token");
     if let Ok(t) = fs::read_to_string(&path) {

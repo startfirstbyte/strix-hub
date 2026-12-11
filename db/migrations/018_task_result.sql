@@ -1,3 +1,3 @@
--- Tin kết quả của việc: câu trả lời cuối của lượt làm xong việc. Việc phụ thuộc chỉ trích
--- đúng tin này, không đoán theo tin mới nhất của người làm (#66).
+-- messages of the job: the final
+-- answer of the job-finished shift.
 ALTER TABLE tasks ADD COLUMN result_msg_id INTEGER REFERENCES messages(id) ON DELETE SET NULL;

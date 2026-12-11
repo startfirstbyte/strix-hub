@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** Gọi `load` ngay rồi lặp lại mỗi `ms`; trả về dữ liệu, lỗi và hàm tải lại. */
+/** Call `load` immediately and repeat each `ms`; return the data, errors, and reload functions. */
 export function usePoll<T>(load: () => Promise<T>, ms: number, deps: unknown[]) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);

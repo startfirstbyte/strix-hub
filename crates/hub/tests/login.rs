@@ -1,4 +1,4 @@
-//! Kiểm thử phiên đăng nhập PTY với CLI giả (shell script).
+//! Test the PTY login session with a fake CLI (shell script).
 #![cfg(unix)]
 
 use std::{
@@ -55,7 +55,7 @@ fn session_of(ev: &LoginEvent) -> u64 {
     }
 }
 
-/// Đọc sự kiện tới khi gặp `Done` (trả về mọi sự kiện, kể cả Done) hoặc quá hạn.
+/// Read the event until you meet `Done` (return of all events, including Done) or overdue.
 fn collect_until_done(rx: &Receiver<LoginEvent>, limit: Duration) -> Vec<LoginEvent> {
     let start = Instant::now();
     let mut evs = Vec::new();
@@ -106,7 +106,7 @@ sleep 30"#
     assert!(url_pos < evs.len() - 1, "Url phải trước Done: {evs:?}");
     assert_eq!(done_of(&evs), (true, None));
 
-    // Done chỉ phát một lần, kể cả sau cancel.
+    // Done only once, even after cancel.
     session.cancel();
     assert!(session.is_finished());
     std::thread::sleep(Duration::from_millis(800));
@@ -141,7 +141,7 @@ fn drop_inside_callback_does_not_deadlock() {
     let slot2 = slot.clone();
     let session = start_login_with(&prog, Provider::Claude, SESSION, opts(), move |ev| {
         if matches!(ev, LoginEvent::Done { .. }) {
-            // Drop phiên ngay trong callback Done.
+            // Drop the session right in the callback done.
             drop(slot2.lock().unwrap().take());
             let _ = tx.send(ev);
         }
@@ -273,10 +273,10 @@ fn auth_error_while_running_emits_needs_input_instead_of_killing() {
     assert_eq!(done_of(&evs), (true, None));
 }
 
-/// CLI giả: `auth status --json` đọc file đánh dấu. `auth login` in URL OAuth ngay (để Strix
-/// coi là đã bắt đầu đăng nhập) rồi chờ và "đăng nhập" bằng cách ghi file đánh dấu; `refresh`
-/// thì ghi file ngay lúc khởi động (như CLI tự làm mới token) rồi không đăng nhập. Không in
-/// dấu hiệu thành công nào, nên chỉ việc hỏi trạng thái mới kết thúc được phiên.
+/// CLI: `auth status --json` reads the marked file. `auth login` prints the OAuth URL right away (so that the Strix
+/// is considered to have started logging in) and then waits and "logs in" by recording the marked file; `refresh`
+/// So you're going to record the file as soon as it starts (like CLI automatically rebuilds the token) and then you're not logging in.
+/// What's the sign of success, so just ask about the status to end the session.
 fn status_script(dir: &tempfile::TempDir, before: &str, after: &str, refresh: bool) -> PathBuf {
     let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=st";
     let mark = dir.path().join("logged-in");
@@ -320,7 +320,7 @@ fn start_status(before: &str, after: &str, refresh: bool) -> (tempfile::TempDir,
     (dir, s, rx)
 }
 
-/// Không có `Done` trong `d`.
+/// There is no `Done` in `d`.
 fn assert_no_done(rx: &Receiver<LoginEvent>, d: Duration, why: &str) {
     let until = Instant::now() + d;
     while let Some(left) = until.checked_duration_since(Instant::now()) {
@@ -352,7 +352,7 @@ fn auth_status_poll_detects_reconnect_by_new_expiry() {
 #[test]
 fn auth_status_unchanged_does_not_finish() {
     let (_d, s, rx) = start_status(NEW, NEW, false);
-    // Đợi qua lúc CLI giả "đăng nhập" (1 s) và vài chu kỳ hỏi trạng thái.
+    // Wait until the CLI fake "enters" (1 s) and a few cycles of asking for status.
     assert_no_done(
         &rx,
         Duration::from_secs(3),

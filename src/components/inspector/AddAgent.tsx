@@ -5,7 +5,7 @@ import ModelEffortControls from "./ModelEffortControls";
 
 const MODELS_KEY = "strix.models.v2";
 
-/** Danh sách model lưu tạm trong máy; nút làm mới đọc lại từ CLI. */
+/** List of temporarily saved models in the machine; refresh button reads from CLI. */
 function cachedModels(): Record<Provider, CliInfo | undefined> {
   try {
     const raw = JSON.parse(localStorage.getItem(MODELS_KEY) ?? "{}") as Partial<Record<Provider, CliInfo>>;
@@ -15,7 +15,7 @@ function cachedModels(): Record<Provider, CliInfo | undefined> {
   }
 }
 
-/** Popup Add agent: nhà cung cấp, vai, model, effort. Strix tự mở và chạy agent. */
+/** Popup Add agent: supplier, role, model, effort. */
 export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: RoomInfo; hasMaster: boolean; onClose: () => void; onAdded: () => void }) {
   const [provider, setProvider] = useState<Provider>("claude");
   const [roles, setRoles] = useState<Role[]>([]);
@@ -37,7 +37,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
         antigravity: list.find((c) => c.provider === "antigravity"),
       };
       setClis(next);
-      try { localStorage.setItem(MODELS_KEY, JSON.stringify(next)); } catch { /* bỏ qua */ }
+      try { localStorage.setItem(MODELS_KEY, JSON.stringify(next)); } catch { /* I'm going to leave. */ }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -48,7 +48,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
   useEffect(() => {
     hub.roles().then((rs) => {
       setRoles(rs);
-      // Phòng chưa có Master thì chọn sẵn Master, có rồi thì chọn Coder.
+      // The room that doesn't have a master, then select the master, then select the coder.
       const first = (hasMaster ? undefined : rs.find(isMasterRole)) ?? rs.find((r) => r.name === "Coder") ?? rs.find((r) => !isMasterRole(r));
       setRole(first?.name ?? "");
     }).catch((e) => setError(String(e)));
@@ -60,7 +60,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
   useEffect(() => {
     const first = models[0] ?? "";
     setModel(provider === "codex" && first === "default" ? "" : first);
-    // Model đã mang mức effort trong tên (agy: `...-high`) thì không gửi effort riêng.
+    // The model that carried the effort level in the name (agy: `...-high`) did not send its own effort.
     setEffort(/-(low|medium|high|xhigh|max)$/.test(first) ? "" : "high");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider, cli?.models?.join(",")]);
