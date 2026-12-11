@@ -26,15 +26,17 @@ pub const MAX_REPLY_TOKENS: usize = 6000;
 pub const MASTER_TEMPLATE: &str = "master";
 /// Mở đầu dòng sự kiện giao việc đã duyệt.
 const HANDOFF_EVENT_PREFIX: &str = "Giao việc cho @";
-/// Trần token cho phần tin trong gói bối cảnh.
-pub const CONTEXT_BUDGET_TOKENS: usize = 8000;
+/// Trần token cho phần tin khi mở phiên mới.
+pub const CONTEXT_BUDGET_TOKENS: usize = 32_000;
+/// Lượt nối phiên đã có bối cảnh, chỉ cần phần tin mới.
+const RESUMED_CONTEXT_BUDGET_TOKENS: usize = 8_000;
 /// Phiên mới nhận lại cả tin của chính mình: trần token mỗi tin, và tổng không quá một phần tư
 /// [`CONTEXT_BUDGET_TOKENS`] để còn chỗ cho tin của người khác.
-const OWN_MESSAGE_TOKENS: usize = 500;
+const OWN_MESSAGE_TOKENS: usize = 2_000;
 const OWN_BUDGET_TOKENS: usize = CONTEXT_BUDGET_TOKENS / 4;
 /// Trần token trích câu trả lời cuối của một việc phụ thuộc, và của mọi việc phụ thuộc cộng lại.
-const DEP_REPLY_TOKENS: usize = 512;
-const DEP_TOTAL_TOKENS: usize = 2000;
+const DEP_REPLY_TOKENS: usize = 2000;
+const DEP_TOTAL_TOKENS: usize = 8000;
 /// Số tin tối đa mỗi trang liệt kê của `hub_history`, và số ký tự mỗi dòng.
 const HISTORY_PAGE: usize = 20;
 const HISTORY_LINE_CHARS: usize = 160;
@@ -2384,6 +2386,11 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
 
     // Tin mới sau lần đọc trước; giữ trong ngân sách, mới nhất trước. Chưa có mốc đọc (vừa vào
     // hoặc vừa mở phiên mới) thì phiên không nhớ gì, nên đưa cả tin của chính mình.
+    let budget = if m.read_upto.is_none() {
+        CONTEXT_BUDGET_TOKENS
+    } else {
+        RESUMED_CONTEXT_BUDGET_TOKENS
+    };
     let after = m.read_upto.unwrap_or(0);
     let mut msgs = load_messages(
         conn,
@@ -2400,6 +2407,17 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
             .query_map(params![m.room_id, m.id], |r| r.get(0))?
             .collect::<Result<_, _>>()?,
     };
+    // Dòng xin/cấp quyền chỉ để người dùng theo dõi, agent không cần. Dòng gọi đích danh
+    // agent này (cấp quyền sau lượt) thì giữ.
+    let called: HashSet<i64> = conn
+        .prepare("SELECT message_id FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL")?
+        .query_map([m.id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    msgs.retain(|msg| {
+        msg.kind != "event"
+            || called.contains(&msg.id)
+            || !crate::permissions::is_permission_notice(&msg.body)
+    });
     let folders = work_folders(conn, m.id)?;
     localize_attachments(&mut msgs, &folders);
     let mut lines: Vec<String> = vec![];
@@ -2417,7 +2435,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
             whole.clone()
         };
         let t = text::estimate_tokens(&line);
-        if used + t > CONTEXT_BUDGET_TOKENS || (mine && own_used + t > OWN_BUDGET_TOKENS) {
+        if used + t > budget || (mine && own_used + t > OWN_BUDGET_TOKENS) {
             dropped.push(msg.id);
             continue;
         }
@@ -2481,14 +2499,11 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                     "SELECT a.path FROM attachments a JOIN messages msg ON msg.id = a.message_id
                      WHERE msg.task_id = ?1 ORDER BY a.id ASC",
                 )?;
-                // Câu trả lời cuối của việc: tin chat mới nhất người được giao gửi cho việc đó,
-                // không tính tin file của `hub_attach`.
+                // Chỉ trích tin đã lưu là kết quả; không có (bấm Mark done, lượt lỗi) thì chỉ
+                // chuyển ghi chú, để tin báo tiến độ không bị hiểu là kết quả.
                 let mut reply_stmt = conn.prepare(
-                    "SELECT msg.id, msg.body FROM messages msg JOIN tasks t ON t.id = msg.task_id
-                     WHERE t.id = ?1 AND msg.member_id = t.member_id AND msg.kind = 'chat'
-                       AND NOT (substr(msg.body, 1, 5) = 'FILE '
-                                AND EXISTS(SELECT 1 FROM attachments a WHERE a.message_id = msg.id))
-                     ORDER BY msg.id DESC LIMIT 1",
+                    "SELECT msg.id, msg.body FROM tasks t JOIN messages msg ON msg.id = t.result_msg_id
+                     WHERE t.id = ?1 AND t.status = 'done' AND msg.member_id = t.member_id",
                 )?;
                 let mut quoted = 0usize;
                 for (dep_id, dep_label, dep_title, dep_note) in deps {
@@ -2496,11 +2511,34 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                         .query_row([dep_id], |r| Ok((r.get(0)?, r.get(1)?)))
                         .optional()?;
                     let mut line = format!("- Phụ thuộc #{dep_id} ({dep_label}): {dep_title}");
+                    // Dòng kết quả, và gói này có mang nội dung kết quả hay chỉ có số tin.
+                    let mut result_line = String::new();
+                    let mut has_content = false;
+                    if let Some((msg_id, body)) = &reply {
+                        if shown_whole.contains(msg_id) {
+                            has_content = true;
+                            result_line = format!("  Kết quả: xem #{msg_id} ở trên.\n");
+                        } else {
+                            let excerpt = clip_message(body.trim(), DEP_REPLY_TOKENS, *msg_id);
+                            let t = text::estimate_tokens(&excerpt);
+                            if quoted + t <= DEP_TOTAL_TOKENS {
+                                quoted += t;
+                                has_content = true;
+                                result_line = format!("  Kết quả (#{msg_id}): {excerpt}\n");
+                            } else {
+                                result_line = format!("  Kết quả: #{msg_id}\n");
+                            }
+                        }
+                    }
+                    // Ghi chú chỉ lặp lại đầu câu trả lời thì bỏ, trừ khi nội dung bị lược.
                     if let Some(note) = dep_note
                         .as_deref()
                         .map(str::trim)
                         .filter(|n| !n.is_empty())
-                        .filter(|n| !reply.as_ref().is_some_and(|(_, body)| is_cut_of(n, body)))
+                        .filter(|n| {
+                            !(has_content
+                                && reply.as_ref().is_some_and(|(_, body)| is_cut_of(n, body)))
+                        })
                     {
                         line.push_str(&format!(" — {note}"));
                     }
@@ -2515,20 +2553,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                         line.push_str(&format!(" [Đính kèm: {}]", paths.join(", ")));
                     }
                     line.push('\n');
-                    if let Some((msg_id, body)) = reply {
-                        if shown_whole.contains(&msg_id) {
-                            line.push_str(&format!("  Kết quả: xem #{msg_id} ở trên.\n"));
-                        } else {
-                            let excerpt = clip_message(body.trim(), DEP_REPLY_TOKENS, msg_id);
-                            let t = text::estimate_tokens(&excerpt);
-                            if quoted + t <= DEP_TOTAL_TOKENS {
-                                quoted += t;
-                                line.push_str(&format!("  Kết quả (#{msg_id}): {excerpt}\n"));
-                            } else {
-                                line.push_str(&format!("  Kết quả: #{msg_id}\n"));
-                            }
-                        }
-                    }
+                    line.push_str(&result_line);
                     out.push_str(&line);
                 }
             }
@@ -2565,6 +2590,7 @@ pub(crate) struct TurnStart {
     pub(crate) plan_mark: i64,
     pub(crate) woken_by_user: bool,
     pub(crate) is_plan_report_only: bool,
+    pub(crate) task_id: Option<i64>,
     pub(crate) inherited_task_id: Option<i64>,
     pub(crate) ask_asker_member_id: Option<i64>,
 }
@@ -2613,6 +2639,11 @@ impl Hub {
         let wakes: Vec<i64> = wake_rows.iter().map(|w| w.id).collect();
         let (woken_by_user, is_plan_report_only, inherited_task_id, ask_asker_member_id) =
             summarize_wakes(&conn, member_id, &wake_rows)?;
+        let task_id = if is_plan_report_only {
+            None
+        } else {
+            open_task_for_member(&conn, member_id)?
+        };
         Ok(TurnStart {
             inbox_mark,
             message_mark,
@@ -2620,14 +2651,15 @@ impl Hub {
             plan_mark,
             woken_by_user,
             is_plan_report_only,
+            task_id,
             inherited_task_id,
             ask_asker_member_id,
         })
     }
 
     /// Đăng câu trả lời cuối của một lượt thành công thành tin chat của agent. Không đăng khi
-    /// rỗng, trùng y nguyên một tin agent đã `hub_post` trong lượt, agent đã rời phòng, chỉ
-    /// quan sát hoặc chưa có vai.
+    /// rỗng, agent đã rời phòng, chỉ quan sát hoặc chưa có vai. Nếu trùng tin agent đã
+    /// `hub_post` trong cùng lượt thì trả về ID của tin đó.
     ///
     /// Đánh thức người được `@`, không theo luật trả lời tin. Người gửi không phải Master và
     /// lượt này có tin đánh thức của agent hoặc giao việc thì đánh thức thêm Master, để nó
@@ -2649,12 +2681,20 @@ impl Hub {
             if m.status == "removed" || m.observer || m.role_name.is_none() {
                 return Ok(None);
             }
-            let posted: Vec<String> = conn
-                .prepare("SELECT body FROM messages WHERE member_id = ?1 AND kind = 'chat' AND id > ?2")?
-                .query_map(params![m.id, start.message_mark], |r| r.get(0))?
+            let posted: Vec<(i64, String)> = conn
+                .prepare(
+                    "SELECT msg.id, msg.body FROM messages msg
+                     WHERE msg.member_id = ?1 AND msg.kind = 'chat' AND msg.id > ?2
+                       AND NOT (substr(msg.body, 1, 5) = 'FILE '
+                                AND EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = msg.id))
+                     ORDER BY msg.id DESC",
+                )?
+                .query_map(params![m.id, start.message_mark], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
                 .collect::<Result<_, _>>()?;
-            if posted.iter().any(|b| b.trim() == reply) {
-                return Ok(None);
+            if let Some((id, _)) = posted.into_iter().find(|(_, body)| body.trim() == reply) {
+                return Ok(Some(id));
             }
             let body = cap_reply(reply);
             // Một transaction cho tin, liên kết plan, hộp thư và dòng báo bị chặn.
@@ -3136,7 +3176,8 @@ mod tests {
         let before = h.messages(&code, 0).unwrap().len();
         // Rỗng, hoặc trùng y nguyên tin đã hub_post trong lượt.
         assert!(h.post_turn_reply(c, &turn, " \n ").unwrap().is_none());
-        assert!(h.post_turn_reply(c, &turn, "DONE đã làm\n").unwrap().is_none());
+        let previous_id = h.messages(&code, 0).unwrap().last().unwrap().id;
+        assert_eq!(h.post_turn_reply(c, &turn, "DONE đã làm\n").unwrap(), Some(previous_id));
         assert_eq!(h.messages(&code, 0).unwrap().len(), before);
         // Tin trùng từ lượt trước thì vẫn đăng.
         let later = h.turn_start(c).unwrap();
@@ -3984,6 +4025,12 @@ mod tests {
         let all: std::collections::BTreeSet<i64> =
             shown.union(&line_ids(&listed)).copied().collect();
         assert_eq!(all, sent);
+
+        // Phiên mới có đủ ngân sách để nhận cả cụm tin cũ.
+        h.conn()
+            .execute("UPDATE members SET read_upto_msg_id = NULL WHERE session_key = ?1", [&ck])
+            .unwrap();
+        assert!(sent.is_subset(&line_ids(&h.read(&ck).unwrap())));
     }
 
     #[test]

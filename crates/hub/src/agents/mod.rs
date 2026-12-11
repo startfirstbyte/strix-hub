@@ -1944,12 +1944,17 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                     let _ = hub.settle_inbox(id, turn.inbox_mark);
                 }
                 // Đăng trước khi đổi trạng thái: giao diện bỏ dòng "đang làm" khi tin đã có.
-                if let Ok(Some(reply)) = &result
-                    && let Err(e) =
-                        hub.post_reply_since(id, started, cancelled.is_cancelled(), &turn, reply)
-                {
-                    tracing::warn!("{}: không đăng được câu trả lời: {e}", job.label);
-                }
+                let reply = result.as_ref().ok().and_then(|o| o.as_deref()).map(|body| {
+                    let message_id =
+                        match hub.post_reply_since(id, started, cancelled.is_cancelled(), &turn, body) {
+                            Ok(message_id) => message_id,
+                            Err(e) => {
+                                tracing::warn!("{}: không đăng được câu trả lời: {e}", job.label);
+                                None
+                            }
+                        };
+                    (body, message_id)
+                });
                 // Quyền duyệt giữa lượt mà agent đã đọc tin (rồi dừng lượt như tin dặn): gọi lượt sau.
                 let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
                 if let Err(e) = hub.notify_rules_granted_mid_turn(id, rules_before, &loaded) {
@@ -1969,7 +1974,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                     started,
                     cancelled.is_cancelled(),
                     &turn,
-                    result.as_ref().ok().and_then(|o| o.as_deref()),
+                    reply,
                     error.as_deref(),
                 ) {
                     tracing::warn!("{}: {e}", job.label);

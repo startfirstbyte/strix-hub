@@ -173,7 +173,8 @@ CREATE TABLE tasks (
   steps_json  TEXT NOT NULL DEFAULT '[]',
   tools_json  TEXT NOT NULL DEFAULT '[]',   -- tối đa 20 công cụ cuối
   created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
-  finished_at INTEGER
+  finished_at INTEGER,
+  result_msg_id INTEGER REFERENCES messages(id) ON DELETE SET NULL -- câu trả lời cuối của lượt làm xong việc
 );
 CREATE INDEX idx_tasks_plan ON tasks(plan_id, id);
 CREATE INDEX idx_tasks_member ON tasks(member_id, status);
