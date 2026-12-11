@@ -1394,11 +1394,35 @@ fn permission_hint(provider: Provider) -> &'static str {
     }
 }
 
+const MCP_NONCE_LEN: usize = 12;
+
 /// Đường dẫn cấu hình MCP riêng của MỘT lượt Claude (cạnh cấu hình chung `base`). Có nonce
 /// ngẫu nhiên để hai lượt, hoặc file sót của lượt trước, không bao giờ dùng chung một tên.
 pub(crate) fn turn_mcp_path(base: &Path, member_id: i64) -> PathBuf {
     let nonce = uuid_v4().replace('-', "");
-    base.with_file_name(format!("agent-mcp-{member_id}-{}.json", &nonce[..12]))
+    base.with_file_name(format!(
+        "agent-mcp-{member_id}-{}.json",
+        &nonce[..MCP_NONCE_LEN]
+    ))
+}
+
+/// Tên file MCP do Hub tạo theo member ID trước đây hoặc theo lượt hiện nay.
+pub(crate) fn is_member_mcp_filename(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix("agent-mcp-")
+        .and_then(|s| s.strip_suffix(".json"))
+    else {
+        return false;
+    };
+    let is_member_id = |s: &str| s.parse::<i64>().is_ok_and(|id| id.to_string() == s);
+    is_member_id(stem)
+        || stem.rsplit_once('-').is_some_and(|(id, nonce)| {
+            is_member_id(id)
+                && nonce.len() == MCP_NONCE_LEN
+                && nonce
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
 }
 
 /// Nội dung cấu hình MCP riêng cho lượt: như cấu hình chung, thêm header mang `member_key` để
