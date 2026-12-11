@@ -29,6 +29,18 @@ const MAX_INPUT_JSON_BYTES: usize = 20_000;
 /// Độ dài lệnh rút gọn trong dòng sự kiện của phòng.
 const EVENT_COMMAND_CHARS: usize = 60;
 
+/// Agent còn yêu cầu quyền đang chờ duyệt (`pending`, chưa quá `REQUEST_TTL_SECS`) hay không.
+pub(crate) fn has_pending_for_member(conn: &Connection, member_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM permission_requests
+            WHERE member_id = ?1 AND status = 'pending' AND created_at >= unixepoch() - ?2
+         )",
+        params![member_id, REQUEST_TTL_SECS],
+        |r| r.get(0),
+    )?)
+}
+
 /// Một lần công cụ bị từ chối quyền (mục `permission_denials` trong kết quả của Claude Code).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Denial {

@@ -20,7 +20,7 @@ use crate::{
         Hub, TurnStart, deliver, insert_message, mentioned, open_task_for_member, room_id,
         room_members, starts_with_keyword,
     },
-    permissions::REQUEST_TTL_SECS,
+    permissions::{REQUEST_TTL_SECS, has_pending_for_member},
     text,
 };
 
@@ -88,6 +88,80 @@ fn one_line(s: &str, max_chars: usize) -> String {
 fn short_summary(s: &str) -> Option<String> {
     let out = one_line(s, MAX_NOTE_CHARS);
     (!out.is_empty()).then_some(out)
+}
+
+/// Dữ kiện cuối lượt dùng để quyết định trạng thái việc đang mở của agent.
+pub(crate) struct TaskTurnInput<'a> {
+    /// Lượt bị dừng (Restart, Resume, xoá khỏi phòng) hoặc người dùng đã mở lại agent.
+    pub stopped: bool,
+    /// Lỗi của lượt (nếu có).
+    pub error: Option<&'a str>,
+    /// Agent còn yêu cầu quyền đang chờ duyệt (chưa quá hạn).
+    pub has_pending_permission: bool,
+    /// Trong lượt agent đã gọi `hub_task_update` cho chính việc này.
+    pub mcp_updated_this_task: bool,
+    /// Câu trả lời cuối của lượt.
+    pub reply: Option<&'a str>,
+}
+
+/// Cách chuyển trạng thái việc sau lượt (kết quả của `decide_task_turn`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TaskTurnDecision {
+    /// Lượt bị dừng: đưa việc về `queued` và gọi lại agent.
+    Requeue,
+    /// Lượt lỗi hoặc phản hồi rỗng: việc `failed` kèm ghi chú.
+    Fail { note: String },
+    /// Còn yêu cầu quyền đang chờ: giữ `running`, người dùng duyệt xong sẽ chạy tiếp.
+    KeepRunningPendingPermission,
+    /// Agent đã tự cập nhật qua `hub_task_update`: giữ nguyên.
+    KeepMcpUpdate,
+    /// Câu trả lời bắt đầu bằng `ASK`: việc `running` và chờ người khác (xem `ask_waiting_on`).
+    Ask { note: Option<String> },
+    /// Câu trả lời bắt đầu bằng `BLOCKED`: việc `blocked`.
+    Blocked { note: Option<String> },
+    /// Câu trả lời bình thường: việc `done`.
+    Done { note: Option<String> },
+}
+
+/// Quyết định chuyển trạng thái việc sau lượt. Thứ tự ưu tiên: dừng, lỗi, quyền đang chờ,
+/// `hub_task_update` trong lượt, rồi tới câu trả lời (`ASK`, `BLOCKED`, rỗng, xong).
+pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
+    if input.stopped {
+        return TaskTurnDecision::Requeue;
+    }
+    if let Some(err) = input.error {
+        return TaskTurnDecision::Fail {
+            note: short_summary(err).unwrap_or_else(|| "Lượt chạy thất bại".into()),
+        };
+    }
+    if input.has_pending_permission {
+        return TaskTurnDecision::KeepRunningPendingPermission;
+    }
+    if input.mcp_updated_this_task {
+        return TaskTurnDecision::KeepMcpUpdate;
+    }
+    let Some(r) = input.reply.filter(|s| !s.trim().is_empty()) else {
+        return TaskTurnDecision::Fail {
+            note: "Phản hồi rỗng".into(),
+        };
+    };
+    let note = short_summary(r);
+    if starts_with_keyword(r, "ASK") {
+        TaskTurnDecision::Ask { note }
+    } else if starts_with_keyword(r, "BLOCKED") {
+        TaskTurnDecision::Blocked { note }
+    } else {
+        TaskTurnDecision::Done { note }
+    }
+}
+
+/// Việc `ASK` đang chờ ai: provider khác nếu câu hỏi @ nhắc tới, không thì người dùng.
+fn ask_waiting_on(mentions_other_provider: bool) -> &'static str {
+    if mentions_other_provider {
+        "provider"
+    } else {
+        "user"
+    }
 }
 
 #[derive(Clone)]
@@ -748,13 +822,14 @@ impl Hub {
                 }
                 _ => unreachable!(),
             }
+            let woken = dispatch_and_report(&tx, m.room_id)?;
+            tx.commit()?;
+            // Ghi marker sau khi commit nhưng vẫn giữ khoá `conn`: `settle_task_turn` đọc marker
+            // cũng dưới `conn` (thứ tự khoá conn -> marker) nên không lọt khoảng giữa hai bước.
             self.task_updated_in_turn
                 .lock()
                 .expect("task_updated_in_turn")
                 .insert(m.id, task_id);
-
-            let woken = dispatch_and_report(&tx, m.room_id)?;
-            tx.commit()?;
             woken
         };
         if !woken.is_empty() {
@@ -855,11 +930,9 @@ impl Hub {
             .lock()
             .expect("active_turns")
             .remove(&member_id);
-        let updated_task = self
-            .task_updated_in_turn
-            .lock()
-            .expect("task_updated_in_turn")
-            .remove(&member_id);
+        // Đọc `resumed_at` trước khi giữ `conn` (thứ tự khoá resumed_at -> conn, như
+        // `finish_turn_since`). `agent_loop` đã nhả khoá `resumed_at` sau khi ghi xong nên
+        // ở đây chỉ cần đọc lại mốc.
         let stopped = cancelled
             || self
                 .resumed_at
@@ -871,6 +944,12 @@ impl Hub {
         let mut woken = Vec::new();
         {
             let conn = self.conn();
+            // Lấy marker khi đang giữ `conn` (khoá conn -> marker); lấy cả khi thoát sớm bên dưới.
+            let updated_task = self
+                .task_updated_in_turn
+                .lock()
+                .expect("task_updated_in_turn")
+                .remove(&member_id);
             let member_meta: Option<(i64, String, String, String)> = conn
                 .query_row(
                     "SELECT m.room_id, r.flow, m.label, m.status
@@ -901,95 +980,89 @@ impl Hub {
                     )
                     .optional()?
             {
-                if stopped {
-                    tx.execute(
-                        "UPDATE tasks SET status = 'queued', waiting_on = NULL WHERE id = ?1",
-                        [task_id],
-                    )?;
-                    let has_wake: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL)",
-                        [member_id],
-                        |r| r.get(0),
-                    )?;
-                    if !has_wake {
-                        let body = format!(
-                            "Tiếp tục việc #{task_id} cho @{member_label} ({label_name}): {title}"
-                        );
-                        let msg_id = insert_message(
-                            &tx,
-                            room_id,
-                            None,
-                            "event",
-                            &body,
-                            None,
-                            "labels",
-                            Some(task_id),
+                // Truy vấn quyền chỉ cần khi quyết định chưa được định bởi dừng/lỗi.
+                let has_pending_permission =
+                    !stopped && error.is_none() && has_pending_for_member(&tx, member_id)?;
+                let decision = decide_task_turn(&TaskTurnInput {
+                    stopped,
+                    error,
+                    has_pending_permission,
+                    mcp_updated_this_task: updated_task == Some(task_id),
+                    reply,
+                });
+                match decision {
+                    TaskTurnDecision::Requeue => {
+                        tx.execute(
+                            "UPDATE tasks SET status = 'queued', waiting_on = NULL WHERE id = ?1",
+                            [task_id],
                         )?;
-                        woken.extend(deliver(&tx, room_id, None, msg_id, |rm| rm.id == member_id)?);
+                        let has_wake: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL)",
+                            [member_id],
+                            |r| r.get(0),
+                        )?;
+                        if !has_wake {
+                            let body = format!(
+                                "Tiếp tục việc #{task_id} cho @{member_label} ({label_name}): {title}"
+                            );
+                            let msg_id = insert_message(
+                                &tx,
+                                room_id,
+                                None,
+                                "event",
+                                &body,
+                                None,
+                                "labels",
+                                Some(task_id),
+                            )?;
+                            woken.extend(deliver(&tx, room_id, None, msg_id, |rm| {
+                                rm.id == member_id
+                            })?);
+                        }
                     }
-                } else if let Some(err) = error {
-                    let note = short_summary(err).unwrap_or_else(|| "Lượt chạy thất bại".into());
-                    tx.execute(
-                        "UPDATE tasks SET status = 'failed', waiting_on = NULL, note = ?2 WHERE id = ?1",
-                        params![task_id, note],
-                    )?;
-                } else {
-                    let has_pending_perm: bool = tx.query_row(
-                        "SELECT EXISTS(
-                            SELECT 1 FROM permission_requests
-                            WHERE member_id = ?1 AND status = 'pending' AND created_at >= unixepoch() - ?2
-                         )",
-                        params![member_id, REQUEST_TTL_SECS],
-                        |r| r.get(0),
-                    )?;
-                    if has_pending_perm {
+                    TaskTurnDecision::Fail { note } => {
+                        tx.execute(
+                            "UPDATE tasks SET status = 'failed', waiting_on = NULL, note = ?2 WHERE id = ?1",
+                            params![task_id, note],
+                        )?;
+                    }
+                    TaskTurnDecision::KeepRunningPendingPermission => {
                         tx.execute(
                             "UPDATE tasks SET status = 'running', waiting_on = NULL WHERE id = ?1",
                             [task_id],
                         )?;
-                    } else if updated_task == Some(task_id) {
+                    }
+                    TaskTurnDecision::KeepMcpUpdate => {
                         // Giữ nguyên trạng thái đã cập nhật qua `hub_task_update`.
-                    } else if let Some(r) = reply.filter(|s| !s.trim().is_empty()) {
-                        let note = short_summary(r);
-                        if starts_with_keyword(r, "ASK") {
-                            let mentions = text::mentions(r);
-                            let mentions_other_provider = room_members(&tx, room_id)?
-                                .into_iter()
-                                .any(|rm| {
-                                    rm.id != member_id
-                                        && !rm.observer
-                                        && rm.role.is_some()
-                                        && mentioned(&mentions, &rm)
-                                });
-                            let waiting_on = if mentions_other_provider {
-                                "provider"
-                            } else {
-                                "user"
-                            };
-                            tx.execute(
-                                "UPDATE tasks SET status = 'running', waiting_on = ?2, note = ?3 WHERE id = ?1",
-                                params![task_id, waiting_on, note],
-                            )?;
-                        } else if starts_with_keyword(r, "BLOCKED") {
-                            tx.execute(
-                                "UPDATE tasks SET status = 'blocked', waiting_on = NULL, note = ?2 WHERE id = ?1",
-                                params![task_id, note],
-                            )?;
-                        } else {
-                            tx.execute(
-                                "UPDATE tasks
-                                 SET status = 'done', waiting_on = NULL,
-                                     finished_at = COALESCE(finished_at, unixepoch()), note = ?2
-                                 WHERE id = ?1",
-                                params![task_id, note],
-                            )?;
-                        }
-                    } else {
+                    }
+                    TaskTurnDecision::Ask { note } => {
+                        // `reply` chắc chắn có khi quyết định là `Ask`.
+                        let mentions = text::mentions(reply.unwrap_or_default());
+                        let mentions_other_provider =
+                            room_members(&tx, room_id)?.into_iter().any(|rm| {
+                                rm.id != member_id
+                                    && !rm.observer
+                                    && rm.role.is_some()
+                                    && mentioned(&mentions, &rm)
+                            });
+                        tx.execute(
+                            "UPDATE tasks SET status = 'running', waiting_on = ?2, note = ?3 WHERE id = ?1",
+                            params![task_id, ask_waiting_on(mentions_other_provider), note],
+                        )?;
+                    }
+                    TaskTurnDecision::Blocked { note } => {
+                        tx.execute(
+                            "UPDATE tasks SET status = 'blocked', waiting_on = NULL, note = ?2 WHERE id = ?1",
+                            params![task_id, note],
+                        )?;
+                    }
+                    TaskTurnDecision::Done { note } => {
                         tx.execute(
                             "UPDATE tasks
-                             SET status = 'failed', waiting_on = NULL, note = 'Phản hồi rỗng'
+                             SET status = 'done', waiting_on = NULL,
+                                 finished_at = COALESCE(finished_at, unixepoch()), note = ?2
                              WHERE id = ?1",
-                            [task_id],
+                            params![task_id, note],
                         )?;
                     }
                 }
@@ -1344,6 +1417,126 @@ mod tests {
 
     fn hub() -> Hub {
         Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
+    }
+
+    /// Đầu vào mặc định: không dừng, không lỗi, không chờ quyền, không cập nhật MCP, có câu trả lời.
+    fn input<'a>(reply: Option<&'a str>) -> TaskTurnInput<'a> {
+        TaskTurnInput {
+            stopped: false,
+            error: None,
+            has_pending_permission: false,
+            mcp_updated_this_task: false,
+            reply,
+        }
+    }
+
+    #[test]
+    fn decide_stopped_beats_everything() {
+        let i = TaskTurnInput {
+            stopped: true,
+            error: Some("hỏng"),
+            has_pending_permission: true,
+            mcp_updated_this_task: true,
+            ..input(Some("DONE"))
+        };
+        assert_eq!(decide_task_turn(&i), TaskTurnDecision::Requeue);
+    }
+
+    #[test]
+    fn decide_error_beats_pending_mcp_and_reply() {
+        let i = TaskTurnInput {
+            error: Some("quá giờ\nchi tiết"),
+            has_pending_permission: true,
+            mcp_updated_this_task: true,
+            ..input(Some("DONE"))
+        };
+        assert_eq!(
+            decide_task_turn(&i),
+            TaskTurnDecision::Fail {
+                note: "quá giờ chi tiết".into()
+            }
+        );
+        // Lỗi không có chữ nào: ghi chú mặc định.
+        let blank = TaskTurnInput {
+            error: Some("  "),
+            ..input(None)
+        };
+        assert_eq!(
+            decide_task_turn(&blank),
+            TaskTurnDecision::Fail {
+                note: "Lượt chạy thất bại".into()
+            }
+        );
+    }
+
+    #[test]
+    fn decide_pending_permission_beats_mcp_update_and_reply() {
+        let i = TaskTurnInput {
+            has_pending_permission: true,
+            mcp_updated_this_task: true,
+            ..input(Some("DONE"))
+        };
+        assert_eq!(
+            decide_task_turn(&i),
+            TaskTurnDecision::KeepRunningPendingPermission
+        );
+    }
+
+    #[test]
+    fn decide_mcp_update_beats_reply() {
+        for reply in [
+            Some("DONE nhầm"),
+            Some("ASK gì?"),
+            Some("BLOCKED"),
+            Some(" "),
+            None,
+        ] {
+            let i = TaskTurnInput {
+                mcp_updated_this_task: true,
+                ..input(reply)
+            };
+            assert_eq!(decide_task_turn(&i), TaskTurnDecision::KeepMcpUpdate);
+        }
+    }
+
+    #[test]
+    fn decide_reply_branches() {
+        assert_eq!(
+            decide_task_turn(&input(Some("ASK dùng màu gì?"))),
+            TaskTurnDecision::Ask {
+                note: Some("ASK dùng màu gì?".into())
+            }
+        );
+        assert_eq!(
+            decide_task_turn(&input(Some("**BLOCKED** thiếu API"))),
+            TaskTurnDecision::Blocked {
+                note: Some("**BLOCKED** thiếu API".into())
+            }
+        );
+        assert_eq!(
+            decide_task_turn(&input(Some("DONE hoàn tất"))),
+            TaskTurnDecision::Done {
+                note: Some("DONE hoàn tất".into())
+            }
+        );
+        // Từ khoá chỉ tính khi đứng riêng: "ASKING" là câu trả lời thường.
+        assert!(matches!(
+            decide_task_turn(&input(Some("ASKING lại sau"))),
+            TaskTurnDecision::Done { .. }
+        ));
+        // Rỗng hoặc toàn khoảng trắng hoặc không có câu trả lời -> failed.
+        let empty = TaskTurnDecision::Fail {
+            note: "Phản hồi rỗng".into(),
+        };
+        assert_eq!(decide_task_turn(&input(None)), empty);
+        assert_eq!(decide_task_turn(&input(Some(""))), empty);
+        assert_eq!(decide_task_turn(&input(Some("  \n "))), empty);
+    }
+
+    #[test]
+    fn ask_waiting_on_follows_mentions() {
+        assert_eq!(ask_waiting_on(true), "provider");
+        assert_eq!(ask_waiting_on(false), "user");
     }
 
     fn label_id(h: &Hub, name: &str) -> i64 {
@@ -1703,6 +1896,93 @@ mod tests {
         h.begin_task_turn(agy, &t).unwrap();
         h.settle_task_turn(agy, Instant::now(), false, &t, Some("DONE hoàn tất"), None).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "done");
+    }
+
+    fn task_status(h: &Hub, id: i64) -> String {
+        h.conn()
+            .query_row("SELECT status FROM tasks WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn settle_skips_removed_member_but_still_dispatches_and_consumes_marker() {
+        let h = hub();
+        let (code, claude, ck, agy, ak) = setup_room(&h);
+        h.create_tasks(&ck, &[spec(None, "Design", "Việc A", None)])
+            .unwrap();
+        h.dispatch_for_test(&code);
+        // Việc B của Claude chưa được giao (todo) cho tới khi có lần giao việc kế tiếp.
+        h.create_tasks(&ck, &[spec(None, "Code", "Việc B", None)])
+            .unwrap();
+        h.read(&ak).unwrap();
+        let t = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &t).unwrap();
+        assert_eq!(task_status(&h, 1), "running");
+        assert_eq!(task_status(&h, 2), "todo");
+
+        // Thành viên bị đánh dấu removed khi lượt kết thúc: việc của họ giữ nguyên.
+        h.conn()
+            .execute("UPDATE members SET status = 'removed' WHERE id = ?1", [agy])
+            .unwrap();
+        h.task_updated_in_turn.lock().unwrap().insert(agy, 1);
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some("DONE xong"), None)
+            .unwrap();
+        assert_eq!(task_status(&h, 1), "running");
+        // ... nhưng Hub vẫn giao việc kế tiếp cho thành viên khác và đánh thức họ.
+        assert_eq!(task_status(&h, 2), "queued");
+        assert!(h.has_wake(claude).unwrap());
+        // Marker bị tiêu thụ kể cả khi bỏ qua cập nhật.
+        assert!(h.task_updated_in_turn.lock().unwrap().get(&agy).is_none());
+    }
+
+    #[test]
+    fn settle_ignores_permission_request_older_than_ttl() {
+        let h = hub();
+        let (code, _claude, ck, agy, ak) = setup_room(&h);
+        h.create_tasks(&ck, &[spec(None, "Design", "Việc 1", None)])
+            .unwrap();
+        h.dispatch_for_test(&code);
+        let t = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &t).unwrap();
+        h.read(&ak).unwrap();
+        h.request_permission(&ak, "Bash", "npm test", None).unwrap();
+        assert!(has_pending_for_member(&h.conn(), agy).unwrap());
+        // Quá hạn 24 giờ: không còn tính là đang chờ, lượt xử lý như câu trả lời thường.
+        h.conn()
+            .execute(
+                "UPDATE permission_requests SET created_at = unixepoch() - ?1",
+                [REQUEST_TTL_SECS + 10],
+            )
+            .unwrap();
+        assert!(!has_pending_for_member(&h.conn(), agy).unwrap());
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some("DONE hoàn tất"), None)
+            .unwrap();
+        assert_eq!(task_status(&h, 1), "done");
+    }
+
+    #[test]
+    fn settle_ignores_marker_pointing_to_other_task() {
+        let h = hub();
+        let (code, _claude, ck, agy, ak) = setup_room(&h);
+        h.create_tasks(&ck, &[spec(None, "Design", "Việc 1", None)])
+            .unwrap();
+        h.dispatch_for_test(&code);
+        let t = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &t).unwrap();
+        h.read(&ak).unwrap();
+        // Marker trỏ tới việc khác việc được chọn: bỏ qua, xử lý theo câu trả lời.
+        h.task_updated_in_turn.lock().unwrap().insert(agy, 999);
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some("BLOCKED thiếu API"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(task_status(&h, 1), "blocked");
+        assert!(h.task_updated_in_turn.lock().unwrap().get(&agy).is_none());
     }
 
     #[test]
