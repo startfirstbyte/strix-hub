@@ -1,4 +1,4 @@
-// Test cho providerLogin.ts. Chạy: npm test.
+// Test for the providerLogin.ts. Run: npm test.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { INITIAL_LOGIN, loginReducer as r, statusText } from "./providerLogin.ts";

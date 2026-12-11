@@ -7,9 +7,9 @@ const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_LABEL: Record<string, string> = { low: "Low", medium: "Med", high: "High", xhigh: "XHigh", max: "Max" };
 
 /**
- * Gom model theo dòng: `gemini-4-neon-high` → dòng `gemini-4-neon`, effort `high`.
- * Model của agy đã mang sẵn effort trong tên, nên UI chọn dòng rồi chọn mức
- * thay vì hiện cả danh sách dài lẫn ô Effort riêng (hai chỗ chọn mâu thuẫn).
+ * The `gemini-4-neon-high` → `gemini-4-neon` line, effort `high`.
+ * The model of agy already has effort in the name, so the UI chooses the line and then the level.
+ * Instead of having both long lists and separate Effort cells.
  */
 function modelFamilies(models: string[]): { order: string[]; variants: Map<string, string[]> } {
   const order: string[] = [];
@@ -29,7 +29,7 @@ function modelFamilies(models: string[]): { order: string[]; variants: Map<strin
   return { order, variants };
 }
 
-/** Chọn model và effort cho một provider; dùng chung cho Providers và Add agent. */
+/** Select the model and effort for a provider; common use for Providers and Add agents. */
 export default function ModelEffortControls(props: {
   provider: Provider;
   model: string | null;
@@ -39,7 +39,7 @@ export default function ModelEffortControls(props: {
   disabled: boolean;
   onRefresh: () => void;
   onChange: (nextModel: string | null, nextEffort: string | null) => void;
-  /** Bề rộng cột nhãn (px), để khớp lưới của popup chứa nó. */
+  /** Over the width of the label column (px), so that the popup's grid joints contain it. */
   labelWidth?: number;
   commitModelOnBlur?: boolean;
 }) {
@@ -47,7 +47,7 @@ export default function ModelEffortControls(props: {
   const [modelDraft, setModelDraft] = useState<string | null>(null);
   const cliModels = props.cli?.models ?? [];
   const { order, variants } = modelFamilies(cliModels);
-  // Model đang chọn thuộc dòng nào, ở mức nào (chỉ khi là biến thể có trong danh sách).
+  // The model is selecting which line, to what extent (only if the variation is in the list).
   const hit = props.model ? EFFORT_SUFFIX.exec(props.model) : null;
   const inFamily = Boolean(hit && variants.get(hit[1])?.includes(hit[2]));
   const family = props.model ? (inFamily ? hit![1] : props.model) : "";
@@ -59,7 +59,7 @@ export default function ModelEffortControls(props: {
     if (!next) return props.onChange(null, props.effort);
     const levels = variants.get(next) ?? [];
     if (levels.length === 0) return props.onChange(next, props.effort);
-    // Giữ mức đang chọn nếu dòng mới có, không thì lấy high, không nữa thì mức đầu.
+    // Keep the level you're choosing if there's a new line, or take high, or no more, head level.
     const want = modelEffort ?? props.effort;
     const level = want && levels.includes(want) ? want : levels.includes("high") ? "high" : levels[0];
     props.onChange(`${next}-${level}`, null);
@@ -138,7 +138,7 @@ export default function ModelEffortControls(props: {
 
       <span className="small muted">Effort</span>
       {familyEfforts.length > 0 ? (
-        // Effort nằm trong tên model: mỗi nút là một biến thể có thật của dòng này.
+        // Effort lies in the model name: each knot is a real variation of this line.
         <div className="seg" role="group" aria-label="Effort" style={{ flexWrap: "wrap" }}>
           {familyEfforts.map((e) => (
             <button
@@ -153,7 +153,7 @@ export default function ModelEffortControls(props: {
           ))}
         </div>
       ) : (
-        // Model không mang mức trong tên (kể cả Default của agy): chọn effort riêng, Hub truyền `--effort`.
+        // Model not carrying level in name (including Default of agy): select separate effort, Hub transmitting `--effort`.
         <div className="seg" role="group" aria-label="Effort" style={{ flexWrap: "wrap" }}>
           <button
             type="button"

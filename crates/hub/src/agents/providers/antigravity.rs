@@ -1,5 +1,5 @@
-//! Antigravity CLI (`agy -p`): dựng lệnh cho một lượt và đọc kết quả `stream-json`.
-//! Phần chạy tiến trình, timeout và ghi phiên dùng chung nằm ở `agents.rs`.
+//! Build an Antigravity CLI turn (`agy -p`) and parse its `stream-json` output.
+//! The shared agent runner handles process execution, timeouts, and session persistence.
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -10,9 +10,9 @@ use crate::agents::{
     AGY_TURN_TOKENS, AgentEngine, AgentJob, SessionSize, command, first_error_line, last_event, prompt,
 };
 
-/// Tìm Antigravity CLI `agy`: biến `STRIX_AGY_CMD`, PATH, rồi chỗ bộ cài đặt nó
+/// Find the Antigravity CLI `agy`: `STRIX_AGY_CMD`, PATH, and then place the settings.
 /// (`%LOCALAPPDATA%\agy`, `%LOCALAPPDATA%\Antigravity`, `%LOCALAPPDATA%\Programs\Antigravity IDE\bin`
-/// trên Windows; `~/.gemini/antigravity/bin`, `~/.local/bin` trên mọi hệ điều hành).
+/// on Windows; `~/.gemini/antigravity/bin`, `~/.local/bin` on every operating system).
 pub(crate) fn find_cli() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("STRIX_AGY_CMD") {
         return Some(PathBuf::from(p));
@@ -42,7 +42,7 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
 }
 
 
-/// Lệnh cho một lượt agy.
+/// Order a turn of the agy.
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.antigravity else {
         bail!(
@@ -50,11 +50,11 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         );
     };
     let mut cmd = command(prog);
-    // agy nhận lời nhắc qua -p; ở chế độ text nó không đọc stdin.
+    // agy receives a prompt through -p; in text mode it does not read stdin.
     cmd.args(["-p", &prompt(job)])
         .args(["--output-format", "stream-json"])
-        // Không phải người ghi file: chỉ dặn trong lời nhắc. `--mode plan` không dùng được:
-        // agy ở chế độ đó chỉ viết kế hoạch rồi hỏi xác nhận, không chạy lệnh hay gọi công cụ.
+        // `--mode plan` is not used: agy in that mode only writes a plan
+        // and asks for confirmation, does not run a command or call the tool.
         .args(["--mode", "accept-edits"])
         .args(["--print-timeout", &format!("{}s", eng.timeout.as_secs())])
         .stdin(Stdio::null());
@@ -74,30 +74,30 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     Ok(cmd)
 }
 
-/// Cỡ phiên sau một lượt: agy không báo, cộng một mức cố định mỗi lượt.
+/// Sessions after one turn: non-reported agy, plus a fixed level per turn.
 pub(crate) fn session_size() -> Option<SessionSize> {
     Some(SessionSize::Grew(AGY_TURN_TOKENS))
 }
 
-/// Kết quả của một lượt agy: `result` trong sự kiện cuối của `stream-json`, hoặc envelope
-/// của dạng `json` cũ.
+/// The result of an agy turn: `result` in the final event of `stream-json`, or envelope
+/// of the old `json`.
 fn agy_result(stdout: &[u8]) -> Option<Value> {
     last_event(stdout, |v| v["event"] == "result" && v["result"].is_object())
         .map(|mut v| v["result"].take())
         .or_else(|| agy_envelope(&String::from_utf8_lossy(stdout)))
 }
 
-/// Object kết quả của `agy --output-format json` trong stdout: object có
-/// `conversation_id` hoặc `status`, viết trên một hay nhiều dòng, có thể có
-/// dòng log trước hoặc sau. Lấy object cuối cùng như vậy.
+/// Object result of `agy --output-format json` in stdout: object has
+/// `conversation_id` or `status`, written on one or more lines, may have
+/// Log before or after. Take the last object like this.
 fn agy_envelope(text: &str) -> Option<Value> {
     let is_envelope = |v: &Value| {
         v.is_object()
             && v.get("event").is_none()
             && (v.get("conversation_id").is_some() || v.get("status").is_some())
     };
-    // Mỗi chỗ một dòng bắt đầu bằng `{`, xét từ cuối lên; chỉ đọc giá trị JSON
-    // đầu tiên từ đó nên phần log phía sau không làm hỏng việc đọc.
+    // Each place a line starts with `{` , starting from the end up; only read
+    // the first JSON value from there so the log behind does not spoil the reading.
     let mut starts: Vec<usize> = Vec::new();
     let mut pos = 0;
     for line in text.split_inclusive('\n') {
@@ -116,9 +116,9 @@ fn agy_envelope(text: &str) -> Option<Value> {
     })
 }
 
-/// Kết quả một lượt: lỗi (nếu có) và id phiên Antigravity mới (nếu có).
+/// Results one turn: error (if any) and new Antigravity session id (if any).
 pub(crate) fn parse_output(ok: bool, stdout: &[u8], stderr: &[u8]) -> (Option<String>, Option<String>) {
-    // Kết quả của agy: một object có conversation_id, status, error.
+    // The result of agy: an object has conversation_id, status, error.
     if let Some(v) = agy_result(stdout) {
         let session = v["conversation_id"]
             .as_str()
@@ -144,13 +144,13 @@ pub(crate) fn parse_output(ok: bool, stdout: &[u8], stderr: &[u8]) -> (Option<St
             });
         return (Some(msg), session);
     }
-    // Dòng sự kiện đứt trước `result`: vẫn giữ id cuộc hội thoại để lượt sau nối lại.
+    // The event sequence before `result`: keep the conversation id for the next turn to resume.
     let session = last_event(stdout, |v| v["event"] == "init")
         .and_then(|v| v["conversation_id"].as_str().map(String::from));
     ((!ok).then(|| first_error_line(stdout, stderr)), session)
 }
 
-/// Câu trả lời cuối của một lượt thành công: `response` trong kết quả của agy.
+/// The final answer of a successful turn: `response` in the result of agy.
 pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
     agy_result(stdout)?["response"]
         .as_str()
@@ -175,14 +175,14 @@ mod tests {
 
     #[test]
     fn truncated_agy_stream_keeps_conversation_id() {
-        // Đứt giữa dòng `result`: không đọc được kết quả, id phiên từ `init` vẫn giữ.
+        // The gap between the `result` line: unread results, the session id from `init` still holds.
         let cut = b"{\"event\":\"init\",\"conversation_id\":\"c-3\"}\n{\"event\":\"result\",\"result\":{\"conv";
         assert_eq!(final_reply(cut), None);
         let (e, s) = parse_output(false, cut, b"agy: killed\n");
         assert_eq!((e.as_deref(), s.as_deref()), (Some("agy: killed"), Some("c-3")));
-        // Thoát thành công nhưng không có kết quả: không báo lỗi, vẫn giữ id.
+        // Successful but unsuccessful: no apology, still retaining the ID.
         assert_eq!(parse_output(true, cut, b""), (None, Some("c-3".into())));
-        // Rỗng: lỗi không rõ, không có phiên.
+        // Empty: fault unknown, no shift.
         assert_eq!(parse_output(false, b"", b""), (Some("không rõ lỗi".into()), None));
     }
 
@@ -213,7 +213,7 @@ mod tests {
             parse_output(false, bad.as_bytes(), b""),
             (Some("authentication required".into()), Some("c-1".into()))
         );
-        // Đứt trước kết quả: sự kiện `init` không bị coi là kết quả, id phiên vẫn giữ.
+        // Prejudging results: `init` event is not considered a result, session id remains.
         let cut = b"{\"event\":\"init\",\"conversation_id\":\"c-2\"}\n";
         assert_eq!(
             parse_output(false, cut, b""),
@@ -254,13 +254,13 @@ mod tests {
             ),
             (Some("agy failed to start".into()), None)
         );
-        // JSON nhiều dòng, có log trước và sau.
+        // JSON is multi-line, with logs before and after.
         let pretty = b"loading tools...\n{\n  \"conversation_id\": \"c-11\",\n  \"status\": \"SUCCESS\"\n}\nsaved log to agy.log\n";
         assert_eq!(
             parse_output(true, pretty, b""),
             (None, Some("c-11".into()))
         );
-        // Object khác ở dòng cuối không bị coi là kết quả.
+        // The other object in the end line is not considered a result.
         let other =
             b"{\"conversation_id\":\"c-12\",\"status\":\"SUCCESS\"}\n{\"event\":\"telemetry\"}\n";
         assert_eq!(

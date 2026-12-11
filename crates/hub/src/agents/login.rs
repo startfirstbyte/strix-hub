@@ -1,15 +1,15 @@
-//! Đăng nhập CLI của provider (`claude`, `agy`, `codex`) qua pseudo-terminal (`portable-pty`)
-//! ngay trong ứng dụng, không cần mở cửa sổ terminal ngoài.
+//! Sign in to provider CLIs (`claude`, `agy`, or `codex`) inside the app through a
+//! pseudo-terminal provided by `portable-pty`.
 //!
-//! Trên Windows dùng ConPTY, hoàn toàn không bật cửa sổ `cmd`. Mỗi phiên có 3 luồng:
-//! - **reader**: đọc PTY, ghép UTF-8/ANSI qua ranh giới chunk, trích URL OAuth, phát
-//!   hiện prompt cần người dùng và dấu hiệu thành công/lỗi;
-//! - **waiter**: sở hữu tiến trình con, `wait()` rồi đóng master (ConPTY chỉ báo EOF cho
-//!   reader khi master bị đóng) và quyết định `Done` cho trường hợp CLI tự thoát;
-//! - **watchdog**: giới hạn thời gian và phát `NeedsInput` khi CLI im lặng quá lâu.
+//! Windows uses ConPTY without opening a separate console. Each session has three threads.
+//! - **reader** reads the PTY, joins UTF-8 and ANSI sequences split across chunks, extracts the
+//!   OAuth URL, and detects input prompts and success or failure signals.
+//! - **waiter** owns the child process, waits for it, and closes the PTY master so ConPTY
+//!   signals EOF to the reader. It determines `Done` when the CLI exits on its own.
+//! - **watchdog** enforces the timeout and emits `NeedsInput` after a long period of silence.
 //!
-//! `Done` chỉ phát đúng một lần (`Shared::finish`) và không bao giờ phát khi đang giữ
-//! mutex của phiên, nên callback có thể `drop` `LoginSession` mà không bị deadlock.
+//! `Shared::finish` emits `Done` exactly once and releases the session mutex before invoking
+//! the callback so that the callback can drop `LoginSession` without deadlocking.
 
 use std::{
     collections::HashSet,
@@ -29,35 +29,35 @@ use serde::Serialize;
 
 use crate::agents::{Provider, find_cli};
 
-/// Sự kiện phát ra trong quá trình đăng nhập qua PTY. `session` là số do bên gọi đặt
-/// để phân biệt các phiên.
+/// Event emitted during the registration process via PTY. `session` is the number assigned by the call
+/// to distinguish the sessions.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LoginEvent {
-    /// Đoạn văn bản đã bóc mã ANSI từ PTY.
+    /// The text snipped the ANSI code from PTY.
     Output {
         provider: Provider,
         session: u64,
         text: String,
     },
-    /// Phát hiện URL OAuth để mở trên trình duyệt hệ thống.
+    /// Find the OAuth URL to open in the system browser.
     Url {
         provider: Provider,
         session: u64,
         url: String,
     },
-    /// CLI đang chờ người dùng dán mã xác thực / URL callback từ trình duyệt (UI hiện ô nhập gọn, không mở terminal).
-    /// `optional = true` với prompt kiểu "paste code here if prompted" (Claude: thường tự hoàn tất qua
-    /// callback localhost, chỉ cần mã khi trình duyệt hiện mã); `false` khi bắt buộc dán (Antigravity).
-    /// Phát lại mỗi khi CLI hỏi lại sau một lần người dùng nhập (ví dụ gửi sai mã).
+    /// The CLI is waiting for the user to paste the authentication code/URL callback from the browser (the UI is now a compact input cell, not opening the terminal).
+    /// `optional = true` with a "paste code here if prompted" prompt.
+    /// callback localhost, only code when the browser has the code); `false` when required to paste (Antigravity).
+    /// Repeat each time the CLI asks again after a user enters (e.g. sends the wrong code).
     NeedsCode {
         provider: Provider,
         session: u64,
         optional: bool,
     },
-    /// CLI đang chờ người dùng nhập (prompt trust/theme/menu...) mà Strix không tự trả lời: UI nên mở terminal.
+    /// The CLI is waiting for the user to enter (prompt trust/theme/menu...) which Strix does not answer by itself: the UI should open the terminal.
     NeedsInput { provider: Provider, session: u64 },
-    /// Phiên đăng nhập đã kết thúc (thành công, lỗi, hoặc bị huỷ).
+    /// Login version is terminated (successful, error, or deleted).
     Done {
         provider: Provider,
         session: u64,
@@ -66,15 +66,15 @@ pub enum LoginEvent {
     },
 }
 
-/// Tuỳ chọn thời gian của phiên đăng nhập.
+/// Select the time of the login session.
 #[derive(Debug, Clone, Copy)]
 pub struct LoginOptions {
-    /// Quá hạn này thì kill CLI và báo thất bại.
+    /// This is a deadline to kill the CLI and report failure.
     pub timeout: Duration,
-    /// Thời gian chờ trước khi mở terminal dự phòng cho Claude và Antigravity.
+    /// Wait time before opening the backup terminal for Claude and Antigravity.
     pub needs_input_after: Duration,
-    /// Chu kỳ hỏi `claude auth status --json` để biết đăng nhập xong (chỉ Claude);
-    /// `None` thì chỉ dựa vào output của CLI.
+    /// Ask `claude auth status --json` to know if you're logged in (Claude only);
+    /// `None` is based on CLI output only.
     pub status_poll: Option<Duration>,
 }
 
@@ -88,12 +88,12 @@ impl Default for LoginOptions {
     }
 }
 
-/// Giới hạn thời gian cho một lần chạy `claude auth status`.
+/// Time limit for one run of `claude auth status`.
 const STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Prompt yêu cầu dán mã xác thực / URL callback từ trình duyệt sau khi đăng nhập OAuth.
-/// Cờ thứ hai là `optional`. Marker optional phải đứng trước marker bắt buộc cùng tiền tố
-/// (`"paste code here if prompted"` trước `"paste code here"`).
+/// Prompt requests to paste the authentication code/callback URL from the browser after logging in OAuth.
+/// The second flag is `optional`. The optional marker must stand before the mandatory marker with the prefix
+/// (`"paste code here if prompted"` before `"paste code here"`)
 const CODE_PROMPT_MARKERS: &[(&str, bool)] = &[
     ("paste code here if prompted", true),
     ("paste the authorization code", false),
@@ -102,9 +102,9 @@ const CODE_PROMPT_MARKERS: &[(&str, bool)] = &[
     ("enter authorization code", false),
 ];
 
-/// Lowercase và bỏ mọi khoảng trắng. ConPTY thường thay dấu cách bằng lệnh dời con trỏ và
-/// xếp dòng bằng định vị tuyệt đối, nên output đã bóc ANSI có thể dính chữ ("Doyoutrust"):
-/// so marker trên dạng này để không phụ thuộc khoảng trắng.
+/// Lowercase and drop all blank spaces.
+/// The row is positioned at absolute position, so the output that has compressed the ANSI can be labeled "Doyoutrust":
+/// Comparing markers on this shape so that they don't depend on white space.
 fn squash(s: &str) -> String {
     s.chars()
         .filter(|c| !c.is_whitespace())
@@ -112,12 +112,12 @@ fn squash(s: &str) -> String {
         .collect()
 }
 
-/// `squashed` (kết quả của `squash`) có chứa `marker` không, bỏ qua khoảng trắng và hoa/thường.
+/// `squashed` (the result of `squash`) contains no `marker`, neglecting white and flowers.
 fn contains_loose(squashed: &str, marker: &str) -> bool {
     squashed.contains(&squash(marker))
 }
 
-/// Nhận diện prompt dán mã trong `squashed` (kết quả của `squash`). `Some(optional)` nếu khớp.
+/// Recognize the code prompt in `squashed` (result of `squash`). `Some(optional)` if matched.
 fn detect_code_prompt(squashed: &str) -> Option<bool> {
     CODE_PROMPT_MARKERS
         .iter()
@@ -125,22 +125,22 @@ fn detect_code_prompt(squashed: &str) -> Option<bool> {
         .map(|&(_, optional)| optional)
 }
 
-/// Mô tả riêng từng provider cho phiên đăng nhập, để không rải `match provider` khắp nơi.
+/// Specify each provider for each login session, so as not to spread `match provider` throughout.
 struct LoginSpec {
-    /// Tham số dòng lệnh thêm vào sau lệnh khởi chạy.
+    /// Numerise the command line after the start command.
     args: &'static [&'static str],
-    /// Biến môi trường thêm cho CLI.
+    /// Additional environment for the CLI.
     env: &'static [(&'static str, &'static str)],
-    /// Watchdog được phát `NeedsInput` khi CLI im lặng quá `needs_input_after`.
+    /// The watchdog is broadcast `NeedsInput` when the CLI is silent too `needs_input_after`.
     open_terminal_when_silent: bool,
-    /// Có chạy `status_loop` (hỏi `claude auth status`) để biết đăng nhập xong.
+    /// Running away. `status_loop` (Question) `claude auth status`) to know when you're logged in.
     poll_claude_auth: bool,
 }
 
 static CLAUDE_SPEC: LoginSpec = LoginSpec {
-    // `claude auth login` không mở TUI: không có hộp thoại tin cậy thư mục (thư mục home
-    // không được lưu tin cậy nên TUI hỏi lại mỗi lần), không phải gõ `/login`. CLI in URL,
-    // "Paste code here if prompted >", rồi "Login successful." và tự thoát.
+    // `claude auth login` does not open the URL: there is no trusted dialog box (the home folder
+    // is not trusted so you can ask again every time), do not type `/login` . CLI
+    // in URL, "Paste code here if prompted >", then "Login successful. " and exit automatically.
     args: &["auth", "login"],
     env: &[],
     open_terminal_when_silent: true,
@@ -149,8 +149,8 @@ static CLAUDE_SPEC: LoginSpec = LoginSpec {
 
 static ANTIGRAVITY_SPEC: LoginSpec = LoginSpec {
     args: &["acp", "--login"],
-    // Ngăn `agy acp --login` tự mở thêm một tab trình duyệt ngoài Strix; Strix tự mở
-    // đúng một lần qua `openUrl` khi bắt được URL OAuth từ output.
+    // The `agy acp --login` loop automatically opens a browser tab outside of the Strix; the Strix
+    // automatically opens correctly once through the `openUrl` when capturing the OAuth URL from the output.
     env: &[("SSH_CONNECTION", "1")],
     open_terminal_when_silent: true,
     poll_claude_auth: false,
@@ -159,7 +159,7 @@ static ANTIGRAVITY_SPEC: LoginSpec = LoginSpec {
 static CODEX_SPEC: LoginSpec = LoginSpec {
     args: &["login"],
     env: &[],
-    // Codex có thể im lặng trong lúc khởi động luồng đăng nhập bằng trình duyệt.
+    // The Codex can be silent while initiating the browser log-in stream.
     open_terminal_when_silent: false,
     poll_claude_auth: false,
 };
@@ -172,7 +172,7 @@ fn login_spec(p: Provider) -> &'static LoginSpec {
     }
 }
 
-/// Prompt mà Strix không tự trả lời: cần người dùng nhập.
+/// Prompt that Strix doesn't answer by itself: user input.
 const INPUT_PROMPT_MARKERS: &[&str] = &[
     "one you trust",
     "do you trust",
@@ -183,8 +183,8 @@ const INPUT_PROMPT_MARKERS: &[&str] = &[
     "(y/n)",
 ];
 
-/// Trạng thái dùng chung giữa các luồng của một phiên. Không có mutex nào được giữ
-/// khi gọi `on_event`.
+/// The common state between the streams of a session.
+/// When you call `on_event`.
 struct Shared {
     provider: Provider,
     spec: &'static LoginSpec,
@@ -196,14 +196,14 @@ struct Shared {
     url_seen: AtomicBool,
     needs_code_sent: AtomicBool,
     needs_input_sent: AtomicBool,
-    /// Đoạn cuối output đã bóc ANSI (cho phát hiện kết quả và thông báo lỗi).
+    /// The final output is pressed ANSI (to detect results and report errors).
     tail: Mutex<String>,
-    /// Output đã bóc ANSI kể từ lần người dùng nhập gần nhất (`send_input`); phát hiện prompt
-    /// dán mã / nhập liệu chỉ dựa vào đây, nên CLI hỏi lại sau khi gửi sai mã vẫn được nhận ra
-    /// và prompt cũ không bị phát lại.
+    /// Output has compressed ANSI since the last user input (`send_input`); prompt detection
+    /// The code/entry patch only relies on this, so the CLI asks again after sending the wrong code is still recognized.
+    /// And the old prompt didn't play back.
     since_input: Mutex<String>,
-    /// Output kể từ khi luồng đăng nhập thực sự bắt đầu (URL, hoặc người dùng nhập),
-    /// tránh khớp nhầm dòng "Logged in as ..." ở banner khởi động khi Reconnect.
+    /// Output since the actual login stream starts (URL, or user input),
+    /// Avoid mismatching the "Logged in as"... line on the boot banner when Reconnect.
     outcome_tail: Mutex<String>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -221,7 +221,7 @@ impl Shared {
         self.done.load(Ordering::SeqCst)
     }
 
-    /// Phát `Done` đúng một lần; các lần gọi sau không làm gì.
+    /// `Done` is correct once; the next calls do nothing.
     fn finish(&self, success: bool, message: Option<String>) {
         if self.done.swap(true, Ordering::SeqCst) {
             return;
@@ -241,7 +241,7 @@ impl Shared {
         }
     }
 
-    /// Đóng writer rồi master. Trên ConPTY việc này có thể chặn nên gọi ngoài luồng chính.
+    /// On ConPTY, this could block calls outside the mainstream.
     fn drop_master(&self) {
         let writer = self.writer.lock().ok().and_then(|mut g| g.take());
         drop(writer);
@@ -292,7 +292,7 @@ impl Shared {
         self.tail.lock().map(|t| t.clone()).unwrap_or_default()
     }
 
-    /// Kết thúc theo kết quả đọc từ output rồi dọn tiến trình.
+    /// Finish with the readings from the output and then clear the process.
     fn finish_with_outcome(self: &Arc<Self>, outcome: LoginOutcome) {
         match outcome {
             LoginOutcome::Success => self.finish(true, None),
@@ -303,27 +303,27 @@ impl Shared {
     }
 }
 
-/// Phiên đăng nhập PTY đang chạy. Huỷ khi `Drop` để không sót tiến trình con.
+/// The PTY log-in is running, and `Drop` is down so you don't miss the process.
 pub struct LoginSession {
     id: u64,
     shared: Arc<Shared>,
 }
 
 impl LoginSession {
-    /// Số định danh phiên do bên gọi đặt.
+    /// Session identification number assigned by the caller.
     pub fn id(&self) -> u64 {
         self.id
     }
 
-    /// `Done` đã được phát.
+    /// `Done` has been played.
     pub fn is_finished(&self) -> bool {
         self.shared.is_done()
     }
 
-    /// Gửi dữ liệu nhập từ người dùng (ví dụ Enter, `/login`, lựa chọn, mã xác thực) vào PTY.
+    /// Send input data from the user (e.g. Enter, `/login`, selection, authentication code) to PTY.
     ///
-    /// Mỗi lần gọi mở một "lượt nhập" mới: xoá `since_input` và cho phép phát lại `NeedsCode` /
-    /// `NeedsInput` nếu CLI hỏi lại.
+    /// Each time the call opens a new "slide in": delete `since_input` and allow the playback of `NeedsCode`/
+    /// `NeedsInput` if the CLI asks again.
     pub fn send_input(&self, input: &str) -> Result<()> {
         if let Ok(mut si) = self.shared.since_input.lock() {
             si.clear();
@@ -338,8 +338,8 @@ impl LoginSession {
         self.shared.write_input(input)
     }
 
-    /// Huỷ phiên đăng nhập và đóng tiến trình con. Không làm gì nếu đã kết thúc.
-    /// Không join luồng nào và không giữ khoá khi phát `Done`, nên gọi được từ callback.
+    /// Cancel the log-in session and shut down your process.
+    /// No stream joins and no key holds when playing `Done`, so call from callback.
     pub fn cancel(&self) {
         let sh = &self.shared;
         if sh.is_done() {
@@ -358,11 +358,11 @@ impl Drop for LoginSession {
     }
 }
 
-/// Mở phiên đăng nhập tương tác headless qua PTY cho `provider`.
+/// Open the headless interaction login session via PTY for `provider`.
 ///
-/// - Với `claude`: chạy `claude auth login` (không TUI, không hộp thoại tin cậy thư mục).
-/// - Với `agy`: chạy `agy acp --login` với `SSH_CONNECTION=1` để in URL OAuth và chờ dán mã, không bật TUI hay tự mở tab trùng.
-/// - Với `codex`: chạy `codex login`.
+/// - With `claude`: run `claude auth login` (no TUI, no trusted dialog box).
+/// - With `agy`: run `agy acp --login` with `SSH_CONNECTION=1` to print the OAuth URL and wait for the code to paste, without turning on TUI or opening the matching tab itself.
+/// - With `codex`: running `codex login`.
 pub fn start_login<F>(provider: Provider, session: u64, on_event: F) -> Result<LoginSession>
 where
     F: Fn(LoginEvent) + Send + Sync + 'static,
@@ -381,7 +381,7 @@ where
     )
 }
 
-/// Như [`start_login`] nhưng chỉ định chương trình và tuỳ chọn thời gian (dùng cho test).
+/// Like [`start_login`] but specify the program and time option (used for testing).
 pub fn start_login_with<F>(
     program: &Path,
     provider: Provider,
@@ -392,9 +392,9 @@ pub fn start_login_with<F>(
 where
     F: Fn(LoginEvent) + Send + Sync + 'static,
 {
-    // Mốc trạng thái đăng nhập lấy TRƯỚC khi khởi chạy CLI, để mốc không lỡ chứa một lần
-    // đăng nhập hay làm mới token xảy ra trong lúc CLI khởi động. Chặn tối đa
-    // `STATUS_PROBE_TIMEOUT`, nên bên gọi async cần chạy hàm này trên luồng blocking.
+    // Login status mark takes advantage of CLI startup, so that the mark does not
+    // contain a missed login or refresh token that occurs during CLI startup. `STATUS_PROBE_TIMEOUT`
+    // , so the async call needs to run this function on the blocking stream.
     let spec = login_spec(provider);
     let status_poll = match (spec.poll_claude_auth, opts.status_poll) {
         (true, Some(every)) => {
@@ -414,7 +414,7 @@ where
     let pair = pty_system
         .openpty(PtySize {
             rows: 30,
-            // Rất rộng để URL OAuth dài (vài trăm ký tự) không bị CLI ngắt dòng giữa chừng.
+            // Too wide for a long OAuth URL (a few hundred characters) not to be interrupted by the CLI.
             cols: 512,
             pixel_width: 0,
             pixel_height: 0,
@@ -430,7 +430,7 @@ where
         cmd.env(k, v);
     }
     cmd.env("TERM", "xterm-256color");
-    // Chạy ở thư mục home để CLI không hỏi "trust" một thư mục dự án ngẫu nhiên.
+    // Run in the home directory so that CLI doesn't ask "trust" a random project directory.
     if let Some(home) = dirs::home_dir() {
         cmd.cwd(home);
     }
@@ -439,7 +439,7 @@ where
         .slave
         .spawn_command(cmd)
         .with_context(|| format!("không khởi chạy được {}", program.display()))?;
-    // Đóng đầu slave ngay sau khi spawn để reader nhận EOF khi tiến trình con thoát.
+    // Close the slave head immediately after spawn so the reader receives the EOF as the child progresses.
     drop(pair.slave);
 
     let killer = child.clone_killer();
@@ -484,7 +484,7 @@ where
         shared: shared.clone(),
     };
 
-    // Reader báo "xong" bằng cách drop `tx`; waiter chờ `rx` tối đa ~500 ms.
+    // The reader notifies the "swing" by dropping `tx`; the waiter waits for `rx` maximum ~500 ms.
     let (tx, rx) = mpsc::channel::<()>();
     let started = Instant::now();
     let name = provider.app();
@@ -519,18 +519,18 @@ where
             .context("không tạo được luồng hỏi trạng thái đăng nhập")?;
     }
 
-    // Nếu có lỗi ở trên, `session_handle` bị drop và `cancel` dọn tiến trình.
+    // If there is an error above, `session_handle` is dropped and `cancel` clears the process.
     Ok(session_handle)
 }
 
-/// Gom byte thành chuỗi UTF-8, giữ lại phần đuôi chưa đủ byte cho lần đọc sau.
+/// The byte string into the UTF-8 string, retaining the tail that is not enough byte for subsequent reading.
 #[derive(Debug, Default)]
 pub struct Utf8Carry {
     pending: Vec<u8>,
 }
 
 impl Utf8Carry {
-    /// Nối `bytes` vào phần dư; byte sai thành U+FFFD, đuôi chưa đủ thì giữ lại.
+    /// The `bytes` path into the remainder; the byte is wrong to U+FFFD, the tail is not enough to keep.
     pub fn push(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
         let mut out = String::new();
@@ -552,7 +552,7 @@ impl Utf8Carry {
                             out.push('\u{FFFD}');
                             start += n;
                         }
-                        // Đuôi chưa đủ byte: giữ cho lần sau.
+                        // Not enough bytes: save it for next time.
                         None => break,
                     }
                 }
@@ -581,8 +581,8 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
         let text = utf8.push(&buf[..n]);
         let stripped = ansi.push(&text);
         if awaiting_initial_cursor && stripped.cursor_position_requested {
-            // portable-pty bật INHERIT_CURSOR. ConPTY chờ vị trí con trỏ trước khi
-            // khởi động CLI. Terminal mới của Strix bắt đầu ở hàng 1, cột 1.
+            // port-pty activates INHERIT_CURSOR. ConPTY waits for
+            // the pointer position before starting the CLI.
             let _ = sh.write_input("\x1b[1;1R");
             awaiting_initial_cursor = false;
         }
@@ -596,12 +596,12 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
             });
         }
 
-        // Cập nhật đuôi rồi lấy bản sao để quét ngoài khoá.
+        // Update the tail and get a copy to scan out.
         let tail = append_capped(&sh.tail, &clean);
         let outcome_tail = append_capped(&sh.outcome_tail, &clean);
         let since_input = append_capped(&sh.since_input, &clean);
 
-        // URL: liên kết OSC 8 (đầy đủ, đáng tin) rồi URL trong văn bản đã kết thúc.
+        // URL: link to OSC 8 (complete, credible) and the URL in the text is finished.
         let mut candidates = stripped.links;
         candidates.extend(extract_terminated_urls(&tail));
         for url in candidates {
@@ -622,17 +622,17 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
         let login_started =
             sh.url_seen.load(Ordering::SeqCst) || sh.user_interacted.load(Ordering::SeqCst);
 
-        // Kết quả thành công rõ ràng thì kết thúc luôn; chỉ khớp "logged in as" /
-        // "signed in as" trên phần output sau khi phiên đăng nhập đã bắt đầu.
+        // The obvious success result is always over; only match "logged in as"
+        // / "signed in as" on the output after the login session has started.
         if let Some(outcome) = detect_login_outcome_scoped(&tail, &outcome_tail, login_started) {
             match outcome {
                 LoginOutcome::Success => {
                     sh.finish_with_outcome(LoginOutcome::Success);
                     return;
                 }
-                // Lỗi khi CLI còn chạy: mở terminal để người dùng xem và thử lại hoặc huỷ.
-                // Chỉ xét lỗi trong lượt nhập hiện tại, để dòng lỗi cũ còn trong `tail` không
-                // phát lại `NeedsInput` ngay sau khi người dùng gửi lại mã.
+                // Error while the CLI is running: open the terminal for users to view and retry or disable.
+                // Just check the current input error, so that the old error line left in
+                // `tail` does not play back `NeedsInput` as soon as the user resends the code.
                 LoginOutcome::Error(_)
                     if matches!(
                         detect_login_outcome(&since_input),
@@ -647,15 +647,15 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
 
         let url_seen = sh.url_seen.load(Ordering::SeqCst);
 
-        // Các prompt dưới đây chỉ xét output của lượt nhập hiện tại (kể từ lần `send_input` gần nhất).
+        // The following prompt only considers the output of the current input (from the last `send_input`).
         let squashed_input = squash(&since_input);
 
-        // CLI yêu cầu dán mã xác thực từ trình duyệt: báo UI hiện ô nhập mã gọn, không mở terminal.
+        // CLI requires authentication from the browser: the UI notification is currently encrypted, not opening the terminal.
         if let Some(optional) = detect_code_prompt(&squashed_input) {
             sh.needs_code_once(optional);
         }
 
-        // Prompt mà Strix không tự trả lời: nhờ UI mở terminal.
+        // Prompt that Strix doesn't answer by itself: the UI opens the terminal.
         if !url_seen
             && !sh.needs_code_sent.load(Ordering::SeqCst)
             && INPUT_PROMPT_MARKERS
@@ -686,17 +686,17 @@ fn waiter_loop(
     reader_done: mpsc::Receiver<()>,
 ) {
     let status = child.wait();
-    // Tiến trình đã được thu dọn: bỏ killer để không kill nhầm PID được tái sử dụng.
+    // The process is cleared: remove the killer so that the wrong PID is not reused.
     drop(sh.killer.lock().ok().and_then(|mut g| g.take()));
-    // ConPTY chỉ báo EOF cho reader khi master bị đóng.
+    // ConPTY indicates EOF to the reader when the master is closed.
     sh.drop_master();
-    // Cho reader một chút thời gian đọc nốt output cuối (vd "Login successful").
+    // Give the reader some time to read the final output note (see "Login successful").
     let _ = reader_done.recv_timeout(Duration::from_millis(500));
 
     if sh.is_done() || sh.cancelled.load(Ordering::SeqCst) {
         return;
     }
-    // Dấu hiệu thành công thắng mã thoát khác 0.
+    // Success score wins another zero.
     let tail = sh.tail_snapshot();
     if let Some(outcome) = detect_login_outcome(&tail) {
         sh.finish_with_outcome(outcome);
@@ -721,13 +721,13 @@ fn watchdog_loop(sh: &Arc<Shared>, opts: LoginOptions, started: Instant) {
         }
         let elapsed = started.elapsed();
         if elapsed > opts.timeout {
-            // Phát Done trước khi kill để waiter không báo "CLI thoát với mã".
+            // Shoot Done before kill so the waiter doesn't report "CLI escapes with code".
             sh.finish(false, Some("Quá thời gian chờ đăng nhập.".into()));
             sh.kill_child();
             sh.drop_master_async();
             return;
         }
-        // Provider nào im lặng là bình thường thì `open_terminal_when_silent = false`.
+        // A silent provider is normally `open_terminal_when_silent = false`.
         if sh.spec.open_terminal_when_silent
             && elapsed >= opts.needs_input_after
             && !sh.url_seen.load(Ordering::SeqCst)
@@ -739,8 +739,8 @@ fn watchdog_loop(sh: &Arc<Shared>, opts: LoginOptions, started: Instant) {
     }
 }
 
-/// Hỏi `claude auth status --json` theo chu kỳ. `baseline` lấy trước khi chạy CLI; với
-/// Reconnect thì so với lần đọc đầu tiên sau khi luồng đăng nhập bắt đầu (xem [`is_new_login`]).
+/// Ask `claude auth status --json` by cycle. `baseline` takes before running CLI; with
+/// Reconnect is compared to the first reading after the login stream starts (see [`is_new_login`]).
 fn status_loop(
     sh: &Arc<Shared>,
     program: &Path,
@@ -762,15 +762,15 @@ fn status_loop(
         }
         let login_started =
             sh.url_seen.load(Ordering::SeqCst) || sh.user_interacted.load(Ordering::SeqCst);
-        // Từ chưa đăng nhập sang đã đăng nhập: chắc chắn là lần đăng nhập mới.
+        // From not logged in to logged in: it's definitely a new log in.
         if !baseline.logged_in && now.logged_in {
             sh.finish_with_outcome(LoginOutcome::Success);
             return;
         }
-        // Reconnect khi đang có phiên: CLI vừa khởi động có thể tự làm mới token và đổi
-        // `loginExpiresAt` mà người dùng chưa đăng nhập lại. Vì vậy mốc so sánh được cập nhật
-        // cho tới lần đọc đầu tiên SAU KHI luồng đăng nhập bắt đầu (thấy URL, người dùng
-        // nhập); đăng nhập qua trình duyệt không thể xong trong một chu kỳ.
+        // Reconnect while in session: CLI that has just started can automatically renew the token
+        // and exchange the `loginExpiresAt` that the user has not logged in again. So the
+        // comparison mark is updated until the first reading of the SAU KHI log-in stream
+        // starts (see URL, user log); the browser log-in cannot be completed in a cycle.
         if !started_seen {
             reference = now;
             started_seen = login_started;
@@ -783,13 +783,13 @@ fn status_loop(
     }
 }
 
-/// Trạng thái `now` cho thấy vừa có một lần đăng nhập mới so với `reference`: đã đăng nhập
-/// mà `reference` thì chưa, hoặc hạn phiên `loginExpiresAt` đổi.
+/// `now` status indicates that there is only one new login compared to `reference`: logged in
+/// `reference` is not yet available, or `loginExpiresAt`'s deadline has changed.
 pub fn is_new_login(reference: &crate::agents::AuthStatus, now: &crate::agents::AuthStatus) -> bool {
     now.logged_in && (!reference.logged_in || now.expires_at != reference.expires_at)
 }
 
-/// Ngủ `d` theo từng nhịp ngắn; trả về `false` nếu phiên kết thúc trong lúc đó.
+/// Sleep the `d` in each short beat; return the `false` if the session ends during that time.
 fn sleep_unless_done(sh: &Shared, d: Duration) -> bool {
     let until = Instant::now() + d;
     while Instant::now() < until {
@@ -809,28 +809,28 @@ fn last_nonempty_line(s: &str) -> Option<String> {
         .map(|l| l.chars().take(240).collect())
 }
 
-/// Kết quả một lần `AnsiStripper::push`.
+/// The result is `AnsiStripper::push`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Stripped {
-    /// Văn bản đã bóc mã điều khiển.
+    /// The text has the control code.
     pub text: String,
-    /// URI (không rỗng) của các liên kết OSC 8 hoàn chỉnh trong lần push này.
+    /// The URI (empty) of the OSC 8 links is complete during this push.
     pub links: Vec<String>,
-    /// Terminal nhận được truy vấn vị trí con trỏ (CSI 6 n).
+    /// The terminal receives a pointer location query (CSI 6n).
     pub cursor_position_requested: bool,
 }
 
-/// Bóc mã ANSI (CSI, OSC, ESC...) và chuẩn hoá xuống dòng, giữ trạng thái giữa các lần
-/// `push` để chuỗi escape bị cắt ngang chunk vẫn được xử lý đúng.
+/// The ANSI (CSI, OSC, ESC...) and standardize down the line, keeping the state between times
+/// `push` so that the escape chain is cut to pieces and still handled properly.
 #[derive(Debug, Default)]
 pub struct AnsiStripper {
-    /// Chuỗi escape dang dở ở cuối lần push trước (bắt đầu bằng ESC).
+    /// The escape chain curves at the end of the previous push (starting with ESC).
     pending: String,
-    /// Vừa gặp `\r`: bỏ `\n` ngay sau để `\r\n` chỉ thành một xuống dòng.
+    /// Just met `\r`: drop `\n` immediately after to `\r\n` only one down the line.
     skip_lf: bool,
 }
 
-/// Ngưỡng bỏ một chuỗi escape không bao giờ kết thúc.
+/// Forcibly abandoning a chain of escapes never ends.
 const MAX_PENDING_ESCAPE: usize = 16 * 1024;
 
 impl AnsiStripper {
@@ -856,8 +856,8 @@ impl AnsiStripper {
                     Escape::Done { end, link } => {
                         let seq = &raw[i..end];
                         out.cursor_position_requested |= seq == "\x1b[6n";
-                        // ConPTY vẽ khoảng trắng bằng CSI n C (dời con trỏ sang phải): giữ thành
-                        // dấu cách để chữ không dính liền.
+                        // ConPTY uses CSI n C to move the cursor right. Preserve that spacing
+                        // so the output does not join adjacent words.
                         if let Some(n) = cursor_forward_cols(seq) {
                             out.text.extend(std::iter::repeat_n(' ', n));
                             self.skip_lf = false;
@@ -894,8 +894,8 @@ impl AnsiStripper {
     }
 }
 
-/// Số cột của lệnh dời con trỏ sang phải (`ESC [ n C`, mặc định 1), giới hạn để chuỗi
-/// escape lạ không sinh quá nhiều dấu cách. `None` nếu không phải lệnh này.
+/// The number of columns of the right pointer shift command (`ESC [ n C`, default 1), limited to the string
+/// Strange escape doesn't give you too many clues. `None` If it wasn't for this order.
 fn cursor_forward_cols(seq: &str) -> Option<usize> {
     let params = seq.strip_prefix("\x1b[")?.strip_suffix('C')?;
     if params.is_empty() {
@@ -908,13 +908,13 @@ fn cursor_forward_cols(seq: &str) -> Option<usize> {
 }
 
 enum Escape {
-    /// Chưa đủ dữ liệu: chờ lần push sau.
+    /// Not enough data: wait for the next push.
     Incomplete,
-    /// Escape hoàn chỉnh kết thúc tại `end`; `link` là URI OSC 8 nếu có.
+    /// Complete escape ends at `end`; `link` is URI OSC 8 if any.
     Done { end: usize, link: Option<String> },
 }
 
-/// Phân tích một chuỗi escape bắt đầu tại `start` (`raw[start] == ESC`).
+/// Analysis of an escape chain that begins at `start` (`raw[start] == ESC`).
 fn parse_escape(raw: &str, start: usize) -> Escape {
     let bytes = raw.as_bytes();
     let Some(&kind) = bytes.get(start + 1) else {
@@ -930,7 +930,7 @@ fn parse_escape(raw: &str, start: usize) -> Escape {
             },
             None => Escape::Incomplete,
         },
-        // OSC: ESC ] ... (BEL hoặc ST = ESC \)
+        // OSC: ESC] ... (BEL or ST is ESC \)
         b']' => {
             let mut j = body;
             while j < bytes.len() {
@@ -944,7 +944,7 @@ fn parse_escape(raw: &str, start: usize) -> Escape {
             }
             Escape::Incomplete
         }
-        // DCS / SOS / PM / APC: kết thúc bằng ST (ESC \)
+        // DCS / SOS / PM / APC: ending with ST (ESC \)
         b'P' | b'X' | b'^' | b'_' => {
             let mut j = body;
             while j < bytes.len() {
@@ -958,22 +958,22 @@ fn parse_escape(raw: &str, start: usize) -> Escape {
             }
             Escape::Incomplete
         }
-        // Chọn bảng ký tự và tương tự: ESC ( B ... (3 byte).
+        // Select the character tables and similar: ESC (B... (3 bytes).
         b'(' | b')' | b'*' | b'+' | b'#' => {
             if body < bytes.len() {
-                // Byte thứ ba thường là ASCII; nếu không thì chỉ bỏ ESC + byte đầu.
+                // The third byte is usually ASCII; otherwise just drop the first ESC + byte.
                 let end = if bytes[body] < 0x80 { body + 1 } else { body };
                 Escape::Done { end, link: None }
             } else {
                 Escape::Incomplete
             }
         }
-        // Ký tự không phải ASCII: chỉ bỏ ESC để không cắt giữa ký tự UTF-8.
+        // Auto is not ASCII: just remove the ESC so as not to cut between the UTF-8 characters.
         b if b >= 0x80 => Escape::Done {
             end: start + 1,
             link: None,
         },
-        // Chuỗi ESC 2 byte khác.
+        // Another two-byte ESC chain.
         _ => Escape::Done {
             end: body,
             link: None,
@@ -981,7 +981,7 @@ fn parse_escape(raw: &str, start: usize) -> Escape {
     }
 }
 
-/// Nội dung OSC `content`; nếu là OSC 8 (`8;params;URI`) thì lấy URI không rỗng.
+/// OSC `content` content; if it is OSC 8 (`8;params;URI`) take the URI without empty.
 fn osc_done(content: &str, end: usize) -> Escape {
     let link = content
         .strip_prefix("8;")
@@ -992,13 +992,13 @@ fn osc_done(content: &str, end: usize) -> Escape {
     Escape::Done { end, link }
 }
 
-/// Loại bỏ mã điều khiển ANSI (CSI, OSC, ESC) và chuẩn hoá xuống dòng.
+/// Remove the ANSI control code (CSI, OSC, ESC) and standardize it downstream.
 pub fn strip_ansi(raw: &str) -> String {
     AnsiStripper::default().push(raw).text
 }
 
-/// Các URL trong văn bản đã "kết thúc" (có khoảng trắng theo sau). Token cuối cùng
-/// mà không có khoảng trắng phía sau bị bỏ vì có thể mới nhận được một nửa.
+/// The URLs in the text are "finished" (with a white space following).
+/// No white space left behind because you could get half.
 fn terminated_tokens(text: &str) -> impl Iterator<Item = &str> {
     let complete = match text.rfind(char::is_whitespace) {
         Some(p) => &text[..p],
@@ -1022,15 +1022,15 @@ fn extract_terminated_urls(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Trích xuất URL OAuth cuối cùng, đã kết thúc, trong văn bản (URL nằm sát cuối văn bản
-/// mà không có khoảng trắng theo sau không được trả về).
+/// Extract the last OAuth URL, completed, in the text (URL is located near the end of the text
+/// without any blank spaces after which it cannot be returned).
 pub fn extract_oauth_url(text: &str) -> Option<String> {
     extract_terminated_urls(text)
         .into_iter()
         .rfind(|u| is_oauth_url(u))
 }
 
-/// Host (đúng hoặc subdomain) của các dịch vụ đăng nhập đã biết.
+/// Host (real or subdomain) of known login services.
 const OAUTH_HOSTS: &[&str] = &[
     "auth.openai.com",
     "claude.ai",
@@ -1041,7 +1041,7 @@ const OAUTH_HOSTS: &[&str] = &[
 ];
 
 fn is_oauth_url(url: &str) -> bool {
-    // Chỉ https.
+    // It's just https.
     let Some(rest) = url
         .get(..8)
         .filter(|p| p.eq_ignore_ascii_case("https://"))
@@ -1080,7 +1080,7 @@ fn is_oauth_url(url: &str) -> bool {
         return true;
     }
 
-    // Host bất kỳ: tham số OAuth điển hình.
+    // Any host: typical OAuth parameter.
     let has_key = |name: &str| {
         query.split('&').any(|kv| {
             let key = kv.split('=').next().unwrap_or("");
@@ -1096,7 +1096,7 @@ pub enum LoginOutcome {
     Error(String),
 }
 
-/// Phát hiện dấu hiệu đăng nhập thành công hoặc thất bại rõ ràng từ output CLI.
+/// Detect clear signals of successful or failed logins from the CLI output.
 pub fn detect_login_outcome(text: &str) -> Option<LoginOutcome> {
     detect_login_outcome_scoped(text, text, true)
 }
@@ -1223,7 +1223,7 @@ mod tests {
     fn utf8_carry_replaces_invalid_bytes() {
         let mut c = Utf8Carry::default();
         assert_eq!(c.push(b"a\xFFb"), "a\u{FFFD}b");
-        // Đuôi dở dang giữ lại, không thành U+FFFD.
+        // The curse of holding back, not U+FFFD.
         assert_eq!(c.push(&[0xE2, 0x9C]), "");
         assert_eq!(c.push(&[0x93]), "✓");
     }
@@ -1297,22 +1297,22 @@ mod tests {
         );
         assert_eq!(detect("paste code here:"), Some(false));
         assert_eq!(detect("waiting for browser..."), None);
-        // Output ConPTY dính chữ vẫn nhận ra.
+        // The ConPTY sticky output is still recognizable.
         assert_eq!(detect("Pastecodehereifprompted>"), Some(true));
     }
 
     #[test]
     fn cursor_forward_becomes_spaces() {
         assert_eq!(strip_ansi("Do\x1b[1Cyou\x1b[Ctrust\x1b[3Cit"), "Do you trust   it");
-        // Tham số lạ (không phải số) không sinh dấu cách.
+        // Searching for odd numbers (not numbers) does not produce traces.
         assert_eq!(strip_ansi("a\x1b[?1Cb"), "ab");
-        // Giới hạn số dấu cách.
+        // Limit the number of markings.
         assert_eq!(strip_ansi("\x1b[99999C").len(), 256);
     }
 
     #[test]
     fn input_prompt_markers_match_glued_conpty_output() {
-        // Hộp thoại tin cậy thư mục của Claude TUI (output ConPTY thật, dính chữ).
+        // This is the Claude TUI trusted voice box.
         let glued = squash(
             "Accessingworkspace:C:\\Users\\userQuicksafetycheck:Isthisaprojectyoucreated\
              oroneyoutrust?❯No,exitYes,Itrustthisfolderentertoconfirm·esctocancel",

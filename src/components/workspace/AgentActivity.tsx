@@ -25,11 +25,11 @@ function duration(seconds: number): string {
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-/** Đồng hồ riêng một component để mỗi giây chỉ vẽ lại con số, không vẽ lại cả thẻ hay khung chat. */
+/** The clock separates a component so that every second it only draws the numbers, not the cards or the chat frames. */
 function Elapsed({ since }: { since: number }) {
   const [now, setNow] = useState(nowSeconds);
   useEffect(() => {
-    // Nhịp 500 ms để con số không nhảy cóc khi timer trễ; giá trị không đổi thì React không vẽ lại.
+    // 500 ms so that the number does not jump when the timer is late; the value remains unchanged if the React does not draw again.
     const t = window.setInterval(() => setNow(nowSeconds()), 500);
     return () => window.clearInterval(t);
   }, []);
@@ -37,8 +37,8 @@ function Elapsed({ since }: { since: number }) {
 }
 
 /**
- * Tiến độ một lượt của agent do Strix mở: thẻ danh sách bước (nếu có), dưới là dòng công cụ đang
- * chạy; bấm dòng đó để xem các việc vừa làm. Hub chưa gửi `activity` thì chỉ còn "is working…".
+ * One-turn progress of the agent opened by the Strix: step list tag (if any), below the tool line is
+ * The Hub hasn't sent `activity`, and all it has to do is "is working"...
  */
 export default function AgentActivity({ member }: { member: Member }) {
   const [open, setOpen] = useState(false);
@@ -49,7 +49,7 @@ export default function AgentActivity({ member }: { member: Member }) {
   const recent = activity?.recent ?? [];
   const last = recent[recent.length - 1];
 
-  // Danh sách xếp cũ trước: mở ra thì đứng ở việc mới nhất, đang cuộn lên đọc thì để yên.
+  // The old list comes first: open it up, stand at the latest, roll up and read it down.
   useLayoutEffect(() => {
     const el = recentList.current;
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
@@ -65,7 +65,7 @@ export default function AgentActivity({ member }: { member: Member }) {
 
   return (
     <div className="act">
-      {/* Vùng thông báo chỉ chứa chữ cố định; đồng hồ nằm ngoài để trình đọc màn hình không đọc mỗi giây. */}
+      {/* The notification area contains only fixed words; the clock is outside so that the screen reader does not read every second. */}
       <span className="sr" role="status">{name} is working…</span>
       {steps.length > 0 && (
         <div className="act-card" role="group" aria-label={`${name} progress`}>
@@ -92,7 +92,7 @@ export default function AgentActivity({ member }: { member: Member }) {
         ) : (
           <span className="act-tool">Thinking…</span>
         )}
-        {/* key: đổi công cụ thì đồng hồ dựng lại, không dùng lại mốc "bây giờ" cũ. */}
+        {/* key: change the tool and rebuild the clock, without reusing the old "now" mark. */}
         <Elapsed key={current ? current.started_at : "think"} since={current?.started_at ?? activity.started_at} />
         <span className="act-chevron">{Icon.chevronDown(14)}</span>
       </button>

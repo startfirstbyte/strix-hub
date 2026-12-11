@@ -7,12 +7,12 @@ import "@fontsource/jetbrains-mono/400.css";
 import "./styles.css";
 import App from "./App";
 
-// Chụm hai ngón trên touchpad đến dưới dạng wheel + Ctrl. Chặn ở mọi nơi để cả giao diện không bị
-// phóng to; canvas tự xử lý sự kiện này để zoom artboard.
+// The two fingers on the touchpad come in the form of a wheel + Ctrl. Block
+// everywhere so that the interface is not magnified; the canvas handles this event itself to zoom artboard.
 window.addEventListener("wheel", (e) => { if (e.ctrlKey || e.metaKey) e.preventDefault(); }, { passive: false });
 
-// Thả file ra ngoài khung chat: mặc định webview mở file đó thay cho giao diện, nên chặn lại.
-// Khung chat đã tự `preventDefault` thì để yên.
+// Release the file outside the chat frame: by default webview opens that file instead of the interface, so it should be blocked.
+// The chat room has `preventDefault` on its own.
 window.addEventListener("dragover", (e) => {
   if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
   e.preventDefault();

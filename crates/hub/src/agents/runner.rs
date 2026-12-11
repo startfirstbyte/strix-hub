@@ -1,4 +1,4 @@
-//! Tìm lệnh `claude`, cấu hình MCP gốc và giải thích lỗi đăng nhập.
+//! Resolve the `claude` executable, configure MCP, and explain sign-in errors.
 
 use std::path::{Path, PathBuf};
 
@@ -7,15 +7,15 @@ use serde_json::json;
 
 pub use crate::storage::maintenance::cleanup_loop;
 
-/// Lệnh người dùng chỉ định qua biến môi trường, nếu có.
+/// The user command specifies through the environment variable, if any.
 fn claude_override(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     var("STRIX_CLAUDE_CMD")
         .or_else(|| var("STRIX_SECRETARY_CMD"))
         .map(PathBuf::from)
 }
 
-/// Tìm lệnh `claude`: biến `STRIX_CLAUDE_CMD` (tên cũ `STRIX_SECRETARY_CMD` vẫn nhận),
-/// rồi PATH, rồi `~/.local/bin`.
+/// Find the `claude` command: the `STRIX_CLAUDE_CMD` variable (the former `STRIX_SECRETARY_CMD` name is still received),
+/// Then the path, then the path. `~/.local/bin`.
 pub fn find_claude() -> Option<PathBuf> {
     if let Some(p) = claude_override(|name| std::env::var_os(name)) {
         return Some(p);
@@ -36,7 +36,7 @@ pub fn find_claude() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Ghi cấu hình MCP gốc cho agent Claude (có token, nằm trong thư mục dữ liệu của người dùng).
+/// Configure the original MCP for agent Claude (with a token, located in the user's data folder).
 pub fn write_mcp_config(path: &Path, port: u16, token: &str) -> Result<()> {
     let cfg = json!({"mcpServers": {"strix": {
         "type": "http",
@@ -47,7 +47,7 @@ pub fn write_mcp_config(path: &Path, port: u16, token: &str) -> Result<()> {
     Ok(())
 }
 
-/// Lỗi đăng nhập của Claude Code kèm cách sửa, vì người dùng chỉ thấy dòng này.
+/// The Claude Code login error is corrected, as the user only sees this line.
 pub(crate) fn explain(msg: &str) -> String {
     let lower = msg.to_lowercase();
     if lower.contains("authenticate")

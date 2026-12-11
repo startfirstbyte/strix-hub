@@ -1,5 +1,5 @@
-//! Lượt kết thúc (quá giờ hay thành công) phải tắt cả cây tiến trình, kể cả khi
-//! lệnh được mở qua shim `.cmd` rồi mở tiếp tiến trình khác.
+//! The finish (time or success) must turn off the entire process tree, even if the
+//! The command is opened through the `.cmd` shim and then the rest of the process is started.
 #![cfg(windows)]
 
 use std::{
@@ -10,7 +10,7 @@ use std::{
 
 use strix::proctree;
 
-/// Chạy một lượt bằng `claude.cmd` có thân `body`, như vòng agent làm.
+/// Run a turn with a `claude.cmd` with a `body` body, like the agent round does.
 async fn run_turn(dir: &Path, body: &str, timeout: Duration) -> proctree::Finished {
     let program = dir.join("claude.cmd");
     std::fs::write(&program, format!("@echo off\r\n{body}")).unwrap();
@@ -28,7 +28,7 @@ async fn timed_out_turn_kills_grandchildren() {
     let dir = tempfile::tempdir().unwrap();
     let started = dir.path().join("started");
     let survived = dir.path().join("survived");
-    // `grandchild.cmd` báo đã chạy, chờ khoảng 10 giây rồi ghi dấu nếu còn sống.
+    // The running `grandchild.cmd` waits about 10 seconds and writes a marker if still alive.
     std::fs::write(
         dir.path().join("grandchild.cmd"),
         "@echo off\r\necho x> \"%~dp0started\"\r\nping -n 11 127.0.0.1 >nul\r\necho x> \"%~dp0survived\"\r\n",
@@ -54,14 +54,14 @@ async fn timed_out_turn_kills_grandchildren() {
 async fn successful_turn_does_not_wait_for_a_grandchild_holding_the_pipe() {
     let dir = tempfile::tempdir().unwrap();
     let alive = dir.path().join("alive");
-    // Tiến trình cháu sống khoảng 2 phút, giữ stdout của lượt (kế thừa) và giữ file
-    // `alive` đang mở nên chưa xoá được file khi nó còn sống.
+    // The process takes about two minutes, keeps the stdout of the turn (inheritance) and
+    // keeps the `alive` file open so it hasn't been deleted while it's alive.
     std::fs::write(
         dir.path().join("grandchild.cmd"),
         "@echo off\r\nping -n 120 127.0.0.1 > \"%~dp0alive\"\r\n",
     )
     .unwrap();
-    // Lệnh chính chờ tiến trình cháu chạy rồi thoát thành công.
+    // Commander, wait for your progress. Run and get out.
     let begun = Instant::now();
     let done = run_turn(
         dir.path(),
@@ -75,7 +75,7 @@ async fn successful_turn_does_not_wait_for_a_grandchild_holding_the_pipe() {
         "{:?}",
         begun.elapsed()
     );
-    // Windows tắt tiến trình không đồng bộ: thử xoá trong vài giây.
+    // Windows disables the non-sync process: try deleting it in a few seconds.
     let mut removed = std::fs::remove_file(&alive);
     for _ in 0..100 {
         if removed.is_ok() {

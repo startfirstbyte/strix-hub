@@ -1,5 +1,5 @@
-//! API quản lý cho người dùng (giao diện Tauri sẽ gọi qua lệnh nội bộ; tạm thời
-//! dùng qua HTTP và lệnh `strix` trong terminal).
+//! Management API for the desktop app and the `strix` CLI.
+//! The Hub serves it over HTTP.
 
 use std::sync::{
     Arc, LazyLock, Mutex,
@@ -129,7 +129,7 @@ async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult 
         "room": h.room_info(&code)?,
         "members": h.members(&code)?,
         "handoffs": h.handoffs(&code)?,
-        // null = đủ RAM; có giá trị là Strix đang tạm dừng mở lượt mới.
+        // null = enough RAM; the value is that Strix is pausing to open the new turn.
         "memory_pause": h.memory_pause(),
     })))
 }
@@ -156,7 +156,7 @@ struct Say {
     attachment_ids: Vec<i64>,
 }
 
-/// Ô nhắn của người dùng: đăng tin vào phòng (kèm file đính kèm nếu có).
+/// User's message board: post messages to the room (file attached if available).
 async fn say(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<Say>) -> ApiResult {
     let id = h.post_user_with_attachments(&code, &s.text, &s.attachment_ids)?;
     Ok(Json(json!({"id": id})))
@@ -164,7 +164,7 @@ async fn say(State(h): State<Arc<Hub>>, Path(code): Path<String>, Json(s): Json<
 
 #[derive(Deserialize)]
 struct Writer {
-    /// null = ai cũng được ghi file
+    /// null = everyone is filed
     member_id: Option<i64>,
 }
 
@@ -193,7 +193,7 @@ async fn set_pinned(
 
 #[derive(Deserialize)]
 struct Role {
-    /// Tên vai; bỏ trống = Chỉ quan sát
+    /// role name; empty = Just observe
     role: Option<String>,
 }
 
@@ -220,16 +220,16 @@ async fn decide_handoff(
     Ok(Json(json!({"ok": true})))
 }
 
-/// Các yêu cầu cấp quyền của agent trong phòng (đang chờ và đã quyết định).
+/// Requests for authorization by the agent in the room (waiting and decided).
 async fn permissions(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
     Ok(Json(json!(h.permission_requests(&code)?)))
 }
 
 #[derive(Deserialize)]
 struct PermissionDecision {
-    /// once, always, always_role hoặc deny
+    /// Once, always, always_role or deny
     decision: String,
-    /// Quy tắc người dùng đã sửa; bỏ trống = dùng quy tắc đề xuất
+    /// User rule corrected; empty = use the proposed rule
     rule: Option<String>,
     note: Option<String>,
 }
@@ -243,12 +243,12 @@ async fn decide_permission(
     Ok(Json(json!({})))
 }
 
-/// Quy tắc "luôn cho phép" còn hiệu lực của dự án.
+/// The "always allow" rule is still in effect.
 async fn permission_rules(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!(h.permission_rules(id)?)))
 }
 
-/// Thu hồi một quy tắc; quy tắc Strix đã ghi vào cấu hình Antigravity thì gỡ khỏi file đó.
+/// Retrieve a rule; the Strix rule entered into the Antigravity configuration and remove it from that file.
 async fn revoke_permission_rule(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     let r = h.revoke_rule(id)?;
     if r.provider == "antigravity" && !r.preexisting && r.written {
@@ -267,7 +267,7 @@ async fn remove_member(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiRes
     Ok(Json(json!({"ok": true})))
 }
 
-/// Mở lại phiên cũ của agent Strix mở: chạy tiếp phiên.
+/// Reopening the old version of Agent Strix is open.
 async fn resume_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     h.resume_agent(id)?;
     Ok(Json(json!({"ok": true})))
@@ -277,7 +277,7 @@ async fn env(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
     Ok(Json(h.environment(&code)?))
 }
 
-/// Đọc lại git và PR ngay (nút làm mới).
+/// Re-read git and PR right now.
 async fn refresh_env(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
     let warning = crate::watch::refresh_room(&h, &crate::watch::Tools::find(), &code).await?;
     let mut env = h.environment(&code)?;
@@ -287,7 +287,7 @@ async fn refresh_env(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> Api
 
 #[derive(Deserialize)]
 struct LinkPr {
-    /// Số PR (repo của phòng) hoặc link PR GitHub
+    /// PR number or GitHub PR link
     pr: String,
 }
 
@@ -322,7 +322,7 @@ async fn upload_file(
     Ok(Json(json!(view)))
 }
 
-/// Bỏ một file người dùng đã tải lên nhưng chưa gửi.
+/// Leave a file that the user uploaded but did not send.
 async fn delete_file(
     State(h): State<Arc<Hub>>,
     Path((code, id)): Path<(String, i64)>,
@@ -331,11 +331,11 @@ async fn delete_file(
     Ok(Json(json!({"ok": true})))
 }
 
-/// Header cho nội dung do agent viết: không cho chạy cùng origin, không đoán loại.
+/// Header for content written by agent: not to run with origin, not to guess type.
 pub const SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:";
 
-/// Header chỉ nhận ASCII (tên có dấu làm cả phản hồi thành lỗi 500): `filename` thay ký tự
-/// lạ bằng `_`, `filename*` (RFC 6266) giữ tên thật dạng UTF-8 mã phần trăm.
+/// Header only accepts ASCII (marked names that both respond to error 500): `filename` instead of characters
+/// Unlike `_`, `filename*` (RFC 6266) holds the actual name as a UTF-8 code percentage.
 fn content_disposition(name: &str) -> String {
     let ascii: String = name
         .chars()
@@ -402,7 +402,7 @@ struct CanvasComment {
     file: String,
     selector: Option<String>,
     text: String,
-    /// Vai nhận comment; mặc định Designer
+    /// Comment receiving role; default Designer
     role: Option<String>,
 }
 
@@ -464,9 +464,9 @@ async fn launch_agent(
     Ok(Json(json!({"id": id})))
 }
 
-/// Kết quả `/providers` được giữ chừng này: mở màn Connections hay thêm agent không chạy lại
-/// `claude --version`, `agy --version`, `agy models` mỗi lần. Mỗi lần chạy `agy` có thể làm nó
-/// tự mở tiến trình cập nhật nền, và tiến trình đó tạo cửa sổ nháy trên Windows.
+/// The `/providers` result is kept as follows: Open Connections or add an agent that doesn't run again
+/// `claude --version`, `agy --version`, `agy models` Every time. Every time. `agy` You can do it.
+/// It opens the background update process itself, and that process creates a pop-up window on Windows.
 const PROVIDERS_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 struct CachedEntry {
@@ -478,7 +478,7 @@ struct CachedEntry {
 struct InFlightEntry {
     id: u64,
     path: Option<String>,
-    /// Flight này do yêu cầu `Supersede` mở.
+    /// This flight is due to `Supersede`'s request to open.
     supersede: bool,
     rx: tokio::sync::watch::Receiver<Option<crate::agents::CliInfo>>,
 }
@@ -493,14 +493,14 @@ struct ProviderSlot {
 enum ProviderRefresh {
     Cached,
     Refresh,
-    /// Probe mới, không chờ probe đang chạy: probe đó có thể đã đọc trạng thái trước khi đăng
-    /// nhập xong. Kết quả của probe cũ không ghi đè cache. Hai yêu cầu `Supersede` sát nhau
-    /// thì dùng chung một probe.
+    /// The new probe, not waiting for the probe to run: the probe may have read the status before posting.
+    /// The results of the old probe didn't override the cache. `Supersede` close together.
+    /// We'll use a probe together.
     Supersede,
 }
 
-/// Dọn `in_flight` nếu task thăm dò bị hủy hoặc panic trước khi hoàn tất,
-/// tránh làm mọi request tiếp theo bị kẹt hoặc chờ nhầm kênh đã đóng.
+/// Clear `in_flight` if the survey task is cancelled or panics before completion,
+/// Avoid making any further requests stuck or waiting for the wrong channel to close.
 struct InFlightGuard {
     slot: Arc<Mutex<ProviderSlot>>,
     id: u64,
@@ -605,7 +605,7 @@ impl ProviderCache {
         loop {
             let path = find_path(p);
 
-            // 1. Khi không ép làm mới và tìm thấy CLI, kiểm tra cache cùng `path` còn hạn.
+            // 1. When not pressing refresh and finding CLI, cache checking with `path` is limited.
             if refresh == ProviderRefresh::Cached && let Some(ref current_path) = path {
                 let hit = {
                     let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -616,8 +616,8 @@ impl ProviderCache {
                         .map(|c| c.info.clone())
                 };
                 if let Some(mut info) = hit {
-                    // Trạng thái đăng nhập không lấy từ cache: người dùng có thể vừa đăng nhập/
-                    // đăng xuất ngoài app. Chỉ đọc lại với provider đọc được nhẹ, không chạy lại `agy` (tránh cửa sổ nháy).
+                    // Cache-free login status: users can both log in/log out of the app.
+                    // Read-only with the light-readable provider, do not run back `agy` (avoid flash windows).
                     if p.reads_auth_on_cache_hit() {
                         let auth = check_auth(std::path::PathBuf::from(current_path)).await;
                         info.logged_in = auth.as_ref().map(|a| a.logged_in);
@@ -627,7 +627,7 @@ impl ProviderCache {
                 }
             }
 
-            // 2. Ghép các yêu cầu cùng `path`, trừ lần kiểm tra cần bắt đầu sau khi đăng nhập.
+            // 2. Complete the requirements with `path`, except when the check must start after registration.
             enum Action {
                 Wait(tokio::sync::watch::Receiver<Option<crate::agents::CliInfo>>),
                 Lead {
@@ -638,8 +638,8 @@ impl ProviderCache {
 
             let action = {
                 let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-                // Supersede chỉ chờ một flight Supersede khác cùng path (hai yêu cầu sát nhau
-                // cùng đến sau đăng nhập); flight thường có thể đã đọc trạng thái cũ.
+                // Supersede only waits for another Supersede flight with the same path (the two requests to
+                // approach each other after logging in); the flight usually may have read the old state.
                 let joinable = guard.in_flight.as_ref().filter(|f| {
                     f.path == path && (refresh != ProviderRefresh::Supersede || f.supersede)
                 });
@@ -666,7 +666,7 @@ impl ProviderCache {
                     if let Some(info) = wait_in_flight(&mut rx).await {
                         return info;
                     }
-                    // Lượt dẫn đầu bị panic hoặc hủy trước khi gửi kết quả: quay lại vòng lặp.
+                    // The lead slider is panicked or canceled before the result is sent: return to the loop.
                     continue;
                 }
                 Action::Lead { flight_id, tx } => {
@@ -739,12 +739,12 @@ impl ProviderCache {
 
 #[derive(Deserialize)]
 struct ProvidersQuery {
-    /// `1` bỏ cache và chạy lại các lệnh (nút làm mới).
+    /// `1` deletes the cache and re-rounds the commands.
     #[serde(default)]
     refresh: u8,
 }
 
-/// CLI của Claude, Antigravity và Codex trên máy: đường dẫn, phiên bản, model gợi ý.
+/// Claude's CLI, Antigravity and Codex on the machine: tracks, versions, suggested models.
 async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
     use crate::agents::Provider;
     let refresh = if q.refresh != 0 {
@@ -760,8 +760,8 @@ async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
     Ok(Json(json!([c, a, x])))
 }
 
-/// Probe lại đúng một provider (`claude`/`antigravity`/`codex`). UI gọi sau khi một phiên đăng
-/// nhập kết thúc, để không phải chạy lại cả ba CLI.
+/// Probe is back to a provider (`claude`/`antigravity`/`codex`).
+/// end-insert, so you don't have to run all three CLIs again.
 async fn refresh_provider(Path(provider): Path<String>) -> ApiResult {
     let p = crate::agents::Provider::parse(&provider)?;
     let info = PROVIDERS_CACHE
@@ -915,7 +915,7 @@ mod tests {
         let code = room.code.clone();
         let (uploaded, msgs): (serde_json::Value, serde_json::Value) =
             tokio::task::spawn_blocking(move || {
-                // Lớn hơn giới hạn body mặc định 2 MB của axum.
+                // Greater than the default body limit of 2 MB of axum.
                 let b64 = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 3 * 1024 * 1024]);
                 let up: serde_json::Value = ureq::post(&format!("http://{addr}/rooms/{code}/files"))
                     .send_json(json!({ "name": "image", "mime": "image/png", "data_base64": b64 }))
@@ -1072,7 +1072,7 @@ mod tests {
         assert_eq!(claude_probes.load(Ordering::SeqCst), 1);
         assert_eq!(agy_probes.load(Ordering::SeqCst), 1);
 
-        // Lần gọi thứ 2: Claude hit cache, Antigravity chưa cài vẫn thăm dò lại.
+        // Second call: Claude hit the cache, Antigravity uninstalled still scanning.
         let c2 = run(Provider::Claude, &claude_probes, &agy_probes).await;
         let a2 = run(Provider::Antigravity, &claude_probes, &agy_probes).await;
         assert_eq!(c2.version.as_deref(), Some("1.0.0"));
@@ -1132,7 +1132,7 @@ mod tests {
             assert_eq!(probes.load(Ordering::SeqCst), attempt);
         }
 
-        // Lần 4 sau khi đã Ready: hit cache, không probe lại.
+        // Four times after Ready: hit the cache, no probe.
         let probes_ref = Arc::clone(&probes);
         let cached = cache
             .provider_info_with(
@@ -1204,7 +1204,7 @@ mod tests {
         assert_eq!(r1.version.as_deref(), Some("1.0-a"));
         assert_eq!(probes.load(Ordering::SeqCst), 1);
 
-        // Đổi đường dẫn sang `/b/claude`: phải bỏ qua cache cũ của `/a/claude`.
+        // Switching to `/b/claude`: have to skip the old cache of `/a/claude`.
         *current_path.lock().unwrap() = "/b/claude".to_string();
         let r2 = call(&current_path, &probes).await;
         assert_eq!(r2.path.as_deref(), Some("/b/claude"));
@@ -1252,12 +1252,12 @@ mod tests {
         let first = fetch(ProviderRefresh::Cached, false, &probes).await;
         assert_eq!(first.version.as_deref(), Some("v1"));
 
-        // `refresh=true` bỏ qua cache và cập nhật bản mới.
+        // `refresh=true` omits the cache and updates the new version.
         let refreshed = fetch(ProviderRefresh::Refresh, false, &probes).await;
         assert_eq!(refreshed.version.as_deref(), Some("v2"));
         assert_eq!(probes.load(Ordering::SeqCst), 2);
 
-        // Nếu `refresh=true` thất bại: không trả về cache cũ ở lần gọi thường sau đó.
+        // If `refresh=true` fails: do not return the old cache on the regular call later.
         let failed = fetch(ProviderRefresh::Refresh, true, &probes).await;
         assert_eq!(failed.version, None);
         assert_eq!(probes.load(Ordering::SeqCst), 3);
@@ -1318,7 +1318,7 @@ mod tests {
             )
         };
 
-        // Lần đầu: cả hai miss cache.
+        // The first time: both miss cache.
         let c1 = run(Provider::Claude).await;
         let a1 = run(Provider::Antigravity).await;
         assert_eq!(c1.logged_in, Some(false));
@@ -1326,7 +1326,7 @@ mod tests {
         assert_eq!(probes.load(Ordering::SeqCst), 2);
         assert_eq!(auth_calls.load(Ordering::SeqCst), 0);
 
-        // Người dùng đăng nhập xong; lần gọi tiếp theo hit cache: Claude hỏi lại auth, Antigravity không.
+        // The user is logged in; the next call hits cache: Claude asks again, Antigravity.
         logged_in_flag.store(true, Ordering::SeqCst);
         let c2 = run(Provider::Claude).await;
         let a2 = run(Provider::Antigravity).await;
@@ -1383,7 +1383,7 @@ mod tests {
             })
         };
 
-        // 1. Hai request đồng thời gặp cache miss -> probe chạy đúng 1 lần.
+        // Two requests simultaneously encounter the cache miss -> probe running correctly once.
         let h1 = spawn_req(ProviderRefresh::Cached);
         entered.notified().await;
         let h2 = spawn_req(ProviderRefresh::Cached);
@@ -1395,7 +1395,7 @@ mod tests {
         assert_eq!(r2.unwrap().version.as_deref(), Some("v1"));
         assert_eq!(probes.load(Ordering::SeqCst), 1);
 
-        // 2. Hai request đồng thời gửi `refresh=1` -> probe chạy đúng 1 lần nữa.
+        // Two requests simultaneously send `refresh=1` -> probe running correctly one more time.
         let h3 = spawn_req(ProviderRefresh::Refresh);
         entered.notified().await;
         let h4 = spawn_req(ProviderRefresh::Refresh);
@@ -1542,7 +1542,7 @@ mod tests {
         use crate::agents::{CliProbe, Provider};
 
         let cache = Arc::new(ProviderCache::new());
-        // Barrier(2): chỉ vượt qua được nếu Claude và Antigravity chạy đồng thời.
+        // Barrier(2): can only be crossed if Claude and Antigravity run simultaneously.
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
         let ttl = std::time::Duration::from_secs(60);
 
@@ -1629,7 +1629,7 @@ mod tests {
 
         entered_a.notified().await;
 
-        // Trong khi `/a/claude` đang chạy, một request khác tới với `/b/claude`.
+        // While `/a/claude` is running, another request comes to `/b/claude`.
         let res_b = cache
             .provider_info_with(
                 Provider::Claude,
@@ -1651,7 +1651,7 @@ mod tests {
         assert_eq!(res_b.path.as_deref(), Some("/b/claude"));
         assert_eq!(res_b.version.as_deref(), Some("2.0-b"));
 
-        // Thả `/a/claude` hoàn tất muộn: không ghi đè cache của `/b/claude`.
+        // Release of `/a/claude` completed late: no overwriting of `/b/claude`'s cache.
         release_a.notify_one();
         let res_a = req_a.await.unwrap();
         assert_eq!(res_a.path.as_deref(), Some("/a/claude"));
@@ -1677,7 +1677,7 @@ mod tests {
         let cache = Arc::new(ProviderCache::new());
         let ttl = std::time::Duration::from_secs(60);
 
-        // 1. Task probe bị panic -> `in_flight` phải được dọn sạch cho request tiếp theo.
+        // Task probe panicked -> `in_flight` must be cleared for next request.
         let cache_panic = Arc::clone(&cache);
         let panicked = tokio::spawn(async move {
             cache_panic
@@ -1717,7 +1717,7 @@ mod tests {
         .expect("request sau panic không được bị kẹt");
         assert_eq!(after_panic.version.as_deref(), Some("recovered"));
 
-        // 2. Request đơn lẻ bị hủy giữa chừng -> task probe trong `tokio::spawn` vẫn hoàn tất và dọn `in_flight`.
+        // The single request was canceled in between -> task probe in `tokio::spawn` still completed and cleared `in_flight`.
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let cache_abort = Arc::clone(&cache);
@@ -1885,7 +1885,7 @@ mod tests {
         assert_eq!(arr[1]["models"], json!(["gemini-2.5-pro"]));
         assert_eq!(arr[1]["logged_in"], true);
 
-        // Đổi STRIX_CLAUDE_CMD sang claude_b: không dùng nhầm cache của claude_a.
+        // Switching STRIX_CLAUDE_CMD to claude_b: Do not misuse the cache of claude_a.
         // SAFETY: serialized by `ENV_LOCK`.
         unsafe {
             std::env::set_var("STRIX_CLAUDE_CMD", &claude_b);
@@ -1917,7 +1917,7 @@ mod tests {
         assert_eq!(refreshed[0]["version"], "2.0.0-b");
         assert_eq!(refreshed[1]["version"], "0.9.0");
 
-        // POST /providers/{provider}/refresh: chỉ probe lại đúng provider đó.
+        // POST /providers/{provider}/refresh: just probe back to the right provider.
         let (ok_status, ok_body, bad_status) = tokio::task::spawn_blocking(move || {
             let client: ureq::Agent = ureq::Agent::config_builder()
                 .http_status_as_error(false)
@@ -2000,7 +2000,7 @@ mod tests {
                     == true
             );
 
-            // 2. POST /labels (tạo mới + trùng tên trả về cùng id)
+            // 2. POST /labels (create new + match name returned with the same id)
             let (st, created) = post("/labels", json!({ "name": "  QA Automation  " }));
             assert_eq!(st, 200);
             assert_eq!(created["name"], "QA Automation");
@@ -2016,7 +2016,7 @@ mod tests {
             assert_eq!(st, 400);
             assert!(bad_label["error"].as_str().is_some());
 
-            // 3. GET /room-defaults trước khi có phòng
+            // 3. GET /room-defaults before there is room
             let (st, d0) = get("/room-defaults");
             assert_eq!(st, 200);
             assert!(d0["from_room"].is_null());
@@ -2035,7 +2035,7 @@ mod tests {
                 json!([design_id, design_review_id])
             );
 
-            // 4. POST /rooms với providers lỗi phải rollback hoàn toàn (0 phòng)
+            // 4. POST/rooms with faulty providers must roll back completely (0 rooms)
             let (st, err_missing_folder) = post(
                 "/rooms",
                 json!({
@@ -2087,7 +2087,7 @@ mod tests {
                 assert_eq!((r_cnt, p_cnt), (0, 0));
             }
 
-            // 5. Tạo phòng dùng nhãn, đổi tên qua tin đầu, đóng lại -> GET /room-defaults lấy từ phòng đó
+            // Create a room with a label, rename it through the headline, close it -> GET/room-defaults from that room
             let (st, r1) = post(
                 "/rooms",
                 json!({
@@ -2136,7 +2136,7 @@ mod tests {
             assert_eq!(d1["providers"][1]["master"], false);
             assert_eq!(d1["providers"][1]["label_ids"], json!([]));
 
-            // 6. Tạo phòng mới để kiểm tra /agents, /members/{id}/labels, /master
+            // Create a new room to test agents, members, labels, masters.
             let (st, r2) = post(
                 "/rooms",
                 json!({
@@ -2158,7 +2158,7 @@ mod tests {
             let claude_id = detail["members"][0]["id"].as_i64().unwrap();
             assert_eq!(detail["members"][0]["master"], true);
 
-            // Thêm provider còn thiếu (antigravity) -> 200; thêm trùng -> 400
+            // Added anti-gravity -> 200; added particle -> 400
             let (st, launched) = post(
                 &format!("/rooms/{code2}/agents"),
                 json!({ "provider": "antigravity", "label_ids": [design_id] }),
@@ -2178,7 +2178,7 @@ mod tests {
             );
             assert_eq!(st, 400);
 
-            // Tạo phòng dùng vai bình thường vẫn tương thích POST /rooms và POST /rooms/{code}/agents
+            // Creating a normal role room is still compatible with POST /rooms and POST /rooms/{code}/agents
             let (st, r_roles) = post(
                 "/rooms",
                 json!({ "name": "Phòng vai", "goal": "test", "folder": folder }),
@@ -2192,7 +2192,7 @@ mod tests {
             );
             assert_eq!(st, 200);
 
-            // 7. POST /members/{id}/labels: bỏ trống model/effort giữ nguyên; null xóa đi
+            // 7. POST /members/{id}/labels: empty model/effort remains; null is deleted
             let (st, _) = post(
                 &format!("/members/{claude_id}/labels"),
                 json!({ "label_ids": [planning_id, code_id] }),
@@ -2211,7 +2211,7 @@ mod tests {
             assert_eq!(claude_m["writer"], true);
             assert_eq!(claude_m["labels"].as_array().unwrap().len(), 2);
 
-            // Xóa model (null), đổi effort ("high")
+            // Remove the model (null), change the effort ("high")
             let (st, _) = post(
                 &format!("/members/{claude_id}/labels"),
                 json!({ "label_ids": [code_id], "model": null, "effort": "high" }),
@@ -2228,7 +2228,7 @@ mod tests {
             assert!(claude_m["model"].is_null());
             assert_eq!(claude_m["effort"], "high");
 
-            // Xóa effort (null), bỏ trống model (vẫn là null), xóa sạch nhãn
+            // Remove effort (null), empty model (still null), clear the label
             let (st, _) = post(
                 &format!("/members/{claude_id}/labels"),
                 json!({ "label_ids": [], "effort": null }),
@@ -2439,7 +2439,7 @@ mod tests {
             assert_eq!(tasks[2]["state"], "waiting_dep");
             assert_eq!(tasks[2]["waiting_for"], "Code");
 
-            // Antigravity chạy việc #1, gửi tin và xin quyền kèm `reason`.
+            // Antigravity runs Task #1, sending messages and requesting permission to join `reason`.
             let t1_turn = hub.turn_start(agy_id).unwrap();
             hub.begin_task_turn(agy_id, &t1_turn).unwrap();
             hub.read(&ak).unwrap();
@@ -2470,7 +2470,7 @@ mod tests {
             assert_eq!(st, 200);
             assert_eq!(plans[0]["tasks"][0]["state"], "needs_user");
 
-            // Chốt lượt #1 lỗi -> failed, sau đó test retry, done, cancel qua POST /tasks/{id}.
+            // Follow the #1 error -> failed, then test retry, done, cancel through POST /tasks/{id}.
             hub.settle_task_turn(
                 agy_id,
                 std::time::Instant::now(),

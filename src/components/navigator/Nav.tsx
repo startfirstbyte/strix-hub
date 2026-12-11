@@ -16,7 +16,7 @@ function Owl() {
   );
 }
 
-/** Một dòng phòng: nút mở phòng và nút ghim đứng cạnh nhau (không lồng nút). */
+/** A row of rooms: a room opening knob and a pit knob standing next to each other (no knob cage). */
 function RoomRow(props: {
   room: RoomInfo;
   current: boolean;
@@ -47,7 +47,7 @@ function RoomRow(props: {
   );
 }
 
-/** Dự án suy ra từ các phòng đang mở (phòng đã đóng không hiện ở menu). */
+/** The project derives from the open rooms (closed rooms are not on the menu). */
 function byProject(rooms: RoomInfo[]) {
   const projects = new Map<number, { id: number; name: string; folder: string; rooms: RoomInfo[] }>();
   for (const r of rooms) {
@@ -56,7 +56,7 @@ function byProject(rooms: RoomInfo[]) {
     p.rooms.push(r);
     projects.set(p.id, p);
   }
-  // Theo tên để danh sách không nhảy chỗ mỗi lần phòng có tin.
+  // Name it so the list doesn't jump every time the room has messages.
   return [...projects.values()].sort((a, b) => a.name.localeCompare(b.name) || a.folder.localeCompare(b.folder));
 }
 
@@ -70,7 +70,7 @@ export default function Nav(props: {
   const { rooms, view, onView } = props;
   const [expanded, setExpanded] = useState<number[]>([]);
   const [pinError, setPinError] = useState<string | null>(null);
-  // Ghim làm dòng đổi mục (Pinned <-> Recent): trả focus bàn phím về nút ghim của nó.
+  // Pinned <-> Recent: returns the focus of the keyboard to its pin button.
   const refocus = useRef<{ code: string; pinned: boolean } | null>(null);
   const pinButtons = useRef(new Map<string, HTMLButtonElement>());
   useEffect(() => {

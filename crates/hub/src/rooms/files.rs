@@ -1,7 +1,7 @@
-//! Tệp đính kèm (`hub_attach`) và canvas thiết kế (`.strix/canvas/<page>/<Tên>.html`).
+//! Attachments (`hub_attach`) and design canvas (`.strix/canvas/<page>/<name>.html`).
 //!
-//! Nội dung file không đi qua tin nhắn: tin chỉ mang đường dẫn, agent khác đọc
-//! thẳng từ ổ đĩa, giao diện lấy nội dung qua API.
+//! Messages carry attachment paths. Agents read the files directly from disk
+//! and the UI fetches their contents through the API.
 
 use std::{
     io::Read,
@@ -18,18 +18,18 @@ use crate::{
     text,
 };
 
-/// File đính kèm tối đa chừng này byte.
+/// The attachment file is byte maximum.
 pub const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
-/// Một artboard canvas tối đa chừng này byte.
+/// An artboard canvas maximum of this byte.
 pub const MAX_CANVAS_BYTES: u64 = 5 * 1024 * 1024;
-/// Thư mục trong dự án chứa file chép từ ngoài vào.
+/// The folder in the project contains files copied from outside into.
 pub const FILES_DIR: &str = ".strix/files";
-/// Thư mục canvas trong dự án.
+/// The canvas folder in the project.
 pub const CANVAS_DIR: &str = ".strix/canvas";
-/// Thư mục canvas của bản cũ (ở gốc dự án), vẫn đọc nếu dự án chưa có `.strix/canvas`.
+/// The canvas directory of the previous version (in the project original), still reads if the project does not yet have `.strix/canvas`.
 pub const LEGACY_CANVAS_DIR: &str = "canvas";
 
-/// Thư mục canvas đang dùng của dự án: `.strix/canvas`, hoặc `canvas` cũ nếu chỉ có thư mục đó.
+/// Current canvas directory of the project: `.strix/canvas`, or old `canvas` if only that directory.
 pub fn canvas_dir_name(folder: &Path) -> &'static str {
     if !folder.join(CANVAS_DIR).is_dir() && folder.join(LEGACY_CANVAS_DIR).is_dir() {
         LEGACY_CANVAS_DIR
@@ -37,7 +37,7 @@ pub fn canvas_dir_name(folder: &Path) -> &'static str {
         CANVAS_DIR
     }
 }
-/// Vai nhận comment trên canvas khi người dùng không chọn vai.
+/// Roles receive comments on canvas when the user does not select roles.
 pub const DEFAULT_CANVAS_ROLE: &str = "Designer";
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,28 +57,28 @@ pub struct AttachmentView {
 pub struct CanvasFile {
     pub file: String,
     pub bytes: u64,
-    /// Giây kể từ epoch.
+    /// It's been around since ancient times.
     pub modified: i64,
-    /// Cỡ artboard (px) khai báo bằng `<meta name="strix:size" content="1440x1140">`; không có thì
-    /// để `None` và giao diện tự đoán cỡ theo tên file.
+    /// The size of the artboard (px) is declared in `<meta name="strix:size" content="1440x1140">`; if not,
+    /// to `None` and a self-dimensional interface by file name.
     pub width: Option<u32>,
     pub height: Option<u32>,
 }
 
-/// Số byte đầu của file artboard được quét tìm `<meta name="strix:size">`.
+/// The first byte number of the artboard file is scanned for `<meta name="strix:size">`.
 const SIZE_SCAN_BYTES: usize = 16 * 1024;
 const MIN_BOARD_PX: u32 = 120;
 const MAX_BOARD_PX: u32 = 8000;
 
-/// Đọc `<meta name="strix:size" content="RỘNGxCAO">` ở đầu file HTML; `name` và `content` đứng
-/// thứ tự nào cũng được. Bỏ qua comment HTML.
+/// Read `<meta name="strix:size" content="WIDTHxHEIGHT">` at the start of the HTML file. The `name` and `content` attributes
+/// It's in any order. Leave the HTML comment.
 pub fn board_size(head: &[u8]) -> Option<(u32, u32)> {
     let text = strip_html_comments(&String::from_utf8_lossy(head));
     let mut from = 0;
     while let Some(i) = text[from..].find("strix:size") {
         let at = from + i;
         from = at + "strix:size".len();
-        // Thẻ chứa vị trí này: từ `<` gần nhất phía trước tới `>` gần nhất phía sau.
+        // The card contains this location: from the nearest `<` in front to the nearest `>` in the back.
         let (Some(start), Some(len)) = (text[..at].rfind('<'), text[at..].find('>')) else {
             continue;
         };
@@ -103,7 +103,7 @@ fn strip_html_comments(s: &str) -> String {
     out
 }
 
-/// Giá trị thuộc tính `content` (đúng tên, không khớp `data-content`), không phân biệt hoa thường.
+/// The `content` attribute value (real name, not matching `data-content`), does not distinguish from ordinary flowers.
 fn size_from_tag(tag: &str) -> Option<(u32, u32)> {
     let lower = tag.to_ascii_lowercase();
     let mut from = 0;
@@ -140,7 +140,7 @@ fn read_head(path: &Path) -> Vec<u8> {
     buf
 }
 
-/// Loại nội dung theo đuôi file.
+/// Content type by file tail.
 pub fn mime_for(name: &str) -> &'static str {
     let ext = name
         .rsplit_once('.')
@@ -162,7 +162,7 @@ pub fn mime_for(name: &str) -> &'static str {
     }
 }
 
-/// Tên một đoạn đường dẫn an toàn: không rỗng, không có dấu phân cách, không bắt đầu bằng dấu chấm.
+/// Name a safe route: no empty, no spacing, no starting point.
 pub fn safe_segment(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\', ':', '\0']) && s.len() <= 200
 }
@@ -175,7 +175,7 @@ fn modified_secs(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-/// Các page trong `.strix/canvas/` (thư mục con) và artboard (file .html) của từng page, theo tên.
+/// The pages in the `.strix/canvas/` (subfolder) and artboard (file .html) of each page, by name.
 pub fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
     let Ok(dirs) = std::fs::read_dir(folder.join(canvas_dir_name(folder))) else {
         return vec![];
@@ -212,7 +212,7 @@ pub fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
     pages
 }
 
-/// Đọc một artboard. Từ chối tên lạ và file quá lớn.
+/// Read an artboard, deny strangers and file too big.
 pub fn read_canvas(folder: &Path, page: &str, file: &str) -> Result<Vec<u8>> {
     if !safe_segment(page) || !safe_segment(file) || !file.to_ascii_lowercase().ends_with(".html") {
         bail!("tên page hoặc file canvas không hợp lệ");
@@ -246,10 +246,10 @@ fn sha256_file(path: &Path) -> Result<String> {
     Ok(hex::encode(h.finalize()))
 }
 
-/// Tên file tải lên tối đa chừng này byte (chừa chỗ cho đuôi bổ sung và hậu tố `-2`).
+/// The file name is uploaded to this byte maximum (leaving room for additional tail and `-2` suffix).
 const MAX_NAME_BYTES: usize = 180;
 
-/// Tên thiết bị của Windows (`CON`, `NUL`, `COM1`...), kể cả khi có đuôi (`nul.txt`).
+/// Windows device names (`CON`, `NUL`, `COM1`...), including those with tails (`nul.txt`).
 fn is_windows_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
@@ -259,7 +259,7 @@ fn is_windows_device(name: &str) -> bool {
             .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
 }
 
-/// Cắt tên quá dài, giữ lại đuôi file.
+/// Cut the name too long, keep the file tail.
 fn shorten_name(name: String) -> String {
     if name.len() <= MAX_NAME_BYTES {
         return name;
@@ -276,8 +276,8 @@ fn shorten_name(name: String) -> String {
     format!("{}{ext}", name[..end].trim_end_matches(['.', ' ']))
 }
 
-/// Đảm bảo tên file an toàn (kể cả trên Windows) và bổ sung đuôi ảnh phổ biến khi ảnh dán từ
-/// clipboard chưa có đuôi. Tên đi thẳng vào gói bối cảnh của agent nên không được xuống dòng.
+/// Make sure the file name is secure (even on Windows) and add a popular photo tail when the photo is pasted from
+/// Clipboard doesn't have a tail, so the guy goes straight into the agent's background packet so he can't get down the line.
 fn normalize_upload_name(name: &str, mime: Option<&str>) -> String {
     let clean: String = name
         .chars()
@@ -289,8 +289,8 @@ fn normalize_upload_name(name: &str, mime: Option<&str>) -> String {
             }
         })
         .collect();
-    // Đường dẫn dự án đã canonicalize (`\\?\`) nên Windows giữ nguyên dấu chấm, khoảng trắng ở
-    // cuối tên và tạo ra file mà chương trình khác không mở hay xoá được.
+    // The project path has been canonicalized (`\\?\`) so Windows keeps the dots, spaces at
+    // the end of the name and creates files that other programs cannot open or delete.
     let base = clean
         .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
         .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
@@ -322,7 +322,7 @@ fn normalize_upload_name(name: &str, mime: Option<&str>) -> String {
     out
 }
 
-/// Đường dẫn tương đối dùng dấu `/`.
+/// The relative path uses the `/` sign.
 fn rel_slash(p: &Path) -> String {
     p.components()
         .map(|c| c.as_os_str().to_string_lossy())
@@ -330,9 +330,9 @@ fn rel_slash(p: &Path) -> String {
         .join("/")
 }
 
-/// Lưu file vào `.strix/files/` (dùng chung cho copy từ ổ đĩa và upload từ giao diện), tránh ghi
-/// đè file khác nội dung. `reuse_sha`: dùng lại file cùng tên có đúng nội dung này; `None` là luôn
-/// tạo file mới (upload: bỏ chip sẽ xoá file, nên nó không được là file có từ trước).
+/// Save files to `.strix/files/` (common for copy from the drive and upload from the interface), avoid recording
+/// `reuse_sha`: reuse the file with the same name with the same content; `None` is always
+/// create a new file (upload: removing the chip will delete the file, so it shouldn't be a pre-existing file).
 fn save_into_project(
     project: &Path,
     raw_name: &str,
@@ -358,7 +358,7 @@ fn save_into_project(
         } else {
             dir.join(format!("{stem}-{i}{ext}"))
         };
-        // `create_new`: hai lượt tải cùng tên chạy song song không ghi đè lên nhau.
+        // `create_new`: Two downloads of the same name running in parallel without overwriting.
         match std::fs::File::create_new(&candidate) {
             Ok(mut file) => {
                 if let Err(e) = write_file(&mut file) {
@@ -381,7 +381,7 @@ fn save_into_project(
     bail!("không tìm được tên trống trong {FILES_DIR}");
 }
 
-/// Chép file ngoài dự án vào `.strix/files/`, tránh ghi đè file khác nội dung.
+/// Connect the extra-project file to `.strix/files/`, avoiding overwriting other content files.
 fn copy_into_project(src: &Path, project: &Path, sha: &str) -> Result<PathBuf> {
     let name = src
         .file_name()
@@ -406,8 +406,8 @@ impl Hub {
             .map(PathBuf::from))
     }
 
-    /// `hub_attach`: gửi một file vào phòng. File trong dự án giữ nguyên chỗ; file
-    /// ngoài dự án được chép vào `.strix/files/`.
+    /// `hub_attach`: Send a file to the room.
+    /// other than the project copied to `.strix/files/`.
     pub fn attach(&self, key: &str, path: &str, note: Option<&str>) -> Result<String> {
         let m = self.member(key)?;
         if m.observer {
@@ -434,7 +434,7 @@ impl Hub {
         } else {
             member_folder.unwrap_or_else(|| project.clone()).join(given)
         };
-        // Giữ tới khi có bản ghi: không để việc bỏ chip xoá file đang được gửi.
+        // Keep until there's a record: don't let the chip delete the file that's being sent.
         let _files = self.files.lock().expect("files");
         let src = candidate
             .canonicalize()
@@ -467,8 +467,8 @@ impl Hub {
         }
         let (msg_id, woken) = {
             let conn = self.conn();
-            // Tin, liên kết plan, hộp thư và bản ghi file cùng một transaction: không để lại
-            // tin "FILE ..." mà thiếu file đính kèm.
+            // messages, link plans, mailboxes and file recording the
+            // same transaction: no message left "FILE"... without attached files.
             let tx = conn.unchecked_transaction()?;
             check_turn_limit(&tx, &m)?;
             let (id, woken) = self.post_member_message(&tx, &m, &body, None)?;
@@ -484,7 +484,7 @@ impl Hub {
         Ok(format!("đã gửi #{msg_id}: {rel}"))
     }
 
-    /// Người dùng tải file/ảnh lên phòng (lưu vào `.strix/files/` và chờ gắn vào tin nhắn).
+    /// Users upload files/pictures to the room (save to `.strix/files/` and wait to attach to the message).
     pub fn upload_user_file(
         &self,
         code: &str,
@@ -549,9 +549,9 @@ impl Hub {
         })
     }
 
-    /// Người dùng bỏ một file đã tải lên nhưng chưa gửi. File trên ổ đĩa chỉ bị xoá khi nằm
-    /// trong `.strix/files/`, còn đúng nội dung đã tải lên và không bản ghi nào khác trỏ tới
-    /// (`hub_attach` có thể đã gửi chính file đó).
+    /// The user leaves a file that was uploaded but not sent. The file on the drive is deleted only when it is located
+    /// In `.strix/files/`, the actual content was uploaded and no other recordings pointed to it.
+    /// (`hub_attach` may have sent that file himself).
     pub fn delete_unsent_file(&self, code: &str, id: i64) -> Result<()> {
         let _files = self.files.lock().expect("files");
         let (rid, path, sha, others) = {
@@ -565,7 +565,7 @@ impl Hub {
                 )
                 .optional()?
                 .with_context(|| format!("file đính kèm #{id} không hợp lệ hoặc đã được gửi"))?;
-            // Mọi dự án: một thư mục viết hai kiểu (`C:\p`, `C:\p\`) hay lồng nhau là hai dự án.
+            // Every project: a directory that writes two types (`C:\p`, `C:\p\`) or a cluster of two projects.
             let others = conn
                 .prepare(
                     "SELECT p.folder, a.path FROM attachments a JOIN rooms r ON r.id = a.room_id
@@ -578,7 +578,7 @@ impl Hub {
         let Some(project) = self.project_folder(rid)? else {
             return Ok(());
         };
-        // Không còn thư mục hay file trên ổ đĩa thì không có gì phải xoá.
+        // No more folders or files on the drive, nothing to delete.
         let (Ok(dir), Ok(full)) = (
             project.join(FILES_DIR).canonicalize(),
             project.join(&path).canonicalize(),
@@ -588,7 +588,7 @@ impl Hub {
         if !full.starts_with(&dir) || !sha256_file(&full).is_ok_and(|now| now == sha) {
             return Ok(());
         }
-        // Chỉ mở ổ đĩa cho bản ghi trùng tên file (không phân biệt hoa thường như Windows).
+        // Only open the drive for the file name duplicate (no distinction is made between regular flowers like Windows).
         let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_lowercase();
         let wanted = file_name(&path);
         let shared = others.iter().any(|(folder, other)| {
@@ -629,7 +629,7 @@ impl Hub {
         Ok(rows)
     }
 
-    /// Nội dung một file đính kèm: (tên, loại, byte). File phải còn nằm trong thư mục dự án.
+    /// Contains an attachment file: (name, type, byte). The file must still be in the project directory.
     pub fn attachment_content(&self, id: i64) -> Result<(String, String, Vec<u8>)> {
         let (room, path, name, mime): (i64, String, String, String) = self.conn().query_row(
             "SELECT room_id, path, name, mime FROM attachments WHERE id = ?1",
@@ -653,7 +653,7 @@ impl Hub {
         Ok((name, mime, std::fs::read(full)?))
     }
 
-    /// Page và artboard trong `.strix/canvas/` của phòng.
+    /// Page and artboard in the `.strix/canvas/` of the room.
     pub fn canvas(&self, code: &str) -> Result<serde_json::Value> {
         let rid = room_id(&self.conn(), code)?;
         let pages = match self.project_folder(rid)? {
@@ -674,7 +674,7 @@ impl Hub {
         read_canvas(&f, page, file)
     }
 
-    /// Comment của người dùng trên canvas: thành tin gửi `@vai`, kèm vị trí.
+    /// User comment on canvas: message to `@vai`, accompanied by location.
     pub fn canvas_comment(
         &self,
         code: &str,
@@ -781,13 +781,13 @@ mod tests {
         };
         let full = proj.path().join(&a.path).to_string_lossy().replace('\\', "/");
 
-        // Cùng thư mục dự án: đường dẫn tương đối như cũ.
+        // The same project directory: relatively the same path as before.
         let (key, brief) = join(folder);
         assert!(brief.contains(&format!("[Đính kèm: {}]", a.path)), "{brief}");
         let found = h.search(&key, "Báo cáo", 10).unwrap();
         assert!(found.contains(&format!("[Đính kèm: {}]", a.path)), "{found}");
 
-        // Thư mục khác không có file: đường dẫn đầy đủ.
+        // The other folder has no files: full path.
         let (key, brief) = join(elsewhere.path().to_str().unwrap());
         assert!(brief.contains(&full), "{brief}");
         let found = h.search(&key, "cáo", 10).unwrap();
@@ -795,7 +795,7 @@ mod tests {
         assert_eq!(h.search(&key, "khongco", 10).unwrap(), "không tìm thấy.");
     }
 
-    /// Lỗi ghi bản ghi file hoàn tác cả tin "FILE ..." lẫn hộp thư; bỏ lỗi đi thì gửi được.
+    /// A file-record write failure rolls back the FILE message and the inbox rows. Sending works when the failure is removed.
     #[test]
     fn attach_is_atomic_with_its_message() {
         let proj = tempfile::tempdir().unwrap();
@@ -839,15 +839,15 @@ mod tests {
     fn reads_board_size_meta() {
         let ok = br#"<head><meta name="strix:size" content="1440x1140"></head>"#;
         assert_eq!(board_size(ok), Some((1440, 1140)));
-        // content đứng trước name vẫn nhận.
+        // The content in front of the name is still receiving.
         let swapped = b"<meta content='800 X 600' name='strix:size'>";
         assert_eq!(board_size(swapped), Some((800, 600)));
-        // meta nằm sau khối <style> dài.
+        // The meta is behind the long style block.
         let mut late = b"<style>".to_vec();
         late.extend(std::iter::repeat_n(b'a', 6000));
         late.extend_from_slice(b"</style><meta name=\"strix:size\" content=\"390x844\">");
         assert_eq!(board_size(&late), Some((390, 844)));
-        // meta trong comment không tính; data-content không phải content.
+        // The meta in the comment does not count; the data-content is not the content.
         let commented = b"<!-- <meta name=\"strix:size\" content=\"999x999\"> --><meta name=\"strix:size\" content=\"390x844\">";
         assert_eq!(board_size(commented), Some((390, 844)));
         assert_eq!(
@@ -897,7 +897,7 @@ mod tests {
         std::fs::write(old.join("A.html"), "<p>old</p>").unwrap();
         assert_eq!(canvas_dir_name(dir.path()), LEGACY_CANVAS_DIR);
         assert_eq!(canvas_pages(dir.path())[0].0, "home");
-        // Có .strix/canvas thì dùng thư mục mới, bỏ qua canvas/ cũ.
+        // There's a .strix/canvas that uses a new folder, ignoring the old canvas.
         std::fs::create_dir_all(dir.path().join(".strix/canvas/new")).unwrap();
         assert_eq!(canvas_dir_name(dir.path()), CANVAS_DIR);
         assert_eq!(canvas_pages(dir.path())[0].0, "new");
@@ -948,7 +948,7 @@ mod tests {
         assert_eq!(m.attachments[0].id, a.id);
         assert_eq!(m.attachments[1].id, b.id);
         assert_eq!(h.attachment_content(a.id).unwrap().2, b"png-bytes");
-        // Tin chỉ có file, không chữ; file đã gửi hoặc của phòng khác không gắn lại được.
+        // The messages is only files, no text; the files sent or of the other room cannot be attached.
         let c = h
             .upload_user_file(&room.code, "c.txt", None, b"c")
             .unwrap();
@@ -971,14 +971,14 @@ mod tests {
             h.upload_user_file(code, name, None, data).unwrap()
         };
 
-        // File có sẵn trùng tên và nội dung, không bản ghi nào: tải lên tạo bản mới, bỏ chip
-        // chỉ xoá bản mới.
+        // The file is available with the same name and content, no records:
+        // upload, create a new copy, remove the chip, delete the new copy.
         let mine = proj.path().join(".strix/files/keep.txt");
         std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
         std::fs::write(&mine, "cua toi").unwrap();
         let a = up(&room.code, "keep.txt", b"cua toi");
         assert_eq!(a.path, ".strix/files/keep-2.txt");
-        // Phòng khác không xoá hộ được.
+        // Other rooms can't be cleaned.
         assert!(h.delete_unsent_file(&other.code, a.id).is_err());
         h.delete_unsent_file(&room.code, a.id).unwrap();
         assert!(!proj.path().join(&a.path).exists());
@@ -986,12 +986,12 @@ mod tests {
         assert!(h.attachments(&room.code).unwrap().is_empty());
         assert!(h.delete_unsent_file(&room.code, a.id).is_err());
 
-        // File đã gửi không xoá được.
+        // The file was sent unerased.
         let sent = up(&room.code, "sent.txt", b"sent");
         h.post_user_with_attachments(&room.code, "", &[sent.id]).unwrap();
         assert!(h.delete_unsent_file(&room.code, sent.id).is_err());
 
-        // Cùng thư mục viết thêm dấu phân cách ở cuối: là dự án khác trong DB.
+        // The same directory writes a separator at the end: another project in the DB.
         let slashed = format!("{folder}{}", std::path::MAIN_SEPARATOR);
         let twin = h.create_room("", "song sinh", Some(&slashed), "review").unwrap();
         let again = up(&twin.code, "sent.txt", b"sent");
@@ -999,7 +999,7 @@ mod tests {
         h.delete_unsent_file(&twin.code, again.id).unwrap();
         assert_eq!(h.attachment_content(sent.id).unwrap().2, b"sent");
 
-        // Agent ở phòng của dự án song sinh gửi đúng file chưa gửi đó: bỏ chip không xoá file.
+        // The agent in the twin project room sent the correct file that hasn't been sent: remove the chip without deleting the file.
         let shared = up(&room.code, "shared.txt", b"shared");
         let (_, key) = h.add_test_member(&twin.code, "claude_code", None).unwrap();
         let key = key.as_str();
@@ -1008,13 +1008,13 @@ mod tests {
         h.delete_unsent_file(&room.code, shared.id).unwrap();
         assert!(proj.path().join(&shared.path).is_file());
 
-        // Nội dung đã bị thay sau khi tải lên: giữ.
+        // The content was changed after uploading: keep.
         let edited = up(&room.code, "edited.txt", b"truoc");
         std::fs::write(proj.path().join(&edited.path), "sau").unwrap();
         h.delete_unsent_file(&room.code, edited.id).unwrap();
         assert!(proj.path().join(&edited.path).is_file());
 
-        // Bản ghi trỏ ra ngoài `.strix/files/` thì không đụng tới file.
+        // The recording outside of `.strix/files/` doesn't touch the file.
         std::fs::write(proj.path().join("main.rs"), "odd").unwrap();
         let odd = up(&room.code, "odd.txt", b"odd");
         h.conn()
@@ -1080,7 +1080,7 @@ mod tests {
         let id_of = |name: &str| labels.iter().find(|l| l.name == name).unwrap().id;
         let folder = proj.path().to_str().unwrap();
 
-        // Design nằm ở Antigravity -> comment mặc định gọi @Antigravity.
+        // Design is located in Antigravity -> default comment called @Antigravity.
         let r1 = h
             .create_labels_room(
                 folder,
@@ -1108,7 +1108,7 @@ mod tests {
         let msg = h.messages(&r1.code, msg_id - 1).unwrap().remove(0);
         assert!(msg.body.starts_with("@Antigravity "), "{:?}", msg.body);
 
-        // Không có nhãn Design -> lùi về Master (@Claude).
+        // There is no design label -> back to Master (@Claude).
         let members = h.members(&r1.code).unwrap();
         let agy_id = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
         h.update_member_labels(agy_id, &[], None, None).unwrap();
@@ -1118,7 +1118,7 @@ mod tests {
         let msg2 = h.messages(&r1.code, msg_id2 - 1).unwrap().remove(0);
         assert!(msg2.body.starts_with("@Claude "), "{:?}", msg2.body);
 
-        // Thành viên trong phòng dùng nhãn gửi file đính kèm được bằng hub_attach.
+        // Members of the label room submit attachments in hub_attach.
         std::fs::write(proj.path().join("spec.md"), "ok").unwrap();
         let claude_id = members.iter().find(|m| m.label == "Claude").unwrap().id;
         let claude_key: String = h
@@ -1128,7 +1128,7 @@ mod tests {
         let out = h.attach(&claude_key, "spec.md", Some("đặc tả")).unwrap();
         assert!(out.contains("spec.md"), "{out}");
 
-        // Phòng chỉ còn 1 thành viên không phải Master -> fallback về thành viên duy nhất đó.
+        // The room has only one non-Master member -> fallback on that one member.
         let r2 = h
             .create_labels_room(
                 folder,

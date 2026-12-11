@@ -1,5 +1,5 @@
-//! Chạy Hub thật trên một cổng tạm, nối hai agent qua MCP Streamable HTTP,
-//! người dùng điều khiển qua API như lệnh `strix` sẽ làm.
+//! Run the actual Hub over a temporary port, connect the two agents via MCP Streamable HTTP,
+//! The user controls through the API like the `strix` command would.
 
 use std::sync::Arc;
 
@@ -107,7 +107,7 @@ async fn api(base: &str, method: &str, path: &str, body: Value) -> Value {
     .unwrap()
 }
 
-/// Thêm một thành viên vào phòng (không do Strix mở) và trả về (id, member_key).
+/// Add a member into the room (not opened by Strix) and return (id, member_key).
 fn member(hub: &Hub, code: &str, app: &str) -> (i64, String) {
     hub.add_test_member(code, app, None).unwrap()
 }
@@ -131,12 +131,12 @@ async fn two_agents_meet_in_a_room() {
     api(&base, "POST", &format!("/members/{ia}/role"), json!({"role": "Architect"})).await;
     api(&base, "POST", &format!("/members/{ib}/role"), json!({"role": "Coder"})).await;
 
-    // Coder đọc được hướng dẫn vai.
+    // Coder read the role instructions.
     let got = call(&b, "hub_read", json!({"member_key": kb})).await;
     assert!(got.contains("Bạn là Coder"), "{got}");
     call(&a, "hub_read", json!({"member_key": ka})).await;
 
-    // Architect gửi kế hoạch gọi tên Coder; Coder đọc được.
+    // Architect sent a plan to call Coder; Coder read it.
     let sent = call(
         &a,
         "hub_post",
@@ -150,7 +150,7 @@ async fn two_agents_meet_in_a_room() {
         "{heard}"
     );
 
-    // member_key lạ bị từ chối, không nhắc tới việc vào phòng bằng link.
+    // Stranger member_key is denied, not to mention entering the room via link.
     let (is_err, text) = call_raw(&a, "hub_read", json!({"member_key": "mk_khong_co"})).await;
     assert_eq!(is_err, Some(true), "{text}");
     assert!(text.contains("member_key không đúng") && !text.contains("link"), "{text}");
@@ -196,7 +196,7 @@ async fn permission_requests_flow_through_api() {
     )
     .await;
 
-    // Agent xin quyền, người dùng thấy yêu cầu đang chờ
+    // Agent requesting permission, user sees request waiting
     let said = call(
         &a,
         "hub_permission_request",
@@ -220,7 +220,7 @@ async fn permission_requests_flow_through_api() {
     assert_eq!(env["pending_permissions"], 1);
     assert_eq!(env["project_id"].as_i64(), Some(project_id));
 
-    // Allow once: đổi trạng thái, chưa có quy tắc "luôn"
+    // Allow once: change the status, no "always" rule
     api(
         &base,
         "POST",
@@ -245,7 +245,7 @@ async fn permission_requests_flow_through_api() {
     .await;
     assert!(rules.as_array().unwrap().is_empty(), "{rules}");
 
-    // Yêu cầu thứ hai: Allow always rồi thu hồi
+    // Second request: Allow always and withdraw.
     call(
         &a,
         "hub_permission_request",
@@ -313,7 +313,7 @@ async fn user_pins_a_room_through_the_api_only() {
     assert_eq!(rooms[0]["code"], code, "{rooms}");
     assert_eq!(rooms[0]["pinned"], true, "{rooms}");
 
-    // Agent không có công cụ ghim.
+    // The agent doesn't have any tools.
     let a = agent(&base).await;
     let tools = a.list_all_tools().await.unwrap();
     assert!(tools.iter().all(|t| !t.name.contains("pin")), "{tools:?}");
@@ -346,8 +346,8 @@ async fn requests_without_token_or_from_browser_are_refused() {
     ct.cancel();
 }
 
-/// Claude Code gọi `hub_permission` (`--permission-prompt-tool`) qua MCP với header
-/// `x-strix-member` trong cấu hình riêng; người dùng duyệt qua API thì lần gọi trả `allow`.
+/// Claude Code calls `hub_permission` (`--permission-prompt-tool`) through MCP with the header
+/// `x-strix-member` in its own configuration; users approve through the API and call back `allow`.
 #[tokio::test(flavor = "multi_thread")]
 async fn permission_prompt_tool_reads_member_header_over_http() {
     let (base, ct, hub) = start().await;
@@ -357,7 +357,7 @@ async fn permission_prompt_tool_reads_member_header_over_http() {
     let a = agent(&base).await;
     let (_, key) = member(&hub, &code, "claude_code");
 
-    // Không có header: Hub không biết ai hỏi, từ chối ngay.
+    // Hub doesn't know who's asking, refuses immediately.
     let out = call(&a, "hub_permission", json!({"tool_name": "Bash", "input": {"command": "npx tsc"}})).await;
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["behavior"], "deny", "{out}");
@@ -451,7 +451,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert!(tools.iter().any(|t| t.name == "hub_task_update"));
     assert!(tools.iter().any(|t| t.name == "hub_history"));
 
-    // Agent do Strix mở nhận member_key trong lời nhắn của lượt.
+    // The agent opened by Strix receives member_key in the turn message.
     let kc = hub.agent_job(claude_id).unwrap().unwrap().key;
     let ka = hub.agent_job(agy_id).unwrap().unwrap().key;
     let read_claude = call(&claude, "hub_read", json!({ "member_key": kc })).await;
@@ -459,7 +459,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     let read_agy = call(&agy, "hub_read", json!({ "member_key": ka })).await;
     assert!(read_agy.contains("Antigravity (Thành viên)"), "{read_agy}");
 
-    // Non-Master (Antigravity) không được tạo việc qua hub_tasks.
+    // Non-Master (Antigravity) is not created via hub_tasks.
     let (is_err, err_text) = call_raw(
         &agy,
         "hub_tasks",
@@ -472,7 +472,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert_eq!(is_err, Some(true), "{err_text}");
     assert!(err_text.contains("Master"), "{err_text}");
 
-    // Master (Claude) tạo việc: Master do Strix mở nên việc giao khi lượt của Master kết thúc.
+    // Master (Claude) creates the job: Master by Strix opens the assignment when Master's turn is over.
     let created = call(
         &claude,
         "hub_tasks",

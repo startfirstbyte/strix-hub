@@ -1,4 +1,4 @@
-//! Lệnh `strix`: chạy Hub và điều khiển phòng từ terminal khi chưa có giao diện.
+//! The `strix` CLI starts the Hub and manages rooms from the terminal.
 
 use std::{thread, time::Duration};
 
@@ -261,7 +261,7 @@ fn main() -> Result<()> {
                     } else {
                         ""
                     },
-                    // Lệnh ghép đã tách: nhiều quy tắc, mỗi dòng một cái.
+                    // The combined order is split: multiple rules, one line at a time.
                     p["rule"].as_str().unwrap_or("").replace('\n', ", ")
                 );
             }

@@ -4,15 +4,15 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Icon } from "../../lib/icons";
 import { linkTarget, splitStatus, type FileRef, type ReplyStatus } from "../../lib/reply";
 
-// Phản hồi của agent dạng Markdown (#67). Không dùng dangerouslySetInnerHTML: lấy token từ
-// `marked.lexer` rồi dựng thẳng thành phần tử React, nên HTML trong tin chỉ hiện thành chữ
-// và mọi link đều đi qua `linkTarget` (chỉ http/https/file).
+// Agent response is Markdown (#67). Do not use dangerouslySetInnerHTML: take the token from `marked.lexer`
+// and set it straight to the React element, so the HTML in the
+// message appears only as a word and all links go through `linkTarget` (http/https/file only).
 
 const STATUS_LABEL: Record<ReplyStatus, string> = {
   done: "Done", ask: "Ask", blocked: "Blocked", plan: "Plan", wip: "WIP",
 };
 
-/** Nút chép có phản hồi tạm "Copied". */
+/** The copy has the temporary "Copied" response. */
 function CopyButton({ text, label = "Copy", className = "mini-act" }: { text: string; label?: string; className?: string }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -28,7 +28,7 @@ function CopyButton({ text, label = "Copy", className = "mini-act" }: { text: st
   );
 }
 
-/** Mở khung xem nội dung file trong app. Strix không mở file bằng chương trình ngoài. */
+/** Strix doesn't open files with an external program. */
 const OpenFileContext = createContext<((f: FileRef) => void) | null>(null);
 
 function FileChip({ file, text }: { file: FileRef; text: string }) {
@@ -52,7 +52,7 @@ function FileChip({ file, text }: { file: FileRef; text: string }) {
   );
 }
 
-/** Chữ thuần của một dãy token inline, dùng cho title của chip. */
+/** The mere letter of an inline sequence of tokens, used for the title of the chip. */
 function plain(tokens: Token[] | undefined): string {
   return (tokens ?? []).map((t) => ("tokens" in t && t.tokens ? plain(t.tokens) : "text" in t ? String(t.text) : "")).join("");
 }
@@ -62,7 +62,7 @@ function renderLink(href: string, tokens: Token[] | undefined, text: string, key
   if (target.kind === "file") return <FileChip key={key} file={target.file} text={plain(tokens) || text} />;
   const children = tokens?.length ? inline(tokens) : text;
   if (target.kind === "url") {
-    // Nút chứ không phải <a href>: bấm thẳng vào thẻ a sẽ điều hướng cả cửa sổ app.
+    // Button instead of <a href>: right-clicking on the a tag will navigate the entire app window.
     return (
       <button key={key} type="button" className="md-link" title={target.url} onClick={() => void openUrl(target.url).catch((e) => console.warn("Không mở được link", target.url, e))}>
         {children}
@@ -93,7 +93,7 @@ function inline(tokens: Token[] | undefined): ReactNode[] {
       case "link":
         return renderLink(t.href, t.tokens, t.text, i);
       case "image":
-        // Không dựng <img>: ảnh từ xa sẽ tự tải về. Hiện thành link như mọi link khác.
+        // It doesn't create images: the remote image will automatically upload. It's like any other link.
         return renderLink(t.href, undefined, t.text || t.href, i);
       case "checkbox":
         return <input key={i} type="checkbox" checked={t.checked} disabled readOnly />;
@@ -127,7 +127,7 @@ function cell(c: Tokens.TableCell, i: number, header: boolean): ReactNode {
   return header ? <th key={i} style={style}>{inline(c.tokens)}</th> : <td key={i} style={style}>{inline(c.tokens)}</td>;
 }
 
-/** `tight`: mục danh sách gọn, khối `text` hiện liền dòng thay vì thành đoạn. */
+/** `tight`: Compact list entry, the `text` block is now straight line instead of complete. */
 function blocks(tokens: Token[], tight = false): ReactNode[] {
   return tokens.map((tok, i) => {
     const t = tok as MarkedToken;
@@ -169,17 +169,17 @@ function blocks(tokens: Token[], tight = false): ReactNode[] {
       case "html":
         return <p key={i} className="md-html">{t.text}</p>;
       default:
-        // Loại token chưa xử lý: hiện nguyên văn chứ không để mất chữ.
+        // Unprocessed token type: present in plain text, not lost.
         return "raw" in tok && tok.raw ? <p key={i}>{String(tok.raw)}</p> : null;
     }
   });
 }
 
-/** Tin của agent trong timeline: hàng meta có Copy và Raw/Formatted, thân tin là Markdown. */
+/** Agent's messages in the timeline: the meta rows have Copy and Raw/Formatted, the contact is Markdown. */
 export default function AgentMessage({ meta, body, onOpenFile, children }: {
   meta: ReactNode;
   body: string;
-  /** Bấm file chip: mở khung xem nội dung. Không có thì chip không bấm được. */
+  /** Click on the chip file: open the viewframe. Otherwise the chip won't click. */
   onOpenFile?: (f: FileRef) => void;
   children?: ReactNode;
 }) {
@@ -187,7 +187,7 @@ export default function AgentMessage({ meta, body, onOpenFile, children }: {
   const parsed = useMemo(() => {
     const { status, rest } = splitStatus(body);
     const tokens = marked.lexer(rest, { gfm: true, breaks: true }).filter((t) => t.type !== "space");
-    // Có trạng thái thì đoạn đầu tiên làm câu dẫn cạnh badge.
+    // The first paragraph is the quotation next to the badge.
     const lead = status && tokens[0]?.type === "paragraph" ? (tokens.shift() as Tokens.Paragraph) : null;
     return { status, lead, tokens };
   }, [body]);

@@ -21,9 +21,9 @@ function lineRange(lines: string | null | undefined): [number, number] | null {
 }
 
 /**
- * Xem file: file đính kèm (`file`) hoặc file trên máy từ file chip trong Chat (`local`). Chỉ hiển
- * thị nội dung, không mở bằng chương trình ngoài: ảnh có zoom, markdown có Preview và Source,
- * chữ khác hiện nguyên văn (file chip có khoảng dòng thì đánh số và tô sáng khoảng đó).
+ * View the file: attachment file (`file`) or on-board file from chip file in Chat (`local`).
+ * Content marketing, not open with external programs: zoom, markdown with Preview and Source,
+ * The other letter is written in the alphabet (the chip file is about a line, and then the chip is numbered and lit).
  */
 export default function FileViewer({ file, local, onClose }: { file?: Attachment; local?: FileRef; onClose: () => void }) {
   const [data, setData] = useState<Loaded | null>(null);
@@ -45,9 +45,9 @@ export default function FileViewer({ file, local, onClose }: { file?: Attachment
   const mime = file?.mime ?? data?.mime ?? "";
   const range = local ? lineRange(local.lines) : null;
   const isMd = /\.(md|markdown|mdx)$/i.test(name);
-  // Có khoảng dòng thì xem nguồn để thấy đúng dòng được nhắc.
+  // There's a line, and we'll look at the source to see the line.
   const showSource = source || !!range;
-  // Markdown do agent viết hiện trong iframe sandbox, không chạy script, không chung origin.
+  // Markdown written by the agent is in the iframe sandbox, no script running, no common origin.
   const html = data?.text && isMd && !showSource ? marked.parse(data.text, { async: false }) as string : "";
   const doc = `<!doctype html><meta charset="utf-8"><style>body{font:16px/1.7 system-ui,sans-serif;color:#1F2B28;margin:24px;max-width:72ch}pre,code{font-family:ui-monospace,monospace;font-size:14px}pre{background:#E6EBE8;padding:12px;border-radius:8px;overflow:auto}img{max-width:100%}table{border-collapse:collapse}td,th{border:1px solid #C9D2CD;padding:4px 8px}</style>${html}`;
 

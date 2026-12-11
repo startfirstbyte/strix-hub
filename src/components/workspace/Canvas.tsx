@@ -6,11 +6,11 @@ import { usePoll } from "../../stores/poll";
 
 type Tool = "select" | "pan" | "comment";
 
-/** Cỡ artboard khi agent không khai báo `<meta name="strix:size">`: đoán theo tên file. */
+/** The size of the artboard when the agent doesn't declare `<meta name="strix:size">`: guess the file name. */
 const MOBILE_NAME = /(^|[^a-z])(mobile|phone|iphone|android|ios)([^a-z]|$)/i;
 const DESKTOP = { w: 1440, h: 900 };
 const MOBILE = { w: 390, h: 844 };
-// Tách camelCase/PascalCase ("LoginMobile" -> "Login Mobile") trước khi tìm từ khóa.
+// Separate camelCase/PascalCase ("LoginMobile" -> "Mobile Login") before searching for the keyword.
 const defaultSize = (file: string) => (MOBILE_NAME.test(file.replace(/([a-z])([A-Z])/g, "$1 $2")) ? MOBILE : DESKTOP);
 
 type Kind = "Desktop" | "Tablet" | "Mobile";
@@ -18,22 +18,22 @@ const KINDS: Kind[] = ["Desktop", "Tablet", "Mobile"];
 const kindOf = (w: number): Kind => (w <= 600 ? "Mobile" : w <= 1100 ? "Tablet" : "Desktop");
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 4;
-/** Mỗi lần bấm nút hoặc phím +/- đổi tỉ lệ bấy nhiêu lần. */
+/** Every time you press a button or a +/- key, you change the ratio. */
 const ZOOM_STEP = 1.25;
-/** Chừa chỗ cho thanh công cụ nổi ở đáy khi fit. */
+/** Leave room for the floating toolbar at the bottom when fit. */
 const FIT_BOTTOM = 64;
-/** Vùng canvas hẹp tới mức này thì cụm zoom nằm trên thanh công cụ (xem styles.css), phải chừa cả hai. */
+/** The canvas area is so narrow that the zoom cluster is on the toolbar (see styles.css), leaving both. */
 const ZOOM_STACK_WIDTH = 680;
 const FIT_BOTTOM_STACKED = 128;
 
-/** Giới hạn chiều cao tự đo, tránh nội dung dùng đơn vị vh làm iframe phình mãi. */
+/** Limit self-measured heights, avoid content using vh units as a perpetual iframe. */
 const MAX_AUTO_H = 4000;
 
 const clampScale = (s: number) => Math.max(MIN_SCALE, Math.min(MAX_SCALE, s));
 
 type MemberWithLabels = Member & { labels?: { name: string }[] };
 
-/** Chọn `@mention` cho nút Ask Designer trong phòng dùng nhãn: ưu tiên agent có nhãn Design, rồi Master, rồi thành viên đầu. */
+/** Select `@mention` for the Ask Designer button in the labeling room: Prioritize the agent labeled Design, then Master, then First Member. */
 function askDesignerTarget(members?: Member[]): string {
   const active: readonly MemberWithLabels[] = (members ?? []).filter((m) => m.status !== "removed");
   const byDesign = active.find((m) => m.labels?.some((l) => l.name.trim().toLowerCase() === "design"));
@@ -41,7 +41,7 @@ function askDesignerTarget(members?: Member[]): string {
   return chosen ? chosen.label : "Claude";
 }
 
-/** Bảng canvas bên phải chat: mỗi artboard là một iframe sandbox nạp qua `strixcanvas://`. */
+/** The canvas on the right chat: each artboard is an iframe sandbox loading through `strixcanvas://`. */
 export default function CanvasPanel(props: {
   code: string;
   version: number;
@@ -58,20 +58,20 @@ export default function CanvasPanel(props: {
   const [view, setView] = useState<"grid" | "one">("grid");
   const [one, setOne] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>("select");
-  // Khung nhìn: s = tỉ lệ (1 = 100%), (x, y) = dịch chuyển của lớp artboard trong vùng canvas.
+  // Looking angle: s = ratio (1 = 100%), (x, y) = movement of the artboard layer in the canvas area.
   const [vp, setVp] = useState({ s: 1, x: 0, y: 0 });
   const areaRef = useRef<HTMLDivElement>(null);
   const boardsRef = useRef<HTMLDivElement>(null);
-  // true khi người dùng tự zoom/pan: ngừng tự fit cho tới khi bấm nút fit hoặc đổi page/artboard.
+  // true when users self-zoom/pan: stop self-fit until they click the fit button or change the page/artboard.
   const touched = useRef(false);
-  // Artboard đang ở chế độ Play (tương tác được). Mặc định artboard chỉ để xem: iframe không nhận
-  // chuột/bàn phím nên chụm, vuốt, kéo luôn điều khiển canvas.
-  // Trang tĩnh (không script) có nút xem toàn màn hình; trang có script/handler (lật thẻ...) có nút Play.
+  // The artboard is in Play mode. The default artboard is for viewing only: the iframe
+  // does not accept mouse/keyboard so it must always be pushed, scratched, pulled and controlled canvas.
+  // The static (no script) page has a full-screen view button; the script/handler page has a Play button.
   const [live, setLive] = useState<Record<string, boolean>>({});
   const [fullscreen, setFullscreen] = useState<string | null>(null);
   const fullscreenRef = useRef(false);
   fullscreenRef.current = fullscreen !== null;
-  // Chiều cao nội dung do iframe tự báo (khi agent không khai báo strix:size), theo "page/file".
+  // Content height is self-declared by the iframe (when the agent does not declare strix:size), followed by "page/file".
   const [auto, setAuto] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState(false);
   const [draft, setDraft] = useState<{ file: string; x: number; y: number } | null>(null);
@@ -90,7 +90,7 @@ export default function CanvasPanel(props: {
     if (!page && pages[0]) setPage(pages[0].name);
   }, [page, pages]);
 
-  /** Co/giãn để toàn bộ artboard hiện ra vừa khít vùng canvas (không phóng to quá 100%). */
+  /** Extend so that the entire artboard appears to be narrowing the canvas area (not oversizing 100%). */
   const fit = useCallback(() => {
     const area = areaRef.current;
     const layer = boardsRef.current;
@@ -105,7 +105,7 @@ export default function CanvasPanel(props: {
     setVp({ s, x: (aw - bw * s) / 2, y: Math.max(0, (ah - bh * s) / 2) });
   }, []);
 
-  /** Zoom bằng nút/phím: quanh tâm vùng canvas. */
+  /** Zoom by button/key: around the center of the canvas. */
   const zoomBy = useCallback((factor: number) => {
     const area = areaRef.current;
     if (!area) return;
@@ -113,17 +113,17 @@ export default function CanvasPanel(props: {
     setVp((v) => zoomAt(v, v.s * factor, area.clientWidth / 2, area.clientHeight / 2));
   }, []);
 
-  /** Zoom bằng wheel/pinch: quanh điểm (cx, cy) tính theo vùng canvas. */
+  /** Zoom by wheel/pinch: around the point (cx, cy) calculated by canvas area. */
   const wheelZoom = useCallback((deltaY: number, cx: number, cy: number) => {
     touched.current = true;
-    // Con lăn chuột + Ctrl gửi từng nấc ±100; touchpad chụm hai ngón gửi rất nhiều sự kiện nhỏ
-    // (vài đơn vị), nên cần hệ số lớn hơn mới thấy zoom theo ngón tay.
-    // Liên tục theo deltaY (không có ngưỡng nhảy): ~1% mỗi đơn vị, tối đa ~16% mỗi sự kiện.
+    // The mouse scroll + Ctrl sends each node ±100; the two-fingered touchpad sends many
+    // small events (several units), so a larger coefficient is needed to see the finger zoom.
+    // Continuous deltaY (no jump threshold): ~1% per unit, maximum ~16% per event.
     const step = Math.max(-0.15, Math.min(0.15, -deltaY * 0.01));
     setVp((v) => zoomAt(v, v.s * Math.exp(step), cx, cy));
   }, []);
 
-  /** Ctrl/Cmd + `+`, `-`, `0`: phóng, thu, fit. Trả true nếu phím đã được xử lý. */
+  /** Ctrl/Cmd + `+`, `-`, `0`: release, record, fit. Returns true if the key has been processed. */
   const zoomKey = useCallback((key: string) => {
     if (key === "=" || key === "+") zoomBy(ZOOM_STEP);
     else if (key === "-" || key === "_") zoomBy(1 / ZOOM_STEP);
@@ -132,7 +132,7 @@ export default function CanvasPanel(props: {
     return true;
   }, [zoomBy, fit]);
 
-  // Shift+1: fit lại; Ctrl/Cmd + `+`/`-`/`0`: zoom thay cho zoom cả trang của webview.
+  // Shift+1: reset; Ctrl/Cmd + `+`/`-`/`0`: zoom instead of zooming the entire page of the webview.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -152,23 +152,23 @@ export default function CanvasPanel(props: {
     return () => window.removeEventListener("keydown", onKey);
   }, [fit, zoomKey]);
 
-  // Chữ ký các artboard (tên + cỡ, không gồm giờ sửa) để chỉ fit lại khi bố cục đổi, không phải mỗi lần poll.
-  // Cỡ khai báo thì dùng nguyên; không thì lấy cỡ đoán theo tên, chỉ cao thêm nếu nội dung dài hơn.
+  // Signature artboards (name + size, not including timing) only fit back when the layout changes, not every poll.
+  // The size of the report is used as a whole; otherwise, the size is assumed by name, only higher if the content is longer.
   const sizeOf = (b: { file: string; width: number | null; height: number | null }) => {
     if (b.width && b.height) return { w: b.width, h: b.height };
     const base = defaultSize(b.file);
     return { w: base.w, h: Math.max(base.h, auto[`${current?.name}/${b.file}`] ?? 0) };
   };
-  // Gom artboard theo loại màn hình (Desktop/Tablet/Mobile), mỗi nhóm xếp lưới gần vuông.
+  // Artboard tables by screen type (Desktop/Tablet/Mobile), each group arranging the grid near the square.
   const groups = KINDS.map((kind) => ({ kind, items: boards.filter((b) => kindOf(sizeOf(b).w) === kind) })).filter((g) => g.items.length > 0);
   const sig = boards.map((b) => `${b.file}:${sizeOf(b).w}x${sizeOf(b).h}`).join("|");
 
-  // Đổi page/chế độ xem/công cụ thì đóng khung toàn màn hình.
+  // Change the page/view/tool and lock the entire screen.
   useEffect(() => {
     setFullscreen(null);
   }, [current?.name, view, one, tool]);
 
-  // Tự fit: toàn bộ artboard vừa khung nhìn, đúng tỉ lệ, không phải scroll.
+  // Self-fitting: the entire artboard looks like a frame, right, not a scroll.
   useLayoutEffect(() => {
     if (!touched.current) fit();
   }, [fit, sig, view, one, current?.name]);
@@ -183,7 +183,7 @@ export default function CanvasPanel(props: {
     return () => ro.disconnect();
   }, [fit]);
 
-  // Wheel: Ctrl/Cmd (hoặc pinch) = zoom quanh con trỏ, còn lại = pan. Phải gắn native, không passive.
+  // Wheel: Ctrl/Cmd (or pinch) = zoom around the pointer, the rest = pan.
   useEffect(() => {
     const area = areaRef.current;
     if (!area) return;
@@ -202,7 +202,7 @@ export default function CanvasPanel(props: {
     return () => area.removeEventListener("wheel", onWheel);
   }, [wheelZoom]);
 
-  // Artboard không khai báo cỡ: iframe tự đo nội dung và báo lên (xem SIZE_PROBE trong src-tauri).
+  // Artboard does not declare size: iframe self-measures content and reports (see SIZE_PROBE in src-tauri).
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       const data = e.data as {
@@ -214,12 +214,12 @@ export default function CanvasPanel(props: {
         (f) => f.contentWindow === e.source,
       );
       if (!frame || !data) return;
-      // Khung toàn màn hình: chỉ nhận Esc để đóng; zoom/đo cỡ thuộc về artboard trên canvas.
+      // Full-screen enclosure: only accept Esc to close; zoom/size belongs to the artboard on canvas.
       if (frame.closest(".fs-overlay")) {
         if (data.strixKey === "Escape") setFullscreen(null);
         return;
       }
-      // Pinch / Ctrl+lăn / Ctrl +,-,0 xảy ra trong iframe: iframe nuốt sự kiện nên nó chuyển lên đây.
+      // Pinch/Ctrl+roll/Ctrl+-,0 occurs in the iframe: the iframe swallows the event so it moves up here.
       const wheel = data.strixWheel;
       if (wheel && Number.isFinite(wheel.dy) && Number.isFinite(wheel.x) && Number.isFinite(wheel.y)) {
         const fr = frame.getBoundingClientRect();
@@ -240,7 +240,7 @@ export default function CanvasPanel(props: {
       if (!size || typeof size.h !== "number" || !Number.isFinite(size.h)) return;
       const key = `${frame.dataset.page}/${frame.dataset.file}`;
       const h = Math.min(MAX_AUTO_H, Math.ceil(size.h));
-      // Giữ số đo cũ tới khi có số mới, để artboard không bị cắt ngắn tạm thời khi file vừa đổi.
+      // Keep the old measurements until the new ones come in, so the artboard doesn't get temporarily shortened when the file changes.
       setAuto((a) => (a[key] === h ? a : { ...a, [key]: h }));
       if (typeof size.live === "boolean") {
         const isLive = size.live;
@@ -284,7 +284,7 @@ export default function CanvasPanel(props: {
   }
 
   const folder = room.data?.room.folder;
-  // Artboard mà nút Run chạy: cái đang chọn (bấm bằng Select, hoặc chọn ở chế độ One), mặc định cái đầu.
+  // Artboard running Run button: the one being selected (click Select, or select in One mode), default head.
   const target = current?.boards.find((x) => x.file === one) ?? current?.boards[0];
   const scale = vp.s;
   const fsBoard = fullscreen && current ? current.boards.find((x) => x.file === fullscreen) : undefined;
@@ -328,7 +328,7 @@ export default function CanvasPanel(props: {
           <button className="btn icon-btn" aria-label="Show in folder" title={`${folder}/.strix/canvas`}
             onClick={() => {
               const sep = folder.includes("\\") ? "\\" : "/";
-              // Dự án cũ có thể còn canvas/ ở gốc: thử .strix/canvas trước, rồi canvas/.
+              // The old project might have the original canvas: try the .strix/canvas first, then the canvas/.
               void revealItemInDir(`${folder}${sep}.strix${sep}canvas`)
                 .catch(() => revealItemInDir(`${folder}${sep}canvas`))
                 .catch((e) => say(String(e)));
@@ -358,7 +358,7 @@ export default function CanvasPanel(props: {
                 <div className="board-grid" style={{ gridTemplateColumns: `repeat(${Math.ceil(Math.sqrt(g.items.length))}, max-content)` }}>
             {g.items.map((b) => (
               <div key={b.file} className="board-item">
-                {/* Tiêu đề + nút đồng bộ theo zoom, rộng bằng artboard (như Claude Design). */}
+                {/* Title + synchronized buttons by zoom, as wide as artboard (like Claude Design). */}
                 <div className="board-label" style={{ width: sizeOf(b).w, fontSize: Math.max(16, Math.round(sizeOf(b).w / 45)) }}>
                   <b>{b.file.replace(/\.html$/i, "")}</b>
                   <span className="muted">{new Date(b.modified * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
@@ -378,7 +378,7 @@ export default function CanvasPanel(props: {
                   ) : null)}
                 </div>
                 <div className="board-wrap"
-                  // Viền đánh dấu artboard sẽ được Run; chia cho tỉ lệ để nét không mảnh đi khi thu nhỏ.
+                  // The artboard marking field will be Run; divided by the ratio so that the strip is not sliced off when shrinking.
                   style={view === "grid" && boards.length > 1 && b.file === target?.file ? { outline: `${2 / scale}px solid var(--accent)` } : undefined}
                   onClick={() => { if (tool === "select") setOne(b.file); }}
                   onDoubleClick={() => { if (tool === "select") setFullscreen(b.file); }}>
@@ -446,14 +446,14 @@ export default function CanvasPanel(props: {
   );
 }
 
-/** Đổi tỉ lệ sang `next` sao cho điểm (cx, cy) trong vùng canvas đứng yên dưới con trỏ. */
+/** Change the ratio to `next` so that the point (cx, cy) in the canvas area is still below the pointer. */
 function zoomAt(v: { s: number; x: number; y: number }, next: number, cx: number, cy: number) {
   const s = clampScale(next);
   const k = s / v.s;
   return { s, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k };
 }
 
-/** Xem một artboard toàn khung canvas: màn hình vừa khung thì co gọn, trang dài thì fit theo chiều rộng và cuộn dọc. */
+/** Look at a full-frame canvas artboard: the screen is both framed and narrow, the long page fits in width and is vertical. */
 function BoardFullscreen(props: { title: string; src: string; size: { w: number; h: number }; onClose: () => void }) {
   const stage = useRef<HTMLDivElement>(null);
   const [k, setK] = useState(1);
@@ -465,7 +465,7 @@ function BoardFullscreen(props: { title: string; src: string; size: { w: number;
       const ah = Math.max(1, el.clientHeight - 48);
       const kw = aw / props.size.w;
       const kh = ah / props.size.h;
-      // Trang dài (co theo chiều cao bị nhỏ dưới 55%) thì fit theo chiều rộng và cuộn dọc trong .fs-stage.
+      // The long page (co in height reduced to less than 55%) fits in width and rolls vertically in .fs-stage.
       setK(Math.max(0.05, kh >= 0.55 ? Math.min(1, kw, kh) : Math.min(1, kw)));
     };
     calc();

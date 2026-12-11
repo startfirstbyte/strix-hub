@@ -1,7 +1,7 @@
-//! Đọc trạng thái git và PR bằng lệnh `git` và `gh` có sẵn trên máy.
+//! Read the repository and pull request state using the local `git` and `gh` commands.
 //!
-//! Phần phân tích kết quả là hàm thuần để test được; phần chạy lệnh có hạn giờ
-//! và không bật cửa sổ console trên Windows.
+//! Pure functions parse output for testing. CLI commands have timeouts
+//! and run without opening a console window on Windows.
 
 use std::{
     path::{Path, PathBuf},
@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
 
-/// Một lệnh git hay gh chạy quá chừng này thì bỏ.
+/// A git or g command that runs too far, it's off.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -21,11 +21,11 @@ pub struct GitStatus {
     pub upstream: Option<String>,
     pub ahead: i64,
     pub behind: i64,
-    /// Số file đang sửa, đã stage hoặc chưa theo dõi.
+    /// The number of files being repaired, staged or not yet tracked.
     pub dirty: i64,
 }
 
-/// Phân tích `git status --porcelain=v2 --branch`.
+/// The `git status --porcelain=v2 --branch` is analyzed.
 pub fn parse_status(out: &str) -> GitStatus {
     let mut s = GitStatus::default();
     for line in out.lines() {
@@ -50,7 +50,7 @@ pub fn parse_status(out: &str) -> GitStatus {
     s
 }
 
-/// `owner/name` từ URL remote GitHub (https hoặc ssh). Host khác trả về `None`.
+/// `owner/name` from GitHub remote URL (https or ssh). Other hosts return `None`.
 pub fn parse_repo(url: &str) -> Option<String> {
     let url = url.trim();
     let rest = url
@@ -76,9 +76,9 @@ pub struct PrState {
     pub state: String,
     /// pass, fail, pending, none
     pub checks: String,
-    /// Tên các check lỗi, cách nhau dấu phẩy.
+    /// The name of the check, the error, the spacing.
     pub failing: String,
-    /// approved, changes_requested, review_required, hoặc rỗng
+    /// approved, changes_requested, review_required, or empty
     pub review: String,
     pub conflict: bool,
     pub additions: i64,
@@ -86,10 +86,10 @@ pub struct PrState {
     pub comments: i64,
 }
 
-/// Các trường `gh pr ... --json` cần đọc.
+/// The `gh pr ... --json` schools need to be read.
 pub const PR_FIELDS: &str = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,mergeable,additions,deletions,comments";
 
-/// Phân tích một PR từ JSON của `gh`.
+/// Analyze a PR from `gh`'s JSON.
 pub fn parse_pr(v: &Value) -> PrState {
     let state = match v["state"].as_str().unwrap_or("") {
         "MERGED" => "merged",
@@ -106,7 +106,7 @@ pub fn parse_pr(v: &Value) -> PrState {
             .as_str()
             .or_else(|| c["context"].as_str())
             .unwrap_or("check");
-        // CheckRun có status/conclusion; StatusContext có state.
+        // CheckRun has a status/conclusion; StatusContext has a state.
         let verdict = match (
             c["status"].as_str(),
             c["conclusion"].as_str(),
@@ -164,7 +164,7 @@ pub fn parse_pr(v: &Value) -> PrState {
     }
 }
 
-/// Dòng sự kiện ngắn khi PR đổi trạng thái. `None` = không có gì đáng báo.
+/// The short story line when PR changes status. `None` = nothing to report.
 pub fn pr_change(old: Option<&PrState>, new: &PrState) -> Option<String> {
     let n = new.number;
     let Some(old) = old else {
@@ -207,7 +207,7 @@ pub fn pr_change(old: Option<&PrState>, new: &PrState) -> Option<String> {
     }
 }
 
-/// Tìm một lệnh trên PATH (thêm `.exe` trên Windows).
+/// Find a command on PATH (plus `.exe` on Windows).
 pub fn find_program(name: &str) -> Option<PathBuf> {
     let exe = if cfg!(windows) {
         format!("{name}.exe")
@@ -222,7 +222,7 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Chạy một lệnh trong `dir`, trả về stdout. Lỗi nếu mã thoát khác 0 hoặc quá giờ.
+/// Run a command in `dir`, return the stdout.
 pub async fn run(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
@@ -250,7 +250,7 @@ pub async fn run(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Trạng thái git của thư mục. `None` nếu thư mục không phải repo git.
+/// Git status of the folder. `None` if the folder is not a repo git.
 pub async fn status(git: &Path, dir: &Path) -> Option<GitStatus> {
     run(git, &["status", "--porcelain=v2", "--branch"], dir)
         .await
@@ -258,7 +258,7 @@ pub async fn status(git: &Path, dir: &Path) -> Option<GitStatus> {
         .map(|o| parse_status(&o))
 }
 
-/// `owner/name` của remote origin nếu nó ở GitHub.
+/// `owner/name` of remote origin if it's on GitHub.
 pub async fn github_repo(git: &Path, dir: &Path) -> Option<String> {
     run(git, &["remote", "get-url", "origin"], dir)
         .await
@@ -266,7 +266,7 @@ pub async fn github_repo(git: &Path, dir: &Path) -> Option<String> {
         .and_then(|u| parse_repo(&u))
 }
 
-/// Các PR mở từ `branch` (mới nhất trước), kể cả đã merge hay đóng.
+/// The open PR from `branch` (newest previous), including merged or closed.
 pub async fn prs_for_branch(
     gh: &Path,
     dir: &Path,
@@ -286,7 +286,7 @@ pub async fn prs_for_branch(
     Ok(v.as_array().into_iter().flatten().map(parse_pr).collect())
 }
 
-/// Một PR theo số.
+/// A PR by the numbers.
 pub async fn pr(gh: &Path, dir: &Path, repo: &str, number: i64) -> Result<PrState> {
     let n = number.to_string();
     let out = run(

@@ -1,5 +1,5 @@
--- v9 -> v10: thu hồi quy tắc "luôn cho phép" khớp theo tiền tố có biến thể nguy hiểm
--- (`Bash(git push:*)`, `Bash(rm:*)`, `Bash(git:*)`...). Chúng cho `git push --force`, `rm -rf`
--- chạy không hỏi. Không đổi lược đồ; việc xoá và báo vào phòng do Rust làm
--- (`permissions::revoke_risky_prefix_rules`) vì dùng chung bộ so khớp với lúc duyệt quyền.
+-- v9 -> v10: withdrawal of the "always allow" rule of joints according to risky
+-- variables (`Bash(git push:*)`, `Bash(rm:*)` , `Bash(git:*)` They give `git push --force` , `rm -rf` Running without
+-- asking. Not changing the layout; erasing and reporting into the room by Rust.`permissions::revoke_risky_prefix_rules`)
+-- because of the common use of the matching matching at the time of authorization.
 SELECT 1;

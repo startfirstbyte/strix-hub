@@ -14,7 +14,7 @@ name = "strix"
 path = "src/main.rs"
 
 [features]
-# Chỉ để test tích hợp: mở các hàm dựng dữ liệu thử (vd Hub::add_test_member).
+# Just for integrated testing: open the test data set function (vd Hub::add_test_member).
 test-util = []
 
 [dependencies]

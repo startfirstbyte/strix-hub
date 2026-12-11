@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { hub, roleColor, type LibraryRole, type Role } from "../../lib/api";
 
-/** Màn Roles: xem và sửa hướng dẫn của từng vai, thêm vai mới. */
+/** Roles screen: view and modify the instructions for each role, add new roles. */
 export default function Roles() {
   const [roles, setRoles] = useState<Role[]>([]);
   const [library, setLibrary] = useState<LibraryRole[]>([]);

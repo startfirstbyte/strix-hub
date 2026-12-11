@@ -71,7 +71,7 @@ function remember(folder: string) {
     const next = [folder, ...recentFolders().filter((f) => f !== folder)].slice(0, 6);
     localStorage.setItem(RECENT_KEY, JSON.stringify(next));
   } catch {
-    /* bộ nhớ trình duyệt có thể không dùng được; bỏ qua */
+    /* browser memory may not be used; ignore */
   }
 }
 
@@ -99,7 +99,7 @@ function buildInitialProviders(
     };
   });
 
-  // Đảm bảo đúng một provider đang bật làm Master (nếu có ít nhất một provider bật).
+  // Make sure a provider is enabled as Master (if at least one provider is enabled).
   let hasMaster = false;
   for (const row of rows) {
     if (row.enabled && row.master && !hasMaster) {
@@ -213,7 +213,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
       const nextEnabled = !current.enabled;
 
       if (!nextEnabled) {
-        // Tắt provider đang giữ Master thì chuyển Master sang provider còn lại nếu đang bật.
+        // Turn off the retaining provider and transfer Master to the remaining provider if it's on.
         const wasMaster = current.master;
         const otherEnabled = prev.find((p) => p.provider !== target && p.enabled);
         return prev.map((p) => {
@@ -302,7 +302,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
   }
 
   const recent = menu ? recentFolders() : [];
-  // Tên thư mục là một phần của đường dẫn, nên lọc theo đường dẫn là khớp cả hai.
+  // The name of the folder is part of the path, so the path filter is a joint.
   const q = query.trim().toLowerCase();
   const matches = recent.filter((f) => f.toLowerCase().includes(q));
   const cleanFolder = folder?.trim() || null;
@@ -364,7 +364,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
-                    // Enter lúc bộ gõ đang ghép chữ không tính là chọn thư mục.
+                    // Enter when the typewriter is typing uncalculated is to select the folder.
                     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
                     e.preventDefault();
                     if (matches[0]) choose(matches[0]);

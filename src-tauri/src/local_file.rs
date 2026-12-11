@@ -1,6 +1,6 @@
-//! Xem file từ file chip trong Chat (#67). Strix chỉ đọc và hiển thị nội dung trong app, không
-//! bao giờ giao file cho chương trình mặc định của hệ điều hành, nên file chạy được (sh, bat,
-//! exe, py...) cũng chỉ hiện thành chữ chứ không chạy.
+//! See the file from the chip file in Chat #67. Strix only reads and displays the content in the app, no.
+//! When the file is assigned to the default operating system, the file can be run (sh, bat,
+//! exe, py...) also appears as a letter, not a run.
 
 use std::{
     fs::File,
@@ -11,26 +11,26 @@ use std::{
 use base64::Engine;
 use serde::Serialize;
 
-/// Chữ dài hơn thì chỉ đọc phần đầu.
+/// Longer lines only read the first part.
 const TEXT_LIMIT: u64 = 2 * 1024 * 1024;
-/// Ảnh lớn hơn thì không hiện.
+/// The bigger picture doesn't exist.
 const IMAGE_LIMIT: u64 = 10 * 1024 * 1024;
 
-/// Nội dung một file trên máy để giao diện hiển thị.
+/// Contains a file on the machine for display interface.
 #[derive(Debug, Serialize)]
 pub struct LocalFile {
-    /// Đường dẫn thật (đã theo symlink).
+    /// It's the real path.
     pub path: String,
     pub mime: String,
-    /// Nội dung dạng chữ, nếu là văn bản.
+    /// The content is in the form of text, if any.
     pub text: Option<String>,
-    /// `data:` URL, nếu là ảnh.
+    /// `data:` URL, if it is a photo.
     pub data_url: Option<String>,
-    /// Chữ bị cắt vì file dài hơn `TEXT_LIMIT`.
+    /// The line was cut because the file is longer than `TEXT_LIMIT`.
     pub truncated: bool,
 }
 
-/// Ảnh hiện được bằng `<img>`. Không có SVG: SVG là tài liệu có thể chứa script.
+/// The image is available in `<img>`. No SVG: SVG is a document that can contain a script.
 fn image_mime(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
@@ -50,8 +50,8 @@ fn read_head(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// Đọc file để hiển thị. Từ chối đường dẫn tương đối, thư mục, file không đọc được, ảnh quá
-/// lớn và file nhị phân (có byte NUL trong phần đầu).
+/// Reject the relative path, the folder, the unreadable file, the photo too.
+/// large and binary files (with NUL bytes in the front part).
 pub fn read_local_file(path: &str) -> Result<LocalFile, String> {
     let given = Path::new(path);
     if !given.is_absolute() {
@@ -101,7 +101,7 @@ mod tests {
         dir
     }
 
-    /// File chạy được cũng chỉ được đọc thành chữ.
+    /// Running files can only be read in writing.
     #[test]
     fn reads_any_text_file_as_text() {
         let dir = temp_dir("text");

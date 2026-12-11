@@ -1,4 +1,4 @@
--- v11 -> v12: tách "ngủ" và "lỗi đánh thức" cho agent Strix mở (#16). Lượt hỏng không còn
--- đưa agent về 'offline' (dành cho phiên nghe mất kết nối); lỗi lưu ở đây tới lượt chạy được.
+-- v11 -> v12: separate "sleep" and "wake up" for the Strix agent open (#16). The slip no longer
+-- brings the agent to 'offline' (for the disconnected listening session); the save error here is run in turn.
 ALTER TABLE members ADD COLUMN wake_error TEXT;
 ALTER TABLE members ADD COLUMN wake_error_at INTEGER;
