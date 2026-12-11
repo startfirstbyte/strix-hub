@@ -32,6 +32,26 @@ const MAX_AUTO_H = 4000;
 const clampScale = (s: number) => Math.max(MIN_SCALE, Math.min(MAX_SCALE, s));
 
 type MemberWithLabels = Member & { labels?: { name: string }[] };
+type CommentDraft = { page: string; file: string; x: number; y: number; text: string };
+
+function useSubmission() {
+  const inFlight = useRef(false);
+  const [pending, setPending] = useState(false);
+
+  async function submit(write: () => Promise<void>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setPending(true);
+    try {
+      await write();
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
+  }
+
+  return { pending, submit };
+}
 
 /** Select `@mention` for the Ask Designer button in the labeling room: Prioritize the agent labeled Design, then Master, then First Member. */
 function askDesignerTarget(members?: Member[]): string {
@@ -74,11 +94,11 @@ export default function CanvasPanel(props: {
   // Content height is self-declared by the iframe (when the agent does not declare strix:size), followed by "page/file".
   const [auto, setAuto] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState(false);
-  const [draft, setDraft] = useState<{ file: string; x: number; y: number } | null>(null);
-  const [note, setNote] = useState("");
-  const [ask, setAsk] = useState(false);
-  const [askText, setAskText] = useState("");
-  const [flash, setFlash] = useState<string | null>(null);
+  const [draft, setDraft] = useState<CommentDraft | null>(null);
+  const [ask, setAsk] = useState<{ text: string } | null>(null);
+  const [flash, setFlash] = useState<{ message: string } | null>(null);
+  const commentSubmission = useSubmission();
+  const askSubmission = useSubmission();
   const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
 
   const pages = canvas.data?.pages ?? [];
@@ -252,35 +272,43 @@ export default function CanvasPanel(props: {
   }, [wheelZoom, zoomKey]);
 
   function say(msg: string) {
-    setFlash(msg);
-    window.setTimeout(() => setFlash(null), 2500);
+    setFlash({ message: msg });
   }
 
-  async function sendComment() {
-    if (!draft || !current || !note.trim()) return;
-    try {
-      await hub.canvasComment(code, current.name, draft.file, note.trim(), `at ${Math.round(draft.x)},${Math.round(draft.y)}`);
-      say("Comment sent to Designer");
-      setDraft(null);
-      setNote("");
-    } catch (e) {
-      say(String(e));
-    }
+  useEffect(() => {
+    if (!flash) return;
+    const timer = window.setTimeout(() => setFlash(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [flash]);
+
+  function sendComment() {
+    if (!draft || draft.page !== current?.name || !draft.text.trim()) return;
+    void commentSubmission.submit(async () => {
+      try {
+        const { page, file, text, x, y } = draft;
+        await hub.canvasComment(code, page, file, text.trim(), `at ${Math.round(x)},${Math.round(y)}`);
+        setDraft((latest) => latest === draft ? null : latest);
+        say("Comment sent to Designer");
+      } catch (e) {
+        say(String(e));
+      }
+    });
   }
 
   const askMention = props.isLabels ? askDesignerTarget(props.members) : "Designer";
 
-  async function sendAsk() {
-    if (!askText.trim()) return;
+  function sendAsk() {
+    if (!ask?.text.trim()) return;
     const where = current ? ` [.strix/canvas/${current.name}]` : "";
-    try {
-      await hub.say(code, `@${askMention}${where} ${askText.trim()}`);
-      say(`Sent to ${askMention}`);
-      setAsk(false);
-      setAskText("");
-    } catch (e) {
-      say(String(e));
-    }
+    void askSubmission.submit(async () => {
+      try {
+        await hub.say(code, `@${askMention}${where} ${ask.text.trim()}`);
+        setAsk((latest) => latest === ask ? null : latest);
+        say(`Sent to ${askMention}`);
+      } catch (e) {
+        say(String(e));
+      }
+    });
   }
 
   const folder = room.data?.room.folder;
@@ -300,7 +328,15 @@ export default function CanvasPanel(props: {
             <div className="menu" role="menu">
               {pages.map((p) => (
                 <button key={p.name} className="btn" role="menuitemradio" aria-checked={p.name === current?.name}
-                  onClick={() => { touched.current = false; setPage(p.name); setOne(null); setDraft(null); setMenu(false); }}>
+                  onClick={() => {
+                    touched.current = false;
+                    setPage(p.name);
+                    setOne(null);
+                    setDraft(null);
+                    // An open Ask form now points at the new page.
+                    if (p.name !== current?.name) setAsk((draft) => draft && { ...draft });
+                    setMenu(false);
+                  }}>
                   <span>{p.name}</span><span className="small muted">{p.boards.length}</span>
                 </button>
               ))}
@@ -389,20 +425,20 @@ export default function CanvasPanel(props: {
                   {tool !== "select" && (
                     <div className="shield" style={{ cursor: tool === "pan" ? "inherit" : "crosshair" }}
                       onClick={(e) => {
-                        if (tool !== "comment") return;
+                        if (tool !== "comment" || !current) return;
                         const r = e.currentTarget.getBoundingClientRect();
-                        setDraft({ file: b.file, x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale });
+                        setDraft({ page: current.name, file: b.file, x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale, text: "" });
                       }} />
                   )}
-                  {draft?.file === b.file && (
+                  {draft?.file === b.file && draft.page === current?.name && (
                     <form className="dialog" style={{ position: "absolute", left: draft.x + 12, top: draft.y, width: 280, padding: 12, boxShadow: "0 8px 24px rgba(31,43,40,.2)", zIndex: 2, transform: `scale(${1 / scale})`, transformOrigin: "0 0" }}
-                      onSubmit={(e) => { e.preventDefault(); void sendComment(); }}
+                      onSubmit={(e) => { e.preventDefault(); sendComment(); }}
                       onPointerDown={(e) => e.stopPropagation()}>
                       <div className="small muted">{b.file}, at {Math.round(draft.x)},{Math.round(draft.y)}</div>
-                      <textarea className="field" rows={3} autoFocus value={note} onChange={(e) => setNote(e.target.value)} placeholder="What should change here?" />
+                      <textarea className="field" rows={3} autoFocus value={draft.text} onChange={(e) => setDraft({ ...draft, text: e.target.value })} placeholder="What should change here?" />
                       <div className="row"><span className="grow" />
                         <button type="button" className="btn" onClick={() => setDraft(null)}>Cancel</button>
-                        <button className="pri" disabled={!note.trim()}>Send to Designer</button>
+                        <button className="pri" disabled={commentSubmission.pending || !draft.text.trim()}>Send to Designer</button>
                       </div>
                     </form>
                   )}
@@ -426,13 +462,13 @@ export default function CanvasPanel(props: {
           <button className="btn icon-btn" aria-label="Fit to view" title="Fit to view (Shift+1)" onClick={fit}>{Icon.target()}</button>
           <span style={{ width: 1, height: 24, background: "var(--line)", margin: "0 4px" }} />
           {ask ? (
-            <form className="row" onSubmit={(e) => { e.preventDefault(); void sendAsk(); }}>
-              <input className="field" autoFocus style={{ width: 260, padding: "6px 10px" }} value={askText}
-                onChange={(e) => setAskText(e.target.value)} placeholder={props.isLabels ? `Ask ${askMention}` : "Ask the Designer"} onKeyDown={(e) => { if (e.key === "Escape") setAsk(false); }} />
-              <button className="pri" disabled={!askText.trim()}>Send</button>
+            <form className="row" onSubmit={(e) => { e.preventDefault(); sendAsk(); }}>
+              <input className="field" autoFocus style={{ width: 260, padding: "6px 10px" }} value={ask.text}
+                onChange={(e) => setAsk({ text: e.target.value })} placeholder={props.isLabels ? `Ask ${askMention}` : "Ask the Designer"} onKeyDown={(e) => { if (e.key === "Escape") setAsk(null); }} />
+              <button className="pri" disabled={askSubmission.pending || !ask.text.trim()}>Send</button>
             </form>
           ) : (
-            <button className="btn" style={{ background: "var(--sunk)" }} onClick={() => setAsk(true)}>Ask Designer</button>
+            <button className="btn" style={{ background: "var(--sunk)" }} onClick={() => setAsk({ text: "" })}>Ask Designer</button>
           )}
         </div>
         <div className="zoom" onPointerDown={(e) => e.stopPropagation()}>
@@ -440,7 +476,7 @@ export default function CanvasPanel(props: {
           <button className="btn" style={{ minWidth: 52, padding: "4px 6px" }} aria-label="Fit to view" title="Fit to view (Ctrl+0)" onClick={fit}>{Math.round(vp.s * 100)}%</button>
           <button className="btn icon-btn" aria-label="Zoom in" title="Zoom in (Ctrl +)" onClick={() => zoomBy(ZOOM_STEP)}>{Icon.plus(16)}</button>
         </div>
-        {flash && <div className="event" style={{ position: "absolute", left: 16, bottom: 20, background: "var(--surface)", padding: "4px 10px", borderRadius: 8 }}>{flash}</div>}
+        {flash && <div className="event" style={{ position: "absolute", left: 16, bottom: 20, background: "var(--surface)", padding: "4px 10px", borderRadius: 8 }}>{flash.message}</div>}
       </div>
     </section>
   );
