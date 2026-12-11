@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { hub, isMasterRole, type Provider, type Role, type RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { PROVIDERS } from "../../lib/providers";
+import { resolveAgentModel, type AgentModel } from "./agentModel";
 import ModelEffortControls from "./ModelEffortControls";
 import { useProviderCatalog } from "./useProviderCatalog";
 
@@ -11,8 +12,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
   const [roles, setRoles] = useState<Role[]>([]);
   const [selectedRole, setSelectedRole] = useState("");
   const { clis, refreshing, error: catalogError, refresh } = useProviderCatalog();
-  const [model, setModel] = useState("");
-  const [effort, setEffort] = useState("high");
+  const [modelSelection, setModelSelection] = useState<AgentModel | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,18 +32,19 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
     ?? eligibleRoles.find((role) => role.name === "Coder")
     ?? eligibleRoles[0])?.name ?? "";
   const cli = clis[provider];
-  const firstModel = cli?.models[0] ?? "";
-  useEffect(() => {
-    setModel(provider === "codex" && firstModel === "default" ? "" : firstModel);
-    // Model names with an effort suffix already carry the effort setting.
-    setEffort(/-(low|medium|high|xhigh|max)$/.test(firstModel) ? "" : "high");
-  }, [provider, firstModel]);
+  const { model, effort } = resolveAgentModel(provider, cli?.models[0], modelSelection);
+
+  function chooseProvider(next: Provider) {
+    if (next === provider) return;
+    setProvider(next);
+    setModelSelection(null);
+  }
 
   async function add() {
     setBusy(true);
     setError(null);
     try {
-      await hub.launchAgent(room.code, provider, role, model || null, effort || null);
+      await hub.launchAgent(room.code, provider, role, model, effort);
       onAdded();
       onClose();
     } catch (e) {
@@ -63,9 +64,9 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
         <div style={grid}>
           <span className="small muted">Provider</span>
           <div className="seg" role="group" aria-label="Provider">
-            <button aria-pressed={provider === "claude"} onClick={() => setProvider("claude")}>Claude</button>
-            <button aria-pressed={provider === "codex"} onClick={() => setProvider("codex")}>Codex</button>
-            <button aria-pressed={provider === "antigravity"} onClick={() => setProvider("antigravity")}>Antigravity</button>
+            <button aria-pressed={provider === "claude"} onClick={() => chooseProvider("claude")}>Claude</button>
+            <button aria-pressed={provider === "codex"} onClick={() => chooseProvider("codex")}>Codex</button>
+            <button aria-pressed={provider === "antigravity"} onClick={() => chooseProvider("antigravity")}>Antigravity</button>
           </div>
           <label className="small muted" htmlFor="aa-role">Role</label>
           <select id="aa-role" className="field" style={{ padding: "8px 10px" }} value={role} onChange={(e) => setSelectedRole(e.target.value)}>
@@ -78,17 +79,14 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
         </div>
         <ModelEffortControls
           provider={provider}
-          model={model || null}
-          effort={effort || null}
+          model={model}
+          effort={effort}
           cli={cli}
           refreshing={refreshing}
           disabled={busy}
           labelWidth={80}
           onRefresh={() => void refresh(true)}
-          onChange={(m, e) => {
-            setModel(m ?? "");
-            setEffort(e ?? "");
-          }}
+          onChange={(model, effort) => setModelSelection({ model, effort })}
         />
         {missing && <p className="small err" style={{ margin: 0 }}>{PROVIDERS.find(({ id }) => id === provider)?.missingMessage}</p>}
         {!room.folder && <p className="small err" style={{ margin: 0 }}>This room has no project folder, so agents can't work here.</p>}
