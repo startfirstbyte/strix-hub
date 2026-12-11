@@ -165,7 +165,7 @@ Use `strix --help` to list commands. The [README](../../README.md#run-the-hub-fr
 <a name="11-giao-diện-src"></a>
 ## 11. Frontend (`src/`)
 
-The frontend uses React 19, TypeScript, Vite, `marked`, and bundled Be Vietnam Pro and JetBrains Mono fonts. The UI polls the Hub every two to eight seconds through `stores/poll.ts`.
+The frontend uses React 19, TypeScript, Vite, `marked`, and bundled Be Vietnam Pro and JetBrains Mono fonts. Snapshot reads use `stores/poll.ts` and apply results from the latest request. Chat uses `useRoomMessages` to read messages after the last accepted ID, with one request per active room feed at a time.
 
 - `navigator/Nav.tsx` shows pinned and recent rooms and the project list.
 - `workspace/` contains `Lobby` for creating rooms, `Room` for the room header and layout, and `Chat`, `Canvas`, `Connections`, and `Roles`.

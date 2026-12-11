@@ -7,6 +7,7 @@ import { Icon } from "../../lib/icons";
 import AgentActivity from "./AgentActivity";
 import AgentMessage from "./AgentMessage";
 import TaskBlock from "./TaskBlock";
+import { useRoomMessages } from "./useRoomMessages";
 import type { FileRef } from "../../lib/reply";
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
@@ -401,7 +402,7 @@ export default function Chat(props: {
   onOpenCanvas?: () => void;
 }) {
   const { code } = props;
-  const [messages, setMessages] = useState<Message[]>([]);
+  const { messages, error: messagesError } = useRoomMessages(code);
   const [perms, setPerms] = useState<PermissionRequest[]>([]);
   const [plans, setPlans] = useState<PlanView[]>([]);
   const [tasksLoaded, setTasksLoaded] = useState(false);
@@ -414,7 +415,6 @@ export default function Chat(props: {
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const lastId = useRef(0);
   const isLabelsRef = useRef(!!props.isLabels);
   isLabelsRef.current = !!props.isLabels;
   const tasksPolledFor = useRef<string | null>(null);
@@ -613,8 +613,6 @@ export default function Chat(props: {
 
   useEffect(() => {
     let alive = true;
-    lastId.current = 0;
-    setMessages([]);
     setPerms([]);
     setPlans([]);
     setTasksLoaded(false);
@@ -624,16 +622,6 @@ export default function Chat(props: {
     async function tick() {
       const wantTasks = isLabelsRef.current;
       if (wantTasks) tasksPolledFor.current = code;
-      try {
-        const fresh = await hub.messages(code, lastId.current);
-        if (!alive) return;
-        if (fresh.length) {
-          lastId.current = fresh[fresh.length - 1].id;
-          setMessages((old) => [...old, ...fresh]);
-        }
-      } catch (e) {
-        if (alive) setError(String(e));
-      }
       // Private request: Error (old hub not yet endpoint) does not corrupt the message.
       try {
         const ps = await hub.permissions(code);
@@ -1038,7 +1026,7 @@ export default function Chat(props: {
         </div>
       </div>
       <div className="composer">
-        {error && <p className="err small" style={{ margin: "0 0 6px" }}>{error}</p>}
+        {(error ?? messagesError) && <p className="err small" style={{ margin: "0 0 6px" }}>{error ?? messagesError}</p>}
         {pending.length > 0 && (
           <div className="attach-strip" aria-label="Pending attachments">
             {pending.map((p) => (
