@@ -13,17 +13,24 @@ sources:
 
 # Work Planning
 
-| Term | Meaning |
-|---|---|
-| Plan (`Plan`) | A group of tasks created by the Master in a `labels` room. |
-| Task (`Task`) | A unit of work with a target label, status, and result. |
-| Dependency (`task_deps`, `after`) | A relationship that delays dispatch until preceding tasks are complete. |
-| Task Result (`result_msg_id`) | The final reply's message ID recorded as the result of a task. |
+The Hub dispatches tasks whose dependencies are satisfied and passes results to dependent tasks.
 
-**Rules.** Only the Master of a `labels` room creates a plan. When a task is marked `done` during a turn, `pending_results` keeps dependent tasks in `waiting_dep` until that turn settles. `settle_task_turn` stores the result message ID when available, then dispatches tasks that are ready. If there is no final reply, the next task receives the notes. `reset_interrupted_tasks` handles held tasks after the Hub restarts.[^tasks]
+## Plans and Dependencies
 
-**Code path.** `hub_tasks` calls `Hub::create_tasks`, `hub_task_update` calls `Hub::update_task`, and `POST /api/tasks/{id}` handles actions from the UI. See [tasks/mod.rs](../../crates/hub/src/tasks/mod.rs) for dispatch, [Rooms and Chat](rooms-and-chat.md) for the inbox, and [Agent Execution](agent-execution.md) for the end-of-turn boundary.
+Only the Master of a `labels` room creates a `Plan`. A `Task` is a unit of work with a target label, status, and result. A dependency, recorded in `task_deps` and expressed as `after`, delays dispatch until preceding tasks are complete.[^tasks]
 
-**Example.** Task B depends on A. If A reports `done` during a turn, B still waits. Once the Hub settles A's turn, it dispatches B with A's result or notes. See `settle_task_turn` and the test `dependent_task_waits_for_the_turn_that_marked_its_dependency_done`.
+## Turn Completion and Task Results
+
+When a task is marked `done` during a turn, `pending_results` keeps dependent tasks in `waiting_dep` until that turn settles. The Hub's `settle_task_turn` stores the final reply's message ID as `result_msg_id` when available, then dispatches tasks that are ready. If there is no final reply, the next task receives the notes. `reset_interrupted_tasks` handles held tasks after the Hub restarts.[^tasks]
+
+For example, task B depends on task A. If A reports `done` during a turn, B still waits. Once the Hub settles A's turn, it dispatches B with A's result or notes. The regression test is `dependent_task_waits_for_the_turn_that_marked_its_dependency_done`. [Task dispatch and tests](../../crates/hub/src/tasks/mod.rs).
+
+## Task Entry Points
+
+- `hub_tasks` calls `Hub::create_tasks`.
+- `hub_task_update` calls `Hub::update_task`.
+- `POST /api/tasks/{id}` receives task actions from the UI.
+
+See Rooms and Chat for how work reaches a member's inbox and Agent Execution for when the turn ends. [Rooms and Chat](rooms-and-chat.md) · [Agent Execution](agent-execution.md).
 
 [^tasks]: [tasks/mod.rs](../../crates/hub/src/tasks/mod.rs) settles tasks, releases dependencies, and reports plan outcomes.

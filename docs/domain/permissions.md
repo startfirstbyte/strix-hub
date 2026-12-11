@@ -13,17 +13,18 @@ sources:
 
 # Permissions and Approval
 
-| Term | Meaning |
-|---|---|
-| Write Policy (`WritePolicy`) | The member's access to write files in the room. |
-| Permission Request | A card that asks the user to decide whether an agent can perform an operation. |
-| Approved Rule | A reusable permission within its approved scope, such as a project or role. |
-| In-Turn Waiter | A pending call that can resume the same turn after the user decides. |
+The write policy determines which members may write files. A permission request appears as a card where the user decides whether an agent can perform an operation. An approved rule can be reused within its assigned scope, such as a project or role.
 
-**Rules.** `write_policy` checks the `writes_code` label in `labels` rooms and `writer_member_id` in `roles` rooms. [Agent Execution](agent-execution.md) uses the policy when preparing a turn. Enforcement depends on the CLI adapter.[^permission-policy]
+## Write Access in Labels and Roles Rooms
 
-**Code path.** `POST /api/permissions/{id}` calls `Hub::decide_permission` in [permissions/mod.rs](../../crates/hub/src/permissions/mod.rs). For Claude waiting during a turn, the Hub registers the waiter before releasing the database lock and delivers the answer after the transaction commits. Preserve lock order `conn` → `prompt_waits`. For a card without a rule, the final waiter to time out closes the card.[^permission-policy]
+`write_policy` checks the `writes_code` label in `labels` rooms and `writer_member_id` in `roles` rooms. Agent Execution uses `WritePolicy` to prepare the turn. Enforcement depends on the CLI adapter.[^permission-policy] [Agent Execution](agent-execution.md).
 
-**Example.** If **Allow** does not resume Claude, follow the decision from the API into [prompt_waits.rs](../../crates/hub/src/permissions/prompt_waits.rs). Check the commit and the pending waiter before inspecting the adapter. The [permission design decisions](../design/decisions.md#rooms-roles-and-permissions) cover differences between providers.
+## Approval Delivery During a Turn
+
+An in-turn waiter is a pending call that can resume the same turn after the user decides. For a Claude turn that is waiting, the Hub registers the waiter before releasing the database lock. It delivers the answer after the transaction commits. Preserve the lock order by acquiring `conn` before `prompt_waits`. For a card without a rule, the final waiter to time out closes the card.[^permission-policy]
+
+## Trace an Allow Decision
+
+`POST /api/permissions/{id}` calls `Hub::decide_permission`. If **Allow** fails to resume Claude, follow the decision to the pending waiter. Check the transaction commit and waiter before inspecting the adapter. [Decision handler](../../crates/hub/src/permissions/mod.rs) · [Pending waiters](../../crates/hub/src/permissions/prompt_waits.rs) · [Provider decisions](../design/decisions.md#rooms-roles-and-permissions).
 
 [^permission-policy]: [permissions/mod.rs](../../crates/hub/src/permissions/mod.rs) handles write policy and permission decisions.
