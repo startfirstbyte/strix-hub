@@ -153,7 +153,7 @@ export default function ProvidersDialog(props: {
                     aria-checked={m.master}
                     disabled={busy || m.observer}
                     onClick={() => {
-                      if (!m.master) void run(() => hub.setMaster(room.code, m.id));
+                      if (!m.master) run(() => hub.setMaster(room.code, m.id));
                     }}
                   >
                     {Icon.star(14, m.master)}
@@ -181,16 +181,13 @@ export default function ProvidersDialog(props: {
                     const nextIds = currentLabelIds.includes(id)
                       ? currentLabelIds.filter((x) => x !== id)
                       : [...currentLabelIds, id];
-                    void run(() => hub.updateMemberLabels(m.id, nextIds));
+                    run(() => hub.updateMemberLabels(m.id, nextIds));
                   }}
                   onLabelCreated={(label) => {
                     setAllLabels((prev) =>
                       prev.some((l) => l.id === label.id) ? prev : [...prev, label],
                     );
-                    const nextIds = currentLabelIds.includes(label.id)
-                      ? currentLabelIds
-                      : [...currentLabelIds, label.id];
-                    void run(() => hub.updateMemberLabels(m.id, nextIds));
+                    changes.assignLabel(m.id, label.id);
                   }}
                 />
 
@@ -206,7 +203,7 @@ export default function ProvidersDialog(props: {
                     onRefresh={() => void refresh(true)}
                     onChange={(nextModel, nextEffort) => {
                       if ((m.model ?? null) === nextModel && (m.effort ?? null) === nextEffort) return;
-                      void run(() =>
+                      run(() =>
                         hub.updateMemberLabels(m.id, currentLabelIds, nextModel, nextEffort),
                       );
                     }}
@@ -219,7 +216,7 @@ export default function ProvidersDialog(props: {
                       type="button"
                       className="btn small"
                       disabled={busy}
-                      onClick={() => void run(() => hub.resume(m.id))}
+                      onClick={() => run(() => hub.resume(m.id))}
                     >
                       {Icon.play(15)}
                       Resume
@@ -230,7 +227,7 @@ export default function ProvidersDialog(props: {
                       type="button"
                       className="btn small"
                       disabled={busy}
-                      onClick={() => void run(() => hub.restart(m.id))}
+                      onClick={() => run(() => hub.restart(m.id))}
                     >
                       {Icon.refresh(15)}
                       Restart
@@ -242,7 +239,7 @@ export default function ProvidersDialog(props: {
                     className="btn small err"
                     disabled={busy}
                     onClick={() =>
-                      void run(() => hub.remove(m.id))
+                      run(() => hub.remove(m.id))
                     }
                   >
                     {Icon.x(15)}
@@ -306,7 +303,7 @@ export default function ProvidersDialog(props: {
                   className="pri"
                   disabled={busy || cliMissing || !room.folder}
                   onClick={() =>
-                    void run(async () => {
+                    run(async () => {
                       await hub.launchLabelsAgent(
                         room.code,
                         meta.id,
