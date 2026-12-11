@@ -10,6 +10,7 @@ import AgentMessage from "./AgentMessage";
 import TaskBlock from "./TaskBlock";
 import { useRoomMessages } from "./useRoomMessages";
 import { clearSentDraft, loadDraft, saveDraft } from "./chatDrafts";
+import { buildChatTimeline, PERM_VERB } from "./chatTimeline";
 import type { FileRef } from "../../lib/reply";
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
@@ -169,26 +170,6 @@ function MessageAttachments({ items, onOpen }: { items: Attachment[]; onOpen: (f
   );
 }
 
-type Item =
-  | { kind: "msg"; at: number; key: string; m: Message }
-  | { kind: "perm"; at: number; key: string; p: PermissionRequest }
-  | { kind: "plan"; at: number; key: string; plan: PlanView };
-
-function compareItems(a: Item, b: Item): number {
-  if (a.at !== b.at) return a.at - b.at;
-  if (a.kind === "msg" && b.kind === "msg") return a.m.id - b.m.id;
-  if (a.kind === "perm" && b.kind === "perm") return a.p.id - b.p.id;
-  if (a.kind === "plan" && b.kind === "plan") return a.plan.id - b.plan.id;
-  return a.key.localeCompare(b.key);
-}
-
-/** Event line for a decided permission request. */
-const PERM_VERB: Record<string, string> = {
-  approved_once: "Allowed once for",
-  approved_always: "Always allowed for",
-  denied: "Denied",
-};
-
 /** The rules of a request, summarized in a line (line of events). */
 const rulesText = (p: PermissionRequest) =>
   p.rules.length ? p.rules.map((o) => o.rule).join(", ") : p.rule;
@@ -198,12 +179,6 @@ function shortCommand(cmd: string, max = 64): string {
   const one = cmd.replace(/\s+/g, " ").trim();
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }
-
-/**
- * The Hub line writes to the agent about rights (rights, granted, denied).
- * "You allowed"... said that right to the user, so the chat room hides them.
- */
-const PERM_EVENT = /^(\S.* (?:requested permission|xin quyền): |Granted permission for |Allowed once |User denied permission for |Đã cấp quyền |Đã cho phép một lần |Người dùng từ chối quyền )/;
 
 /**
  * Convert the edited rule to Antigravity's `command(<name>)` form using the same logic as the
@@ -579,69 +554,12 @@ export default function Chat(props: {
     if (dropped.length) addFiles(dropped);
   }
 
-  const hideTaskMessages = tasks.data !== null && !tasks.error;
   const visiblePlans = tasks.data ?? [];
-  const knownTaskIds = new Set<number>();
-  for (const p of visiblePlans) {
-    for (const t of p.tasks) knownTaskIds.add(t.id);
-  }
-  const allTaskMessages = new Map<number, Message[]>();
-  for (const m of messages) {
-    if (m.task_id != null) {
-      let list = allTaskMessages.get(m.task_id);
-      if (!list) {
-        list = [];
-        allTaskMessages.set(m.task_id, list);
-      }
-      list.push(m);
-    }
-  }
-  // Hub only returns the most recent rights requests: the oldest rights event line is
-  // the oldest request that is still in the list, so history doesn't go missing.
-  const permsSince = perms.reduce((min, p) => Math.min(min, p.created_at), Infinity);
-  const visibleMessages = messages.filter(
-    (m) =>
-      m.kind !== "handoff" &&
-      !(m.kind === "event" && m.created_at >= permsSince && PERM_EVENT.test(m.body)) &&
-      !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),
+  const { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds } = buildChatTimeline(
+    messages, perms, visiblePlans, tasks.data !== null && !tasks.error,
   );
-  const visibleMessageIds = new Set(visibleMessages.map((m) => m.id));
-  const plansByMessageId = new Map<number, PlanView[]>();
-  const standalonePlans: PlanView[] = [];
-  for (const plan of visiblePlans) {
-    if (!plan.tasks.length) continue;
-    if (plan.message_id != null && visibleMessageIds.has(plan.message_id)) {
-      let group = plansByMessageId.get(plan.message_id);
-      if (!group) {
-        group = [];
-        plansByMessageId.set(plan.message_id, group);
-      }
-      group.push(plan);
-    } else {
-      standalonePlans.push(plan);
-    }
-  }
-  for (const group of plansByMessageId.values()) {
-    group.sort((a, b) => a.id - b.id);
-  }
-
-  const items: Item[] = [
-    ...visibleMessages.map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
-    // The request has been decided into the event line (expired); the request is waiting to appear as a card at the end.
-    ...perms.filter((p) => p.status in PERM_VERB).map((p) => ({ kind: "perm" as const, at: p.decided_at ?? p.created_at, key: `p${p.id}`, p })),
-    ...standalonePlans.map((plan) => ({ kind: "plan" as const, at: plan.created_at, key: `t${plan.id}`, plan })),
-  ].sort(compareItems);
-  const pendingPerms = perms.filter((p) => p.status === "pending");
   const providers = props.isLabels ? props.members.filter((m) => m.status !== "removed") : [];
   const master = (props.isLabels ? providers : props.members).find((m) => m.master);
-  const runningTaskMemberIds = new Set<number>();
-  if (hideTaskMessages) {
-    for (const p of visiblePlans) {
-      for (const t of p.tasks) {
-        if (t.state === "running") runningTaskMemberIds.add(t.member_id);
-      }
-    }
-  }
   // The open Strix agent is running a turn; the response to the turn will appear in the
   // chat. The Hub sends `activity` throughout the turn, even if the agent notifies itself done/waiting in between.
   const working = props.members.filter(
