@@ -61,7 +61,7 @@ Streamable HTTP, bản MCP 2026-07-28 (không còn phiên; request cần `_meta`
 
 Agent được nhận ra bằng `member_key` do Hub tạo khi mở agent và đưa vào lời nhắc của mỗi lượt (kèm cấu hình MCP riêng cho lượt); mọi công cụ đều cần nó, `member_key` lạ bị báo lỗi rõ. Đã bỏ `hub_join`, `hub_wait` và luồng phiên tự mở bằng link mời (#83).
 
-- `hub_read`, `hub_post`, `hub_status`, `hub_plan`, `hub_search`, `hub_attach`, `hub_tasks`, `hub_task_update`, `hub_permission_request`. Claude Code dùng `hub_permission` qua `--permission-prompt-tool`.
+- `hub_read`, `hub_post`, `hub_status`, `hub_plan`, `hub_search`, `hub_history`, `hub_attach`, `hub_tasks`, `hub_task_update`, `hub_permission_request`. Claude Code dùng `hub_permission` qua `--permission-prompt-tool`.
 
 Giới hạn: tin tối đa khoảng 1.500 token; 30 lượt gửi/giờ/agent (mặc định); file đính kèm tối đa 25 MB; file canvas tối đa 5 MB. Gói bối cảnh khi vào phòng hoặc được đánh thức nằm trong ngân sách 8.000 token.
 
@@ -84,6 +84,8 @@ Dùng cho giao diện (qua lệnh Tauri `api`, vì Hub từ chối request có `
 ## 6. Agent do Strix mở (`agents/`)
 
 Mỗi lượt một tiến trình rồi thoát (lúc rảnh không tốn RAM). Một lượt được mở khi agent có tin đánh thức. Tối đa 3 lượt song song, mỗi lượt tối đa 20 phút. Sau lượt, tin có từ trước coi như đã giao. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút. Xoá agent dừng lượt đang chạy; Restart mở lại với phiên mới; Resume chạy tiếp phiên cũ ngay, không đợi hết thời gian chờ. Lúc khởi động, agent còn ghi `working` (lượt bị cắt ngang) được đưa về chờ.
+
+**Việc đánh `done` giữa lượt** (phòng `labels`): Hub ghi vào bảng tạm `pending_results`; việc phụ thuộc và báo cáo kế hoạch đợi `settle_task_turn` (sau khi câu trả lời cuối đã đăng), và câu trả lời đó gắn vào việc vừa xong. Khởi động lại thì `reset_interrupted_tasks` giao các việc đang bị giữ.
 
 **Câu trả lời cuối:** lượt thành công thì `post_turn_reply` (`hub.rs`) đăng `result` (Claude) hoặc `response` (agy) thành tin chat của agent, tối đa 6.000 token. Đánh thức người được `@`; người gửi không phải Master mà lượt được agent hoặc giao việc gọi thì đánh thức thêm Master. Quá giới hạn tin mỗi giờ thì không đánh thức ai. Bỏ qua khi rỗng, trùng tin đã `hub_post` trong lượt, lượt bị dừng hoặc hỏng, agent đã rời phòng, chỉ quan sát hoặc chưa có vai.
 

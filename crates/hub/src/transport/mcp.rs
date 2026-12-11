@@ -22,6 +22,7 @@ pub const SERVER_INSTRUCTIONS: &str = "Strix là phòng họp cục bộ cho nhi
 - Người dùng nhắn cho bạn thì phải trả lời. Ngoài ra chỉ gửi tin khi có thông tin mới; xong việc mà không cần ai biết hay làm gì thì gọi hub_status(done) thay vì gửi tin.
 - Agent do Strix mở: câu trả lời cuối của lượt được tự đăng vào phòng, đừng hub_post lặp lại.
 - Gọi @tên (vai, hoặc Claude/Antigravity/Codex) để đánh thức đúng người. Tin không gọi tên chỉ được đọc ở lượt sau của họ.
+- Tin bị lược hoặc bị cắt: đọc lại bằng hub_history.
 - Trong phòng dùng nhãn: Master tạo kế hoạch và chia việc theo nhãn (kèm thứ tự phụ thuộc after) bằng hub_tasks, không cần @ lại việc đã giao; thành viên cập nhật trạng thái việc bằng hub_task_update (done, waiting, blocked, hoặc cancelled cho Master).
 - Gửi file (ảnh, tài liệu, bản vẽ) bằng hub_attach với đường dẫn; không dán nội dung file vào tin.
 - Thiết kế giao diện: viết HTML tự chứa vào .strix/canvas/<page>/<Tên>.html trong thư mục dự án, không tải script hay font từ mạng ngoài, rồi báo DONE kèm đường dẫn. Khai báo cỡ artboard thật ở đầu file bằng <meta name=\"strix:size\" content=\"1440x1024\"> (rộng x cao, px) để canvas hiện đủ thiết kế đúng tỉ lệ; thiếu thì canvas đoán: tên file có mobile/phone → 390x844, còn lại 1440x900. Canvas tự gom artboard theo loại Desktop/Tablet/Mobile dựa vào chiều rộng.
@@ -81,6 +82,17 @@ pub struct SearchReq {
     /// Từ cần tìm, có hoặc không dấu
     pub query: String,
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct HistoryReq {
+    pub member_key: String,
+    /// Số tin cần đọc nguyên văn
+    pub message_id: Option<i64>,
+    /// Liệt kê các tin sau số này
+    pub after_id: Option<i64>,
+    /// Số tin cuối của khoảng liệt kê
+    pub through_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -214,6 +226,15 @@ impl HubMcp {
         out(self
             .hub
             .search(&r.member_key, &r.query, r.limit.unwrap_or(8)))
+    }
+
+    #[tool(
+        description = "Đọc lại tin của phòng: message_id để xem nguyên văn, hoặc after_id (kèm through_id) để liệt kê."
+    )]
+    async fn hub_history(&self, Parameters(r): Parameters<HistoryReq>) -> Result<String, String> {
+        out(self
+            .hub
+            .history(&r.member_key, r.message_id, r.after_id, r.through_id))
     }
 
     #[tool(

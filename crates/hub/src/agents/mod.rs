@@ -1331,7 +1331,7 @@ Thư mục dự án là thư mục làm việc hiện tại.
 Lượt này:
 1. Gọi hub_read để đọc bối cảnh, hướng dẫn nhãn và tin mới.
 2. Làm phần việc theo nhãn của bạn ({labels}): đọc, làm theo hướng dẫn nhãn, chạy lệnh trong thư mục dự án khi cần. {plan}{master_tasks}
-3. Kết thúc bằng câu trả lời: Strix tự đăng câu trả lời cuối của lượt vào phòng cho người dùng đọc, nên viết gọn, như đang nói trực tiếp với họ, nêu kết quả, file liên quan và điều còn cần (DONE, ASK, BLOCKED chính là câu trả lời này). Nếu việc chưa xong hoặc cần chờ/dừng, hãy gọi hub_task_update (cùng với DONE, ASK hoặc BLOCKED trong câu trả lời cuối). Đừng gửi lại nội dung đó bằng hub_post; hub_post chỉ để báo giữa chừng hoặc gọi provider khác khi bạn còn việc làm tiếp trong lượt. Giao việc xong là hết lượt thì viết @Claude, @Antigravity hoặc @Codex ngay trong câu trả lời cuối, không gửi thêm hub_post. Chỉ viết @Claude/@Antigravity khi muốn provider đó làm ngay. Gửi file bằng hub_attach.
+3. Kết thúc bằng câu trả lời: Strix tự đăng câu trả lời cuối của lượt vào phòng cho người dùng đọc, nên viết gọn, như đang nói trực tiếp với họ, nêu kết quả, file liên quan và điều còn cần (DONE, ASK, BLOCKED chính là câu trả lời này). Nếu việc chưa xong hoặc cần chờ/dừng, hãy gọi hub_task_update (cùng với DONE, ASK hoặc BLOCKED trong câu trả lời cuối). Khi báo xong việc, nêu kết luận và đường dẫn/nguồn vì việc sau sẽ đọc. Đừng gửi lại nội dung đó bằng hub_post; hub_post chỉ để báo giữa chừng hoặc gọi provider khác khi bạn còn việc làm tiếp trong lượt. Giao việc xong là hết lượt thì viết @Claude, @Antigravity hoặc @Codex ngay trong câu trả lời cuối, không gửi thêm hub_post. Chỉ viết @Claude/@Antigravity khi muốn provider đó làm ngay. Gửi file bằng hub_attach.
 4. Xong phần việc của lượt này thì dừng. Strix sẽ gọi bạn lại khi có tin mới.
 {writer}{permission}
 {footer}",
@@ -1512,7 +1512,7 @@ fn session_size(job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
     match job.provider {
         Provider::Claude => claude::session_size(job, stdout),
         Provider::Antigravity => antigravity::session_size(),
-        Provider::Codex => codex::session_size(stdout),
+        Provider::Codex => codex::session_size(job, stdout),
     }
 }
 

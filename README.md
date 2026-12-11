@@ -12,7 +12,7 @@ Phòng họp chạy trên máy bạn cho các phiên AI agent (Claude Code, Anti
 
 Bước 1 trong thứ tự làm: **Hub + máy chủ MCP + SQLite**, điều khiển bằng lệnh `strix` trong terminal, cộng trạng thái kết nối. Đã có ứng dụng desktop (Tauri); Strix tự mở agent Claude, Antigravity và Codex.
 
-Công cụ MCP cho agent: `hub_read`, `hub_post`, `hub_status`, `hub_plan`, `hub_search`, `hub_attach`, `hub_tasks`, `hub_task_update`, `hub_permission_request`. Claude Code còn dùng `hub_permission` để hỏi quyền giữa lượt.
+Công cụ MCP cho agent: `hub_read`, `hub_post`, `hub_status`, `hub_plan`, `hub_search`, `hub_history`, `hub_attach`, `hub_tasks`, `hub_task_update`, `hub_permission_request`. Claude Code còn dùng `hub_permission` để hỏi quyền giữa lượt.
 
 **Master**: gán một agent vai Master (mỗi phòng một) rồi cứ nói chuyện với nó trong chat: nó tự trả lời, giao việc lớn cho vai khác bằng `@Vai` và tổng hợp lại. Agent do Strix mở không cần gọi `hub_post` để trả lời: câu trả lời cuối của mỗi lượt tự hiện trong phòng.
 

@@ -4,7 +4,7 @@
 //! hàm công khai của [`Hub`].
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -28,6 +28,16 @@ pub const MASTER_TEMPLATE: &str = "master";
 const HANDOFF_EVENT_PREFIX: &str = "Giao việc cho @";
 /// Trần token cho phần tin trong gói bối cảnh.
 pub const CONTEXT_BUDGET_TOKENS: usize = 8000;
+/// Phiên mới nhận lại cả tin của chính mình: trần token mỗi tin, và tổng không quá một phần tư
+/// [`CONTEXT_BUDGET_TOKENS`] để còn chỗ cho tin của người khác.
+const OWN_MESSAGE_TOKENS: usize = 500;
+const OWN_BUDGET_TOKENS: usize = CONTEXT_BUDGET_TOKENS / 4;
+/// Trần token trích câu trả lời cuối của một việc phụ thuộc, và của mọi việc phụ thuộc cộng lại.
+const DEP_REPLY_TOKENS: usize = 512;
+const DEP_TOTAL_TOKENS: usize = 2000;
+/// Số tin tối đa mỗi trang liệt kê của `hub_history`, và số ký tự mỗi dòng.
+const HISTORY_PAGE: usize = 20;
+const HISTORY_LINE_CHARS: usize = 160;
 /// Yêu cầu quyền (mọi trạng thái) cũ hơn chừng này thì xoá. Quy tắc tạo từ yêu cầu vẫn giữ.
 pub const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
 /// Dòng inbox đã giao cũ hơn chừng này thì xoá: chỉ là sổ giao tin, tin vẫn còn trong `messages`.
@@ -825,7 +835,7 @@ impl Hub {
     pub fn messages(&self, code: &str, after: i64) -> Result<Vec<MessageView>> {
         let conn = self.conn();
         let room_id = room_id(&conn, code)?;
-        load_messages(&conn, room_id, after, None)
+        load_messages(&conn, room_id, after, i64::MAX, None, -1)
     }
 
     pub fn handoffs(&self, code: &str) -> Result<Vec<HandoffView>> {
@@ -1210,6 +1220,67 @@ impl Hub {
         Ok("ok".into())
     }
 
+    /// `hub_history`: đọc lại tin của phòng, không đổi mốc đã đọc, hộp thư hay đánh thức ai.
+    /// Có `message_id` thì trả nguyên văn tin đó; có `after_id` thì liệt kê một trang tin.
+    pub fn history(
+        &self,
+        key: &str,
+        message_id: Option<i64>,
+        after_id: Option<i64>,
+        through_id: Option<i64>,
+    ) -> Result<String> {
+        let m = self.member(key)?;
+        let (after, through, limit) = match (message_id, after_id, through_id) {
+            (Some(id), None, None) => (id.saturating_sub(1), id, 1),
+            (None, Some(after), through) => {
+                (after, through.unwrap_or(i64::MAX), HISTORY_PAGE as i64 + 1)
+            }
+            _ => bail!(
+                "truyền message_id để đọc một tin, hoặc after_id (kèm through_id nếu cần) để liệt kê; không truyền cả hai"
+            ),
+        };
+        let conn = self.conn();
+        // Kiểm lại dưới cùng khoá với lúc đọc: thành viên có thể vừa bị xoá khỏi phòng.
+        if find_member(&conn, key)?.is_none() {
+            bail!("member_key không đúng hoặc thành viên đã rời phòng.");
+        }
+        let mut msgs = load_messages(&conn, m.room_id, after, through, None, limit)?;
+        localize_attachments(&mut msgs, &work_folders(&conn, m.id)?);
+        if message_id.is_some() {
+            // Tin phòng khác và ID không tồn tại trả cùng một câu.
+            return msgs
+                .first()
+                .map(text::format_message)
+                .ok_or_else(|| anyhow!("không có tin này trong phòng"));
+        }
+        if msgs.is_empty() {
+            return Ok("không có tin nào trong khoảng này.".into());
+        }
+        let more = msgs.len() > HISTORY_PAGE;
+        msgs.truncate(HISTORY_PAGE);
+        let mut out = String::new();
+        for msg in &msgs {
+            let full = text::format_message(msg);
+            let flat = full.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut line: String = flat.chars().take(HISTORY_LINE_CHARS).collect();
+            if line.len() < flat.len() {
+                line.push('…');
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        if let (true, Some(last)) = (more, msgs.last()) {
+            let end = through_id
+                .map(|t| format!(" through_id={t}"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "(Còn nữa: hub_history after_id={}{end})\n",
+                last.id
+            ));
+        }
+        Ok(out.trim_end().to_string())
+    }
+
     pub fn search(&self, key: &str, query: &str, limit: usize) -> Result<String> {
         let m = self.member(key)?;
         let q = text::fts_query(query);
@@ -1240,10 +1311,12 @@ impl Hub {
         let mut files: HashMap<i64, Vec<String>> = HashMap::new();
         // Mới nhất trước, để tin khớp theo tên file lấy bản gần đây khi vượt `limit`.
         let mut by_name: Vec<i64> = vec![];
+        // `đ` không phải d có dấu nên phải tự quy về d.
+        let fold = |s: &str| s.to_lowercase().replace('đ', "d");
         let words: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
+            .map(fold)
             .collect();
         let mut stmt = conn.prepare(
             "SELECT message_id, path FROM attachments WHERE room_id = ?1 AND message_id IS NOT NULL
@@ -1254,8 +1327,8 @@ impl Hub {
         })?;
         for row in rows {
             let (id, path) = row?;
-            let lower = path.to_lowercase();
-            if words.iter().all(|w| lower.contains(w.as_str())) && by_name.last() != Some(&id) {
+            let folded = fold(&path);
+            if words.iter().all(|w| folded.contains(w.as_str())) && by_name.last() != Some(&id) {
                 by_name.push(id);
             }
             files.entry(id).or_default().push(path);
@@ -1790,7 +1863,10 @@ impl Hub {
         let mut task_id = if ctx.is_plan_report_only {
             None
         } else {
-            active_task.or(ctx.inherited_task_id)
+            // Việc vừa đánh `done` trong lượt này: câu trả lời vẫn là kết quả của việc đó.
+            crate::tasks::pending_result_for_member(conn, m.id)?
+                .or(active_task)
+                .or(ctx.inherited_task_id)
         };
         if ctx.woken_by_user || !plans_to_link.is_empty() {
             task_id = None;
@@ -1987,31 +2063,38 @@ fn approve_handoff(conn: &Connection, id: i64) -> Result<Vec<i64>> {
     Ok(woken)
 }
 
+/// Tin của phòng có `after < id <= through`, tăng dần; `limit` âm là không giới hạn.
 fn load_messages(
     conn: &Connection,
     room_id: i64,
     after: i64,
+    through: i64,
     exclude_member: Option<i64>,
+    limit: i64,
 ) -> Result<Vec<MessageView>> {
     let mut stmt = conn.prepare(
         "SELECT m.id, m.kind, COALESCE(mb.label, CASE WHEN m.kind = 'event' THEN 'Hub' ELSE 'Bạn' END), m.role_name, m.body, m.reply_to_id, m.created_at, m.task_id
          FROM messages m LEFT JOIN members mb ON mb.id = m.member_id
-         WHERE m.room_id = ?1 AND m.id > ?2 AND (?3 IS NULL OR m.member_id IS NULL OR m.member_id != ?3) ORDER BY m.id",
+         WHERE m.room_id = ?1 AND m.id > ?2 AND m.id <= ?3 AND (?4 IS NULL OR m.member_id IS NULL OR m.member_id != ?4)
+         ORDER BY m.id LIMIT ?5",
     )?;
     let mut rows: Vec<MessageView> = stmt
-        .query_map(params![room_id, after, exclude_member], |r| {
-            Ok(MessageView {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                from: r.get(2)?,
-                role: r.get(3)?,
-                body: r.get(4)?,
-                reply_to: r.get(5)?,
-                created_at: r.get(6)?,
-                attachments: vec![],
-                task_id: r.get(7)?,
-            })
-        })?
+        .query_map(
+            params![room_id, after, through, exclude_member, limit],
+            |r| {
+                Ok(MessageView {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    from: r.get(2)?,
+                    role: r.get(3)?,
+                    body: r.get(4)?,
+                    reply_to: r.get(5)?,
+                    created_at: r.get(6)?,
+                    attachments: vec![],
+                    task_id: r.get(7)?,
+                })
+            },
+        )?
         .collect::<Result<_, _>>()?;
     if let (Some(first), Some(last)) = (rows.first().map(|m| m.id), rows.last().map(|m| m.id)) {
         let mut att_stmt = conn.prepare(
@@ -2070,6 +2153,31 @@ fn local_path(folders: &Option<(PathBuf, PathBuf)>, rel: &str) -> String {
         }
     }
     rel.to_string()
+}
+
+/// Đổi đường dẫn đính kèm của các tin cho người đọc (xem [`local_path`]).
+fn localize_attachments(msgs: &mut [MessageView], folders: &Option<(PathBuf, PathBuf)>) {
+    for a in msgs.iter_mut().flat_map(|msg| &mut msg.attachments) {
+        a.path = local_path(folders, &a.path);
+    }
+}
+
+/// Cắt nội dung tin `id` còn tối đa khoảng `max_tokens`, kèm cách đọc đủ.
+fn clip_message(s: &str, max_tokens: usize, id: i64) -> String {
+    if text::estimate_tokens(s) <= max_tokens {
+        return s.to_string();
+    }
+    let hint = format!("… (đã cắt; đọc đủ bằng hub_history message_id={id})");
+    // `estimate_tokens` tính 3 ký tự một token.
+    let keep = (max_tokens * 3).saturating_sub(hint.chars().count());
+    s.chars().take(keep).collect::<String>() + &hint
+}
+
+/// `note` chỉ là bản cắt ngắn của `reply` (xem cách `tasks` tự điền note từ câu trả lời cuối).
+fn is_cut_of(note: &str, reply: &str) -> bool {
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let note = flat(note);
+    flat(reply).starts_with(note.trim_end_matches('…').trim_end())
 }
 
 /// `member_id` thôi làm người ghi file (chuyển sang quan sát): bỏ chọn người
@@ -2274,24 +2382,52 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
         }
     }
 
-    // Tin mới sau lần đọc trước; giữ trong ngân sách, mới nhất trước.
+    // Tin mới sau lần đọc trước; giữ trong ngân sách, mới nhất trước. Chưa có mốc đọc (vừa vào
+    // hoặc vừa mở phiên mới) thì phiên không nhớ gì, nên đưa cả tin của chính mình.
     let after = m.read_upto.unwrap_or(0);
-    let mut msgs = load_messages(conn, m.room_id, after, Some(m.id))?;
+    let mut msgs = load_messages(
+        conn,
+        m.room_id,
+        after,
+        i64::MAX,
+        m.read_upto.map(|_| m.id),
+        -1,
+    )?;
+    let own: HashSet<i64> = match m.read_upto {
+        Some(_) => HashSet::new(),
+        None => conn
+            .prepare("SELECT id FROM messages WHERE room_id = ?1 AND member_id = ?2")?
+            .query_map(params![m.room_id, m.id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?,
+    };
     let folders = work_folders(conn, m.id)?;
-    for a in msgs.iter_mut().flat_map(|msg| &mut msg.attachments) {
-        a.path = local_path(&folders, &a.path);
-    }
+    localize_attachments(&mut msgs, &folders);
     let mut lines: Vec<String> = vec![];
     let mut used = 0usize;
-    let mut dropped = 0usize;
+    let mut own_used = 0usize;
+    let mut dropped: Vec<i64> = vec![];
+    // Tin hiện đủ trong gói này: phần phụ thuộc bên dưới không lặp lại nội dung.
+    let mut shown_whole: HashSet<i64> = HashSet::new();
     for msg in msgs.iter().rev() {
-        let line = text::format_message(msg);
+        let mine = own.contains(&msg.id);
+        let whole = text::format_message(msg);
+        let line = if mine {
+            clip_message(&whole, OWN_MESSAGE_TOKENS, msg.id)
+        } else {
+            whole.clone()
+        };
         let t = text::estimate_tokens(&line);
-        if used + t > CONTEXT_BUDGET_TOKENS {
-            dropped += 1;
+        if used + t > CONTEXT_BUDGET_TOKENS || (mine && own_used + t > OWN_BUDGET_TOKENS) {
+            dropped.push(msg.id);
             continue;
         }
         used += t;
+        if mine {
+            own_used += t;
+        }
+        if line == whole {
+            shown_whole.insert(msg.id);
+        }
         lines.push(line);
     }
     lines.reverse();
@@ -2301,13 +2437,16 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
             lines.len(),
             lines.join("\n")
         ));
-        if dropped > 0 {
-            out.push_str(&format!(
-                "({dropped} tin cũ hơn bị lược; dùng hub_search nếu cần.)\n"
-            ));
-        }
-    } else if !full {
+    } else if !full && dropped.is_empty() {
         out.push_str("Không có tin mới.\n");
+    }
+    // `dropped` xếp từ mới đến cũ.
+    if let (Some(&max), Some(&min)) = (dropped.first(), dropped.last()) {
+        out.push_str(&format!(
+            "({} tin bị lược vì quá ngân sách, nằm trong khoảng #{min}–#{max}; liệt kê bằng hub_history after_id={} through_id={max}, đọc đủ một tin bằng hub_history message_id=N.)\n",
+            dropped.len(),
+            min - 1
+        ));
     }
 
     if m.flow == "labels" {
@@ -2342,9 +2481,26 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                     "SELECT a.path FROM attachments a JOIN messages msg ON msg.id = a.message_id
                      WHERE msg.task_id = ?1 ORDER BY a.id ASC",
                 )?;
+                // Câu trả lời cuối của việc: tin chat mới nhất người được giao gửi cho việc đó,
+                // không tính tin file của `hub_attach`.
+                let mut reply_stmt = conn.prepare(
+                    "SELECT msg.id, msg.body FROM messages msg JOIN tasks t ON t.id = msg.task_id
+                     WHERE t.id = ?1 AND msg.member_id = t.member_id AND msg.kind = 'chat'
+                       AND NOT (substr(msg.body, 1, 5) = 'FILE '
+                                AND EXISTS(SELECT 1 FROM attachments a WHERE a.message_id = msg.id))
+                     ORDER BY msg.id DESC LIMIT 1",
+                )?;
+                let mut quoted = 0usize;
                 for (dep_id, dep_label, dep_title, dep_note) in deps {
+                    let reply: Option<(i64, String)> = reply_stmt
+                        .query_row([dep_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .optional()?;
                     let mut line = format!("- Phụ thuộc #{dep_id} ({dep_label}): {dep_title}");
-                    if let Some(note) = dep_note.as_deref().map(str::trim).filter(|n| !n.is_empty())
+                    if let Some(note) = dep_note
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .filter(|n| !reply.as_ref().is_some_and(|(_, body)| is_cut_of(n, body)))
                     {
                         line.push_str(&format!(" — {note}"));
                     }
@@ -2359,6 +2515,20 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                         line.push_str(&format!(" [Đính kèm: {}]", paths.join(", ")));
                     }
                     line.push('\n');
+                    if let Some((msg_id, body)) = reply {
+                        if shown_whole.contains(&msg_id) {
+                            line.push_str(&format!("  Kết quả: xem #{msg_id} ở trên.\n"));
+                        } else {
+                            let excerpt = clip_message(body.trim(), DEP_REPLY_TOKENS, msg_id);
+                            let t = text::estimate_tokens(&excerpt);
+                            if quoted + t <= DEP_TOTAL_TOKENS {
+                                quoted += t;
+                                line.push_str(&format!("  Kết quả (#{msg_id}): {excerpt}\n"));
+                            } else {
+                                line.push_str(&format!("  Kết quả: #{msg_id}\n"));
+                            }
+                        }
+                    }
                     out.push_str(&line);
                 }
             }
@@ -3780,4 +3950,228 @@ mod tests {
         assert!(h.members(&room.code).unwrap()[0].writer);
     }
 
+    /// Các số tin ở đầu dòng (`#12 ...`).
+    fn line_ids(s: &str) -> std::collections::BTreeSet<i64> {
+        s.lines()
+            .filter_map(|l| l.strip_prefix('#')?.split(' ').next()?.parse().ok())
+            .collect()
+    }
+
+    #[test]
+    fn dropped_messages_can_be_read_back_with_history() {
+        let h = hub();
+        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let (ck, _) = seat(&h, &code, "Coder");
+        drain(&h, &[&ck]);
+        let sent: std::collections::BTreeSet<i64> = (0..12)
+            .map(|_| h.post_user(&code, &"x".repeat(3000)).unwrap())
+            .collect();
+        let brief = h.read(&ck).unwrap();
+        let shown = line_ids(&brief);
+        assert!(shown.len() < 12, "{shown:?}");
+        let (min, max) = (
+            *sent.first().unwrap(),
+            sent.difference(&shown).copied().max().unwrap(),
+        );
+        let note = format!(
+            "{} tin bị lược vì quá ngân sách, nằm trong khoảng #{min}–#{max}",
+            12 - shown.len()
+        );
+        assert!(brief.contains(&note), "{note}");
+        let call = format!("hub_history after_id={} through_id={max}", min - 1);
+        assert!(brief.contains(&call), "{call}");
+        let listed = h.history(&ck, None, Some(min - 1), Some(max)).unwrap();
+        let all: std::collections::BTreeSet<i64> =
+            shown.union(&line_ids(&listed)).copied().collect();
+        assert_eq!(all, sent);
+    }
+
+    #[test]
+    fn single_oversized_message_is_reported_and_readable() {
+        let h = hub();
+        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let (ck, _) = seat(&h, &code, "Coder");
+        drain(&h, &[&ck]);
+        let body = "dài ".repeat(CONTEXT_BUDGET_TOKENS);
+        let id = h.post_user(&code, &body).unwrap();
+        let brief = h.read(&ck).unwrap();
+        assert!(!brief.contains("Không có tin mới"), "{brief}");
+        assert!(
+            brief.contains(&format!(
+                "1 tin bị lược vì quá ngân sách, nằm trong khoảng #{id}–#{id}"
+            )),
+            "{brief}"
+        );
+        let full = h.history(&ck, Some(id), None, None).unwrap();
+        assert_eq!(full, format!("#{id} Người dùng: {body}"));
+    }
+
+    #[test]
+    fn history_stays_in_the_room_pages_and_changes_nothing() {
+        let h = hub();
+        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let (ck, c) = seat(&h, &code, "Coder");
+        let other = h.create_room("", "khác", None, "review").unwrap().code;
+        let foreign = h.post_user(&other, "bí mật phòng khác").unwrap();
+        drain(&h, &[&ck]);
+        let sent: Vec<i64> = (0..25)
+            .map(|i| h.post_user(&code, &format!("@Coder tin {i}")).unwrap())
+            .collect();
+        let state = || {
+            h.conn()
+                .query_row(
+                    "SELECT read_upto_msg_id,
+                            (SELECT count(*) FROM inbox WHERE member_id = ?1 AND delivered_at IS NULL)
+                     FROM members WHERE id = ?1",
+                    [c],
+                    |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, i64>(1)?)),
+                )
+                .unwrap()
+        };
+        let before = state();
+        assert_eq!(before.1, 25);
+
+        let err = |id: i64| {
+            h.history(&ck, Some(id), None, None)
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(err(foreign), err(999_999));
+        let listed = h.history(&ck, None, Some(0), None).unwrap();
+        assert!(!listed.contains("bí mật"), "{listed}");
+
+        let after = sent[0] - 1;
+        let first = h.history(&ck, None, Some(after), None).unwrap();
+        assert_eq!(line_ids(&first).into_iter().collect::<Vec<_>>(), sent[..20]);
+        assert!(
+            first.contains(&format!("hub_history after_id={})", sent[19])),
+            "{first}"
+        );
+        let second = h.history(&ck, None, Some(sent[19]), None).unwrap();
+        assert_eq!(
+            line_ids(&second).into_iter().collect::<Vec<_>>(),
+            sent[20..]
+        );
+        assert!(!second.contains("Còn nữa"), "{second}");
+        // Trang sau giữ through_id.
+        let bounded = h.history(&ck, None, Some(after), Some(sent[22])).unwrap();
+        assert!(
+            bounded.contains(&format!("after_id={} through_id={}", sent[19], sent[22])),
+            "{bounded}"
+        );
+
+        for (id, from, to) in [
+            (Some(sent[0]), Some(0), None),
+            (Some(sent[0]), None, Some(sent[1])),
+            (None, None, Some(sent[1])),
+            (None, None, None),
+        ] {
+            assert!(h.history(&ck, id, from, to).is_err());
+        }
+        assert_eq!(state(), before);
+    }
+
+    #[test]
+    fn fresh_session_sees_its_own_messages_within_a_cap() {
+        let h = hub();
+        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let (ck, c) = seat(&h, &code, "Coder");
+        drain(&h, &[&ck]);
+        // Tin người khác cũ hơn và lớn: chỉ còn chỗ nếu tin của mình bị giới hạn.
+        let theirs = "k".repeat(12_000);
+        h.post_user(&code, &theirs).unwrap();
+        let turn = h.turn_start(c).unwrap();
+        let short = h
+            .post_turn_reply(c, &turn, "tôi đã chọn SQLite")
+            .unwrap()
+            .unwrap();
+        let long: Vec<i64> = (0..8)
+            .map(|i| {
+                let body = format!("{i}{}", "m".repeat(9000));
+                h.post_turn_reply(c, &turn, &body).unwrap().unwrap()
+            })
+            .collect();
+        let reset = || {
+            h.conn()
+                .execute(
+                    "UPDATE members SET read_upto_msg_id = NULL, summary_seen_version = -1 WHERE id = ?1",
+                    [c],
+                )
+                .unwrap();
+        };
+        reset();
+        let brief = h.read(&ck).unwrap();
+        assert!(brief.contains(&theirs), "tin người khác phải còn nguyên");
+        let newest = *long.last().unwrap();
+        assert!(
+            brief.contains(&format!("đọc đủ bằng hub_history message_id={newest}")),
+            "tin dài của mình phải bị cắt"
+        );
+        let own_tokens: usize = brief
+            .lines()
+            .filter(|l| l.contains(" Coder: "))
+            .map(text::estimate_tokens)
+            .sum();
+        assert!(own_tokens <= OWN_BUDGET_TOKENS, "{own_tokens}");
+        assert!(brief.contains("tin bị lược"));
+
+        // Ít tin thì tin ngắn của mình hiện nguyên.
+        h.conn()
+            .execute("DELETE FROM inbox WHERE message_id > ?1", [short])
+            .unwrap();
+        h.conn()
+            .execute("DELETE FROM messages WHERE id > ?1", [short])
+            .unwrap();
+        reset();
+        let brief = h.read(&ck).unwrap();
+        assert!(brief.contains("tôi đã chọn SQLite"), "{brief}");
+
+        // Đổi vai: gửi lại đủ gói nhưng mốc đọc còn, nên không phát lại tin của mình.
+        h.assign_role(c, Some("Reviewer")).unwrap();
+        let brief = h.read(&ck).unwrap();
+        assert!(brief.contains("## Vai của bạn"), "{brief}");
+        assert!(!brief.contains("tôi đã chọn SQLite"), "{brief}");
+        // Kể cả tin của mình gửi sau mốc đọc.
+        let turn = h.turn_start(c).unwrap();
+        h.post_turn_reply(c, &turn, "ghi chú sau mốc").unwrap();
+        assert!(!h.read(&ck).unwrap().contains("ghi chú sau mốc"));
+    }
+
+    #[test]
+    fn search_treats_d_and_dd_alike() {
+        let h = hub();
+        let dir = tempfile::tempdir().unwrap();
+        let code = h
+            .create_room("", "việc", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap()
+            .code;
+        let (ck, _) = seat(&h, &code, "Coder");
+        let marked = h.post_user(&code, "Trang đăng nhập lỗi").unwrap();
+        let plain = h.post_user(&code, "form dang ky").unwrap();
+        for query in ["dang", "đăng", "Đăng", "DANG"] {
+            let found = line_ids(&h.search(&ck, query, 10).unwrap());
+            assert_eq!(found, [marked, plain].into(), "{query}");
+        }
+        // Nhiều từ vẫn phải khớp hết.
+        let found = line_ids(&h.search(&ck, "đang nhap", 10).unwrap());
+        assert_eq!(found, [marked].into());
+
+        // Tin chỉ có file: tìm theo tên.
+        let send = |name: &str| {
+            let file = h
+                .upload_user_file(&code, name, None, name.as_bytes())
+                .unwrap();
+            h.post_user_with_attachments(&code, "", &[file.id]).unwrap()
+        };
+        let with_mark = send("hợpđồng.pdf");
+        let without = send("dondathang.pdf");
+        assert_eq!(
+            line_ids(&h.search(&ck, "hợpdồng", 10).unwrap()),
+            [with_mark].into()
+        );
+        assert_eq!(
+            line_ids(&h.search(&ck, "đondathang", 10).unwrap()),
+            [without].into()
+        );
+    }
 }
