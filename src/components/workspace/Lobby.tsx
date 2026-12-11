@@ -18,10 +18,19 @@ const RECENT_KEY = "strix.recentFolders";
 interface ProviderState {
   provider: Provider;
   enabled: boolean;
-  master: boolean;
   label_ids: number[];
   model: string | null;
   effort: string | null;
+}
+
+interface ProviderSelection {
+  providers: ProviderState[];
+  masterProviderId: Provider | null;
+}
+
+function resolveMaster(providers: ProviderState[], preferred: Provider | null): Provider | null {
+  const selected = providers.find((provider) => provider.enabled && provider.provider === preferred);
+  return (selected ?? providers.find((provider) => provider.enabled))?.provider ?? null;
 }
 
 function recentFolders(): string[] {
@@ -51,7 +60,7 @@ function folderName(folder: string): string {
 function buildInitialProviders(
   defaults: RoomDefaults,
   clis: Record<Provider, CliInfo | undefined>,
-): ProviderState[] {
+): ProviderSelection {
   const byId = new Map(defaults.providers.map((p) => [p.provider, p]));
   const rows: ProviderState[] = PROVIDERS.map(({ id }) => {
     const def = byId.get(id);
@@ -61,27 +70,14 @@ function buildInitialProviders(
     return {
       provider: id,
       enabled,
-      master: enabled && Boolean(def?.master),
       label_ids: [...(def?.label_ids ?? [])],
       model: def?.model ?? null,
       effort: def?.effort ?? null,
     };
   });
 
-  // Make sure a provider is enabled as Master (if at least one provider is enabled).
-  let hasMaster = false;
-  for (const row of rows) {
-    if (row.enabled && row.master && !hasMaster) {
-      hasMaster = true;
-    } else {
-      row.master = false;
-    }
-  }
-  if (!hasMaster) {
-    const firstEnabled = rows.find((r) => r.enabled);
-    if (firstEnabled) firstEnabled.master = true;
-  }
-  return rows;
+  const preferred = rows.find((row) => row.enabled && byId.get(row.provider)?.master)?.provider ?? null;
+  return { providers: rows, masterProviderId: resolveMaster(rows, preferred) };
 }
 
 export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void }) {
@@ -94,21 +90,16 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
   const [defaults, setDefaults] = useState<RoomDefaults | null>(null);
   const [allLabels, setAllLabels] = useState<Label[]>([]);
   const [clis, setClis] = useState(() => indexProviders([]));
-  const [providers, setProviders] = useState<ProviderState[]>([]);
+  const [selection, setSelection] = useState<ProviderSelection>({ providers: [], masterProviderId: null });
+  const { providers, masterProviderId } = selection;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const aliveRef = useRef(true);
-
-  useEffect(() => {
-    aliveRef.current = true;
-    return () => {
-      aliveRef.current = false;
-    };
-  }, []);
+  const loadSequence = useRef(0);
 
   const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -117,22 +108,23 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
         hub.labels(),
         hub.providers(),
       ]);
-      if (!aliveRef.current) return;
+      if (loadSequence.current !== sequence) return;
       const cliMap = indexProviders(cliList);
       setDefaults(defs);
       setAllLabels(labs);
       setClis(cliMap);
-      setProviders(buildInitialProviders(defs, cliMap));
+      setSelection(buildInitialProviders(defs, cliMap));
     } catch (e) {
-      if (!aliveRef.current) return;
+      if (loadSequence.current !== sequence) return;
       setLoadError(String(e));
     } finally {
-      if (aliveRef.current) setLoading(false);
+      if (loadSequence.current === sequence) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
+    return () => { loadSequence.current += 1; };
   }, [load]);
 
   useEffect(() => {
@@ -169,62 +161,39 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
   function toggleProvider(target: Provider) {
     const cli = clis[target];
     if (cli && !cli.path) return;
-    setProviders((prev) => {
-      const current = prev.find((p) => p.provider === target);
-      if (!current) return prev;
-
-      if (current.enabled) {
-        const replacementMaster = current.master
-          ? prev.find((p) => p.provider !== target && p.enabled)?.provider
-          : undefined;
-        return prev.map((p) => {
-          if (p.provider === target) return { ...p, enabled: false, master: false };
-          if (p.provider === replacementMaster) return { ...p, master: true };
-          return p;
-        });
-      }
-
-      const hasMaster = prev.some((p) => p.enabled && p.master);
-      return prev.map((p) =>
-        p.provider === target
-          ? { ...p, enabled: true, master: hasMaster ? p.master : true }
-          : p,
+    setSelection((previous) => {
+      const providers = previous.providers.map((provider) =>
+        provider.provider === target ? { ...provider, enabled: !provider.enabled } : provider,
       );
+      const masterProviderId = resolveMaster(providers, previous.masterProviderId);
+      return { providers, masterProviderId };
     });
   }
 
   function makeMaster(target: Provider) {
-    setProviders((prev) => {
-      const targetRow = prev.find((p) => p.provider === target);
-      if (!targetRow || !targetRow.enabled) return prev;
-      return prev.map((p) => ({ ...p, master: p.provider === target }));
-    });
+    setSelection((previous) =>
+      previous.providers.some((provider) => provider.provider === target && provider.enabled)
+        ? { ...previous, masterProviderId: target }
+        : previous,
+    );
+  }
+
+  function updateLabels(target: Provider, update: (ids: number[]) => number[]) {
+    setSelection((previous) => ({
+      ...previous,
+      providers: previous.providers.map((provider) =>
+        provider.provider === target ? { ...provider, label_ids: update(provider.label_ids) } : provider,
+      ),
+    }));
   }
 
   function toggleLabel(target: Provider, labelId: number) {
-    setProviders((prev) =>
-      prev.map((p) => {
-        if (p.provider !== target) return p;
-        const exists = p.label_ids.includes(labelId);
-        return {
-          ...p,
-          label_ids: exists
-            ? p.label_ids.filter((id) => id !== labelId)
-            : [...p.label_ids, labelId],
-        };
-      }),
-    );
+    updateLabels(target, (ids) => ids.includes(labelId) ? ids.filter((id) => id !== labelId) : [...ids, labelId]);
   }
 
   function handleLabelCreated(target: Provider, label: Label) {
-    setAllLabels((prev) => (prev.some((l) => l.id === label.id) ? prev : [...prev, label]));
-    setProviders((prev) =>
-      prev.map((p) =>
-        p.provider === target && !p.label_ids.includes(label.id)
-          ? { ...p, label_ids: [...p.label_ids, label.id] }
-          : p,
-      ),
-    );
+    setAllLabels((prev) => prev.some((item) => item.id === label.id) ? prev : [...prev, label]);
+    updateLabels(target, (ids) => ids.includes(label.id) ? ids : [...ids, label.id]);
   }
 
   const enabledProviders = useMemo(
@@ -244,7 +213,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
     setError(null);
     const payload: NewRoomProvider[] = enabledProviders.map((p) => ({
       provider: p.provider,
-      master: p.master,
+      master: p.provider === masterProviderId,
       label_ids: p.label_ids,
       model: p.model ?? null,
       effort: p.effort ?? null,
@@ -394,18 +363,11 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
           ) : (
             <div className="providers-card">
               {PROVIDERS.map((meta) => {
-                const state = providers.find((p) => p.provider === meta.id) ?? {
-                  provider: meta.id,
-                  enabled: false,
-                  master: false,
-                  label_ids: [],
-                  model: null,
-                  effort: null,
-                };
+                const state = providers.find((provider) => provider.provider === meta.id);
                 const cli = clis[meta.id];
                 const missing = Boolean(cli && !cli.path);
-                const enabled = !missing && state.enabled;
-                const isMaster = enabled && state.master;
+                const enabled = !missing && !!state?.enabled;
+                const isMaster = enabled && meta.id === masterProviderId;
 
                 return (
                   <div key={meta.id} className="prov-row" role="group" aria-label={meta.title}>
@@ -445,7 +407,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
                     )}
                     <LabelPicker
                       allLabels={allLabels}
-                      selectedIds={state.label_ids}
+                      selectedIds={state?.label_ids ?? []}
                       providerName={meta.title}
                       disabled={!enabled || busy}
                       onToggle={(id) => toggleLabel(meta.id, id)}
