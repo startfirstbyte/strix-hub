@@ -1,9 +1,10 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import {
   hub, roleColor, timeOf,
   type Attachment, type Handoff, type Member, type Message, type PermissionDecision, type PermissionRequest, type PlanView,
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import { usePoll } from "../../stores/poll";
 import AgentActivity from "./AgentActivity";
 import AgentMessage from "./AgentMessage";
 import TaskBlock from "./TaskBlock";
@@ -367,6 +368,8 @@ export default function Chat(props: {
   members: Member[];
   handoffs: Handoff[];
   files: Attachment[];
+  permissions: PermissionRequest[];
+  reloadPermissions: () => Promise<boolean>;
   compact?: boolean;
   hasFolder?: boolean;
   isLabels?: boolean;
@@ -376,12 +379,9 @@ export default function Chat(props: {
   onOpenPath: (f: FileRef) => void;
   onOpenCanvas?: () => void;
 }) {
-  const { code } = props;
+  const { code, permissions: perms } = props;
   const { messages, error: messagesError } = useRoomMessages(code);
-  const [perms, setPerms] = useState<PermissionRequest[]>([]);
-  const [plans, setPlans] = useState<PlanView[]>([]);
-  const [tasksLoaded, setTasksLoaded] = useState(false);
-  const [tasksError, setTasksError] = useState<string | null>(null);
+  const tasks = usePoll(useCallback(() => hub.tasks(code), [code]), 2000, !!props.isLabels);
   const [text, setText] = useState(() => loadDraft(code));
   const [cursor, setCursor] = useState(0);
   const [suggestIdx, setSuggestIdx] = useState(0);
@@ -390,10 +390,6 @@ export default function Chat(props: {
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const isLabelsRef = useRef(!!props.isLabels);
-  isLabelsRef.current = !!props.isLabels;
-  const tasksPolledFor = useRef<string | null>(null);
-  const tasksSeq = useRef(0);
   const bottom = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
@@ -583,72 +579,8 @@ export default function Chat(props: {
     if (dropped.length) addFiles(dropped);
   }
 
-  useEffect(() => {
-    let alive = true;
-    setPerms([]);
-    setPlans([]);
-    setTasksLoaded(false);
-    setTasksError(null);
-    tasksPolledFor.current = null;
-    tasksSeq.current += 1;
-    async function tick() {
-      const wantTasks = isLabelsRef.current;
-      if (wantTasks) tasksPolledFor.current = code;
-      // Private request: Error (old hub not yet endpoint) does not corrupt the message.
-      try {
-        const ps = await hub.permissions(code);
-        if (alive) setPerms(ps);
-      } catch { /* I'll try again. */ }
-      if (wantTasks || isLabelsRef.current) {
-        tasksPolledFor.current = code;
-        const seq = ++tasksSeq.current;
-        try {
-          const ts = await hub.tasks(code);
-          if (alive && seq === tasksSeq.current) {
-            setPlans(ts);
-            setTasksLoaded(true);
-            setTasksError(null);
-          }
-        } catch (e) {
-          if (alive && seq === tasksSeq.current) setTasksError(String(e));
-        }
-      }
-    }
-    void tick();
-    const t = window.setInterval(() => void tick(), 2000);
-    return () => { alive = false; window.clearInterval(t); };
-  }, [code]);
-
-  // If the Chat is set up before the Room responds to `flow === "labels"`, download the plan as soon as it's turned on.
-  useEffect(() => {
-    if (!props.isLabels) {
-      tasksSeq.current += 1;
-      setPlans([]);
-      setTasksLoaded(false);
-      setTasksError(null);
-      return;
-    }
-    if (tasksPolledFor.current === code) return;
-    tasksPolledFor.current = code;
-    let alive = true;
-    const seq = ++tasksSeq.current;
-    void hub.tasks(code).then(
-      (ts) => {
-        if (alive && seq === tasksSeq.current) {
-          setPlans(ts);
-          setTasksLoaded(true);
-          setTasksError(null);
-        }
-      },
-      (e) => {
-        if (alive && seq === tasksSeq.current) setTasksError(String(e));
-      },
-    );
-    return () => { alive = false; };
-  }, [code, props.isLabels]);
-
-  const hideTaskMessages = !!props.isLabels && tasksLoaded && !tasksError;
-  const visiblePlans = props.isLabels ? plans : [];
+  const hideTaskMessages = tasks.data !== null && !tasks.error;
+  const visiblePlans = tasks.data ?? [];
   const knownTaskIds = new Set<number>();
   for (const p of visiblePlans) {
     for (const t of p.tasks) knownTaskIds.add(t.id);
@@ -801,8 +733,11 @@ export default function Chat(props: {
     setError(null);
     try {
       await hub.decidePermission(id, decision, rule, note);
+      if (!mounted.current || draftFor.current !== code) return;
       props.onChanged();
-      setPerms(await hub.permissions(code));
+      if (!(await props.reloadPermissions())) {
+        setError("Decision saved. Could not reload permissions.");
+      }
     } catch (e) {
       setError(String(e));
     }
@@ -813,13 +748,10 @@ export default function Chat(props: {
     const roomCode = code;
     try {
       await hub.taskAction(taskId, action);
+      if (!mounted.current || draftFor.current !== roomCode) return;
       props.onChanged();
-      const seq = ++tasksSeq.current;
-      const ts = await hub.tasks(roomCode);
-      if (mounted.current && draftFor.current === roomCode && seq === tasksSeq.current) {
-        setPlans(ts);
-        setTasksLoaded(true);
-        setTasksError(null);
+      if (!(await tasks.reload()) && mounted.current && draftFor.current === roomCode) {
+        setError("Task action saved. Could not reload tasks.");
       }
     } catch (e) {
       if (mounted.current && draftFor.current === roomCode) setError(String(e));

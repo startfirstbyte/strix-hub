@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { hub, type Attachment, type Env, type Member, type PermissionRequest } from "../../lib/api";
+import { useCallback, useMemo, useState } from "react";
+import { hub, type Attachment, type Env, type Member } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { usePoll } from "../../stores/poll";
 import Chat from "./Chat";
@@ -40,11 +40,11 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const [dialog, setDialog] = useState<null | "members" | "invite" | "providers">(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
-  const [perms, setPerms] = useState<PermissionRequest[]>([]);
 
   const room = usePoll(useCallback(() => hub.room(code), [code]), 3000);
   const env = usePoll(useCallback(() => hub.env(code), [code]), 8000);
   const files = usePoll(useCallback(() => hub.files(code), [code]), 5000);
+  const permissions = usePoll(useCallback(() => hub.permissions(code), [code]), 2000);
 
   const info = room.data?.room;
   const isLabels = info?.flow === "labels";
@@ -55,45 +55,14 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const dot = prDot(env.data);
   const branch = env.data?.git?.branch;
 
-  const loadPerms = useCallback(async () => {
-    if (!isLabels) return;
-    try {
-      setPerms(await hub.permissions(code));
-    } catch {
-      /* Ignore transient polling errors. */
-    }
-  }, [code, isLabels]);
-
   const providerChanges = useProviderChanges(room.reload, () => {
     void env.reload();
-    void loadPerms();
+    void permissions.reload();
   });
 
-  useEffect(() => {
-    if (!isLabels) {
-      setPerms([]);
-      return;
-    }
-    let alive = true;
-    const tick = async () => {
-      try {
-        const ps = await hub.permissions(code);
-        if (alive) setPerms(ps);
-      } catch {
-        /* Ignore transient polling errors. */
-      }
-    };
-    void tick();
-    const t = window.setInterval(() => void tick(), 3000);
-    return () => {
-      alive = false;
-      window.clearInterval(t);
-    };
-  }, [code, isLabels]);
-
   const waitingPermissionIds = useMemo(
-    () => new Set(perms.filter((p) => p.status === "pending").map((p) => p.member_id)),
-    [perms],
+    () => new Set(permissions.data?.filter((p) => p.status === "pending").map((p) => p.member_id)),
+    [permissions.data],
   );
 
   const hasClaude = activeAgents.some((m) => m.app === "claude_code");
@@ -237,7 +206,8 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
         )}
         <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? []} files={files.data ?? []}
           compact={canvasOpen} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
-          onChanged={() => { void room.reload(); void files.reload(); if (isLabels) void loadPerms(); }}
+          permissions={permissions.data ?? []} reloadPermissions={permissions.reload}
+          onChanged={() => { void room.reload(); void files.reload(); }}
           onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={() => setCanvasOpen(true)} />
       </section>
       {canvasOpen && !canvasFull && <Splitter onResize={setChatWidth} />}
