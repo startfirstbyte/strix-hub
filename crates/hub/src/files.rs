@@ -467,13 +467,17 @@ impl Hub {
         }
         let (msg_id, woken) = {
             let conn = self.conn();
-            check_turn_limit(&conn, &m)?;
-            let (id, woken) = self.post_member_message(&conn, &m, &body, None)?;
-            conn.execute(
+            // Tin, liên kết plan, hộp thư và bản ghi file cùng một transaction: không để lại
+            // tin "FILE ..." mà thiếu file đính kèm.
+            let tx = conn.unchecked_transaction()?;
+            check_turn_limit(&tx, &m)?;
+            let (id, woken) = self.post_member_message(&tx, &m, &body, None)?;
+            tx.execute(
                 "INSERT INTO attachments(room_id, message_id, member_id, path, name, mime, bytes, sha256, note)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![m.room_id, id, m.id, rel, name, mime_for(&name), meta.len() as i64, sha, note],
             )?;
+            tx.commit()?;
             (id, woken)
         };
         self.wake(&woken);
@@ -789,6 +793,46 @@ mod tests {
         let found = h.search(&key, "cáo", 10).unwrap();
         assert!(found.contains(&full), "{found}");
         assert_eq!(h.search(&key, "khongco", 10).unwrap(), "không tìm thấy.");
+    }
+
+    /// Lỗi ghi bản ghi file hoàn tác cả tin "FILE ..." lẫn hộp thư; bỏ lỗi đi thì gửi được.
+    #[test]
+    fn attach_is_atomic_with_its_message() {
+        let proj = tempfile::tempdir().unwrap();
+        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = h
+            .create_room("", "file", Some(proj.path().to_str().unwrap()), "review")
+            .unwrap();
+        let (a, ak) = h.add_test_member(&room.code, "claude_code", None).unwrap();
+        let (b, bk) = h.add_test_member(&room.code, "claude_code", None).unwrap();
+        h.assign_role(a, Some("Coder")).unwrap();
+        h.assign_role(b, Some("Reviewer")).unwrap();
+        h.read(&ak).unwrap();
+        h.read(&bk).unwrap();
+        let file = proj.path().join("ghi-chu.txt");
+        std::fs::write(&file, "x").unwrap();
+        let path = file.to_str().unwrap();
+        let count = |sql: &str| -> i64 { h.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+        let (msgs, inbox) = (
+            count("SELECT count(*) FROM messages"),
+            count("SELECT count(*) FROM inbox"),
+        );
+
+        h.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_att BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'x'); END",
+            )
+            .unwrap();
+        assert!(h.attach(&ak, path, Some("xem giúp")).is_err());
+        assert_eq!(count("SELECT count(*) FROM messages"), msgs);
+        assert_eq!(count("SELECT count(*) FROM inbox"), inbox);
+        assert_eq!(count("SELECT count(*) FROM attachments"), 0);
+        assert!(!h.has_wake(b).unwrap());
+
+        h.conn().execute_batch("DROP TRIGGER fail_att").unwrap();
+        h.attach(&ak, path, Some("xem giúp")).unwrap();
+        assert_eq!(count("SELECT count(*) FROM messages"), msgs + 1);
+        assert_eq!(count("SELECT count(*) FROM attachments"), 1);
     }
 
     #[test]
