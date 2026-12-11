@@ -20,9 +20,19 @@ Use the [agent response prompt](agent-responses.md#reusable-prompt). Lead with t
 
 Follow the [GitHub issue and PR playbook](github-issues-and-pull-requests.md) when drafting or creating issues and pull requests. Write their bodies in English.
 
+## Clean Code
+
+Apply these rules when implementing or reviewing Rust and TypeScript. Follow the [Rust clean code playbook](rust-clean-code.md) for Rust-specific rules.
+
+- **Name the operation and its data.** Use domain terms from the UI, API, or surrounding module. A caller should be able to tell what a function does and which state it can change. Use types and named values to make valid states and important conditions visible.
+- **Keep the main flow easy to follow.** Give each function one coherent responsibility. Handle early exits with guard clauses where they make the main path clearer. Keep state changes and side effects visible. Extract a helper when its name describes a distinct operation or it gives a shared rule one home.
+- **Keep rules where they belong.** Reuse the existing operation at its normal entry point. Keep domain decisions in the module that owns them, and keep transport and UI code focused on their own responsibilities. During a refactor, preserve results, errors, and side effects that callers rely on.
+- **Use comments for context the code cannot express clearly.** Explain a surprising choice, an invariant the code cannot enforce, a lock order, a compatibility constraint, or a safety requirement. When a comment narrates a branch or assignment, first try a clearer name or simpler flow. Preserve public API documentation and meaningful constraints.
+
+In review, read the changed function with its comments hidden. Check that its purpose, main path, and effects are clear. Then read the comments and check that they add context a future maintainer needs. For example, `toggleProvider` names the `replacementMaster` it selects from enabled providers when the current Master is disabled. The name and branch make the state change visible. [Lobby](../../src/components/workspace/Lobby.tsx).
+
 ## Change the Repository and Update Documentation
 
-- Apply the [Rust clean code rules](rust-clean-code.md) when implementing or reviewing Rust changes.
 - Write repository documentation, source comments, application messages, agent prompts, and test descriptions in English. Match terms to existing UI labels, API names, and code symbols. Use multilingual test data when it exercises language handling or compatibility with stored data. Agents should answer users in the user's language.
 - For a persistent schema change, update `db/schema.sql`, add a numbered migration under `db/migrations/`, and extend `prepare` and `SCHEMA_VERSION` in `crates/hub/src/storage/db.rs`. Verify fresh databases and upgrades from existing versions.
 - When behavior changes, update the [design decisions](../design/decisions.md). When module boundaries or runtime flows change, update the [technical specification](../architecture/technical-spec.md). Follow the [OKF maintenance guidance](../index.md#maintaining-the-documentation) when editing the bundle.
