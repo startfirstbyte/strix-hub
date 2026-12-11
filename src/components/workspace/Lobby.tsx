@@ -210,17 +210,14 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
     setProviders((prev) => {
       const current = prev.find((p) => p.provider === target);
       if (!current) return prev;
-      const nextEnabled = !current.enabled;
 
-      if (!nextEnabled) {
-        // Turn off the retaining provider and transfer Master to the remaining provider if it's on.
-        const wasMaster = current.master;
-        const otherEnabled = prev.find((p) => p.provider !== target && p.enabled);
+      if (current.enabled) {
+        const replacementMaster = current.master
+          ? prev.find((p) => p.provider !== target && p.enabled)?.provider
+          : undefined;
         return prev.map((p) => {
           if (p.provider === target) return { ...p, enabled: false, master: false };
-          if (wasMaster && otherEnabled && p.provider === otherEnabled.provider) {
-            return { ...p, master: true };
-          }
+          if (p.provider === replacementMaster) return { ...p, master: true };
           return p;
         });
       }
