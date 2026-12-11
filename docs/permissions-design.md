@@ -81,7 +81,7 @@ Chế độ Tự động: Claude chạy `--permission-mode auto`, agy chạy `--
 
 ## Luồng giai đoạn 2
 
-1. Mỗi lượt Claude, Hub ghi `agent-mcp-<member_id>.json` (cấu hình MCP chung cộng header `x-strix-member: <member_key>`) và chạy `claude` với `--permission-prompt-tool mcp__strix__hub_permission`.
+1. Mỗi lượt Claude, Hub ghi `agent-mcp-<member_id>-<nonce>.json` (tạo độc quyền sau khi dựng lệnh, guard xoá khi lượt kết thúc; cấu hình MCP chung cộng header `x-strix-member: <member_key>`) và chạy `claude` với `--permission-prompt-tool mcp__strix__hub_permission`.
 2. Claude Code cần quyền thì gọi `hub_permission(tool_name, input)`. Hub đọc `member_key` từ header.
    - Lệnh không nguy hiểm mà quy tắc Always của dự án đã bao phủ (được duyệt sau lúc lượt bắt đầu): cho luôn, không tạo thẻ.
    - Còn lại: ghi thẻ quyền như giai đoạn 1 (hoặc gom vào thẻ đang chờ cùng lệnh, cùng quy tắc) rồi giữ lần gọi.

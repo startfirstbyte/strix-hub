@@ -1,36 +1,28 @@
 //! Strix: máy chủ MCP cục bộ để nhiều phiên agent họp trong một phòng.
 
-pub mod activity;
 pub mod agents;
-mod codex;
-pub mod api;
-pub mod auth;
-pub mod cli_shim;
-pub mod db;
-pub mod files;
-pub mod git;
 pub mod hub;
-pub mod login;
-pub mod mcp;
-pub mod memguard;
 pub mod permissions;
-pub mod proctree;
-pub mod role_library;
-pub mod runner;
+mod projects;
+mod rooms;
+mod storage;
 pub mod tasks;
 pub mod text;
-pub mod watch;
+mod transport;
+
+// Các đường dẫn công khai cho CLI, Tauri và test tích hợp.
+pub use agents::{activity, cli_shim, login, memguard, proctree, runner};
+pub use projects::{git, watch};
+pub use rooms::{files, role_library};
+pub use storage::db;
+pub use transport::{api, app, auth, mcp};
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
-use anyhow::Result;
-use axum::{Router, middleware};
-use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-};
+use anyhow::{Context, Result};
 use tokio_util::sync::CancellationToken;
 
-use crate::{auth::Guard, hub::Hub, mcp::HubMcp};
+use crate::hub::Hub;
 
 pub const DEFAULT_PORT: u16 = 7777;
 
@@ -64,28 +56,10 @@ pub fn port() -> u16 {
         .unwrap_or(DEFAULT_PORT)
 }
 
-/// Dựng toàn bộ router: `/mcp` cho agent do Strix mở, `/api` cho người dùng.
-pub fn app(hub: Arc<Hub>, token: &str, ct: CancellationToken) -> Router {
-    let mcp_hub = hub.clone();
-    let config = StreamableHttpServerConfig::default().with_cancellation_token(ct);
-    let mcp = StreamableHttpService::new(
-        move || Ok(HubMcp::new(mcp_hub.clone())),
-        Arc::new(LocalSessionManager::default()),
-        config,
-    );
-    let guard = Guard {
-        token_hash: auth::hash(token),
-    };
-    let protected = Router::new()
-        .route_service("/mcp", mcp)
-        .nest("/api", api::router(hub))
-        .layer(middleware::from_fn_with_state(guard, auth::require_token));
-    Router::new().merge(protected)
-}
-
 /// Chạy Hub cho tới khi `ct` bị huỷ.
 pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Result<()> {
     std::fs::create_dir_all(&data_dir)?;
+    let _data_dir_lock = lock_data_dir(&data_dir)?;
     let token = auth::load_or_create_token(&data_dir)?;
     let conn = db::open(&data_dir.join("strix.db"))?;
     let base = format!("http://127.0.0.1:{port}");
@@ -101,6 +75,19 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
     Ok(())
 }
 
+fn lock_data_dir(data_dir: &std::path::Path) -> Result<std::fs::File> {
+    // Giữ nguyên file để mọi tiến trình luôn khoá cùng một file, kể cả sau khi Hub tắt.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data_dir.join("hub.lock"))?;
+    file.try_lock()
+        .with_context(|| format!("Không khoá được thư mục dữ liệu {}", data_dir.display()))?;
+    Ok(file)
+}
+
 /// Bật dọn dữ liệu cũ, theo dõi git/PR/canvas, và vòng chạy agent do Strix mở.
 fn start_background(
     hub: &Arc<Hub>,
@@ -111,7 +98,7 @@ fn start_background(
 ) -> Result<()> {
     // Đặt trước các vòng chạy: thiếu RAM thì chúng không mở lượt mới.
     hub.guard_memory(memguard::MemoryGuard::from_env());
-    tokio::spawn(runner::cleanup_loop(hub.clone(), ct.clone()));
+    tokio::spawn(storage::maintenance::cleanup_loop(hub.clone(), ct.clone()));
     tokio::spawn(watch::watch_loop(
         hub.clone(),
         watch::Tools::find(),
@@ -147,14 +134,36 @@ fn start_background(
     Ok(())
 }
 
-/// Cấu hình MCP của bản cũ còn chứa token: xoá khỏi thư mục dữ liệu.
+/// Xoá cấu hình MCP còn chứa token mà không ai dùng nữa: tên cũ cố định hoặc theo member_id,
+/// và tên có nonce của lượt Claude bị cắt ngang (Hub tắt giữa lượt).
 fn remove_old_mcp_configs(data_dir: &std::path::Path) {
+    let warn = |path: &std::path::Path, e: std::io::Error| {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!("không xoá được {} (file có token): {e}", path.display());
+        }
+    };
     for name in ["secretary-mcp.json", "agent-mcp.json"] {
         let path = data_dir.join(name);
-        if let Err(e) = std::fs::remove_file(&path)
-            && e.kind() != std::io::ErrorKind::NotFound
+        if let Err(e) = std::fs::remove_file(&path) {
+            warn(&path, e);
+        }
+    }
+    let entries = match std::fs::read_dir(data_dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            warn(data_dir, e);
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_str().is_some_and(agents::is_member_mcp_filename)
+            && entry.file_type().is_ok_and(|t| t.is_file())
         {
-            tracing::warn!("không xoá được {} (file có token): {e}", path.display());
+            let path = entry.path();
+            if let Err(e) = std::fs::remove_file(&path) {
+                warn(&path, e);
+            }
         }
     }
 }
@@ -186,18 +195,63 @@ mod tests {
         assert_eq!(first.members(&room.code).unwrap()[0].status, "working");
     }
 
+    #[tokio::test]
+    async fn busy_data_dir_preserves_active_turn_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = lock_data_dir(dir.path()).unwrap();
+        let config = agents::turn_mcp_path(&dir.path().join("claude-mcp.json"), 7);
+        std::fs::write(&config, "active").unwrap();
+        let ct = CancellationToken::new();
+        ct.cancel();
+        let err = serve(dir.path().to_owned(), 0, ct).await.unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<std::fs::TryLockError>(),
+            Some(std::fs::TryLockError::WouldBlock)
+        ));
+        assert_eq!(std::fs::read_to_string(config).unwrap(), "active");
+        drop(owner);
+        lock_data_dir(dir.path()).unwrap();
+    }
+
     #[test]
     fn old_mcp_configs_with_tokens_are_removed() {
         let dir = tempfile::tempdir().unwrap();
-        let names = ["secretary-mcp.json", "agent-mcp.json", "claude-mcp.json"];
-        for name in names {
+        let generated = [
+            "secretary-mcp.json",
+            "agent-mcp.json",
+            "agent-mcp-7.json",
+        ];
+        let keep = [
+            "claude-mcp.json",
+            "agent-notes.json",
+            "agent-mcp-7.txt",
+            "agent-mcp-backup.json",
+            "agent-mcp-7-backup.json",
+            "agent-mcp-backup-0123456789ab.json",
+            "agent-mcp-7-0123456789a.json",
+            "agent-mcp-7-0123456789ag.json",
+            "agent-mcp-7-0123456789ab-extra.json",
+        ];
+        for name in generated.into_iter().chain(keep) {
             std::fs::write(dir.path().join(name), "token").unwrap();
         }
+        let current = agents::turn_mcp_path(&dir.path().join("claude-mcp.json"), 123);
+        std::fs::write(&current, "token").unwrap();
+        let subdir = dir.path().join("agent-mcp-8.json");
+        std::fs::create_dir(&subdir).unwrap();
         remove_old_mcp_configs(dir.path());
         remove_old_mcp_configs(dir.path());
-        assert_eq!(
-            names.map(|n| dir.path().join(n).exists()),
-            [false, false, true]
-        );
+        for name in generated {
+            assert!(!dir.path().join(name).exists(), "{name}");
+        }
+        assert!(!current.exists());
+        for name in keep {
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(name)).unwrap(),
+                "token",
+                "{name}"
+            );
+        }
+        assert!(subdir.is_dir());
     }
 }

@@ -1,0 +1,345 @@
+//! Antigravity CLI (`agy -p`): dựng lệnh cho một lượt và đọc kết quả `stream-json`.
+//! Phần chạy tiến trình, timeout và ghi phiên dùng chung nằm ở `agents.rs`.
+use std::path::PathBuf;
+use std::process::Stdio;
+
+use anyhow::{Result, bail};
+use serde_json::Value;
+
+use crate::agents::{
+    AGY_TURN_TOKENS, AgentEngine, AgentJob, SessionSize, command, first_error_line, last_event, prompt,
+};
+
+/// Tìm Antigravity CLI `agy`: biến `STRIX_AGY_CMD`, PATH, rồi chỗ bộ cài đặt nó
+/// (`%LOCALAPPDATA%\agy`, `%LOCALAPPDATA%\Antigravity`, `%LOCALAPPDATA%\Programs\Antigravity IDE\bin`
+/// trên Windows; `~/.gemini/antigravity/bin`, `~/.local/bin` trên mọi hệ điều hành).
+pub(crate) fn find_cli() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("STRIX_AGY_CMD") {
+        return Some(PathBuf::from(p));
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["agy.exe", "agy.cmd"]
+    } else {
+        &["agy"]
+    };
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    if let Some(d) = dirs::data_local_dir() {
+        dirs.push(d.join("agy"));
+        dirs.push(d.join("agy").join("bin"));
+        dirs.push(d.join("Antigravity"));
+        dirs.push(d.join("Antigravity").join("bin"));
+        dirs.push(d.join("Programs").join("Antigravity IDE").join("bin"));
+    }
+    if let Some(h) = dirs::home_dir() {
+        dirs.push(h.join(".gemini").join("antigravity").join("bin"));
+        dirs.push(h.join(".local").join("bin"));
+    }
+    dirs.iter()
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file())
+}
+
+
+/// Lệnh cho một lượt agy.
+pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
+    let Some(prog) = &eng.antigravity else {
+        bail!(
+            "không tìm thấy lệnh agy (Antigravity CLI); cài Antigravity CLI và đăng nhập"
+        );
+    };
+    let mut cmd = command(prog);
+    // agy nhận lời nhắc qua -p; ở chế độ text nó không đọc stdin.
+    cmd.args(["-p", &prompt(job)])
+        .args(["--output-format", "stream-json"])
+        // Không phải người ghi file: chỉ dặn trong lời nhắc. `--mode plan` không dùng được:
+        // agy ở chế độ đó chỉ viết kế hoạch rồi hỏi xác nhận, không chạy lệnh hay gọi công cụ.
+        .args(["--mode", "accept-edits"])
+        .args(["--print-timeout", &format!("{}s", eng.timeout.as_secs())])
+        .stdin(Stdio::null());
+    if job.mode == "auto" {
+        cmd.arg("--dangerously-skip-permissions");
+    }
+    if let Some(m) = &job.model {
+        cmd.args(["--model", m]);
+    }
+    if let Some(e) = &job.effort {
+        cmd.args(["--effort", e]);
+    }
+    if let Some(c) = &job.session {
+        cmd.args(["--conversation", c]);
+    }
+    cmd.current_dir(&job.folder);
+    Ok(cmd)
+}
+
+/// Cỡ phiên sau một lượt: agy không báo, cộng một mức cố định mỗi lượt.
+pub(crate) fn session_size() -> Option<SessionSize> {
+    Some(SessionSize::Grew(AGY_TURN_TOKENS))
+}
+
+/// Kết quả của một lượt agy: `result` trong sự kiện cuối của `stream-json`, hoặc envelope
+/// của dạng `json` cũ.
+fn agy_result(stdout: &[u8]) -> Option<Value> {
+    last_event(stdout, |v| v["event"] == "result" && v["result"].is_object())
+        .map(|mut v| v["result"].take())
+        .or_else(|| agy_envelope(&String::from_utf8_lossy(stdout)))
+}
+
+/// Object kết quả của `agy --output-format json` trong stdout: object có
+/// `conversation_id` hoặc `status`, viết trên một hay nhiều dòng, có thể có
+/// dòng log trước hoặc sau. Lấy object cuối cùng như vậy.
+fn agy_envelope(text: &str) -> Option<Value> {
+    let is_envelope = |v: &Value| {
+        v.is_object()
+            && v.get("event").is_none()
+            && (v.get("conversation_id").is_some() || v.get("status").is_some())
+    };
+    // Mỗi chỗ một dòng bắt đầu bằng `{`, xét từ cuối lên; chỉ đọc giá trị JSON
+    // đầu tiên từ đó nên phần log phía sau không làm hỏng việc đọc.
+    let mut starts: Vec<usize> = Vec::new();
+    let mut pos = 0;
+    for line in text.split_inclusive('\n') {
+        let indent = line.len() - line.trim_start().len();
+        if line.trim_start().starts_with('{') {
+            starts.push(pos + indent);
+        }
+        pos += line.len();
+    }
+    starts.iter().rev().find_map(|&i| {
+        serde_json::Deserializer::from_str(&text[i..])
+            .into_iter::<Value>()
+            .next()
+            .and_then(Result::ok)
+            .filter(is_envelope)
+    })
+}
+
+/// Kết quả một lượt: lỗi (nếu có) và id phiên Antigravity mới (nếu có).
+pub(crate) fn parse_output(ok: bool, stdout: &[u8], stderr: &[u8]) -> (Option<String>, Option<String>) {
+    // Kết quả của agy: một object có conversation_id, status, error.
+    if let Some(v) = agy_result(stdout) {
+        let session = v["conversation_id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from);
+        let status = v["status"].as_str().unwrap_or("");
+        let has_error = v.get("error").is_some_and(|e| !e.is_null());
+        if ok && !has_error && (status.is_empty() || status.eq_ignore_ascii_case("success")) {
+            return (None, session);
+        }
+        let msg = v["error"]["message"]
+            .as_str()
+            .or_else(|| v["error"].as_str())
+            .or_else(|| v["message"].as_str())
+            .filter(|m| !m.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| {
+                if !status.is_empty() && !status.eq_ignore_ascii_case("success") {
+                    format!("agy trả về {status}")
+                } else {
+                    first_error_line(stdout, stderr)
+                }
+            });
+        return (Some(msg), session);
+    }
+    // Dòng sự kiện đứt trước `result`: vẫn giữ id cuộc hội thoại để lượt sau nối lại.
+    let session = last_event(stdout, |v| v["event"] == "init")
+        .and_then(|v| v["conversation_id"].as_str().map(String::from));
+    ((!ok).then(|| first_error_line(stdout, stderr)), session)
+}
+
+/// Câu trả lời cuối của một lượt thành công: `response` trong kết quả của agy.
+pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
+    agy_result(stdout)?["response"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::Provider;
+    use std::{path::PathBuf, time::Duration};
+
+    #[test]
+    fn final_reply_is_read_from_agy_response() {
+        let agy = b"log\n{\n \"conversation_id\": \"c\",\n \"status\": \"SUCCESS\",\n \"response\": \"Da ve\"\n}\n";
+        assert_eq!(final_reply(agy).as_deref(), Some("Da ve"));
+        assert_eq!(final_reply(b"{\"status\":\"SUCCESS\"}"), None);
+        assert_eq!(final_reply(b""), None);
+    }
+
+    #[test]
+    fn truncated_agy_stream_keeps_conversation_id() {
+        // Đứt giữa dòng `result`: không đọc được kết quả, id phiên từ `init` vẫn giữ.
+        let cut = b"{\"event\":\"init\",\"conversation_id\":\"c-3\"}\n{\"event\":\"result\",\"result\":{\"conv";
+        assert_eq!(final_reply(cut), None);
+        let (e, s) = parse_output(false, cut, b"agy: killed\n");
+        assert_eq!((e.as_deref(), s.as_deref()), (Some("agy: killed"), Some("c-3")));
+        // Thoát thành công nhưng không có kết quả: không báo lỗi, vẫn giữ id.
+        assert_eq!(parse_output(true, cut, b""), (None, Some("c-3".into())));
+        // Rỗng: lỗi không rõ, không có phiên.
+        assert_eq!(parse_output(false, b"", b""), (Some("không rõ lỗi".into()), None));
+    }
+
+    #[test]
+    fn agy_session_grows_by_a_fixed_amount_per_turn() {
+        assert_eq!(session_size(), Some(SessionSize::Grew(AGY_TURN_TOKENS)));
+    }
+
+    #[test]
+    fn agy_stream_json_is_read_from_the_result_event() {
+        let out = concat!(
+            r#"{"event":"init","conversation_id":"c-1","init":{}}"#, "\n",
+            r#"{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}"#, "\n",
+            r#"{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"ok\n"}}"#, "\n",
+        )
+        .as_bytes();
+        assert_eq!(
+            parse_output(true, out, b""),
+            (None, Some("c-1".into()))
+        );
+        assert_eq!(final_reply(out).as_deref(), Some("ok"));
+
+        let bad = concat!(
+            r#"{"event":"init","conversation_id":"c-1","init":{}}"#, "\n",
+            r#"{"event":"result","result":{"conversation_id":"c-1","status":"ERROR","error":{"message":"authentication required"}}}"#, "\n",
+        );
+        assert_eq!(
+            parse_output(false, bad.as_bytes(), b""),
+            (Some("authentication required".into()), Some("c-1".into()))
+        );
+        // Đứt trước kết quả: sự kiện `init` không bị coi là kết quả, id phiên vẫn giữ.
+        let cut = b"{\"event\":\"init\",\"conversation_id\":\"c-2\"}\n";
+        assert_eq!(
+            parse_output(false, cut, b""),
+            (Some("không rõ lỗi".into()), Some("c-2".into()))
+        );
+        assert_eq!(final_reply(cut), None);
+    }
+
+    #[test]
+    fn parses_agy_envelope() {
+        let ok = br#"{"conversation_id":"c-9","status":"SUCCESS","response":"done"}"#;
+        assert_eq!(
+            parse_output(true, ok, b""),
+            (None, Some("c-9".into()))
+        );
+        let bad = br#"{"conversation_id":"c-9","status":"ERROR","error":{"message":"authentication required"}}"#;
+        assert_eq!(
+            parse_output(false, bad, b""),
+            (Some("authentication required".into()), Some("c-9".into()))
+        );
+        let bad_str = br#"{"status":"ERROR","error":"quota exceeded"}"#;
+        assert_eq!(
+            parse_output(false, bad_str, b"")
+                .0
+                .as_deref(),
+            Some("quota exceeded")
+        );
+        let bad_status = br#"{"conversation_id":"c-10","status":"FAILED"}"#;
+        assert_eq!(
+            parse_output(false, bad_status, b""),
+            (Some("agy trả về FAILED".into()), Some("c-10".into()))
+        );
+        assert_eq!(
+            parse_output(
+                false,
+                b"",
+                b"  \nagy failed to start\n"
+            ),
+            (Some("agy failed to start".into()), None)
+        );
+        // JSON nhiều dòng, có log trước và sau.
+        let pretty = b"loading tools...\n{\n  \"conversation_id\": \"c-11\",\n  \"status\": \"SUCCESS\"\n}\nsaved log to agy.log\n";
+        assert_eq!(
+            parse_output(true, pretty, b""),
+            (None, Some("c-11".into()))
+        );
+        // Object khác ở dòng cuối không bị coi là kết quả.
+        let other =
+            b"{\"conversation_id\":\"c-12\",\"status\":\"SUCCESS\"}\n{\"event\":\"telemetry\"}\n";
+        assert_eq!(
+            parse_output(true, other, b""),
+            (None, Some("c-12".into()))
+        );
+    }
+
+    #[test]
+    fn build_command_antigravity_modes_and_missing_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = AgentJob {
+            member_id: 1,
+            room_id: 1,
+            room_code: "abcd".into(),
+            flow: "roles".into(),
+            key: "mk_123".into(),
+            label: "Antigravity 1".into(),
+            role: "Designer".into(),
+            labels: Vec::new(),
+            is_master: false,
+            provider: Provider::Antigravity,
+            model: Some("gemini-3.5-pro".into()),
+            effort: Some("xhigh".into()),
+            session: Some("conv-1".into()),
+            folder: dir.path().to_path_buf(),
+            mode: "review".into(),
+            can_write: true,
+            turn_rules: Vec::new(),
+            claude_rules: Vec::new(),
+        };
+        let missing = AgentEngine {
+            claude: None,
+            antigravity: None,
+            codex: None,
+            claude_mcp: dir.path().join("mcp.json"),
+            timeout: Duration::from_secs(30),
+        };
+        let err = build_command(&job, &missing).unwrap_err().to_string();
+        assert!(err.contains("agy"), "{err}");
+
+        let eng = AgentEngine {
+            claude: None,
+            antigravity: Some(PathBuf::from("agy")),
+            codex: None,
+            claude_mcp: dir.path().join("mcp.json"),
+            timeout: Duration::from_secs(30),
+        };
+        let cmd = build_command(&job, &eng).unwrap();
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
+        assert!(args.windows(2).any(|w| w == ["--mode", "accept-edits"]));
+        assert!(args.windows(2).any(|w| w == ["--print-timeout", "30s"]));
+        assert!(args.windows(2).any(|w| w == ["--model", "gemini-3.5-pro"]));
+        assert!(args.windows(2).any(|w| w == ["--effort", "xhigh"]));
+        assert!(args.windows(2).any(|w| w == ["--conversation", "conv-1"]));
+        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
+
+        job.mode = "auto".into();
+        let cmd_auto = build_command(&job, &eng).unwrap();
+        let args_auto: Vec<String> = cmd_auto
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args_auto
+                .windows(2)
+                .any(|w| w == ["--mode", "accept-edits"])
+        );
+        assert!(!args_auto.windows(2).any(|w| w == ["--mode", "auto"]));
+        assert!(
+            args_auto
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions")
+        );
+    }
+}
