@@ -2,6 +2,8 @@
 
 pub mod activity;
 pub mod agents;
+mod antigravity;
+mod claude;
 mod codex;
 pub mod api;
 pub mod auth;
