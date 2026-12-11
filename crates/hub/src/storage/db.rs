@@ -56,6 +56,8 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
 fn prepare(conn: Connection) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
+    // Trước migration: có bước nâng cấp chạy luôn phần giao việc.
+    crate::tasks::create_pending_results_table(&conn)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version == 0 {
         conn.execute_batch(SCHEMA).context("tạo lược đồ")?;
