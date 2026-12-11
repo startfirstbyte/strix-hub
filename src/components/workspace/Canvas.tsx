@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { canvasUrl, hub, type Canvas, type Member, type RoomInfo } from "../../lib/api";
+import { canvasUrl, hub, type Member } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { usePoll } from "../../stores/poll";
 
@@ -52,8 +52,8 @@ export default function CanvasPanel(props: {
   onClose: () => void;
 }) {
   const { code } = props;
-  const canvas = usePoll<Canvas>(() => hub.canvas(code), 3000, [code]);
-  const room = usePoll<{ room: RoomInfo }>(() => hub.room(code), 30000, [code]);
+  const canvas = usePoll(useCallback(() => hub.canvas(code), [code]), 3000);
+  const room = usePoll(useCallback(() => hub.room(code), [code]), 30000);
   const [page, setPage] = useState<string | null>(null);
   const [view, setView] = useState<"grid" | "one">("grid");
   const [one, setOne] = useState<string | null>(null);

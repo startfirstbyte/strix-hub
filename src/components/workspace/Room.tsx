@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { hub, type Attachment, type Env, type Handoff, type Member, type MemoryPause, type PermissionRequest, type RoomInfo } from "../../lib/api";
+import { hub, type Attachment, type Env, type Member, type PermissionRequest } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { usePoll } from "../../stores/poll";
 import Chat from "./Chat";
@@ -41,9 +41,9 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
   const [perms, setPerms] = useState<PermissionRequest[]>([]);
 
-  const room = usePoll<{ room: RoomInfo; members: Member[]; handoffs: Handoff[]; memory_pause?: MemoryPause | null }>(() => hub.room(code), 3000, [code]);
-  const env = usePoll<Env>(() => hub.env(code), 8000, [code]);
-  const files = usePoll<Attachment[]>(() => hub.files(code), 5000, [code]);
+  const room = usePoll(useCallback(() => hub.room(code), [code]), 3000);
+  const env = usePoll(useCallback(() => hub.env(code), [code]), 8000);
+  const files = usePoll(useCallback(() => hub.files(code), [code]), 5000);
 
   const info = room.data?.room;
   const isLabels = info?.flow === "labels";
@@ -162,7 +162,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
                 env={env.data}
                 projectId={env.data?.project_id ?? info?.project_id ?? null}
                 isLabels={isLabels}
-                onReload={env.reload}
+                onReload={async () => { await env.reload(); }}
                 onClose={() => setEnvOpen(false)}
                 onMembers={() => { setEnvOpen(false); setDialog(isLabels ? "providers" : "members"); }}
                 onRoles={() => { setEnvOpen(false); onOpenRoles(); }}

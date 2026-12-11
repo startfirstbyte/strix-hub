@@ -1,25 +1,61 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** Call `load` immediately and repeat each `ms`; return the data, errors, and reload functions. */
-export function usePoll<T>(load: () => Promise<T>, ms: number, deps: unknown[]) {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const loadRef = useRef(load);
-  loadRef.current = load;
+interface PollRun<T> {
+  load: () => Promise<T>;
+  request: number;
+  pending: boolean;
+}
+
+interface Snapshot<T> {
+  load: () => Promise<T>;
+  data: T | null;
+  error: string | null;
+}
+
+/** Poll a stable loader. An explicit reload starts a fresh read and reports whether it was applied. */
+export function usePoll<T>(load: () => Promise<T>, ms: number) {
+  const active = useRef<PollRun<T> | null>(null);
+  const [snapshot, setSnapshot] = useState<Snapshot<T> | null>(null);
+
   const reload = useCallback(async () => {
+    const run = active.current;
+    if (!run || run.load !== load) return false;
+    const request = ++run.request;
+    run.pending = true;
+    const isCurrent = () => active.current === run && run.request === request;
+
     try {
-      setData(await loadRef.current());
-      setError(null);
-    } catch (e) {
-      setError(String(e));
+      const data = await load();
+      if (!isCurrent()) return false;
+      setSnapshot({ load, data, error: null });
+      return true;
+    } catch (error) {
+      if (isCurrent()) {
+        setSnapshot((previous) => ({
+          load,
+          data: previous?.load === load ? previous.data : null,
+          error: String(error),
+        }));
+      }
+      return false;
+    } finally {
+      if (isCurrent()) run.pending = false;
     }
-  }, []);
+  }, [load]);
+
   useEffect(() => {
-    setData(null);
+    const run: PollRun<T> = { load, request: 0, pending: false };
+    active.current = run;
     void reload();
-    const t = window.setInterval(() => void reload(), ms);
-    return () => window.clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
-  return { data, error, reload };
+    const timer = window.setInterval(() => {
+      if (!run.pending) void reload();
+    }, ms);
+    return () => {
+      active.current = null;
+      window.clearInterval(timer);
+    };
+  }, [load, ms, reload]);
+
+  const current = snapshot?.load === load ? snapshot : null;
+  return { data: current?.data ?? null, error: current?.error ?? null, reload };
 }
