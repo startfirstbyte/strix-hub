@@ -1,9 +1,12 @@
 //! Management API for the desktop app and the `strix` CLI.
 //! The Hub serves it over HTTP.
 
-use std::sync::{
-    Arc, LazyLock, Mutex,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use axum::{
@@ -17,9 +20,13 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::hub::Hub;
+use crate::{agents::Provider, hub::Hub};
 
 pub fn router(hub: Arc<Hub>) -> Router {
+    router_with_provider_cache(hub, Arc::clone(&PROVIDERS_CACHE))
+}
+
+fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Router {
     Router::new()
         .route("/rooms", get(list_rooms).post(create_room))
         .route("/rooms/{code}", get(room))
@@ -44,8 +51,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/rooms/{code}/canvas/comments", post(canvas_comment))
         .route("/rooms/{code}/canvas/{page}/{file}", get(canvas_file))
         .route("/rooms/{code}/agents", post(launch_agent))
-        .route("/providers", get(providers))
-        .route("/providers/{provider}/refresh", post(refresh_provider))
+        .merge(
+            Router::new()
+                .route("/providers", get(providers))
+                .route("/providers/{provider}/refresh", post(refresh_provider))
+                .with_state(cache),
+        )
         .route("/labels", get(list_labels).post(create_label))
         .route("/room-defaults", get(room_defaults))
         .route("/roles", get(roles).post(create_role))
@@ -522,6 +533,7 @@ impl Drop for InFlightGuard {
 pub(crate) struct ProviderCache {
     slots: [Arc<Mutex<ProviderSlot>>; 3],
     next_flight_id: AtomicU64,
+    find_cli: Box<dyn Fn(Provider) -> Option<PathBuf> + Send + Sync>,
 }
 
 impl Default for ProviderCache {
@@ -530,7 +542,8 @@ impl Default for ProviderCache {
     }
 }
 
-static PROVIDERS_CACHE: LazyLock<ProviderCache> = LazyLock::new(ProviderCache::new);
+static PROVIDERS_CACHE: LazyLock<Arc<ProviderCache>> =
+    LazyLock::new(|| Arc::new(ProviderCache::new()));
 
 async fn wait_in_flight(
     rx: &mut tokio::sync::watch::Receiver<Option<crate::agents::CliInfo>>,
@@ -547,13 +560,20 @@ async fn wait_in_flight(
 
 impl ProviderCache {
     pub fn new() -> Self {
+        Self::with_cli_resolver(crate::agents::find_cli)
+    }
+
+    fn with_cli_resolver(
+        find_cli: impl Fn(Provider) -> Option<PathBuf> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             slots: [
-                Arc::new(Mutex::new(ProviderSlot::default())), 
+                Arc::new(Mutex::new(ProviderSlot::default())),
                 Arc::new(Mutex::new(ProviderSlot::default())),
                 Arc::new(Mutex::new(ProviderSlot::default())),
             ],
             next_flight_id: AtomicU64::new(1),
+            find_cli: Box::new(find_cli),
         }
     }
 
@@ -574,7 +594,7 @@ impl ProviderCache {
             p,
             refresh,
             PROVIDERS_TTL,
-            |provider| crate::agents::find_cli(provider).map(|path| path.display().to_string()),
+            |provider| (self.find_cli)(provider).map(|path| path.display().to_string()),
             |provider, path| async move {
                 crate::agents::probe_cli_at(provider, path.map(std::path::PathBuf::from)).await
             },
@@ -745,28 +765,31 @@ struct ProvidersQuery {
 }
 
 /// Claude's CLI, Antigravity and Codex on the machine: tracks, versions, suggested models.
-async fn providers(Query(q): Query<ProvidersQuery>) -> ApiResult {
-    use crate::agents::Provider;
+async fn providers(
+    State(cache): State<Arc<ProviderCache>>,
+    Query(q): Query<ProvidersQuery>,
+) -> ApiResult {
     let refresh = if q.refresh != 0 {
         ProviderRefresh::Refresh
     } else {
         ProviderRefresh::Cached
     };
     let (c, a, x) = tokio::join!(
-        PROVIDERS_CACHE.provider_info(Provider::Claude, refresh),
-        PROVIDERS_CACHE.provider_info(Provider::Antigravity, refresh),
-        PROVIDERS_CACHE.provider_info(Provider::Codex, refresh),
+        cache.provider_info(Provider::Claude, refresh),
+        cache.provider_info(Provider::Antigravity, refresh),
+        cache.provider_info(Provider::Codex, refresh),
     );
     Ok(Json(json!([c, a, x])))
 }
 
 /// Probe is back to a provider (`claude`/`antigravity`/`codex`).
 /// end-insert, so you don't have to run all three CLIs again.
-async fn refresh_provider(Path(provider): Path<String>) -> ApiResult {
-    let p = crate::agents::Provider::parse(&provider)?;
-    let info = PROVIDERS_CACHE
-        .provider_info(p, ProviderRefresh::Supersede)
-        .await;
+async fn refresh_provider(
+    State(cache): State<Arc<ProviderCache>>,
+    Path(provider): Path<String>,
+) -> ApiResult {
+    let p = Provider::parse(&provider)?;
+    let info = cache.provider_info(p, ProviderRefresh::Supersede).await;
     Ok(Json(json!(info)))
 }
 
@@ -1779,34 +1802,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn providers_http_route_switches_cli_when_env_changes_and_supports_refresh() {
-        static ENV_LOCK: Mutex<()> = Mutex::new(());
-        struct EnvGuard {
-            claude: Option<std::ffi::OsString>,
-            agy: Option<std::ffi::OsString>,
-        }
-        impl Drop for EnvGuard {
-            fn drop(&mut self) {
-                // SAFETY: tests using `STRIX_*_CMD` are serialized by `ENV_LOCK` and no other tests mutate them.
-                unsafe {
-                    match &self.claude {
-                        Some(v) => std::env::set_var("STRIX_CLAUDE_CMD", v),
-                        None => std::env::remove_var("STRIX_CLAUDE_CMD"),
-                    }
-                    match &self.agy {
-                        Some(v) => std::env::set_var("STRIX_AGY_CMD", v),
-                        None => std::env::remove_var("STRIX_AGY_CMD"),
-                    }
-                }
-            }
-        }
-
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _env_guard = EnvGuard {
-            claude: std::env::var_os("STRIX_CLAUDE_CMD"),
-            agy: std::env::var_os("STRIX_AGY_CMD"),
-        };
-
+    async fn providers_http_route_switches_cli_paths_and_supports_refresh() {
         let dir = tempfile::tempdir().unwrap();
         #[cfg(windows)]
         let (claude_a, claude_b, agy) = {
@@ -1854,16 +1850,24 @@ mod tests {
             (ca, cb, ag)
         };
 
-        // SAFETY: serialized by `ENV_LOCK`.
-        unsafe {
-            std::env::set_var("STRIX_CLAUDE_CMD", &claude_a);
-            std::env::set_var("STRIX_AGY_CMD", &agy);
-        }
+        let claude_path = Arc::new(Mutex::new(claude_a));
+        let resolver_path = Arc::clone(&claude_path);
+        let cache = Arc::new(ProviderCache::with_cli_resolver(
+            move |provider| match provider {
+                Provider::Claude => Some(resolver_path.lock().unwrap().clone()),
+                Provider::Antigravity => Some(agy.clone()),
+                Provider::Codex => None,
+            },
+        ));
 
-        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777"));
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let router = router_with_provider_cache(hub, cache);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
         let first: serde_json::Value = tokio::task::spawn_blocking(move || {
             ureq::get(&format!("http://{addr}/providers"))
@@ -1885,11 +1889,7 @@ mod tests {
         assert_eq!(arr[1]["models"], json!(["gemini-2.5-pro"]));
         assert_eq!(arr[1]["logged_in"], true);
 
-        // Switching STRIX_CLAUDE_CMD to claude_b: Do not misuse the cache of claude_a.
-        // SAFETY: serialized by `ENV_LOCK`.
-        unsafe {
-            std::env::set_var("STRIX_CLAUDE_CMD", &claude_b);
-        }
+        *claude_path.lock().unwrap() = claude_b;
         let second: serde_json::Value = tokio::task::spawn_blocking(move || {
             ureq::get(&format!("http://{addr}/providers"))
                 .call()
@@ -1941,6 +1941,8 @@ mod tests {
         assert_eq!(ok_body["provider"], "antigravity");
         assert_eq!(ok_body["version"], "0.9.0");
         assert!((400..500).contains(&bad_status), "provider lạ phải trả 4xx, được {bad_status}");
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
     }
 
     #[tokio::test(flavor = "multi_thread")]

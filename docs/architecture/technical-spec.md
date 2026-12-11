@@ -95,6 +95,8 @@ The main tables are `projects`, `rooms`, `members`, `roles`, `labels`, `member_l
 
 The seeded roles are Architect, Coder, Reviewer, Tester, Designer, and Master. A room has at most one Master, identified by `template_id = 'master'` in the role-based flow.
 
+The room list reads open rooms, project fields, and each room's count of unexpired pending permission requests in a single SQLite statement. Room detail uses the same projection. [Room summary queries](../../crates/hub/src/hub.rs).
+
 <a name="4-giao-thức-mcp-mcp"></a>
 ## 4. MCP Protocol (`/mcp`)
 
@@ -140,6 +142,8 @@ On Windows, the Job Object in `agents/proctree.rs` stops the process tree at the
 Codex uses `workspace-write` or `read-only` according to the member's write policy in both Review and Auto. Operations outside the sandbox are handled outside the Codex turn. See [Permissions and Approval](../domain/permissions.md) for write policy and approval delivery.
 
 `agents/login.rs` opens sign-in sessions through a PTY for all three CLIs. Tauri sends `login-event` to the Connections screen. The Hub locates the CLI using `STRIX_CLAUDE_CMD`, `STRIX_AGY_CMD`, or `STRIX_CODEX_CMD`, PATH, and standard installation directories. Claude also accepts the legacy `STRIX_SECRETARY_CMD`.
+
+Tauri tracks one login attempt per provider. Its registry checks the attempt and attaches the PTY session under the same lock. Canceling or replacing an attempt removes its entry under that lock. Tauri cancels the displaced PTY after releasing the lock because cancellation can synchronously call the completion callback. [Desktop login registry](../../src-tauri/src/login_sessions.rs).
 
 ## 7. Project Watcher (`projects/watch.rs`)
 
