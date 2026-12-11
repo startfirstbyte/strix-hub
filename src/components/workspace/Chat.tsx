@@ -8,6 +8,7 @@ import AgentActivity from "./AgentActivity";
 import AgentMessage from "./AgentMessage";
 import TaskBlock from "./TaskBlock";
 import { useRoomMessages } from "./useRoomMessages";
+import { clearSentDraft, loadDraft, saveDraft } from "./chatDrafts";
 import type { FileRef } from "../../lib/reply";
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
@@ -351,32 +352,6 @@ function PermissionCard(props: {
 /** User messages: Hub writes "Friends" for messages that are not sent by members. */
 const isMine = (m: Message) => m.kind === "chat" && (m.from === "You" || m.from === "Bạn");
 
-/** Unsubscribe, save to the room so you don't lose it when you move tabs or leave the chat screen. */
-const DRAFT_PREFIX = "strix.draft.";
-const draftKey = (code: string) => `${DRAFT_PREFIX}${code}`;
-
-/** The arrow of the rooms is no longer open, and the old model list key (previous strix.models.v2). */
-export function pruneDrafts(openCodes: string[]) {
-  try {
-    const open = new Set(openCodes.map(draftKey));
-    const stale: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && ((k.startsWith(DRAFT_PREFIX) && !open.has(k)) || k === "strix.models")) stale.push(k);
-    }
-    stale.forEach((k) => localStorage.removeItem(k));
-  } catch { /* LocalStorage blocked: ignored */ }
-}
-function loadDraft(code: string): string {
-  try { return localStorage.getItem(draftKey(code)) ?? ""; } catch { return ""; }
-}
-function saveDraft(code: string, text: string) {
-  try {
-    if (text) localStorage.setItem(draftKey(code), text);
-    else localStorage.removeItem(draftKey(code));
-  } catch { /* memory is full or blocked: ignored, only in session */ }
-}
-
 /** Find the `@query` token right in front of the pointer (at the beginning of the line or behind the white space). */
 function matchMention(value: string, pos: number): { start: number; end: number; query: string } | null {
   const clamped = Math.max(0, Math.min(pos, value.length));
@@ -467,10 +442,7 @@ export default function Chat(props: {
     };
   }, []);
 
-  const latest = useRef(text);
-  latest.current = text;
   function edit(value: string) {
-    latest.current = value;
     setText(value);
     saveDraft(code, value);
   }
@@ -779,23 +751,23 @@ export default function Chat(props: {
     setSending(true);
     setError(null);
     const room = code;
+    const clearDraft = clearSentDraft(room);
+    const composerIsActive = () => mounted.current && draftFor.current === room;
     const sentIds = readyFiles.map((p) => p.attachment!.id);
     const sentLocalIds = new Set(readyFiles.map((p) => p.localId));
     // It's no longer "not yet sent": leaving the room at this time is not deleted.
     sentLocalIds.forEach((id) => uploadedIds.current.delete(id));
     try {
       await hub.say(room, t, sentIds);
-      // Only delete the tab if the user hasn't typed more while sending.
-      if (draftFor.current !== room ? loadDraft(room).trim() === t : latest.current.trim() === t) {
-        saveDraft(room, "");
-        if (draftFor.current === room) {
-          setText("");
-          setCursor(0);
-          setSuggestIdx(0);
-          setDismissedStart(null);
-        }
+      const cleared = clearDraft();
+      if (!composerIsActive()) return;
+      if (cleared) {
+        setText("");
+        setCursor(0);
+        setSuggestIdx(0);
+        setDismissedStart(null);
       }
-      if (draftFor.current === room && sentLocalIds.size > 0) {
+      if (sentLocalIds.size > 0) {
         setPending((old) => {
           old.forEach((p) => { if (sentLocalIds.has(p.localId) && p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
           return old.filter((p) => !sentLocalIds.has(p.localId));
@@ -806,12 +778,12 @@ export default function Chat(props: {
     } catch (e) {
       // It's broken: the chip is still unshipped, left the room, deleted.
       readyFiles.forEach((p) => {
-        if (mounted.current && draftFor.current === room) uploadedIds.current.set(p.localId, p.attachment!.id);
+        if (composerIsActive()) uploadedIds.current.set(p.localId, p.attachment!.id);
         else discardUpload(room, p.attachment!.id);
       });
-      setError(String(e));
+      if (composerIsActive()) setError(String(e));
     } finally {
-      setSending(false);
+      if (composerIsActive()) setSending(false);
     }
   }
 
