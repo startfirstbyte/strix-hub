@@ -4,7 +4,7 @@
 //! kế hoạch hoàn tất hoặc bị chặn.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     time::Instant,
 };
 
@@ -20,7 +20,7 @@ use crate::{
         Hub, TurnStart, deliver, insert_message, mentioned, open_task_for_member, room_id,
         room_members, starts_with_keyword,
     },
-    permissions::REQUEST_TTL_SECS,
+    permissions::{REQUEST_TTL_SECS, has_pending_for_member},
     text,
 };
 
@@ -88,6 +88,80 @@ fn one_line(s: &str, max_chars: usize) -> String {
 fn short_summary(s: &str) -> Option<String> {
     let out = one_line(s, MAX_NOTE_CHARS);
     (!out.is_empty()).then_some(out)
+}
+
+/// Dữ kiện cuối lượt dùng để quyết định trạng thái việc đang mở của agent.
+pub(crate) struct TaskTurnInput<'a> {
+    /// Lượt bị dừng (Restart, Resume, xoá khỏi phòng) hoặc người dùng đã mở lại agent.
+    pub stopped: bool,
+    /// Lỗi của lượt (nếu có).
+    pub error: Option<&'a str>,
+    /// Agent còn yêu cầu quyền đang chờ duyệt (chưa quá hạn).
+    pub has_pending_permission: bool,
+    /// Trong lượt agent đã gọi `hub_task_update` cho chính việc này.
+    pub mcp_updated_this_task: bool,
+    /// Câu trả lời cuối của lượt.
+    pub reply: Option<&'a str>,
+}
+
+/// Cách chuyển trạng thái việc sau lượt (kết quả của `decide_task_turn`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TaskTurnDecision {
+    /// Lượt bị dừng: đưa việc về `queued` và gọi lại agent.
+    Requeue,
+    /// Lượt lỗi hoặc phản hồi rỗng: việc `failed` kèm ghi chú.
+    Fail { note: String },
+    /// Còn yêu cầu quyền đang chờ: giữ `running`, người dùng duyệt xong sẽ chạy tiếp.
+    KeepRunningPendingPermission,
+    /// Agent đã tự cập nhật qua `hub_task_update`: giữ nguyên.
+    KeepMcpUpdate,
+    /// Câu trả lời bắt đầu bằng `ASK`: việc `running` và chờ người khác (xem `ask_waiting_on`).
+    Ask { note: Option<String> },
+    /// Câu trả lời bắt đầu bằng `BLOCKED`: việc `blocked`.
+    Blocked { note: Option<String> },
+    /// Câu trả lời bình thường: việc `done`.
+    Done { note: Option<String> },
+}
+
+/// Quyết định chuyển trạng thái việc sau lượt. Thứ tự ưu tiên: dừng, lỗi, quyền đang chờ,
+/// `hub_task_update` trong lượt, rồi tới câu trả lời (`ASK`, `BLOCKED`, rỗng, xong).
+pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
+    if input.stopped {
+        return TaskTurnDecision::Requeue;
+    }
+    if let Some(err) = input.error {
+        return TaskTurnDecision::Fail {
+            note: short_summary(err).unwrap_or_else(|| "Lượt chạy thất bại".into()),
+        };
+    }
+    if input.has_pending_permission {
+        return TaskTurnDecision::KeepRunningPendingPermission;
+    }
+    if input.mcp_updated_this_task {
+        return TaskTurnDecision::KeepMcpUpdate;
+    }
+    let Some(r) = input.reply.filter(|s| !s.trim().is_empty()) else {
+        return TaskTurnDecision::Fail {
+            note: "Phản hồi rỗng".into(),
+        };
+    };
+    let note = short_summary(r);
+    if starts_with_keyword(r, "ASK") {
+        TaskTurnDecision::Ask { note }
+    } else if starts_with_keyword(r, "BLOCKED") {
+        TaskTurnDecision::Blocked { note }
+    } else {
+        TaskTurnDecision::Done { note }
+    }
+}
+
+/// Việc `ASK` đang chờ ai: provider khác nếu câu hỏi @ nhắc tới, không thì người dùng.
+fn ask_waiting_on(mentions_other_provider: bool) -> &'static str {
+    if mentions_other_provider {
+        "provider"
+    } else {
+        "user"
+    }
 }
 
 #[derive(Clone)]
@@ -433,6 +507,242 @@ fn find_target_provider(
     Ok(last_body.as_deref().and_then(match_in))
 }
 
+/// Thành viên còn hoạt động (không phải quan sát viên) của phòng, kèm các nhãn đang giữ.
+struct TaskCandidate {
+    id: i64,
+    provider: Option<Provider>,
+    is_master: bool,
+    label_ids: Vec<i64>,
+}
+
+/// Dữ liệu phòng cần để phân giải một đợt tạo việc: nhãn và thành viên ứng viên.
+struct TaskRoom {
+    labels: Vec<(i64, String)>,
+    members: Vec<TaskCandidate>,
+}
+
+/// Số việc chưa kết thúc (`done`/`cancelled` không tính) trong phòng.
+fn count_open_tasks(conn: &Connection, room_id: i64) -> Result<usize> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM tasks t JOIN plans p ON p.id = t.plan_id
+         WHERE p.room_id = ?1 AND t.status NOT IN ('done', 'cancelled')",
+        [room_id],
+        |r| r.get(0),
+    )?;
+    Ok(n as usize)
+}
+
+/// Bước 1: tải nhãn và thành viên ứng viên (kèm nhãn của họ, một truy vấn cho cả phòng).
+fn load_task_room(conn: &Connection, room_id: i64) -> Result<TaskRoom> {
+    let labels: Vec<(i64, String)> = conn
+        .prepare("SELECT id, name FROM labels ORDER BY id ASC")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+
+    let mut members: Vec<TaskCandidate> = conn
+        .prepare(
+            "SELECT mb.id, mb.app, r.master_member_id IS mb.id
+             FROM members mb JOIN rooms r ON r.id = mb.room_id
+             WHERE mb.room_id = ?1 AND mb.status != 'removed' AND mb.observer = 0
+             ORDER BY mb.id ASC",
+        )?
+        .query_map([room_id], |r| {
+            Ok(TaskCandidate {
+                id: r.get(0)?,
+                provider: Provider::parse(&r.get::<_, String>(1)?).ok(),
+                is_master: r.get(2)?,
+                label_ids: Vec::new(),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let member_labels: Vec<(i64, i64)> = conn
+        .prepare(
+            "SELECT ml.member_id, ml.label_id FROM member_labels ml
+             JOIN members mb ON mb.id = ml.member_id
+             WHERE mb.room_id = ?1 AND mb.status != 'removed' AND mb.observer = 0",
+        )?
+        .query_map([room_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (member_id, label_id) in member_labels {
+        if let Some(c) = members.iter_mut().find(|c| c.id == member_id) {
+            c.label_ids.push(label_id);
+        }
+    }
+    Ok(TaskRoom { labels, members })
+}
+
+/// Bước 2: kiểm tra đợt việc và phân giải người làm, phụ thuộc; không ghi gì vào DB.
+fn prepare_tasks(
+    conn: &Connection,
+    room_id: i64,
+    specs: &[TaskSpec],
+    room: &TaskRoom,
+) -> Result<Vec<PreparedTask>> {
+    // Lượt 1: tiêu đề, ref, nhãn, người làm (lỗi báo theo thứ tự việc).
+    let mut ref_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut prepared: Vec<PreparedTask> = Vec::with_capacity(specs.len());
+    for (idx, spec) in specs.iter().enumerate() {
+        let title = spec.title.trim();
+        if title.is_empty() {
+            bail!("việc cần có tiêu đề");
+        }
+        let ref_opt = spec
+            .ref_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty());
+        if let Some(r) = ref_opt
+            && ref_to_idx.insert(r.to_string(), idx).is_some()
+        {
+            bail!("ref \"{r}\" bị trùng");
+        }
+
+        let raw_label = spec.label.trim();
+        let Some((label_id, label_name)) = room
+            .labels
+            .iter()
+            .find(|(_, name)| text::same_name(raw_label, name))
+            .cloned()
+        else {
+            bail!("không ai có nhãn {raw_label}; hỏi người dùng (ASK)");
+        };
+
+        let provider_opt = spec
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let member_id = if let Some(p_str) = provider_opt {
+            let wanted = Provider::parse(p_str)?;
+            room.members
+                .iter()
+                .find(|c| c.provider == Some(wanted) && c.label_ids.contains(&label_id))
+                .map(|c| c.id)
+                .ok_or_else(|| anyhow!("không ai có nhãn {raw_label}; hỏi người dùng (ASK)"))?
+        } else {
+            let matches: Vec<&TaskCandidate> = room
+                .members
+                .iter()
+                .filter(|c| c.label_ids.contains(&label_id))
+                .collect();
+            match matches.len() {
+                0 => bail!("không ai có nhãn {raw_label}; hỏi người dùng (ASK)"),
+                1 => matches[0].id,
+                // Nhiều người cùng nhãn: ưu tiên người không phải Master.
+                _ => matches
+                    .iter()
+                    .find(|c| !c.is_master)
+                    .unwrap_or(&matches[0])
+                    .id,
+            }
+        };
+
+        prepared.push(PreparedTask {
+            member_id,
+            label_id,
+            ref_tag: ref_opt.unwrap_or(&label_name).to_string(),
+            title: title.to_string(),
+            brief: spec.brief.as_deref().map(str::trim).unwrap_or("").to_string(),
+            deps: Vec::new(),
+        });
+    }
+
+    // Lượt 2: phụ thuộc. `ref` trong đợt ưu tiên hơn `#N`/`N` của việc có sẵn.
+    let mut batch_edges: Vec<Vec<usize>> = vec![Vec::new(); specs.len()];
+    // Trạng thái việc có sẵn tra theo ID (None = không có trong phòng), mỗi ID tra một lần.
+    let mut existing_cache: HashMap<i64, Option<String>> = HashMap::new();
+    let mut existing_stmt = conn.prepare(
+        "SELECT t.status FROM tasks t JOIN plans p ON p.id = t.plan_id
+         WHERE t.id = ?1 AND p.room_id = ?2",
+    )?;
+    for (idx, (spec, task)) in specs.iter().zip(prepared.iter_mut()).enumerate() {
+        let Some(after) = &spec.after else { continue };
+        let mut seen_existing: HashSet<i64> = HashSet::new();
+        for raw in after {
+            let item = raw.trim();
+            if item.is_empty() {
+                continue;
+            }
+            if let Some(&dep_idx) = ref_to_idx.get(item) {
+                if dep_idx == idx {
+                    bail!("việc \"{}\" không thể phụ thuộc chính nó", task.title);
+                }
+                if !batch_edges[idx].contains(&dep_idx) {
+                    batch_edges[idx].push(dep_idx);
+                    task.deps.push(DepTarget::InBatch(dep_idx));
+                }
+            } else {
+                let parsed = item
+                    .strip_prefix('#')
+                    .unwrap_or(item)
+                    .parse::<i64>()
+                    .map_err(|_| anyhow!("không tìm thấy việc phụ thuộc \"{item}\" trong phòng"))?;
+                let status = match existing_cache.entry(parsed) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(
+                        existing_stmt
+                            .query_row(params![parsed, room_id], |r| r.get::<_, String>(0))
+                            .optional()?,
+                    ),
+                };
+                let Some(st) = status else {
+                    bail!("không tìm thấy việc phụ thuộc \"{item}\" trong phòng");
+                };
+                if st == "cancelled" {
+                    bail!("việc phụ thuộc #{parsed} đã bị huỷ");
+                }
+                if seen_existing.insert(parsed) {
+                    task.deps.push(DepTarget::Existing(parsed));
+                }
+            }
+        }
+    }
+    drop(existing_stmt);
+
+    // Chỉ kiểm chu trình trên cạnh trong đợt: việc có sẵn đã tồn tại nên không thể quay lại đợt mới.
+    if has_cycle(&batch_edges) {
+        bail!("phát hiện vòng phụ thuộc trong danh sách việc");
+    }
+    Ok(prepared)
+}
+
+/// Bước 3: một transaction ghi kế hoạch, các việc và cạnh phụ thuộc rồi commit.
+/// Lỗi giữa chừng thì transaction bị bỏ (rollback), DB không đổi.
+fn insert_plan(conn: &Connection, room_id: i64, prepared: &[PreparedTask]) -> Result<String> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("INSERT INTO plans(room_id) VALUES (?1)", [room_id])?;
+    let plan_id = tx.last_insert_rowid();
+    let mut task_ids = Vec::with_capacity(prepared.len());
+    let mut summary_parts = Vec::with_capacity(prepared.len());
+    for p in prepared {
+        tx.execute(
+            "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'todo')",
+            params![plan_id, p.member_id, p.label_id, p.title, p.brief],
+        )?;
+        let tid = tx.last_insert_rowid();
+        task_ids.push(tid);
+        summary_parts.push(format!("#{tid} ({})", p.ref_tag));
+    }
+    for (idx, p) in prepared.iter().enumerate() {
+        let tid = task_ids[idx];
+        for dep in &p.deps {
+            let dep_id = match dep {
+                DepTarget::InBatch(didx) => task_ids[*didx],
+                DepTarget::Existing(eid) => *eid,
+            };
+            tx.execute(
+                "INSERT OR IGNORE INTO task_deps(task_id, depends_on) VALUES (?1, ?2)",
+                params![tid, dep_id],
+            )?;
+        }
+    }
+    // Master do Strix mở: Hub giao việc khi lượt của Master kết thúc.
+    tx.commit()?;
+    Ok(format!("đã tạo việc {}", summary_parts.join(", ")))
+}
+
 impl Hub {
     /// Công cụ MCP `hub_tasks`: Master tạo kế hoạch gồm một hoặc nhiều việc theo nhãn.
     pub fn create_tasks(&self, key: &str, specs: &[TaskSpec]) -> Result<String> {
@@ -446,213 +756,17 @@ impl Hub {
         if specs.is_empty() {
             bail!("cần ít nhất một việc");
         }
+        // Một lần giữ khóa DB cho cả ba bước: kiểm tra và ghi không bị xen giữa.
         let conn = self.conn();
-        let open_count: usize = conn.query_row(
-            "SELECT count(*) FROM tasks t JOIN plans p ON p.id = t.plan_id
-             WHERE p.room_id = ?1 AND t.status NOT IN ('done', 'cancelled')",
-            [m.room_id],
-            |r| r.get::<_, i64>(0),
-        )? as usize;
+        let open_count = count_open_tasks(&conn, m.room_id)?;
         if open_count + specs.len() > MAX_OPEN_TASKS {
             bail!(
                 "phòng đang có {open_count} việc chưa xong; tối đa {MAX_OPEN_TASKS} việc mở cùng lúc"
             );
         }
-
-        let all_labels: Vec<(i64, String)> = conn
-            .prepare("SELECT id, name FROM labels ORDER BY id ASC")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-
-        struct ActiveMember {
-            id: i64,
-            provider: Option<Provider>,
-            is_master: bool,
-            label_ids: Vec<i64>,
-        }
-        let raw_members: Vec<(i64, String, bool)> = conn
-            .prepare(
-                "SELECT mb.id, mb.app, r.master_member_id IS mb.id
-                 FROM members mb JOIN rooms r ON r.id = mb.room_id
-                 WHERE mb.room_id = ?1 AND mb.status != 'removed' AND mb.observer = 0
-                 ORDER BY mb.id ASC",
-            )?
-            .query_map([m.room_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        let mut label_stmt = conn.prepare("SELECT label_id FROM member_labels WHERE member_id = ?1")?;
-        let mut active_members = Vec::with_capacity(raw_members.len());
-        for (mid, app, is_master) in raw_members {
-            let lids: Vec<i64> = label_stmt
-                .query_map([mid], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            active_members.push(ActiveMember {
-                id: mid,
-                provider: Provider::parse(&app).ok(),
-                is_master,
-                label_ids: lids,
-            });
-        }
-        drop(label_stmt);
-
-        let mut ref_to_idx: HashMap<String, usize> = HashMap::new();
-        let mut resolved_base: Vec<(i64, i64, String, String, String)> =
-            Vec::with_capacity(specs.len());
-        for (idx, spec) in specs.iter().enumerate() {
-            let title = spec.title.trim();
-            if title.is_empty() {
-                bail!("việc cần có tiêu đề");
-            }
-            let ref_opt = spec
-                .ref_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|r| !r.is_empty());
-            if let Some(r) = ref_opt
-                && ref_to_idx.insert(r.to_string(), idx).is_some()
-            {
-                bail!("ref \"{r}\" bị trùng");
-            }
-
-            let raw_label = spec.label.trim();
-            let found_label = all_labels
-                .iter()
-                .find(|(_, name)| text::same_name(raw_label, name))
-                .cloned();
-            let Some((label_id, label_name)) = found_label else {
-                bail!("không ai có nhãn {raw_label}; hỏi người dùng (ASK)");
-            };
-
-            let provider_opt = spec
-                .provider
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty());
-            let member_id = if let Some(p_str) = provider_opt {
-                let wanted = Provider::parse(p_str)?;
-                active_members
-                    .iter()
-                    .find(|am| am.provider == Some(wanted) && am.label_ids.contains(&label_id))
-                    .map(|am| am.id)
-                    .ok_or_else(|| anyhow!("không ai có nhãn {raw_label}; hỏi người dùng (ASK)"))?
-            } else {
-                let matches: Vec<&ActiveMember> = active_members
-                    .iter()
-                    .filter(|am| am.label_ids.contains(&label_id))
-                    .collect();
-                match matches.len() {
-                    0 => bail!("không ai có nhãn {raw_label}; hỏi người dùng (ASK)"),
-                    1 => matches[0].id,
-                    _ => matches
-                        .iter()
-                        .find(|am| !am.is_master)
-                        .unwrap_or(&matches[0])
-                        .id,
-                }
-            };
-
-            let ref_tag = ref_opt.unwrap_or(&label_name).to_string();
-            let brief = spec.brief.as_deref().map(str::trim).unwrap_or("").to_string();
-            resolved_base.push((
-                member_id,
-                label_id,
-                ref_tag,
-                title.to_string(),
-                brief,
-            ));
-        }
-
-        let mut prepared: Vec<PreparedTask> = Vec::with_capacity(specs.len());
-        let mut batch_edges: Vec<Vec<usize>> = vec![Vec::new(); specs.len()];
-        let mut existing_stmt = conn.prepare(
-            "SELECT t.status FROM tasks t JOIN plans p ON p.id = t.plan_id
-             WHERE t.id = ?1 AND p.room_id = ?2",
-        )?;
-        for (idx, (spec, (member_id, label_id, ref_tag, title, brief))) in
-            specs.iter().zip(resolved_base).enumerate()
-        {
-            let mut deps = Vec::new();
-            let mut seen_existing: HashSet<i64> = HashSet::new();
-            if let Some(after) = &spec.after {
-                for raw in after {
-                    let item = raw.trim();
-                    if item.is_empty() {
-                        continue;
-                    }
-                    if let Some(&dep_idx) = ref_to_idx.get(item) {
-                        if dep_idx == idx {
-                            bail!("việc \"{title}\" không thể phụ thuộc chính nó");
-                        }
-                        if !batch_edges[idx].contains(&dep_idx) {
-                            batch_edges[idx].push(dep_idx);
-                            deps.push(DepTarget::InBatch(dep_idx));
-                        }
-                    } else {
-                        let parsed = item
-                            .strip_prefix('#')
-                            .unwrap_or(item)
-                            .parse::<i64>()
-                            .map_err(|_| anyhow!("không tìm thấy việc phụ thuộc \"{item}\" trong phòng"))?;
-                        let status: Option<String> = existing_stmt
-                            .query_row(params![parsed, m.room_id], |r| r.get(0))
-                            .optional()?;
-                        let Some(st) = status else {
-                            bail!("không tìm thấy việc phụ thuộc \"{item}\" trong phòng");
-                        };
-                        if st == "cancelled" {
-                            bail!("việc phụ thuộc #{parsed} đã bị huỷ");
-                        }
-                        if seen_existing.insert(parsed) {
-                            deps.push(DepTarget::Existing(parsed));
-                        }
-                    }
-                }
-            }
-            prepared.push(PreparedTask {
-                member_id,
-                label_id,
-                ref_tag,
-                title,
-                brief,
-                deps,
-            });
-        }
-        drop(existing_stmt);
-
-        if has_cycle(&batch_edges) {
-            bail!("phát hiện vòng phụ thuộc trong danh sách việc");
-        }
-
-        let tx = conn.unchecked_transaction()?;
-        tx.execute("INSERT INTO plans(room_id) VALUES (?1)", [m.room_id])?;
-        let plan_id = tx.last_insert_rowid();
-        let mut task_ids = Vec::with_capacity(prepared.len());
-        let mut summary_parts = Vec::with_capacity(prepared.len());
-        for p in &prepared {
-            tx.execute(
-                "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'todo')",
-                params![plan_id, p.member_id, p.label_id, p.title, p.brief],
-            )?;
-            let tid = tx.last_insert_rowid();
-            task_ids.push(tid);
-            summary_parts.push(format!("#{tid} ({})", p.ref_tag));
-        }
-        for (idx, p) in prepared.iter().enumerate() {
-            let tid = task_ids[idx];
-            for dep in &p.deps {
-                let dep_id = match dep {
-                    DepTarget::InBatch(didx) => task_ids[*didx],
-                    DepTarget::Existing(eid) => *eid,
-                };
-                tx.execute(
-                    "INSERT OR IGNORE INTO task_deps(task_id, depends_on) VALUES (?1, ?2)",
-                    params![tid, dep_id],
-                )?;
-            }
-        }
-        // Master do Strix mở: Hub giao việc khi lượt của Master kết thúc.
-        tx.commit()?;
-        Ok(format!("đã tạo việc {}", summary_parts.join(", ")))
+        let room = load_task_room(&conn, m.room_id)?;
+        let prepared = prepare_tasks(&conn, m.room_id, specs, &room)?;
+        insert_plan(&conn, m.room_id, &prepared)
     }
 
     /// Công cụ MCP `hub_task_update`: cập nhật trạng thái một việc đang làm.
@@ -748,13 +862,14 @@ impl Hub {
                 }
                 _ => unreachable!(),
             }
+            let woken = dispatch_and_report(&tx, m.room_id)?;
+            tx.commit()?;
+            // Ghi marker sau khi commit nhưng vẫn giữ khoá `conn`: `settle_task_turn` đọc marker
+            // cũng dưới `conn` (thứ tự khoá conn -> marker) nên không lọt khoảng giữa hai bước.
             self.task_updated_in_turn
                 .lock()
                 .expect("task_updated_in_turn")
                 .insert(m.id, task_id);
-
-            let woken = dispatch_and_report(&tx, m.room_id)?;
-            tx.commit()?;
             woken
         };
         if !woken.is_empty() {
@@ -855,11 +970,9 @@ impl Hub {
             .lock()
             .expect("active_turns")
             .remove(&member_id);
-        let updated_task = self
-            .task_updated_in_turn
-            .lock()
-            .expect("task_updated_in_turn")
-            .remove(&member_id);
+        // Đọc `resumed_at` trước khi giữ `conn` (thứ tự khoá resumed_at -> conn, như
+        // `finish_turn_since`). `agent_loop` đã nhả khoá `resumed_at` sau khi ghi xong nên
+        // ở đây chỉ cần đọc lại mốc.
         let stopped = cancelled
             || self
                 .resumed_at
@@ -871,6 +984,12 @@ impl Hub {
         let mut woken = Vec::new();
         {
             let conn = self.conn();
+            // Lấy marker khi đang giữ `conn` (khoá conn -> marker); lấy cả khi thoát sớm bên dưới.
+            let updated_task = self
+                .task_updated_in_turn
+                .lock()
+                .expect("task_updated_in_turn")
+                .remove(&member_id);
             let member_meta: Option<(i64, String, String, String)> = conn
                 .query_row(
                     "SELECT m.room_id, r.flow, m.label, m.status
@@ -901,95 +1020,89 @@ impl Hub {
                     )
                     .optional()?
             {
-                if stopped {
-                    tx.execute(
-                        "UPDATE tasks SET status = 'queued', waiting_on = NULL WHERE id = ?1",
-                        [task_id],
-                    )?;
-                    let has_wake: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL)",
-                        [member_id],
-                        |r| r.get(0),
-                    )?;
-                    if !has_wake {
-                        let body = format!(
-                            "Tiếp tục việc #{task_id} cho @{member_label} ({label_name}): {title}"
-                        );
-                        let msg_id = insert_message(
-                            &tx,
-                            room_id,
-                            None,
-                            "event",
-                            &body,
-                            None,
-                            "labels",
-                            Some(task_id),
+                // Truy vấn quyền chỉ cần khi quyết định chưa được định bởi dừng/lỗi.
+                let has_pending_permission =
+                    !stopped && error.is_none() && has_pending_for_member(&tx, member_id)?;
+                let decision = decide_task_turn(&TaskTurnInput {
+                    stopped,
+                    error,
+                    has_pending_permission,
+                    mcp_updated_this_task: updated_task == Some(task_id),
+                    reply,
+                });
+                match decision {
+                    TaskTurnDecision::Requeue => {
+                        tx.execute(
+                            "UPDATE tasks SET status = 'queued', waiting_on = NULL WHERE id = ?1",
+                            [task_id],
                         )?;
-                        woken.extend(deliver(&tx, room_id, None, msg_id, |rm| rm.id == member_id)?);
+                        let has_wake: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL)",
+                            [member_id],
+                            |r| r.get(0),
+                        )?;
+                        if !has_wake {
+                            let body = format!(
+                                "Tiếp tục việc #{task_id} cho @{member_label} ({label_name}): {title}"
+                            );
+                            let msg_id = insert_message(
+                                &tx,
+                                room_id,
+                                None,
+                                "event",
+                                &body,
+                                None,
+                                "labels",
+                                Some(task_id),
+                            )?;
+                            woken.extend(deliver(&tx, room_id, None, msg_id, |rm| {
+                                rm.id == member_id
+                            })?);
+                        }
                     }
-                } else if let Some(err) = error {
-                    let note = short_summary(err).unwrap_or_else(|| "Lượt chạy thất bại".into());
-                    tx.execute(
-                        "UPDATE tasks SET status = 'failed', waiting_on = NULL, note = ?2 WHERE id = ?1",
-                        params![task_id, note],
-                    )?;
-                } else {
-                    let has_pending_perm: bool = tx.query_row(
-                        "SELECT EXISTS(
-                            SELECT 1 FROM permission_requests
-                            WHERE member_id = ?1 AND status = 'pending' AND created_at >= unixepoch() - ?2
-                         )",
-                        params![member_id, REQUEST_TTL_SECS],
-                        |r| r.get(0),
-                    )?;
-                    if has_pending_perm {
+                    TaskTurnDecision::Fail { note } => {
+                        tx.execute(
+                            "UPDATE tasks SET status = 'failed', waiting_on = NULL, note = ?2 WHERE id = ?1",
+                            params![task_id, note],
+                        )?;
+                    }
+                    TaskTurnDecision::KeepRunningPendingPermission => {
                         tx.execute(
                             "UPDATE tasks SET status = 'running', waiting_on = NULL WHERE id = ?1",
                             [task_id],
                         )?;
-                    } else if updated_task == Some(task_id) {
+                    }
+                    TaskTurnDecision::KeepMcpUpdate => {
                         // Giữ nguyên trạng thái đã cập nhật qua `hub_task_update`.
-                    } else if let Some(r) = reply.filter(|s| !s.trim().is_empty()) {
-                        let note = short_summary(r);
-                        if starts_with_keyword(r, "ASK") {
-                            let mentions = text::mentions(r);
-                            let mentions_other_provider = room_members(&tx, room_id)?
-                                .into_iter()
-                                .any(|rm| {
-                                    rm.id != member_id
-                                        && !rm.observer
-                                        && rm.role.is_some()
-                                        && mentioned(&mentions, &rm)
-                                });
-                            let waiting_on = if mentions_other_provider {
-                                "provider"
-                            } else {
-                                "user"
-                            };
-                            tx.execute(
-                                "UPDATE tasks SET status = 'running', waiting_on = ?2, note = ?3 WHERE id = ?1",
-                                params![task_id, waiting_on, note],
-                            )?;
-                        } else if starts_with_keyword(r, "BLOCKED") {
-                            tx.execute(
-                                "UPDATE tasks SET status = 'blocked', waiting_on = NULL, note = ?2 WHERE id = ?1",
-                                params![task_id, note],
-                            )?;
-                        } else {
-                            tx.execute(
-                                "UPDATE tasks
-                                 SET status = 'done', waiting_on = NULL,
-                                     finished_at = COALESCE(finished_at, unixepoch()), note = ?2
-                                 WHERE id = ?1",
-                                params![task_id, note],
-                            )?;
-                        }
-                    } else {
+                    }
+                    TaskTurnDecision::Ask { note } => {
+                        // `reply` chắc chắn có khi quyết định là `Ask`.
+                        let mentions = text::mentions(reply.unwrap_or_default());
+                        let mentions_other_provider =
+                            room_members(&tx, room_id)?.into_iter().any(|rm| {
+                                rm.id != member_id
+                                    && !rm.observer
+                                    && rm.role.is_some()
+                                    && mentioned(&mentions, &rm)
+                            });
+                        tx.execute(
+                            "UPDATE tasks SET status = 'running', waiting_on = ?2, note = ?3 WHERE id = ?1",
+                            params![task_id, ask_waiting_on(mentions_other_provider), note],
+                        )?;
+                    }
+                    TaskTurnDecision::Blocked { note } => {
+                        tx.execute(
+                            "UPDATE tasks SET status = 'blocked', waiting_on = NULL, note = ?2 WHERE id = ?1",
+                            params![task_id, note],
+                        )?;
+                    }
+                    TaskTurnDecision::Done { note } => {
                         tx.execute(
                             "UPDATE tasks
-                             SET status = 'failed', waiting_on = NULL, note = 'Phản hồi rỗng'
+                             SET status = 'done', waiting_on = NULL,
+                                 finished_at = COALESCE(finished_at, unixepoch()), note = ?2
                              WHERE id = ?1",
-                            [task_id],
+                            params![task_id, note],
                         )?;
                     }
                 }
@@ -1346,6 +1459,126 @@ mod tests {
         Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
     }
 
+    /// Đầu vào mặc định: không dừng, không lỗi, không chờ quyền, không cập nhật MCP, có câu trả lời.
+    fn input<'a>(reply: Option<&'a str>) -> TaskTurnInput<'a> {
+        TaskTurnInput {
+            stopped: false,
+            error: None,
+            has_pending_permission: false,
+            mcp_updated_this_task: false,
+            reply,
+        }
+    }
+
+    #[test]
+    fn decide_stopped_beats_everything() {
+        let i = TaskTurnInput {
+            stopped: true,
+            error: Some("hỏng"),
+            has_pending_permission: true,
+            mcp_updated_this_task: true,
+            ..input(Some("DONE"))
+        };
+        assert_eq!(decide_task_turn(&i), TaskTurnDecision::Requeue);
+    }
+
+    #[test]
+    fn decide_error_beats_pending_mcp_and_reply() {
+        let i = TaskTurnInput {
+            error: Some("quá giờ\nchi tiết"),
+            has_pending_permission: true,
+            mcp_updated_this_task: true,
+            ..input(Some("DONE"))
+        };
+        assert_eq!(
+            decide_task_turn(&i),
+            TaskTurnDecision::Fail {
+                note: "quá giờ chi tiết".into()
+            }
+        );
+        // Lỗi không có chữ nào: ghi chú mặc định.
+        let blank = TaskTurnInput {
+            error: Some("  "),
+            ..input(None)
+        };
+        assert_eq!(
+            decide_task_turn(&blank),
+            TaskTurnDecision::Fail {
+                note: "Lượt chạy thất bại".into()
+            }
+        );
+    }
+
+    #[test]
+    fn decide_pending_permission_beats_mcp_update_and_reply() {
+        let i = TaskTurnInput {
+            has_pending_permission: true,
+            mcp_updated_this_task: true,
+            ..input(Some("DONE"))
+        };
+        assert_eq!(
+            decide_task_turn(&i),
+            TaskTurnDecision::KeepRunningPendingPermission
+        );
+    }
+
+    #[test]
+    fn decide_mcp_update_beats_reply() {
+        for reply in [
+            Some("DONE nhầm"),
+            Some("ASK gì?"),
+            Some("BLOCKED"),
+            Some(" "),
+            None,
+        ] {
+            let i = TaskTurnInput {
+                mcp_updated_this_task: true,
+                ..input(reply)
+            };
+            assert_eq!(decide_task_turn(&i), TaskTurnDecision::KeepMcpUpdate);
+        }
+    }
+
+    #[test]
+    fn decide_reply_branches() {
+        assert_eq!(
+            decide_task_turn(&input(Some("ASK dùng màu gì?"))),
+            TaskTurnDecision::Ask {
+                note: Some("ASK dùng màu gì?".into())
+            }
+        );
+        assert_eq!(
+            decide_task_turn(&input(Some("**BLOCKED** thiếu API"))),
+            TaskTurnDecision::Blocked {
+                note: Some("**BLOCKED** thiếu API".into())
+            }
+        );
+        assert_eq!(
+            decide_task_turn(&input(Some("DONE hoàn tất"))),
+            TaskTurnDecision::Done {
+                note: Some("DONE hoàn tất".into())
+            }
+        );
+        // Từ khoá chỉ tính khi đứng riêng: "ASKING" là câu trả lời thường.
+        assert!(matches!(
+            decide_task_turn(&input(Some("ASKING lại sau"))),
+            TaskTurnDecision::Done { .. }
+        ));
+        // Rỗng hoặc toàn khoảng trắng hoặc không có câu trả lời -> failed.
+        let empty = TaskTurnDecision::Fail {
+            note: "Phản hồi rỗng".into(),
+        };
+        assert_eq!(decide_task_turn(&input(None)), empty);
+        assert_eq!(decide_task_turn(&input(Some(""))), empty);
+        assert_eq!(decide_task_turn(&input(Some("  \n "))), empty);
+    }
+
+    #[test]
+    fn ask_waiting_on_follows_mentions() {
+        assert_eq!(ask_waiting_on(true), "provider");
+        assert_eq!(ask_waiting_on(false), "user");
+    }
+
     fn label_id(h: &Hub, name: &str) -> i64 {
         h.list_labels()
             .unwrap()
@@ -1551,6 +1784,193 @@ mod tests {
         assert!(h.room_tasks(&code).unwrap().is_empty());
     }
 
+    fn count_rows(h: &Hub, table: &str) -> i64 {
+        h.conn()
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Số dòng plans/tasks/task_deps, để so sánh trước và sau một lệnh bị từ chối.
+    fn db_counts(h: &Hub) -> (i64, i64, i64) {
+        (
+            count_rows(h, "plans"),
+            count_rows(h, "tasks"),
+            count_rows(h, "task_deps"),
+        )
+    }
+
+    fn err_of(h: &Hub, key: &str, specs: &[TaskSpec]) -> String {
+        h.create_tasks(key, specs).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn rejects_cross_room_cancelled_self_and_unknown_dependencies() {
+        let h = hub();
+        let (_, claude, ck, agy, _) = setup_room(&h);
+        // Phòng thứ hai có một việc #1; phòng thứ nhất chưa có việc nào.
+        let (_, _, ck2, _, _) = setup_room(&h);
+        h.create_tasks(&ck2, &[spec(None, "Design", "Việc phòng khác", None)])
+            .unwrap();
+        let before = db_counts(&h);
+
+        // Phụ thuộc việc của phòng khác -> "không tìm thấy" (cả dạng #N và N).
+        for item in ["#1", "1"] {
+            let e = err_of(&h, &ck, &[spec(None, "Code", "A", Some(vec![item]))]);
+            assert!(e.contains("không tìm thấy việc phụ thuộc") && e.contains(item), "{e}");
+        }
+        // ID không tồn tại và chuỗi không phải số cũng cùng lỗi.
+        for item in ["#999", "abc"] {
+            let e = err_of(&h, &ck, &[spec(None, "Code", "A", Some(vec![item]))]);
+            assert!(e.contains("không tìm thấy việc phụ thuộc"), "{e}");
+        }
+        // Việc tự phụ thuộc chính nó (qua ref).
+        let e = err_of(&h, &ck, &[spec(Some("a"), "Code", "Tự lặp", Some(vec!["a"]))]);
+        assert!(e.contains("không thể phụ thuộc chính nó") && e.contains("Tự lặp"), "{e}");
+        assert_eq!(db_counts(&h), before);
+        assert!(!h.has_wake(claude).unwrap() && !h.has_wake(agy).unwrap());
+
+        // Phụ thuộc việc đã huỷ bị từ chối, việc chưa huỷ thì được.
+        h.create_tasks(
+            &ck,
+            &[
+                spec(None, "Design", "Sẽ huỷ", None),
+                spec(None, "Code", "Giữ lại", None),
+            ],
+        )
+        .unwrap();
+        let tasks_of_room: Vec<i64> = h
+            .conn()
+            .prepare(
+                "SELECT t.id FROM tasks t JOIN plans p ON p.id = t.plan_id
+                 WHERE p.room_id = (SELECT room_id FROM members WHERE id = ?1) ORDER BY t.id",
+            )
+            .unwrap()
+            .query_map([claude], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let (cancelled, kept) = (tasks_of_room[0], tasks_of_room[1]);
+        h.update_task(&ck, cancelled, "cancelled", None, None).unwrap();
+        let before = db_counts(&h);
+        let item = format!("#{cancelled}");
+        let e = err_of(&h, &ck, &[spec(None, "Code", "B", Some(vec![item.as_str()]))]);
+        assert!(e.contains("đã bị huỷ") && e.contains(&item), "{e}");
+        assert_eq!(db_counts(&h), before);
+        h.create_tasks(&ck, &[spec(None, "Code", "C", Some(vec![format!("#{kept}").as_str()]))])
+            .unwrap();
+    }
+
+    #[test]
+    fn batch_ref_beats_existing_task_id() {
+        let h = hub();
+        let (_, _, ck, _, _) = setup_room(&h);
+        // Tạo sẵn việc #1..#3.
+        h.create_tasks(
+            &ck,
+            &[
+                spec(None, "Design", "Cũ 1", None),
+                spec(None, "Design", "Cũ 2", None),
+                spec(None, "Design", "Cũ 3", None),
+            ],
+        )
+        .unwrap();
+        // Batch có ref "3" (việc #4) và việc #5 phụ thuộc "3": phải trỏ #4 chứ không phải #3 có sẵn.
+        // Việc #6 phụ thuộc "#3" -> trỏ việc có sẵn (ref chỉ khớp đúng chuỗi "3").
+        h.create_tasks(
+            &ck,
+            &[
+                spec(Some("3"), "Design", "Ref ba", None),
+                spec(None, "Code", "Theo ref", Some(vec!["3"])),
+                spec(None, "Code", "Theo id", Some(vec!["#3"])),
+            ],
+        )
+        .unwrap();
+        let deps: Vec<(i64, i64)> = h
+            .conn()
+            .prepare("SELECT task_id, depends_on FROM task_deps ORDER BY task_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(deps, [(5, 4), (6, 3)]);
+    }
+
+    #[test]
+    fn duplicate_after_entries_and_repeated_existing_id_insert_one_edge() {
+        let h = hub();
+        let (_, _, ck, _, _) = setup_room(&h);
+        h.create_tasks(&ck, &[spec(None, "Design", "Cũ", None)]).unwrap();
+        h.create_tasks(
+            &ck,
+            &[
+                spec(Some("a"), "Design", "A", None),
+                spec(None, "Code", "B", Some(vec!["a", " a ", "#1", "1", ""])),
+            ],
+        )
+        .unwrap();
+        assert_eq!(count_rows(&h, "task_deps"), 2);
+    }
+
+    #[test]
+    fn failed_validation_leaves_db_untouched() {
+        let h = hub();
+        let (_, claude, ck, agy, _) = setup_room(&h);
+        h.create_tasks(&ck, &[spec(None, "Design", "Có sẵn", None)]).unwrap();
+        let before = db_counts(&h);
+        // Chu trình ở việc thứ hai và thứ ba, việc đầu hợp lệ: không được ghi dở việc đầu.
+        let e = err_of(
+            &h,
+            &ck,
+            &[
+                spec(None, "Design", "Ổn", None),
+                spec(Some("a"), "Code", "A", Some(vec!["b"])),
+                spec(Some("b"), "Design", "B", Some(vec!["a"])),
+            ],
+        );
+        assert!(e.contains("vòng"), "{e}");
+        assert_eq!(db_counts(&h), before);
+        assert!(!h.has_wake(claude).unwrap() && !h.has_wake(agy).unwrap());
+    }
+
+    #[test]
+    fn insert_failure_rolls_back_plan_and_tasks() {
+        let h = hub();
+        let (_, claude, ck, agy, _) = setup_room(&h);
+        h.create_tasks(&ck, &[spec(None, "Design", "Có sẵn", None)]).unwrap();
+        let before = db_counts(&h);
+        h.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_dep BEFORE INSERT ON task_deps
+                 BEGIN SELECT RAISE(ABORT, 'x'); END;",
+            )
+            .unwrap();
+        let e = err_of(
+            &h,
+            &ck,
+            &[
+                spec(Some("a"), "Design", "A", None),
+                spec(None, "Code", "B", Some(vec!["a"])),
+            ],
+        );
+        assert!(e.contains('x'), "{e}");
+        // Plan và các việc đã chèn trước khi lỗi phải được hoàn tác.
+        assert_eq!(db_counts(&h), before);
+        assert!(!h.has_wake(claude).unwrap() && !h.has_wake(agy).unwrap());
+
+        // Gỡ trigger thì cùng đợt tạo được bình thường: khóa và kết nối vẫn dùng được.
+        h.conn().execute_batch("DROP TRIGGER fail_dep").unwrap();
+        h.create_tasks(
+            &ck,
+            &[
+                spec(Some("a"), "Design", "A", None),
+                spec(None, "Code", "B", Some(vec!["a"])),
+            ],
+        )
+        .unwrap();
+        assert_eq!(count_rows(&h, "plans"), before.0 + 1);
+    }
+
     #[test]
     fn cascade_cancel_and_member_remove_and_label_loss() {
         let h = hub();
@@ -1703,6 +2123,93 @@ mod tests {
         h.begin_task_turn(agy, &t).unwrap();
         h.settle_task_turn(agy, Instant::now(), false, &t, Some("DONE hoàn tất"), None).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "done");
+    }
+
+    fn task_status(h: &Hub, id: i64) -> String {
+        h.conn()
+            .query_row("SELECT status FROM tasks WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn settle_skips_removed_member_but_still_dispatches_and_consumes_marker() {
+        let h = hub();
+        let (code, claude, ck, agy, ak) = setup_room(&h);
+        h.create_tasks(&ck, &[spec(None, "Design", "Việc A", None)])
+            .unwrap();
+        h.dispatch_for_test(&code);
+        // Việc B của Claude chưa được giao (todo) cho tới khi có lần giao việc kế tiếp.
+        h.create_tasks(&ck, &[spec(None, "Code", "Việc B", None)])
+            .unwrap();
+        h.read(&ak).unwrap();
+        let t = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &t).unwrap();
+        assert_eq!(task_status(&h, 1), "running");
+        assert_eq!(task_status(&h, 2), "todo");
+
+        // Thành viên bị đánh dấu removed khi lượt kết thúc: việc của họ giữ nguyên.
+        h.conn()
+            .execute("UPDATE members SET status = 'removed' WHERE id = ?1", [agy])
+            .unwrap();
+        h.task_updated_in_turn.lock().unwrap().insert(agy, 1);
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some("DONE xong"), None)
+            .unwrap();
+        assert_eq!(task_status(&h, 1), "running");
+        // ... nhưng Hub vẫn giao việc kế tiếp cho thành viên khác và đánh thức họ.
+        assert_eq!(task_status(&h, 2), "queued");
+        assert!(h.has_wake(claude).unwrap());
+        // Marker bị tiêu thụ kể cả khi bỏ qua cập nhật.
+        assert!(h.task_updated_in_turn.lock().unwrap().get(&agy).is_none());
+    }
+
+    #[test]
+    fn settle_ignores_permission_request_older_than_ttl() {
+        let h = hub();
+        let (code, _claude, ck, agy, ak) = setup_room(&h);
+        h.create_tasks(&ck, &[spec(None, "Design", "Việc 1", None)])
+            .unwrap();
+        h.dispatch_for_test(&code);
+        let t = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &t).unwrap();
+        h.read(&ak).unwrap();
+        h.request_permission(&ak, "Bash", "npm test", None).unwrap();
+        assert!(has_pending_for_member(&h.conn(), agy).unwrap());
+        // Quá hạn 24 giờ: không còn tính là đang chờ, lượt xử lý như câu trả lời thường.
+        h.conn()
+            .execute(
+                "UPDATE permission_requests SET created_at = unixepoch() - ?1",
+                [REQUEST_TTL_SECS + 10],
+            )
+            .unwrap();
+        assert!(!has_pending_for_member(&h.conn(), agy).unwrap());
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some("DONE hoàn tất"), None)
+            .unwrap();
+        assert_eq!(task_status(&h, 1), "done");
+    }
+
+    #[test]
+    fn settle_ignores_marker_pointing_to_other_task() {
+        let h = hub();
+        let (code, _claude, ck, agy, ak) = setup_room(&h);
+        h.create_tasks(&ck, &[spec(None, "Design", "Việc 1", None)])
+            .unwrap();
+        h.dispatch_for_test(&code);
+        let t = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &t).unwrap();
+        h.read(&ak).unwrap();
+        // Marker trỏ tới việc khác việc được chọn: bỏ qua, xử lý theo câu trả lời.
+        h.task_updated_in_turn.lock().unwrap().insert(agy, 999);
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some("BLOCKED thiếu API"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(task_status(&h, 1), "blocked");
+        assert!(h.task_updated_in_turn.lock().unwrap().get(&agy).is_none());
     }
 
     #[test]

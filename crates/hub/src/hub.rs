@@ -48,9 +48,9 @@ pub struct Hub {
     /// Lần người dùng mở lại (Resume, Restart) gần nhất của từng agent: lượt bắt đầu trước
     /// mốc này mà hỏng thì không ghi lỗi, không lùi lượt sau.
     pub(crate) resumed_at: Mutex<HashMap<i64, std::time::Instant>>,
-    /// Lần Claude Code đang chờ người dùng quyết định một thẻ quyền giữa lượt: id thẻ →
-    /// (thành viên, nơi gửi quyết định).
-    pub(crate) prompt_waiters: Mutex<HashMap<i64, (i64, crate::permissions::PromptWaiter)>>,
+    /// Lần Claude Code đang chờ người dùng quyết định một thẻ quyền giữa lượt (xem
+    /// `permissions/prompt_waits.rs`).
+    pub(crate) prompt_waits: crate::permissions::PromptWaits,
     /// Thẻ quyền đã được duyệt thẳng cho lượt đang chờ: sau lượt không cần tin gọi lại.
     pub(crate) answered_in_turn: Mutex<std::collections::HashSet<i64>>,
     /// Canh RAM trống: thiếu thì không mở lượt mới (xem `memguard.rs`).
@@ -211,7 +211,7 @@ impl Hub {
             agent_runs: Mutex::new(HashMap::new()),
             wake_now: Mutex::new(Default::default()),
             resumed_at: Mutex::new(HashMap::new()),
-            prompt_waiters: Mutex::new(HashMap::new()),
+            prompt_waits: Default::default(),
             answered_in_turn: Mutex::new(Default::default()),
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
             activity: Mutex::new(HashMap::new()),
@@ -1094,8 +1094,12 @@ impl Hub {
         }
         let (id, woken) = {
             let conn = self.conn();
-            check_turn_limit(&conn, &m)?;
-            self.post_member_message(&conn, &m, body, reply_to)?
+            // Một transaction cho tin, liên kết plan và hộp thư: lỗi giữa chừng thì không còn gì.
+            let tx = conn.unchecked_transaction()?;
+            check_turn_limit(&tx, &m)?;
+            let out = self.post_member_message(&tx, &m, body, reply_to)?;
+            tx.commit()?;
+            out
         };
         self.wake(&woken);
         if let Err(e) = self.link_prs_from_text(m.room_id, body, "agent") {
@@ -1808,6 +1812,8 @@ impl Hub {
         })
     }
 
+    /// Ghi tin chat của agent đã qua kiểm tra quyền gửi: tin, liên kết plan và hộp thư. Chỉ
+    /// ghi; caller bọc cả lời gọi trong một transaction rồi mới đánh thức người trong `woken`.
     pub(crate) fn post_member_message(
         &self,
         conn: &Connection,
@@ -1829,29 +1835,43 @@ impl Hub {
         };
         let members = room_members(conn, m.room_id)?;
         let routing = self.resolve_turn_routing(conn, m, body, None, &members)?;
-        let msg_id = insert_message(
-            conn,
-            m.room_id,
-            Some(m),
-            "chat",
-            body,
-            reply_to,
-            &m.flow,
-            routing.task_id,
-        )?;
-        for pid in &routing.plans_to_link {
-            conn.execute(
-                "UPDATE plans SET message_id = ?1 WHERE id = ?2 AND message_id IS NULL",
-                params![msg_id, pid],
-            )?;
-        }
-        let woken = deliver(conn, m.room_id, Some(m.id), msg_id, |rm| {
+        write_routed_message(conn, m, body, reply_to, &routing, |rm| {
             mentioned(&mentions, rm)
                 || reply_author == Some(rm.id)
                 || routing.ask_asker_member_id == Some(rm.id)
-        })?;
-        Ok((msg_id, woken))
+        })
     }
+}
+
+/// Phần ghi chung của tin chat agent: chèn tin, gắn các plan chưa có tin vào nó, rồi bỏ vào
+/// hộp thư mọi người khác (`wants` chọn ai được đánh thức). Không tự mở transaction: caller
+/// bọc để lỗi ở bước nào cũng hoàn tác cả ba.
+fn write_routed_message(
+    conn: &Connection,
+    m: &Member,
+    body: &str,
+    reply_to: Option<i64>,
+    routing: &TurnRouting,
+    wants: impl Fn(&RoomMember) -> bool,
+) -> Result<(i64, Vec<i64>)> {
+    let msg_id = insert_message(
+        conn,
+        m.room_id,
+        Some(m),
+        "chat",
+        body,
+        reply_to,
+        &m.flow,
+        routing.task_id,
+    )?;
+    for pid in &routing.plans_to_link {
+        conn.execute(
+            "UPDATE plans SET message_id = ?1 WHERE id = ?2 AND message_id IS NULL",
+            params![msg_id, pid],
+        )?;
+    }
+    let woken = deliver(conn, m.room_id, Some(m.id), msg_id, wants)?;
+    Ok((msg_id, woken))
 }
 
 pub(crate) fn insert_message(
@@ -2467,41 +2487,29 @@ impl Hub {
                 return Ok(None);
             }
             let body = cap_reply(reply);
-            let members = room_members(&conn, m.room_id)?;
-            let routing = self.resolve_turn_routing(&conn, &m, &body, Some(start), &members)?;
+            // Một transaction cho tin, liên kết plan, hộp thư và dòng báo bị chặn.
+            let tx = conn.unchecked_transaction()?;
+            let members = room_members(&tx, m.room_id)?;
+            let routing = self.resolve_turn_routing(&tx, &m, &body, Some(start), &members)?;
             let is_task_turn = m.flow == "labels"
                 && (routing.task_id.is_some()
                     || routing.active_task.is_some()
                     || routing.inherited_task_id.is_some());
             let wake_master =
-                !m.is_master && !is_task_turn && woken_by_agent(&conn, m.id, start)?;
-            let muted = check_turn_limit(&conn, &m).is_err();
+                !m.is_master && !is_task_turn && woken_by_agent(&tx, m.id, start)?;
+            let muted = check_turn_limit(&tx, &m).is_err();
             let mentions = text::mentions(&body);
-            let id = insert_message(
-                &conn,
-                m.room_id,
-                Some(&m),
-                "chat",
-                &body,
-                None,
-                &m.flow,
-                routing.task_id,
-            )?;
-            for pid in &routing.plans_to_link {
-                conn.execute(
-                    "UPDATE plans SET message_id = ?1 WHERE id = ?2 AND message_id IS NULL",
-                    params![id, pid],
-                )?;
-            }
             let calls = |rm: &RoomMember| {
                 mentioned(&mentions, rm)
                     || (wake_master && rm.master)
                     || routing.ask_asker_member_id == Some(rm.id)
             };
-            let woken = deliver(&conn, m.room_id, Some(m.id), id, |rm| !muted && calls(rm))?;
+            let (id, woken) =
+                write_routed_message(&tx, &m, &body, None, &routing, |rm| !muted && calls(rm))?;
             if muted {
-                note_muted_calls(&conn, &m, calls)?;
+                note_muted_calls(&tx, &m, calls)?;
             }
+            tx.commit()?;
             (id, woken, m.room_id, body)
         };
         self.wake(&woken);
@@ -2998,6 +3006,170 @@ mod tests {
         h.assign_role(c, Some("Coder")).unwrap();
         h.remove_member(c).unwrap();
         assert!(h.post_turn_reply(c, &turn, "a").unwrap().is_none());
+    }
+
+    fn count(h: &Hub, sql: &str) -> i64 {
+        h.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// Lỗi ghi hộp thư giữa chừng phải hoàn tác cả tin lẫn liên kết plan, ở cả hai kiểu phòng,
+    /// và không để Hub kẹt: bỏ lỗi đi thì gửi lại được, plan được gắn đúng một lần.
+    #[test]
+    fn failed_inbox_write_rolls_back_message_and_plan_link() {
+        let fail_inbox = |h: &Hub| {
+            h.conn()
+                .execute_batch(
+                    "CREATE TRIGGER fail_inbox BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT, 'x'); END",
+                )
+                .unwrap();
+        };
+
+        // Phòng nhãn: Master đang trong lượt có plan chưa gắn tin.
+        let h = hub();
+        let dir = tempfile::tempdir().unwrap();
+        let room = h
+            .create_labels_room(
+                dir.path().to_str().unwrap(),
+                &[
+                    NewRoomProvider {
+                        provider: "claude".into(),
+                        master: true,
+                        label_ids: vec![label_id(&h, "Planning")],
+                        model: None,
+                        effort: None,
+                    },
+                    NewRoomProvider {
+                        provider: "antigravity".into(),
+                        master: false,
+                        label_ids: vec![label_id(&h, "Design")],
+                        model: None,
+                        effort: None,
+                    },
+                ],
+            )
+            .unwrap();
+        let members = h.members(&room.code).unwrap();
+        let claude = members.iter().find(|m| m.label == "Claude").unwrap().id;
+        let agy = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        let (ck, ak) = (member_key_of(&h, claude), member_key_of(&h, agy));
+        drain(&h, &[&ck, &ak]);
+        let turn = h.turn_start(claude).unwrap();
+        h.begin_task_turn(claude, &turn).unwrap();
+        h.conn()
+            .execute("INSERT INTO plans(room_id) VALUES (?1)", [room.id])
+            .unwrap();
+        let msgs = count(&h, "SELECT count(*) FROM messages");
+        let inbox = count(&h, "SELECT count(*) FROM inbox");
+
+        fail_inbox(&h);
+        assert!(h.post_agent(&ck, "@Antigravity vẽ màn đăng nhập", None).is_err());
+        assert_eq!(count(&h, "SELECT count(*) FROM messages"), msgs);
+        assert_eq!(count(&h, "SELECT count(*) FROM inbox"), inbox);
+        assert_eq!(count(&h, "SELECT count(*) FROM plans WHERE message_id IS NULL"), 1);
+        assert_eq!(woken(&h, &[claude, agy]), [false, false]);
+
+        h.conn().execute_batch("DROP TRIGGER fail_inbox").unwrap();
+        h.post_agent(&ck, "@Antigravity vẽ màn đăng nhập", None).unwrap();
+        assert_eq!(count(&h, "SELECT count(*) FROM plans WHERE message_id IS NULL"), 0);
+        assert_eq!(woken(&h, &[claude, agy]), [false, true]);
+
+        // Phòng vai: câu trả lời cuối đi cùng đường ghi.
+        let h = hub();
+        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let (mk, m) = seat(&h, &code, "Master");
+        let (ck, c) = seat(&h, &code, "Coder");
+        drain(&h, &[&mk, &ck]);
+        let msgs = count(&h, "SELECT count(*) FROM messages");
+        fail_inbox(&h);
+        assert!(h.post_agent(&mk, "@Coder làm đi", None).is_err());
+        let turn = h.turn_start(m).unwrap();
+        assert!(h.post_turn_reply(m, &turn, "@Coder làm đi").is_err());
+        assert_eq!(count(&h, "SELECT count(*) FROM messages"), msgs);
+        assert_eq!(woken(&h, &[m, c]), [false, false]);
+    }
+
+    /// Chạm giới hạn: tin và hộp thư vẫn được ghi (wake = 0); nếu dòng báo bị chặn không ghi
+    /// được thì cả câu trả lời cũng hoàn tác.
+    #[test]
+    fn muted_turn_reply_keeps_inbox_rows_and_is_atomic() {
+        let h = hub();
+        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let (mk, m) = seat(&h, &code, "Master");
+        let (ck, c) = seat(&h, &code, "Coder");
+        drain(&h, &[&mk, &ck]);
+        h.conn()
+            .execute("UPDATE rooms SET turn_limit_per_hour = 0", [])
+            .unwrap();
+        let turn = h.turn_start(c).unwrap();
+        let msgs = count(&h, "SELECT count(*) FROM messages");
+        h.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_event BEFORE INSERT ON messages WHEN NEW.kind = 'event' BEGIN SELECT RAISE(ABORT, 'x'); END",
+            )
+            .unwrap();
+        assert!(h.post_turn_reply(c, &turn, "@Master xong rồi").is_err());
+        assert_eq!(count(&h, "SELECT count(*) FROM messages"), msgs);
+
+        h.conn().execute_batch("DROP TRIGGER fail_event").unwrap();
+        let id = h.post_turn_reply(c, &turn, "@Master xong rồi").unwrap().unwrap();
+        let wake: i64 = h
+            .conn()
+            .query_row(
+                "SELECT wake FROM inbox WHERE member_id = ?1 AND message_id = ?2",
+                params![m, id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(wake, 0);
+        assert!(last_body(&h, &code).contains("giới hạn"));
+    }
+
+    /// Trả lời tin của agent khác bằng `reply_to` thì chính agent đó được đánh thức, không
+    /// cần `@`, cả ở phòng vai lẫn phòng nhãn; người khác thì không.
+    #[test]
+    fn post_with_reply_to_wakes_the_author_of_that_message() {
+        let h = hub();
+        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let (mk, m) = seat(&h, &code, "Master");
+        let (ck, c) = seat(&h, &code, "Coder");
+        let (rk, r) = seat(&h, &code, "Reviewer");
+        h.post_agent(&rk, "Dòng 12 có vẻ sai", None).unwrap();
+        let first = h.messages(&code, 0).unwrap().pop().unwrap().id;
+        drain(&h, &[&mk, &ck, &rk]);
+        h.post_agent(&ck, "Đã xem lại", Some(first)).unwrap();
+        assert_eq!(woken(&h, &[m, c, r]), [false, false, true]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let room = h
+            .create_labels_room(
+                dir.path().to_str().unwrap(),
+                &[
+                    NewRoomProvider {
+                        provider: "claude".into(),
+                        master: true,
+                        label_ids: vec![label_id(&h, "Planning")],
+                        model: None,
+                        effort: None,
+                    },
+                    NewRoomProvider {
+                        provider: "antigravity".into(),
+                        master: false,
+                        label_ids: vec![label_id(&h, "Design")],
+                        model: None,
+                        effort: None,
+                    },
+                ],
+            )
+            .unwrap();
+        let members = h.members(&room.code).unwrap();
+        let claude = members.iter().find(|m| m.label == "Claude").unwrap().id;
+        let agy = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        let (ck, ak) = (member_key_of(&h, claude), member_key_of(&h, agy));
+        h.post_agent(&ak, "Màn này cần thêm nút", None).unwrap();
+        let first = h.messages(&room.code, 0).unwrap().pop().unwrap().id;
+        drain(&h, &[&ck, &ak]);
+        h.post_agent(&ck, "Ok, mình thêm", Some(first)).unwrap();
+        assert_eq!(woken(&h, &[claude, agy]), [false, true]);
     }
 
     /// Cấp quyền sau lượt hoặc Resume chỉ đánh thức bằng dòng của Hub: câu trả lời vẫn về
