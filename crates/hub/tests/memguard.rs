@@ -49,7 +49,7 @@ async fn wait_for(mut f: impl FnMut() -> bool) {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("hết thời gian chờ");
+    panic!("Timed out");
 }
 
 #[tokio::test]
@@ -57,7 +57,7 @@ async fn agent_turns_wait_for_memory() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, free) = low_memory_hub();
     let room = hub
-        .create_room("", "việc", Some(dir.path().to_str().unwrap()), "auto")
+        .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
         .unwrap();
     let id = hub
         .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
@@ -74,12 +74,16 @@ async fn agent_turns_wait_for_memory() {
         },
         ct.clone(),
     ));
-    hub.post_user(&room.code, "@Coder làm đi").unwrap();
+    hub.post_user(&room.code, "@Coder start").unwrap();
     // More than two beats of the agent circle.
     tokio::time::sleep(Duration::from_millis(4500)).await;
-    assert_eq!(count(&hub, &room.code, "Máy còn ít RAM"), 1);
-    assert_eq!(count(&hub, &room.code, "chưa chạy được"), 0);
-    assert_eq!(hub.agents_with_work().unwrap(), vec![id], "tin vẫn chờ");
+    assert_eq!(count(&hub, &room.code, "Available memory is low"), 1);
+    assert_eq!(count(&hub, &room.code, "could not run"), 0);
+    assert_eq!(
+        hub.agents_with_work().unwrap(),
+        vec![id],
+        "The message should stay queued"
+    );
     let member = |hub: &Hub| {
         hub.members(&room.code)
             .unwrap()
@@ -91,7 +95,7 @@ async fn agent_turns_wait_for_memory() {
     assert!(member(&hub).wake_error.is_none());
 
     free.store(50, Ordering::SeqCst);
-    wait_for(|| count(&hub, &room.code, "chưa chạy được") == 1).await;
-    assert_eq!(count(&hub, &room.code, "RAM đã hồi"), 1);
+    wait_for(|| count(&hub, &room.code, "could not run") == 1).await;
+    assert_eq!(count(&hub, &room.code, "Available memory recovered"), 1);
     ct.cancel();
 }

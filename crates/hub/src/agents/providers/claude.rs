@@ -55,7 +55,7 @@ fn build_command_in(
     mcp_config: &Path,
 ) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.claude else {
-        bail!("không tìm thấy lệnh claude; cài Claude Code và đăng nhập");
+        bail!("Could not find claude. Install Claude Code and sign in");
     };
     let mut cmd = command(prog);
     // Each event has a line to follow the turn; `-p` requires `--verbose` for this format.
@@ -109,7 +109,7 @@ fn build_command_in(
             continue;
         }
         if !crate::permissions::well_formed_rule(r) {
-            tracing::warn!(rule = r, "bỏ quy tắc sai dạng khỏi --allowedTools");
+            tracing::warn!(rule = r, "Ignoring a malformed rule in --allowedTools");
             continue;
         }
         if !allowed.contains(&r) {
@@ -355,7 +355,7 @@ mod tests {
         let eng = engine_in(dir.path());
         // There is no session: new UUID is born for `--session-id`, not `--resume`.
         let args = args_of(&build_command_in(&job_in(dir.path(), None), &eng, Some(&projects), test_mcp()).unwrap());
-        let i = args.iter().position(|a| a == "--session-id").expect("có --session-id");
+        let i = args.iter().position(|a| a == "--session-id").expect("expected --session-id");
         assert_eq!(args[i + 1].len(), 36, "{args:?}");
         assert!(!args.iter().any(|a| a == "--resume"), "{args:?}");
         // There is a session id but no transcript: still create a session with that id.
@@ -424,15 +424,15 @@ mod tests {
     fn final_reply_is_read_from_claude_result() {
         let claude = |s: &str| final_reply(s.as_bytes());
         assert_eq!(
-            claude(r#"{"is_error":false,"result":"  Xong rồi.\n"}"#).as_deref(),
-            Some("Xong rồi.")
+            claude(r#"{"is_error":false,"result":"  All done.\n"}"#).as_deref(),
+            Some("All done.")
         );
         assert_eq!(
-            claude(r#"[{"type":"system"},{"type":"result","result":"cuối"}]"#).as_deref(),
-            Some("cuối")
+            claude(r#"[{"type":"system"},{"type":"result","result":"final"}]"#).as_deref(),
+            Some("final")
         );
         assert_eq!(claude(r#"{"is_error":false,"result":""}"#), None);
-        assert_eq!(claude("không phải JSON"), None);
+        assert_eq!(claude("not JSON"), None);
     }
 
     #[test]
@@ -449,7 +449,7 @@ mod tests {
         let max_turns = br#"{"type":"result","is_error":true,"subtype":"error_max_turns","errors":["het luot"]}"#;
         assert_eq!(parse_output(true, max_turns, b"").0.as_deref(), Some("het luot"));
         // Emptiness and failure: no fault known; empty and successful: no fault.
-        assert_eq!(parse_output(false, b"", b"").0.as_deref(), Some("không rõ lỗi"));
+        assert_eq!(parse_output(false, b"", b"").0.as_deref(), Some("Unknown error"));
         assert_eq!(parse_output(true, b"", b""), (None, None));
     }
 
@@ -459,7 +459,7 @@ mod tests {
 {"type":"assistant","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":50}}}
 {"type":"assistant","message":{"usage":{"input_tokens":3,"cache_read_input_tokens":90000,"cache_creation_input_tokens":400,"output_tokens":100}}}
 {"type":"user","message":{"content":"tool result"}}
-dòng hỏng
+invalid line
 "#;
         assert_eq!(transcript_context_tokens(t), Some(90_503));
         assert_eq!(transcript_context_tokens("{\"type\":\"user\"}"), None);
@@ -488,7 +488,7 @@ dòng hỏng
         let out = concat!(
             r#"{"type":"system","subtype":"init","session_id":"s"}"#, "\n",
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{}}],"usage":{"input_tokens":999}}}"#, "\n",
-            "dòng log lạ\n",
+            "unexpected log line\n",
             r#"{"type":"result","is_error":false,"result":"  Xong. ","usage":{"input_tokens":10,"cache_read_input_tokens":500,"output_tokens":5},"permission_denials":[{"tool_name":"Bash","tool_use_id":"t","tool_input":{"command":"ls"}}]}"#, "\r\n",
             r#"{"type":"system","subtype":"post_turn_summary"}"#, "\n",
         )
@@ -516,7 +516,7 @@ dòng hỏng
         assert_eq!(e.as_deref(), Some("Failed to authenticate"));
         // Predict the outcome: don't put the event line as an error message.
         let cut = b"{\"type\":\"system\",\"subtype\":\"init\"}\n";
-        assert_eq!(parse_output(false, cut, b"").0.as_deref(), Some("không rõ lỗi"));
+        assert_eq!(parse_output(false, cut, b"").0.as_deref(), Some("Unknown error"));
         assert_eq!(parse_output(false, cut, b"boom\n").0.as_deref(), Some("boom"));
         assert_eq!(final_reply(cut), None);
         assert!(parse_denials(cut).is_empty());
@@ -525,9 +525,9 @@ dòng hỏng
     #[test]
     fn parses_permission_denials() {
         let json = r#"{"is_error":false,"result":"xong","permission_denials":[
-            {"tool_name":"Bash","tool_use_id":"x","tool_input":{"command":"npx tsc --noEmit","description":"kiểm tra kiểu"}},
+            {"tool_name":"Bash","tool_use_id":"x","tool_input":{"command":"npx tsc --noEmit","description":"type-check"}},
             {"khong":"phai denial"},
-            "lạ",
+            "unexpected",
             {"tool_name":"Edit","tool_input":{"file_path":"C:/x/a.rs"}}
         ]}"#;
         let d = parse_denials(json.as_bytes());

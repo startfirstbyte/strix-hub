@@ -200,7 +200,7 @@ function shortCommand(cmd: string, max = 64): string {
  * The Hub line writes to the agent about rights (rights, granted, denied).
  * "You allowed"... said that right to the user, so the chat room hides them.
  */
-const PERM_EVENT = /^(\S.* xin quyền: |Đã cấp quyền |Đã cho phép một lần |Người dùng từ chối quyền )/;
+const PERM_EVENT = /^(\S.* (?:requested permission|xin quyền): |Granted permission for |Allowed once |User denied permission for |Đã cấp quyền |Đã cho phép một lần |Người dùng từ chối quyền )/;
 
 /**
  * Convert the edited rule to Antigravity's `command(<name>)` form using the same logic as the
@@ -348,7 +348,7 @@ function PermissionCard(props: {
 }
 
 /** User messages: Hub writes "Friends" for messages that are not sent by members. */
-const isMine = (m: Message) => m.kind === "chat" && m.from === "Bạn";
+const isMine = (m: Message) => m.kind === "chat" && (m.from === "You" || m.from === "Bạn");
 
 /** Unsubscribe, save to the room so you don't lose it when you move tabs or leave the chat screen. */
 const DRAFT_PREFIX = "strix.draft.";

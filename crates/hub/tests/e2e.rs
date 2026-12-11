@@ -40,7 +40,10 @@ async fn agent(base: &str) -> RunningService<rmcp::RoleClient, ClientConfig> {
     let t = StreamableHttpClientTransport::from_config(
         StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp")).auth_header(TOKEN),
     );
-    ClientConfig::default().serve(t).await.expect("kết nối MCP")
+    ClientConfig::default()
+        .serve(t)
+        .await
+        .expect("connect to MCP")
 }
 
 async fn call_raw(
@@ -52,7 +55,7 @@ async fn call_raw(
     let r = c
         .call_tool(CallToolRequestParams::new(tool).with_arguments(args))
         .await
-        .expect("gọi công cụ");
+        .expect("call the tool");
     let text: String = r
         .content
         .iter()
@@ -67,7 +70,7 @@ async fn call(
     args: Value,
 ) -> String {
     let (is_error, text) = call_raw(c, tool, args).await;
-    assert_ne!(is_error, Some(true), "{tool} lỗi: {text}");
+    assert_ne!(is_error, Some(true), "{tool} failed: {text}");
     text
 }
 
@@ -115,7 +118,7 @@ fn member(hub: &Hub, code: &str, app: &str) -> (i64, String) {
 #[tokio::test(flavor = "multi_thread")]
 async fn two_agents_meet_in_a_room() {
     let (base, ct, hub) = start().await;
-    let room = api(&base, "POST", "/rooms", json!({"name": "Thiết kế lại thanh toán", "goal": "Tách service", "folder": "/tmp/shop-api"})).await;
+    let room = api(&base, "POST", "/rooms", json!({"name": "Redesign checkout", "goal": "Split the service", "folder": "/tmp/shop-api"})).await;
     let code = room["code"].as_str().unwrap().to_string();
 
     let a = agent(&base).await;
@@ -133,7 +136,7 @@ async fn two_agents_meet_in_a_room() {
 
     // Coder read the role instructions.
     let got = call(&b, "hub_read", json!({"member_key": kb})).await;
-    assert!(got.contains("Bạn là Coder"), "{got}");
+    assert!(got.contains("You are the Coder"), "{got}");
     call(&a, "hub_read", json!({"member_key": ka})).await;
 
     // Architect sent a plan to call Coder; Coder read it.
@@ -143,7 +146,7 @@ async fn two_agents_meet_in_a_room() {
         json!({"member_key": ka, "text": "PLAN 1 PaymentService @Coder"}),
     )
     .await;
-    assert!(sent.contains("đánh thức 1"), "{sent}");
+    assert!(sent.contains("Agents woken: 1"), "{sent}");
     let heard = call(&b, "hub_read", json!({"member_key": kb})).await;
     assert!(
         heard.contains("#") && heard.contains("PLAN 1 PaymentService"),
@@ -153,7 +156,7 @@ async fn two_agents_meet_in_a_room() {
     // Stranger member_key is denied, not to mention entering the room via link.
     let (is_err, text) = call_raw(&a, "hub_read", json!({"member_key": "mk_khong_co"})).await;
     assert_eq!(is_err, Some(true), "{text}");
-    assert!(text.contains("member_key không đúng") && !text.contains("link"), "{text}");
+    assert!(text.contains("Invalid member_key") && !text.contains("link"), "{text}");
 
     let log = api(
         &base,
@@ -178,11 +181,13 @@ async fn permission_requests_flow_through_api() {
         &base,
         "POST",
         "/rooms",
-        json!({"name": "Cấp quyền", "goal": "Thử quyền", "folder": "/tmp/perm-proj"}),
+        json!({"name": "Permissions", "goal": "Test permissions", "folder": "/tmp/perm-proj"}),
     )
     .await;
     let code = room["code"].as_str().unwrap().to_string();
-    let project_id = room["project_id"].as_i64().expect("phòng có project_id");
+    let project_id = room["project_id"]
+        .as_i64()
+        .expect("expected a room project_id");
 
     let a = agent(&base).await;
     let tools = a.list_all_tools().await.unwrap();
@@ -200,10 +205,10 @@ async fn permission_requests_flow_through_api() {
     let said = call(
         &a,
         "hub_permission_request",
-        json!({"member_key": k, "tool": "Bash", "command": "git commit -m xong", "reason": "lưu việc"}),
+        json!({"member_key": k, "tool": "Bash", "command": "git commit -m done", "reason": "save the work"}),
     )
     .await;
-    assert!(said.contains("yêu cầu #"), "{said}");
+    assert!(said.contains("permission request #"), "{said}");
     let list = api(
         &base,
         "GET",
@@ -214,7 +219,7 @@ async fn permission_requests_flow_through_api() {
     let first = &list.as_array().unwrap()[0];
     assert_eq!(first["status"], "pending");
     assert_eq!(first["tool_name"], "Bash");
-    assert_eq!(first["command"], "git commit -m xong");
+    assert_eq!(first["command"], "git commit -m done");
     let id1 = first["id"].as_i64().unwrap();
     let env = api(&base, "GET", &format!("/rooms/{code}/env"), json!(null)).await;
     assert_eq!(env["pending_permissions"], 1);
@@ -310,8 +315,8 @@ async fn permission_requests_flow_through_api() {
 #[tokio::test(flavor = "multi_thread")]
 async fn user_pins_a_room_through_the_api_only() {
     let (base, ct, _hub) = start().await;
-    let old = api(&base, "POST", "/rooms", json!({"name": "cũ"})).await;
-    api(&base, "POST", "/rooms", json!({"name": "mới"})).await;
+    let old = api(&base, "POST", "/rooms", json!({"name": "old"})).await;
+    api(&base, "POST", "/rooms", json!({"name": "new"})).await;
     let code = old["code"].as_str().unwrap();
     assert_eq!(old["pinned"], false);
 
@@ -359,7 +364,7 @@ async fn requests_without_token_or_from_browser_are_refused() {
 async fn permission_prompt_tool_reads_member_header_over_http() {
     let (base, ct, hub) = start().await;
     let dir = tempfile::tempdir().unwrap();
-    let room = api(&base, "POST", "/rooms", json!({"name": "Quyền", "folder": dir.path().to_str().unwrap()})).await;
+    let room = api(&base, "POST", "/rooms", json!({"name": "Permissions", "folder": dir.path().to_str().unwrap()})).await;
     let code = room["code"].as_str().unwrap().to_string();
     let a = agent(&base).await;
     let (_, key) = member(&hub, &code, "claude_code");
@@ -379,7 +384,10 @@ async fn permission_prompt_tool_reads_member_header_over_http() {
             .auth_header(TOKEN)
             .custom_headers(headers),
     );
-    let claude = ClientConfig::default().serve(t).await.expect("kết nối MCP");
+    let claude = ClientConfig::default()
+        .serve(t)
+        .await
+        .expect("connect to MCP");
     let asking = tokio::spawn(async move {
         call(&claude, "hub_permission", json!({"tool_name": "Bash", "input": {"command": "npx tsc --noEmit"}, "tool_use_id": "t1"})).await
     });
@@ -392,7 +400,7 @@ async fn permission_prompt_tool_reads_member_header_over_http() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    let id = id.expect("thẻ quyền");
+    let id = id.expect("expected a permission card");
     api(&base, "POST", &format!("/permissions/{id}"), json!({"decision": "once"})).await;
     let out = asking.await.unwrap();
     let v: Value = serde_json::from_str(&out).unwrap();
@@ -464,7 +472,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     let read_claude = call(&claude, "hub_read", json!({ "member_key": kc })).await;
     assert!(read_claude.contains("Claude (Master)"), "{read_claude}");
     let read_agy = call(&agy, "hub_read", json!({ "member_key": ka })).await;
-    assert!(read_agy.contains("Antigravity (Thành viên)"), "{read_agy}");
+    assert!(read_agy.contains("Antigravity (Member)"), "{read_agy}");
 
     // Non-Master (Antigravity) is not created via hub_tasks.
     let (is_err, err_text) = call_raw(
@@ -472,7 +480,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
         "hub_tasks",
         json!({
             "member_key": ka,
-            "tasks": [{ "label": "Design", "title": "Không hợp lệ" }]
+            "tasks": [{ "label": "Design", "title": "Invalid" }]
         }),
     )
     .await;
@@ -488,8 +496,8 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
             "tasks": [{
                 "ref": "ui",
                 "label": "Design",
-                "title": "Thiết kế màn hình đăng nhập",
-                "brief": "Vẽ HTML trong .strix/canvas"
+                "title": "Design the login screen",
+                "brief": "Write HTML trong .strix/canvas"
             }]
         }),
     )
@@ -510,7 +518,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
             "member_key": ka,
             "task_id": task_id,
             "state": "done",
-            "note": "DONE đã vẽ xong"
+            "note": "DONE design complete"
         }),
     )
     .await;
@@ -518,10 +526,10 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
 
     let plans_after = api(&base, "GET", &format!("/rooms/{code}/tasks"), json!(null)).await;
     assert_eq!(plans_after[0]["tasks"][0]["state"], "done");
-    assert_eq!(plans_after[0]["tasks"][0]["note"], "DONE đã vẽ xong");
+    assert_eq!(plans_after[0]["tasks"][0]["note"], "DONE design complete");
 
     let report = call(&claude, "hub_read", json!({ "member_key": kc })).await;
-    assert!(report.contains("Kế hoạch #") && report.contains("đã xong"), "{report}");
+    assert!(report.contains("Plan #") && report.contains("complete"), "{report}");
 
     ct.cancel();
 }

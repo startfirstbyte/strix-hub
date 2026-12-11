@@ -68,7 +68,7 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     start_background(&hub, &data_dir, port, &token, &ct)?;
-    tracing::info!("Strix đang chạy ở http://{addr}");
+    tracing::info!("Strix is listening on http://{addr}");
     axum::serve(listener, app(hub, &token, ct.clone()))
         .with_graceful_shutdown(async move { ct.cancelled_owned().await })
         .await?;
@@ -84,7 +84,7 @@ fn lock_data_dir(data_dir: &std::path::Path) -> Result<std::fs::File> {
         .truncate(false)
         .open(data_dir.join("hub.lock"))?;
     file.try_lock()
-        .with_context(|| format!("Không khoá được thư mục dữ liệu {}", data_dir.display()))?;
+        .with_context(|| format!("Could not lock data directory {}", data_dir.display()))?;
     Ok(file)
 }
 
@@ -106,7 +106,7 @@ fn start_background(
     ));
     // Cut off the first run: get the agent to wait before the agent round runs.
     if let Err(e) = hub.reset_interrupted_turns() {
-        tracing::warn!("không đặt lại được lượt dở dang: {e}");
+        tracing::warn!("Could not reset interrupted turns: {e}");
     }
     // Strix self-opening agent: run when there is claude or agy on the machine.
     remove_old_mcp_configs(data_dir);
@@ -116,7 +116,7 @@ fn start_background(
         && let Some(home) = dirs::home_dir()
         && let Err(e) = agents::ensure_agy_config(&home, port, token)
     {
-        tracing::warn!("chưa chuẩn bị được Antigravity CLI cho Strix: {e}");
+        tracing::warn!("Could not configure Antigravity CLI for Strix: {e}");
     }
     // The "once" rule of the agy is left over from the previous run (the Hub shut down mid-turn).
     agents::cleanup_once_agy_rules(hub);
@@ -139,7 +139,10 @@ fn start_background(
 fn remove_old_mcp_configs(data_dir: &std::path::Path) {
     let warn = |path: &std::path::Path, e: std::io::Error| {
         if e.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!("không xoá được {} (file có token): {e}", path.display());
+            tracing::warn!(
+                "Could not delete {} (contains a token): {e}",
+                path.display()
+            );
         }
     };
     for name in ["secretary-mcp.json", "agent-mcp.json"] {
@@ -179,7 +182,7 @@ mod tests {
         let path = dir.path().join("strix.db");
         let first = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
         let room = first
-            .create_room("", "việc", Some(dir.path().to_str().unwrap()), "review")
+            .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
         first
             .launch_agent(&room.code, agents::Provider::Claude, "Coder", None, None)

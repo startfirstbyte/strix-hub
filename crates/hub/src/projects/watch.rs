@@ -182,7 +182,7 @@ impl Hub {
     /// Put the PR in the room, return it if it's new to the room.
     pub fn link_pr(&self, room: i64, repo: &str, number: i64, by: &str) -> Result<bool> {
         if number <= 0 || !repo.contains('/') {
-            bail!("PR cần repo dạng owner/name và số PR");
+            bail!("A PR requires a repository in owner/name form and a PR number");
         }
         let n = self.conn().execute(
             "INSERT OR IGNORE INTO room_prs(room_id, repo, number, linked_by) VALUES (?1, ?2, ?3, ?4)",
@@ -219,7 +219,7 @@ impl Hub {
         };
         let repo = match repo.or(self.room_repo(rid)?.0) {
             Some(r) => r,
-            None => bail!("chưa biết repo GitHub của phòng; gắn bằng link PR đầy đủ"),
+            None => bail!("The room's GitHub repository is unknown. Use the full PR URL"),
         };
         self.link_pr(rid, &repo, n, "user")?;
         Ok(format!("{repo}#{n}"))
@@ -477,7 +477,7 @@ pub async fn check_room(
             Ok(p) => {
                 hub.save_pr(room.id, &v.repo, &p, &v.linked_by)?;
             }
-            Err(e) => tracing::debug!("đọc PR {}#{}: {e}", v.repo, v.number),
+            Err(e) => tracing::debug!("Could not read PR {}#{}: {e}", v.repo, v.number),
         }
     }
     Ok(true)
@@ -490,7 +490,7 @@ pub async fn check_room(
 pub async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result<Option<String>> {
     let info = hub.room_info(code)?;
     let Some(folder) = info.folder else {
-        bail!("phòng chưa có thư mục dự án");
+        bail!("The room has no project folder");
     };
     let room = ActiveRoom {
         id: info.id,
@@ -505,9 +505,9 @@ pub async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result<Option
 /// The tracking loop runs in the background until `ct` is destroyed.
 pub async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
     if tools.git.is_none() {
-        tracing::warn!("không tìm thấy lệnh git; bỏ qua theo dõi nhánh và PR");
+        tracing::warn!("Git was not found. Skipping branch and PR tracking");
     } else if tools.gh.is_none() {
-        tracing::info!("không tìm thấy lệnh gh; bỏ qua trạng thái PR");
+        tracing::info!("The GitHub CLI was not found. Skipping PR status");
     }
     let mut last_pr: HashMap<i64, Instant> = HashMap::new();
     let mut warned: HashMap<i64, String> = HashMap::new();
@@ -515,7 +515,7 @@ pub async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
         let rooms = match hub.active_rooms() {
             Ok(r) => r,
             Err(e) => {
-                tracing::warn!("đọc phòng đang hoạt động: {e}");
+                tracing::warn!("Could not read active rooms: {e}");
                 vec![]
             }
         };
@@ -535,7 +535,7 @@ pub async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
                 Err(e) => {
                     let msg = e.to_string();
                     if warned.get(&room.id) != Some(&msg) {
-                        tracing::warn!("theo dõi phòng {}: {msg}", room.id);
+                        tracing::warn!("Could not watch room {}: {msg}", room.id);
                         warned.insert(room.id, msg);
                     }
                     last_pr.insert(room.id, Instant::now());
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn context_estimate_sums_distinct_label_instructions() {
         let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
-        let goal = "thêm phân công theo nhãn";
+        let goal = "Add label-based assignments";
         let room = hub.create_room("", goal, None, "review").unwrap();
         let (plan_instr, code_instr): (String, String) = {
             let conn = hub.conn();

@@ -438,8 +438,7 @@ impl Hub {
                 Ok("ok".into())
             }
             None => Ok(
-                "Đã bỏ qua: Strix chỉ hiện kế hoạch của agent do nó mở, trong lúc lượt đang chạy."
-                    .into(),
+                "Ignored: Strix shows plans only for active turns of agents it launched.".into(),
             ),
         }
     }
@@ -482,7 +481,7 @@ mod tests {
     #[test]
     fn claude_parallel_tools_show_latest_running() {
         let mut a = TurnActivity::new();
-        a.apply(&tool_use("1", "Bash", json!({"command":"cargo test\n  --all","description":"chạy test"})));
+        a.apply(&tool_use("1", "Bash", json!({"command":"cargo test\n  --all","description":"run tests"})));
         a.apply(&tool_use("2", "Grep", json!({"pattern":"fn main","path":"src"})));
         let v = a.view();
         let cur = v.current.unwrap();
@@ -509,7 +508,7 @@ mod tests {
         let cur = a.view().current.unwrap();
         assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("hub_read", ""));
         // Strange events and chain-shaped content don't damage anything.
-        a.apply(&json!({"type":"user","message":{"content":"chữ"}}));
+        a.apply(&json!({"type":"user","message":{"content":"text"}}));
         a.apply(&json!({"type":"rate_limit_event"}));
         assert!(a.view().current.is_some());
     }
@@ -529,7 +528,7 @@ mod tests {
     #[test]
     fn agy_events_give_plan_and_tools() {
         let mut a = TurnActivity::new();
-        let steps = json!({"steps":[{"status":"in_progress","title":"Đọc a.txt"},{"status":"pending","title":"Trả lời"}]});
+        let steps = json!({"steps":[{"status":"in_progress","title":"Read a.txt"},{"status":"pending","title":"Respond"}]});
         a.apply(&agy_tool(3, "ACTIVE", "update_steps", steps.clone()));
         a.apply(&agy_tool(3, "DONE", "update_steps", steps));
         let v = a.view();
@@ -547,9 +546,9 @@ mod tests {
         assert_eq!((v.recent[0].tool.as_str(), v.recent[0].seconds), ("read_file", 3));
 
         a.apply(&agy_tool(5, "ACTIVE", "call_mcp_tool",
-            json!({"ServerName":"strix","ToolName":"hub_search","Arguments":"{\"query\":\"lỗi\"}"})));
+            json!({"ServerName":"strix","ToolName":"hub_search","Arguments":"{\"query\":\"error\"}"})));
         let cur = a.view().current.unwrap();
-        assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("hub_search", "lỗi"));
+        assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("hub_search", "error"));
         a.apply(&agy_tool(6, "ACTIVE", "call_mcp_tool",
             json!({"ServerName":"strix","ToolName":"hub_plan","Arguments":{}})));
         assert_eq!(a.view().current.unwrap().tool, "hub_search");
@@ -568,7 +567,7 @@ mod tests {
         let v = a.view();
         assert_eq!(v.recent.len(), MAX_RECENT);
         assert_eq!((v.recent[0].tool.as_str(), v.recent[19].tool.as_str()), ("T5", "T24"));
-        let many: Vec<(String, String)> = (0..50).map(|i| (format!("bước {i}"), "completed".into())).collect();
+        let many: Vec<(String, String)> = (0..50).map(|i| (format!("Step {i}"), "completed".into())).collect();
         a.set_steps(many.iter().map(|(t, s)| (t.as_str(), s.as_str())));
         assert_eq!(a.view().steps.len(), MAX_STEPS);
         assert_eq!(a.view().steps[0].status, StepStatus::Done);
@@ -579,7 +578,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
         let room = hub
-            .create_room("", "việc", Some(dir.path().to_str().unwrap()), "review")
+            .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
@@ -589,9 +588,9 @@ mod tests {
         let set_status = |s: &str| {
             hub.status(&key, s).unwrap();
         };
-        let plan = [("Làm".to_string(), "in_progress".to_string())];
+        let plan = [("Implement".to_string(), "in_progress".to_string())];
         // It's not my turn yet: the plan has been abandoned.
-        assert!(hub.plan(&key, &plan).unwrap().starts_with("Đã bỏ qua"));
+        assert!(hub.plan(&key, &plan).unwrap().starts_with("Ignored"));
         assert!(hub.plan("mk_sai", &plan).is_err());
 
         let turn = hub.begin_activity(id);
@@ -602,7 +601,10 @@ mod tests {
         let json = serde_json::to_value(view()).unwrap();
         let a = &json["activity"];
         assert!(a["started_at"].as_i64().unwrap() > 0);
-        assert_eq!(a["steps"], json!([{"title":"Làm","status":"in_progress"}]));
+        assert_eq!(
+            a["steps"],
+            json!([{"title":"Implement","status":"in_progress"}])
+        );
         assert_eq!(a["current"]["tool"], "Bash");
         assert_eq!(a["current"]["detail"], "ls");
         assert_eq!(a["recent"], json!([]));
@@ -631,7 +633,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
         let room = hub
-            .create_room("", "việc", Some(dir.path().to_str().unwrap()), "review")
+            .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
@@ -643,8 +645,8 @@ mod tests {
         hub.plan(
             &key,
             &[
-                ("Đọc code".into(), "done".into()),
-                ("Sửa lỗi".into(), "in_progress".into()),
+                ("Read the code".into(), "done".into()),
+                ("Fix the bug".into(), "in_progress".into()),
             ],
         )
         .unwrap();
@@ -674,7 +676,7 @@ mod tests {
             ("T5", "T24")
         );
         assert_eq!(snap.steps.len(), 2);
-        assert_eq!(snap.steps[0].title, "Đọc code");
+        assert_eq!(snap.steps[0].title, "Read the code");
         assert_eq!(snap.steps[0].status, StepStatus::Done);
         assert_eq!(snap.steps[1].status, StepStatus::InProgress);
 

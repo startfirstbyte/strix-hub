@@ -64,7 +64,7 @@ function renderLink(href: string, tokens: Token[] | undefined, text: string, key
   if (target.kind === "url") {
     // Button instead of <a href>: right-clicking on the a tag will navigate the entire app window.
     return (
-      <button key={key} type="button" className="md-link" title={target.url} onClick={() => void openUrl(target.url).catch((e) => console.warn("Không mở được link", target.url, e))}>
+      <button key={key} type="button" className="md-link" title={target.url} onClick={() => void openUrl(target.url).catch((e) => console.warn("Could not open link", target.url, e))}>
         {children}
       </button>
     );

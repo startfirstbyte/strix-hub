@@ -65,7 +65,7 @@ cargo test -p strix-hub
 ```
 
 - Check new or edited code against `rustfmt` and address new compiler or Clippy warnings in the change. Compare any existing diagnostics with the baseline and keep unrelated formatting out of the diff. If a lint exception is needed, apply it at the smallest scope and explain the reason.[^rustfmt][^clippy]
-- Reuse existing tests. Add or extend a regression test when current tests miss the changed behavior. Keep domain tests near the implementation. Use the normal HTTP, MCP, or Tauri entry point when the change affects a caller-visible contract. Assert observable results and affected state. Cover rollback, retry, or concurrent execution when the change touches those paths.[^rust-tests] [Strix test map](../architecture/technical-spec.md#2-repository-map).
+- Give each regression case a distinct failure it can catch. Extend existing tests first and combine cases that exercise the same behavior with different inputs. Keep tests at multiple layers when each verifies a distinct contract, such as domain state and HTTP serialization. Write test names, descriptions, and diagnostics in English. Keep multilingual fixtures when they exercise Unicode or compatibility with stored data. Assert observable results and affected state, including rollback, retry, and concurrent execution where relevant.[^rust-tests] [Strix test map](../architecture/technical-spec.md#2-repository-map).
 - Record the commands and outcomes in the review handoff. Name any platform-specific check that could not run. [Shared testing instructions](agent-guidance.md#testing).
 
 ### Review Workflow

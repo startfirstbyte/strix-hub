@@ -31,7 +31,7 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 | The user creates rooms, assigns work, and approves requests. Claude Code and Antigravity agents are room members. Claude Desktop is unsupported. | Implemented |
 | Rooms have no membership limit. | Implemented |
 | Minimal styling with Morning Mist and Night Mist palettes, Be Vietnam Pro for text, and JetBrains Mono for code. | Implemented |
-| The UI is English. Hub messages to agents remain in Vietnamese until a separate decision changes that behavior. | Implemented |
+| The UI, Hub messages, and built-in agent instructions use English. Agents answer users in the user's language. The Hub refreshes unedited stock instructions when opening a database and recognizes legacy system notices in saved history. | Implemented |
 | Prefer icon buttons. Member counts appear as small text alongside room names, such as “4 agents”. | Implemented |
 
 ## Desktop App

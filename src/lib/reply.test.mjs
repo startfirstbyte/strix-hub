@@ -3,26 +3,26 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { linkTarget, splitStatus } from "./reply.ts";
 
-test("tách tiền tố trạng thái ở đầu tin", () => {
-  assert.deepEqual(splitStatus("DONE — đã sửa xong"), { status: "done", rest: "đã sửa xong" });
-  assert.deepEqual(splitStatus("ASK: dùng cổng nào?"), { status: "ask", rest: "dùng cổng nào?" });
-  assert.deepEqual(splitStatus("BLOCKED - thiếu quyền"), { status: "blocked", rest: "thiếu quyền" });
+test("splits a status prefix at the start of a message", () => {
+  assert.deepEqual(splitStatus("DONE — fixed"), { status: "done", rest: "fixed" });
+  assert.deepEqual(splitStatus("ASK: which port?"), { status: "ask", rest: "which port?" });
+  assert.deepEqual(splitStatus("BLOCKED - missing permission"), { status: "blocked", rest: "missing permission" });
   assert.deepEqual(splitStatus("PLAN\n1. a\n2. b"), { status: "plan", rest: "1. a\n2. b" });
-  assert.deepEqual(splitStatus("WIP đang làm"), { status: "wip", rest: "đang làm" });
-  assert.deepEqual(splitStatus("**DONE** — xong"), { status: "done", rest: "xong" });
+  assert.deepEqual(splitStatus("WIP in progress"), { status: "wip", rest: "in progress" });
+  assert.deepEqual(splitStatus("**DONE** — finished"), { status: "done", rest: "finished" });
   assert.deepEqual(splitStatus("DONE"), { status: "done", rest: "" });
 });
 
-test("không nhận tiền tố ở giữa câu hay dính chữ", () => {
-  assert.equal(splitStatus("Đã DONE rồi").status, null);
-  assert.equal(splitStatus("DONEX xong").status, null);
-  assert.equal(splitStatus("done xong").status, null);
-  assert.equal(splitStatus("ASKED hỏi").status, null);
-  assert.equal(splitStatus("**DONE xong").status, null);
-  assert.equal(splitStatus("Câu trả lời thường").rest, "Câu trả lời thường");
+test("preserves text without a valid leading status", () => {
+  assert.equal(splitStatus("Already DONE now").status, null);
+  assert.equal(splitStatus("DONEX finished").status, null);
+  assert.equal(splitStatus("done finished").status, null);
+  assert.equal(splitStatus("ASKED a question").status, null);
+  assert.equal(splitStatus("**DONE finished").status, null);
+  assert.equal(splitStatus("A regular reply").rest, "A regular reply");
 });
 
-test("rút gọn link file:/// kèm #L", () => {
+test("parses file URLs with optional line fragments", () => {
   assert.deepEqual(linkTarget("file:///Users/a/strix/crates/hub/src/agents.rs#L185-L239"), {
     kind: "file",
     file: { path: "/Users/a/strix/crates/hub/src/agents.rs", name: "agents.rs", lines: "185–239", absolute: true },
@@ -35,7 +35,7 @@ test("rút gọn link file:/// kèm #L", () => {
   assert.equal(none.kind === "file" && none.file.lines, null);
 });
 
-test("decode đường dẫn có khoảng trắng, Unicode và ổ đĩa Windows", () => {
+test("decodes spaces and Unicode in Windows file URLs", () => {
   const win = linkTarget("file:///C:/Users/Nam%20Nguyen/D%E1%BB%B1%20%C3%A1n/main.rs#L3");
   assert.equal(win.kind, "file");
   assert.equal(win.file.path, "C:/Users/Nam Nguyen/Dự án/main.rs");
@@ -45,7 +45,7 @@ test("decode đường dẫn có khoảng trắng, Unicode và ổ đĩa Windows
   assert.equal(bad.kind === "file" && bad.file.path, "/tmp/100%.txt");
 });
 
-test("đường dẫn trần và hậu tố :dòng", () => {
+test("parses bare paths with optional line suffixes", () => {
   const abs = linkTarget("/Users/a/src/lib.rs:42");
   assert.deepEqual(abs, { kind: "file", file: { path: "/Users/a/src/lib.rs", name: "lib.rs", lines: "42", absolute: true } });
   const range = linkTarget("crates/hub/src/hub.rs:10-20");
@@ -55,12 +55,12 @@ test("đường dẫn trần và hậu tố :dòng", () => {
   assert.equal(drive.kind === "file" && drive.file.name, "a.rs");
 });
 
-test("link web chỉ nhận http/https", () => {
+test("accepts HTTP and HTTPS web links", () => {
   assert.deepEqual(linkTarget("https://github.com/x/y"), { kind: "url", url: "https://github.com/x/y" });
   assert.deepEqual(linkTarget("HTTP://example.com"), { kind: "url", url: "http://example.com/" });
 });
 
-test("chặn scheme nguy hiểm, kể cả khi ngụy trang", () => {
+test("rejects unsupported links including obfuscated schemes", () => {
   for (const href of [
     "javascript:alert(1)",
     " javascript:alert(1)",

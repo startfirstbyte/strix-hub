@@ -7,31 +7,31 @@ use serde_json::{Value, json};
 use strix::{auth, data_dir, port};
 use tokio_util::sync::CancellationToken;
 
-const HELP: &str = "strix: phòng họp cho các agent, chạy trên máy bạn
+const HELP: &str = "strix: a local meeting room for agents
 
-  strix serve                       chạy Hub (mặc định khi không có lệnh)
-  strix room new [<việc cần làm>] [--team] [--folder ...] [--name ...] [--auto]
-  strix rooms                       danh sách phòng đang mở
-  strix show <mã>                   thành viên, nhãn/vai và đề xuất giao việc
-  strix tasks <mã>                  kế hoạch và công việc trong phòng dùng nhãn
-  strix log <mã> [--follow]         xem biên bản
-  strix say <mã> <nội dung>         nhắn vào phòng; gọi @vai để chỉ đánh thức vai đó
-  strix labels                      danh sách nhãn có sẵn
-  strix label <id thành viên> <nhãn>  gán nhãn (phân tách dấu phẩy, hoặc none)
-  strix master <mã> <id thành viên>   chọn Master trong phòng dùng nhãn
-  strix role <id thành viên> <vai>  gán vai; vai = quan-sat để chỉ quan sát
-  strix remove <id thành viên>      cho thành viên rời phòng
-  strix writer <mã> <id|none>       chọn người duy nhất được ghi file (none = ai cũng ghi)
-  strix approve|decline <id>        duyệt đề xuất giao việc
-  strix perms <mã>                  yêu cầu cấp quyền của agent đang chờ duyệt
-  strix allow <id> [once|always|role] [--rule <quy tắc>]  cho phép (mặc định once; role = luôn, chỉ vai đó)
-  strix deny <id> [lý do]           từ chối yêu cầu cấp quyền
-  strix env <mã> [--refresh]        thư mục, nhánh git, agent, PR của phòng
-  strix pr <mã> <số hoặc link PR>   gắn một PR vào phòng
-  strix files <mã>                  file agent đã gửi vào phòng
-  strix canvas <mã>                 page và artboard trong .strix/canvas/
+  strix serve                       Run the Hub (default)
+  strix room new [<goal>] [--team] [--folder ...] [--name ...] [--auto]
+  strix rooms                       List open rooms
+  strix show <code>                   Show members, labels or roles, and handoff proposals
+  strix tasks <code>                  Show plans and tasks in a label-based room
+  strix log <code> [--follow]         Read the room transcript
+  strix say <code> <message>         Post to the room. Mention @role to wake only that role
+  strix labels                      List available labels
+  strix label <member ID> <labels>  Assign comma-separated labels or none
+  strix master <code> <member ID>   Select the Master in a label-based room
+  strix role <member-id> <role>      Assign a role. Use quan-sat for observer mode
+  strix remove <member ID>      Remove a member
+  strix writer <code> <id|none>       Choose the designated writer (none allows everyone to write)
+  strix approve|decline <id>        Decide a handoff proposal
+  strix perms <code>                  List pending agent permission requests
+  strix allow <id> [once|always|role] [--rule <rule>]  Allow once by default. Use role to grant persistent access for that role
+  strix deny <id> [reason]           Deny a permission request
+  strix env <code> [--refresh]        Show the room folder, Git branch, agents, and PRs
+  strix pr <code> <PR number or URL>   Track a PR in the room
+  strix files <code>                  List files shared in the room
+  strix canvas <code>                 List pages and artboards in .strix/canvas/
 
-Biến môi trường: STRIX_HOME (thư mục dữ liệu), STRIX_PORT (mặc định 7777).";
+Environment: STRIX_HOME (data directory), STRIX_PORT (default 7777).";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -77,7 +77,7 @@ fn main() -> Result<()> {
             }
             for m in r["members"].as_array().cloned().unwrap_or_default() {
                 let status = if m["asleep"] == true {
-                    "đang ngủ (có thể đóng cửa sổ)"
+                    "sleeping (you can close the window)"
                 } else {
                     status_vi(m["status"].as_str().unwrap_or(""))
                 };
@@ -90,12 +90,12 @@ fn main() -> Result<()> {
                 let master_tag = if m["master"] == true { " (Master)" } else { "" };
                 if flow == "labels" || !label_names.is_empty() {
                     let labels_text = if label_names.is_empty() {
-                        "chưa có".to_string()
+                        "none".to_string()
                     } else {
                         label_names.join(", ")
                     };
                     println!(
-                        "  #{} {}{}  nhãn: {}  {}",
+                        "  #{} {}{}  labels: {}  {}",
                         m["id"],
                         m["label"].as_str().unwrap_or(""),
                         master_tag,
@@ -107,7 +107,7 @@ fn main() -> Result<()> {
                         "  #{} {}  vai: {}  {}",
                         m["id"],
                         m["label"].as_str().unwrap_or(""),
-                        m["role"].as_str().unwrap_or("chưa có"),
+                        m["role"].as_str().unwrap_or("none"),
                         status
                     );
                 }
@@ -115,7 +115,7 @@ fn main() -> Result<()> {
             for h in r["handoffs"].as_array().cloned().unwrap_or_default() {
                 if h["status"] == "proposed" {
                     println!(
-                        "  Chờ duyệt #{}: {} giao cho {}: {}",
+                        "  Pending approval #{}: {} assigned to {}: {}",
                         h["id"],
                         h["from"].as_str().unwrap_or("?"),
                         h["to_role"].as_str().unwrap_or(""),
@@ -138,7 +138,7 @@ fn main() -> Result<()> {
                 &format!("/rooms/{code}/messages"),
                 Some(json!({"text": words.join(" ")})),
             )?;
-            println!("đã gửi vào phòng #{}", r["id"]);
+            println!("Posted to room #{}", r["id"]);
             Ok(())
         }
         ["labels"] => {
@@ -148,7 +148,7 @@ fn main() -> Result<()> {
                 .unwrap_or_default()
             {
                 let code_tag = if l["writes_code"] == true { " [Code]" } else { "" };
-                let custom_tag = if l["builtin"] == false { " (tự tạo)" } else { "" };
+                let custom_tag = if l["builtin"] == false { " (custom)" } else { "" };
                 println!(
                     "#{} {}{}{}",
                     l["id"],
@@ -177,7 +177,7 @@ fn main() -> Result<()> {
                     });
                     let lid = found
                         .and_then(|l| l["id"].as_i64())
-                        .ok_or_else(|| anyhow!("không có nhãn \"{part}\""))?;
+                        .ok_or_else(|| anyhow!("Label \"{part}\" does not exist"))?;
                     if !label_ids.contains(&lid) {
                         label_ids.push(lid);
                     }
@@ -254,10 +254,10 @@ fn main() -> Result<()> {
                     "#{} {} ({}): {}{}\n    rule: {}",
                     p["id"],
                     p["from"].as_str().unwrap_or("?"),
-                    p["role"].as_str().unwrap_or("chưa có vai"),
+                    p["role"].as_str().unwrap_or("no role assigned"),
                     p["command"].as_str().unwrap_or(""),
                     if p["dangerous"] == true {
-                        "  [NGUY HIỂM: chỉ cho phép một lần]"
+                        "  [UNSAFE: allow once only]"
                     } else {
                         ""
                     },
@@ -266,7 +266,7 @@ fn main() -> Result<()> {
                 );
             }
             if n == 0 {
-                println!("không có yêu cầu quyền nào đang chờ");
+                println!("No pending permission requests");
             }
             Ok(())
         }
@@ -276,7 +276,7 @@ fn main() -> Result<()> {
                 Some(s @ ("once" | "always")) => s,
                 Some("role") => "always_role",
                 Some(s) if s.starts_with("--") => "once",
-                Some(_) => bail!("cách dùng: strix allow <id> [once|always|role] [--rule <quy tắc>]"),
+                Some(_) => bail!("Usage: strix allow <id> [once|always|role] [--rule <rule>]"),
             };
             call(
                 "POST",
@@ -312,7 +312,7 @@ fn main() -> Result<()> {
                 Some(json!({"pr": pr})),
             )?;
             println!(
-                "đã gắn {}; Hub sẽ đọc trạng thái ở vòng tới",
+                "Tracking {}. The Hub will check its status on the next poll",
                 r["linked"].as_str().unwrap_or("")
             );
             Ok(())
@@ -352,7 +352,7 @@ fn main() -> Result<()> {
         }
         _ => {
             println!("{HELP}");
-            bail!("không hiểu lệnh")
+            bail!("Unknown command")
         }
     }
 }
@@ -360,17 +360,17 @@ fn main() -> Result<()> {
 fn print_env(e: &Value) {
     if let Some(w) = e["warning"].as_str() {
         println!(
-            "Cảnh báo: không đọc được PR ({})",
+            "Warning: could not read the PR ({})",
             w.lines().next().unwrap_or(w)
         );
     }
-    println!("Thư mục: {}", e["folder"].as_str().unwrap_or("(chưa có)"));
+    println!("Folder: {}", e["folder"].as_str().unwrap_or("(none)"));
     let g = &e["git"];
     if g.is_null() {
-        println!("Git: chưa đọc được (không phải repo, hoặc chưa tới vòng kiểm tra)");
+        println!("Git status unavailable (not a repository or the first poll is pending)");
     } else {
         println!(
-            "Nhánh: {}  ↑{} ↓{}  {} file đang sửa  {}",
+            "Branch: {}  ↑{} ↓{}  {} changed files  {}",
             g["branch"].as_str().unwrap_or("(detached)"),
             g["ahead"],
             g["behind"],
@@ -379,7 +379,7 @@ fn print_env(e: &Value) {
         );
     }
     println!(
-        "Agent: {} kết nối / {}   Bối cảnh: {} / {} token",
+        "Agents: {} online / {}   Context: {} / {} tokens",
         e["agents_connected"],
         e["agents"],
         e["context"]["used"],
@@ -387,15 +387,18 @@ fn print_env(e: &Value) {
     );
     for m in e["members"].as_array().into_iter().flatten() {
         if let Some(b) = m["branch"].as_str() {
-            println!("  {} làm trên nhánh {b}", m["label"].as_str().unwrap_or(""));
+            println!(
+                "  {} is working on branch {b}",
+                m["label"].as_str().unwrap_or("")
+            );
         }
     }
     for p in e["prs"].as_array().into_iter().flatten() {
         let checks = match p["checks"].as_str().unwrap_or("") {
-            "fail" => format!("CI lỗi: {}", p["failing"].as_str().unwrap_or("")),
+            "fail" => format!("CI failed: {}", p["failing"].as_str().unwrap_or("")),
             "pass" => "CI qua".into(),
-            "pending" => "CI đang chạy".into(),
-            _ => "chưa có CI".into(),
+            "pending" => "CI running".into(),
+            _ => "No CI status".into(),
         };
         println!(
             "PR #{} [{}] {}  +{} -{}  {}{}{}",
@@ -406,8 +409,8 @@ fn print_env(e: &Value) {
             p["deletions"],
             checks,
             match p["review"].as_str().unwrap_or("") {
-                "approved" => ", đã duyệt",
-                "changes_requested" => ", yêu cầu sửa",
+                "approved" => ", approved",
+                "changes_requested" => ", changes requested",
                 _ => "",
             },
             if p["conflict"] == true {
@@ -441,7 +444,7 @@ fn serve() -> Result<()> {
             stop.cancel();
         });
         println!(
-            "Strix: http://127.0.0.1:{}  (dữ liệu ở {})",
+            "Strix: http://127.0.0.1:{}  (data in {})",
             port(),
             data_dir().display()
         );
@@ -462,13 +465,11 @@ fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         (_, Some(b)) => agent.post(&url).header("Authorization", &auth).send_json(b),
         (_, None) => agent.post(&url).header("Authorization", &auth).send_empty(),
     }
-    .map_err(|e| {
-        anyhow!("không gọi được Hub ở {url} ({e}). Hub đã chạy chưa? Chạy `strix serve`.")
-    })?;
+    .map_err(|e| anyhow!("Could not reach the Hub at {url} ({e}). Start it with `strix serve`."))?;
     let status = resp.status();
     let v: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
     if !status.is_success() {
-        bail!("{}", v["error"].as_str().unwrap_or("lỗi không rõ"));
+        bail!("{}", v["error"].as_str().unwrap_or("Unknown error"));
     }
     Ok(v)
 }
@@ -502,10 +503,10 @@ fn log(code: &str, follow: bool) -> Result<()> {
 
 fn status_vi(s: &str) -> &str {
     match s {
-        "waiting_role" => "chờ chọn vai",
-        "waiting" => "đang chờ",
-        "working" => "đang làm",
-        "offline" => "MẤT KẾT NỐI",
+        "waiting_role" => "Waiting for a role",
+        "waiting" => "Waiting",
+        "working" => "Working",
+        "offline" => "Disconnected",
         other => other,
     }
 }
@@ -532,14 +533,14 @@ fn parse_room_new(rest: &[&str]) -> Result<RoomNewArgs> {
             "--name" => {
                 let val = rest
                     .get(i + 1)
-                    .ok_or_else(|| anyhow!("thiếu giá trị cho --name"))?;
+                    .ok_or_else(|| anyhow!("Missing value for --name"))?;
                 name = Some((*val).to_string());
                 i += 1;
             }
             "--folder" => {
                 let val = rest
                     .get(i + 1)
-                    .ok_or_else(|| anyhow!("thiếu giá trị cho --folder"))?;
+                    .ok_or_else(|| anyhow!("Missing value for --folder"))?;
                 folder = Some((*val).to_string());
                 i += 1;
             }
@@ -562,7 +563,7 @@ fn room_new(rest: &[&str]) -> Result<()> {
         let folder = match args.folder {
             Some(f) => f,
             None => std::env::current_dir()
-                .map_err(|e| anyhow!("không xác định được thư mục hiện tại: {e}"))?
+                .map_err(|e| anyhow!("Could not resolve the current directory: {e}"))?
                 .to_string_lossy()
                 .into_owned(),
         };
@@ -593,7 +594,7 @@ fn room_new(rest: &[&str]) -> Result<()> {
             }
         }
         println!(
-            "Đã tạo phòng {} ({}).",
+            "Created room {} ({}).",
             r["code"].as_str().unwrap_or("?"),
             r["name"].as_str().unwrap_or("")
         );
@@ -612,7 +613,7 @@ fn room_new(rest: &[&str]) -> Result<()> {
         })),
     )?;
     println!(
-        "Đã tạo phòng {} ({}).",
+        "Created room {} ({}).",
         r["code"].as_str().unwrap_or("?"),
         r["name"].as_str().unwrap_or("")
     );
@@ -633,7 +634,7 @@ fn split_label_names(raw: &str) -> Vec<&str> {
 
 fn format_tasks(plans: &[Value]) -> String {
     if plans.is_empty() {
-        return "chưa có kế hoạch nào\n".to_string();
+        return "No plans yet\n".to_string();
     }
     let mut out = String::new();
     for plan in plans {
@@ -647,7 +648,7 @@ fn format_tasks(plans: &[Value]) -> String {
             let title = t["title"].as_str().unwrap_or("");
             out.push_str(&format!("  #{tid} [{state}] {provider} · {label}: {title}"));
             if let Some(w) = t["waiting_for"].as_str().filter(|s| !s.is_empty()) {
-                out.push_str(&format!("  (chờ {w})"));
+                out.push_str(&format!("  (waiting for {w})"));
             }
             let secs = t["run_seconds"].as_i64().unwrap_or(0);
             let tools = t["tool_count"].as_i64().unwrap_or(0);
@@ -669,16 +670,17 @@ mod tests {
 
     #[test]
     fn parse_room_new_handles_team_and_roles_flags() {
-        let a = parse_room_new(&["--team", "--folder", "/tmp/proj", "xây", "màn", "mới"]).unwrap();
+        let a =
+            parse_room_new(&["--team", "--folder", "/tmp/proj", "build", "a", "screen"]).unwrap();
         assert!(a.team);
         assert_eq!(a.folder.as_deref(), Some("/tmp/proj"));
-        assert_eq!(a.goal, "xây màn mới");
+        assert_eq!(a.goal, "build a screen");
 
-        let b = parse_room_new(&["làm api", "--name", "API", "--auto"]).unwrap();
+        let b = parse_room_new(&["build the API", "--name", "API", "--auto"]).unwrap();
         assert!(!b.team);
         assert!(b.auto);
         assert_eq!(b.name.as_deref(), Some("API"));
-        assert_eq!(b.goal, "làm api");
+        assert_eq!(b.goal, "build the API");
 
         assert!(parse_room_new(&["--team", "--folder"]).is_err());
     }
@@ -696,7 +698,7 @@ mod tests {
 
     #[test]
     fn format_tasks_renders_plans_and_optional_fields() {
-        assert_eq!(format_tasks(&[]), "chưa có kế hoạch nào\n");
+        assert_eq!(format_tasks(&[]), "No plans yet\n");
         let plans = vec![json!({
             "id": 1,
             "tasks": [
@@ -705,7 +707,7 @@ mod tests {
                     "state": "done",
                     "provider": "Antigravity",
                     "label": "Design",
-                    "title": "Vẽ Login",
+                    "title": "Design login",
                     "waiting_for": null,
                     "run_seconds": 12,
                     "tool_count": 4,
@@ -727,13 +729,14 @@ mod tests {
         let rendered = format_tasks(&plans);
         assert!(rendered.contains("Plan #1\n"), "{rendered}");
         assert!(
-            rendered.contains("  #3 [done] Antigravity · Design: Vẽ Login  (12s, 4 tool)\n    DONE ok\n"),
+            rendered.contains("  #3 [done] Antigravity · Design: Design login  (12s, 4 tool)\n    DONE ok\n"),
             "{rendered}"
         );
         assert!(
-            rendered.contains("  #4 [waiting_dep] Claude · Code: Code Login  (chờ Design)\n"),
+            rendered
+                .contains("  #4 [waiting_dep] Claude · Code: Code Login  (waiting for Design)\n"),
             "{rendered}"
         );
-        assert!(HELP.contains("tasks <mã>"));
+        assert!(HELP.contains("tasks <code>"));
     }
 }
