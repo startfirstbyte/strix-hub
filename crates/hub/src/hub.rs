@@ -2412,11 +2412,13 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
             .query_map(params![m.room_id, m.id], |r| r.get(0))?
             .collect::<Result<_, _>>()?,
     };
-    // Dòng xin/cấp quyền chỉ để người dùng theo dõi, agent không cần. Dòng gọi đích danh
-    // agent này (cấp quyền sau lượt) thì giữ.
+    // Chỉ giữ thông báo quyền gửi đích danh cho agent này, kể cả khi lượt trước đã chốt
+    // hộp thư nhưng agent chưa gọi hub_read.
     let called: HashSet<i64> = conn
-        .prepare("SELECT message_id FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL")?
-        .query_map([m.id], |r| r.get(0))?
+        .prepare(
+            "SELECT message_id FROM inbox WHERE member_id = ?1 AND wake = 1 AND message_id > ?2",
+        )?
+        .query_map(params![m.id, after], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     msgs.retain(|msg| {
         msg.kind != "event"

@@ -3193,6 +3193,31 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         assert!(hub.agents_with_work().unwrap().contains(&id));
     }
 
+    #[test]
+    fn permission_denial_survives_a_turn_that_skips_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, _, job) = mcp_turn_setup(dir.path(), dir.path(), None, TURN_TIMEOUT);
+        hub.read(&job.key).unwrap();
+        let request = hub
+            .add_permission_requests(
+                job.member_id,
+                &[crate::permissions::Denial {
+                    tool_name: "Bash".into(),
+                    input: json!({"command": "npx tsc --noEmit"}),
+                }],
+            )
+            .unwrap()[0];
+        let reason = "hãy dùng bản cài sẵn";
+        hub.decide_permission(request, "deny", None, Some(reason))
+            .unwrap();
+        let turn = hub.turn_start(job.member_id).unwrap();
+        hub.settle_inbox(job.member_id, turn.inbox_mark).unwrap();
+
+        assert!(!hub.has_wake(job.member_id).unwrap());
+        assert!(hub.read(&job.key).unwrap().contains(reason));
+        assert!(!hub.read(&job.key).unwrap().contains(reason));
+    }
+
     fn allow_of(path: &Path) -> Vec<String> {
         let v: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         v["permissions"]["allow"]
