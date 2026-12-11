@@ -5,10 +5,9 @@
 //! này chỉ giữ khóa của chính nó trong thời gian ngắn, không bao giờ lấy kết nối DB (hay
 //! `await`) khi đang giữ khóa, nên không có vòng chờ nhau.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::{collections::HashMap, sync::Mutex, time::Duration};
 
-use tokio::sync::watch;
+use tokio::{sync::watch, time::Instant};
 
 use super::PromptOutcome;
 
@@ -30,10 +29,82 @@ pub(crate) enum Expiry {
 }
 
 #[derive(Default)]
+struct PauseState {
+    waiters: usize,
+    since: Option<Instant>,
+    elapsed: Duration,
+}
+
+/// Đồng hồ của một lượt. Nhiều thẻ chờ chồng nhau chỉ tạm dừng đồng hồ một lần.
+pub(crate) struct TurnClock<'a> {
+    waits: &'a PromptWaits,
+    member_id: i64,
+    started: Instant,
+    pauses: watch::Receiver<PauseState>,
+}
+
+impl TurnClock<'_> {
+    pub(crate) async fn expire_after(&mut self, timeout: Duration) {
+        loop {
+            let (paused, remaining) = {
+                let state = self.pauses.borrow_and_update();
+                let active = state.since
+                    .unwrap_or_else(Instant::now)
+                    .saturating_duration_since(self.started)
+                    .saturating_sub(state.elapsed);
+                (state.since.is_some(), timeout.saturating_sub(active))
+            };
+            if remaining.is_zero() {
+                return;
+            }
+            tokio::select! {
+                // Nếu vừa bắt đầu chờ hoặc vừa duyệt, tính lại hạn theo mốc thực tế.
+                biased;
+                change = self.pauses.changed() => {
+                    if change.is_err() {
+                        tokio::time::sleep(remaining).await;
+                        return;
+                    }
+                }
+                _ = tokio::time::sleep(remaining), if !paused => {}
+            }
+        }
+    }
+}
+
+impl Drop for TurnClock<'_> {
+    fn drop(&mut self) {
+        self.waits
+            .clocks
+            .lock()
+            .expect("turn clocks")
+            .remove(&self.member_id);
+    }
+}
+
+pub(crate) struct PermissionPause(Option<watch::Sender<PauseState>>);
+
+impl Drop for PermissionPause {
+    fn drop(&mut self) {
+        if let Some(clock) = &self.0 {
+            clock.send_modify(|state| {
+                state.waiters -= 1;
+                if state.waiters == 0
+                    && let Some(start) = state.since.take()
+                {
+                    state.elapsed += start.elapsed();
+                }
+            });
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct PromptWaits {
     /// id thẻ → (thành viên, nơi gửi quyết định). Nhiều lần gọi `hub_permission` cùng thẻ
     /// (gộp qua `add_requests`) dùng chung một nơi gửi, mỗi lần có một nơi nhận riêng.
     map: Mutex<HashMap<i64, (i64, PromptWaiter)>>,
+    clocks: Mutex<HashMap<i64, watch::Sender<PauseState>>>,
 }
 
 impl PromptWaits {
@@ -56,6 +127,39 @@ impl PromptWaits {
         self.map()
             .get(&id)
             .is_some_and(|(_, tx)| tx.receiver_count() > 0)
+    }
+
+    pub(crate) fn track_turn(&self, member_id: i64) -> TurnClock<'_> {
+        let (clock, pauses) = watch::channel(PauseState::default());
+        let started = Instant::now();
+        self.clocks
+            .lock()
+            .expect("turn clocks")
+            .insert(member_id, clock);
+        TurnClock {
+            waits: self,
+            member_id,
+            started,
+            pauses,
+        }
+    }
+
+    /// Giữ guard trong suốt lần chờ, kể cả khi bên gọi huỷ request.
+    pub(crate) fn pause_turn(&self, member_id: i64) -> PermissionPause {
+        let clock = self.clocks
+            .lock()
+            .expect("turn clocks")
+            .get(&member_id)
+            .cloned();
+        if let Some(clock) = &clock {
+            clock.send_modify(|state| {
+                if state.waiters == 0 {
+                    state.since = Some(Instant::now());
+                }
+                state.waiters += 1;
+            });
+        }
+        PermissionPause(clock)
     }
 
     /// Lấy nơi gửi của thẻ `id` nếu còn lượt đang chờ nó; mục bị gỡ khỏi sổ. Lấy rồi thì

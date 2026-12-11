@@ -1188,6 +1188,16 @@ pub enum PromptOutcome {
     Deny(String),
 }
 
+/// Nhận ra các sự kiện quyền để gói bối cảnh chỉ giữ thông báo gửi trực tiếp đến agent.
+pub(crate) fn is_permission_notice(body: &str) -> bool {
+    body.contains(" xin quyền: ")
+        || body.starts_with("Đã cấp quyền `")
+        || body.starts_with("Đã cho phép một lần `")
+        || body.starts_with("Người dùng từ chối quyền `")
+        || body.starts_with("Yêu cầu quyền #")
+        || (body.starts_with("Quyền `") && body.ends_with("chạy lại bước bị chặn."))
+}
+
 /// Ghi một dòng sự kiện vào phòng và để nó đánh thức riêng một thành viên.
 fn notify_member(conn: &Connection, room_id: i64, member_id: i64, body: &str) -> Result<()> {
     let msg = insert_event(conn, room_id, body)?;
@@ -1614,12 +1624,16 @@ impl Hub {
         };
         // Ghi thẻ và đăng ký chờ trong cùng một lần giữ kết nối: `decide_permission` cũng cần
         // kết nối nên chỉ thấy thẻ khi người chờ đã có (không lọt quyết định giữa hai bước).
-        let (id, mut rx) = {
+        let (id, mut rx, _pause) = {
             let conn = self.conn();
             let Some(&(id, _)) = add_requests_in(&conn, m.id, &[denial])?.first() else {
                 bail!("không ghi được yêu cầu quyền");
             };
-            (id, self.prompt_waits.subscribe(id, m.id))
+            (
+                id,
+                self.prompt_waits.subscribe(id, m.id),
+                self.prompt_waits.pause_turn(m.id),
+            )
         };
         let got = tokio::time::timeout(wait, rx.wait_for(Option::is_some))
             .await
@@ -2857,6 +2871,24 @@ mod tests {
         assert!(ev.body.chars().count() < 120, "{}", ev.body);
         assert!(ev.body.ends_with('…'));
         assert_eq!(h.permission_requests(&code).unwrap()[0].command, long);
+    }
+
+    #[test]
+    fn permission_notices_stay_out_of_other_agents_context() {
+        let (h, _code, a, b) = setup();
+        let id = h.add_permission_requests(a, &[bash("npx tsc --noEmit")]).unwrap()[0];
+        h.decide_permission(id, "once", None, None).unwrap();
+        let other = h.read(&key_of(&h, b)).unwrap();
+        assert!(!other.contains("xin quyền:"), "{other}");
+        assert!(!other.contains("Đã cấp quyền"), "{other}");
+        // Agent được cấp quyền vẫn nhận tin gọi lại.
+        let own = h.read(&key_of(&h, a)).unwrap();
+        assert!(own.contains("Đã cấp quyền"), "{own}");
+        assert!(!own.contains("xin quyền:"), "{own}");
+        assert!(is_permission_notice(
+            "Đã cấp quyền `Bash(ls:*)` ngay trong lượt đang chạy."
+        ));
+        assert!(!is_permission_notice("Kế hoạch #1 đã xong"));
     }
 
     #[test]

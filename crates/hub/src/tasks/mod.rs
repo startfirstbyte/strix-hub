@@ -17,7 +17,7 @@ use crate::{
     agents::Provider,
     activity::{DoneTool, MAX_RECENT, Step},
     hub::{
-        Hub, TurnStart, deliver, insert_message, mentioned, open_task_for_member, room_id,
+        Hub, TurnStart, deliver, insert_message, mentioned, room_id,
         room_members, starts_with_keyword,
     },
     permissions::{REQUEST_TTL_SECS, has_pending_for_member},
@@ -140,7 +140,11 @@ pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
     if input.mcp_updated_this_task {
         return TaskTurnDecision::KeepMcpUpdate;
     }
-    let Some(r) = input.reply.filter(|s| !s.trim().is_empty()) else {
+    decide_task_reply(input.reply)
+}
+
+fn decide_task_reply(reply: Option<&str>) -> TaskTurnDecision {
+    let Some(r) = reply.filter(|s| !s.trim().is_empty()) else {
         return TaskTurnDecision::Fail {
             note: "Phản hồi rỗng".into(),
         };
@@ -226,6 +230,30 @@ fn cascade_cancel_dependents(conn: &Connection, room_id: i64, seeds: &[i64]) -> 
     Ok(cancelled)
 }
 
+/// Việc vừa được đánh `done` giữa lượt: câu trả lời cuối của người làm chưa đăng, nên việc phụ
+/// thuộc và báo cáo kế hoạch đợi tới khi lượt đó chốt. Bảng tạm, vì Hub khởi động lại thì không
+/// còn lượt nào đang chạy.
+pub(crate) fn create_pending_results_table(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS pending_results (
+             task_id INTEGER NOT NULL UNIQUE,
+             member_id INTEGER NOT NULL
+         )",
+    )?;
+    Ok(())
+}
+
+/// Việc thành viên đánh `done` gần nhất trong lượt đang chạy (`rowid` giữ thứ tự ghi).
+pub(crate) fn pending_result_for_member(conn: &Connection, member_id: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT task_id FROM temp.pending_results WHERE member_id = ?1 ORDER BY rowid DESC LIMIT 1",
+            [member_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 fn dispatch_ready_tasks_for(
     conn: &Connection,
     room_id: i64,
@@ -266,7 +294,8 @@ fn dispatch_ready_tasks_for(
                AND m.status != 'removed'
                AND NOT EXISTS(
                    SELECT 1 FROM task_deps d JOIN tasks dep ON dep.id = d.depends_on
-                   WHERE d.task_id = t.id AND dep.status != 'done'
+                   WHERE d.task_id = t.id
+                     AND (dep.status != 'done' OR dep.id IN (SELECT task_id FROM temp.pending_results))
                )
              ORDER BY t.id ASC",
         )?
@@ -325,7 +354,14 @@ fn dispatch_ready_tasks_for(
 /// (`done` / `cancelled` / `blocked`), ghi nhận `reported_at` và báo riêng cho Master.
 pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
     let plan_ids: Vec<i64> = conn
-        .prepare("SELECT id FROM plans WHERE room_id = ?1 AND reported_at IS NULL ORDER BY id ASC")?
+        .prepare(
+            "SELECT id FROM plans WHERE room_id = ?1 AND reported_at IS NULL
+               AND NOT EXISTS(
+                   SELECT 1 FROM tasks t JOIN temp.pending_results r ON r.task_id = t.id
+                   WHERE t.plan_id = plans.id
+               )
+             ORDER BY id ASC",
+        )?
         .query_map([room_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     if plan_ids.is_empty() {
@@ -832,11 +868,23 @@ impl Hub {
                          WHERE id = ?1",
                         params![task_id, clean_note],
                     )?;
+                    let in_turn = self
+                        .active_turns
+                        .lock()
+                        .expect("active_turns")
+                        .contains_key(&m.id);
+                    if in_turn && current_status != "done" {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO temp.pending_results (task_id, member_id) VALUES (?1, ?2)",
+                            params![task_id, m.id],
+                        )?;
+                    }
                 }
                 "waiting" => {
                     tx.execute(
                         "UPDATE tasks
-                         SET status = 'running', waiting_on = ?2, note = COALESCE(?3, note)
+                         SET status = 'running', waiting_on = ?2, note = COALESCE(?3, note),
+                             result_msg_id = NULL
                          WHERE id = ?1",
                         params![task_id, waiting_on, clean_note],
                     )?;
@@ -844,7 +892,8 @@ impl Hub {
                 "blocked" => {
                     tx.execute(
                         "UPDATE tasks
-                         SET status = 'blocked', waiting_on = NULL, note = COALESCE(?2, note)
+                         SET status = 'blocked', waiting_on = NULL, note = COALESCE(?2, note),
+                             result_msg_id = NULL
                          WHERE id = ?1",
                         params![task_id, clean_note],
                     )?;
@@ -861,6 +910,9 @@ impl Hub {
                     cascade_cancel_dependents(&tx, m.room_id, &[task_id])?;
                 }
                 _ => unreachable!(),
+            }
+            if state != "done" {
+                tx.execute("DELETE FROM temp.pending_results WHERE task_id = ?1", [task_id])?;
             }
             let woken = dispatch_and_report(&tx, m.room_id)?;
             tx.commit()?;
@@ -889,14 +941,11 @@ impl Hub {
             .lock()
             .expect("task_updated_in_turn")
             .remove(&member_id);
-        if turn.is_plan_report_only {
-            return Ok(());
-        }
-        let conn = self.conn();
-        if let Some(tid) = open_task_for_member(&conn, member_id)? {
-            conn.execute(
-                "UPDATE tasks SET status = 'running', waiting_on = NULL WHERE id = ?1",
-                [tid],
+        if let Some(task_id) = turn.task_id {
+            self.conn().execute(
+                "UPDATE tasks SET status = 'running', waiting_on = NULL
+                 WHERE id = ?1 AND member_id = ?2 AND status IN ('queued','running','failed')",
+                params![task_id, member_id],
             )?;
         }
         Ok(())
@@ -963,7 +1012,7 @@ impl Hub {
         started: Instant,
         cancelled: bool,
         turn: &TurnStart,
-        reply: Option<&str>,
+        reply: Option<(&str, Option<i64>)>,
         error: Option<&str>,
     ) -> Result<()> {
         self.active_turns
@@ -980,6 +1029,10 @@ impl Hub {
                 .expect("resumed at")
                 .get(&member_id)
                 .is_some_and(|t| *t >= started);
+        let (reply, result_msg_id) = match reply {
+            Some((body, id)) => (Some(body), id),
+            None => (None, None),
+        };
 
         let mut woken = Vec::new();
         {
@@ -1007,15 +1060,32 @@ impl Hub {
             }
 
             let tx = conn.unchecked_transaction()?;
-            if !turn.is_plan_report_only
-                && member_status != "removed"
+            // Câu trả lời báo xong mới là kết quả. Ghi cùng transaction với việc thả phụ thuộc.
+            if !stopped
+                && error.is_none()
+                && let Some(msg_id) = result_msg_id
+                && matches!(decide_task_reply(reply), TaskTurnDecision::Done { .. })
+            {
+                tx.execute(
+                    "UPDATE tasks SET result_msg_id = ?2
+                     WHERE member_id = ?1 AND status = 'done'
+                       AND id IN (SELECT task_id FROM temp.pending_results WHERE member_id = ?1)",
+                    params![member_id, msg_id],
+                )?;
+            }
+            // Câu trả lời cuối đã đăng (hoặc lượt không có): thả việc phụ thuộc, giao ở dưới.
+            tx.execute(
+                "DELETE FROM temp.pending_results WHERE member_id = ?1",
+                [member_id],
+            )?;
+            if member_status != "removed"
+                && let Some(turn_task_id) = turn.task_id
                 && let Some((task_id, label_name, title)) = tx
                     .query_row(
                         "SELECT t.id, l.name, t.title
                          FROM tasks t JOIN labels l ON l.id = t.label_id
-                         WHERE t.member_id = ?1 AND t.status IN ('queued','running','failed')
-                         ORDER BY t.id LIMIT 1",
-                        [member_id],
+                         WHERE t.id = ?1 AND t.member_id = ?2 AND t.status IN ('queued','running','failed')",
+                        params![turn_task_id, member_id],
                         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
                     )
                     .optional()?
@@ -1100,9 +1170,10 @@ impl Hub {
                         tx.execute(
                             "UPDATE tasks
                              SET status = 'done', waiting_on = NULL,
-                                 finished_at = COALESCE(finished_at, unixepoch()), note = ?2
+                                 finished_at = COALESCE(finished_at, unixepoch()), note = ?2,
+                                 result_msg_id = ?3
                              WHERE id = ?1",
-                            params![task_id, note],
+                            params![task_id, note, result_msg_id],
                         )?;
                     }
                 }
@@ -1161,6 +1232,17 @@ impl Hub {
                 })?
                 .collect::<Result<_, _>>()?;
             let mut woken = Vec::new();
+            // Hub tắt giữa lượt đã đánh `done` thì việc phụ thuộc chưa được giao: giao bây giờ.
+            let rooms: Vec<i64> = tx
+                .prepare(
+                    "SELECT DISTINCT p.room_id FROM plans p JOIN tasks t ON t.plan_id = p.id
+                     WHERE t.status = 'todo' OR p.reported_at IS NULL",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            for rid in rooms {
+                woken.extend(dispatch_and_report(&tx, rid)?);
+            }
             let mut seen_members: HashSet<i64> = HashSet::new();
             for (tid, mid, rid, mlabel, lname, title) in need_wake {
                 if !seen_members.insert(mid) {
@@ -1197,22 +1279,19 @@ impl Hub {
 
         let mut incomplete_deps: HashMap<i64, Vec<String>> = HashMap::new();
         let mut dep_stmt = conn.prepare(
-            "SELECT d.task_id, dep.status, l.name
+            "SELECT d.task_id, l.name
              FROM task_deps d
              JOIN tasks t ON t.id = d.task_id
              JOIN plans p ON p.id = t.plan_id
              JOIN tasks dep ON dep.id = d.depends_on
              JOIN labels l ON l.id = dep.label_id
              WHERE p.room_id = ?1
+               AND (dep.status != 'done' OR dep.id IN (SELECT task_id FROM temp.pending_results))
              ORDER BY dep.id ASC",
         )?;
-        for row in dep_stmt.query_map([rid], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-        })? {
-            let (tid, dep_status, dep_label) = row?;
-            if dep_status != "done" {
-                incomplete_deps.entry(tid).or_default().push(dep_label);
-            }
+        for row in dep_stmt.query_map([rid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (tid, label) = row?;
+            incomplete_deps.entry(tid).or_default().push(label);
         }
 
         let pending_perm_members: HashSet<i64> = conn
@@ -1678,7 +1757,7 @@ mod tests {
             .post_turn_reply(claude, &m_turn, "Mình đã chia 3 việc.")
             .unwrap()
             .unwrap();
-        h.settle_task_turn(claude, Instant::now(), false, &m_turn, Some("Mình đã chia 3 việc."), None)
+        h.settle_task_turn(claude, Instant::now(), false, &m_turn, Some(("Mình đã chia 3 việc.", None)), None)
             .unwrap();
 
         // Tin Master có task_id = None và plans.message_id gắn đúng tin đó.
@@ -1703,7 +1782,7 @@ mod tests {
             Instant::now(),
             false,
             &t1_turn,
-            Some("DONE vẽ xong .strix/canvas/login/Main.html"),
+            Some(("DONE vẽ xong .strix/canvas/login/Main.html", None)),
             None,
         )
         .unwrap();
@@ -1718,7 +1797,7 @@ mod tests {
         assert!(brief2.contains("- Phụ thuộc #1 (Design): Vẽ Login"), "{brief2}");
         assert!(brief2.contains("DONE vẽ xong"), "{brief2}");
         h.post_turn_reply(claude, &t2_turn, "DONE đã code xong").unwrap();
-        h.settle_task_turn(claude, Instant::now(), false, &t2_turn, Some("DONE đã code xong"), None)
+        h.settle_task_turn(claude, Instant::now(), false, &t2_turn, Some(("DONE đã code xong", None)), None)
             .unwrap();
         assert!(h.has_wake(agy).unwrap());
         assert!(!h.has_wake(claude).unwrap());
@@ -1728,7 +1807,7 @@ mod tests {
         h.begin_task_turn(agy, &t3_turn).unwrap();
         h.read(&ak).unwrap();
         h.post_turn_reply(agy, &t3_turn, "DONE đạt yêu cầu").unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t3_turn, Some("DONE đạt yêu cầu"), None)
+        h.settle_task_turn(agy, Instant::now(), false, &t3_turn, Some(("DONE đạt yêu cầu", None)), None)
             .unwrap();
         assert!(h.has_wake(claude).unwrap());
         assert!(!h.has_wake(agy).unwrap());
@@ -2045,7 +2124,7 @@ mod tests {
         assert!(report_turn.is_plan_report_only);
         h.begin_task_turn(agy, &report_turn).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
-        h.settle_task_turn(agy, Instant::now(), false, &report_turn, Some("ok"), None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &report_turn, Some(("ok", None)), None).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
         h.read(&ak).unwrap();
 
@@ -2072,7 +2151,7 @@ mod tests {
         h.begin_task_turn(agy, &t).unwrap();
         h.read(&ak).unwrap();
         h.request_permission(&ak, "Bash", "npm test", None).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some("chờ duyệt"), None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("chờ duyệt", None)), None).unwrap();
         let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
         assert_eq!(view.state, "needs_user");
         h.conn().execute("UPDATE permission_requests SET status = 'denied'", []).unwrap();
@@ -2080,13 +2159,13 @@ mod tests {
         // 5. ASK không @ -> running + needs_user (waiting_on = user).
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some("ASK dùng màu gì?"), None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("ASK dùng màu gì?", None)), None).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "needs_user");
 
         // 6. ASK @Claude -> running + waiting_provider (waiting_for = Claude).
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some("ASK @Claude API gì?"), None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("ASK @Claude API gì?", None)), None).unwrap();
         let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
         assert_eq!(view.state, "waiting_provider");
         assert_eq!(view.waiting_for.as_deref(), Some("Claude"));
@@ -2095,7 +2174,7 @@ mod tests {
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
         h.update_task(&ak, 1, "blocked", None, Some("thiếu tài liệu")).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some("DONE nhầm"), None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("DONE nhầm", None)), None).unwrap();
         let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
         assert_eq!(view.state, "blocked");
         assert_eq!(view.note.as_deref(), Some("thiếu tài liệu"));
@@ -2105,7 +2184,7 @@ mod tests {
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
         h.read(&ak).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some("BLOCKED thiếu API"), None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("BLOCKED thiếu API", None)), None).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "blocked");
 
         // 9. Phản hồi rỗng -> failed.
@@ -2113,7 +2192,7 @@ mod tests {
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
         h.read(&ak).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some("   "), None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("   ", None)), None).unwrap();
         let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
         assert_eq!(view.state, "failed");
         assert_eq!(view.note.as_deref(), Some("Phản hồi rỗng"));
@@ -2121,7 +2200,7 @@ mod tests {
         // 10. Phản hồi bình thường -> done.
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some("DONE hoàn tất"), None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("DONE hoàn tất", None)), None).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "done");
     }
 
@@ -2152,7 +2231,7 @@ mod tests {
             .execute("UPDATE members SET status = 'removed' WHERE id = ?1", [agy])
             .unwrap();
         h.task_updated_in_turn.lock().unwrap().insert(agy, 1);
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some("DONE xong"), None)
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("DONE xong", None)), None)
             .unwrap();
         assert_eq!(task_status(&h, 1), "running");
         // ... nhưng Hub vẫn giao việc kế tiếp cho thành viên khác và đánh thức họ.
@@ -2182,7 +2261,7 @@ mod tests {
             )
             .unwrap();
         assert!(!has_pending_for_member(&h.conn(), agy).unwrap());
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some("DONE hoàn tất"), None)
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("DONE hoàn tất", None)), None)
             .unwrap();
         assert_eq!(task_status(&h, 1), "done");
     }
@@ -2204,7 +2283,7 @@ mod tests {
             Instant::now(),
             false,
             &t,
-            Some("BLOCKED thiếu API"),
+            Some(("BLOCKED thiếu API", None)),
             None,
         )
         .unwrap();
@@ -2237,13 +2316,13 @@ mod tests {
         assert!(!h.has_wake(claude).unwrap());
 
         // ASK @Claude -> giữ task_id = Some(1) và đặt waiting_on = 'provider'.
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some("ASK @Claude font gì?"), None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("ASK @Claude font gì?", None)), None).unwrap();
         // Đặt lại việc 1 sang waiting_on = provider.
         let t2 = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t2).unwrap();
         let ask_id = h.post_turn_reply(agy, &t2, "ASK @Claude dùng font nào?").unwrap().unwrap();
         assert_eq!(h.messages(&code, ask_id - 1).unwrap()[0].task_id, Some(1));
-        h.settle_task_turn(agy, Instant::now(), false, &t2, Some("ASK @Claude dùng font nào?"), None)
+        h.settle_task_turn(agy, Instant::now(), false, &t2, Some(("ASK @Claude dùng font nào?", None)), None)
             .unwrap();
 
         // Claude trả lời câu hỏi trong việc #1 mà không @Antigravity -> vẫn đánh thức Antigravity và kế thừa task_id = Some(1).
@@ -2256,7 +2335,7 @@ mod tests {
         let ans_id = h.post_turn_reply(claude, &ct, "Dùng Be Vietnam Pro.").unwrap().unwrap();
         assert_eq!(h.messages(&code, ans_id - 1).unwrap()[0].task_id, Some(1));
         assert!(h.has_wake(agy).unwrap());
-        h.settle_task_turn(claude, Instant::now(), false, &ct, Some("Dùng Be Vietnam Pro."), None)
+        h.settle_task_turn(claude, Instant::now(), false, &ct, Some(("Dùng Be Vietnam Pro.", None)), None)
             .unwrap();
 
         // Lượt được người dùng gọi -> task_id = None dù đang có việc mở.
@@ -2382,7 +2461,7 @@ mod tests {
         h.attach(&ak, "ui.html", Some("bản vẽ")).unwrap();
         let file_msg = h.messages(&room.code, 0).unwrap().pop().unwrap();
         assert_eq!(file_msg.task_id, Some(1));
-        h.settle_task_turn(agy, Instant::now(), false, &t1, Some("DONE ui.html"), None)
+        h.settle_task_turn(agy, Instant::now(), false, &t1, Some(("DONE ui.html", None)), None)
             .unwrap();
 
         let view1 = &h.room_tasks(&room.code).unwrap()[0].tasks[0];
@@ -2401,5 +2480,347 @@ mod tests {
             .map(|i| spec(None, "Planning", &format!("V{i}"), None))
             .collect();
         assert!(h.create_tasks(&ck, &many).is_err());
+    }
+
+    #[test]
+    fn dependent_task_receives_the_final_reply_of_its_dependency() {
+        let proj = tempfile::tempdir().unwrap();
+        let h = hub();
+        let provider = |name: &str, master: bool, label: &str| NewRoomProvider {
+            provider: name.into(),
+            master,
+            label_ids: vec![label_id(&h, label)],
+            model: None,
+            effort: None,
+        };
+        let room = h
+            .create_labels_room(
+                proj.path().to_str().unwrap(),
+                &[
+                    provider("claude", true, "Code"),
+                    provider("antigravity", false, "Design"),
+                    provider("codex", false, "Design review"),
+                ],
+            )
+            .unwrap();
+        let ms = h.members(&room.code).unwrap();
+        let id_of = |label: &str| ms.iter().find(|m| m.label == label).unwrap().id;
+        let (claude, agy, codex) = (id_of("Claude"), id_of("Antigravity"), id_of("Codex"));
+        let (bk, ak, ck) = (
+            member_key(&h, claude),
+            member_key(&h, agy),
+            member_key(&h, codex),
+        );
+        // A (Antigravity) -> B (Claude); C (Codex) độc lập.
+        h.create_tasks(
+            &bk,
+            &[
+                spec(Some("a"), "Design", "Khảo sát", None),
+                spec(Some("b"), "Code", "Viết code", Some(vec!["a"])),
+                spec(None, "Design review", "Việc riêng", None),
+            ],
+        )
+        .unwrap();
+        h.dispatch_for_test(&room.code);
+        let turn = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &turn).unwrap();
+        h.read(&ak).unwrap();
+        h.read(&bk).unwrap();
+        h.read(&ck).unwrap();
+        let reply = format!(
+            "DONE khảo sát xong.\n{}\nKết luận: xem docs/khao-sat.md",
+            "chi tiết ".repeat(40)
+        );
+        let msg = h.post_turn_reply(agy, &turn, &reply).unwrap().unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((&reply, Some(msg))), None)
+            .unwrap();
+        let dep_section = |brief: &str| brief[brief.find("- Phụ thuộc #1").unwrap()..].to_string();
+
+        // Tin đã hiện ở "Tin mới": không lặp nội dung.
+        let brief = h.read(&bk).unwrap();
+        assert_eq!(
+            brief.matches("Kết luận: xem docs/khao-sat.md").count(),
+            1,
+            "{brief}"
+        );
+        let dep = dep_section(&brief);
+        assert!(dep.contains(&format!("xem #{msg} ở trên")), "{dep}");
+        assert!(!dep.contains("chi tiết"), "{dep}");
+
+        // Đã đọc rồi: phần phụ thuộc mang cả câu trả lời, không lặp note tự cắt.
+        let brief = h.read(&bk).unwrap();
+        let dep = dep_section(&brief);
+        assert!(dep.contains(&format!("Kết quả (#{msg}): {reply}")), "{dep}");
+        assert_eq!(dep.matches("DONE khảo sát xong").count(), 1, "{dep}");
+        assert!(!dep.contains(" — "), "{dep}");
+
+        // Việc độc lập không nhận gì của A.
+        let brief = h.read(&ck).unwrap();
+        let brief_again = h.read(&ck).unwrap();
+        assert!(
+            brief.contains("Việc riêng") && !brief.contains("- Phụ thuộc"),
+            "{brief}"
+        );
+        assert!(!brief_again.contains("docs/khao-sat.md"), "{brief_again}");
+
+        // Note agent tự viết vẫn in; tin file gửi sau không thay câu trả lời; dài quá thì cắt.
+        h.update_task(&ak, 1, "done", None, Some("nhớ cổng 8080"))
+            .unwrap();
+        std::fs::write(proj.path().join("a.md"), "a").unwrap();
+        h.attach(&ak, "a.md", None).unwrap();
+        h.conn()
+            .execute(
+                "UPDATE messages SET task_id = 1 WHERE body = 'FILE a.md'",
+                [],
+            )
+            .unwrap();
+        h.conn()
+            .execute(
+                "UPDATE messages SET body = ?2 WHERE id = ?1",
+                params![msg, "dài ".repeat(4000)],
+            )
+            .unwrap();
+        h.read(&bk).unwrap();
+        let dep = dep_section(&h.read(&bk).unwrap());
+        assert!(dep.contains(" — nhớ cổng 8080 [Đính kèm: a.md]"), "{dep}");
+        assert!(dep.contains(&format!("Kết quả (#{msg}): dài")), "{dep}");
+        assert!(
+            dep.contains(&format!("hub_history message_id={msg}")),
+            "{dep}"
+        );
+        assert!(text::estimate_tokens(&dep) < 2300, "{}", text::estimate_tokens(&dep));
+    }
+
+    /// Phòng có việc #1 (Design) và #2 (Code) chờ #1; lượt làm #1 đã bắt đầu.
+    fn chained_turn(h: &Hub) -> (String, i64, String, String, TurnStart) {
+        let (code, _claude, ck, agy, ak) = setup_room(h);
+        h.create_tasks(
+            &ck,
+            &[
+                spec(Some("a"), "Design", "Vẽ", None),
+                spec(Some("b"), "Code", "Viết code", Some(vec!["a"])),
+            ],
+        )
+        .unwrap();
+        h.dispatch_for_test(&code);
+        let turn = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &turn).unwrap();
+        h.read(&ak).unwrap();
+        (code, agy, ak, ck, turn)
+    }
+
+    /// Phần phụ thuộc trong gói bối cảnh của việc sau, sau khi các tin mới đã đọc.
+    fn dependency_of(h: &Hub, key: &str) -> String {
+        h.read(key).unwrap();
+        let brief = h.read(key).unwrap();
+        brief[brief.find("- Phụ thuộc #1").unwrap()..].to_string()
+    }
+
+    #[test]
+    fn reply_to_the_user_is_still_the_result_of_the_task() {
+        let h = hub();
+        let (code, agy, ak, ck, turn) = chained_turn(&h);
+        h.post_agent(&ak, "WIP đang vẽ", None).unwrap();
+        let ask = "ASK dùng màu nào?";
+        let ask_id = h.post_turn_reply(agy, &turn, ask).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((ask, ask_id)), None)
+            .unwrap();
+        h.post_user(&code, "@Antigravity Dùng màu xanh.").unwrap();
+        let turn = h.turn_start(agy).unwrap();
+        assert!(turn.woken_by_user);
+        h.begin_task_turn(agy, &turn).unwrap();
+        h.update_task(&ak, 1, "done", None, Some("Bản vẽ màu xanh"))
+            .unwrap();
+        let reply = "DONE bản vẽ cuối ở docs/a.md";
+        let msg = h.post_turn_reply(agy, &turn, reply).unwrap().unwrap();
+        assert_eq!(h.messages(&code, 0).unwrap().last().unwrap().task_id, None);
+        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, Some(msg))), None)
+            .unwrap();
+        let dep = dependency_of(&h, &ck);
+        assert!(dep.contains(&format!("Kết quả (#{msg}): {reply}")), "{dep}");
+    }
+
+    #[test]
+    fn failed_turn_after_done_passes_no_progress_message_as_result() {
+        let h = hub();
+        let (_code, agy, ak, ck, turn) = chained_turn(&h);
+        h.post_agent(&ak, "WIP đang vẽ", None).unwrap();
+        h.update_task(&ak, 1, "done", None, Some("xong bản nháp"))
+            .unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &turn, None, Some("quá giờ"))
+            .unwrap();
+        let dep = dependency_of(&h, &ck);
+        assert!(dep.contains("xong bản nháp"), "{dep}");
+        assert!(!dep.contains("Kết quả"), "{dep}");
+    }
+
+    #[test]
+    fn mark_done_by_user_passes_no_progress_message_as_result() {
+        let h = hub();
+        let (_code, agy, ak, ck, turn) = chained_turn(&h);
+        h.post_agent(&ak, "WIP đang vẽ", None).unwrap();
+        let reply = "DONE bản vẽ cuối ở docs/a.md";
+        let msg = h.post_turn_reply(agy, &turn, reply).unwrap();
+        h.task_action(1, "done").unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, msg)), None)
+            .unwrap();
+        let dep = dependency_of(&h, &ck);
+        assert!(!dep.contains("Kết quả"), "{dep}");
+    }
+
+    #[test]
+    fn skipped_duplicate_reply_is_still_the_result() {
+        let h = hub();
+        let (code, agy, ak, ck, turn) = chained_turn(&h);
+        let reply = "DONE bản vẽ cuối ở docs/a.md";
+        h.post_agent(&ak, reply, None).unwrap();
+        let msg = h.messages(&code, 0).unwrap().last().unwrap().id;
+        h.post_agent(&ak, "WIP dọn file tạm", None).unwrap();
+        let reused = h.post_turn_reply(agy, &turn, reply).unwrap();
+        assert_eq!(reused, Some(msg));
+        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, reused)), None)
+            .unwrap();
+        let dep = dependency_of(&h, &ck);
+        assert!(dep.contains(reply), "{dep}");
+        assert!(!dep.contains("dọn file tạm"), "{dep}");
+    }
+
+    #[test]
+    fn note_survives_when_the_result_is_too_long_to_quote() {
+        let h = hub();
+        let (code, _claude, ck, _agy, ak) = setup_room(&h);
+        let refs = ["a", "b", "c", "d", "e"];
+        let mut specs: Vec<_> = refs
+            .iter()
+            .map(|r| spec(Some(r), "Design", "Vẽ", None))
+            .collect();
+        specs.push(spec(None, "Code", "Viết code", Some(refs.to_vec())));
+        h.create_tasks(&ck, &specs).unwrap();
+        for id in 1..=5 {
+            h.post_agent(&ak, &format!("kết quả {id}"), None).unwrap();
+            let body = format!("tóm tắt {id} {}", "dài ".repeat(4000));
+            let conn = h.conn();
+            let msg: i64 = conn
+                .query_row("SELECT max(id) FROM messages", [], |r| r.get(0))
+                .unwrap();
+            conn.execute(
+                "UPDATE messages SET body = ?2 WHERE id = ?1",
+                params![msg, body],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE tasks SET status = 'done', note = ?2, result_msg_id = ?3 WHERE id = ?1",
+                params![id, format!("tóm tắt {id}"), msg],
+            )
+            .unwrap();
+        }
+        h.dispatch_for_test(&code);
+        h.read(&ck).unwrap();
+        let brief = h.read(&ck).unwrap();
+        // Bốn kết quả đầu được trích; kết quả thứ năm hết chỗ nhưng còn tóm tắt.
+        let last = &brief[brief.find("- Phụ thuộc #5").unwrap()..];
+        assert!(last.contains(" — tóm tắt 5"), "{last}");
+        assert!(!last.contains("dài dài"), "{last}");
+    }
+
+    #[test]
+    fn question_is_not_kept_as_the_result() {
+        let h = hub();
+        let (_code, agy, _ak, ck, turn) = chained_turn(&h);
+        let ask = "ASK dùng màu nào?";
+        let msg = h.post_turn_reply(agy, &turn, ask).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((ask, msg)), None)
+            .unwrap();
+        h.task_action(1, "done").unwrap();
+        let dep = dependency_of(&h, &ck);
+        assert!(!dep.contains("Kết quả"), "{dep}");
+    }
+
+    #[test]
+    fn question_or_blocker_after_explicit_done_is_not_kept_as_the_result() {
+        for reply in [
+            "ASK có triển khai thử không?",
+            "BLOCKED chưa có môi trường thử",
+        ] {
+            let h = hub();
+            let (_code, agy, ak, ck, turn) = chained_turn(&h);
+            h.update_task(&ak, 1, "done", None, Some("Bản vẽ đã xong"))
+                .unwrap();
+            let msg = h.post_turn_reply(agy, &turn, reply).unwrap();
+            assert!(msg.is_some());
+            h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, msg)), None)
+                .unwrap();
+            assert_eq!(task_status(&h, 1), "done");
+            assert_eq!(task_status(&h, 2), "queued");
+            let dep = dependency_of(&h, &ck);
+            assert!(dep.contains("Bản vẽ đã xong"), "{dep}");
+            assert!(!dep.contains("Kết quả"), "{dep}");
+        }
+    }
+
+    #[test]
+    fn dependent_task_waits_for_the_turn_that_marked_its_dependency_done() {
+        let h = hub();
+        let (_code, claude, ck, agy, ak) = setup_room(&h);
+        h.create_tasks(
+            &ck,
+            &[
+                spec(Some("a"), "Design", "Vẽ", None),
+                spec(Some("b"), "Code", "Viết code", Some(vec!["a"])),
+            ],
+        )
+        .unwrap();
+        h.dispatch_for_test(&_code);
+        let turn = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &turn).unwrap();
+        h.read(&ak).unwrap();
+        h.post_agent(&ak, "WIP đang vẽ", None).unwrap();
+        h.update_task(&ak, 1, "done", None, None).unwrap();
+        assert_eq!(task_status(&h, 2), "todo");
+        let plans = h.room_tasks(&_code).unwrap();
+        assert_eq!(plans[0].tasks[1].state, "waiting_dep");
+        assert_eq!(plans[0].tasks[1].waiting_for.as_deref(), Some("Design"));
+
+        // Lượt của người khác chốt giữa chừng cũng không thả việc phụ thuộc.
+        let other = h.turn_start(claude).unwrap();
+        h.settle_task_turn(claude, Instant::now(), false, &other, Some(("ok", None)), None)
+            .unwrap();
+        assert_eq!(task_status(&h, 2), "todo");
+
+        // Câu trả lời cuối bắt đầu bằng "FILE " nhưng không kèm file vẫn là kết quả.
+        let reply = "FILE docs/a.md là bản vẽ cuối";
+        let msg = h.post_turn_reply(agy, &turn, reply).unwrap().unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, Some(msg))), None)
+            .unwrap();
+        assert_eq!(task_status(&h, 2), "queued");
+        h.read(&ck).unwrap();
+        let brief = h.read(&ck).unwrap();
+        assert!(brief.contains(&format!("Kết quả (#{msg}): {reply}")), "{brief}");
+    }
+
+    #[test]
+    fn restart_releases_tasks_held_by_an_unfinished_turn() {
+        let h = hub();
+        let (code, _claude, ck, agy, ak) = setup_room(&h);
+        h.create_tasks(
+            &ck,
+            &[
+                spec(Some("a"), "Design", "Vẽ", None),
+                spec(Some("b"), "Code", "Viết code", Some(vec!["a"])),
+            ],
+        )
+        .unwrap();
+        h.dispatch_for_test(&code);
+        let turn = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &turn).unwrap();
+        h.update_task(&ak, 1, "done", None, None).unwrap();
+        assert_eq!(task_status(&h, 2), "todo");
+
+        // Hub khởi động lại: bảng tạm không còn.
+        h.conn()
+            .execute("DELETE FROM temp.pending_results", [])
+            .unwrap();
+        h.reset_interrupted_tasks().unwrap();
+        assert_eq!(task_status(&h, 2), "queued");
     }
 }

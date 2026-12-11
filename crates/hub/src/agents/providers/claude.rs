@@ -214,6 +214,31 @@ fn claude_result(stdout: &[u8]) -> Option<Value> {
     }
 }
 
+/// Lấy cửa sổ của model chính do sự kiện `init` báo. Nếu thiếu `init`, dùng giá trị
+/// nhỏ nhất đã đo để tránh phiên vượt cửa sổ do lấy nhầm model phụ.
+pub(crate) fn context_window(stdout: &[u8]) -> Option<i64> {
+    let result = claude_result(stdout)?;
+    let usage = result["modelUsage"].as_object()?;
+    let window = |model: &Value| model["contextWindow"].as_i64().filter(|n| *n > 0);
+    if let Some(init) = last_event(stdout, |v| v["type"] == "system" && v["subtype"] == "init")
+        && let Some(model) = init["model"].as_str()
+    {
+        if let Some(n) = usage.get(model).and_then(window) {
+            return Some(n);
+        }
+        let base = model
+            .strip_suffix("[1m]")
+            .or_else(|| model.strip_suffix("[1M]"))
+            .unwrap_or(model);
+        return usage
+            .iter()
+            .filter(|(id, entry)| id.as_str() == base || entry["canonicalModel"].as_str() == Some(base))
+            .filter_map(|(_, entry)| window(entry))
+            .min();
+    }
+    usage.values().filter_map(window).min()
+}
+
 /// Kết quả một lượt: lỗi (nếu có); Claude không trả id phiên mới nên phần thứ hai luôn None.
 pub(crate) fn parse_output(ok: bool, stdout: &[u8], stderr: &[u8]) -> (Option<String>, Option<String>) {
     let v = claude_result(stdout);
@@ -379,6 +404,20 @@ mod tests {
         assert_eq!(session_size_in(Some(&projects), &job, out), Some(SessionSize::Exact(910)));
         // Không có cả transcript lẫn kết quả: không đo được.
         assert_eq!(session_size_in(None, &job, b"rac"), None);
+    }
+
+    #[test]
+    fn context_window_follows_the_primary_model() {
+        let out = br#"{"type":"system","subtype":"init","model":"claude-opus"}
+{"type":"result","modelUsage":{"claude-haiku":{"contextWindow":200000},"claude-opus":{"contextWindow":1000000}}}"#;
+        assert_eq!(context_window(out), Some(1_000_000));
+        let out = String::from_utf8_lossy(out);
+        assert_eq!(context_window(out.lines().last().unwrap().as_bytes()), Some(200_000));
+        let primary_small = out.replace("\"model\":\"claude-opus\"", "\"model\":\"claude-haiku\"");
+        assert_eq!(context_window(primary_small.as_bytes()), Some(200_000));
+        let primary_extended = out.replace("\"model\":\"claude-opus\"", "\"model\":\"claude-opus[1m]\"");
+        assert_eq!(context_window(primary_extended.as_bytes()), Some(1_000_000));
+        assert_eq!(context_window(br#"{"type":"result","result":"ok"}"#), None);
     }
 
     #[test]
