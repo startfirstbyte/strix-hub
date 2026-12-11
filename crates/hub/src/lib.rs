@@ -19,7 +19,7 @@ pub use transport::{api, app, auth, mcp};
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tokio_util::sync::CancellationToken;
 
 use crate::hub::Hub;
@@ -59,6 +59,7 @@ pub fn port() -> u16 {
 /// Chạy Hub cho tới khi `ct` bị huỷ.
 pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Result<()> {
     std::fs::create_dir_all(&data_dir)?;
+    let _data_dir_lock = lock_data_dir(&data_dir)?;
     let token = auth::load_or_create_token(&data_dir)?;
     let conn = db::open(&data_dir.join("strix.db"))?;
     let base = format!("http://127.0.0.1:{port}");
@@ -72,6 +73,19 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
         .with_graceful_shutdown(async move { ct.cancelled_owned().await })
         .await?;
     Ok(())
+}
+
+fn lock_data_dir(data_dir: &std::path::Path) -> Result<std::fs::File> {
+    // Giữ nguyên file để mọi tiến trình luôn khoá cùng một file, kể cả sau khi Hub tắt.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data_dir.join("hub.lock"))?;
+    file.try_lock()
+        .with_context(|| format!("Không khoá được thư mục dữ liệu {}", data_dir.display()))?;
+    Ok(file)
 }
 
 /// Bật dọn dữ liệu cũ, theo dõi git/PR/canvas, và vòng chạy agent do Strix mở.
@@ -179,6 +193,24 @@ mod tests {
         let second = serve(dir.path().to_path_buf(), port, CancellationToken::new()).await;
         assert!(second.is_err());
         assert_eq!(first.members(&room.code).unwrap()[0].status, "working");
+    }
+
+    #[tokio::test]
+    async fn busy_data_dir_preserves_active_turn_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = lock_data_dir(dir.path()).unwrap();
+        let config = agents::turn_mcp_path(&dir.path().join("claude-mcp.json"), 7);
+        std::fs::write(&config, "active").unwrap();
+        let ct = CancellationToken::new();
+        ct.cancel();
+        let err = serve(dir.path().to_owned(), 0, ct).await.unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<std::fs::TryLockError>(),
+            Some(std::fs::TryLockError::WouldBlock)
+        ));
+        assert_eq!(std::fs::read_to_string(config).unwrap(), "active");
+        drop(owner);
+        lock_data_dir(dir.path()).unwrap();
     }
 
     #[test]
