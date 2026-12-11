@@ -8,8 +8,7 @@ use serde_json::Value;
 
 use crate::{
     agents::{
-        AgentEngine, AgentJob, SessionSize, WRITE_TOOLS, command, first_error_line, last_event, member_mcp_path,
-        uuid_v4,
+        AgentEngine, AgentJob, SessionSize, WRITE_TOOLS, command, first_error_line, last_event, uuid_v4,
     },
     permissions::Denial,
     runner,
@@ -39,8 +38,13 @@ fn projects_dir() -> Option<PathBuf> {
 }
 
 /// Lệnh cho một lượt Claude Code.
-pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
-    build_command_in(job, eng, projects_dir().as_deref())
+/// `mcp_config`: đường dẫn cấu hình MCP riêng của lượt, truyền cho `--mcp-config`.
+pub(crate) fn build_command(
+    job: &AgentJob,
+    eng: &AgentEngine,
+    mcp_config: &Path,
+) -> Result<tokio::process::Command> {
+    build_command_in(job, eng, projects_dir().as_deref(), mcp_config)
 }
 
 /// Như `build_command`, nhưng thư mục transcript do người gọi chỉ định (test không đụng HOME thật).
@@ -48,6 +52,7 @@ fn build_command_in(
     job: &AgentJob,
     eng: &AgentEngine,
     projects: Option<&Path>,
+    mcp_config: &Path,
 ) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.claude else {
         bail!("không tìm thấy lệnh claude; cài Claude Code và đăng nhập");
@@ -81,7 +86,7 @@ fn build_command_in(
     cmd.args(["--permission-mode", mode])
         .arg("--strict-mcp-config")
         .arg("--mcp-config")
-        .arg(member_mcp_path(&eng.claude_mcp, job.member_id))
+        .arg(mcp_config)
         // Cần quyền giữa lượt thì hỏi Hub, Hub giữ tới khi người dùng bấm.
         .args(["--permission-prompt-tool", "mcp__strix__hub_permission"]);
     // Claude Code không được bỏ lần hỏi quyền đang chờ người dùng: mặc định nó đẩy lời
@@ -259,10 +264,14 @@ pub fn parse_denials(stdout: &[u8]) -> Vec<Denial> {
 mod tests {
     use super::*;
     use crate::{
-        agents::{Provider, write_member_mcp},
+        agents::{Provider, TempMcpConfig, turn_mcp_path},
         hub::Hub,
     };
     use serde_json::json;
+
+    fn test_mcp() -> &'static Path {
+        Path::new("agent-mcp-test.json")
+    }
 
     fn args_of(cmd: &tokio::process::Command) -> Vec<String> {
         cmd.as_std()
@@ -320,17 +329,17 @@ mod tests {
         std::fs::create_dir_all(&projects).unwrap();
         let eng = engine_in(dir.path());
         // Chưa có phiên: sinh UUID mới cho `--session-id`, không `--resume`.
-        let args = args_of(&build_command_in(&job_in(dir.path(), None), &eng, Some(&projects)).unwrap());
+        let args = args_of(&build_command_in(&job_in(dir.path(), None), &eng, Some(&projects), test_mcp()).unwrap());
         let i = args.iter().position(|a| a == "--session-id").expect("có --session-id");
         assert_eq!(args[i + 1].len(), 36, "{args:?}");
         assert!(!args.iter().any(|a| a == "--resume"), "{args:?}");
         // Có id phiên nhưng chưa có transcript (lượt đầu chưa chạy): vẫn tạo phiên với id đó.
         let id = "22222222-2222-4222-8222-222222222222";
-        let args = args_of(&build_command_in(&job_in(dir.path(), Some(id)), &eng, Some(&projects)).unwrap());
+        let args = args_of(&build_command_in(&job_in(dir.path(), Some(id)), &eng, Some(&projects), test_mcp()).unwrap());
         assert!(args.windows(2).any(|w| w == ["--session-id", id]), "{args:?}");
         assert!(!args.iter().any(|a| a == "--resume"), "{args:?}");
         // Không tìm được thư mục transcript: coi như chưa bắt đầu.
-        let args = args_of(&build_command_in(&job_in(dir.path(), Some(id)), &eng, None).unwrap());
+        let args = args_of(&build_command_in(&job_in(dir.path(), Some(id)), &eng, None, test_mcp()).unwrap());
         assert!(args.windows(2).any(|w| w == ["--session-id", id]), "{args:?}");
     }
 
@@ -343,7 +352,7 @@ mod tests {
         let eng = engine_in(dir.path());
         let job = job_in(dir.path(), Some(id));
         assert!(session_started_in(Some(&projects), &job));
-        let args = args_of(&build_command_in(&job, &eng, Some(&projects)).unwrap());
+        let args = args_of(&build_command_in(&job, &eng, Some(&projects), test_mcp()).unwrap());
         assert!(args.windows(2).any(|w| w == ["--resume", id]), "{args:?}");
         assert!(!args.iter().any(|a| a == "--session-id"), "{args:?}");
         // Transcript của phiên khác không làm phiên này nối lại.
@@ -531,7 +540,8 @@ dòng hỏng
             claude_rules: Vec::new(),
         };
         // Cấu hình riêng: giữ token, thêm header member_key; cấu hình chung không đổi.
-        let path = write_member_mcp(&base, &job).unwrap();
+        let guard = TempMcpConfig::create(&base, turn_mcp_path(&base, 7), &job).unwrap();
+        let path = guard.path().to_path_buf();
         let cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let headers = &cfg["mcpServers"]["strix"]["headers"];
         assert_eq!(headers["Authorization"], "Bearer tok");
@@ -539,7 +549,7 @@ dòng hỏng
         let shared: Value = serde_json::from_slice(&std::fs::read(&base).unwrap()).unwrap();
         assert!(shared["mcpServers"]["strix"]["headers"].get(crate::mcp::MEMBER_HEADER).is_none());
 
-        let cmd = build_command_in(&job, &eng, Some(dir.path())).unwrap();
+        let cmd = build_command_in(&job, &eng, Some(dir.path()), &path).unwrap();
         let args = args_of(&cmd);
         let i = args.iter().position(|a| a == "--mcp-config").unwrap();
         assert_eq!(PathBuf::from(&args[i + 1]), path);
@@ -589,7 +599,7 @@ dòng hỏng
             claude_rules: Vec::new(),
         };
         // Không có quy tắc: chỉ công cụ Strix.
-        let args = args_of(&build_command_in(&job, &eng, Some(dir.path())).unwrap());
+        let args = args_of(&build_command_in(&job, &eng, Some(dir.path()), test_mcp()).unwrap());
         let i = args.iter().position(|a| a == "--allowedTools").unwrap();
         assert_eq!(args[i + 1], "mcp__strix");
         assert_eq!(args.len(), i + 2);
@@ -602,7 +612,7 @@ dòng hỏng
             "Bash(git commit:*)".into(),
             "mcp__strix".into(),
         ];
-        let args = args_of(&build_command_in(&job, &eng, Some(dir.path())).unwrap());
+        let args = args_of(&build_command_in(&job, &eng, Some(dir.path()), test_mcp()).unwrap());
         let i = args.iter().position(|a| a == "--allowedTools").unwrap();
         assert_eq!(
             args[i + 1..],
