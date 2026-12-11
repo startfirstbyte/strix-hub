@@ -1,10 +1,10 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import {
   hub, roleColor, timeOf,
   type Attachment, type Handoff, type Member, type Message, type PermissionDecision, type PermissionRequest, type PlanView,
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
-import { usePoll } from "../../stores/poll";
+import { useHubQuery } from "../../stores/hubQueries";
 import AgentActivity from "./AgentActivity";
 import AgentMessage from "./AgentMessage";
 import TaskBlock from "./TaskBlock";
@@ -365,7 +365,7 @@ export default function Chat(props: {
 }) {
   const { code, permissions: perms } = props;
   const { messages, error: messagesError } = useRoomMessages(code);
-  const tasks = usePoll(useCallback(() => hub.tasks(code), [code]), 2000, !!props.isLabels);
+  const tasks = useHubQuery(["room", code, "tasks"], () => hub.tasks(code), 2000, !!props.isLabels);
   const [text, setText] = useState(() => loadDraft(code));
   const [cursor, setCursor] = useState(0);
   const [suggestIdx, setSuggestIdx] = useState(0);

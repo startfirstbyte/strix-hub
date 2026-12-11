@@ -1,35 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { hub } from "../../lib/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { indexProviders } from "../../lib/providers";
-import { readProviderCache, writeProviderCache } from "./providerCache";
+import { readProviderCache } from "../../stores/providerCache";
+import { fetchProviderCatalog, providerCatalogOptions } from "../../stores/providerCatalog";
 
 export function useProviderCatalog() {
-  const [clis, setClis] = useState(readProviderCache);
-  const [refreshing, setRefreshing] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const request = useRef(0);
+  const client = useQueryClient();
+  const [cachedSuggestions] = useState(readProviderCache);
+  const query = useQuery({ ...providerCatalogOptions, select: indexProviders });
 
-  const refresh = useCallback(async (force = false) => {
-    const sequence = ++request.current;
-    setRefreshing(true);
-    setError(null);
+  async function refresh(force = false) {
     try {
-      const list = await hub.providers(force);
-      if (sequence !== request.current) return;
-      const next = indexProviders(list);
-      setClis(next);
-      writeProviderCache(next);
-    } catch (error) {
-      if (sequence === request.current) setError(String(error));
-    } finally {
-      if (sequence === request.current) setRefreshing(false);
+      await fetchProviderCatalog(client, force);
+    } catch {
+      // The query exposes request errors to the dialog.
     }
-  }, []);
+  }
 
-  useEffect(() => {
-    void refresh();
-    return () => { request.current += 1; };
-  }, [refresh]);
-
-  return { clis, refreshing, error, refresh };
+  return {
+    clis: query.data ?? cachedSuggestions,
+    refreshing: query.isFetching,
+    error: !query.isFetching && query.isError ? String(query.error) : null,
+    refresh,
+  };
 }

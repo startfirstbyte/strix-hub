@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { canvasUrl, hub, type Member } from "../../lib/api";
 import { Icon } from "../../lib/icons";
-import { usePoll } from "../../stores/poll";
+import { useHubQuery } from "../../stores/hubQueries";
 
 type Tool = "select" | "pan" | "comment";
 
@@ -73,7 +73,7 @@ export default function CanvasPanel(props: {
   onClose: () => void;
 }) {
   const { code, folder } = props;
-  const canvas = usePoll(useCallback(() => hub.canvas(code), [code]), 3000);
+  const canvas = useHubQuery(["room", code, "canvas"], () => hub.canvas(code), 3000);
   const [page, setPage] = useState<string | null>(null);
   const [view, setView] = useState<"grid" | "one">("grid");
   const [one, setOne] = useState<string | null>(null);

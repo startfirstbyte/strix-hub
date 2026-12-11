@@ -1,41 +1,23 @@
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { hub, type Message } from "../../lib/api";
 
+const EMPTY_MESSAGES: Message[] = [];
+
 export function useRoomMessages(code: string) {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const { data = EMPTY_MESSAGES, error } = useQuery({
+    queryKey: ["room", code, "messages"],
+    queryFn: async ({ client, queryKey }) => {
+      const previous = client.getQueryData<Message[]>(queryKey) ?? EMPTY_MESSAGES;
+      const after = previous.at(-1)?.id ?? 0;
+      const fresh = await hub.messages(code, after);
+      const byId = new Map(fresh.filter((message) => message.id > after).map((message) => [message.id, message]));
+      if (!byId.size) return previous;
+      const additions = [...byId.values()].sort((a, b) => a.id - b.id);
+      return [...previous, ...additions];
+    },
+    refetchInterval: 2000,
+    refetchIntervalInBackground: true,
+  });
 
-  useEffect(() => {
-    let active = true;
-    let after = 0;
-    let timer = window.setTimeout(poll, 0);
-    setMessages([]);
-    setError(null);
-
-    async function poll() {
-      try {
-        const fresh = await hub.messages(code, after);
-        if (!active) return;
-        const byId = new Map(fresh.filter((message) => message.id > after).map((message) => [message.id, message]));
-        const additions = [...byId.values()].sort((a, b) => a.id - b.id);
-        const last = additions.at(-1);
-        if (last) {
-          after = last.id;
-          setMessages((previous) => [...previous, ...additions]);
-        }
-        setError(null);
-      } catch (error) {
-        if (active) setError(String(error));
-      } finally {
-        if (active) timer = window.setTimeout(poll, 2000);
-      }
-    }
-
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [code]);
-
-  return { messages, error };
+  return { messages: data, error: error === null ? null : String(error) };
 }

@@ -165,7 +165,9 @@ Use `strix --help` to list commands. The [README](../../README.md#run-the-hub-fr
 <a name="11-giao-diện-src"></a>
 ## 11. Frontend (`src/`)
 
-The frontend uses React 19, TypeScript, Vite, `marked`, and bundled Be Vietnam Pro and JetBrains Mono fonts. Snapshot reads use `stores/poll.ts` and apply results from the latest request. Polling skips interval ticks while a snapshot read is pending. Explicit reloads can supersede a pending read and wait for their own request or a newer one to settle before reporting whether a fresh snapshot was applied. Chat uses `useRoomMessages` to read messages after the last accepted ID, with one request per active room feed at a time.
+The frontend uses React 19, TanStack Query, TypeScript, Vite, `marked`, and bundled Be Vietnam Pro and JetBrains Mono fonts. A single QueryClient caches Hub reads in the desktop window. Room data, messages, files, permissions, plans and artboards have separate keys scoped by room code. The provider catalog, roles and labels have shared keys. Connections updates the cached provider entry after checking sign-in status. Queries can reach the local Hub while the device is offline.
+
+Snapshot polling uses `stores/hubQueries.ts`. A post-write reload supersedes older reads for the same key and waits for an accepted result. Chat reads newer messages after the last cached message ID. Opening a room with a cached feed displays its history while fetching new messages. Drafts, form selections and sign-in events remain local to their feature.
 
 - `navigator/Nav.tsx` shows pinned and recent rooms and the project list.
 - `workspace/` contains `Lobby` for creating rooms, `Room` for the room header and layout, and `Chat`, `Canvas`, `Connections`, and `Roles`.

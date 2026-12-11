@@ -1,8 +1,10 @@
 import { Fragment, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { hub, type CliInfo, type LoginEvent, type Provider } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import { fetchProviderCatalog, providerCatalogOptions, rememberProvider } from "../../stores/providerCatalog";
 import { INITIAL_LOGIN, PROVIDER_UI, isRunning, loginReducer, statusText } from "./providerLogin";
 
 interface LoginAttempt {
@@ -33,9 +35,11 @@ function CopyButton({ text, onError }: { text: string; onError?: (message: strin
 }
 
 export default function Connections() {
-  const [clis, setClis] = useState<CliInfo[] | null>(null);
-  const [checkingClis, setCheckingClis] = useState(true);
-  const [clisError, setClisError] = useState<string | null>(null);
+  const client = useQueryClient();
+  const catalog = useQuery(providerCatalogOptions);
+  const { data: clis = null, isFetching: checkingClis } = catalog;
+  const [cliActionError, setCliActionError] = useState<string | null>(null);
+  const clisError = cliActionError ?? (!checkingClis && catalog.error ? String(catalog.error) : null);
   const [activeProvider, setActiveProvider] = useState<Provider | null>(null);
   const [login, dispatch] = useReducer(loginReducer, INITIAL_LOGIN);
   // The provider has just logged in and is waiting for the check-in immediately afterwards (just to show "Signed in" is positive).
@@ -52,41 +56,29 @@ export default function Connections() {
   const cliCheckSeqRef = useRef(0);
 
   const checkClis = useCallback((refresh: boolean) => {
-    const seq = ++cliCheckSeqRef.current;
-    setCheckingClis(true);
-    setClisError(null);
-    hub.providers(refresh)
-      .then((list) => {
-        if (cliCheckSeqRef.current !== seq) return;
-        setClis(list);
-        setClisError(null);
-      })
-      .catch((e) => {
-        if (cliCheckSeqRef.current !== seq) return;
-        setClisError(String(e));
-      })
-      .finally(() => {
-        if (cliCheckSeqRef.current === seq) setCheckingClis(false);
-      });
-  }, []);
+    cliCheckSeqRef.current += 1;
+    setCliActionError(null);
+    void fetchProviderCatalog(client, refresh).catch(() => {
+      // The catalog query exposes refresh errors.
+    });
+  }, [client]);
 
   /** Probe gets a provider after logging in and replaces its element in the list. */
   const refreshOne = useCallback((attempt: LoginAttempt) => {
     const { provider } = attempt;
     const seq = ++cliCheckSeqRef.current;
-    setCheckingClis(false);
+    setCliActionError(null);
     hub.refreshProvider(provider)
       .then((c) => {
         if (cliCheckSeqRef.current !== seq) return;
-        setClis((prev) => (prev ? prev.map((x) => (x.provider === provider ? c : x)) : prev));
-        setClisError(null);
+        rememberProvider(client, c);
       })
       .catch((e) => {
         if (cliCheckSeqRef.current !== seq) return;
-        setClisError(String(e));
+        setCliActionError(String(e));
       })
       .finally(() => setPostLoginCheck((current) => current === attempt ? null : current));
-  }, []);
+  }, [client]);
 
   const launchBrowser = useCallback((url: string) => {
     const attempt = activeAttempt.current;
@@ -97,10 +89,7 @@ export default function Connections() {
     });
   }, []);
 
-  useEffect(() => {
-    checkClis(false);
-    return () => { cliCheckSeqRef.current += 1; };
-  }, [checkClis]);
+  useEffect(() => () => { cliCheckSeqRef.current += 1; }, []);
 
   useEffect(() => {
     let active = true;
@@ -398,7 +387,7 @@ export default function Connections() {
                         {ui.installCommand && (
                           <>
                             <code>{ui.installCommand}</code>
-                            <CopyButton text={ui.installCommand} onError={(message) => setClisError(message)} />
+                            <CopyButton text={ui.installCommand} onError={setCliActionError} />
                           </>
                         )}
                       </span>

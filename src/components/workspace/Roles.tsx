@@ -1,39 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import { hub, roleColor, type LibraryRole, type Role } from "../../lib/api";
-
-async function loadRoleLists() {
-  const [roles, library] = await Promise.all([hub.roles(), hub.roleLibrary().catch(() => [])]);
-  return { roles, library };
-}
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hub, roleColor } from "../../lib/api";
+import { roleListOptions, roleLibraryOptions } from "../../stores/libraryQueries";
 
 /** Roles screen: view and modify the instructions for each role, add new roles. */
 export default function Roles() {
-  const [roles, setRoles] = useState<Role[]>([]);
-  const [library, setLibrary] = useState<LibraryRole[]>([]);
+  const client = useQueryClient();
+  const roleList = useQuery(roleListOptions);
+  const roles = roleList.data ?? [];
+  const { data: library = [] } = useQuery(roleLibraryOptions);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [saved, setSaved] = useState<{ roleId: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const loading = roleList.isPending;
+  const writeRole = useMutation({ mutationFn: (write: () => Promise<void>) => write() });
+  const busy = writeRole.isPending;
+  const error = writeRole.error ?? roleList.error;
   const writing = useRef(false);
   const editorRevision = useRef(0);
-
-  useEffect(() => {
-    let active = true;
-    void loadRoleLists().then(({ roles, library }) => {
-      if (!active) return;
-      setRoles(roles);
-      setLibrary(library);
-      setLoading(false);
-    }, (error) => {
-      if (!active) return;
-      setError(String(error));
-      setLoading(false);
-    });
-    return () => { active = false; };
-  }, []);
 
   useEffect(() => {
     if (!saved) return;
@@ -44,28 +29,22 @@ export default function Roles() {
   const current = roles.find((role) => role.id === selectedId) ?? roles[0];
   const text = current ? drafts[current.id] ?? current.instructions : "";
 
-  async function run(write: () => Promise<void>) {
+  function run(write: () => Promise<void>) {
     if (loading || writing.current) return;
     writing.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await write();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      writing.current = false;
-      setBusy(false);
-    }
+    writeRole.mutate(write, { onSettled: () => { writing.current = false; } });
   }
 
   function save() {
     const instructions = text.trim();
     if (!current || !instructions || instructions === current.instructions) return;
     const roleId = current.id;
-    void run(async () => {
+    run(async () => {
       await hub.updateRole(roleId, instructions);
-      setRoles((roles) => roles.map((role) => role.id === roleId ? { ...role, instructions, edited: true } : role));
+      await client.cancelQueries({ queryKey: roleListOptions.queryKey });
+      client.setQueryData(roleListOptions.queryKey, (list) =>
+        list?.map((role) => role.id === roleId ? { ...role, instructions, edited: true } : role),
+      );
       setDrafts((drafts) => {
         if (drafts[roleId] !== text) return drafts;
         const next = { ...drafts };
@@ -78,11 +57,17 @@ export default function Roles() {
 
   function addRole(create: () => Promise<{ id: number }>) {
     const revision = editorRevision.current;
-    void run(async () => {
+    run(async () => {
       const { id } = await create();
-      const { roles, library } = await loadRoleLists();
-      setRoles(roles);
-      setLibrary(library);
+      // An initial list read may still be in flight when creation succeeds.
+      await Promise.all([
+        client.cancelQueries({ queryKey: roleListOptions.queryKey }),
+        client.cancelQueries({ queryKey: roleLibraryOptions.queryKey }),
+      ]);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: roleListOptions.queryKey }, { throwOnError: true }),
+        client.invalidateQueries({ queryKey: roleLibraryOptions.queryKey }),
+      ]);
       if (editorRevision.current === revision) setSelectedId(id);
     });
   }
@@ -101,7 +86,7 @@ export default function Roles() {
     <section className="page" style={{ maxWidth: 1000 }}>
       <h1 style={{ fontSize: 24, fontWeight: 600 }}>Roles</h1>
       <p className="muted" style={{ margin: 0 }}>Each agent gets its role's instructions in its context pack. Changes reach agents on their next turn.</p>
-      {error && <p className="small err" role="alert">{error}</p>}
+      {error && <p className="small err" role="alert">{String(error)}</p>}
       <div style={{ display: "grid", gridTemplateColumns: "220px minmax(0, 1fr)", gap: 24 }}>
         <div>
           {roles.map((r) => (

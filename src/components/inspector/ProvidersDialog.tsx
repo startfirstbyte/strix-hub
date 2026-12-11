@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { labelListOptions } from "../../stores/libraryQueries";
 import {
   hub,
   type Label,
@@ -53,24 +55,14 @@ export default function ProvidersDialog(props: {
 }) {
   const { room, members, waitingPermissionIds, onClose, changes } = props;
   const { busy, run } = changes;
-  const [allLabels, setAllLabels] = useState<Label[]>([]);
+  const { data: allLabels = [], error: labelsError } = useQuery(labelListOptions);
   const { clis, refreshing, error: catalogError, refresh } = useProviderCatalog();
-  const [error, setError] = useState<string | null>(null);
+  const error = labelsError ?? catalogError;
   const [drafts, setDrafts] = useState<Record<Provider, DraftConfig>>({
     claude: { ...EMPTY_DRAFT },
     antigravity: { ...EMPTY_DRAFT },
     codex: { ...EMPTY_DRAFT },
   });
-
-  useEffect(() => {
-    let active = true;
-    void hub.labels().then((labels) => {
-      if (active) setAllLabels(labels);
-    }, (error) => {
-      if (active) setError(String(error));
-    });
-    return () => { active = false; };
-  }, []);
 
   function updateDraft(provider: Provider, patch: Partial<DraftConfig>) {
     setDrafts((prev) => ({
@@ -88,7 +80,6 @@ export default function ProvidersDialog(props: {
   }
 
   function handleDraftLabelCreated(provider: Provider, label: Label) {
-    setAllLabels((prev) => (prev.some((l) => l.id === label.id) ? prev : [...prev, label]));
     setDrafts((prev) => {
       const cur = prev[provider].labelIds;
       if (cur.includes(label.id)) return prev;
@@ -184,9 +175,6 @@ export default function ProvidersDialog(props: {
                     run(() => hub.updateMemberLabels(m.id, nextIds));
                   }}
                   onLabelCreated={(label) => {
-                    setAllLabels((prev) =>
-                      prev.some((l) => l.id === label.id) ? prev : [...prev, label],
-                    );
                     changes.assignLabel(m.id, label.id);
                   }}
                 />
@@ -326,9 +314,9 @@ export default function ProvidersDialog(props: {
           );
         })}
 
-        {(error ?? catalogError) && (
+        {error && (
           <p className="small err" role="alert" style={{ margin: 0 }}>
-            {error ?? catalogError}
+            {String(error)}
           </p>
         )}
         {changes.error && <p className="small err" role="alert">{changes.error}</p>}

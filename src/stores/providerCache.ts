@@ -1,5 +1,5 @@
-import type { CliInfo, Provider } from "../../lib/api";
-import { indexProviders, PROVIDERS } from "../../lib/providers";
+import type { CliInfo, Provider } from "../lib/api";
+import { indexProviders, PROVIDERS } from "../lib/providers";
 
 const CACHE_KEY = "strix.models.v2";
 

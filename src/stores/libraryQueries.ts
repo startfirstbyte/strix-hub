@@ -1,0 +1,15 @@
+import { queryOptions, type QueryClient } from "@tanstack/react-query";
+import { hub, type Label } from "../lib/api";
+
+export const roleListOptions = queryOptions({ queryKey: ["roles"] as const, queryFn: () => hub.roles() });
+export const roleLibraryOptions = queryOptions({ queryKey: ["roleLibrary"] as const, queryFn: () => hub.roleLibrary() });
+export const labelListOptions = queryOptions({ queryKey: ["labels"] as const, queryFn: () => hub.labels() });
+
+export function rememberLabel(client: QueryClient, label: Label) {
+  const { queryKey } = labelListOptions;
+  void client.cancelQueries({ queryKey, exact: true });
+  client.setQueryData(queryKey, (labels = []) =>
+    labels.some((item) => item.id === label.id) ? labels : [...labels, label],
+  );
+  void client.invalidateQueries({ queryKey, exact: true });
+}
