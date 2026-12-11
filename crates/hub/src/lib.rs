@@ -149,9 +149,8 @@ fn start_background(
     Ok(())
 }
 
-/// Cấu hình MCP còn chứa token mà không ai dùng nữa: xoá khỏi thư mục dữ liệu. Gồm file của
-/// bản cũ (`secretary-mcp.json`, `agent-mcp.json`) và `agent-mcp-*.json` mồ côi của các lượt
-/// Claude bị cắt ngang (Hub tắt giữa lượt), cả tên cũ theo member_id lẫn tên có nonce.
+/// Xoá cấu hình MCP còn chứa token mà không ai dùng nữa: tên cũ cố định hoặc theo member_id,
+/// và tên có nonce của lượt Claude bị cắt ngang (Hub tắt giữa lượt).
 fn remove_old_mcp_configs(data_dir: &std::path::Path) {
     let warn = |path: &std::path::Path, e: std::io::Error| {
         if e.kind() != std::io::ErrorKind::NotFound {
@@ -173,9 +172,7 @@ fn remove_old_mcp_configs(data_dir: &std::path::Path) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("agent-mcp-")
-            && name.ends_with(".json")
+        if name.to_str().is_some_and(agents::is_member_mcp_filename)
             && entry.file_type().is_ok_and(|t| t.is_file())
         {
             let path = entry.path();
@@ -216,24 +213,42 @@ mod tests {
     #[test]
     fn old_mcp_configs_with_tokens_are_removed() {
         let dir = tempfile::tempdir().unwrap();
-        let names = [
+        let generated = [
             "secretary-mcp.json",
             "agent-mcp.json",
-            // Tên cũ theo member_id và tên mới có nonce của lượt bị cắt ngang.
             "agent-mcp-7.json",
-            "agent-mcp-7-0123456789ab.json",
+        ];
+        let keep = [
             "claude-mcp.json",
             "agent-notes.json",
             "agent-mcp-7.txt",
+            "agent-mcp-backup.json",
+            "agent-mcp-7-backup.json",
+            "agent-mcp-backup-0123456789ab.json",
+            "agent-mcp-7-0123456789a.json",
+            "agent-mcp-7-0123456789ag.json",
+            "agent-mcp-7-0123456789ab-extra.json",
         ];
-        for name in names {
+        for name in generated.into_iter().chain(keep) {
             std::fs::write(dir.path().join(name), "token").unwrap();
         }
+        let current = agents::turn_mcp_path(&dir.path().join("claude-mcp.json"), 123);
+        std::fs::write(&current, "token").unwrap();
+        let subdir = dir.path().join("agent-mcp-8.json");
+        std::fs::create_dir(&subdir).unwrap();
         remove_old_mcp_configs(dir.path());
         remove_old_mcp_configs(dir.path());
-        assert_eq!(
-            names.map(|n| dir.path().join(n).exists()),
-            [false, false, false, false, true, true, true]
-        );
+        for name in generated {
+            assert!(!dir.path().join(name).exists(), "{name}");
+        }
+        assert!(!current.exists());
+        for name in keep {
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(name)).unwrap(),
+                "token",
+                "{name}"
+            );
+        }
+        assert!(subdir.is_dir());
     }
 }

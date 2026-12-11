@@ -6,7 +6,7 @@
 //! Chỉ người dùng duyệt, qua API quản lý: agent không có công cụ duyệt.
 //! Thiết kế đầy đủ: `docs/permissions-design.md`.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::hub::{Hub, insert_event, member_by_id, room_id};
 
 mod prompt_waits;
-use prompt_waits::{Expiry, PromptWaiter};
+use prompt_waits::Expiry;
 pub(crate) use prompt_waits::PromptWaits;
 
 /// Yêu cầu quyền chưa duyệt quá chừng này giây thì hết hạn.
@@ -1233,8 +1233,8 @@ enum InTurnFallback {
     /// Đóng thẻ (như lần chờ cuối hết hạn) và báo lỗi cho người dùng.
     Expire { error: String },
     /// Quy tắc có dấu phẩy: chỉ dùng được cho lần chạy đang chờ. Hoàn tác về như chưa quyết
-    /// (thẻ `pending`, quy tắc gốc `rule`, bỏ quy tắc vừa tạo), như khi không có người chờ.
-    Revert { error: String, rule: String },
+    /// (thẻ `pending`, quy tắc gốc, bỏ quy tắc vừa tạo), như khi không có người chờ.
+    Revert { error: String },
 }
 
 struct RequestRow {
@@ -1249,6 +1249,79 @@ struct RequestRow {
     project_id: Option<i64>,
     role_id: Option<i64>,
     role: Option<String>,
+    wake_after: Option<i64>,
+}
+
+/// Khôi phục thẻ và lịch đánh thức trước khi duyệt, trong lúc vẫn giữ khóa kết nối.
+fn restore_pending_decision(conn: &Connection, id: i64, r: &RequestRow) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM permission_rules WHERE created_from_request=?1",
+        [id],
+    )?;
+    tx.execute(
+        "UPDATE permission_requests
+         SET status='pending', rule=?2, decided_note=NULL, decided_at=NULL WHERE id=?1",
+        params![id, r.rule],
+    )?;
+    tx.execute(
+        "UPDATE members SET wake_after=?2 WHERE id=?1 AND wake_after IS NOT ?2",
+        params![r.member_id, r.wake_after],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+impl InTurnFallback {
+    /// Trả lỗi cho người dùng nếu thẻ không còn duyệt được theo cách đã chọn.
+    fn apply(self, conn: &Connection, id: i64, r: &RequestRow) -> Result<()> {
+        match self {
+            Self::Notify { body, reset_once } => {
+                let result = (|| -> Result<()> {
+                    let tx = conn.unchecked_transaction()?;
+                    if reset_once {
+                        tx.execute(
+                            "UPDATE permission_rules SET used=0 WHERE created_from_request=?1 AND scope='once'",
+                            [id],
+                        )?;
+                    }
+                    notify_member(&tx, r.room_id, r.member_id, &body)?;
+                    tx.commit()?;
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    restore_pending_decision(conn, id, r).with_context(|| {
+                        format!("không khôi phục được yêu cầu quyền #{id} sau lỗi báo agent: {e:#}")
+                    })?;
+                    return Err(e);
+                }
+                Ok(())
+            }
+            Self::Expire { error } => {
+                if let Err(e) = conn.execute(
+                    "UPDATE permission_requests SET status='expired', decided_at=unixepoch() WHERE id=?1",
+                    [id],
+                ) {
+                    restore_pending_decision(conn, id, r).with_context(|| {
+                        format!("không khôi phục được yêu cầu quyền #{id} sau lỗi đóng thẻ: {e}")
+                    })?;
+                    return Err(e.into());
+                }
+                if let Err(e) = insert_event(
+                    conn,
+                    r.room_id,
+                    &format!("Yêu cầu quyền #{id} hết hạn: lượt đang chờ đã kết thúc trước khi nhận được quyết định, mà lệnh nhiều dòng chỉ cho phép được trong lượt đó."),
+                ) {
+                    tracing::warn!("không ghi được dòng báo hết hạn yêu cầu quyền #{id}: {e}");
+                }
+                bail!("{error}");
+            }
+            Self::Revert { error } => {
+                restore_pending_decision(conn, id, r)?;
+                bail!("{error}");
+            }
+        }
+    }
 }
 
 /// Phần ghi của `Hub::add_requests`, chạy trên kết nối do nơi gọi giữ: `ask_permission_in_turn`
@@ -1742,15 +1815,13 @@ impl Hub {
         // Chỉ xem người chờ để chọn nhánh; lấy hẳn (`claim`) sau khi commit, nên commit lỗi thì
         // người chờ vẫn còn và thẻ vẫn mở.
         let mut answer: Option<InTurnAnswer> = None;
-        let mut deliver: Option<(PromptWaiter, PromptOutcome)> = None;
-        let mut ended_error: Option<String> = None;
         let member = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
             let r = tx
                 .query_row(
                     "SELECT pr.room_id, pr.member_id, pr.provider, pr.command, pr.rule, pr.dangerous, pr.status,
-                            pr.created_at < unixepoch() - ?2, rm.project_id, m.role_id, ro.name
+                            pr.created_at < unixepoch() - ?2, rm.project_id, m.role_id, ro.name, m.wake_after
                      FROM permission_requests pr JOIN rooms rm ON rm.id = pr.room_id
                      JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
                      WHERE pr.id = ?1",
@@ -1768,6 +1839,7 @@ impl Hub {
                             project_id: r.get(8)?,
                             role_id: r.get(9)?,
                             role: r.get(10)?,
+                            wake_after: r.get(11)?,
                         })
                     },
                 )
@@ -1957,7 +2029,6 @@ impl Hub {
                         // Quy tắc có dấu phẩy chỉ dùng được cho lần chạy đang chờ (xem `check_rule_opts`).
                         Some(bad) => InTurnFallback::Revert {
                             error: format!("quy tắc \"{bad}\" không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)"),
-                            rule: r.rule.clone(),
                         },
                         None => InTurnFallback::Notify { body: grant_body, reset_once: once },
                     };
@@ -2004,76 +2075,30 @@ impl Hub {
             if let Some(a) = answer {
                 #[cfg(test)]
                 tests::before_claim();
-                match self.prompt_waits.claim(id) {
-                    Some(w) => {
-                        // Quyết định đã có chủ: giờ mới báo trong phòng. Ghi lỗi thì chỉ mất
-                        // dòng báo, quyết định đã commit và vẫn tới lượt đang chờ.
-                        if let Err(e) = insert_event(&conn, r.room_id, &a.event) {
-                            tracing::warn!("không ghi được dòng báo quyết định quyền #{id}: {e}");
-                        }
-                        if a.mark_answered {
-                            self.answered_in_turn
-                                .lock()
-                                .expect("answered_in_turn")
-                                .insert(id);
-                        }
-                        deliver = Some((w, a.outcome));
+                let delivered = self.prompt_waits.claim(id).is_some_and(|w| {
+                    #[cfg(test)]
+                    tests::after_claim();
+                    w.send(Some(a.outcome)).is_ok()
+                });
+                if delivered {
+                    if a.mark_answered {
+                        self.answered_in_turn
+                            .lock()
+                            .expect("answered_in_turn")
+                            .insert(id);
                     }
-                    None => {
-                        let tx = conn.unchecked_transaction()?;
-                        match a.fallback {
-                            InTurnFallback::Notify { body, reset_once } => {
-                                if reset_once {
-                                    tx.execute(
-                                        "UPDATE permission_rules SET used=0 WHERE created_from_request=?1 AND scope='once'",
-                                        [id],
-                                    )?;
-                                }
-                                notify_member(&tx, r.room_id, r.member_id, &body)?;
-                            }
-                            InTurnFallback::Expire { error } => {
-                                tx.execute(
-                                    "UPDATE permission_requests SET status='expired', decided_at=unixepoch() WHERE id=?1",
-                                    [id],
-                                )?;
-                                insert_event(
-                                    &tx,
-                                    r.room_id,
-                                    &format!("Yêu cầu quyền #{id} hết hạn: lượt đang chờ đã kết thúc trước khi nhận được quyết định, mà lệnh nhiều dòng chỉ cho phép được trong lượt đó."),
-                                )?;
-                                ended_error = Some(error);
-                            }
-                            InTurnFallback::Revert { error, rule } => {
-                                tx.execute(
-                                    "DELETE FROM permission_rules WHERE created_from_request=?1",
-                                    [id],
-                                )?;
-                                tx.execute(
-                                    "UPDATE permission_requests
-                                     SET status='pending', rule=?2, decided_note=NULL, decided_at=NULL WHERE id=?1",
-                                    params![id, rule],
-                                )?;
-                                ended_error = Some(error);
-                            }
-                        }
-                        tx.commit()?;
+                    // Chỉ báo trong phòng sau khi gửi được quyết định.
+                    if let Err(e) = insert_event(&conn, r.room_id, &a.event) {
+                        tracing::warn!("không ghi được dòng báo quyết định quyền #{id}: {e}");
                     }
+                    return Ok(());
                 }
+                a.fallback.apply(&conn, id, &r)?;
             }
             r.member_id
         };
-        match deliver {
-            Some((w, outcome)) => {
-                let _ = w.send(Some(outcome));
-            }
-            // Hết hạn hoặc hoàn tác: không có tin nào cho agent, không cần đánh thức.
-            None if ended_error.is_some() => {}
-            None => self.wake(&[member]),
-        }
-        match ended_error {
-            Some(e) => Err(anyhow!(e)),
-            None => Ok(()),
-        }
+        self.wake(&[member]);
+        Ok(())
     }
 
     /// Quy tắc "luôn cho phép" còn hiệu lực của dự án.
@@ -3787,6 +3812,7 @@ mod tests {
 
     thread_local! {
         static BEFORE_CLAIM: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+        static AFTER_CLAIM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     }
 
     /// Móc thử: chạy ngay sau commit của `decide_permission`, trước khi lấy người chờ.
@@ -3796,6 +3822,13 @@ mod tests {
                 f();
             }
         });
+    }
+
+    /// Móc thử: chạy khi nơi gửi đã được lấy nhưng chưa gửi quyết định.
+    pub(super) fn after_claim() {
+        if let Some(f) = AFTER_CLAIM.with(|f| f.borrow_mut().take()) {
+            f();
+        }
     }
 
     #[tokio::test]
@@ -3894,6 +3927,75 @@ mod tests {
         assert_eq!(wake_count(&h, a), wakes);
     }
 
+    #[test]
+    fn multiline_receiver_disconnecting_after_claim_expires_the_card() {
+        let (h, _, a, _) = setup();
+        let id = h
+            .add_permission_requests(a, &[bash("echo $(whoami)\nls")])
+            .unwrap()[0];
+        let rx = {
+            let _conn = h.conn();
+            h.prompt_waits.subscribe(id, a)
+        };
+        AFTER_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || drop(rx))));
+        let wakes = wake_count(&h, a);
+
+        let err = h.decide_permission(id, "once", None, None).unwrap_err();
+        assert!(
+            err.to_string().contains("lượt xin quyền này đã kết thúc"),
+            "{err}"
+        );
+        assert_eq!(status_of(&h, id), "expired");
+        assert_eq!(in_turn_events(&h), 0);
+        assert_eq!(wake_count(&h, a), wakes);
+    }
+
+    #[tokio::test]
+    async fn failed_fallback_inbox_write_restores_a_retryable_approval() {
+        let (h, code, a, _) = setup();
+        let h = std::sync::Arc::new(h);
+        let key = key_of(&h, a);
+        let wakes = wake_count(&h, a);
+        let call = ask(&h, &key, "npx tsc --noEmit", 10_000);
+        let id = pending_card(&h, a).await;
+        let rule = h.permission_requests(&code).unwrap()[0].rule.clone();
+        h.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_inbox BEFORE INSERT ON inbox
+                 BEGIN SELECT RAISE(ABORT, 'inbox write failed'); END;",
+            )
+            .unwrap();
+        let hub = h.clone();
+        BEFORE_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || hub.drop_prompt_waits(a))));
+        let result = h.decide_permission(id, "once", Some("Bash(npx tsc --noEmit)"), Some("ok"));
+        BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("inbox write failed"), "{err}");
+        assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
+        let cards = h.permission_requests(&code).unwrap();
+        assert_eq!(cards[0].status, "pending");
+        assert_eq!(cards[0].rule, rule);
+        assert_eq!(cards[0].note, None);
+        assert_eq!(cards[0].decided_at, None);
+        let rules: i64 = h
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM permission_rules WHERE created_from_request=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rules, 0);
+        assert_eq!(wake_count(&h, a), wakes);
+        assert_eq!(in_turn_events(&h), 0);
+
+        h.conn().execute_batch("DROP TRIGGER fail_inbox").unwrap();
+        h.decide_permission(id, "once", None, None).unwrap();
+        assert_eq!(status_of(&h, id), "approved_once");
+        assert_eq!(h.turn_rules(a).unwrap().len(), 1);
+        assert_eq!(wake_count(&h, a), wakes + 1);
+    }
+
     #[tokio::test]
     async fn waiter_vanishing_after_commit_falls_back_to_waking_the_agent() {
         let (h, _code, a, _) = setup();
@@ -3940,6 +4042,17 @@ mod tests {
         // như chưa quyết (thẻ còn mở với quy tắc gốc, không thêm quy tắc), người dùng nhận lỗi.
         let call = ask(&h, &key, "echo a,b", 10_000);
         let id = pending_card(&h, a).await;
+        let other = h
+            .add_permission_requests(a, &[bash("cargo fmt --check")])
+            .unwrap()[0];
+        h.decide_permission(other, "once", None, None).unwrap();
+        let wake_after = || -> Option<i64> {
+            h.conn()
+                .query_row("SELECT wake_after FROM members WHERE id=?1", [a], |r| r.get(0))
+                .unwrap()
+        };
+        let deadline = wake_after();
+        assert!(deadline.is_some());
         let rule_before: String = h
             .conn()
             .query_row("SELECT rule FROM permission_requests WHERE id=?1", [id], |r| r.get(0))
@@ -3958,7 +4071,8 @@ mod tests {
             .unwrap();
         assert_eq!(rule_after, rule_before);
         assert_eq!(h.turn_rules(a).unwrap().len(), rules_before, "không còn quy tắc vừa tạo");
-        assert_eq!(wake_count(&h, a), wakes + 2);
+        assert_eq!(wake_count(&h, a), wakes + 3);
+        assert_eq!(wake_after(), deadline);
         assert_eq!(in_turn_events(&h), 0);
     }
 
