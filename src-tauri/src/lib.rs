@@ -7,8 +7,7 @@
 //! Hub's CSP `sandbox`, so that the HTML written by the agent does not run in common origin with the app.
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
     time::Duration,
 };
 
@@ -22,6 +21,7 @@ use tauri::{
 use tokio_util::sync::CancellationToken;
 
 mod local_file;
+mod login_sessions;
 
 /// Hub call information: port and token.
 struct HubConn {
@@ -143,121 +143,54 @@ async fn read_local_file(path: String) -> Result<local_file::LocalFile, String> 
         .map_err(|e| e.to_string())?
 }
 
-static LOGIN_SESSIONS: OnceLock<Mutex<HashMap<String, Arc<strix::login::LoginSession>>>> =
-    OnceLock::new();
+static LOGIN_SESSIONS: LazyLock<login_sessions::LoginSessions<Arc<strix::login::LoginSession>>> =
+    LazyLock::new(login_sessions::LoginSessions::new);
 
-fn login_sessions() -> &'static Mutex<HashMap<String, Arc<strix::login::LoginSession>>> {
-    LOGIN_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Each provider's log-in version is running (taking the status mark, not yet in the table).
-/// `cancel_login` or once a new Sign in deleted this folder; booted and no more
-/// `session`, that's right, the new session is cancelled.
-static LOGIN_PENDING: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
-
-fn login_pending() -> &'static Mutex<HashMap<String, u64>> {
-    LOGIN_PENDING.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Remove the `id` version of `key` from the table if that is the case.
-/// drop the call to cancel the call when it's off, avoid deadlock because
-/// The callback event also carries this table.
-fn take_login_if(key: &str, id: u64) -> Option<Arc<strix::login::LoginSession>> {
-    let mut map = login_sessions().lock().ok()?;
-    if map.get(key).is_some_and(|s| s.id() == id) {
-        map.remove(key)
-    } else {
-        None
-    }
-}
-
-/// The user clicks Sign in / Reconnect on the Connections screen: run the provider's CLI
-/// through the ConPTY/pseudo-terminal right in the app and play the `login-event` event.
-/// `session` due to the birth interface to match the events arriving before this order returns.
-/// Never call `strix::login::start_login` or `cancel()` when you're holding the keypad.
+/// Start the provider CLI. The UI supplies `session` to identify its events.
 #[tauri::command]
 async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> Result<(), String> {
     let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
-    let key = prov.app().to_string();
-
-    // Delete the previous version of this provider: remove from the in-key table,
-    // delete outside the key (cancel synchronized Done output → callback re-key table).
-    let prev = login_sessions().lock().ok().and_then(|mut m| m.remove(&key));
-    if let Some(prev) = prev {
+    let key = prov.app();
+    // Keep backend attempt identity independent of the session number supplied by the UI.
+    let attempt = Arc::new(());
+    if let Some(prev) = LOGIN_SESSIONS.begin(key, Arc::clone(&attempt)) {
+        // Cancellation can call the Done callback synchronously.
         prev.cancel();
     }
 
-    if let Ok(mut p) = login_pending().lock() {
-        p.insert(key.clone(), session);
-    }
-    let app_handle = app.clone();
-    let cb_key = key.clone();
-    // `start_login` can block for a few seconds (mark `claude auth status` before running CLI).
+    let callback_attempt = Arc::clone(&attempt);
     let started = tauri::async_runtime::spawn_blocking(move || {
         strix::login::start_login(prov, session, move |ev| {
-            let done = matches!(ev, strix::login::LoginEvent::Done { .. });
-            let _ = app_handle.emit("login-event", &ev);
-            if done {
-                // Just undo this session; release the key.
-                drop(take_login_if(&cb_key, session));
+            if matches!(ev, strix::login::LoginEvent::Done { .. }) {
+                drop(LOGIN_SESSIONS.finish(key, &callback_attempt));
             }
+            let _ = app.emit("login-event", &ev);
         })
     })
-    .await;
-    // Users can click Cancel or Sign in again during boot time: cancel this session.
-    let still_wanted = login_pending()
-        .lock()
-        .map(|mut p| {
-            let wanted = p.get(&key) == Some(&session);
-            if wanted {
-                p.remove(&key);
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|result| result.map_err(|e| format!("{e:#}")));
+    match started {
+        Ok(login) => {
+            if let Err(stale) = LOGIN_SESSIONS.install(key, &attempt, Arc::new(login)) {
+                stale.cancel();
             }
-            wanted
-        })
-        .unwrap_or(true);
-    let login = Arc::new(
-        started
-            .map_err(|e| format!("{e}"))?
-            .map_err(|e| format!("{e:#}"))?,
-    );
-    if !still_wanted {
-        login.cancel();
-        return Ok(());
+            Ok(())
+        }
+        Err(error) => {
+            drop(LOGIN_SESSIONS.finish(key, &attempt));
+            Err(error)
+        }
     }
-
-    // Two overlapping sign-ins can leave another session in the table: extra-key deletion.
-    let replaced = login_sessions()
-        .lock()
-        .ok()
-        .and_then(|mut map| map.insert(key.clone(), login));
-    if let Some(prev) = replaced {
-        prev.cancel();
-    }
-    // Done may have been running before the insert: then the callback sees nothing to remove.
-    let finished = login_sessions()
-        .lock()
-        .ok()
-        .and_then(|m| m.get(&key).map(|s| s.id() == session && s.is_finished()))
-        .unwrap_or(false);
-    if finished {
-        drop(take_login_if(&key, session));
-    }
-    Ok(())
 }
 
 /// Send the user input key/data to the PTY login session running.
 #[tauri::command]
 async fn send_login_input(provider: String, input: String) -> Result<(), String> {
     let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
-    let key = prov.app().to_string();
-    let session = {
-        let map = login_sessions()
-            .lock()
-            .map_err(|_| "không khoá được phiên đăng nhập".to_string())?;
-        map.get(&key)
-            .cloned()
-            .ok_or_else(|| "không có phiên đăng nhập nào đang chạy".to_string())?
-    };
+    let session = LOGIN_SESSIONS
+        .active(prov.app())
+        .ok_or_else(|| "không có phiên đăng nhập nào đang chạy".to_string())?;
     session.send_input(&input).map_err(|e| format!("{e:#}"))
 }
 
@@ -265,13 +198,7 @@ async fn send_login_input(provider: String, input: String) -> Result<(), String>
 #[tauri::command]
 async fn cancel_login(provider: String) -> Result<(), String> {
     let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
-    let key = prov.app().to_string();
-    // The version is still running: delete the waiting list so that `start_login` can delete it when it's done.
-    if let Ok(mut p) = login_pending().lock() {
-        p.remove(&key);
-    }
-    let prev = login_sessions().lock().ok().and_then(|mut m| m.remove(&key));
-    if let Some(session) = prev {
+    if let Some(session) = LOGIN_SESSIONS.cancel(prov.app()) {
         session.cancel();
     }
     Ok(())
@@ -423,13 +350,8 @@ pub fn run() {
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
             stop.cancel();
-            // Pull the session out of the table and release it
-            // (Drop → cancel → callback table key) to avoid deadlock.
-            let sessions: Vec<_> = login_sessions()
-                .lock()
-                .map(|mut m| m.drain().map(|(_, v)| v).collect())
-                .unwrap_or_default();
-            for session in sessions {
+            // Clear pending attempts and release the lock before canceling their PTYs.
+            for session in LOGIN_SESSIONS.drain() {
                 session.cancel();
             }
         }

@@ -219,6 +219,11 @@ async fn permission_requests_flow_through_api() {
     let env = api(&base, "GET", &format!("/rooms/{code}/env"), json!(null)).await;
     assert_eq!(env["pending_permissions"], 1);
     assert_eq!(env["project_id"].as_i64(), Some(project_id));
+    let rooms = api(&base, "GET", "/rooms", json!(null)).await;
+    assert_eq!(rooms[0]["code"], code);
+    assert_eq!(rooms[0]["pending_permissions"], 1);
+    let detail = api(&base, "GET", &format!("/rooms/{code}"), json!(null)).await;
+    assert_eq!(detail["room"], rooms[0]);
 
     // Allow once: change the status, no "always" rule
     api(
@@ -236,6 +241,8 @@ async fn permission_requests_flow_through_api() {
     )
     .await;
     assert_eq!(list[0]["status"], "approved_once");
+    let rooms = api(&base, "GET", "/rooms", json!(null)).await;
+    assert_eq!(rooms[0]["pending_permissions"], 0);
     let rules = api(
         &base,
         "GET",

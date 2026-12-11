@@ -16,6 +16,7 @@ Start with the [domain map](../domain/index.md) for behavior and the [repository
 
 ## Change the Repository and Update Documentation
 
+- Apply the [Rust clean code rules](rust-clean-code.md) when implementing or reviewing Rust changes.
 - Write repository documentation, source comments, and desktop UI strings in English. Match terms to existing UI labels, API names, and code symbols. Preserve the language and behavior of runtime strings and test data unless the requested change includes them.
 - For a persistent schema change, update `db/schema.sql`, add a numbered migration under `db/migrations/`, and extend `prepare` and `SCHEMA_VERSION` in `crates/hub/src/storage/db.rs`. Verify fresh databases and upgrades from existing versions.
 - When behavior changes, update the [design decisions](../design/decisions.md). When module boundaries or runtime flows change, update the [technical specification](../architecture/technical-spec.md). Follow the [OKF maintenance guidance](../index.md#maintaining-the-documentation) when editing the bundle.

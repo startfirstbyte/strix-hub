@@ -7,7 +7,7 @@
 //! See current rules in `docs/domain/permissions.md` and original design in `docs/archive/permissions-design.md`.
 
 use anyhow::{Context, Result, anyhow, bail};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -1171,11 +1171,18 @@ pub(crate) fn one_line(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Number of permit requests pending approval (not yet expired) of the room.
+// Shared by the standalone count and the room summary projection.
+pub(crate) const PENDING_REQUEST_FILTER: &str =
+    "status = 'pending' AND created_at >= unixepoch() - :request_ttl";
+
+/// Number of unexpired permission requests awaiting approval in the room.
 pub(crate) fn pending_count(conn: &Connection, room_id: i64) -> Result<i64> {
+    let sql = format!(
+        "SELECT count(*) FROM permission_requests WHERE room_id = :room_id AND {PENDING_REQUEST_FILTER}"
+    );
     Ok(conn.query_row(
-        "SELECT count(*) FROM permission_requests WHERE room_id=?1 AND status='pending' AND created_at >= unixepoch() - ?2",
-        params![room_id, REQUEST_TTL_SECS],
+        &sql,
+        named_params! {":room_id": room_id, ":request_ttl": REQUEST_TTL_SECS},
         |r| r.get(0),
     )?)
 }

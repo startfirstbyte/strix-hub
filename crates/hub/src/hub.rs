@@ -11,11 +11,14 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use rand::Rng;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use crate::text;
+use crate::{
+    permissions::{PENDING_REQUEST_FILTER, REQUEST_TTL_SECS},
+    text,
+};
 
 /// Reject messages above this estimated token limit.
 pub const MAX_MESSAGE_TOKENS: usize = 1500;
@@ -164,6 +167,34 @@ pub struct RoomInfo {
     pub pinned: bool,
 }
 
+impl RoomInfo {
+    fn select_sql() -> String {
+        format!(
+            "SELECT r.id, r.code, r.name, r.goal, r.mode, r.flow,
+                    p.name, p.folder, r.project_id, r.pinned,
+                    (SELECT count(*) FROM permission_requests
+                     WHERE room_id = r.id AND {PENDING_REQUEST_FILTER})
+             FROM rooms r LEFT JOIN projects p ON p.id = r.project_id"
+        )
+    }
+
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            code: row.get(1)?,
+            name: row.get(2)?,
+            goal: row.get(3)?,
+            mode: row.get(4)?,
+            flow: row.get(5)?,
+            project: row.get(6)?,
+            folder: row.get(7)?,
+            project_id: row.get(8)?,
+            pinned: row.get(9)?,
+            pending_permissions: row.get(10)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct MessageView {
     pub id: i64,
@@ -299,46 +330,35 @@ impl Hub {
     }
 
     pub fn room_info(&self, code: &str) -> Result<RoomInfo> {
-        let conn = self.conn();
-        let (id, name, goal, mode, flow, project, folder, project_id, pinned) = conn
+        let sql = RoomInfo::select_sql() + " WHERE r.code = :code";
+        self.conn()
             .query_row(
-                "SELECT r.id, r.name, r.goal, r.mode, r.flow, p.name, p.folder, r.project_id, r.pinned FROM rooms r LEFT JOIN projects p ON p.id = r.project_id WHERE r.code = ?1",
-                [code],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<i64>>(7)?, r.get::<_, bool>(8)?)),
+                &sql,
+                named_params! {":code": code, ":request_ttl": REQUEST_TTL_SECS},
+                RoomInfo::from_row,
             )
             .optional()?
-            .ok_or_else(|| anyhow!("không có phòng {code}"))?;
-        let pending_permissions = crate::permissions::pending_count(&conn, id)?;
-        Ok(RoomInfo {
-            id,
-            code: code.to_string(),
-            name,
-            goal,
-            mode,
-            flow,
-            project,
-            project_id,
-            folder,
-            pending_permissions,
-            pinned,
-        })
+            .ok_or_else(|| anyhow!("không có phòng {code}"))
     }
 
-    /// The rooms are open: first the drill room, then the latest activity.
-    /// (the last message in the room, or the user's creation/response).
+    /// List open rooms, with pinned rooms first and each group ordered by recency.
     pub fn list_rooms(&self) -> Result<Vec<RoomInfo>> {
-        let codes: Vec<String> = {
-            let conn = self.conn();
-            let mut stmt = conn.prepare(
-                "SELECT code FROM rooms r WHERE status='open' ORDER BY pinned DESC,
-                   MAX(COALESCE(last_opened_at, created_at),
-                       COALESCE((SELECT created_at FROM messages WHERE room_id = r.id ORDER BY id DESC LIMIT 1), 0)) DESC,
-                   id DESC",
-            )?;
-            stmt.query_map([], |r| r.get(0))?
-                .collect::<Result<_, _>>()?
-        };
-        codes.iter().map(|c| self.room_info(c)).collect()
+        let sql = RoomInfo::select_sql()
+            + " WHERE r.status = 'open'
+                ORDER BY r.pinned DESC,
+                    MAX(COALESCE(r.last_opened_at, r.created_at),
+                        COALESCE((SELECT created_at FROM messages
+                                  WHERE room_id = r.id ORDER BY id DESC LIMIT 1), 0)) DESC,
+                    r.id DESC";
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&sql)?;
+        let rooms = stmt
+            .query_map(
+                named_params! {":request_ttl": REQUEST_TTL_SECS},
+                RoomInfo::from_row,
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rooms)
     }
 
     /// It's the user-only API, the agent doesn't have this tool.
@@ -3482,6 +3502,48 @@ mod tests {
         assert!(h.set_pinned(&c, true).is_err());
         assert!(h.set_pinned("zzzz", true).is_err());
         assert_eq!(names(), "ab");
+        assert_eq!(h.room_info(&c).unwrap().code, c);
+        assert!(h.room_info("zzzz").is_err());
+    }
+
+    #[test]
+    fn room_summaries_count_only_current_pending_requests() {
+        let h = hub();
+        let room = h
+            .create_room("Project room", "Review", Some("C:/code/demo-api"), "review")
+            .unwrap();
+        let other = h
+            .create_room("Standalone room", "", None, "review")
+            .unwrap();
+        let (member, _) = h.add_test_member(&room.code, "claude_code", None).unwrap();
+        {
+            let conn = h.conn();
+            for (status, age) in [
+                ("pending", REQUEST_TTL_SECS - 60),
+                ("pending", REQUEST_TTL_SECS + 60),
+                ("denied", 0),
+            ] {
+                conn.execute(
+                    "INSERT INTO permission_requests (room_id, member_id, provider, status, created_at)
+                     VALUES (?1, ?2, 'claude_code', ?3, unixepoch() - ?4)",
+                    params![room.id, member, status, age],
+                )
+                .unwrap();
+            }
+        }
+
+        let rooms = h.list_rooms().unwrap();
+        let listed = rooms.iter().find(|item| item.id == room.id).unwrap();
+        let standalone = rooms.iter().find(|item| item.id == other.id).unwrap();
+        let detail = h.room_info(&room.code).unwrap();
+        assert_eq!(listed.pending_permissions, 1);
+        assert_eq!(detail.pending_permissions, 1);
+        assert_eq!(h.pending_permission_count(room.id).unwrap(), 1);
+        assert_eq!(listed.project_id, room.project_id);
+        assert_eq!(listed.folder, room.folder);
+        assert_eq!(standalone.pending_permissions, 0);
+        assert_eq!(standalone.project_id, None);
+        assert_eq!(standalone.folder, None);
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 ## 2026-12-11
 
+- Document how the desktop app cancels pending sign-in attempts and how the Hub reads room summaries in one SQLite statement. [Sign-in decisions](design/decisions.md#cli-sign-in) · [Data](architecture/technical-spec.md#3-data).
+- Add the [Rust clean code playbook](playbooks/rust-clean-code.md) to the shared agent guidance.
 - Translate the documentation and repository guidance into English. Align domain terminology with the UI, API, and source.
 - Use identical [agent startup files](../AGENTS.md) and keep shared and CLI-specific rules in the [agent guide](playbooks/agent-guidance.md).
 - Group documentation by [architecture](architecture/index.md), [domain](domain/index.md), [design](design/index.md), [playbook](playbooks/index.md), and [archive](archive/index.md).
