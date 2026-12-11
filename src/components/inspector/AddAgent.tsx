@@ -1,69 +1,43 @@
 import { useEffect, useState } from "react";
-import { hub, isMasterRole, type CliInfo, type Provider, type Role, type RoomInfo } from "../../lib/api";
+import { hub, isMasterRole, type Provider, type Role, type RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import { PROVIDERS } from "../../lib/providers";
 import ModelEffortControls from "./ModelEffortControls";
-
-const MODELS_KEY = "strix.models.v2";
-
-/** List of temporarily saved models in the machine; refresh button reads from CLI. */
-function cachedModels(): Record<Provider, CliInfo | undefined> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(MODELS_KEY) ?? "{}") as Partial<Record<Provider, CliInfo>>;
-    return { claude: raw?.claude, codex: raw?.codex, antigravity: raw?.antigravity };
-  } catch {
-    return { claude: undefined, codex: undefined, antigravity: undefined };
-  }
-}
+import { useProviderCatalog } from "./useProviderCatalog";
 
 /** Popup Add agent: supplier, role, model, effort. */
 export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: RoomInfo; hasMaster: boolean; onClose: () => void; onAdded: () => void }) {
   const [provider, setProvider] = useState<Provider>("claude");
   const [roles, setRoles] = useState<Role[]>([]);
   const [role, setRole] = useState("");
-  const [clis, setClis] = useState<Record<Provider, CliInfo | undefined>>(cachedModels());
+  const { clis, refreshing, error: catalogError, refresh } = useProviderCatalog();
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("high");
   const [busy, setBusy] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function refresh(force = false) {
-    setRefreshing(true);
-    try {
-      const list = await hub.providers(force);
-      const next: Record<Provider, CliInfo | undefined> = {
-        claude: list.find((c) => c.provider === "claude"),
-        codex: list.find((c) => c.provider === "codex"),
-        antigravity: list.find((c) => c.provider === "antigravity"),
-      };
-      setClis(next);
-      try { localStorage.setItem(MODELS_KEY, JSON.stringify(next)); } catch { /* I'm going to leave. */ }
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setRefreshing(false);
-    }
-  }
-
   useEffect(() => {
-    hub.roles().then((rs) => {
-      setRoles(rs);
-      // The room that doesn't have a master, then select the master, then select the coder.
-      const first = (hasMaster ? undefined : rs.find(isMasterRole)) ?? rs.find((r) => r.name === "Coder") ?? rs.find((r) => !isMasterRole(r));
+    let active = true;
+    void hub.roles().then((roles) => {
+      if (!active) return;
+      setRoles(roles);
+      const first = (hasMaster ? undefined : roles.find(isMasterRole))
+        ?? roles.find((role) => role.name === "Coder")
+        ?? roles.find((role) => !isMasterRole(role));
       setRole(first?.name ?? "");
-    }).catch((e) => setError(String(e)));
-    void refresh();
-  }, []);
+    }, (error) => {
+      if (active) setError(String(error));
+    });
+    return () => { active = false; };
+  }, [hasMaster]);
 
   const cli = clis[provider];
-  const models = cli?.models ?? [];
+  const firstModel = cli?.models[0] ?? "";
   useEffect(() => {
-    const first = models[0] ?? "";
-    setModel(provider === "codex" && first === "default" ? "" : first);
-    // The model that carried the effort level in the name (agy: `...-high`) did not send its own effort.
-    setEffort(/-(low|medium|high|xhigh|max)$/.test(first) ? "" : "high");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [provider, cli?.models?.join(",")]);
+    setModel(provider === "codex" && firstModel === "default" ? "" : firstModel);
+    // Model names with an effort suffix already carry the effort setting.
+    setEffort(/-(low|medium|high|xhigh|max)$/.test(firstModel) ? "" : "high");
+  }, [provider, firstModel]);
 
   async function add() {
     setBusy(true);
@@ -116,9 +90,9 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
             setEffort(e ?? "");
           }}
         />
-        {missing && <p className="small err" style={{ margin: 0 }}>{provider === "codex" ? "Codex CLI is not installed on this computer." : provider === "claude" ? "Claude Code is not installed on this computer." : "Antigravity CLI (agy) is not installed on this computer."}</p>}
+        {missing && <p className="small err" style={{ margin: 0 }}>{PROVIDERS.find(({ id }) => id === provider)?.missingMessage}</p>}
         {!room.folder && <p className="small err" style={{ margin: 0 }}>This room has no project folder, so agents can't work here.</p>}
-        {error && <p className="small err" style={{ margin: 0 }}>{error}</p>}
+        {(error ?? catalogError) && <p className="small err" style={{ margin: 0 }}>{error ?? catalogError}</p>}
         <div className="row">
           <span className="grow" />
           <button className="pri" disabled={busy || !!missing || !room.folder || !role} onClick={() => void add()}>Add</button>

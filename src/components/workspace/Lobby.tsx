@@ -10,41 +10,10 @@ import {
   type RoomInfo,
 } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import { indexProviders, PROVIDERS } from "../../lib/providers";
 import LabelPicker from "./LabelPicker";
 
 const RECENT_KEY = "strix.recentFolders";
-
-interface ProviderMeta {
-  id: Provider;
-  title: string;
-  subtitle: string;
-  dotClass: string;
-  missingMessage: string;
-}
-
-const PROVIDERS: ProviderMeta[] = [
-  {
-    id: "claude",
-    title: "Claude",
-    subtitle: "Claude Code",
-    dotClass: "c-claude",
-    missingMessage: "Claude Code is not installed on this computer.",
-  },
-  {
-    id: "antigravity",
-    title: "Antigravity",
-    subtitle: "agy",
-    dotClass: "c-agy",
-    missingMessage: "Antigravity CLI (agy) is not installed on this computer.",
-  },
-  {
-    id: "codex",
-    subtitle: "Codex CLI",
-    title: "Codex",
-    dotClass: "c-codex",
-    missingMessage: "Codex CLI is not installed on this computer.",
-  },
-];
 
 interface ProviderState {
   provider: Provider;
@@ -124,10 +93,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
 
   const [defaults, setDefaults] = useState<RoomDefaults | null>(null);
   const [allLabels, setAllLabels] = useState<Label[]>([]);
-  const [clis, setClis] = useState<Record<Provider, CliInfo | undefined>>({
-    claude: undefined,
-    codex: undefined, antigravity: undefined,
-  });
+  const [clis, setClis] = useState(() => indexProviders([]));
   const [providers, setProviders] = useState<ProviderState[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -152,11 +118,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
         hub.providers(),
       ]);
       if (!aliveRef.current) return;
-      const cliMap: Record<Provider, CliInfo | undefined> = {
-        claude: cliList.find((c) => c.provider === "claude"),
-        codex: cliList.find((c) => c.provider === "codex"),
-        antigravity: cliList.find((c) => c.provider === "antigravity"),
-      };
+      const cliMap = indexProviders(cliList);
       setDefaults(defs);
       setAllLabels(labs);
       setClis(cliMap);
