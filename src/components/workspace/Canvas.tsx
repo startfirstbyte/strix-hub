@@ -66,14 +66,14 @@ export default function CanvasPanel(props: {
   code: string;
   version: number;
   full: boolean;
+  folder: string | null;
   isLabels?: boolean;
   members?: Member[];
   onExpand: () => void;
   onClose: () => void;
 }) {
-  const { code } = props;
+  const { code, folder } = props;
   const canvas = usePoll(useCallback(() => hub.canvas(code), [code]), 3000);
-  const room = usePoll(useCallback(() => hub.room(code), [code]), 30000);
   const [page, setPage] = useState<string | null>(null);
   const [view, setView] = useState<"grid" | "one">("grid");
   const [one, setOne] = useState<string | null>(null);
@@ -311,7 +311,6 @@ export default function CanvasPanel(props: {
     });
   }
 
-  const folder = room.data?.room.folder;
   // Artboard running Run button: the one being selected (click Select, or select in One mode), default head.
   const target = current?.boards.find((x) => x.file === one) ?? current?.boards[0];
   const scale = vp.s;
