@@ -57,7 +57,7 @@ Where should the change apply?
         "http://127.0.0.1:7777",
     ));
     let room = hub
-        .create_room("", "việc", Some(proj.path().to_str().unwrap()), "review")
+        .create_room("", "Work", Some(proj.path().to_str().unwrap()), "review")
         .unwrap();
     hub.launch_agent(&room.code, Provider::Claude, "Master", None, None)
         .unwrap();

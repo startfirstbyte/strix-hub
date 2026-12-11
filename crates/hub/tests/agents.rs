@@ -24,7 +24,7 @@ async fn wait_for(mut f: impl FnMut() -> bool) {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("hết thời gian chờ");
+    panic!("Timed out");
 }
 
 #[tokio::test]
@@ -56,7 +56,7 @@ async fn launched_agents_run_when_woken() {
     let room = hub
         .create_room(
             "",
-            "tách payments",
+            "split payments",
             Some(proj.path().to_str().unwrap()),
             "review",
         )
@@ -107,8 +107,7 @@ async fn launched_agents_run_when_woken() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!log.exists());
 
-    hub.post_user(&room.code, "@Coder @Designer bắt đầu")
-        .unwrap();
+    hub.post_user(&room.code, "@Coder @Designer begin").unwrap();
     wait_for(|| log.exists() && alog.exists()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -125,7 +124,7 @@ async fn launched_agents_run_when_woken() {
         seen.contains("--permission-mode acceptEdits --strict-mcp-config"),
         "{seen}"
     );
-    assert!(seen.contains("Bạn là Coder"), "{seen}");
+    assert!(seen.contains("You are Coder in Strix room"), "{seen}");
 
     let aseen = std::fs::read_to_string(&alog).unwrap();
     for want in [
@@ -134,9 +133,9 @@ async fn launched_agents_run_when_woken() {
         "--print-timeout\n30s",
         "--model\npro",
         "--effort\nlow",
-        "Bạn là Designer",
+        "You are Designer in Strix room",
     ] {
-        assert!(aseen.contains(want), "thiếu {want:?} trong {aseen}");
+        assert!(aseen.contains(want), "Missing {want:?} in {aseen}");
     }
     assert!(!aseen.contains("--dangerously-skip-permissions"), "{aseen}");
 
@@ -156,15 +155,18 @@ async fn launched_agents_run_when_woken() {
         assert!(
             msgs.iter()
                 .any(|m| m.kind == "chat" && m.role.as_deref() == Some(role) && m.body == "ok"),
-            "thiếu câu trả lời của {role}"
+            "Missing {role}'s reply"
         );
     }
     std::fs::remove_file(&log).unwrap();
     tokio::time::sleep(Duration::from_millis(2500)).await;
-    assert!(!log.exists(), "không có tin mới thì không chạy lại");
+    assert!(
+        !log.exists(),
+        "An agent must wait for a new message before running again"
+    );
 
     // Antigravity's follow-up resumes the session.
-    hub.post_user(&room.code, "@Designer thêm màn Success")
+    hub.post_user(&room.code, "@Designer add the success screen")
         .unwrap();
     wait_for(|| {
         std::fs::read_to_string(&alog)
@@ -175,7 +177,8 @@ async fn launched_agents_run_when_woken() {
 
     // Stop the run.
     hub.remove_member(coder).unwrap();
-    hub.post_user(&room.code, "@Coder còn đó không").unwrap();
+    hub.post_user(&room.code, "@Coder are you still there?")
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!log.exists());
     ct.cancel();
@@ -199,7 +202,7 @@ async fn failed_turn_reports_and_backs_off() {
         "http://127.0.0.1:7777",
     ));
     let room = hub
-        .create_room("", "việc", Some(proj.path().to_str().unwrap()), "auto")
+        .create_room("", "Work", Some(proj.path().to_str().unwrap()), "auto")
         .unwrap();
     hub.launch_agent(&room.code, Provider::Claude, "Coder", None, None)
         .unwrap();
@@ -215,18 +218,18 @@ async fn failed_turn_reports_and_backs_off() {
         },
         ct.clone(),
     ));
-    hub.post_user(&room.code, "@Coder làm đi").unwrap();
+    hub.post_user(&room.code, "@Coder start").unwrap();
     wait_for(|| {
         hub.messages(&room.code, 0)
             .unwrap()
             .iter()
-            .any(|m| m.body.starts_with("Coder 1") || m.body.contains("chưa chạy được"))
+            .any(|m| m.body.starts_with("Coder 1") || m.body.contains("could not run"))
     })
     .await;
     let msgs = hub.messages(&room.code, 0).unwrap();
     let err = msgs
         .iter()
-        .find(|m| m.body.contains("chưa chạy được"))
+        .find(|m| m.body.contains("could not run"))
         .unwrap();
     assert!(err.body.contains("Sign in"), "{}", err.body);
     // Failure to post anything to replace an agent.
@@ -235,7 +238,7 @@ async fn failed_turn_reports_and_backs_off() {
     assert_eq!(
         std::fs::read_to_string(&count).unwrap().lines().count(),
         1,
-        "chờ trước khi thử lại"
+        "wait before retrying"
     );
     ct.cancel();
 }
@@ -260,7 +263,7 @@ async fn antigravity_agents_run_through_agy() {
     let room = hub
         .create_room(
             "",
-            "màn checkout",
+            "checkout screen",
             Some(proj.path().to_str().unwrap()),
             "auto",
         )
@@ -286,7 +289,7 @@ async fn antigravity_agents_run_through_agy() {
         },
         ct.clone(),
     ));
-    hub.post_user(&room.code, "@Designer vẽ màn thanh toán")
+    hub.post_user(&room.code, "@Designer design checkout")
         .unwrap();
     wait_for(|| hub.agent_job(id).unwrap().unwrap().session.as_deref() == Some("conv-7")).await;
     let seen = std::fs::read_to_string(&log).unwrap();
@@ -296,12 +299,12 @@ async fn antigravity_agents_run_through_agy() {
         "--dangerously-skip-permissions",
         "--model\ngemini-3.5-pro",
         "--effort\nmax",
-        "Bạn là Designer",
+        "You are Designer in Strix room",
     ] {
-        assert!(seen.contains(want), "thiếu {want:?} trong {seen}");
+        assert!(seen.contains(want), "Missing {want:?} in {seen}");
     }
     assert!(!seen.contains("--mode\nauto"), "{seen}");
-    hub.post_user(&room.code, "@Designer thêm màn Success")
+    hub.post_user(&room.code, "@Designer add the success screen")
         .unwrap();
     wait_for(|| {
         std::fs::read_to_string(&log)

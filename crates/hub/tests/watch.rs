@@ -44,18 +44,20 @@ fn attachments_inside_and_outside_project() {
     let hub = hub();
     let proj = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(proj.path().join("docs")).unwrap();
-    std::fs::write(proj.path().join("docs/plan.md"), "# Kế hoạch").unwrap();
+    std::fs::write(proj.path().join("docs/plan.md"), "# Plan").unwrap();
     let room = hub
         .create_room(
             "",
-            "thiết kế checkout",
+            "design checkout",
             Some(proj.path().to_str().unwrap()),
             "review",
         )
         .unwrap();
     let key = join_as(&hub, &room.code, "Architect");
 
-    let r = hub.attach(&key, "docs/plan.md", Some("ba bước")).unwrap();
+    let r = hub
+        .attach(&key, "docs/plan.md", Some("three steps"))
+        .unwrap();
     assert!(r.contains("docs/plan.md"), "{r}");
 
     let outside = tempfile::tempdir().unwrap();
@@ -70,10 +72,13 @@ fn attachments_inside_and_outside_project() {
     assert_eq!(files[0].mime, "image/png");
     let (_, mime, bytes) = hub.attachment_content(files[1].id).unwrap();
     assert!(mime.starts_with("text/markdown"));
-    assert_eq!(bytes, "# Kế hoạch".as_bytes());
+    assert_eq!(bytes, "# Plan".as_bytes());
 
     let msgs = hub.messages(&room.code, 0).unwrap();
-    assert!(msgs.iter().any(|m| m.body == "FILE docs/plan.md ba bước"));
+    assert!(
+        msgs.iter()
+            .any(|m| m.body == "FILE docs/plan.md three steps")
+    );
     assert!(hub.attach(&key, "khong-co.md", None).is_err());
 }
 
@@ -90,7 +95,7 @@ fn canvas_comment_goes_to_designer() {
     let room = hub
         .create_room(
             "",
-            "thiết kế checkout",
+            "design checkout",
             Some(proj.path().to_str().unwrap()),
             "review",
         )
@@ -132,7 +137,7 @@ fn pr_changes_become_room_events() {
     let room = hub
         .create_room(
             "",
-            "tách payments",
+            "split payments",
             Some(proj.path().to_str().unwrap()),
             "review",
         )
@@ -164,7 +169,7 @@ fn pr_changes_become_room_events() {
         hub.save_pr(room.id, "a/shop", &base, "agent")
             .unwrap()
             .unwrap()
-            .starts_with("Đã gắn PR #12")
+            .starts_with("Tracking PR #12")
     );
     assert_eq!(
         hub.save_pr(room.id, "a/shop", &base, "agent").unwrap(),
@@ -177,11 +182,14 @@ fn pr_changes_become_room_events() {
         hub.save_pr(room.id, "a/shop", &fail, "agent")
             .unwrap()
             .as_deref(),
-        Some("PR #12: CI lỗi (test_refund).")
+        Some("PR #12: CI failed (test_refund).")
     );
     let msgs = hub.messages(&room.code, 0).unwrap();
     assert_eq!(msgs.last().unwrap().kind, "event");
-    assert_eq!(msgs.last().unwrap().body, "PR #12: CI lỗi (test_refund).");
+    assert_eq!(
+        msgs.last().unwrap().body,
+        "PR #12: CI failed (test_refund)."
+    );
 
     assert_eq!(hub.link_pr_user(&room.code, "#14").unwrap(), "a/shop#14");
     assert!(hub.link_pr_user(&room.code, "abc").is_err());
@@ -227,7 +235,7 @@ async fn reads_git_branch_and_prs_with_gh() {
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let room = hub
-        .create_room("", "tách payments", Some(p.to_str().unwrap()), "review")
+        .create_room("", "split payments", Some(p.to_str().unwrap()), "review")
         .unwrap();
     hub.link_pr(room.id, "startfirstbyte/api-server", 9, "user")
         .unwrap();

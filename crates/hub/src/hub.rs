@@ -28,7 +28,8 @@ pub const MAX_REPLY_TOKENS: usize = 6000;
 /// `roles.template_id` of the Master role: the user-talking tip, one person per room.
 pub const MASTER_TEMPLATE: &str = "master";
 /// Open the first round of the handover event.
-const HANDOFF_EVENT_PREFIX: &str = "Giao việc cho @";
+const HANDOFF_EVENT_PREFIX: &str = "Assigned work to @";
+const LEGACY_HANDOFF_EVENT_PREFIX: &str = "Giao việc cho @";
 /// Nudge the messages section at the opening of the new session.
 pub const CONTEXT_BUDGET_TOKENS: usize = 32_000;
 /// The sequence has context, just a new piece of messages.
@@ -296,14 +297,14 @@ impl Hub {
         mode: &str,
     ) -> Result<RoomInfo> {
         if !matches!(mode, "review" | "auto") {
-            bail!("mode phải là review hoặc auto");
+            bail!("Mode must be review or auto");
         }
         let name = match name.trim() {
             "" => text::title_from_goal(goal),
             n => n.to_string(),
         };
         if name.is_empty() {
-            bail!("cần mô tả việc cần làm hoặc tên phòng");
+            bail!("Enter a goal or a room name");
         }
         let conn = self.conn();
         let project_id = match folder {
@@ -338,7 +339,7 @@ impl Hub {
                 RoomInfo::from_row,
             )
             .optional()?
-            .ok_or_else(|| anyhow!("không có phòng {code}"))
+            .ok_or_else(|| anyhow!("Room {code} does not exist"))
     }
 
     /// List open rooms, with pinned rooms first and each group ordered by recency.
@@ -368,7 +369,7 @@ impl Hub {
             params![code, pinned],
         )?;
         if n == 0 {
-            bail!("không có phòng đang mở {code}");
+            bail!("Room {code} is not open");
         }
         Ok(())
     }
@@ -395,7 +396,7 @@ impl Hub {
     pub fn create_label(&self, name: &str) -> Result<LabelView> {
         let trimmed = name.trim();
         if trimmed.is_empty() || trimmed.chars().count() > 30 || trimmed.contains(['\n', '\r']) {
-            bail!("tên nhãn cần 1 đến 30 ký tự, không xuống dòng");
+            bail!("Label names must be 1 to 30 characters long with no line breaks");
         }
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -530,10 +531,10 @@ impl Hub {
     pub fn create_labels_room(&self, folder: &str, providers: &[NewRoomProvider]) -> Result<RoomInfo> {
         let folder = folder.trim();
         if folder.is_empty() {
-            bail!("cần chọn thư mục dự án");
+            bail!("Choose a project folder");
         }
         if providers.is_empty() || providers.len() > 3 {
-            bail!("cần chọn từ 1 đến 3 provider");
+            bail!("Select one to three providers");
         }
         struct ParsedProvider {
             provider: crate::agents::Provider,
@@ -547,7 +548,7 @@ impl Hub {
         for item in providers {
             let provider = crate::agents::Provider::parse(&item.provider)?;
             if parsed.iter().any(|p: &ParsedProvider| p.provider == provider) {
-                bail!("mỗi provider chỉ được chọn một lần trong phòng");
+                bail!("Select each provider at most once per room");
             }
             if item.master {
                 master_count += 1;
@@ -572,7 +573,7 @@ impl Hub {
             });
         }
         if master_count > 1 {
-            bail!("mỗi phòng chỉ có một Master");
+            bail!("Each room can have only one Master");
         }
         if master_count == 0 {
             parsed[0].master = true;
@@ -607,7 +608,7 @@ impl Hub {
                         let name: String = tx
                             .query_row("SELECT name FROM labels WHERE id = ?1", [lid], |r| r.get(0))
                             .optional()?
-                            .ok_or_else(|| anyhow!("không có nhãn #{lid}"))?;
+                            .ok_or_else(|| anyhow!("Label #{lid} does not exist"))?;
                         label_names.insert(lid, name);
                     }
                 }
@@ -647,9 +648,9 @@ impl Hub {
                     parts.push("Master".to_string());
                 }
                 let event = if parts.is_empty() {
-                    format!("Strix đã mở {label}.")
+                    format!("Strix launched {label}.")
                 } else {
-                    format!("Strix đã mở {label} ({}).", parts.join("; "))
+                    format!("Strix launched {label} ({}).", parts.join("; "))
                 };
                 insert_event(&tx, rid, &event)?;
             }
@@ -672,16 +673,16 @@ impl Hub {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
-            .ok_or_else(|| anyhow!("không có phòng {code}"))?;
+            .ok_or_else(|| anyhow!("Room {code} does not exist"))?;
         if flow != "labels" {
-            bail!("phòng này dùng vai, hãy gán vai Master thay vì đổi Master theo nhãn");
+            bail!("Assign the Master role in this role-based room");
         }
         let m = member_by_id(&conn, member_id)?;
         if m.room_id != rid || m.status == "removed" {
-            bail!("thành viên không ở phòng này");
+            bail!("The member is not in this room");
         }
         if m.observer {
-            bail!("thành viên chỉ quan sát không làm Master được");
+            bail!("An observer cannot become Master");
         }
         let tx = conn.unchecked_transaction()?;
         tx.execute(
@@ -692,7 +693,7 @@ impl Hub {
             "UPDATE members SET summary_seen_version = -1 WHERE room_id = ?1 AND status != 'removed'",
             [rid],
         )?;
-        insert_event(&tx, rid, &format!("{} làm Master.", m.label))?;
+        insert_event(&tx, rid, &format!("{} became Master.", m.label))?;
         tx.commit()?;
         Ok(())
     }
@@ -707,10 +708,10 @@ impl Hub {
         let conn = self.conn();
         let m = member_by_id(&conn, member_id)?;
         if m.status == "removed" {
-            bail!("{} đã rời phòng", m.label);
+            bail!("{} has left the room", m.label);
         }
         if m.flow != "labels" {
-            bail!("phòng này dùng vai, không dùng nhãn");
+            bail!("This room uses roles and does not support labels");
         }
         let provider = crate::agents::Provider::parse(&m.app)?;
         let (cur_model, cur_effort): (Option<String>, Option<String>) = conn.query_row(
@@ -748,7 +749,7 @@ impl Hub {
             let name: String = conn
                 .query_row("SELECT name FROM labels WHERE id = ?1", [lid], |r| r.get(0))
                 .optional()?
-                .ok_or_else(|| anyhow!("không có nhãn #{lid}"))?;
+                .ok_or_else(|| anyhow!("Label #{lid} does not exist"))?;
             names.push(name);
         }
 
@@ -773,7 +774,7 @@ impl Hub {
             [m.room_id],
         )?;
         let event = if names.is_empty() {
-            format!("{}: không có nhãn", m.label)
+            format!("{}: no labels assigned", m.label)
         } else {
             format!("{}: {}", m.label, names.join(", "))
         };
@@ -907,10 +908,10 @@ impl Hub {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
-            .ok_or_else(|| anyhow!("không có phòng {code}"))?;
+            .ok_or_else(|| anyhow!("Room {code} does not exist"))?;
         let app = app.trim();
         if !matches!(app, "claude_code" | "antigravity" | "codex") {
-            bail!("app phải là claude_code, antigravity hoặc codex");
+            bail!("App must be claude_code, antigravity, or codex");
         }
         let label = if flow == "labels" {
             let label = provider_display(app).to_string();
@@ -920,7 +921,7 @@ impl Hub {
                 |r| r.get(0),
             )?;
             if dup {
-                bail!("Phòng đã có {label}; hãy cho {label} rời phòng trước.");
+                bail!("{label} is already in the room. Remove it before joining again.");
             }
             label
         } else {
@@ -949,9 +950,9 @@ impl Hub {
         )?;
         let mid = conn.last_insert_rowid();
         let msg = if flow == "labels" {
-            format!("{label} vừa vào phòng, chưa có nhãn.")
+            format!("{label} joined without labels.")
         } else {
-            format!("{label} vừa vào phòng, chưa có vai.")
+            format!("{label} joined without a role.")
         };
         insert_event(&conn, rid, &msg)?;
         Ok((mid, key))
@@ -965,7 +966,7 @@ impl Hub {
     fn touch(&self, key: &str) -> Result<Member> {
         let conn = self.conn();
         let m = find_member(&conn, key)?.ok_or_else(|| {
-            anyhow!("member_key không đúng hoặc thành viên đã rời phòng.")
+            anyhow!("Invalid member_key or the member has left the room.")
         })?;
         conn.execute(
             "UPDATE members SET last_seen_at = unixepoch() WHERE id = ?1",
@@ -979,14 +980,14 @@ impl Hub {
         let conn = self.conn();
         let m = member_by_id(&conn, member_id)?;
         if m.flow == "labels" {
-            bail!("phòng này phân công theo nhãn, không dùng vai; hãy chỉnh nhãn của thành viên");
+            bail!("Edit the member's labels in this label-based room");
         }
         match role {
             None => {
                 conn.execute("UPDATE members SET role_id=NULL, observer=1, status='waiting', summary_seen_version=-1 WHERE id=?1", [member_id])?;
                 // The observer just doesn't record the file: drop the writer if it's them.
                 clear_writer(&conn, m.room_id, member_id)?;
-                insert_event(&conn, m.room_id, &format!("{} chỉ quan sát.", m.label))?;
+                insert_event(&conn, m.room_id, &format!("{} is now observing.", m.label))?;
             }
             Some(name) => {
                 let role_id: i64 = conn
@@ -996,13 +997,17 @@ impl Hub {
                         |r| r.get(0),
                     )
                     .optional()?
-                    .ok_or_else(|| anyhow!("không có vai {name}"))?;
+                    .ok_or_else(|| anyhow!("Role {name} does not exist"))?;
                 check_single_master(&conn, m.room_id, role_id, Some(member_id))?;
                 conn.execute(
                     "UPDATE members SET role_id=?2, observer=0, status='waiting', summary_seen_version=-1 WHERE id=?1",
                     params![member_id, role_id],
                 )?;
-                let msg = insert_event(&conn, m.room_id, &format!("{} nhận vai {name}.", m.label))?;
+                let msg = insert_event(
+                    &conn,
+                    m.room_id,
+                    &format!("{} took the {name} role.", m.label),
+                )?;
                 conn.execute(
                     "INSERT OR IGNORE INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
                     params![member_id, msg],
@@ -1025,25 +1030,25 @@ impl Hub {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
-            .ok_or_else(|| anyhow!("không có phòng {code}"))?;
+            .ok_or_else(|| anyhow!("Room {code} does not exist"))?;
         if flow == "labels" {
-            bail!("phòng này phân công theo nhãn, quyền sửa code đi theo nhãn Code");
+            bail!("The Code label controls write access in this label-based room");
         }
         let text = match member_id {
             Some(id) => {
                 let m = member_by_id(&conn, id)?;
                 if m.room_id != rid || m.status == "removed" {
-                    bail!("thành viên không ở phòng này");
+                    bail!("The member is not in this room");
                 }
                 if m.observer {
-                    bail!("thành viên chỉ quan sát không làm người ghi file được");
+                    bail!("An observer cannot become the designated writer");
                 }
                 format!(
-                    "{} là người duy nhất được ghi file; thành viên khác chỉ đọc và đề xuất. Agent đang chạy dở áp dụng từ lượt sau.",
+                    "{} is the designated writer. Other members can read files and suggest changes. For active agents, this takes effect on their next turn.",
                     m.label
                 )
             }
-            None => "Mọi thành viên đều được ghi file (agent đang chạy dở áp dụng từ lượt sau).".to_string(),
+            None => "All members can write files. For active agents, this takes effect on their next turn.".to_string(),
         };
         conn.execute(
             "UPDATE rooms SET writer_member_id=?2 WHERE id=?1",
@@ -1078,7 +1083,7 @@ impl Hub {
     ) -> Result<i64> {
         if attachment_ids.is_empty() {
             if body.trim().is_empty() {
-                bail!("tin nhắn trống");
+                bail!("Message is empty");
             }
             return self.post_user(code, body);
         }
@@ -1099,7 +1104,7 @@ impl Hub {
                         |r| r.get(0),
                     )?;
                 if !valid {
-                    bail!("file đính kèm #{aid} không hợp lệ hoặc đã được gửi");
+                    bail!("Attachment #{aid} is invalid or has already been sent");
                 }
             }
             let (msg_id, woken) = post_inner(&conn, rid, None, "chat", body, None)?;
@@ -1118,15 +1123,15 @@ impl Hub {
     pub fn post_agent(&self, key: &str, body: &str, reply_to: Option<i64>) -> Result<String> {
         let m = self.member(key)?;
         if m.observer {
-            bail!("thành viên chỉ quan sát không gửi tin vào phòng");
+            bail!("Observers cannot post to the room");
         }
         if m.role_name.is_none() {
-            bail!("bạn chưa có vai. Chờ người dùng gán vai; Hub sẽ đánh thức bạn.");
+            bail!("You have no role yet. The Hub will wake you when the user assigns one.");
         }
         let tokens = text::estimate_tokens(body);
         if tokens > MAX_MESSAGE_TOKENS {
             bail!(
-                "tin dài khoảng {tokens} token, quá {MAX_MESSAGE_TOKENS}. Ghi nội dung dài vào file trong thư mục dự án và chỉ gửi đường dẫn."
+                "The message is about {tokens} tokens and exceeds the {MAX_MESSAGE_TOKENS}-token limit. Save long content to a file in the project folder and share the path."
             );
         }
         let (id, woken) = {
@@ -1140,14 +1145,12 @@ impl Hub {
         };
         self.wake(&woken);
         if let Err(e) = self.link_prs_from_text(m.room_id, body, "agent") {
-            tracing::warn!("gắn PR từ tin #{id}: {e}");
+            tracing::warn!("Could not track the PR referenced in message #{id}: {e}");
         }
         Ok(if woken.is_empty() {
-            format!(
-                "đã gửi #{id}. Không ai được đánh thức; ai cần sẽ đọc ở lượt sau. Gọi @vai để đánh thức người cần làm."
-            )
+            format!("Posted #{id}. No agents were woken. Mention a role to wake it now.")
         } else {
-            format!("đã gửi #{id}, đánh thức {} người.", woken.len())
+            format!("Posted #{id}. Agents woken: {}.", woken.len())
         })
     }
 
@@ -1171,7 +1174,7 @@ impl Hub {
     pub fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
         let m = self.member(key)?;
         if m.flow == "labels" {
-            bail!("phòng này phân công theo nhãn; hãy gọi @Claude, @Antigravity hoặc @Codex");
+            bail!("Mention @Claude, @Antigravity, or @Codex in this label-based room");
         }
         let woken;
         let reply = {
@@ -1183,8 +1186,8 @@ impl Hub {
                     |r| r.get(0),
                 )
                 .optional()?
-                .ok_or_else(|| anyhow!("không có vai {to_role}"))?;
-            let body = format!("đề xuất giao việc cho @{to_role}: {brief}");
+                .ok_or_else(|| anyhow!("Role {to_role} does not exist"))?;
+            let body = format!("Proposed handoff to @{to_role}: {brief}");
             let (msg_id, _) = post_inner_silent(&conn, m.room_id, Some(&m), "handoff", &body)?;
             conn.execute(
                 "INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1197,10 +1200,10 @@ impl Hub {
                 })?;
             if mode == "auto" {
                 woken = approve_handoff(&conn, hid)?;
-                format!("đã giao việc cho {to_role} (chế độ Tự động).")
+                format!("Assigned work to {to_role} (Auto mode).")
             } else {
                 woken = vec![];
-                format!("đã gửi đề xuất #{hid}; chờ người dùng duyệt.")
+                format!("Proposal #{hid} is awaiting user approval.")
             }
         };
         self.wake(&woken);
@@ -1215,9 +1218,9 @@ impl Hub {
                     r.get(0)
                 })
                 .optional()?
-                .ok_or_else(|| anyhow!("không có đề xuất #{id}"))?;
+                .ok_or_else(|| anyhow!("Proposal #{id} does not exist"))?;
             if status != "proposed" {
-                bail!("đề xuất #{id} đã được quyết định");
+                bail!("Proposal #{id} has already been decided");
             }
             if approve {
                 approve_handoff(&conn, id)?
@@ -1237,7 +1240,7 @@ impl Hub {
         let db_state = match state {
             "working" => "working",
             "waiting" | "done" => "waiting",
-            _ => bail!("state phải là working, waiting hoặc done"),
+            _ => bail!("State must be working, waiting, or done"),
         };
         let m = self.member(key)?;
         self.conn().execute(
@@ -1263,13 +1266,13 @@ impl Hub {
                 (after, through.unwrap_or(i64::MAX), HISTORY_PAGE as i64 + 1)
             }
             _ => bail!(
-                "truyền message_id để đọc một tin, hoặc after_id (kèm through_id nếu cần) để liệt kê; không truyền cả hai"
+                "Pass message_id to read one message or after_id with optional through_id to list messages. Choose one mode."
             ),
         };
         let conn = self.conn();
         // Check the bottom key as you read: the member may have just been removed from the room.
         if find_member(&conn, key)?.is_none() {
-            bail!("member_key không đúng hoặc thành viên đã rời phòng.");
+            bail!("Invalid member_key or the member has left the room.");
         }
         let mut msgs = load_messages(&conn, m.room_id, after, through, None, limit)?;
         localize_attachments(&mut msgs, &work_folders(&conn, m.id)?);
@@ -1278,10 +1281,10 @@ impl Hub {
             return msgs
                 .first()
                 .map(text::format_message)
-                .ok_or_else(|| anyhow!("không có tin này trong phòng"));
+                .ok_or_else(|| anyhow!("This message does not exist in the room"));
         }
         if msgs.is_empty() {
-            return Ok("không có tin nào trong khoảng này.".into());
+            return Ok("No messages in this range.".into());
         }
         let more = msgs.len() > HISTORY_PAGE;
         msgs.truncate(HISTORY_PAGE);
@@ -1301,7 +1304,7 @@ impl Hub {
                 .map(|t| format!(" through_id={t}"))
                 .unwrap_or_default();
             out.push_str(&format!(
-                "(Còn nữa: hub_history after_id={}{end})\n",
+                "(More messages: hub_history after_id={}{end})\n",
                 last.id
             ));
         }
@@ -1312,13 +1315,13 @@ impl Hub {
         let m = self.member(key)?;
         let q = text::fts_query(query);
         if q.is_empty() {
-            bail!("query trống");
+            bail!("Query is empty");
         }
         let limit = limit.clamp(1, 20) as i64;
         let conn = self.conn();
         let mut hits: Vec<(i64, String, String, String)> = vec![];
         let mut stmt = conn.prepare(
-            "SELECT m.id, COALESCE(m.role_name, CASE WHEN m.member_id IS NULL THEN 'Bạn' ELSE 'agent' END), snippet(messages_fts, 0, '[', ']', '…', 16), m.body
+            "SELECT m.id, COALESCE(m.role_name, CASE WHEN m.member_id IS NULL THEN 'You' ELSE 'agent' END), snippet(messages_fts, 0, '[', ']', '…', 16), m.body
              FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
              WHERE messages_fts MATCH ?1 AND m.room_id = ?2 ORDER BY rank LIMIT ?3",
         )?;
@@ -1369,7 +1372,7 @@ impl Hub {
                 continue;
             }
             hits.push(conn.query_row(
-                "SELECT id, COALESCE(role_name, CASE WHEN member_id IS NULL THEN 'Bạn' ELSE 'agent' END), substr(body, 1, 80), body
+                "SELECT id, COALESCE(role_name, CASE WHEN member_id IS NULL THEN 'You' ELSE 'agent' END), substr(body, 1, 80), body
                  FROM messages WHERE id = ?1",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -1387,13 +1390,13 @@ impl Hub {
                 .collect();
             let list = match (paths.is_empty(), snip.is_empty()) {
                 (true, _) => String::new(),
-                (false, true) => format!("[Đính kèm: {}]", paths.join(", ")),
-                (false, false) => format!(" [Đính kèm: {}]", paths.join(", ")),
+                (false, true) => format!("[Attachments: {}]", paths.join(", ")),
+                (false, false) => format!(" [Attachments: {}]", paths.join(", ")),
             };
             out.push_str(&format!("#{id} {who}: {snip}{list}\n"));
         }
         Ok(if out.is_empty() {
-            "không tìm thấy.".into()
+            "No matches found.".into()
         } else {
             out
         })
@@ -1454,7 +1457,7 @@ fn upsert_project(conn: &Connection, folder: &str) -> Result<i64> {
 pub(crate) fn room_id(conn: &Connection, code: &str) -> Result<i64> {
     conn.query_row("SELECT id FROM rooms WHERE code=?1", [code], |r| r.get(0))
         .optional()?
-        .ok_or_else(|| anyhow!("không có phòng {code}"))
+        .ok_or_else(|| anyhow!("Room {code} does not exist"))
 }
 
 const MEMBER_SELECT: &str = "SELECT m.id, m.room_id, m.label, m.app, m.role_id,
@@ -1499,7 +1502,7 @@ pub(crate) fn member_by_id(conn: &Connection, id: i64) -> Result<Member> {
         row_member,
     )
     .optional()?
-    .ok_or_else(|| anyhow!("không có thành viên {id}"))
+    .ok_or_else(|| anyhow!("Member {id} does not exist"))
 }
 
 pub(crate) fn insert_event(conn: &Connection, room_id: i64, body: &str) -> Result<i64> {
@@ -1519,7 +1522,7 @@ pub(crate) fn check_turn_limit(conn: &Connection, m: &Member) -> Result<()> {
     )?;
     if used >= limit {
         bail!(
-            "bạn đã gửi {used} tin trong một giờ qua, chạm giới hạn {limit} của phòng. Dừng lại và chờ người dùng."
+            "You posted {used} messages in the past hour, reaching the room limit of {limit}. Stop and wait for the user."
         );
     }
     Ok(())
@@ -1558,7 +1561,7 @@ pub(crate) fn check_single_master(
         .optional()?;
     if let Some(label) = holder {
         bail!(
-            "phòng đã có Master là {label}, mỗi phòng chỉ một Master. Cho {label} đổi vai hoặc rời phòng trước; nếu nó mất kết nối thì dùng Resume, Restart hoặc Replace trên chính nó."
+            "{label} is already the Master. A room can have only one Master. Change its role or remove it first. If it is disconnected, use Resume, Restart, or Replace on {label}."
         );
     }
     Ok(())
@@ -1728,7 +1731,8 @@ fn summarize_wakes(
         && wake_rows.iter().all(|w| {
             w.sender_id.is_none()
                 && w.kind == "event"
-                && w.body.starts_with(crate::tasks::PLAN_REPORT_PREFIX)
+                && (w.body.starts_with(crate::tasks::PLAN_REPORT_PREFIX)
+                    || w.body.starts_with(crate::tasks::LEGACY_PLAN_REPORT_PREFIX))
         });
     let inherited_task_id = wake_rows.last().and_then(|w| w.task_id);
     let mut ask_asker_member_id = None;
@@ -2100,7 +2104,7 @@ fn load_messages(
     limit: i64,
 ) -> Result<Vec<MessageView>> {
     let mut stmt = conn.prepare(
-        "SELECT m.id, m.kind, COALESCE(mb.label, CASE WHEN m.kind = 'event' THEN 'Hub' ELSE 'Bạn' END), m.role_name, m.body, m.reply_to_id, m.created_at, m.task_id
+        "SELECT m.id, m.kind, COALESCE(mb.label, CASE WHEN m.kind = 'event' THEN 'Hub' ELSE 'You' END), m.role_name, m.body, m.reply_to_id, m.created_at, m.task_id
          FROM messages m LEFT JOIN members mb ON mb.id = m.member_id
          WHERE m.room_id = ?1 AND m.id > ?2 AND m.id <= ?3 AND (?4 IS NULL OR m.member_id IS NULL OR m.member_id != ?4)
          ORDER BY m.id LIMIT ?5",
@@ -2194,7 +2198,7 @@ fn clip_message(s: &str, max_tokens: usize, id: i64) -> String {
     if text::estimate_tokens(s) <= max_tokens {
         return s.to_string();
     }
-    let hint = format!("… (đã cắt; đọc đủ bằng hub_history message_id={id})");
+    let hint = format!("… (truncated. Read the full message with hub_history message_id={id})");
     // `estimate_tokens` counts three characters a token.
     let keep = (max_tokens * 3).saturating_sub(hint.chars().count());
     s.chars().take(keep).collect::<String>() + &hint
@@ -2218,7 +2222,7 @@ fn clear_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<()> {
         insert_event(
             conn,
             room_id,
-            "Phòng không còn người ghi file riêng: mọi thành viên đều được ghi file (agent đang chạy dở áp dụng từ lượt sau).",
+            "The room no longer has a designated writer. All members can write files, starting on the next turn for active agents.",
         )?;
         conn.execute(
             "UPDATE members SET summary_seen_version = -1 WHERE room_id = ?1 AND status != 'removed'",
@@ -2259,9 +2263,9 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                 writes_code: bool,
                 instructions: String,
             }
-            out.push_str(&format!("PHÒNG {code} \"{name}\"\n"));
+            out.push_str(&format!("ROOM {code} \"{name}\"\n"));
             if !goal.is_empty() {
-                out.push_str(&format!("Mục tiêu: {goal}\n"));
+                out.push_str(&format!("Goal: {goal}\n"));
             }
             let labels: Vec<FullLabel> = conn
                 .prepare(
@@ -2278,9 +2282,9 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                 })?
                 .collect::<Result<_, _>>()?;
             let has_code = labels.iter().any(|l| l.writes_code);
-            let role_tag = if m.is_master { "Master" } else { "Thành viên" };
+            let role_tag = if m.is_master { "Master" } else { "Member" };
             let label_names = if labels.is_empty() {
-                "chưa có nhãn".to_string()
+                "no labels assigned".to_string()
             } else {
                 labels
                     .iter()
@@ -2289,13 +2293,13 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                     .join(", ")
             };
             out.push_str(&format!(
-                "Bạn: {} ({role_tag}), nhãn: {label_names}, member_key = {}\n",
+                "You: {} ({role_tag}), labels: {label_names}, member_key = {}\n",
                 m.label, m.key
             ));
             if has_code {
-                out.push_str("Quyền sửa code: có (nhãn Code)\n");
+                out.push_str("Code write access: enabled (Code label)\n");
             } else {
-                out.push_str("Quyền sửa code: không (không được sửa file dự án; chỉ viết trong .strix/, báo Master nếu cần sửa code)\n");
+                out.push_str("Code write access: disabled. Write only inside .strix/ and notify the Master if project files need changes.\n");
             }
             let other_rows: Vec<(i64, String, bool)> = conn
                 .prepare(
@@ -2320,23 +2324,23 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                         .collect::<Result<_, _>>()?;
                     let tag = if is_other_master { " (Master)" } else { "" };
                     let list = if onames.is_empty() {
-                        "chưa có nhãn".to_string()
+                        "no labels assigned".to_string()
                     } else {
                         onames.join(", ")
                     };
                     others.push(format!("{olabel}{tag}: {list}"));
                 }
-                out.push_str(&format!("Thành viên khác: {}\n", others.join("; ")));
+                out.push_str(&format!("Other members: {}\n", others.join("; ")));
             }
             if labels.is_empty() {
-                out.push_str("\nBạn chưa được gắn nhãn nào. Chờ người dùng gắn nhãn hoặc hỏi lại.\n");
+                out.push_str("\nYou have no labels yet. Wait for the user to assign a label or ask them to do so.\n");
             } else {
                 let with_instr: Vec<&FullLabel> = labels
                     .iter()
                     .filter(|l| !l.instructions.trim().is_empty())
                     .collect();
                 if !with_instr.is_empty() {
-                    out.push_str("\n## Hướng dẫn nhãn của bạn\n");
+                    out.push_str("\n## Your label instructions\n");
                     for l in with_instr {
                         out.push_str(&format!("### {}\n{}\n", l.name, l.instructions.trim()));
                     }
@@ -2344,38 +2348,34 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
             }
             if m.is_master {
                 out.push_str(
-                    "\n## Nhiệm vụ Master\n\
-                     Bạn là đầu mối nói chuyện trực tiếp với người dùng trong phòng.\n\
-                     - Tự trả lời câu hỏi và tự làm việc nhỏ thuộc nhãn của bạn.\n\
-                     - Việc nhiều phần hoặc cần provider khác thì tạo kế hoạch bằng `hub_tasks` (ghi rõ `label`, `title`, `brief`, `after`), rồi nói ngắn với người dùng trong câu trả lời cuối; không `@` lại việc đã giao bằng `hub_tasks`.\n\
-                     - Nếu việc cần một nhãn mà chưa ai trong phòng có thì hỏi người dùng (`ASK`).\n\
-                     - Tổng hợp ngắn gọn cho người dùng khi kế hoạch xong.\n",
+                    "\n## Master responsibilities\n\
+                     You communicate directly with the user on behalf of the room.\n\
+                     - Answer questions and handle small tasks within your labels.\n\
+                     - For work with multiple parts or providers, plan with `hub_tasks` (specify `label`, `title`, `brief`, `after`), then summarize it to the user in your final response. Avoid extra `@` mentions for tasks already assigned through `hub_tasks`.\n\
+                     - If an unassigned label is required, ask the user (`ASK`).\n\
+                     - Briefly summarize the result to the user when the plan is complete.\n",
                 );
             }
         } else {
             out.push_str(&format!(
-                "PHÒNG {code} \"{name}\", chế độ {}\n",
-                if mode == "auto" {
-                    "Tự động"
-                } else {
-                    "Duyệt"
-                }
+                "ROOM {code} \"{name}\", {} mode\n",
+                if mode == "auto" { "Auto" } else { "Review" }
             ));
             if !goal.is_empty() {
-                out.push_str(&format!("Mục tiêu: {goal}\n"));
+                out.push_str(&format!("Goal: {goal}\n"));
             }
             out.push_str(&format!(
-                "Bạn: {} ({}), member_key = {}\n",
-                m.role_name.as_deref().unwrap_or("chưa có vai"),
+                "You: {} ({}), member_key = {}\n",
+                m.role_name.as_deref().unwrap_or("no role assigned"),
                 m.label,
                 m.key
             ));
             match writer.as_deref() {
-                _ if is_writer => out.push_str("Người được ghi file: bạn\n"),
+                _ if is_writer => out.push_str("Designated writer: you\n"),
                 Some(w) => out.push_str(&format!(
-                    "Người được ghi file: {w}. Bạn không sửa file dự án; gửi thay đổi cần làm cho {w}.\n"
+                    "Designated writer: {w}. Leave project files untouched and send proposed changes to {w}.\n"
                 )),
-                None => out.push_str("Người được ghi file: chưa chọn (ai cũng được ghi)\n"),
+                None => out.push_str("Designated writer: none (all members can write)\n"),
             }
             let mut stmt = conn.prepare(
                 "SELECT mb.label, ro.name, mb.observer FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
@@ -2388,13 +2388,13 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                     let obs: i64 = r.get(2)?;
                     Ok(match (role, obs) {
                         (Some(role), _) => format!("{role} ({label})"),
-                        (None, 1) => format!("{label}, quan sát"),
-                        (None, _) => format!("{label}, chưa có vai"),
+                        (None, 1) => format!("{label}, observing"),
+                        (None, _) => format!("{label}, no role assigned"),
                     })
                 })?
                 .collect::<Result<_, _>>()?;
             if !others.is_empty() {
-                out.push_str(&format!("Thành viên khác: {}\n", others.join("; ")));
+                out.push_str(&format!("Other members: {}\n", others.join("; ")));
             }
             if let Some(role_id) = m.role_id {
                 let instr: String = conn.query_row(
@@ -2402,9 +2402,11 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                     [role_id],
                     |r| r.get(0),
                 )?;
-                out.push_str(&format!("\n## Vai của bạn\n{instr}\n"));
+                out.push_str(&format!("\n## Your role\n{instr}\n"));
             } else if !m.observer {
-                out.push_str("\nBạn chưa có vai. Chờ người dùng gán vai; Hub sẽ đánh thức bạn.\n");
+                out.push_str(
+                    "\nYou have no role yet. The Hub will wake you when the user assigns one.\n",
+                );
             }
         }
     }
@@ -2478,17 +2480,17 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
     lines.reverse();
     if !lines.is_empty() {
         out.push_str(&format!(
-            "\n## Tin mới ({})\n{}\n",
+            "\n## New messages ({})\n{}\n",
             lines.len(),
             lines.join("\n")
         ));
     } else if !full && dropped.is_empty() {
-        out.push_str("Không có tin mới.\n");
+        out.push_str("No new messages.\n");
     }
     // `dropped` ranks from new to old.
     if let (Some(&max), Some(&min)) = (dropped.first(), dropped.last()) {
         out.push_str(&format!(
-            "({} tin bị lược vì quá ngân sách, nằm trong khoảng #{min}–#{max}; liệt kê bằng hub_history after_id={} through_id={max}, đọc đủ một tin bằng hub_history message_id=N.)\n",
+            "({} messages omitted to fit the context budget, from #{min} to #{max}. Use hub_history after_id={} through_id={max} to list them or hub_history message_id=N to read one in full.)\n",
             dropped.len(),
             min - 1
         ));
@@ -2506,7 +2508,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
             )
             .optional()?;
         if let Some((tid, tlabel, ttitle, tbrief)) = open_task {
-            out.push_str(&format!("\n## Việc của bạn\n#{tid} ({tlabel}): {ttitle}\n"));
+            out.push_str(&format!("\n## Your task\n#{tid} ({tlabel}): {ttitle}\n"));
             if !tbrief.trim().is_empty() {
                 out.push_str(&format!("{}\n", tbrief.trim()));
             }
@@ -2537,23 +2539,23 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                     let reply: Option<(i64, String)> = reply_stmt
                         .query_row([dep_id], |r| Ok((r.get(0)?, r.get(1)?)))
                         .optional()?;
-                    let mut line = format!("- Phụ thuộc #{dep_id} ({dep_label}): {dep_title}");
+                    let mut line = format!("- Depends on #{dep_id} ({dep_label}): {dep_title}");
                     // The result line, and this package has either the result content or just the information.
                     let mut result_line = String::new();
                     let mut has_content = false;
                     if let Some((msg_id, body)) = &reply {
                         if shown_whole.contains(msg_id) {
                             has_content = true;
-                            result_line = format!("  Kết quả: xem #{msg_id} ở trên.\n");
+                            result_line = format!("  Result: see #{msg_id} above.\n");
                         } else {
                             let excerpt = clip_message(body.trim(), DEP_REPLY_TOKENS, *msg_id);
                             let t = text::estimate_tokens(&excerpt);
                             if quoted + t <= DEP_TOTAL_TOKENS {
                                 quoted += t;
                                 has_content = true;
-                                result_line = format!("  Kết quả (#{msg_id}): {excerpt}\n");
+                                result_line = format!("  Result (#{msg_id}): {excerpt}\n");
                             } else {
-                                result_line = format!("  Kết quả: #{msg_id}\n");
+                                result_line = format!("  Result: #{msg_id}\n");
                             }
                         }
                     }
@@ -2577,7 +2579,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                         }
                     }
                     if !paths.is_empty() {
-                        line.push_str(&format!(" [Đính kèm: {}]", paths.join(", ")));
+                        line.push_str(&format!(" [Attachments: {}]", paths.join(", ")));
                     }
                     line.push('\n');
                     line.push_str(&result_line);
@@ -2751,7 +2753,7 @@ impl Hub {
         };
         self.wake(&woken);
         if let Err(e) = self.link_prs_from_text(room_id, &body, "agent") {
-            tracing::warn!("gắn PR từ tin #{id}: {e}");
+            tracing::warn!("Could not track the PR referenced in message #{id}: {e}");
         }
         Ok(Some(id))
     }
@@ -2774,7 +2776,7 @@ fn note_muted_calls(
             conn,
             sender.room_id,
             &format!(
-                "{} đã chạm giới hạn tin mỗi giờ của phòng: câu trả lời vẫn hiện nhưng không gọi được {}. Muốn làm tiếp thì bạn nhắn @vai.",
+                "{} reached the hourly room message limit. The reply is visible, but {} could not be woken. Mention the role to continue.",
                 sender.label,
                 names.join(", ")
             ),
@@ -2796,7 +2798,8 @@ fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStart) -> Resul
         .collect::<Result<_, _>>()?;
     ids.extend(mid_turn);
     // 1: agent or call assignment; 0: user call; NULL: other line of Hub.
-    const CALLER: &str = "CASE WHEN msg.member_id IS NOT NULL OR (msg.kind = 'event' AND instr(msg.body, ?2) = 1) THEN 1
+    const CALLER: &str = "CASE WHEN msg.member_id IS NOT NULL OR (msg.kind = 'event' AND
+                                 (instr(msg.body, ?2) = 1 OR instr(msg.body, ?3) = 1)) THEN 1
                                WHEN msg.kind = 'chat' THEN 0 END";
     let mut stmt = conn.prepare(&format!(
         "SELECT {CALLER} FROM messages msg WHERE msg.id = ?1"
@@ -2804,7 +2807,10 @@ fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStart) -> Resul
     let mut by_user = false;
     for id in ids {
         let caller: Option<Option<bool>> = stmt
-            .query_row(params![id, HANDOFF_EVENT_PREFIX], |r| r.get(0))
+            .query_row(
+                params![id, HANDOFF_EVENT_PREFIX, LEGACY_HANDOFF_EVENT_PREFIX],
+                |r| r.get(0),
+            )
             .optional()?;
         match caller.flatten() {
             Some(true) => return Ok(true),
@@ -2819,10 +2825,10 @@ fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStart) -> Resul
         .query_row(
             &format!(
                 "SELECT {CALLER} FROM inbox i JOIN messages msg ON msg.id = i.message_id
-                 WHERE i.member_id = ?1 AND i.wake = 1 AND i.message_id <= ?3 AND ({CALLER}) IS NOT NULL
+                 WHERE i.member_id = ?1 AND i.wake = 1 AND i.message_id <= ?4 AND ({CALLER}) IS NOT NULL
                  ORDER BY i.message_id DESC LIMIT 1"
             ),
-            params![member_id, HANDOFF_EVENT_PREFIX, start.inbox_mark],
+            params![member_id, HANDOFF_EVENT_PREFIX, LEGACY_HANDOFF_EVENT_PREFIX, start.inbox_mark],
             |r| r.get(0),
         )
         .optional()?;
@@ -2831,7 +2837,7 @@ fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStart) -> Resul
 
 /// Cut off the answer too [`MAX_REPLY_TOKENS`].
 fn cap_reply(reply: &str) -> String {
-    const NOTE: &str = "\n\n(Strix đã cắt bớt vì câu trả lời quá dài.)";
+    const NOTE: &str = "\n\n(Strix truncated this reply because it exceeded the length limit.)";
     if text::estimate_tokens(reply) <= MAX_REPLY_TOKENS {
         return reply.to_string();
     }
@@ -2866,13 +2872,13 @@ impl Hub {
         let conn = self.conn();
         let m = member_by_id(&conn, member_id)?;
         if m.status == "removed" {
-            bail!("{} đã rời phòng", m.label);
+            bail!("{} has left the room", m.label);
         }
         let tx = conn.unchecked_transaction()?;
         let new_master = remove_inner(&tx, &m)?;
-        insert_event(&tx, m.room_id, &format!("{} đã rời phòng.", m.label))?;
+        insert_event(&tx, m.room_id, &format!("{} has left the room.", m.label))?;
         if let Some(other_label) = new_master {
-            insert_event(&tx, m.room_id, &format!("{other_label} tự động làm Master."))?;
+            insert_event(&tx, m.room_id, &format!("{other_label} automatically became Master."))?;
         }
         let woken = if m.flow == "labels" {
             crate::tasks::on_member_removed(&tx, m.room_id, m.id)?
@@ -2977,7 +2983,7 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         for m in &members {
-            insert_event(&tx, room_id, &format!("{} đã rời phòng.", m.label))?;
+            insert_event(&tx, room_id, &format!("{} has left the room.", m.label))?;
         }
         if writer.is_some_and(|w| ids.contains(&w)) {
             tx.execute(
@@ -2987,7 +2993,7 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
             insert_event(
                 &tx,
                 room_id,
-                "Người ghi duy nhất đã rời phòng; hiện chưa có ai là người ghi.",
+                "The designated writer left the room. No writer is currently assigned.",
             )?;
         }
         if flow == "labels" {
@@ -3010,7 +3016,11 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
                          WHERE room_id = ?1 AND status != 'removed'",
                         [room_id],
                     )?;
-                    insert_event(&tx, room_id, &format!("{label} tự động làm Master."))?;
+                    insert_event(
+                        &tx,
+                        room_id,
+                        &format!("{label} automatically became Master."),
+                    )?;
                 }
             }
             for m in &members {
@@ -3066,26 +3076,26 @@ mod tests {
     #[test]
     fn plain_user_message_wakes_only_the_master() {
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (ck, c) = seat(&h, &code, "Coder");
         let (rk, r) = seat(&h, &code, "Reviewer");
         // There's no Master: as always, wake up everyone with a role.
         drain(&h, &[&ck, &rk]);
-        h.post_user(&code, "chào").unwrap();
+        h.post_user(&code, "hello").unwrap();
         assert_eq!(woken(&h, &[c, r]), [true, true]);
 
         let (mk, m) = seat(&h, &code, "Master");
         drain(&h, &[&ck, &rk, &mk]);
-        h.post_user(&code, "thêm nút thanh toán").unwrap();
+        h.post_user(&code, "add a checkout button").unwrap();
         assert_eq!(woken(&h, &[m, c, r]), [true, false, false]);
         // There's an @ as old, even if you don't call Master.
         drain(&h, &[&ck, &rk, &mk]);
-        h.post_user(&code, "@Coder làm đi").unwrap();
+        h.post_user(&code, "@Coder start").unwrap();
         assert_eq!(woken(&h, &[m, c, r]), [false, true, false]);
         // Master leaves the room: wake everyone up again.
         h.remove_member(m).unwrap();
         drain(&h, &[&ck, &rk]);
-        h.post_user(&code, "còn ai không").unwrap();
+        h.post_user(&code, "is anyone here?").unwrap();
         assert_eq!(woken(&h, &[c, r]), [true, true]);
         let views = h.members(&code).unwrap();
         assert!(views.iter().all(|v| !v.master));
@@ -3096,7 +3106,7 @@ mod tests {
         let h = hub();
         let dir = tempfile::tempdir().unwrap();
         let code = h
-            .create_room("", "việc", Some(dir.path().to_str().unwrap()), "review")
+            .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap()
             .code;
         let (_, first) = seat(&h, &code, "Master");
@@ -3106,20 +3116,26 @@ mod tests {
         // role pads, including regular writing; open new agents.
         for name in ["Master", "master"] {
             let err = h.assign_role(other_id, Some(name)).unwrap_err().to_string();
-            assert!(err.contains("chỉ một Master") && err.contains("Claude Code 1"), "{err}");
+            assert!(err.contains("only one Master") && err.contains("Claude Code 1"), "{err}");
         }
-        let launch = || h.launch_agent(&code, crate::agents::Provider::Claude, "Master", None, None);
-        assert!(launch().unwrap_err().to_string().contains("chỉ một Master"));
+        let launch =
+            || h.launch_agent(&code, crate::agents::Provider::Claude, "Master", None, None);
+        assert!(
+            launch()
+                .unwrap_err()
+                .to_string()
+                .contains("only one Master")
+        );
         // It's best to return it to the keeper himself; the other room has its own Master.
         h.assign_role(first, Some("Master")).unwrap();
-        let second_room = h.create_room("", "khác", None, "review").unwrap().code;
+        let second_room = h.create_room("", "Other", None, "review").unwrap().code;
         seat(&h, &second_room, "Master");
 
         // The disconnected master is still the master of the room.
         h.conn()
             .execute("UPDATE members SET status = 'offline' WHERE id = ?1", [first])
             .unwrap();
-        assert!(launch().is_err(), "Master mất kết nối vẫn là Master của phòng");
+        assert!(launch().is_err(), "A disconnected Master still holds the role");
         // If the Master goes somewhere else, someone else gets it.
         h.assign_role(first, None).unwrap();
         h.assign_role(other_id, Some("Master")).unwrap();
@@ -3130,7 +3146,7 @@ mod tests {
     #[test]
     fn turn_reply_is_posted_and_routed() {
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (mk, m) = seat(&h, &code, "Master");
         let (ck, c) = seat(&h, &code, "Coder");
         let (rk, r) = seat(&h, &code, "Reviewer");
@@ -3139,21 +3155,21 @@ mod tests {
 
         // The user calls Coder directly: responds to the user, does not wake anyone.
         drain(&h, &all);
-        h.post_user(&code, "@Coder sửa lỗi").unwrap();
+        h.post_user(&code, "@Coder fix the bug").unwrap();
         let turn = h.turn_start(c).unwrap();
         h.read(&ck).unwrap();
-        let id = h.post_turn_reply(c, &turn, "  Đã sửa.\n").unwrap().unwrap();
+        let id = h.post_turn_reply(c, &turn, "  Fixed.\n").unwrap().unwrap();
         let msg = h.messages(&code, id - 1).unwrap().remove(0);
         assert_eq!(
             (msg.kind.as_str(), msg.role.as_deref(), msg.body.as_str()),
-            ("chat", Some("Coder"), "Đã sửa.")
+            ("chat", Some("Coder"), "Fixed.")
         );
         assert_eq!(woken(&h, &ids), [false, false, false]);
 
         // Master assignment: only roles are awakened.
         drain(&h, &all);
         let turn = h.turn_start(m).unwrap();
-        h.post_turn_reply(m, &turn, "@Coder thêm test cho phần đó.")
+        h.post_turn_reply(m, &turn, "@Coder add a test for that.")
             .unwrap();
         assert_eq!(woken(&h, &ids), [false, true, false]);
 
@@ -3168,7 +3184,7 @@ mod tests {
         let turn = h.turn_start(m).unwrap();
         h.read(&mk).unwrap();
         drain(&h, &[&ck, &rk]);
-        h.post_turn_reply(m, &turn, "Coder đã thêm 3 test.").unwrap();
+        h.post_turn_reply(m, &turn, "Coder added three tests.").unwrap();
         assert_eq!(woken(&h, &ids), [false, false, false]);
 
         // The transfer of the approved work is also considered not to be a user call.
@@ -3179,40 +3195,40 @@ mod tests {
         let turn = h.turn_start(r).unwrap();
         h.read(&rk).unwrap();
         drain(&h, &[&mk, &ck]);
-        h.post_turn_reply(r, &turn, "Không thấy lỗi.").unwrap();
+        h.post_turn_reply(r, &turn, "No issues found.").unwrap();
         assert_eq!(woken(&h, &ids), [true, false, false]);
 
         // The messages agent came in the middle of the shift and it was read.
         drain(&h, &all);
-        h.post_user(&code, "@Coder kiểm lại").unwrap();
+        h.post_user(&code, "@Coder check again").unwrap();
         let turn = h.turn_start(c).unwrap();
-        h.post_agent(&rk, "@Coder nhớ dòng 12", None).unwrap();
+        h.post_agent(&rk, "@Coder check line 12 too", None).unwrap();
         h.read(&ck).unwrap();
         drain(&h, &[&mk, &rk]);
-        h.post_turn_reply(c, &turn, "Đã kiểm dòng 12.").unwrap();
+        h.post_turn_reply(c, &turn, "Checked line 12.").unwrap();
         assert_eq!(woken(&h, &ids), [true, false, false]);
     }
 
     #[test]
     fn turn_reply_is_skipped_capped_and_muted() {
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (mk, m) = seat(&h, &code, "Master");
         let (ck, c) = seat(&h, &code, "Coder");
         drain(&h, &[&mk, &ck]);
-        h.post_agent(&mk, "@Coder làm đi", None).unwrap();
+        h.post_agent(&mk, "@Coder start", None).unwrap();
         let turn = h.turn_start(c).unwrap();
         h.read(&ck).unwrap();
-        h.post_agent(&ck, "DONE đã làm", None).unwrap();
+        h.post_agent(&ck, "DONE implemented", None).unwrap();
         let before = h.messages(&code, 0).unwrap().len();
         // Empty, or matched the original hub_post in turn.
         assert!(h.post_turn_reply(c, &turn, " \n ").unwrap().is_none());
         let previous_id = h.messages(&code, 0).unwrap().last().unwrap().id;
-        assert_eq!(h.post_turn_reply(c, &turn, "DONE đã làm\n").unwrap(), Some(previous_id));
+        assert_eq!(h.post_turn_reply(c, &turn, "DONE implemented\n").unwrap(), Some(previous_id));
         assert_eq!(h.messages(&code, 0).unwrap().len(), before);
         // messages from the first turn is still up.
         let later = h.turn_start(c).unwrap();
-        assert!(h.post_turn_reply(c, &later, "DONE đã làm").unwrap().is_some());
+        assert!(h.post_turn_reply(c, &later, "DONE implemented").unwrap().is_some());
 
         // Longer than hub_post's limits remain posted; too bare is cut.
         let long = "x".repeat(MAX_MESSAGE_TOKENS * 3 + 30);
@@ -3223,21 +3239,23 @@ mod tests {
             .unwrap();
         let body = last_body(&h, &code);
         assert!(text::estimate_tokens(&body) <= MAX_REPLY_TOKENS);
-        assert!(body.ends_with("(Strix đã cắt bớt vì câu trả lời quá dài.)"));
+        assert!(
+            body.ends_with("(Strix truncated this reply because it exceeded the length limit.)")
+        );
 
         // The hourly messages limit: users can still see, no one is awake.
         h.conn()
             .execute("UPDATE rooms SET turn_limit_per_hour = 1", [])
             .unwrap();
         drain(&h, &[&mk, &ck]);
-        let id = h.post_turn_reply(c, &turn, "@Master xong rồi").unwrap().unwrap();
-        assert_eq!(h.messages(&code, id - 1).unwrap()[0].body, "@Master xong rồi");
+        let id = h.post_turn_reply(c, &turn, "@Master done").unwrap().unwrap();
+        assert_eq!(h.messages(&code, id - 1).unwrap()[0].body, "@Master done");
         assert_eq!(woken(&h, &[m]), [false]);
         let note = last_body(&h, &code);
-        assert!(note.contains("giới hạn") && note.contains("@Master"), "{note}");
+        assert!(note.contains("limit") && note.contains("@Master"), "{note}");
         // You don't have to call anyone.
-        h.post_turn_reply(m, &turn, "Đang chờ.").unwrap().unwrap();
-        assert_eq!(last_body(&h, &code), "Đang chờ.");
+        h.post_turn_reply(m, &turn, "Waiting.").unwrap().unwrap();
+        assert_eq!(last_body(&h, &code), "Waiting.");
 
         // Just observing, without a role, leaving the room: no post.
         let turn = h.turn_start(c).unwrap();
@@ -3304,28 +3322,28 @@ mod tests {
         let inbox = count(&h, "SELECT count(*) FROM inbox");
 
         fail_inbox(&h);
-        assert!(h.post_agent(&ck, "@Antigravity vẽ màn đăng nhập", None).is_err());
+        assert!(h.post_agent(&ck, "@Antigravity design the login screen", None).is_err());
         assert_eq!(count(&h, "SELECT count(*) FROM messages"), msgs);
         assert_eq!(count(&h, "SELECT count(*) FROM inbox"), inbox);
         assert_eq!(count(&h, "SELECT count(*) FROM plans WHERE message_id IS NULL"), 1);
         assert_eq!(woken(&h, &[claude, agy]), [false, false]);
 
         h.conn().execute_batch("DROP TRIGGER fail_inbox").unwrap();
-        h.post_agent(&ck, "@Antigravity vẽ màn đăng nhập", None).unwrap();
+        h.post_agent(&ck, "@Antigravity design the login screen", None).unwrap();
         assert_eq!(count(&h, "SELECT count(*) FROM plans WHERE message_id IS NULL"), 0);
         assert_eq!(woken(&h, &[claude, agy]), [false, true]);
 
         // Back room: the last answer goes along the line.
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (mk, m) = seat(&h, &code, "Master");
         let (ck, c) = seat(&h, &code, "Coder");
         drain(&h, &[&mk, &ck]);
         let msgs = count(&h, "SELECT count(*) FROM messages");
         fail_inbox(&h);
-        assert!(h.post_agent(&mk, "@Coder làm đi", None).is_err());
+        assert!(h.post_agent(&mk, "@Coder start", None).is_err());
         let turn = h.turn_start(m).unwrap();
-        assert!(h.post_turn_reply(m, &turn, "@Coder làm đi").is_err());
+        assert!(h.post_turn_reply(m, &turn, "@Coder start").is_err());
         assert_eq!(count(&h, "SELECT count(*) FROM messages"), msgs);
         assert_eq!(woken(&h, &[m, c]), [false, false]);
     }
@@ -3335,7 +3353,7 @@ mod tests {
     #[test]
     fn muted_turn_reply_keeps_inbox_rows_and_is_atomic() {
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (mk, m) = seat(&h, &code, "Master");
         let (ck, c) = seat(&h, &code, "Coder");
         drain(&h, &[&mk, &ck]);
@@ -3349,11 +3367,11 @@ mod tests {
                 "CREATE TRIGGER fail_event BEFORE INSERT ON messages WHEN NEW.kind = 'event' BEGIN SELECT RAISE(ABORT, 'x'); END",
             )
             .unwrap();
-        assert!(h.post_turn_reply(c, &turn, "@Master xong rồi").is_err());
+        assert!(h.post_turn_reply(c, &turn, "@Master done").is_err());
         assert_eq!(count(&h, "SELECT count(*) FROM messages"), msgs);
 
         h.conn().execute_batch("DROP TRIGGER fail_event").unwrap();
-        let id = h.post_turn_reply(c, &turn, "@Master xong rồi").unwrap().unwrap();
+        let id = h.post_turn_reply(c, &turn, "@Master done").unwrap().unwrap();
         let wake: i64 = h
             .conn()
             .query_row(
@@ -3363,7 +3381,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(wake, 0);
-        assert!(last_body(&h, &code).contains("giới hạn"));
+        assert!(last_body(&h, &code).contains("limit"));
     }
 
     /// Answering another agent's message with `reply_to`, that same agent is awakened, no.
@@ -3371,14 +3389,14 @@ mod tests {
     #[test]
     fn post_with_reply_to_wakes_the_author_of_that_message() {
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (mk, m) = seat(&h, &code, "Master");
         let (ck, c) = seat(&h, &code, "Coder");
         let (rk, r) = seat(&h, &code, "Reviewer");
-        h.post_agent(&rk, "Dòng 12 có vẻ sai", None).unwrap();
+        h.post_agent(&rk, "Line 12 looks wrong", None).unwrap();
         let first = h.messages(&code, 0).unwrap().pop().unwrap().id;
         drain(&h, &[&mk, &ck, &rk]);
-        h.post_agent(&ck, "Đã xem lại", Some(first)).unwrap();
+        h.post_agent(&ck, "Reviewed again", Some(first)).unwrap();
         assert_eq!(woken(&h, &[m, c, r]), [false, false, true]);
 
         let dir = tempfile::tempdir().unwrap();
@@ -3407,10 +3425,11 @@ mod tests {
         let claude = members.iter().find(|m| m.label == "Claude").unwrap().id;
         let agy = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
         let (ck, ak) = (member_key_of(&h, claude), member_key_of(&h, agy));
-        h.post_agent(&ak, "Màn này cần thêm nút", None).unwrap();
+        h.post_agent(&ak, "This screen needs another button", None)
+            .unwrap();
         let first = h.messages(&room.code, 0).unwrap().pop().unwrap().id;
         drain(&h, &[&ck, &ak]);
-        h.post_agent(&ck, "Ok, mình thêm", Some(first)).unwrap();
+        h.post_agent(&ck, "I will add it", Some(first)).unwrap();
         assert_eq!(woken(&h, &[claude, agy]), [false, true]);
     }
 
@@ -3419,13 +3438,13 @@ mod tests {
     #[test]
     fn turn_restarted_by_hub_event_keeps_its_caller() {
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (mk, m) = seat(&h, &code, "Master");
         let (ck, c) = seat(&h, &code, "Coder");
         let rid = h.room_info(&code).unwrap().id;
         let hub_wake = || {
             let conn = h.conn();
-            let msg = insert_event(&conn, rid, "Đã cấp quyền cho lệnh.").unwrap();
+            let msg = insert_event(&conn, rid, "Granted permission for the command.").unwrap();
             conn.execute(
                 "INSERT INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
                 params![c, msg],
@@ -3442,23 +3461,23 @@ mod tests {
         };
 
         drain(&h, &[&mk, &ck]);
-        h.post_agent(&mk, "@Coder chạy test", None).unwrap();
+        h.post_agent(&mk, "@Coder run the tests", None).unwrap();
         h.read(&ck).unwrap();
         assert_eq!(second_turn("test qua"), [true]);
 
         drain(&h, &[&mk, &ck]);
-        h.post_user(&code, "@Coder chạy lại cho tôi").unwrap();
+        h.post_user(&code, "@Coder rerun the tests for me").unwrap();
         h.read(&ck).unwrap();
-        assert_eq!(second_turn("vẫn qua"), [false]);
+        assert_eq!(second_turn("still passes"), [false]);
     }
 
     #[test]
     fn turn_reply_links_prs() {
         let h = hub();
-        let room = h.create_room("", "việc", None, "review").unwrap();
+        let room = h.create_room("", "Work", None, "review").unwrap();
         let (_, c) = seat(&h, &room.code, "Coder");
         let turn = h.turn_start(c).unwrap();
-        h.post_turn_reply(c, &turn, "Đã mở https://github.com/a/b/pull/7")
+        h.post_turn_reply(c, &turn, "Opened https://github.com/a/b/pull/7")
             .unwrap();
         let prs = h.room_prs(room.id).unwrap();
         assert_eq!((prs[0].repo.as_str(), prs[0].number), ("a/b", 7));
@@ -3551,8 +3570,8 @@ mod tests {
         let h = hub();
         let room = h
             .create_room(
-                "Thanh toán",
-                "Tách service",
+                "Checkout",
+                "Split the service",
                 Some("C:/code/demo-api"),
                 "review",
             )
@@ -3578,7 +3597,7 @@ mod tests {
 
         // Users' messages Not Named: The whole room
         h.read(&coder).unwrap();
-        h.post_user(&room.code, "Giữ nguyên API cũ").unwrap();
+        h.post_user(&room.code, "Keep the existing API").unwrap();
         for k in [&arch, &coder, &rev] {
             assert!(h.has_wake(id_of(&h, k)).unwrap());
         }
@@ -3593,7 +3612,7 @@ mod tests {
             h.post_agent(&k, "hi", None)
                 .unwrap_err()
                 .to_string()
-                .contains("chưa có vai")
+                .contains("no role yet")
         );
         h.assign_role(id_of(&h, &k), Some("Coder")).unwrap();
         let long = "x".repeat(MAX_MESSAGE_TOKENS * 4);
@@ -3614,12 +3633,25 @@ mod tests {
         h.assign_role(id_of(&h, &a), Some("Architect")).unwrap();
         h.assign_role(id_of(&h, &t), Some("Tester")).unwrap();
         h.read(&t).unwrap();
-        h.handoff(&a, "Tester", "viết test hoàn tiền").unwrap();
+        h.handoff(&a, "Tester", "write a refund test").unwrap();
         assert!(!h.has_wake(id_of(&h, &t)).unwrap());
         let id = h.handoffs(&room.code).unwrap()[0].id;
         h.decide_handoff(id, true).unwrap();
-        assert!(h.has_wake(id_of(&h, &t)).unwrap());
-        assert!(h.read(&t).unwrap().contains("Giao việc cho @Tester"));
+        let tester = id_of(&h, &t);
+        assert!(h.has_wake(tester).unwrap());
+        let turn = h.turn_start(tester).unwrap();
+        assert!(woken_by_agent(&h.conn(), tester, &turn).unwrap());
+        assert!(h.read(&t).unwrap().contains("Assigned work to @Tester"));
+        let conn = h.conn();
+        conn.execute(
+            "UPDATE messages SET body = ?1 WHERE id = ?2",
+            params![
+                format!("{LEGACY_HANDOFF_EVENT_PREFIX}Tester: write a refund test"),
+                turn.wakes[0]
+            ],
+        )
+        .unwrap();
+        assert!(woken_by_agent(&conn, tester, &turn).unwrap());
     }
 
     #[test]
@@ -3632,7 +3664,7 @@ mod tests {
         h.post_user(&room.code, "Thanh toán bằng thẻ").unwrap();
         let found = h.search(&c, "thanh toan", 5).unwrap();
         assert!(found.contains("thẻ"), "{found}");
-        assert!(h.search(&c, "postgres", 5).unwrap().contains("không tìm thấy"));
+        assert!(h.search(&c, "postgres", 5).unwrap().contains("No matches found"));
     }
 
     #[test]
@@ -3648,7 +3680,7 @@ mod tests {
             .unwrap();
         assert!(session.is_some());
         h.conn()
-            .execute("UPDATE members SET wake_error = 'hết hạn mức', wake_error_at = 1 WHERE id = ?1", [lid])
+            .execute("UPDATE members SET wake_error = 'limit reached', wake_error_at = 1 WHERE id = ?1", [lid])
             .unwrap();
         let run = tokio_util::sync::CancellationToken::new();
         h.agent_runs.lock().unwrap().insert(lid, run.clone());
@@ -3669,12 +3701,12 @@ mod tests {
             .conn()
             .query_row("SELECT group_concat(body, '|') FROM messages WHERE room_id = ?1", [room.id], |r| r.get(0))
             .unwrap();
-        assert!(events.contains("tiếp tục phiên cũ"), "{events}");
+        assert!(events.contains("resumed the previous session"), "{events}");
 
         // Members who aren't open by the Strix can't reopen.
         let (wid, _) = h.add_test_member(&room.code, "antigravity", None).unwrap();
         let err = h.resume_agent(wid).unwrap_err().to_string();
-        assert!(err.contains("không do Strix khởi chạy"), "{err}");
+        assert!(err.contains("was not launched by Strix"), "{err}");
 
         // When you leave the room, you don't open it.
         h.remove_member(wid).unwrap();
@@ -3698,7 +3730,7 @@ mod tests {
             .conn()
             .query_row("SELECT body FROM messages WHERE room_id = ?1 ORDER BY id DESC LIMIT 1", [room.id], |r| r.get(0))
             .unwrap();
-        assert!(last.contains("chưa có phiên cũ"), "{last}");
+        assert!(last.contains("no previous session"), "{last}");
     }
 
     #[test]
@@ -3766,40 +3798,41 @@ mod tests {
 
         // Pack up the background with label information, code editing and Master tasks.
         let c_brief = h.read(&ck).unwrap();
-        assert!(c_brief.contains("Claude (Master), nhãn: Planning, Code"), "{c_brief}");
-        assert!(c_brief.contains("Quyền sửa code: có"), "{c_brief}");
-        assert!(c_brief.contains("## Nhiệm vụ Master"), "{c_brief}");
+        assert!(c_brief.contains("Claude (Master), labels: Planning, Code"), "{c_brief}");
+        assert!(c_brief.contains("Code write access: enabled"), "{c_brief}");
+        assert!(c_brief.contains("## Master responsibilities"), "{c_brief}");
         let a_brief = h.read(&ak).unwrap();
-        assert!(a_brief.contains("Antigravity (Thành viên), nhãn: Design, Design review"), "{a_brief}");
-        assert!(a_brief.contains("Quyền sửa code: không"), "{a_brief}");
-        assert!(!a_brief.contains("## Nhiệm vụ Master"), "{a_brief}");
+        assert!(a_brief.contains("Antigravity (Member), labels: Design, Design review"), "{a_brief}");
+        assert!(a_brief.contains("Code write access: disabled"), "{a_brief}");
+        assert!(!a_brief.contains("## Master responsibilities"), "{a_brief}");
 
         // No @: just wake up the Master.
         drain(&h, &[&ck, &ak]);
-        h.post_user(&room.code, "Thiết kế màn hình mới").unwrap();
+        h.post_user(&room.code, "Design the new screen").unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
 
         // @Claude / @claude: Just wake up Claude.
         drain(&h, &[&ck, &ak]);
-        h.post_user(&room.code, "@claude xem giúp").unwrap();
+        h.post_user(&room.code, "@claude please review").unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
         drain(&h, &[&ck, &ak]);
-        h.post_user(&room.code, "@Claude kiểm tra").unwrap();
+        h.post_user(&room.code, "@Claude check it").unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
 
         // @Antigravity: Just wake up the Antigravity.
         drain(&h, &[&ck, &ak]);
-        h.post_user(&room.code, "@Antigravity vẽ lại nút").unwrap();
+        h.post_user(&room.code, "@Antigravity redesign the button")
+            .unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [false, true]);
 
         // @Foo doesn't match anyone in the labeling room -> considers no @, wakes the Master.
         drain(&h, &[&ck, &ak]);
-        h.post_user(&room.code, "@Foo làm phần này").unwrap();
+        h.post_user(&room.code, "@Foo handle this part").unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
 
         // The agent sending the message with hub_post and post_turn_reply operating normally even though role_id = NULL.
         drain(&h, &[&ck, &ak]);
-        h.post_agent(&ck, "@Antigravity thiết kế giúp", None).unwrap();
+        h.post_agent(&ck, "@Antigravity please design it", None).unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [false, true]);
         let turn = h.turn_start(agy_id).unwrap();
         h.read(&ak).unwrap();
@@ -3867,7 +3900,7 @@ mod tests {
             h.messages(&room.code, 0)
                 .unwrap()
                 .iter()
-                .any(|m| m.body.contains("Claude tự động làm Master."))
+                .any(|m| m.body.contains("Claude automatically became Master."))
         );
 
         // The last member left the room -> master_member_id to NULL.
@@ -3913,12 +3946,12 @@ mod tests {
                 }],
             )
             .unwrap();
-        h.post_user(&r1.code, "Kiểm tra thanh toán").unwrap();
+        h.post_user(&r1.code, "Check checkout").unwrap();
         h.conn()
             .execute("UPDATE rooms SET status = 'closed' WHERE id = ?1", [r1.id])
             .unwrap();
         let d1 = h.room_defaults().unwrap();
-        assert_eq!(d1.from_room.unwrap().name, "Kiểm tra thanh toán");
+        assert_eq!(d1.from_room.unwrap().name, "Check checkout");
         assert!(d1.providers[0].enabled && d1.providers[0].master);
         assert_eq!(d1.providers[0].label_ids, [label_id(&h, "Testing")]);
         assert_eq!(d1.providers[0].model.as_deref(), Some("opus"));
@@ -3996,10 +4029,10 @@ mod tests {
         assert!(h.members(&room.code).unwrap()[0].master);
 
         // The user's first messages change the name to "New room"; the following messages is not overrated.
-        h.post_user(&room.code, "  xây màn đăng nhập mới.  ").unwrap();
-        assert_eq!(h.room_info(&room.code).unwrap().name, "Xây màn đăng nhập mới");
-        h.post_user(&room.code, "Tin thứ hai").unwrap();
-        assert_eq!(h.room_info(&room.code).unwrap().name, "Xây màn đăng nhập mới");
+        h.post_user(&room.code, "  build a new login screen.  ").unwrap();
+        assert_eq!(h.room_info(&room.code).unwrap().name, "Build a new login screen");
+        h.post_user(&room.code, "Second message").unwrap();
+        assert_eq!(h.room_info(&room.code).unwrap().name, "Build a new login screen");
     }
 
     #[test]
@@ -4050,7 +4083,7 @@ mod tests {
         assert!(h.assign_role(claude.id, None).is_err());
         assert!(h.set_writer(&room.code, Some(claude.id)).is_err());
         assert!(h.set_writer(&room.code, None).is_err());
-        assert!(h.handoff(&ck, "Coder", "làm đi").is_err());
+        assert!(h.handoff(&ck, "Coder", "start").is_err());
         // check_single_master missed the labeling room.
         let coder_role_id: i64 = h
             .conn()
@@ -4074,7 +4107,7 @@ mod tests {
     #[test]
     fn dropped_messages_can_be_read_back_with_history() {
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (ck, _) = seat(&h, &code, "Coder");
         drain(&h, &[&ck]);
         let sent: std::collections::BTreeSet<i64> = (0..12)
@@ -4088,7 +4121,7 @@ mod tests {
             sent.difference(&shown).copied().max().unwrap(),
         );
         let note = format!(
-            "{} tin bị lược vì quá ngân sách, nằm trong khoảng #{min}–#{max}",
+            "{} messages omitted to fit the context budget, from #{min} to #{max}",
             12 - shown.len()
         );
         assert!(brief.contains(&note), "{note}");
@@ -4109,30 +4142,32 @@ mod tests {
     #[test]
     fn single_oversized_message_is_reported_and_readable() {
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (ck, _) = seat(&h, &code, "Coder");
         drain(&h, &[&ck]);
-        let body = "dài ".repeat(CONTEXT_BUDGET_TOKENS);
+        let body = "long ".repeat(CONTEXT_BUDGET_TOKENS);
         let id = h.post_user(&code, &body).unwrap();
         let brief = h.read(&ck).unwrap();
-        assert!(!brief.contains("Không có tin mới"), "{brief}");
+        assert!(!brief.contains("No new messages"), "{brief}");
         assert!(
             brief.contains(&format!(
-                "1 tin bị lược vì quá ngân sách, nằm trong khoảng #{id}–#{id}"
+                "1 messages omitted to fit the context budget, from #{id} to #{id}"
             )),
             "{brief}"
         );
         let full = h.history(&ck, Some(id), None, None).unwrap();
-        assert_eq!(full, format!("#{id} Người dùng: {body}"));
+        assert_eq!(full, format!("#{id} User: {body}"));
     }
 
     #[test]
     fn history_stays_in_the_room_pages_and_changes_nothing() {
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (ck, c) = seat(&h, &code, "Coder");
-        let other = h.create_room("", "khác", None, "review").unwrap().code;
-        let foreign = h.post_user(&other, "bí mật phòng khác").unwrap();
+        let other = h.create_room("", "Other", None, "review").unwrap().code;
+        let foreign = h
+            .post_user(&other, "private message from another room")
+            .unwrap();
         drain(&h, &[&ck]);
         let sent: Vec<i64> = (0..25)
             .map(|i| h.post_user(&code, &format!("@Coder tin {i}")).unwrap())
@@ -4158,7 +4193,7 @@ mod tests {
         };
         assert_eq!(err(foreign), err(999_999));
         let listed = h.history(&ck, None, Some(0), None).unwrap();
-        assert!(!listed.contains("bí mật"), "{listed}");
+        assert!(!listed.contains("private message"), "{listed}");
 
         let after = sent[0] - 1;
         let first = h.history(&ck, None, Some(after), None).unwrap();
@@ -4172,7 +4207,7 @@ mod tests {
             line_ids(&second).into_iter().collect::<Vec<_>>(),
             sent[20..]
         );
-        assert!(!second.contains("Còn nữa"), "{second}");
+        assert!(!second.contains("More messages"), "{second}");
         // The back page holds the through_id.
         let bounded = h.history(&ck, None, Some(after), Some(sent[22])).unwrap();
         assert!(
@@ -4194,7 +4229,7 @@ mod tests {
     #[test]
     fn fresh_session_sees_its_own_messages_within_a_cap() {
         let h = hub();
-        let code = h.create_room("", "việc", None, "review").unwrap().code;
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
         let (ck, c) = seat(&h, &code, "Coder");
         drain(&h, &[&ck]);
         // Trusting others is older and bigger: only if your faith is limited.
@@ -4202,7 +4237,7 @@ mod tests {
         h.post_user(&code, &theirs).unwrap();
         let turn = h.turn_start(c).unwrap();
         let short = h
-            .post_turn_reply(c, &turn, "tôi đã chọn SQLite")
+            .post_turn_reply(c, &turn, "I chose SQLite")
             .unwrap()
             .unwrap();
         let long: Vec<i64> = (0..8)
@@ -4221,11 +4256,16 @@ mod tests {
         };
         reset();
         let brief = h.read(&ck).unwrap();
-        assert!(brief.contains(&theirs), "tin người khác phải còn nguyên");
+        assert!(
+            brief.contains(&theirs),
+            "other members' messages should remain intact"
+        );
         let newest = *long.last().unwrap();
         assert!(
-            brief.contains(&format!("đọc đủ bằng hub_history message_id={newest}")),
-            "tin dài của mình phải bị cắt"
+            brief.contains(&format!(
+                "Read the full message with hub_history message_id={newest}"
+            )),
+            "the agent's long reply should be truncated"
         );
         let own_tokens: usize = brief
             .lines()
@@ -4233,7 +4273,7 @@ mod tests {
             .map(text::estimate_tokens)
             .sum();
         assert!(own_tokens <= OWN_BUDGET_TOKENS, "{own_tokens}");
-        assert!(brief.contains("tin bị lược"));
+        assert!(brief.contains("messages omitted"));
 
         // Well, at least my briefing is complete.
         h.conn()
@@ -4244,17 +4284,18 @@ mod tests {
             .unwrap();
         reset();
         let brief = h.read(&ck).unwrap();
-        assert!(brief.contains("tôi đã chọn SQLite"), "{brief}");
+        assert!(brief.contains("I chose SQLite"), "{brief}");
 
         // Shift: Send back enough packages but read them out, so don't relay your message.
         h.assign_role(c, Some("Reviewer")).unwrap();
         let brief = h.read(&ck).unwrap();
-        assert!(brief.contains("## Vai của bạn"), "{brief}");
-        assert!(!brief.contains("tôi đã chọn SQLite"), "{brief}");
+        assert!(brief.contains("## Your role"), "{brief}");
+        assert!(!brief.contains("I chose SQLite"), "{brief}");
         // Even my message sent after the reading mark.
         let turn = h.turn_start(c).unwrap();
-        h.post_turn_reply(c, &turn, "ghi chú sau mốc").unwrap();
-        assert!(!h.read(&ck).unwrap().contains("ghi chú sau mốc"));
+        h.post_turn_reply(c, &turn, "note after the cutoff")
+            .unwrap();
+        assert!(!h.read(&ck).unwrap().contains("note after the cutoff"));
     }
 
     #[test]
@@ -4262,7 +4303,7 @@ mod tests {
         let h = hub();
         let dir = tempfile::tempdir().unwrap();
         let code = h
-            .create_room("", "việc", Some(dir.path().to_str().unwrap()), "review")
+            .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap()
             .code;
         let (ck, _) = seat(&h, &code, "Coder");

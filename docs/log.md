@@ -2,6 +2,7 @@
 
 ## 2026-12-11
 
+- Standardize Rust messages, agent prompts, and tests in English, and document how to avoid redundant regression cases. [Product decisions](design/decisions.md#product) · [Rust clean code](playbooks/rust-clean-code.md#verification).
 - Add [agent response guidance](playbooks/agent-responses.md) to repository startup instructions and Strix room prompts.
 - Document how the desktop app cancels pending sign-in attempts and how the Hub reads room summaries in one SQLite statement. [Sign-in decisions](design/decisions.md#cli-sign-in) · [Data](architecture/technical-spec.md#3-data).
 - Add the [Rust clean code playbook](playbooks/rust-clean-code.md) to the shared agent guidance.

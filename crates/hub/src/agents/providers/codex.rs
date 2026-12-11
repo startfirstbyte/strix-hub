@@ -67,14 +67,14 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         .codex
         .clone()
         .or_else(find_cli)
-        .context("không tìm thấy lệnh codex; cài Codex CLI và đăng nhập")?;
+        .context("Could not find codex. Install the Codex CLI and sign in")?;
     let config: Value = serde_json::from_slice(&std::fs::read(&eng.claude_mcp)?)?;
     let server = &config["mcpServers"]["strix"];
-    let url = server["url"].as_str().context("thiếu URL MCP Strix")?;
+    let url = server["url"].as_str().context("Missing Strix MCP URL")?;
     let token = server["headers"]["Authorization"]
         .as_str()
         .and_then(|s| s.strip_prefix("Bearer "))
-        .context("thiếu token MCP Strix")?;
+        .context("Missing Strix MCP token")?;
     let mut cmd = command(&prog);
     cmd.arg("exec");
     if let Some(session) = &job.session {
@@ -139,7 +139,7 @@ pub(crate) fn parse_output(
                     event["error"]["message"]
                         .as_str()
                         .or_else(|| event["message"].as_str())
-                        .unwrap_or("Codex không hoàn thành lượt")
+                        .unwrap_or("Codex did not complete the turn")
                         .to_owned(),
                 )
             }
@@ -151,7 +151,7 @@ pub(crate) fn parse_output(
             String::from_utf8_lossy(stderr)
                 .lines()
                 .find(|s| !s.trim().is_empty())
-                .unwrap_or("Codex kết thúc mà chưa hoàn thành lượt")
+                .unwrap_or("Codex exited before completing the turn")
                 .chars()
                 .take(300)
                 .collect(),
@@ -446,7 +446,7 @@ mod tests {
             hub.request_permission(&job.key, "Bash", "git status", None)
                 .unwrap_err()
                 .to_string()
-                .contains("sandbox Codex")
+                .contains("Codex sandbox")
         );
         assert!(hub.permission_requests(&room.code).unwrap().is_empty());
         assert!(

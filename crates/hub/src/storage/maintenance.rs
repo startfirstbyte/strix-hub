@@ -15,9 +15,9 @@ pub async fn cleanup_loop(hub: Arc<Hub>, ct: CancellationToken) {
             _ = tick.tick() => match hub.sweep_old_data() {
                 Ok((0, 0)) => {}
                 Ok((requests, inbox)) => tracing::info!(
-                    "dọn dữ liệu cũ: {requests} yêu cầu quyền, {inbox} dòng inbox đã giao"
+                    "Pruned {requests} old permission requests and {inbox} delivered inbox entries"
                 ),
-                Err(e) => tracing::warn!("dọn dữ liệu cũ: {e}"),
+                Err(e) => tracing::warn!("Could not prune old data: {e}"),
             },
         }
     }

@@ -5,8 +5,8 @@
 -- Report to the remaining open rooms of the affected project (or the latest room if there are no open rooms), before deleting
 INSERT INTO messages(room_id, kind, body)
 SELECT rm.id, 'event',
-       'Strix đã thu hồi quy tắc quyền quá rộng: ' || group_concat(DISTINCT pr.rule) ||
-       '. Quy tắc trần cho phép chạy mọi lệnh; agent sẽ xin lại từng lệnh cụ thể.'
+       'Strix revoked overly broad permission rules: ' || group_concat(DISTINCT pr.rule) ||
+       '. Bare tool rules allowed any command. Agents will request permission for specific commands again.'
 FROM permission_rules pr
 JOIN rooms rm ON rm.project_id = pr.project_id
   AND (rm.status = 'open'

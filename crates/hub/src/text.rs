@@ -65,11 +65,11 @@ pub fn format_message(m: &MessageView) -> String {
     let who = match (&m.role, m.kind.as_str()) {
         (Some(role), _) => role.clone(),
         (None, "event") => "Hub".to_string(),
-        (None, _) => "Người dùng".to_string(),
+        (None, _) => "User".to_string(),
     };
     let reply = m
         .reply_to
-        .map(|r| format!(" (trả lời #{r})"))
+        .map(|r| format!(" (reply to #{r})"))
         .unwrap_or_default();
     // A `hub_attach` message (`FILE <path>` for an agent attachment) already includes the path in its
     // unless the path is switched to the reader in another folder.
@@ -79,9 +79,9 @@ pub fn format_message(m: &MessageView) -> String {
     let files = if !m.attachments.is_empty() && !from_hub_attach {
         let paths: Vec<&str> = m.attachments.iter().map(|a| a.path.as_str()).collect();
         if m.body.trim().is_empty() {
-            format!("[Đính kèm: {}]", paths.join(", "))
+            format!("[Attachments: {}]", paths.join(", "))
         } else {
-            format!(" [Đính kèm: {}]", paths.join(", "))
+            format!(" [Attachments: {}]", paths.join(", "))
         }
     } else {
         String::new()
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn mentions_are_found() {
         assert_eq!(
-            mentions("@Coder làm, @Reviewer xem. email a@b.c"),
+            mentions("@Coder implement, @Reviewer review. Email a@b.c"),
             vec!["Coder", "Reviewer"]
         );
         assert!(same_name("KiểmThử", "Kiểm thử"));
@@ -176,12 +176,12 @@ mod tests {
     #[test]
     fn titles_come_from_goal() {
         assert_eq!(
-            title_from_goal("thêm thanh toán Apple Pay, có test hồi quy cho luồng hoàn tiền và ví"),
-            "Thêm thanh toán Apple Pay, có test hồi"
+            title_from_goal("add Apple Pay checkout and regression tests for refunds and wallets"),
+            "Add Apple Pay checkout and regression tests for"
         );
         assert_eq!(
-            title_from_goal("  \n sửa lỗi tải video."),
-            "Sửa lỗi tải video"
+            title_from_goal("  \n fix the video upload."),
+            "Fix the video upload"
         );
     }
 
@@ -199,9 +199,9 @@ mod tests {
 
     #[test]
     fn finds_pr_references() {
-        let refs = pr_refs("DONE PR #12 https://github.com/a/b/pull/14, xem pr#12 và SPR #9");
+        let refs = pr_refs("DONE PR #12 https://github.com/a/b/pull/14, see pr#12 and SPR #9");
         assert_eq!(refs, vec![(Some("a/b".to_string()), 14), (None, 12)]);
-        assert!(pr_refs("không có gì #5").is_empty());
+        assert!(pr_refs("No PR here #5").is_empty());
     }
 
     #[test]
@@ -220,9 +220,9 @@ mod tests {
         let with_text = MessageView {
             id: 7,
             kind: "chat".into(),
-            from: "Bạn".into(),
+            from: "You".into(),
             role: None,
-            body: "Xem ảnh".into(),
+            body: "See the image".into(),
             reply_to: None,
             created_at: 0,
             attachments: vec![att.clone()],
@@ -230,7 +230,7 @@ mod tests {
         };
         assert_eq!(
             format_message(&with_text),
-            "#7 Người dùng: Xem ảnh [Đính kèm: .strix/files/shot.png]"
+            "#7 User: See the image [Attachments: .strix/files/shot.png]"
         );
         let only_file = MessageView {
             body: String::new(),
@@ -239,16 +239,16 @@ mod tests {
         };
         assert_eq!(
             format_message(&only_file),
-            "#7 Người dùng: [Đính kèm: .strix/files/shot.png]"
+            "#7 User: [Attachments: .strix/files/shot.png]"
         );
         // The user typing "FILE ..." must still have a path; the message of hub_attach is not repeated.
         let typed = MessageView {
-            body: "FILE này lỗi".into(),
+            body: "FILE is broken".into(),
             ..with_text.clone()
         };
         assert_eq!(
             format_message(&typed),
-            "#7 Người dùng: FILE này lỗi [Đính kèm: .strix/files/shot.png]"
+            "#7 User: FILE is broken [Attachments: .strix/files/shot.png]"
         );
         let from_agent = MessageView {
             role: Some("Coder".into()),

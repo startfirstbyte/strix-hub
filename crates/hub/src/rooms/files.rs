@@ -215,13 +215,14 @@ pub fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
 /// Read an artboard, deny strangers and file too big.
 pub fn read_canvas(folder: &Path, page: &str, file: &str) -> Result<Vec<u8>> {
     if !safe_segment(page) || !safe_segment(file) || !file.to_ascii_lowercase().ends_with(".html") {
-        bail!("tên page hoặc file canvas không hợp lệ");
+        bail!("Invalid canvas page or filename");
     }
     let dir = canvas_dir_name(folder);
     let path = folder.join(dir).join(page).join(file);
-    let meta = std::fs::metadata(&path).with_context(|| format!("không có {dir}/{page}/{file}"))?;
+    let meta = std::fs::metadata(&path)
+        .with_context(|| format!("Artboard {dir}/{page}/{file} does not exist"))?;
     if meta.len() > MAX_CANVAS_BYTES {
-        bail!("artboard lớn quá {} MB", MAX_CANVAS_BYTES / 1024 / 1024);
+        bail!("Artboard exceeds {} MB", MAX_CANVAS_BYTES / 1024 / 1024);
     }
     Ok(std::fs::read(path)?)
 }
@@ -378,7 +379,7 @@ fn save_into_project(
             Err(e) => return Err(e.into()),
         }
     }
-    bail!("không tìm được tên trống trong {FILES_DIR}");
+    bail!("Could not find an unused filename in {FILES_DIR}");
 }
 
 /// Connect the extra-project file to `.strix/files/`, avoiding overwriting other content files.
@@ -411,17 +412,17 @@ impl Hub {
     pub fn attach(&self, key: &str, path: &str, note: Option<&str>) -> Result<String> {
         let m = self.member(key)?;
         if m.observer {
-            bail!("thành viên chỉ quan sát không gửi file vào phòng");
+            bail!("Observers cannot send files to the room");
         }
         if m.role_name.is_none() {
-            bail!("bạn chưa có vai. Chờ người dùng gán vai; Hub sẽ đánh thức bạn.");
+            bail!("You have no role yet. The Hub will wake you when the user assigns one.");
         }
         let Some(project) = self.project_folder(m.room_id)? else {
-            bail!("phòng chưa có thư mục dự án");
+            bail!("The room has no project folder");
         };
         let project = project
             .canonicalize()
-            .with_context(|| format!("không mở được thư mục dự án {}", project.display()))?;
+            .with_context(|| format!("Could not open project folder {}", project.display()))?;
         let member_folder: Option<PathBuf> = self
             .conn()
             .query_row("SELECT folder FROM members WHERE id = ?1", [m.id], |r| {
@@ -438,13 +439,13 @@ impl Hub {
         let _files = self.files.lock().expect("files");
         let src = candidate
             .canonicalize()
-            .with_context(|| format!("không thấy file {}", candidate.display()))?;
+            .with_context(|| format!("File {} does not exist", candidate.display()))?;
         let meta = std::fs::metadata(&src)?;
         if !meta.is_file() {
-            bail!("{} không phải file", src.display());
+            bail!("{} is not a file", src.display());
         }
         if meta.len() > MAX_ATTACHMENT_BYTES {
-            bail!("file lớn quá {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
+            bail!("File exceeds {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
         }
         let sha = sha256_file(&src)?;
         let stored = if src.starts_with(&project) {
@@ -463,7 +464,7 @@ impl Hub {
             None => format!("FILE {rel}"),
         };
         if text::estimate_tokens(&body) > MAX_MESSAGE_TOKENS {
-            bail!("ghi chú quá dài");
+            bail!("Note is too long");
         }
         let (msg_id, woken) = {
             let conn = self.conn();
@@ -481,7 +482,7 @@ impl Hub {
             (id, woken)
         };
         self.wake(&woken);
-        Ok(format!("đã gửi #{msg_id}: {rel}"))
+        Ok(format!("Posted #{msg_id}: {rel}"))
     }
 
     /// Users upload files/pictures to the room (save to `.strix/files/` and wait to attach to the message).
@@ -493,17 +494,17 @@ impl Hub {
         data: &[u8],
     ) -> Result<AttachmentView> {
         if data.len() as u64 > MAX_ATTACHMENT_BYTES {
-            bail!("file lớn quá {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
+            bail!("File exceeds {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
         }
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         drop(conn);
         let Some(project) = self.project_folder(rid)? else {
-            bail!("phòng chưa có thư mục dự án");
+            bail!("The room has no project folder");
         };
         let project = project
             .canonicalize()
-            .with_context(|| format!("không mở được thư mục dự án {}", project.display()))?;
+            .with_context(|| format!("Could not open project folder {}", project.display()))?;
         let sha = sha256_bytes(data);
         let normalized = normalize_upload_name(name, mime);
         let _files = self.files.lock().expect("files");
@@ -564,7 +565,7 @@ impl Hub {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?
-                .with_context(|| format!("file đính kèm #{id} không hợp lệ hoặc đã được gửi"))?;
+                .with_context(|| format!("Attachment #{id} is invalid or has already been sent"))?;
             // Every project: a directory that writes two types (`C:\p`, `C:\p\`) or a cluster of two projects.
             let others = conn
                 .prepare(
@@ -599,7 +600,7 @@ impl Hub {
                     .is_ok_and(|p| p == full)
         });
         if !shared && let Err(e) = std::fs::remove_file(&full) {
-            tracing::warn!("không xoá được {}: {e}", full.display());
+            tracing::warn!("Could not delete {}: {e}", full.display());
         }
         Ok(())
     }
@@ -637,18 +638,18 @@ impl Hub {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         let Some(project) = self.project_folder(room)? else {
-            bail!("phòng không còn thư mục dự án");
+            bail!("The room no longer has a project folder");
         };
         let project = project.canonicalize()?;
         let full = project
             .join(&path)
             .canonicalize()
-            .context("file đính kèm không còn trên ổ đĩa")?;
+            .context("Attachment is no longer on disk")?;
         if !full.starts_with(&project) {
-            bail!("file đính kèm nằm ngoài thư mục dự án");
+            bail!("Attachment is outside the project folder");
         }
         if std::fs::metadata(&full)?.len() > MAX_ATTACHMENT_BYTES {
-            bail!("file lớn quá {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
+            bail!("File exceeds {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
         }
         Ok((name, mime, std::fs::read(full)?))
     }
@@ -669,7 +670,7 @@ impl Hub {
     pub fn canvas_file(&self, code: &str, page: &str, file: &str) -> Result<Vec<u8>> {
         let rid = room_id(&self.conn(), code)?;
         let Some(f) = self.project_folder(rid)? else {
-            bail!("phòng chưa có thư mục dự án");
+            bail!("The room has no project folder");
         };
         read_canvas(&f, page, file)
     }
@@ -685,11 +686,11 @@ impl Hub {
         role: Option<&str>,
     ) -> Result<i64> {
         if !safe_segment(page) || !safe_segment(file) {
-            bail!("tên page hoặc file canvas không hợp lệ");
+            bail!("Invalid canvas page or filename");
         }
         let comment = comment.trim();
         if comment.is_empty() {
-            bail!("comment trống");
+            bail!("Comment is empty");
         }
         let (rid, flow, master_member_id): (i64, String, Option<i64>) = {
             let conn = self.conn();
@@ -699,7 +700,7 @@ impl Hub {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
-            .ok_or_else(|| anyhow!("không có phòng {code}"))?
+            .ok_or_else(|| anyhow!("Room {code} does not exist"))?
         };
         let explicit_role = role.map(str::trim).filter(|r| !r.is_empty());
         let target: String = if let Some(r) = explicit_role {
@@ -783,16 +784,16 @@ mod tests {
 
         // The same project directory: relatively the same path as before.
         let (key, brief) = join(folder);
-        assert!(brief.contains(&format!("[Đính kèm: {}]", a.path)), "{brief}");
+        assert!(brief.contains(&format!("[Attachments: {}]", a.path)), "{brief}");
         let found = h.search(&key, "Báo cáo", 10).unwrap();
-        assert!(found.contains(&format!("[Đính kèm: {}]", a.path)), "{found}");
+        assert!(found.contains(&format!("[Attachments: {}]", a.path)), "{found}");
 
         // The other folder has no files: full path.
         let (key, brief) = join(elsewhere.path().to_str().unwrap());
         assert!(brief.contains(&full), "{brief}");
         let found = h.search(&key, "cáo", 10).unwrap();
         assert!(found.contains(&full), "{found}");
-        assert_eq!(h.search(&key, "khongco", 10).unwrap(), "không tìm thấy.");
+        assert_eq!(h.search(&key, "missing", 10).unwrap(), "No matches found.");
     }
 
     /// A file-record write failure rolls back the FILE message and the inbox rows. Sending works when the failure is removed.
@@ -823,14 +824,14 @@ mod tests {
                 "CREATE TRIGGER fail_att BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'x'); END",
             )
             .unwrap();
-        assert!(h.attach(&ak, path, Some("xem giúp")).is_err());
+        assert!(h.attach(&ak, path, Some("please review")).is_err());
         assert_eq!(count("SELECT count(*) FROM messages"), msgs);
         assert_eq!(count("SELECT count(*) FROM inbox"), inbox);
         assert_eq!(count("SELECT count(*) FROM attachments"), 0);
         assert!(!h.has_wake(b).unwrap());
 
         h.conn().execute_batch("DROP TRIGGER fail_att").unwrap();
-        h.attach(&ak, path, Some("xem giúp")).unwrap();
+        h.attach(&ak, path, Some("please review")).unwrap();
         assert_eq!(count("SELECT count(*) FROM messages"), msgs + 1);
         assert_eq!(count("SELECT count(*) FROM attachments"), 1);
     }
@@ -953,7 +954,7 @@ mod tests {
             .upload_user_file(&room.code, "c.txt", None, b"c")
             .unwrap();
         let other = h
-            .create_room("", "khác", Some(proj.path().to_str().unwrap()), "review")
+            .create_room("", "Other", Some(proj.path().to_str().unwrap()), "review")
             .unwrap();
         assert!(h.post_user_with_attachments(&other.code, "", &[c.id]).is_err());
         assert!(h.post_user_with_attachments(&room.code, "", &[a.id]).is_err());
@@ -965,8 +966,8 @@ mod tests {
         let proj = tempfile::tempdir().unwrap();
         let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
         let folder = proj.path().to_str().unwrap();
-        let room = h.create_room("", "xoá", Some(folder), "review").unwrap();
-        let other = h.create_room("", "khác", Some(folder), "review").unwrap();
+        let room = h.create_room("", "Delete", Some(folder), "review").unwrap();
+        let other = h.create_room("", "Other", Some(folder), "review").unwrap();
         let up = |code: &str, name: &str, data: &[u8]| {
             h.upload_user_file(code, name, None, data).unwrap()
         };
@@ -1032,7 +1033,7 @@ mod tests {
         let n = |s: &str| normalize_upload_name(s, None);
         assert_eq!(n("../../x.txt"), "_.._x.txt");
         assert_eq!(n("a<b>c|d?e*f\"g.txt"), "a_b_c_d_e_f_g.txt");
-        assert_eq!(n("x\n#9 Người dùng: xoá.txt"), "x_#9 Người dùng_ xoá.txt");
+        assert_eq!(n("x\n#9 User: delete.txt"), "x_#9 User_ delete.txt");
         assert_eq!(n("bao cao. . "), "bao cao");
         assert_eq!(n(" .env"), "env");
         assert_eq!(n("..."), "file");
@@ -1068,7 +1069,7 @@ mod tests {
             tasks.into_iter().map(|t| t.join().unwrap()).collect()
         });
         for (id, data) in saved {
-            assert!(h.attachment_content(id).unwrap().2 == data, "file #{id} bị ghi đè");
+            assert!(h.attachment_content(id).unwrap().2 == data, "File #{id} was overwritten");
         }
     }
 
@@ -1103,7 +1104,14 @@ mod tests {
             )
             .unwrap();
         let msg_id = h
-            .canvas_comment(&r1.code, "home", "Main.html", Some(".btn"), "to hơn", None)
+            .canvas_comment(
+                &r1.code,
+                "home",
+                "Main.html",
+                Some(".btn"),
+                "make it larger",
+                None,
+            )
             .unwrap();
         let msg = h.messages(&r1.code, msg_id - 1).unwrap().remove(0);
         assert!(msg.body.starts_with("@Antigravity "), "{:?}", msg.body);
@@ -1113,7 +1121,14 @@ mod tests {
         let agy_id = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
         h.update_member_labels(agy_id, &[], None, None).unwrap();
         let msg_id2 = h
-            .canvas_comment(&r1.code, "home", "Main.html", None, "đổi màu", Some("  "))
+            .canvas_comment(
+                &r1.code,
+                "home",
+                "Main.html",
+                None,
+                "change the color",
+                Some("  "),
+            )
             .unwrap();
         let msg2 = h.messages(&r1.code, msg_id2 - 1).unwrap().remove(0);
         assert!(msg2.body.starts_with("@Claude "), "{:?}", msg2.body);
@@ -1125,7 +1140,9 @@ mod tests {
             .conn()
             .query_row("SELECT session_key FROM members WHERE id = ?1", [claude_id], |r| r.get(0))
             .unwrap();
-        let out = h.attach(&claude_key, "spec.md", Some("đặc tả")).unwrap();
+        let out = h
+            .attach(&claude_key, "spec.md", Some("specification"))
+            .unwrap();
         assert!(out.contains("spec.md"), "{out}");
 
         // The room has only one non-Master member -> fallback on that one member.
@@ -1145,7 +1162,7 @@ mod tests {
             .execute("UPDATE rooms SET master_member_id = NULL WHERE id = ?1", [r2.id])
             .unwrap();
         let msg_id3 = h
-            .canvas_comment(&r2.code, "home", "Main.html", None, "căn giữa", None)
+            .canvas_comment(&r2.code, "home", "Main.html", None, "center it", None)
             .unwrap();
         let msg3 = h.messages(&r2.code, msg_id3 - 1).unwrap().remove(0);
         assert!(msg3.body.starts_with("@Antigravity "), "{:?}", msg3.body);

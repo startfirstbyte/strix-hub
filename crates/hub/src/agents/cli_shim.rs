@@ -62,7 +62,7 @@ fn resolve_windows(path: &Path) -> Option<Launch> {
 
     let text = read_shim_head(path)?;
     let Some(target) = parse_shim(&text) else {
-        tracing::debug!(path = %path.display(), "không nhận ra định dạng shim, giữ nguyên lệnh gốc");
+        tracing::debug!(path = %path.display(), "Unrecognized shim format. Using the original command");
         return None;
     };
 
@@ -72,7 +72,7 @@ fn resolve_windows(path: &Path) -> Option<Launch> {
         .unwrap_or_else(|| Path::new("."));
     let entry = join_relative(dir, &target.entry);
     if !entry.is_file() {
-        tracing::debug!(entry = %entry.display(), "file đích trong shim không tồn tại, giữ nguyên");
+        tracing::debug!(entry = %entry.display(), "Shim target does not exist. Using the original command");
         return None;
     }
 
@@ -84,7 +84,7 @@ fn resolve_windows(path: &Path) -> Option<Launch> {
     }
 
     let Some(node) = find_node(dir, target.node_local) else {
-        tracing::debug!(path = %path.display(), "không tìm thấy node.exe cho shim, giữ nguyên");
+        tracing::debug!(path = %path.display(), "Could not find node.exe for the shim. Using the original command");
         return None;
     };
 
@@ -287,12 +287,12 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%dp0%\node_modules\@an
         assert_eq!(
             parse_shim(r#""%dp0%\bin\tool.dll" %*"#),
             None,
-            "không nhận file không phải JS hay exe"
+            "expected a non-JavaScript, non-executable target to be rejected"
         );
         assert_eq!(
             parse_shim(r#""%dp0%\%SUB%\cli.js" %*"#),
             None,
-            "bỏ qua nếu còn biến môi trường chưa mở rộng"
+            "skip a target with unexpanded environment variables"
         );
     }
 

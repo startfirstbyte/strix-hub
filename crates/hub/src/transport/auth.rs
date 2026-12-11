@@ -42,7 +42,7 @@ pub async fn require_token(State(guard): State<Guard>, req: Request, next: Next)
     if req.headers().contains_key(header::ORIGIN) {
         return (
             StatusCode::FORBIDDEN,
-            "Hub không nhận request từ trình duyệt",
+            "The Hub does not accept browser requests",
         )
             .into_response();
     }
@@ -54,7 +54,7 @@ pub async fn require_token(State(guard): State<Guard>, req: Request, next: Next)
         .map(|t| constant_eq(&hash(t.trim()), &guard.token_hash))
         .unwrap_or(false);
     if !ok {
-        return (StatusCode::UNAUTHORIZED, "thiếu hoặc sai token của Strix").into_response();
+        return (StatusCode::UNAUTHORIZED, "Missing or invalid Strix token").into_response();
     }
     next.run(req).await
 }
