@@ -6,7 +6,7 @@ use crate::hub::Hub;
 
 const CLEANUP_EVERY: Duration = Duration::from_secs(6 * 3600);
 
-/// Dọn dữ liệu cũ lúc khởi động rồi mỗi 6 giờ.
+/// Clean up the old boot data every six hours.
 pub async fn cleanup_loop(hub: Arc<Hub>, ct: CancellationToken) {
     let mut tick = tokio::time::interval(CLEANUP_EVERY);
     loop {

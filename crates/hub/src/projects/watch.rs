@@ -1,9 +1,9 @@
-//! Theo dõi thư mục dự án của các phòng đang hoạt động: nhánh git, PR trên
-//! GitHub, và thay đổi file canvas.
+//! Watch the project folders of active rooms for changes to Git branches,
+//! GitHub pull requests, and canvas files.
 //!
-//! Một vòng chạy mỗi 10 giây. Git đọc bằng `git status`, PR bằng `gh` (nếu có),
-//! canvas bằng thời gian sửa file. Thay đổi PR đáng báo thành một dòng sự kiện
-//! trong phòng; thay đổi canvas chỉ tăng số phiên bản cho giao diện.
+//! Poll every 10 seconds using `git status`, `gh` when present, and canvas modification times.
+//! Post significant PR changes as room events.
+//! Bump the canvas version when files change so the UI can refresh.
 
 use std::{
     collections::HashMap,
@@ -25,14 +25,14 @@ use crate::{
     text,
 };
 
-/// Vòng theo dõi chạy mỗi chừng này.
+/// The tracking loop is running every now and then.
 pub const TICK: Duration = Duration::from_secs(10);
-/// Kiểm tra PR định kỳ khi phòng hoạt động.
+/// Periodic PR checks when the office is operational.
 pub const PR_EVERY: Duration = Duration::from_secs(120);
-/// Phòng có tin hoặc được mở trong chừng này giây là đang hoạt động.
+/// A room is active if it was opened or received a message within this many seconds.
 pub const ACTIVE_SECS: i64 = 3600;
 
-/// Lệnh git và gh tìm được trên máy.
+/// The git and gh commands are on the machine.
 #[derive(Clone, Default)]
 pub struct Tools {
     pub git: Option<PathBuf>,
@@ -88,14 +88,14 @@ impl PrView {
     }
 }
 
-/// Phòng đang hoạt động có thư mục dự án.
+/// The operating room has a project directory.
 pub struct ActiveRoom {
     pub id: i64,
     pub folder: PathBuf,
 }
 
 impl Hub {
-    /// Các phòng mở, có thư mục, có tin hoặc được mở trong một giờ qua.
+    /// Rooms are open, have directories, have messages or have been open for the past hour.
     pub fn active_rooms(&self) -> Result<Vec<ActiveRoom>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -116,7 +116,7 @@ impl Hub {
         Ok(rows)
     }
 
-    /// Thư mục riêng của các agent (worktree), khác thư mục dự án.
+    /// A separate directory of agents (worktree), other than a project directory.
     fn member_folders(&self, room: i64, project: &Path) -> Result<Vec<(i64, PathBuf)>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -132,7 +132,7 @@ impl Hub {
             .collect())
     }
 
-    /// Lưu trạng thái git. Trả về true nếu nhánh đổi hoặc vừa push (cần xem lại PR).
+    /// Returns true if the branch changes or pushes.
     pub fn save_git(&self, room: i64, s: &GitStatus, repo: Option<&str>) -> Result<bool> {
         let conn = self.conn();
         let old: Option<(Option<String>, i64, Option<String>)> = conn
@@ -166,7 +166,7 @@ impl Hub {
         Ok(())
     }
 
-    /// Repo GitHub và nhánh của phòng, nếu đã biết.
+    /// The GitHub repository and the branch, if you know what I mean.
     fn room_repo(&self, room: i64) -> Result<(Option<String>, Option<String>)> {
         Ok(self
             .conn()
@@ -179,7 +179,7 @@ impl Hub {
             .unwrap_or((None, None)))
     }
 
-    /// Gắn PR vào phòng. Trả về true nếu là PR mới với phòng.
+    /// Put the PR in the room, return it if it's new to the room.
     pub fn link_pr(&self, room: i64, repo: &str, number: i64, by: &str) -> Result<bool> {
         if number <= 0 || !repo.contains('/') {
             bail!("PR cần repo dạng owner/name và số PR");
@@ -194,7 +194,7 @@ impl Hub {
         Ok(n > 0)
     }
 
-    /// Gắn các PR được nhắc trong tin (link GitHub hoặc `PR #n`).
+    /// Connect the mentioned PRs in the messages (GitHub link or `PR #n`).
     pub fn link_prs_from_text(&self, room: i64, body: &str, by: &str) -> Result<()> {
         let refs = text::pr_refs(body);
         if refs.is_empty() {
@@ -209,7 +209,7 @@ impl Hub {
         Ok(())
     }
 
-    /// Người dùng gắn PR bằng số (repo của phòng) hoặc link.
+    /// Users attach PR by number (room repo) or link.
     pub fn link_pr_user(&self, code: &str, pr: &str) -> Result<String> {
         let rid = room_id(&self.conn(), code)?;
         let pr = pr.trim();
@@ -254,7 +254,7 @@ impl Hub {
         Ok(rows)
     }
 
-    /// Lưu trạng thái PR mới đọc; ghi một dòng sự kiện nếu có thay đổi đáng báo.
+    /// Save the newly read PR status; record a line of events if there is a noticeable change.
     pub fn save_pr(
         &self,
         room: i64,
@@ -266,7 +266,7 @@ impl Hub {
             .room_prs(room)?
             .into_iter()
             .find(|v| v.repo == repo && v.number == p.number);
-        // PR gắn sẵn nhưng chưa đọc lần nào thì coi như mới.
+        // PR's on, but never read, it's new.
         let old_state = old
             .as_ref()
             .filter(|v| v.checked_at.is_some())
@@ -288,13 +288,13 @@ impl Hub {
         Ok(change)
     }
 
-    /// Yêu cầu kiểm tra git và PR của phòng ở vòng tới, không chờ 2 phút.
+    /// Ask for the next round's git and PR checks, not two minutes.
     pub fn kick_git(&self, room: i64) {
         self.git_kicked.lock().expect("git kicked").insert(room);
         self.git_kick.notify_one();
     }
 
-    /// Số phiên bản canvas của phòng (tăng khi file trong `.strix/canvas/` đổi).
+    /// The number of canvas versions of the room (increases as the file in `.strix/canvas/` changes).
     pub fn canvas_version(&self, room: i64) -> i64 {
         self.canvas
             .lock()
@@ -312,7 +312,7 @@ impl Hub {
         }
     }
 
-    /// Ước lượng phần cố định của gói bối cảnh (mục tiêu phòng, hướng dẫn vai hoặc nhãn).
+    /// Estimates of the fixed portion of the context pack (room target, role guide or label).
     fn context_estimate(&self, room: i64) -> Result<usize> {
         let conn = self.conn();
         let mut parts: Vec<String> = vec![];
@@ -330,7 +330,7 @@ impl Hub {
         Ok(parts.iter().map(|p| text::estimate_tokens(p)).sum())
     }
 
-    /// Toàn bộ thông tin cho popover Environment and changes.
+    /// All the information for popover Environment and changes.
     pub fn environment(&self, code: &str) -> Result<Value> {
         let info = self.room_info(code)?;
         let rid = info.id;
@@ -375,7 +375,7 @@ impl Hub {
         let connected = members
             .iter()
             .filter(|m| {
-                // Phiên cửa sổ đang ngủ đã được bảo đóng: không tính là đang kết nối.
+                // The sleeper window was told to close: not counting as being connected.
                 m["asleep"] != true
                     && matches!(
                         m["status"].as_str(),
@@ -407,7 +407,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Dấu vân tay của `.strix/canvas/`: tên, cỡ, thời gian sửa của các file .html.
+/// Fingerprint of `.strix/canvas/`: name, size, time of editing of .html files.
 pub fn canvas_fingerprint(folder: &Path) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for (page, files) in crate::files::canvas_pages(folder) {
@@ -421,7 +421,7 @@ pub fn canvas_fingerprint(folder: &Path) -> u64 {
     h.finish()
 }
 
-/// Kiểm tra một phòng: git của thư mục dự án và của từng agent, PR nếu tới hạn, canvas.
+/// Check a room: git of the project directory and of each agent, PR if it's deadline, canvas.
 pub async fn check_room(
     hub: &Hub,
     tools: &Tools,
@@ -467,7 +467,7 @@ pub async fn check_room(
         }
     }
     for v in hub.room_prs(room.id)? {
-        // PR đã đóng hay merge thì không hỏi lại.
+        // PR is closed or merged, don't ask.
         if seen.contains(&v.number)
             || (v.checked_at.is_some() && matches!(v.state.as_str(), "merged" | "closed"))
         {
@@ -483,10 +483,10 @@ pub async fn check_room(
     Ok(true)
 }
 
-/// Làm mới ngay một phòng (lệnh `strix env --refresh`, nút làm mới).
+/// Just get a room. `strix env --refresh`The button is refreshed.
 ///
-/// Git vẫn được lưu khi đọc PR lỗi (chưa đăng nhập `gh`, mất mạng); lỗi đó được
-/// trả về như một cảnh báo thay vì làm hỏng cả lần làm mới.
+/// Git is still saved when reading the PR error (not logged in to `gh`, offline); that error is
+/// return as a warning instead of ruining the whole renovation.
 pub async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result<Option<String>> {
     let info = hub.room_info(code)?;
     let Some(folder) = info.folder else {
@@ -502,7 +502,7 @@ pub async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result<Option
         .map(|e| e.to_string()))
 }
 
-/// Vòng theo dõi chạy nền tới khi `ct` bị huỷ.
+/// The tracking loop runs in the background until `ct` is destroyed.
 pub async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
     if tools.git.is_none() {
         tracing::warn!("không tìm thấy lệnh git; bỏ qua theo dõi nhánh và PR");
@@ -610,7 +610,7 @@ mod tests {
         assert!(members[0]["role"].is_null());
         assert_eq!(members[0]["label"], "Claude");
 
-        // Thành viên đã rời phòng không còn đóng góp hướng dẫn nhãn.
+        // Members left the room without contributing label instructions.
         hub.conn()
             .execute(
                 "UPDATE members SET status = 'removed' WHERE session_key = 'mk_c'",

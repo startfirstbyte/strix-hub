@@ -20,7 +20,7 @@ export interface LabelPickerProps {
   onLabelCreated: (label: Label) => void;
 }
 
-/** Tô sáng đoạn khớp đầu tiên theo tìm kiếm bỏ dấu tiếng Việt/Anh, giữ nguyên dấu gốc. */
+/** The first joint was created in search of a Vietnamese/English mark, keeping the original mark. */
 function renderHighlighted(name: string, foldedQuery: string): ReactNode {
   if (!foldedQuery) return name;
   const spans: { start: number; end: number; ch: string }[] = [];

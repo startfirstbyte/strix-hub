@@ -34,7 +34,7 @@ export default function EnvPopover(props: {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [link, setLink] = useState("");
-  // Quy tắc quyền "always" đã lưu của dự án (không có project_id thì không lấy được).
+  // The "always" copyright rule has been saved for the project (without project_id it is not available).
   const { projectId } = props;
   const [rules, setRules] = useState<PermissionRule[]>([]);
   const loadRules = useCallback(async () => {

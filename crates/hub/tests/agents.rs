@@ -1,4 +1,4 @@
-//! Agent do Strix tự mở, chạy bằng lệnh `claude` và `agy` giả.
+//! The agent was opened by Strix itself, running `claude` and `agy` fake commands.
 #![cfg(unix)]
 
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
@@ -103,7 +103,7 @@ async fn launched_agents_run_when_woken() {
         ct.clone(),
     ));
 
-    // Chưa có tin thì không chạy.
+    // No messages, not running.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!log.exists());
 
@@ -140,7 +140,7 @@ async fn launched_agents_run_when_woken() {
     }
     assert!(!aseen.contains("--dangerously-skip-permissions"), "{aseen}");
 
-    // Lượt xong: về chờ, Antigravity nhớ id phiên, không chạy lại khi không có tin mới.
+    // Pass: back to wait, Antigravity remembers the session id, doesn't run back when there's no messages.
     wait_for(|| {
         let ms = hub.members(&room.code).unwrap();
         ms.iter()
@@ -150,7 +150,7 @@ async fn launched_agents_run_when_woken() {
     .await;
     let job = hub.agent_job(designer).unwrap().unwrap();
     assert_eq!(job.session.as_deref(), Some("g-123"));
-    // Câu trả lời cuối của mỗi lượt được tự đăng vào phòng.
+    // The final answer of each turn is self-posted into the room.
     let msgs = hub.messages(&room.code, 0).unwrap();
     for role in ["Coder", "Designer"] {
         assert!(
@@ -163,7 +163,7 @@ async fn launched_agents_run_when_woken() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!log.exists(), "không có tin mới thì không chạy lại");
 
-    // Lượt sau của Antigravity nối lại phiên.
+    // Antigravity's follow-up resumes the session.
     hub.post_user(&room.code, "@Designer thêm màn Success")
         .unwrap();
     wait_for(|| {
@@ -173,7 +173,7 @@ async fn launched_agents_run_when_woken() {
     })
     .await;
 
-    // Xoá agent: không chạy nữa.
+    // Stop the run.
     hub.remove_member(coder).unwrap();
     hub.post_user(&room.code, "@Coder còn đó không").unwrap();
     tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -229,7 +229,7 @@ async fn failed_turn_reports_and_backs_off() {
         .find(|m| m.body.contains("chưa chạy được"))
         .unwrap();
     assert!(err.body.contains("Sign in"), "{}", err.body);
-    // Lượt hỏng không đăng gì thay agent.
+    // Failure to post anything to replace an agent.
     assert!(!msgs.iter().any(|m| m.kind == "chat" && m.role.is_some()));
     tokio::time::sleep(Duration::from_millis(3000)).await;
     assert_eq!(
@@ -312,7 +312,7 @@ async fn antigravity_agents_run_through_agy() {
     ct.cancel();
 }
 
-/// Cấu hình MCP chung cho agent Claude: mỗi lượt Hub đọc nó để ghi cấu hình riêng.
+/// General MCP configuration for agent Claude: each Hub turn reads it to record its own configuration.
 fn claude_mcp(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let path = dir.path().join("mcp.json");
     strix::runner::write_mcp_config(&path, 7777, "tok").unwrap();

@@ -1,48 +1,48 @@
 <#
 .SYNOPSIS
-    Dọn artifact build của Strix (Rust + frontend) để giải phóng ổ đĩa.
+    Clean up the Strix artifact build (Rust + frontend) to free up the drive.
 
 .DESCRIPTION
-    Các mức dọn (-Mode), mức sau gồm cả mức trước:
-      Light (mặc định): xoá các thư mục lạ trong target\ (target riêng của các phiên review,
-                        flycheck...), giữ debug\ và release\; xoá dist\; nếu đã cài cargo-sweep
-                        thì xoá artifact không dùng quá -Days ngày. Lần build sau vẫn tăng dần.
-      Hub:              Light + `cargo clean -p strix-hub`. Dùng khi Cargo chạy test bằng binary
-                        cũ (sửa code mà số test không đổi).
-      Debug:            Light + xoá target\debug (giữ target\release). Lần build dev sau biên
-                        dịch lại toàn bộ.
-      Full:             `cargo clean` (xoá cả target\), dist\, src-tauri\target\.
-    -NodeModules xoá thêm node_modules\ (cần `npm install` lại).
+    Clearing levels (-Mode), the following level includes the preceding level:
+      Light: Delete the foreign directories in the target.
+                        flycheck...), keep debug and release; delete dist; if load-sweep is installed
+                        The next time you build it, it's still going up.
+      Hub: Light + `cargo clean -p strix-hub`. Used when Cargo runs a binary test
+                        (Code correction with test number unchanged)
+      Debug: Light + delete target\debug (keep target\release).
+                        translate the whole thing.
+      Full: `cargo clean`, dist, src-tauri
+    -NodeModules are deleted. node_modules\ (needs) `npm install` (Laughter)
 
 .PARAMETER Mode
-    Mức dọn: Light (mặc định), Hub, Debug, Full.
+    Clearance levels: Light (default), Hub, Debug, Full.
 
 .PARAMETER Days
-    Với cargo-sweep: xoá artifact không được dùng trong số ngày này (mặc định 14).
+    With cargo-sweep: delete artifact not used during these dates (default 14).
 
 .PARAMETER NodeModules
-    Xoá thêm node_modules\.
+    Add the node_modules.
 
 .PARAMETER Force
-    Bỏ qua kiểm tra tiến trình đang chạy từ target\.
+    Ignore the progress checks running from the target.
 
 .PARAMETER Help
-    In hướng dẫn ngắn rồi thoát.
+    Print out the short instructions and get out.
 
 .EXAMPLE
-    ./scripts/clean.ps1                 # dọn nhẹ
-    ./scripts/clean.ps1 -Mode Hub       # chữa test chạy binary cũ
-    ./scripts/clean.ps1 -Mode Full -WhatIf   # xem sẽ xoá gì, không xoá thật
+    ./scripts/clean.ps1 # cleanse slightly
+    ./scripts/clean.ps1 -Mode Hub # fix the test running the old binary
+    ./scripts/clean.ps1 -Mode Full -WhatIf # see what to delete, not really delete
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [ValidateSet("Light", "Hub", "Debug", "Full")]
     [string]$Mode = "Light",
-    # cargo-sweep: xoá artifact không được dùng trong số ngày này.
+    # cargo-sweep: deleting artifact is not allowed on these days.
     [ValidateRange(1, 365)]
     [int]$Days = 14,
     [switch]$NodeModules,
-    # Bỏ qua kiểm tra tiến trình đang chạy từ target\.
+    # Ignore the progress checks running from the target.
     [switch]$Force,
     [Alias("h")]
     [switch]$Help
@@ -81,7 +81,7 @@ Xem chi tiết: Get-Help ./scripts/clean.ps1 -Detailed
     return
 }
 
-# Gốc repo = thư mục cha của scripts\. Kiểm tra đúng workspace Strix trước khi xoá gì.
+# Quick repo is the parent directory of the scripts.
 $root = Split-Path -Parent $PSScriptRoot
 $cargoToml = Join-Path $root "Cargo.toml"
 if (-not (Test-Path $cargoToml) -or -not (Select-String -Path $cargoToml -Pattern '^\[workspace\]' -Quiet)) {
@@ -104,7 +104,7 @@ function Format-Size([long]$Bytes) {
 
 function Remove-Dir([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
-    # Chỉ xoá bên trong repo.
+    # Just erase the inside of the repository.
     $full = (Resolve-Path -LiteralPath $Path).Path
     if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -or $full -eq $root) {
         throw "Từ chối xoá ngoài repo: $full"
@@ -119,14 +119,14 @@ function Invoke-Cargo([string[]]$CargoArgs) {
     $line = "cargo " + ($CargoArgs -join " ")
     if ($PSCmdlet.ShouldProcess($root, $line)) {
         Write-Host "  $line"
-        # Chạy ở gốc repo (cargo-sweep không nhận --manifest-path).
+        # Run at the repo root (cargo-sweep not receiving --manifest-path).
         Push-Location $root
         try { & cargo @CargoArgs } finally { Pop-Location }
         if ($LASTEXITCODE -ne 0) { throw "$line thất bại (mã $LASTEXITCODE)." }
     }
 }
 
-# File .exe trong target\ đang chạy (Hub, app Tauri, test) sẽ làm xoá thất bại giữa chừng.
+# The .exe file in the target\ running (Hub, Tauri app, test) will erase the failure in the middle.
 if (-not $Force -and (Test-Path $target)) {
     $running = Get-Process -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path.StartsWith($target, [StringComparison]::OrdinalIgnoreCase) }
@@ -144,8 +144,8 @@ if ($Mode -eq "Full") {
     Invoke-Cargo @("clean")
     Remove-Dir (Join-Path $root "src-tauri\target")
 } else {
-    # Thư mục lạ trong target\: mọi thứ trừ debug\, release\, tmp\ (CARGO_TARGET_TMPDIR của test)
-    # và file đánh dấu của Cargo.
+    # Strange folder in target: everything but debug, release,
+    # tmpCARGO_TARGET_TMPDIR of the test) and Cargo's marking file.
     $keep = @("debug", "release", "tmp")
     Get-ChildItem -LiteralPath $target -Directory -Force -ErrorAction SilentlyContinue |
         Where-Object { $keep -notcontains $_.Name } |

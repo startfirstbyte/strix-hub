@@ -1,10 +1,10 @@
-//! Bỏ qua shim `.cmd`/`.bat` của npm/pnpm trên Windows khi chạy CLI nền.
+//! Resolve npm and pnpm `.cmd` and `.bat` shims when launching a background CLI on Windows.
 //!
-//! Thay vì đi qua `cmd.exe /c`, module này đọc file shim để tìm đích thật rồi mở
-//! thẳng: `node.exe <entry.js>` nếu đích là script JS, hoặc chính file `.exe` nếu
-//! gói npm phát hành binary native (như `@anthropic-ai/claude-code` các bản gần đây).
-//! Mọi lỗi hoặc shim lạ đều quay về `path` ban đầu để không làm hỏng trường hợp
-//! đang chạy được.
+//! Read the shim to find its target and launch it directly, bypassing `cmd.exe /c`.
+//! Use `node.exe <entry.js>` for JavaScript targets and launch the packaged `.exe` directly
+//! when the npm package ships a native binary, as recent `@anthropic-ai/claude-code` versions do.
+//! Fall back to the original `path` if the shim is unreadable or
+//! its format is unrecognized.
 
 use std::{
     ffi::OsString,
@@ -14,7 +14,7 @@ use std::{
 #[cfg(windows)]
 const MAX_SHIM_BYTES: u64 = 16 * 1024;
 
-/// Cách mở thật một CLI: chương trình cộng các đối số đứng trước đối số của Strix.
+/// The real way to open a CLI: the program plus the arguments that are in front of the Strix arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     pub program: PathBuf,
@@ -34,14 +34,14 @@ impl Launch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ShimTarget {
     entry: String,
-    /// Shim có nhắc `node.exe` cùng thư mục (chỉ có nghĩa khi `native` là `false`).
+    /// Shim mentions `node.exe` with the same folder (meaning only when `native` is `false`).
     node_local: bool,
-    /// Đích là file `.exe`: chạy thẳng, không qua `node`.
+    /// The file is `.exe`: running straight, not through `node`.
     native: bool,
 }
 
-/// Windows: nếu `path` là shim `.cmd`/`.bat` của npm/pnpm thì trả về
-/// `node.exe <entry.js>` (hoặc thẳng file `.exe` đích); nhận không ra thì giữ nguyên `path`.
+/// Windows: if `path` is the shim `.cmd`/`.bat` of npm/pnpm then return
+/// `node.exe <entry.js>` (or straight `.exe` destination file); not recognized remains `path`.
 pub fn resolve(path: &Path) -> Launch {
     #[cfg(not(windows))]
     {
@@ -132,7 +132,7 @@ fn find_node(dir: &Path, check_local_first: bool) -> Option<PathBuf> {
     None
 }
 
-/// Chỉ đọc nội dung shim (không đụng file hay hệ điều hành) để test chạy được trên mọi nền.
+/// Just read the shim content (no files or operating systems) to run the test on any background.
 #[cfg(any(windows, test))]
 fn parse_shim(text: &str) -> Option<ShimTarget> {
     let mut entry: Option<String> = None;
@@ -182,8 +182,8 @@ fn strip_dp0_prefix(s: &str) -> Option<&str> {
     None
 }
 
-/// File `.exe` đích của gói native. `node.exe` là trình chạy mà shim tự nhắc tới (để
-/// dò `node` cạnh shim), không phải đích.
+/// File `.exe` The purpose of the native package. `node.exe` It's the runner that Shim himself refers to.
+/// `node` next to shim), not the destination.
 #[cfg(any(windows, test))]
 fn is_native_target(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
@@ -253,7 +253,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
 
     #[test]
     fn parse_native_exe_shim() {
-        // Gói npm phát hành binary native: shim chạy thẳng `.exe`, không có `node`.
+        // The npm packet releases native binary: shim runs straight `.exe`, without `node`.
         let shim = r#"@ECHO off
 GOTO start
 :find_dp0
@@ -276,7 +276,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%dp0%\node_modules\@an
 
     #[test]
     fn node_exe_is_not_the_target() {
-        // `node.exe` chỉ là trình chạy; không được nhận nhầm làm đích.
+        // `node.exe` is just a runner; not misidentified as a target.
         assert_eq!(parse_shim(r#"IF EXIST "%dp0%\node.exe" (SET "_prog=1")"#), None);
     }
 

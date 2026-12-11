@@ -1,9 +1,9 @@
-//! Cây tiến trình của một lượt agent. Trên Windows mỗi lượt nằm trong
-//! một Job Object riêng: bỏ [`ProcessTree`] (xong lượt, quá giờ, bị dừng, Hub tắt) thì
-//! cả cây bị tắt; Hub bị giết hay treo máy giữa chừng thì hệ điều hành đóng handle của
-//! job nên cây cũng tắt theo. Mỗi tiến trình trong cây còn có trần bộ nhớ.
+//! Process tree for an agent turn. On Windows each turn runs in a separate Job Object.
+//! Dropping [`ProcessTree`] on completion, timeout, cancellation, or Hub shutdown ends
+//! the whole tree. If the Hub process dies, Windows closes the job handle and ends
+//! the tree. Each process also has a memory limit.
 //!
-//! Hệ khác Windows: không làm gì thêm, vẫn như `Command::spawn`.
+//! On other platforms, this behaves like `Command::spawn`.
 
 use std::{collections::VecDeque, future::Future, process::Output, time::Duration};
 
@@ -14,17 +14,17 @@ use tokio::{
     process::{Child, Command},
 };
 
-/// Tiến trình chính đã thoát và job đã đóng: chờ đọc nốt output tối đa chừng này.
+/// The main process is out and the job is done: wait for the output note to be read as high as this.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Biến đặt trần bộ nhớ mỗi tiến trình, tính bằng MB; `off` hoặc `0` là bỏ trần.
+/// Set the memory ceiling for each process, calculated in MB; `off` or `0` is zero.
 pub const MEM_LIMIT_ENV: &str = "STRIX_MEM_LIMIT_MB";
 
-/// Trần mặc định: rộng để CLI chạy bằng node, `cargo build`, linker không bị cụt,
-/// chỉ chặn tiến trình phình bất thường.
+/// Default width: wide for CLI to run with node, `cargo build`, unclogged linker,
+/// It's just blocking the abnormal process.
 pub const DEFAULT_MEM_LIMIT_MB: u64 = 8 * 1024;
 
-/// Đọc giá trị của [`MEM_LIMIT_ENV`]; `None` là không đặt trần.
+/// Read the value of [`MEM_LIMIT_ENV`]; `None` is not a placement.
 #[cfg(any(windows, test))]
 fn parse_mem_limit(value: Option<&str>) -> Option<u64> {
     let v = value.map(str::trim).unwrap_or("");
@@ -46,14 +46,14 @@ fn parse_mem_limit(value: Option<&str>) -> Option<u64> {
     }
 }
 
-/// Giữ cây tiến trình của một lượt; bỏ giá trị này là tắt mọi tiến trình còn lại.
+/// Hold the tree of one turn; drop this value is shutting down all other processes.
 pub struct ProcessTree {
     #[cfg(windows)]
     job: Option<win::Job>,
 }
 
 impl ProcessTree {
-    /// Có job giữ cả cây: bỏ giá trị này thì tiến trình còn sót chắc chắn bị tắt.
+    /// There's a job to keep the tree: if you drop this value, the remaining process will definitely be shut down.
     fn has_job(&self) -> bool {
         #[cfg(windows)]
         return self.job.is_some();
@@ -61,8 +61,8 @@ impl ProcessTree {
         false
     }
 
-    /// Câu giải thích nếu trong cây đã có tiến trình bị từ chối cấp thêm bộ nhớ vì
-    /// chạm trần.
+    /// Explanation if in the tree there is a process that is refused to provide additional memory because
+    /// touch the ceiling.
     pub fn memory_limit_note(&mut self) -> Option<String> {
         #[cfg(windows)]
         if let Some(job) = &self.job
@@ -77,8 +77,8 @@ impl ProcessTree {
     }
 }
 
-/// Mở tiến trình của một lượt. Trên Windows hàm này đặt luôn cờ tạo tiến trình
-/// (không bật cửa sổ console). Không tạo hay gán được job thì ghi log và vẫn chạy.
+/// Open the process of a turn. On this Windows function, always set the progress flag
+/// If you don't create or assign jobs, log and still run.
 pub fn spawn(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
     #[cfg(windows)]
     {
@@ -91,30 +91,30 @@ pub fn spawn(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
     }
 }
 
-/// Kết quả chờ một lượt.
+/// Results are on hold.
 pub struct Finished {
-    /// `None` là quá giờ.
+    /// `None` is too late.
     pub output: Option<Output>,
     /// Xem [`ProcessTree::memory_limit_note`].
     pub memory_note: Option<String>,
 }
 
-/// Stdout của [`wait_lines`]: các dòng ngoài `init`/`result` được giữ tối đa cỡ chừng này
-/// (quá gấp đôi thì bỏ dòng cũ cho về mức này).
+/// Stdout of [`wait_lines`]: the outside lines of `init`/`result` are kept at this size maximum
+/// (Two times the old line is left at this level).
 const KEEP_OTHER_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 enum LineKind {
-    /// Sự kiện giữa lượt (lời model, kết quả công cụ...): không nơi nào đọc lại.
+    /// The event in between: nowhere to read.
     Drop,
-    /// `init` hoặc `result`: luôn giữ.
+    /// `init` or `result`: always hold.
     Pin,
-    /// Không phải sự kiện: thông báo lỗi, log, kết quả dạng `json` cũ.
+    /// Not the event: error messages, logs, results in the old `json` format.
     Other,
 }
 
-/// Chỉ coi là sự kiện khi cả dòng là một object bắt đầu ngay đầu dòng: dòng thụt vào là một
-/// phần của JSON viết nhiều dòng.
+/// Just consider the fact that the whole line is an object that starts right at the beginning of the line: the input line is a
+/// The JSON portion is multi-line.
 fn line_kind(line: &[u8]) -> LineKind {
     #[derive(Deserialize)]
     struct ItemHead {
@@ -138,7 +138,7 @@ fn line_kind(line: &[u8]) -> LineKind {
     let is = |v: &Option<Value>, want: &str| v.as_ref().is_some_and(|v| v == want);
     let name = match (&head.event, &head.r#type) {
         (Some(_), _) => &head.event,
-        // Envelope kết quả của agy dạng `json` cũ.
+        // The envelope is the result of the old `json`-shaped agy.
         (None, Some(_)) if head.conversation_id.is_some() || head.status.is_some() => {
             return if is(&head.r#type, "result") {
                 LineKind::Pin
@@ -159,12 +159,12 @@ fn line_kind(line: &[u8]) -> LineKind {
     }
 }
 
-/// Chọn dòng stdout được giữ lại để bộ nhớ không phình theo độ dài của lượt.
+/// Select the stdout line that is retained so that memory does not slide along the length of the turn.
 struct Retain {
     limit: usize,
-    /// Đã gặp dòng thường đầu tiên có chữ (dùng làm thông báo lỗi, luôn giữ).
+    /// Has encountered the first common line with the letter (used as an error message, always keep).
     seen_other: bool,
-    /// Dòng thường có thể bỏ khi quá trần: (vị trí trong `buf`, độ dài), cũ trước.
+    /// The line can usually be dropped when too bare: (position in `buf`, length), formerly.
     loose: VecDeque<(usize, usize)>,
     loose_bytes: usize,
 }
@@ -179,7 +179,7 @@ impl Retain {
         }
     }
 
-    /// `line` sắp được đặt ở vị trí `at` của `buf`; `false` là bỏ.
+    /// `line` is set to the `at` position of `buf`; `false` is dropped.
     fn keep(&mut self, at: usize, line: &[u8]) -> bool {
         match line_kind(line) {
             LineKind::Drop => return false,
@@ -195,8 +195,8 @@ impl Retain {
         true
     }
 
-    /// Quá gấp đôi trần thì bỏ các dòng thường cũ nhất (luôn chừa dòng mới nhất: kết quả
-    /// dạng `json` cũ là một dòng). Trả về số byte đã bỏ khỏi `buf`.
+    /// Twice the ceiling eliminates the oldest regular lines (always leaving the latest lines: results)
+    /// form `json` Returns the number of bytes left. `buf`.
     fn compact(&mut self, buf: &mut Vec<u8>) -> usize {
         if self.loose_bytes <= self.limit.saturating_mul(2) || self.loose.len() < 2 {
             return 0;
@@ -215,7 +215,7 @@ impl Retain {
         }
         buf.copy_within(read.., write);
         buf.truncate(buf.len() - freed);
-        // Mọi dòng còn lại đứng sau các dòng vừa bỏ.
+        // All the other lines are behind the ones that just left.
         for line in &mut self.loose {
             line.0 -= freed;
         }
@@ -223,9 +223,9 @@ impl Retain {
     }
 }
 
-/// Đọc tới hết ống, dồn vào `buf` (có `retain` thì chỉ giữ các dòng nó chọn). Bị bỏ giữa
-/// chừng thì phần đã đọc vẫn còn. Mọi dòng được đưa cho `on_line` (không kèm `\n`) ngay khi
-/// đọc xong; dòng cuối không có `\n` thì đưa khi ống đóng.
+/// Read all the pipes, tap into `buf` (with `retain` you just keep the lines you select).
+/// As long as the part you've read remains. `on_line` (not included) `\n`) ngay khi
+/// Read it; the last line without `\n` is delivered when the pipe is closed.
 async fn drain(
     pipe: Option<impl AsyncRead + Unpin>,
     buf: &mut Vec<u8>,
@@ -235,7 +235,7 @@ async fn drain(
     let Some(mut pipe) = pipe else {
         return;
     };
-    // Hết phần giữ lại (cũng là đầu dòng đang đọc dở), và chỗ đã tìm `\n` tới.
+    // The remaining half (also the front of the line reading incorrectly), and the place where `\n` was found.
     let (mut kept, mut scanned) = (buf.len(), buf.len());
     loop {
         buf.reserve(8 * 1024);
@@ -256,11 +256,11 @@ async fn drain(
             start = next;
             scanned = next;
         }
-        // Khép khoảng trống của các dòng đã bỏ, một lần cho cả mẻ đọc.
+        // Fill in the blanks of the left lines, once for all readings.
         buf.drain(kept..start);
         if let Some(r) = &mut retain {
             kept -= r.compact(buf);
-            // Trả lại bộ nhớ sau một dòng rất dài đã bỏ.
+            // Returning memory after a very long line.
             if buf.capacity() > 4 * KEEP_OTHER_BYTES && buf.len() < buf.capacity() / 4 {
                 buf.shrink_to(buf.len() * 2);
             }
@@ -278,14 +278,14 @@ async fn drain(
     }
 }
 
-/// Ghi `input` vào stdin (nếu có), chờ tiến trình chính thoát tối đa `timeout`, trong lúc
-/// đó vẫn đọc stdout/stderr để nó không nghẽn vì ống đầy.
+/// Enter `input` into the stdin (if any), waiting for the main output process to maximize `timeout`, while
+/// It's still reading stdout/stderr so it doesn't slide because the tube's full.
 ///
-/// Không chờ ống đóng rồi mới tính là xong: tiến trình cháu kế thừa ống có thể sống lâu
-/// hơn tiến trình chính. Có job thì tắt cả cây ngay khi tiến trình chính thoát rồi đọc
-/// nốt; không có job thì chờ ống đóng tới hết hạn của lượt và dùng phần đã đọc được.
-/// Quá giờ hoặc bỏ future này giữa chừng thì `tree` bị bỏ theo (cần `kill_on_drop` để
-/// tiến trình chính cũng tắt khi không có job).
+/// Don't wait for the tube to close before you figure it out: the succession process can last.
+/// There's a job, you turn off the tree as soon as the main process leaves and you read it.
+/// No job, wait for the pipeline to close until the end of the turn and use the read part.
+/// Too late or leave this future in the middle if `tree` is left behind (needs `kill_on_drop` to
+/// The main process also goes off when there's no job.
 pub async fn wait(
     child: Child,
     tree: ProcessTree,
@@ -295,9 +295,9 @@ pub async fn wait(
     wait_with(child, tree, input, tokio::time::sleep(timeout), None, |_| {}).await
 }
 
-/// Như [`wait`] cho CLI in sự kiện NDJSON: `on_line` được gọi cho từng dòng stdout ngay khi
-/// đọc được, còn stdout trong kết quả chỉ giữ sự kiện `init`/`result` và các dòng không phải
-/// sự kiện (tối đa cỡ [`KEEP_OTHER_BYTES`]). `on_line` phải nhanh: nó chạy xen với việc đọc ống.
+/// As [`wait`] for CLI prints the event NDJSON: `on_line` is called for each stdout line as soon as
+/// read, and stdout in the result only holds the event `init`/`result` and the lines are not
+/// event (maximum size [`KEEP_OTHER_BYTES`]). `on_line` must be fast: it runs intersect with the tube reading.
 pub async fn wait_lines(
     child: Child,
     tree: ProcessTree,
@@ -323,7 +323,7 @@ async fn wait_with(
     let mut pipes = Box::pin(async {
         let feed = async move {
             if let Some(mut stdin) = stdin {
-                // Lệnh có thể thoát trước khi đọc hết lời nhắc; lỗi đó hiện ở kết quả.
+                // The command can be deleted before the reminder is complete; that error appears in the result.
                 let _ = stdin.write_all(&input).await;
             }
         };
@@ -341,7 +341,7 @@ async fn wait_with(
             _ = &mut timeout => break None,
         }
     };
-    // Đọc trước khi đóng job.
+    // Read before you finish your job.
     let memory_note = tree.memory_limit_note();
     let Some(status) = status else {
         return Ok(Finished {
@@ -424,20 +424,20 @@ mod win {
 
     use super::ProcessTree;
 
-    /// Một Job Object và cổng nhận thông báo của nó. Handle không kế thừa được, nên chỉ
-    /// Hub giữ job: đóng handle (kể cả khi Hub chết) là Windows tắt cả cây.
-    /// `handle` khai báo trước để đóng trước `port`.
+    /// A Job Object and its notification gateway.
+    /// Hub keeps the job: shut the handle (even when the Hub dies) is Windows shutting down the entire tree.
+    /// `handle` declares to close before `port`.
     pub(super) struct Job {
         pub(super) handle: OwnedHandle,
-        /// Có khi đặt trần bộ nhớ hoặc bật debug log và nối được cổng.
+        /// You can either set the memory ceiling or enable the debug log and connect the port.
         port: Option<Arc<OwnedHandle>>,
-        /// Có luồng `watch` đang đọc cổng: thông báo chạm trần do luồng đó ghi lại.
+        /// There's a `watch` stream reading the gate: the touch-to-ceiling notification recorded by that stream.
         watching: bool,
         shared: Arc<Shared>,
         pub(super) limit_mb: Option<u64>,
     }
 
-    /// Trạng thái chia sẻ giữa [`Job`] và luồng [`watch`].
+    /// The state of sharing between [`Job`] and the flow [`watch`].
     #[derive(Default)]
     struct Shared {
         stop: AtomicBool,
@@ -460,12 +460,12 @@ mod win {
 
     impl Job {
         pub(super) fn new(limit_mb: Option<u64>) -> io::Result<Self> {
-            // SAFETY: tạo job không tên, thuộc tính mặc định; handle trả về thuộc về ta.
+            // Security: unnamed job creation, default attribute; return handle is ours.
             let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if raw.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            // SAFETY: `raw` hợp lệ và chưa ai khác sở hữu.
+            // `raw` is valid and no one else owns it.
             let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
 
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -475,7 +475,7 @@ mod win {
                 info.ProcessMemoryLimit =
                     usize::try_from(mb.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
             }
-            // SAFETY: `info` đúng kiểu và cỡ của lớp thông tin được đặt.
+            // SAFETY: `info` is the exact type and size of the information layer set.
             check(unsafe {
                 SetInformationJobObject(
                     handle.as_raw_handle(),
@@ -485,7 +485,7 @@ mod win {
                 )
             })?;
 
-            // Debug log: cần cổng để thấy từng tiến trình ngay khi nó được sinh ra.
+            // Debug log: you need a port to see each process as soon as it's born.
             let watching = tracing::enabled!(tracing::Level::DEBUG);
             let port = (limit_mb.is_some() || watching)
                 .then(|| notify_port(&handle).ok().map(Arc::new))
@@ -509,12 +509,12 @@ mod win {
             let process = child
                 .raw_handle()
                 .ok_or_else(|| io::Error::other("tiến trình đã thoát"))?;
-            // SAFETY: cả hai handle còn sống trong lúc gọi.
+            // Both hands are still alive during the call.
             check(unsafe { AssignProcessToJobObject(self.handle.as_raw_handle(), process) })
         }
 
-        /// Đọc hết thông báo đang chờ, không chặn. Windows không cam đoan luôn gửi, nên
-        /// `false` không chắc là chưa chạm trần.
+        /// Windows doesn't guarantee that it's always going to send out, so
+        /// `false` may not have touched the ceiling.
         pub(super) fn hit_memory_limit(&self) -> bool {
             let Some(port) = &self.port else {
                 return false;
@@ -525,7 +525,7 @@ mod win {
             let mut hit = false;
             loop {
                 let (mut message, mut key, mut overlapped) = (0u32, 0usize, ptr::null_mut());
-                // SAFETY: ba biến ra hợp lệ; thời gian chờ 0.
+                // SAFETY: three turns valid; waiting time is 0.
                 let ok = unsafe {
                     GetQueuedCompletionStatus(
                         port.as_raw_handle(),
@@ -544,16 +544,16 @@ mod win {
     }
 
     fn process_image_name(pid: u32) -> Option<String> {
-        // SAFETY: mở tiến trình chỉ để đọc đường dẫn exe.
+        // SAFETY: open the process to read the exe path only.
         let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if raw.is_null() {
             return None;
         }
-        // SAFETY: `raw` hợp lệ và chưa ai khác sở hữu.
+        // `raw` is valid and no one else owns it.
         let proc = unsafe { OwnedHandle::from_raw_handle(raw) };
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
-        // SAFETY: `buf` đủ `len` phần tử `u16`.
+        // `buf` is enough for `len` element `u16`.
         let ok = unsafe {
             QueryFullProcessImageNameW(proc.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len)
         };
@@ -574,20 +574,20 @@ mod win {
             found: HashSet<u32>,
         }
         unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
-            // SAFETY: `lparam` trỏ tới `State` sống suốt lời gọi `EnumWindows`.
+            // `lparam` refers to `State` who lives during the `EnumWindows` call.
             let state = unsafe { &mut *(lparam as *mut State) };
-            // SAFETY: `hwnd` được `EnumWindows` truyền hợp lệ.
+            // `hwnd` is validly transmitted by `EnumWindows`.
             if unsafe { IsWindowVisible(hwnd) } == 0 {
                 return 1;
             }
             let mut pid = 0u32;
-            // SAFETY: `pid` hợp lệ.
+            // `pid` is valid.
             unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
             if !state.wanted.contains(&pid) {
                 return 1;
             }
             let mut cls = [0u16; 64];
-            // SAFETY: `cls` đủ `cls.len()` phần tử `u16`.
+            // `cls` is enough for `cls.len()` element `u16`.
             let n = unsafe { GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32) };
             if n > 0 && String::from_utf16_lossy(&cls[..n as usize]) == "ConsoleWindowClass" {
                 state.found.insert(pid);
@@ -598,21 +598,21 @@ mod win {
             wanted: pids.iter().copied().collect(),
             found: HashSet::new(),
         };
-        // SAFETY: `state` sống tới khi `EnumWindows` trả về.
+        // `state` lives until `EnumWindows` returns.
         unsafe { EnumWindows(Some(visit), (&raw mut state) as LPARAM) };
         state.found
     }
 
-    /// Luồng chẩn đoán (chỉ chạy khi bật debug log): đọc cổng của job, ghi log từng tiến
-    /// trình ngay khi được sinh ra, rồi định kỳ xem tiến trình nào đang có cửa sổ console
-    /// hiện trên màn hình. Cửa sổ nháy chỉ tồn tại vài chục ms nên không thể đợi cuối lượt.
+    /// Diagnostic flow (running only when debug log enabled): read the job port, log progress
+    /// process as soon as it's born, and then periodically see what process is in the console window.
+    /// The flash window lasts only a few dozen seconds, so it can't wait until the last turn.
     fn watch(port: &OwnedHandle, shared: &Shared) {
         const TICK: Duration = Duration::from_millis(50);
         let mut live: HashMap<u32, String> = HashMap::new();
         let mut flagged: HashSet<u32> = HashSet::new();
         while !shared.stop.load(Ordering::Relaxed) {
             let (mut message, mut key, mut overlapped) = (0u32, 0usize, ptr::null_mut());
-            // SAFETY: ba biến ra hợp lệ; chờ tối đa 50 ms để còn kiểm tra cờ dừng.
+            // SAFETY: three turns valid; wait up to 50 ms to check the stop sign.
             let ok = unsafe {
                 GetQueuedCompletionStatus(
                     port.as_raw_handle(),
@@ -623,7 +623,7 @@ mod win {
                 )
             };
             if ok != 0 {
-                // Với các thông báo của job, `overlapped` mang PID chứ không phải con trỏ.
+                // With the job announcements, `overlapped` has a PID, not a pointer.
                 let pid = overlapped as usize as u32;
                 match message {
                     JOB_OBJECT_MSG_NEW_PROCESS => {
@@ -653,18 +653,18 @@ mod win {
     }
 
     fn notify_port(job: &OwnedHandle) -> io::Result<OwnedHandle> {
-        // SAFETY: tạo cổng mới, không gắn file nào.
+        // Create a new port, no files attached.
         let raw = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, ptr::null_mut(), 0, 1) };
         if raw.is_null() {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: `raw` hợp lệ và chưa ai khác sở hữu.
+        // `raw` is valid and no one else owns it.
         let port = unsafe { OwnedHandle::from_raw_handle(raw) };
         let link = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
             CompletionKey: ptr::null_mut(),
             CompletionPort: port.as_raw_handle(),
         };
-        // SAFETY: `link` đúng kiểu và cỡ của lớp thông tin được đặt.
+        // SAFETY: `link` is the exact type and size of the information layer set.
         check(unsafe {
             SetInformationJobObject(
                 job.as_raw_handle(),
@@ -676,36 +676,36 @@ mod win {
         Ok(port)
     }
 
-    /// Cho chạy một tiến trình vừa tạo ở trạng thái treo. `std` không đưa ra handle của
-    /// luồng chính nên phải tìm luồng theo pid.
+    /// To run a modest process in the suspended state. `std` does not release the handle of
+    /// The mainstream should find the current in the pid.
     fn resume(pid: u32) -> io::Result<()> {
-        // SAFETY: chụp danh sách luồng; handle trả về thuộc về ta.
+        // SUREFITY: take the flow list; the return handle belongs to me.
         let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
         if raw == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: `raw` hợp lệ và chưa ai khác sở hữu.
+        // `raw` is valid and no one else owns it.
         let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
         let mut entry = THREADENTRY32 {
             dwSize: size_of::<THREADENTRY32>() as u32,
             ..Default::default()
         };
         let mut resumed = false;
-        // SAFETY: `entry.dwSize` đã đặt đúng.
+        // `entry.dwSize` has it right.
         let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
         while more != 0 {
             if entry.th32OwnerProcessID == pid {
-                // SAFETY: mở luồng theo id; handle trả về (nếu có) thuộc về ta.
+                // SAFETY: open the stream with id; return handle (if any) belongs to me.
                 let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
                 if !thread.is_null() {
-                    // SAFETY: `thread` hợp lệ và chưa ai khác sở hữu.
+                    // `thread` is valid and no one else owns it.
                     let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
-                    // SAFETY: handle có quyền THREAD_SUSPEND_RESUME.
+                    // The handle is THREAD_SUSPEND_RESUME.
                     let before = unsafe { ResumeThread(thread.as_raw_handle()) };
                     resumed |= before != u32::MAX && before > 0;
                 }
             }
-            // SAFETY: như trên.
+            // Security: as above.
             more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
         }
         if resumed {
@@ -715,9 +715,9 @@ mod win {
         }
     }
 
-    /// Tạo tiến trình ở trạng thái treo, gán vào job rồi mới cho chạy: tiến trình con
-    /// nó mở (shim `.cmd`, node…) chắc chắn nằm trong job, không có khe hở giữa lúc
-    /// mở và lúc gán.
+    /// Create the progression in the pendulum, attach it to the job and run it: your progression.
+    /// It's open (shim `.cmd`, node...) definitely in the job, no gaps in the middle.
+    /// Open and close.
     pub(super) fn spawn(
         cmd: &mut Command,
         limit_mb: Option<u64>,
@@ -741,7 +741,7 @@ mod win {
                     let job = assigned.then_some(job);
                     return Ok((child, ProcessTree { job }));
                 }
-                // Tiến trình còn treo, chưa chạy lệnh nào: bỏ đi và mở lại như thường.
+                // The process is still pending, no orders have been executed: leave and reopen as usual.
                 Err(e) => {
                     tracing::warn!("không cho tiến trình chạy tiếp được, mở lại không job: {e}");
                     let _ = child.start_kill();
@@ -770,7 +770,7 @@ mod tests {
 
     #[tokio::test]
     async fn drain_reports_each_line_and_keeps_everything() {
-        // Hai mảnh: dòng thứ hai bị cắt giữa hai lần đọc, dòng cuối không có `\n`.
+        // Two pieces: the second line is cut between the two readings, the last line has no `\n`.
         let pipe = AsyncReadExt::chain(&b"mot\nha"[..], &b"i\n\nba"[..]);
         let (mut buf, mut lines) = (Vec::new(), Vec::new());
         drain(Some(pipe), &mut buf, None, |l| {
@@ -781,7 +781,7 @@ mod tests {
         assert_eq!(buf, b"mot\nhai\n\nba");
     }
 
-    /// Đọc `input` theo từng mẩu `step` byte; trả về phần giữ lại và số dòng đã báo.
+    /// Read `input` byte by `step` byte; return the withholding and the line number reported.
     async fn retained(input: &[u8], step: usize, limit: usize) -> (String, usize) {
         let (mut tx, rx) = tokio::io::duplex(step);
         let (mut buf, mut lines) = (Vec::new(), 0);
@@ -820,8 +820,8 @@ mod tests {
         for step in [1, 7, 4096] {
             assert_eq!(retained(input.as_bytes(), step, 1000).await, (want.into(), 10));
         }
-        // Dạng `json` cũ giữ nguyên: một object, một mảng, envelope một dòng hay nhiều dòng
-        // (kể cả phần tử lồng bên trong trông giống sự kiện).
+        // The old `json` form remains the same: an object, a plate, envelope a
+        // line or multiple lines (even the inside cage element looks like an event).
         for old in [
             "{\"is_error\":false,\"result\":\"ok\"}",
             "[{\"type\":\"system\"},{\"type\":\"result\"}]\n",
@@ -841,13 +841,13 @@ mod tests {
         input.push_str("{\"type\":\"result\"}\n");
         for step in [13, 64 * 1024] {
             let (out, _) = retained(input.as_bytes(), step, 100).await;
-            // Chỉ dọn một lần mỗi mẩu đọc nên vẫn còn trong khoảng hai lần trần.
+            // Only clean once each reading, so it's still about twice naked.
             assert!(out.len() < 300, "{}", out.len());
             assert!(out.starts_with("loi dau tien\n{\"event\":\"init\"}\n"), "{out}");
             assert!(out.ends_with("log 1999\n{\"type\":\"result\"}\n"), "{out}");
             assert!(!out.contains("\"user\""));
         }
-        // Một dòng thường dài hơn trần (mảng `json` cũ) vẫn giữ trọn.
+        // A usually longer line than the ceiling (the old `json` array) remains intact.
         let long = format!("a\n[\"{}\"]\n", "x".repeat(500));
         assert_eq!(retained(long.as_bytes(), 32, 100).await.0, long);
     }
@@ -879,7 +879,7 @@ mod tests {
 
         fn limits(job: &win::Job) -> JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            // SAFETY: `info` đúng kiểu và cỡ của lớp thông tin được hỏi.
+            // `info` is the exact type and size of the information class in question.
             let ok = unsafe {
                 QueryInformationJobObject(
                     job.handle.as_raw_handle(),
@@ -893,16 +893,16 @@ mod tests {
             info
         }
 
-        /// Pid các tiến trình đang nằm trong job (tối đa 16).
+        /// Pid processes are in the job (maximum 16).
         fn pids(job: &win::Job) -> Vec<u32> {
             #[repr(C)]
             struct List {
                 head: JOBOBJECT_BASIC_PROCESS_ID_LIST,
                 rest: [usize; 15],
             }
-            // SAFETY: chỉ gồm số nguyên, toàn 0 là giá trị hợp lệ.
+            // SAFETY: only include integers, the integer zero being the valid value.
             let mut list: List = unsafe { std::mem::zeroed() };
-            // SAFETY: bộ đệm đủ cho 16 pid.
+            // The buffer is enough for 16 pids.
             let ok = unsafe {
                 QueryInformationJobObject(
                     job.handle.as_raw_handle(),
@@ -921,7 +921,7 @@ mod tests {
                     ProcessIdList
                 ))
                 .cast::<usize>();
-            // SAFETY: Windows vừa ghi `n` pid liên tiếp từ `ProcessIdList`.
+            // Windows has just recorded `n` pid sequentially from `ProcessIdList`.
             (0..n).map(|i| unsafe { *first.add(i) } as u32).collect()
         }
 
@@ -942,8 +942,8 @@ mod tests {
             );
         }
 
-        /// Không có job (tạo hay gán hỏng) mà tiến trình cháu giữ ống: chờ tới hết hạn
-        /// rồi vẫn trả phần đã đọc, không báo quá giờ.
+        /// There's no job that keeps the process going: waiting until it's over.
+        /// And then you pay back what you've read, and you don't report too late.
         #[tokio::test]
         async fn without_a_job_output_survives_a_lingering_grandchild() {
             let mut cmd = Command::new("cmd");
@@ -962,7 +962,7 @@ mod tests {
             assert!(String::from_utf8_lossy(&out.stdout).contains("truoc"));
         }
 
-        /// Nhiều hơn bộ đệm của ống ở cả stdin lẫn stdout: không được nghẽn.
+        /// More than the buffer of the tube in both stdin and stdout: not penetrated.
         #[tokio::test]
         async fn large_input_and_output_do_not_deadlock() {
             let mut cmd = Command::new("cmd");
@@ -1002,7 +1002,7 @@ mod tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            // Không đặt kill_on_drop: chỉ job được phép tắt cây này.
+            // No kill_on_drop: only job is allowed to turn off this tree.
             let (child, tree) = win::spawn(&mut cmd, None).unwrap();
             let job = tree.job.as_ref().expect("job");
             let parent = child.id().unwrap();
@@ -1021,16 +1021,16 @@ mod tests {
             let handles: Vec<OwnedHandle> = members
                 .iter()
                 .map(|pid| {
-                    // SAFETY: mở tiến trình theo pid, chỉ để chờ nó thoát.
+                    // SAFETY: open the process in pid, just wait for it to come out.
                     let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, *pid) };
                     assert!(!h.is_null(), "không mở được pid {pid}");
-                    // SAFETY: `h` hợp lệ và chưa ai khác sở hữu.
+                    // `h` is valid and no one else owns it.
                     unsafe { OwnedHandle::from_raw_handle(h) }
                 })
                 .collect();
             drop(tree);
             for h in &handles {
-                // SAFETY: handle có quyền SYNCHRONIZE.
+                // The handle has the right to SYNCHRONISE.
                 let waited = unsafe { WaitForSingleObject(h.as_raw_handle(), 5000) };
                 assert_eq!(
                     waited, WAIT_OBJECT_0,
@@ -1039,7 +1039,7 @@ mod tests {
             }
         }
 
-        /// Xin một mảng lớn hơn trần: Windows từ chối nên không có bộ nhớ nào bị chiếm.
+        /// Please a larger pane than the ceiling: Windows refuses so no memory is taken.
         #[tokio::test]
         async fn allocation_over_the_cap_is_refused_and_reported() {
             let mut cmd = Command::new("powershell");

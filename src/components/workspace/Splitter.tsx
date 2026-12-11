@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const WIDTH_KEY = "strix.chatWidth";
 const DEFAULT_WIDTH = 420;
-// Khớp với min-width của .room.split và .canvas trong styles.css.
+// Compatible with the min-width of .room.split and .canvas in styles.css.
 const MIN_CHAT = 320;
 const MIN_CANVAS = 360;
-/** Mỗi lần bấm phím mũi tên đổi bấy nhiêu px. */
+/** Every time you press an arrow key, that's how many pixels you change. */
 const KEY_STEP = 16;
 
 function loadWidth(): number {
@@ -21,15 +21,15 @@ function saveWidth(width: number | null) {
   try {
     if (width === null) localStorage.removeItem(WIDTH_KEY);
     else localStorage.setItem(WIDTH_KEY, String(width));
-  } catch { /* localStorage bị chặn: bỏ qua */ }
+  } catch { /* LocalStorage blocked: ignored */ }
 }
 
-/** Độ rộng khung chat khi mở canvas, nhớ qua các lần mở app. */
+/** Chat frame width when you open the canvas, remember to open the app. */
 export function useChatWidth() {
   return useState(loadWidth);
 }
 
-/** Độ rộng đang hiện của chat (cửa sổ hẹp thì flex đã co lại) và mức rộng nhất còn chừa đủ chỗ cho canvas. */
+/** The existing width of the chat (the narrow window is narrowed by the flex) and the widest one leaves enough room for the canvas. */
 function measure(bar: HTMLElement) {
   const chat = bar.previousElementSibling as HTMLElement;
   const max = bar.parentElement!.clientWidth - bar.offsetWidth - MIN_CANVAS;
@@ -38,11 +38,11 @@ function measure(bar: HTMLElement) {
 
 const clamp = (w: number, max: number) => Math.round(Math.max(MIN_CHAT, Math.min(max, w)));
 
-/** Thanh kéo dọc giữa chat và canvas. Phải nằm ngay sau khung chat. */
+/** It's a vertical drawer between the chat and the canvas. */
 export default function Splitter({ onResize }: { onResize: (width: number) => void }) {
   const bar = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; width: number; max: number; last: number | null } | null>(null);
-  // Cho trình đọc màn hình: số đo đang hiện, không phải số đã lưu (cửa sổ hẹp thì chat bị co lại).
+  // Screen reader: the measurement is present, not the saved number (the narrow window shrinks the chat).
   const [shown, setShown] = useState({ width: DEFAULT_WIDTH, max: DEFAULT_WIDTH });
 
   useLayoutEffect(() => {
@@ -53,7 +53,7 @@ export default function Splitter({ onResize }: { onResize: (width: number) => vo
     return () => ro.disconnect();
   }, []);
 
-  // Thanh kéo biến mất giữa lúc đang kéo (đóng hoặc phóng to canvas) thì vẫn trả lại con trỏ.
+  // The drawer disappears in the middle of the drawing (pulling or magnifying the canvas) but returns the pointer.
   useEffect(() => () => document.body.classList.remove("resizing"), []);
 
   return (
@@ -64,20 +64,20 @@ export default function Splitter({ onResize }: { onResize: (width: number) => vo
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
         drag.current = { x: e.clientX, ...measure(e.currentTarget), last: null };
-        // Chặn iframe canvas nuốt sự kiện chuột trong lúc kéo.
+        // Block the iframe canvas swallowing the mouse event while pulling.
         document.body.classList.add("resizing");
       }}
       onPointerMove={(e) => {
         const d = drag.current;
         if (!d) return;
         const next = clamp(d.width + e.clientX - d.x, d.max);
-        // Chưa đổi gì trên màn hình (kể cả kéo vào giới hạn) thì giữ nguyên số đã nhớ.
+        // Nothing changes on the screen (including pulling into the limit) keeps the number remembered.
         if (d.last === null && next === d.width) return;
         d.last = next;
-        // Đang kéo thì chỉ đổi thẳng khung chat, khỏi vẽ lại cả phòng mỗi lần chuột nhích.
+        // The drawer just changes the frame, not repaints the room every time the mouse moves.
         (e.currentTarget.previousElementSibling as HTMLElement).style.flexBasis = `${next}px`;
       }}
-      // Chạy sau cả pointerup lẫn pointercancel.
+      // Run after both the pointerup and the pointercancel.
       onLostPointerCapture={() => {
         const d = drag.current;
         drag.current = null;

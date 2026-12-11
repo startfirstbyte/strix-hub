@@ -1,5 +1,5 @@
-//! Thư viện vai dựng sẵn (#25): người dùng chọn thêm ở màn Roles. Chỉ gọi qua `/api`,
-//! không có công cụ MCP cho agent. Vai đã thêm là vai bình thường, sửa như vai khác.
+//! Built-in role templates (#25). Users add templates from the Roles screen via `/api`.
+//! Users can edit the resulting role like any other role.
 
 use anyhow::{Result, bail};
 use rusqlite::{Connection, params};
@@ -9,13 +9,13 @@ use crate::hub::Hub;
 use crate::text;
 
 struct LibraryRole {
-    /// Ghi vào `roles.template_id` khi thêm.
+    /// Type `roles.template_id` when you add it.
     id: &'static str,
-    /// Một từ không dấu cách, để gọi bằng @Tên.
+    /// An unmarked word, to call by @Name.
     name: &'static str,
     icon: &'static str,
     color: &'static str,
-    /// Mô tả ngắn hiện trên giao diện (tiếng Anh).
+    /// A short description appears on the interface.
     summary: &'static str,
     instructions: &'static str,
 }
@@ -69,7 +69,7 @@ pub struct LibraryRoleView {
     pub name: &'static str,
     pub summary: &'static str,
     pub instructions: &'static str,
-    /// Đã có vai trùng tên (không phân biệt hoa thường, như khi gọi @Tên).
+    /// There is already a homonym role (not distinguishing flowers normally, such as when calling @Name).
     pub added: bool,
 }
 
@@ -85,8 +85,8 @@ fn taken(names: &[String], name: &str) -> bool {
     names.iter().any(|n| text::same_name(n, name))
 }
 
-/// Hướng dẫn mẫu của các bản trước (id vai thư viện, nội dung): nhắc `hub_note` đã bỏ, hoặc
-/// bảo agent "gửi tin" làm câu trả lời bị đăng hai lần.
+/// Sample instructions of previous copies (library role ID, contents): mention `hub_note` has been omitted, or
+/// Tell the agent to "message" the reply posted twice.
 const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
     (
         "researcher",
@@ -106,7 +106,7 @@ const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Vai thư viện đã thêm từ bản cũ: cập nhật hướng dẫn nếu người dùng chưa sửa.
+/// The library role has been added from the old version: update the manual if the user hasn't edited it yet.
 pub(crate) fn refresh_stock_instructions(conn: &Connection) -> Result<()> {
     for (id, old) in OLD_INSTRUCTIONS {
         if let Some(r) = LIBRARY.iter().find(|r| r.id == *id) {
@@ -120,7 +120,7 @@ pub(crate) fn refresh_stock_instructions(conn: &Connection) -> Result<()> {
 }
 
 impl Hub {
-    /// Các vai trong thư viện, kèm đã thêm hay chưa.
+    /// Roles in the library, whether they're added or not.
     pub fn role_library(&self) -> Result<Vec<LibraryRoleView>> {
         let names = role_names(&self.conn())?;
         Ok(LIBRARY
@@ -135,7 +135,7 @@ impl Hub {
             .collect())
     }
 
-    /// Thêm một vai từ thư viện; từ chối nếu đã có vai trùng tên.
+    /// Add a role from the library; decline if there's a role that matches the name.
     pub fn add_library_role(&self, id: &str) -> Result<i64> {
         let Some(r) = LIBRARY.iter().find(|r| r.id == id) else {
             bail!("thư viện không có vai {id}");

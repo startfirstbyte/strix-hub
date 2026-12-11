@@ -1,4 +1,4 @@
-// Bộ icon nét 1.75, cùng kiểu với bản thiết kế.
+// The 1.75, the same design.
 import type { ReactNode } from "react";
 
 function I({ children, size = 20 }: { children: ReactNode; size?: number }) {

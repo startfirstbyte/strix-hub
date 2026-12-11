@@ -1,13 +1,13 @@
-// Hàm thuần cho việc hiển thị phản hồi của agent (#67): tách tiền tố trạng thái, phân loại
-// link (file / web / không an toàn) và rút gọn đường dẫn file thành chip.
-// File này không import gì lúc chạy và chỉ dùng cú pháp TS xoá được, để `node --test`
-// chạy thẳng được (xem reply.test.mjs).
+// Pure helpers for displaying agent replies (#67). Split status prefixes, classify link
+// targets as files, URLs, or unsafe text, and shorten file paths to chips.
+// This module has no runtime imports and uses erasable TypeScript syntax so
+// `node --test` can load it directly. See reply.test.mjs.
 
 export type ReplyStatus = "done" | "ask" | "blocked" | "plan" | "wip";
 
 const STATUS_RE = /^\s*(\*\*)?(DONE|ASK|BLOCKED|PLAN|WIP)\1(?=$|[\s—–:\-])(?:\s*[—–:\-]\s*|\s+|$)/;
 
-/** Tách tiền tố trạng thái ở đầu tin (`DONE — ...`, `ASK: ...`, `**BLOCKED** ...`). */
+/** Split the status prefix from a reply (`DONE — ...`, `ASK: ...`, `**BLOCKED** ...`). */
 export function splitStatus(body: string): { status: ReplyStatus | null; rest: string } {
   const m = STATUS_RE.exec(body);
   if (!m) return { status: null, rest: body };
@@ -15,13 +15,13 @@ export function splitStatus(body: string): { status: ReplyStatus | null; rest: s
 }
 
 export interface FileRef {
-  /** Đường dẫn để mở (đã bỏ `file://`, `#L...` và hậu tố `:12`). */
+  /** The path to open (excluding `file://`, `#L...` and the `:12` suffix). */
   path: string;
-  /** Tên file hiện trên chip. */
+  /** The file name is on the chip. */
   name: string;
-  /** Khoảng dòng dạng `185–239` hoặc `185`, nếu có. */
+  /** Optional line number or range, such as `185` or `185–239`. */
   lines: string | null;
-  /** Đường dẫn tuyệt đối thì mở được; đường dẫn tương đối chỉ hiện chip, không bấm được. */
+  /** Absolute paths open files. Relative paths render as non-clickable chips. */
   absolute: boolean;
 }
 
@@ -56,7 +56,7 @@ function isAbsolutePath(p: string): boolean {
   return p.startsWith("/") || WIN_DRIVE.test(p) || p.startsWith("\\\\");
 }
 
-/** Đường dẫn trần (không scheme), có thể kèm `#L12-L40` hoặc `:12` / `:12-40`. */
+/** The ceiling track (no scheme), may be accompanied by `#L12-L40` or `:12` / `:12-40`. */
 function fileFromPath(raw: string): FileRef | null {
   let path = raw;
   let lines: string | null = null;
@@ -85,19 +85,19 @@ function fileFromUrl(url: URL): FileRef | null {
   return { path, name: baseName(path), lines, absolute: true };
 }
 
-/** Ký tự điều khiển và khoảng trắng bị trình duyệt bỏ qua khi đọc scheme. */
+/** The self-control and white space are ignored by the browser when reading the scheme. */
 const CONTROL = /[\u0000-\u0020\u007f]/g;
 
 /**
- * Phân loại href của một link Markdown. Chỉ `http:`, `https:`, `file:` và đường dẫn trần
- * được coi là link; mọi scheme khác (`javascript:`, `data:`, `vbscript:`...) thành chữ thường.
+ * Classify the href of a Markdown link. Only `http:`, `https:`, `file:` and the bare track
+ * is considered a link; any other scheme (`javascript:`, `data:`, `vbscript:`...) is a common word.
  */
 export function linkTarget(href: string | null | undefined): LinkTarget {
   const raw = (href ?? "").trim();
   if (!raw) return { kind: "none" };
   const compact = raw.replace(CONTROL, "");
   const scheme = /^([A-Za-z][A-Za-z0-9+.\-]*):/.exec(compact);
-  // `C:\...` hay `C:/...` là ổ đĩa Windows, không phải scheme `c:`.
+  // `C:\...` or `C:/...` is a Windows drive, not a `c:` scheme.
   if (scheme && !WIN_DRIVE.test(compact)) {
     let url: URL;
     try {
