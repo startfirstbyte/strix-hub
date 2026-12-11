@@ -10,6 +10,7 @@ import {
 import { Icon } from "../../lib/icons";
 import LabelPicker from "../workspace/LabelPicker";
 import ModelEffortControls from "./ModelEffortControls";
+import type { useProviderChanges } from "./useProviderChanges";
 
 const MODELS_KEY = "strix.models.v2";
 
@@ -90,13 +91,13 @@ export default function ProvidersDialog(props: {
   members: Member[];
   waitingPermissionIds?: Set<number>;
   onClose: () => void;
-  onChanged: () => void;
+  changes: ReturnType<typeof useProviderChanges>;
 }) {
-  const { room, members, waitingPermissionIds, onClose, onChanged } = props;
+  const { room, members, waitingPermissionIds, onClose, changes } = props;
+  const { busy, run } = changes;
   const [allLabels, setAllLabels] = useState<Label[]>([]);
   const [clis, setClis] = useState<Record<Provider, CliInfo | undefined>>(cachedModels);
   const [refreshing, setRefreshing] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<Provider, DraftConfig>>({
     claude: { ...EMPTY_DRAFT },
@@ -148,19 +149,6 @@ export default function ProvidersDialog(props: {
       });
     void refreshProviders(false);
   }, [refreshProviders]);
-
-  async function run(fn: () => Promise<unknown>) {
-    setBusy(true);
-    setError(null);
-    try {
-      await fn();
-      onChanged();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   function updateDraft(provider: Provider, patch: Partial<DraftConfig>) {
     setDrafts((prev) => ({
@@ -424,6 +412,8 @@ export default function ProvidersDialog(props: {
             {error}
           </p>
         )}
+        {changes.error && <p className="small err" role="alert">{changes.error}</p>}
+        {changes.retry && <button type="button" className="btn" onClick={changes.retry}>Reload room</button>}
 
         <div className="lobby-note small muted" style={{ alignItems: "center" }}>
           {Icon.edit(16)}
