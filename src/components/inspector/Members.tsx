@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { hub, isMasterRole, roleColor, type Env, type Member, type Role } from "../../lib/api";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { hub, isMasterRole, roleColor, type Env, type Member } from "../../lib/api";
+import { roleListOptions } from "../../stores/libraryQueries";
 import { Icon } from "../../lib/icons";
 
 const STATUS: Record<string, string> = {
@@ -17,26 +19,27 @@ function statusText(m: Member): string {
   return STATUS[m.status] ?? m.status;
 }
 
-export default function Members(props: { code: string; members: Member[]; env: Env | null; onClose: () => void; onChanged: () => void }) {
-  const [roles, setRoles] = useState<Role[]>([]);
-  // Members have a waiting request: take one when opening the dialog box.
-  const [waiting, setWaiting] = useState<Set<number>>(new Set());
-  useEffect(() => { hub.roles().then(setRoles).catch(() => undefined); }, []);
-  useEffect(() => {
-    hub.permissions(props.code)
-      .then((ps) => setWaiting(new Set(ps.filter((p) => p.status === "pending").map((p) => p.member_id))))
-      .catch(() => undefined);
-  }, [props.code]);
+export type MemberEvent = "writerChanged" | "roleChanged" | "sessionResumed" | "sessionRestarted" | "memberRemoved";
+
+export default function Members(props: {
+  code: string;
+  members: Member[];
+  env: Env | null;
+  waitingPermissionIds: ReadonlySet<number>;
+  onClose: () => void;
+  onMemberEvent: (event: MemberEvent) => void;
+}) {
+  const { data: roles = [] } = useQuery(roleListOptions);
   const [error, setError] = useState<string | null>(null);
   const agents = props.members;
   const writer = agents.find((m) => m.writer);
   const branchOf = (id: number) => props.env?.members.find((m) => m.id === id)?.branch;
 
-  async function run(f: () => Promise<unknown>) {
+  async function run(event: MemberEvent, operation: () => Promise<unknown>) {
     setError(null);
     try {
-      await f();
-      props.onChanged();
+      await operation();
+      props.onMemberEvent(event);
     } catch (e) {
       setError(String(e));
     }
@@ -51,7 +54,7 @@ export default function Members(props: { code: string; members: Member[]; env: E
           <p className="small muted" style={{ margin: 0 }}>
             {writer
               ? <>Only <b>{writer.label}</b> edits project files; others read and propose. Claude agents Strix launched are blocked from other edits; Antigravity agents are only told. An agent mid-turn switches on its next turn.{" "}
-                  <button className="btn" style={{ padding: "2px 8px" }} onClick={() => void run(() => hub.setWriter(props.code, null))}>Let everyone edit</button></>
+                  <button className="btn" style={{ padding: "2px 8px" }} onClick={() => void run("writerChanged", () => hub.setWriter(props.code, null))}>Let everyone edit</button></>
               : "Every agent can edit files. Pick one writer with the pencil button to keep edits in one place."}
           </p>
         )}
@@ -62,7 +65,7 @@ export default function Members(props: { code: string; members: Member[]; env: E
               <div className="grow">
                 <div><b style={{ color: roleColor(m.role) }}>{m.role ?? (m.observer ? "Observer" : "No role")}</b> <span className="muted">{m.label}</span></div>
                 <div className="small muted">
-                  {waiting.has(m.id) ? "Waiting for permission" : statusText(m)}{branchOf(m.id) ? `, on ${branchOf(m.id)}` : ""}
+                  {props.waitingPermissionIds.has(m.id) ? "Waiting for permission" : statusText(m)}{branchOf(m.id) ? `, on ${branchOf(m.id)}` : ""}
                   {m.launched && `, run by Strix${m.model ? `, ${m.model}` : ""}${m.effort ? `, ${m.effort}` : ""}`}
                 </div>
                 {m.wake_error && m.status !== "working" && (
@@ -73,7 +76,7 @@ export default function Members(props: { code: string; members: Member[]; env: E
               </div>
               <select className="field" style={{ width: 140, padding: "6px 10px" }} aria-label={`Role for ${m.label}`}
                 value={m.role ?? (m.observer ? "__observer" : "")}
-                onChange={(e) => void run(() => hub.setRole(m.id, e.target.value === "__observer" ? null : e.target.value))}>
+                onChange={(e) => void run("roleChanged", () => hub.setRole(m.id, e.target.value === "__observer" ? null : e.target.value))}>
                 {!m.role && !m.observer && <option value="">Choose role</option>}
                 {roles.map((r) => (
                   <option key={r.id} value={r.name} disabled={isMasterRole(r) && agents.some((a) => a.master && a.id !== m.id)}>{r.name}</option>
@@ -84,20 +87,20 @@ export default function Members(props: { code: string; members: Member[]; env: E
                 <button className={m.writer ? "pri icon-btn" : "btn icon-btn"} aria-pressed={m.writer}
                   title={m.writer ? "Only this agent edits files" : "Make the only agent that edits files"}
                   aria-label={m.writer ? `${m.label} is the writer` : `Make ${m.label} the writer`}
-                  onClick={() => void run(() => hub.setWriter(props.code, m.writer ? null : m.id))}>{Icon.edit(18)}</button>
+                  onClick={() => void run("writerChanged", () => hub.setWriter(props.code, m.writer ? null : m.id))}>{Icon.edit(18)}</button>
               )}
               {m.launched && (m.status === "offline" || m.asleep || (m.wake_error && m.status !== "working")) && (
                 <button className="btn icon-btn"
                   title="Resume its last session now"
                   aria-label={`Resume ${m.label}`}
-                  onClick={() => void run(() => hub.resume(m.id))}>{Icon.play(18)}</button>
+                  onClick={() => void run("sessionResumed", () => hub.resume(m.id))}>{Icon.play(18)}</button>
               )}
               {m.launched && (
                 <button className="btn icon-btn" title="Restart with a fresh session" aria-label={`Restart ${m.label}`}
-                  onClick={() => void run(() => hub.restart(m.id))}>{Icon.refresh(18)}</button>
+                  onClick={() => void run("sessionRestarted", () => hub.restart(m.id))}>{Icon.refresh(18)}</button>
               )}
               <button className="btn icon-btn" title="Remove from room" aria-label={`Remove ${m.label}`}
-                onClick={() => void run(() => hub.remove(m.id))}>{Icon.x(18)}</button>
+                onClick={() => void run("memberRemoved", () => hub.remove(m.id))}>{Icon.x(18)}</button>
             </li>
           ))}
         </ul>

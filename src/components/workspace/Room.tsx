@@ -1,16 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { hub, type Attachment, type Env, type Handoff, type Member, type MemoryPause, type PermissionRequest, type RoomInfo } from "../../lib/api";
+import { useMemo, useState } from "react";
+import { hub, type Attachment, type Env, type Handoff, type Member, type PermissionRequest } from "../../lib/api";
 import { Icon } from "../../lib/icons";
-import { usePoll } from "../../stores/poll";
-import Chat from "./Chat";
+import { useHubQuery } from "../../stores/hubQueries";
+import Chat, { type ChatEvent } from "./Chat";
 import CanvasPanel from "./Canvas";
 import Splitter, { useChatWidth } from "./Splitter";
 import EnvPopover from "../inspector/EnvPopover";
-import Members from "../inspector/Members";
+import Members, { type MemberEvent } from "../inspector/Members";
 import AddAgent from "../inspector/AddAgent";
 import ProvidersDialog from "../inspector/ProvidersDialog";
+import { useProviderChanges } from "../inspector/useProviderChanges";
 import FileViewer from "../inspector/FileViewer";
 import type { FileRef } from "../../lib/reply";
+
+const EMPTY_MEMBERS: Member[] = [];
+const EMPTY_HANDOFFS: Handoff[] = [];
+const EMPTY_FILES: Attachment[] = [];
+const EMPTY_PERMISSIONS: PermissionRequest[] = [];
 
 /** Dots on the branch button: red when PR is CI, yellow when running. */
 function prDot(env: Env | null): string | null {
@@ -39,56 +45,49 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const [dialog, setDialog] = useState<null | "members" | "invite" | "providers">(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
-  const [perms, setPerms] = useState<PermissionRequest[]>([]);
 
-  const room = usePoll<{ room: RoomInfo; members: Member[]; handoffs: Handoff[]; memory_pause?: MemoryPause | null }>(() => hub.room(code), 3000, [code]);
-  const env = usePoll<Env>(() => hub.env(code), 8000, [code]);
-  const files = usePoll<Attachment[]>(() => hub.files(code), 5000, [code]);
+  const room = useHubQuery(["room", code, "detail"], () => hub.room(code), 3000);
+  const env = useHubQuery(["room", code, "env"], () => hub.env(code), 8000);
+  const files = useHubQuery(["room", code, "files"], () => hub.files(code), 5000);
+  const permissions = useHubQuery(["room", code, "permissions"], () => hub.permissions(code), 2000);
 
   const info = room.data?.room;
   const isLabels = info?.flow === "labels";
   const lowMemory = room.data?.memory_pause;
-  const agents = room.data?.members ?? [];
+  const agents = room.data?.members ?? EMPTY_MEMBERS;
   const activeAgents = isLabels ? agents.filter((m) => m.status !== "removed") : agents;
   const hasMaster = agents.some((m) => m.master);
   const dot = prDot(env.data);
   const branch = env.data?.git?.branch;
 
-  const loadPerms = useCallback(async () => {
-    if (!isLabels) return;
-    try {
-      setPerms(await hub.permissions(code));
-    } catch {
-      /* Ignore transient polling errors. */
-    }
-  }, [code, isLabels]);
-
-  useEffect(() => {
-    if (!isLabels) {
-      setPerms([]);
-      return;
-    }
-    let alive = true;
-    const tick = async () => {
-      try {
-        const ps = await hub.permissions(code);
-        if (alive) setPerms(ps);
-      } catch {
-        /* Ignore transient polling errors. */
-      }
-    };
-    void tick();
-    const t = window.setInterval(() => void tick(), 3000);
-    return () => {
-      alive = false;
-      window.clearInterval(t);
-    };
-  }, [code, isLabels]);
+  const providerChanges = useProviderChanges(code, room, () => {
+    void env.reload();
+    void permissions.reload();
+  });
 
   const waitingPermissionIds = useMemo(
-    () => new Set(perms.filter((p) => p.status === "pending").map((p) => p.member_id)),
-    [perms],
+    () => new Set(permissions.data?.filter((p) => p.status === "pending").map((p) => p.member_id)),
+    [permissions.data],
   );
+
+  function handleChatEvent(event: ChatEvent) {
+    if (event.kind !== "uploadDiscarded") void room.reload();
+    if (event.kind === "uploadDiscarded" || (event.kind === "messageSent" && event.hasAttachments)) {
+      void files.reload();
+    }
+  }
+
+  function handlePermissionDecided() {
+    void room.reload();
+    void env.reload();
+    return permissions.reload();
+  }
+
+  function handleMemberEvent(event: MemberEvent) {
+    void room.reload();
+    if (event !== "writerChanged") void env.reload();
+    if (event === "memberRemoved" || event === "sessionRestarted") void permissions.reload();
+  }
 
   const hasClaude = activeAgents.some((m) => m.app === "claude_code");
   const hasAgy = activeAgents.some((m) => m.app === "antigravity");
@@ -162,7 +161,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
                 env={env.data}
                 projectId={env.data?.project_id ?? info?.project_id ?? null}
                 isLabels={isLabels}
-                onReload={env.reload}
+                onReload={async () => { await env.reload(); }}
                 onClose={() => setEnvOpen(false)}
                 onMembers={() => { setEnvOpen(false); setDialog(isLabels ? "providers" : "members"); }}
                 onRoles={() => { setEnvOpen(false); onOpenRoles(); }}
@@ -229,20 +228,21 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
             Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
           </div>
         )}
-        <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? []} files={files.data ?? []}
+        <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
           compact={canvasOpen} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
-          onChanged={() => { void room.reload(); void files.reload(); if (isLabels) void loadPerms(); }}
+          permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
+          onChatEvent={handleChatEvent}
           onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={() => setCanvasOpen(true)} />
       </section>
       {canvasOpen && !canvasFull && <Splitter onResize={setChatWidth} />}
       {canvasOpen && (
         <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={canvasFull}
-          isLabels={isLabels} members={activeAgents}
+          isLabels={isLabels} members={activeAgents} folder={info?.folder ?? null}
           onExpand={() => setCanvasFull(!canvasFull)} onClose={() => { setCanvasOpen(false); setCanvasFull(false); }} />
       )}
       {!isLabels && dialog === "members" && (
-        <Members code={code} members={room.data?.members ?? []} env={env.data} onClose={() => setDialog(null)}
-          onChanged={() => { void room.reload(); void env.reload(); }} />
+        <Members code={code} members={agents} env={env.data} waitingPermissionIds={waitingPermissionIds}
+          onClose={() => setDialog(null)} onMemberEvent={handleMemberEvent} />
       )}
       {!isLabels && dialog === "invite" && info && <AddAgent room={info} hasMaster={hasMaster} onClose={() => setDialog(null)} onAdded={() => void room.reload()} />}
       {isLabels && dialog === "providers" && info && (
@@ -251,7 +251,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
           members={activeAgents}
           waitingPermissionIds={waitingPermissionIds}
           onClose={() => setDialog(null)}
-          onChanged={() => { void room.reload(); void env.reload(); void loadPerms(); }}
+          changes={providerChanges}
         />
       )}
       {file && <FileViewer file={file} onClose={() => setFile(null)} />}
