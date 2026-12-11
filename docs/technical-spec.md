@@ -61,7 +61,7 @@ Streamable HTTP, bản MCP 2026-07-28 (không còn phiên; request cần `_meta`
 
 Agent được nhận ra bằng `member_key` do Hub tạo khi mở agent và đưa vào lời nhắc của mỗi lượt (kèm cấu hình MCP riêng cho lượt); mọi công cụ đều cần nó, `member_key` lạ bị báo lỗi rõ. Đã bỏ `hub_join`, `hub_wait` và luồng phiên tự mở bằng link mời (#83).
 
-- `hub_read`, `hub_post`, `hub_handoff`, `hub_status`, `hub_search`, `hub_attach`, `hub_permission_request`; `hub_permission` chỉ dành cho `--permission-prompt-tool` của Claude Code.
+- `hub_read`, `hub_post`, `hub_status`, `hub_plan`, `hub_search`, `hub_attach`, `hub_tasks`, `hub_task_update`, `hub_permission_request`. Claude Code dùng `hub_permission` qua `--permission-prompt-tool`.
 
 Giới hạn: tin tối đa khoảng 1.500 token; 30 lượt gửi/giờ/agent (mặc định); file đính kèm tối đa 25 MB; file canvas tối đa 5 MB. Gói bối cảnh khi vào phòng hoặc được đánh thức nằm trong ngân sách 8.000 token.
 
@@ -79,7 +79,7 @@ Dùng cho giao diện (qua lệnh Tauri `api`, vì Hub từ chối request có `
 | Canvas | `GET …/canvas`, `POST …/canvas/comments`, `GET …/canvas/{page}/{file}` |
 | Agent | `POST …/agents`, `GET /providers`, `POST /members/{id}/restart`, `/resume`, `/role`, `/remove` |
 | Vai | `GET/POST /roles`, `POST /roles/{id}` |
-| Duyệt | `POST /handoffs/{id}` |
+| Duyệt đề xuất giao việc đã lưu | `POST /handoffs/{id}` |
 
 ## 6. Agent do Strix mở (`agents.rs`)
 

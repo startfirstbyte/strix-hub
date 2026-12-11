@@ -122,11 +122,9 @@ async fn two_agents_meet_in_a_room() {
     let b = agent(&base).await;
     let tools = a.list_all_tools().await.unwrap();
     assert!(tools.iter().any(|t| t.name == "hub_read"));
-    // Agent không tự vào phòng hay chờ tin: không còn công cụ vào phòng và chờ.
-    assert!(
-        ["join", "wait"].iter().all(|n| tools.iter().all(|t| t.name != format!("hub_{n}"))),
-        "{tools:?}"
-    );
+    for removed in ["hub_join", "hub_wait", "hub_handoff"] {
+        assert!(tools.iter().all(|t| t.name != removed), "{tools:?}");
+    }
 
     let (ia, ka) = member(&hub, &code, "claude_code");
     let (ib, kb) = member(&hub, &code, "antigravity");
