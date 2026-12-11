@@ -1,0 +1,91 @@
+import type { Message, PermissionRequest, PlanView } from "../../lib/api";
+
+type Item =
+  | { kind: "msg"; at: number; key: string; m: Message }
+  | { kind: "perm"; at: number; key: string; p: PermissionRequest }
+  | { kind: "plan"; at: number; key: string; plan: PlanView };
+
+function compareItems(a: Item, b: Item): number {
+  if (a.at !== b.at) return a.at - b.at;
+  if (a.kind === "msg" && b.kind === "msg") return a.m.id - b.m.id;
+  if (a.kind === "perm" && b.kind === "perm") return a.p.id - b.p.id;
+  if (a.kind === "plan" && b.kind === "plan") return a.plan.id - b.plan.id;
+  return a.key.localeCompare(b.key);
+}
+
+/** Event line for a decided permission request. */
+export const PERM_VERB: Record<string, string> = {
+  approved_once: "Allowed once for",
+  approved_always: "Always allowed for",
+  denied: "Denied",
+};
+
+// Hide raw Hub events that are represented by permission cards or timeline rows.
+const PERM_EVENT = /^(\S.* (?:requested permission|xin quyền): |Granted permission for |Allowed once |User denied permission for |Đã cấp quyền |Đã cho phép một lần |Người dùng từ chối quyền )/;
+
+export function buildChatTimeline(
+  messages: readonly Message[],
+  perms: readonly PermissionRequest[],
+  visiblePlans: readonly PlanView[],
+  hideTaskMessages: boolean,
+) {
+  const knownTaskIds = new Set<number>();
+  for (const p of visiblePlans) {
+    for (const t of p.tasks) knownTaskIds.add(t.id);
+  }
+  const allTaskMessages = new Map<number, Message[]>();
+  for (const m of messages) {
+    if (m.task_id != null) {
+      let list = allTaskMessages.get(m.task_id);
+      if (!list) {
+        list = [];
+        allTaskMessages.set(m.task_id, list);
+      }
+      list.push(m);
+    }
+  }
+  // Keep raw history older than the permission requests in the snapshot.
+  const permsSince = perms.reduce((min, p) => Math.min(min, p.created_at), Infinity);
+  const visibleMessages = messages.filter(
+    (m) =>
+      m.kind !== "handoff" &&
+      !(m.kind === "event" && m.created_at >= permsSince && PERM_EVENT.test(m.body)) &&
+      !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),
+  );
+  const visibleMessageIds = new Set(visibleMessages.map((m) => m.id));
+  const plansByMessageId = new Map<number, PlanView[]>();
+  const standalonePlans: PlanView[] = [];
+  for (const plan of visiblePlans) {
+    if (!plan.tasks.length) continue;
+    if (plan.message_id != null && visibleMessageIds.has(plan.message_id)) {
+      let group = plansByMessageId.get(plan.message_id);
+      if (!group) {
+        group = [];
+        plansByMessageId.set(plan.message_id, group);
+      }
+      group.push(plan);
+    } else {
+      standalonePlans.push(plan);
+    }
+  }
+  for (const group of plansByMessageId.values()) {
+    group.sort((a, b) => a.id - b.id);
+  }
+
+  const items: Item[] = [
+    ...visibleMessages.map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
+    // Pending requests render as cards after the timeline.
+    ...perms.filter((p) => p.status in PERM_VERB).map((p) => ({ kind: "perm" as const, at: p.decided_at ?? p.created_at, key: `p${p.id}`, p })),
+    ...standalonePlans.map((plan) => ({ kind: "plan" as const, at: plan.created_at, key: `t${plan.id}`, plan })),
+  ].sort(compareItems);
+  const pendingPerms = perms.filter((p) => p.status === "pending");
+  const runningTaskMemberIds = new Set<number>();
+  if (hideTaskMessages) {
+    for (const p of visiblePlans) {
+      for (const t of p.tasks) {
+        if (t.state === "running") runningTaskMemberIds.add(t.member_id);
+      }
+    }
+  }
+  return { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds };
+}
