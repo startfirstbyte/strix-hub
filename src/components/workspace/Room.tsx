@@ -55,7 +55,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const dot = prDot(env.data);
   const branch = env.data?.git?.branch;
 
-  const providerChanges = useProviderChanges(room.reload, () => {
+  const providerChanges = useProviderChanges(room, () => {
     void env.reload();
     void permissions.reload();
   });

@@ -9,7 +9,7 @@ import { useProviderCatalog } from "./useProviderCatalog";
 export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: RoomInfo; hasMaster: boolean; onClose: () => void; onAdded: () => void }) {
   const [provider, setProvider] = useState<Provider>("claude");
   const [roles, setRoles] = useState<Role[]>([]);
-  const [role, setRole] = useState("");
+  const [selectedRole, setSelectedRole] = useState("");
   const { clis, refreshing, error: catalogError, refresh } = useProviderCatalog();
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("high");
@@ -19,18 +19,18 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
   useEffect(() => {
     let active = true;
     void hub.roles().then((roles) => {
-      if (!active) return;
-      setRoles(roles);
-      const first = (hasMaster ? undefined : roles.find(isMasterRole))
-        ?? roles.find((role) => role.name === "Coder")
-        ?? roles.find((role) => !isMasterRole(role));
-      setRole(first?.name ?? "");
+      if (active) setRoles(roles);
     }, (error) => {
       if (active) setError(String(error));
     });
     return () => { active = false; };
-  }, [hasMaster]);
+  }, []);
 
+  const eligibleRoles = hasMaster ? roles.filter((role) => !isMasterRole(role)) : roles;
+  const role = (eligibleRoles.find((role) => role.name === selectedRole)
+    ?? eligibleRoles.find(isMasterRole)
+    ?? eligibleRoles.find((role) => role.name === "Coder")
+    ?? eligibleRoles[0])?.name ?? "";
   const cli = clis[provider];
   const firstModel = cli?.models[0] ?? "";
   useEffect(() => {
@@ -68,7 +68,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
             <button aria-pressed={provider === "antigravity"} onClick={() => setProvider("antigravity")}>Antigravity</button>
           </div>
           <label className="small muted" htmlFor="aa-role">Role</label>
-          <select id="aa-role" className="field" style={{ padding: "8px 10px" }} value={role} onChange={(e) => setRole(e.target.value)}>
+          <select id="aa-role" className="field" style={{ padding: "8px 10px" }} value={role} onChange={(e) => setSelectedRole(e.target.value)}>
             {roles.map((r) => (
               <option key={r.id} value={r.name} disabled={hasMaster && isMasterRole(r)}>
                 {hasMaster && isMasterRole(r) ? `${r.name} (already in this room)` : r.name}

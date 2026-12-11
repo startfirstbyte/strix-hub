@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 interface PollRun<T> {
   load: () => Promise<T>;
   request: number;
-  pending: boolean;
+  data: T | null;
+  waiters: Array<(applied: boolean) => void>;
 }
 
 interface Snapshot<T> {
@@ -12,35 +13,41 @@ interface Snapshot<T> {
   error: string | null;
 }
 
-/** Poll a stable loader. An explicit reload starts a fresh read and reports whether it was applied. */
+/** Poll a stable loader. A reload waits for its read or a newer read to settle. */
 export function usePoll<T>(load: () => Promise<T>, ms: number, enabled = true) {
   const active = useRef<PollRun<T> | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot<T> | null>(null);
 
-  const reload = useCallback(async () => {
+  // A queued write can read the accepted data before React renders the snapshot.
+  const getData = useCallback(() => {
     const run = active.current;
-    if (!run || run.load !== load) return false;
-    const request = ++run.request;
-    run.pending = true;
-    const isCurrent = () => active.current === run && run.request === request;
+    return run?.load === load ? run.data : null;
+  }, [load]);
 
-    try {
-      const data = await load();
-      if (!isCurrent()) return false;
-      setSnapshot({ load, data, error: null });
-      return true;
-    } catch (error) {
-      if (isCurrent()) {
-        setSnapshot((previous) => ({
-          load,
-          data: previous?.load === load ? previous.data : null,
-          error: String(error),
-        }));
+  const reload = useCallback(() => {
+    const run = active.current;
+    if (!run || run.load !== load) return Promise.resolve(false);
+    const request = ++run.request;
+    const isCurrent = () => active.current === run && run.request === request;
+    const result = new Promise<boolean>((resolve) => { run.waiters.push(resolve); });
+
+    void (async () => {
+      let applied = false;
+      try {
+        const data = await load();
+        if (!isCurrent()) return;
+        run.data = data;
+        setSnapshot({ load, data, error: null });
+        applied = true;
+      } catch (error) {
+        if (isCurrent()) setSnapshot({ load, data: run.data, error: String(error) });
+      } finally {
+        // A newer read settles the callers of any reads it superseded.
+        if (isCurrent()) run.waiters.splice(0).forEach((resolve) => resolve(applied));
       }
-      return false;
-    } finally {
-      if (isCurrent()) run.pending = false;
-    }
+    })();
+
+    return result;
   }, [load]);
 
   useEffect(() => {
@@ -48,18 +55,19 @@ export function usePoll<T>(load: () => Promise<T>, ms: number, enabled = true) {
       setSnapshot(null);
       return;
     }
-    const run: PollRun<T> = { load, request: 0, pending: false };
+    const run: PollRun<T> = { load, request: 0, data: null, waiters: [] };
     active.current = run;
     void reload();
     const timer = window.setInterval(() => {
-      if (!run.pending) void reload();
+      if (run.waiters.length === 0) void reload();
     }, ms);
     return () => {
       active.current = null;
       window.clearInterval(timer);
+      run.waiters.splice(0).forEach((resolve) => resolve(false));
     };
   }, [enabled, load, ms, reload]);
 
   const current = enabled && snapshot?.load === load ? snapshot : null;
-  return { data: current?.data ?? null, error: current?.error ?? null, reload };
+  return { data: current?.data ?? null, error: current?.error ?? null, getData, reload };
 }
