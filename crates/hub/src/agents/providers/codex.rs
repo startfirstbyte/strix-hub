@@ -90,9 +90,10 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             },
         ])
         // Override the whole Strix entry so a stale user entry cannot change its transport.
+        // Tool Strix phải tự duyệt: với `approval_policy="never"`, tool cần hỏi sẽ bị từ chối.
         .arg("-c")
         .arg(format!(
-            "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true}}",
+            "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\"}}",
             serde_json::to_string(url)?
         ))
         .env("STRIX_MCP_TOKEN", token);
@@ -247,6 +248,8 @@ mod tests {
                     "read-only"
                 };
                 assert!(args.contains(&format!("sandbox_mode=\"{sandbox}\"")));
+                assert!(args.iter().any(|a| a.starts_with("mcp_servers.strix=")
+                    && a.contains("default_tools_approval_mode=\"approve\"")));
                 assert!(args.contains(&"model_reasoning_effort=\"high\"".into()));
                 assert!(args.windows(2).any(|w| w == ["--model", "custom-model"]));
                 assert!(!args.join(" ").contains("test-token"));
