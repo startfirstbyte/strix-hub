@@ -45,12 +45,19 @@ pub fn same_name(mention: &str, role: &str) -> bool {
 }
 
 /// Biến câu người dùng gõ thành truy vấn FTS5 an toàn: mỗi từ thành một cụm trong ngoặc kép.
+/// FTS5 bỏ dấu nhưng không coi `đ` là `d`, nên từ bắt đầu bằng một trong hai thì tìm cả hai.
 pub fn fts_query(q: &str) -> String {
     q.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(|w| format!("\"{w}\""))
+        .map(|w| {
+            let lower = w.to_lowercase();
+            match lower.strip_prefix(['d', 'đ']) {
+                Some(rest) => format!("(\"d{rest}\" OR \"đ{rest}\")"),
+                None => format!("\"{w}\""),
+            }
+        })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" AND ")
 }
 
 /// Một dòng gọn cho agent: `#12 Coder: DONE 1` hoặc `#13 Hub: ...`.
@@ -182,7 +189,11 @@ mod tests {
     fn fts_query_is_quoted() {
         assert_eq!(
             fts_query("thanh toán OR \"x"),
-            "\"thanh\" \"toán\" \"OR\" \"x\""
+            "\"thanh\" AND \"toán\" AND \"OR\" AND \"x\""
+        );
+        assert_eq!(
+            fts_query("Đăng ký dang"),
+            "(\"dăng\" OR \"đăng\") AND \"ký\" AND (\"dang\" OR \"đang\")"
         );
     }
 

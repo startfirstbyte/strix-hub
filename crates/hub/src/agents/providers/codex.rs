@@ -1,5 +1,6 @@
 //! Codex CLI adapter. Credentials stay in the CLI's own auth store.
-use crate::agents::{AgentEngine, AgentJob, AuthStatus, SessionSize, command};
+use crate::agents::{AGY_TURN_TOKENS, AgentEngine, AgentJob, AuthStatus, SessionSize, command};
+use crate::hub::Hub;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{
@@ -90,9 +91,10 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             },
         ])
         // Override the whole Strix entry so a stale user entry cannot change its transport.
+        // Tool Strix phải tự duyệt: với `approval_policy="never"`, tool cần hỏi sẽ bị từ chối.
         .arg("-c")
         .arg(format!(
-            "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true}}",
+            "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\"}}",
             serde_json::to_string(url)?
         ))
         .env("STRIX_MCP_TOKEN", token);
@@ -171,16 +173,103 @@ pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
         .last()
 }
 
-pub(crate) fn session_size(stdout: &[u8]) -> Option<SessionSize> {
-    events(stdout)
-        .filter(|v| v["type"] == "turn.completed")
-        .last()
-        .and_then(|v| {
-            v["usage"]["input_tokens"].as_i64().map(|n| {
-                SessionSize::Exact(
-                    n.saturating_add(v["usage"]["output_tokens"].as_i64().unwrap_or(0)),
-                )
-            })
+/// Cỡ phiên sau một lượt: lấy từ file phiên (rollout) của Codex. `usage` trong
+/// `turn.completed` cộng dồn cả phiên nên không phải cỡ ngữ cảnh. Không đọc được file thì
+/// cộng một mức cố định cho mỗi lượt chạy xong; lượt hỏng thì không cộng.
+pub(crate) fn session_size(hub: &Hub, job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
+    let mut path = hub.codex_rollouts.lock().expect("codex rollouts").get(&job.member_id).cloned();
+    let size = session_size_in(sessions_dir().as_deref(), job, stdout, &mut path);
+    let mut cache = hub.codex_rollouts.lock().expect("codex rollouts");
+    if let Some(path) = path {
+        cache.insert(job.member_id, path);
+    } else {
+        cache.remove(&job.member_id);
+    }
+    size
+}
+
+fn session_size_in(
+    sessions: Option<&Path>,
+    job: &AgentJob,
+    stdout: &[u8],
+    cached: &mut Option<PathBuf>,
+) -> Option<SessionSize> {
+    let started = events(stdout)
+        .find(|v| v["type"] == "thread.started")
+        .and_then(|v| v["thread_id"].as_str().map(String::from));
+    let context = sessions
+        .zip(started.as_deref().or(job.session.as_deref()))
+        .and_then(|(dir, id)| {
+            let suffix = format!("-{id}.jsonl");
+            if !cached.as_ref().is_some_and(|p| {
+                p.starts_with(dir)
+                    && p.file_name().is_some_and(|name| is_rollout(name, &suffix))
+                    && p.is_file()
+            }) {
+                *cached = rollout_file(dir, &suffix);
+            }
+            cached.as_deref().and_then(rollout_context_tokens)
+        });
+    match context {
+        Some(n) => Some(SessionSize::Exact(n)),
+        None => events(stdout)
+            .any(|v| v["type"] == "turn.completed")
+            .then_some(SessionSize::Grew(AGY_TURN_TOKENS)),
+    }
+}
+
+fn sessions_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(dirs::home_dir()?.join(".codex")))?;
+    Some(home.join("sessions"))
+}
+
+/// File phiên nằm ở `sessions/<năm>/<tháng>/<ngày>/rollout-<giờ>-<thread_id>.jsonl`.
+fn rollout_file(dir: &Path, suffix: &str) -> Option<PathBuf> {
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        let mut children = Vec::new();
+        for entry in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                children.push(path);
+            } else if is_rollout(&entry.file_name(), suffix) && path.is_file() {
+                return Some(path);
+            }
+        }
+        // Tên thư mục ngày có thể xếp theo thời gian. Xem ngày mới trước khi tìm phiên mới.
+        children.sort_unstable();
+        dirs.extend(children);
+    }
+    None
+}
+
+fn is_rollout(name: &std::ffi::OsStr, suffix: &str) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(suffix))
+}
+
+/// Cỡ ngữ cảnh: token của lời gọi model cuối (`last_token_usage`) trong 2 MB cuối file.
+fn rollout_context_tokens(path: &Path) -> Option<i64> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 2 * 1024 * 1024;
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let v: Value = serde_json::from_str(line).ok()?;
+            if v["payload"]["type"] != "token_count" {
+                return None;
+            }
+            let last = &v["payload"]["info"]["last_token_usage"];
+            let input = last["input_tokens"].as_i64()?;
+            Some(input.saturating_add(last["output_tokens"].as_i64().unwrap_or(0)))
         })
 }
 
@@ -247,6 +336,8 @@ mod tests {
                     "read-only"
                 };
                 assert!(args.contains(&format!("sandbox_mode=\"{sandbox}\"")));
+                assert!(args.iter().any(|a| a.starts_with("mcp_servers.strix=")
+                    && a.contains("default_tools_approval_mode=\"approve\"")));
                 assert!(args.contains(&"model_reasoning_effort=\"high\"".into()));
                 assert!(args.windows(2).any(|w| w == ["--model", "custom-model"]));
                 assert!(!args.join(" ").contains("test-token"));
@@ -366,6 +457,56 @@ mod tests {
         assert!(hub.agents_with_work().unwrap().contains(&codex.id));
     }
     #[test]
+    fn session_size_is_the_last_model_call_in_the_rollout_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_hub, mut job, _eng) = fixture(dir.path());
+        let sessions = dir.path().join("sessions");
+        let day = sessions.join("2026/12/11");
+        std::fs::create_dir_all(&day).unwrap();
+        let count = |total: i64, last: i64| {
+            format!(
+                "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":{total},\"output_tokens\":10}},\"last_token_usage\":{{\"input_tokens\":{last},\"output_tokens\":5}}}}}}}}\n"
+            )
+        };
+        let former = day.join("rollout-2026-12-11T15-04-53-thread-1.jsonl");
+        std::fs::write(&former, count(15856, 15856) + &count(33202, 17346)).unwrap();
+        let mut cached = None;
+        // `turn.completed` báo số cộng dồn: không dùng.
+        let started = b"{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":33202,\"output_tokens\":10}}\n";
+        assert_eq!(
+            session_size_in(Some(&sessions), &job, started, &mut cached),
+            Some(SessionSize::Exact(17351))
+        );
+        assert_eq!(cached.as_deref(), Some(former.as_path()));
+        // Lượt resume không có `thread.started`: lấy id phiên của lượt.
+        job.session = Some("thread-1".into());
+        let later = sessions.join("2026/12/12/rollout-2026-12-12T15-04-53-thread-1.jsonl");
+        std::fs::create_dir_all(later.parent().unwrap()).unwrap();
+        std::fs::write(&later, count(50000, 18000)).unwrap();
+        // Có file cùng id ở thư mục mới hơn, nhưng file đã tìm được vẫn được dùng.
+        assert_eq!(
+            session_size_in(Some(&sessions), &job, b"", &mut cached),
+            Some(SessionSize::Exact(17351))
+        );
+        std::fs::remove_file(former).unwrap();
+        assert_eq!(
+            session_size_in(Some(&sessions), &job, b"", &mut cached),
+            Some(SessionSize::Exact(18005))
+        );
+        assert_eq!(cached.as_deref(), Some(later.as_path()));
+        job.session = Some("missing".into());
+        assert_eq!(
+            session_size_in(Some(&sessions), &job, b"{\"type\":\"turn.completed\"}", &mut cached),
+            Some(SessionSize::Grew(AGY_TURN_TOKENS))
+        );
+        // Lượt hỏng (ví dụ hết quota) không làm phiên lớn thêm.
+        assert_eq!(
+            session_size_in(Some(&sessions), &job, b"{\"type\":\"turn.failed\"}", &mut cached),
+            None
+        );
+    }
+
+    #[test]
     fn parses_success_failure_and_truncated_streams() {
         let stream = b"{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Done\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":120,\"output_tokens\":5}}\n";
         assert_eq!(
@@ -373,7 +514,6 @@ mod tests {
             (None, Some("thread-1".into()))
         );
         assert_eq!(final_reply(stream).as_deref(), Some("Done"));
-        assert_eq!(session_size(stream), Some(SessionSize::Exact(125)));
         assert!(parse_output(false, stream, b"exit failed").0.is_some());
         assert!(
             parse_output(true, b"{\"type\":\"turn.started\"}\n{", b"")
