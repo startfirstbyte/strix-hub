@@ -30,18 +30,19 @@ function cacheImage(id: number, url: string) {
   imageCacheSize += url.length;
 }
 
-interface PendingFile {
+interface PendingFileDetails {
   localId: string;
   file: File;
   name: string;
   mime: string;
   bytes: number;
   previewUrl: string | null;
-  status: "uploading" | "ready" | "error";
-  attachment?: Attachment;
-  error?: string;
 }
 
+type UploadingFile = PendingFileDetails & { status: "uploading" };
+type PendingFile = UploadingFile
+  | (PendingFileDetails & { status: "ready"; attachment: Attachment })
+  | (PendingFileDetails & { status: "error"; error: string });
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
@@ -390,10 +391,8 @@ export default function Chat(props: {
     setCursor(0);
     setSuggestIdx(0);
     setDismissedStart(null);
-    setPending((old) => {
-      old.forEach((p) => { if (p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
-      return [];
-    });
+    pendingRef.current.forEach((file) => { if (file.previewUrl) URL.revokeObjectURL(file.previewUrl); });
+    setPending([]);
     setError(null);
     setDragging(false);
     dragDepth.current = 0;
@@ -428,7 +427,7 @@ export default function Chat(props: {
     uploadedIds.current.clear();
   }
 
-  async function uploadItem(item: PendingFile, roomCode: string) {
+  async function uploadItem(item: UploadingFile, roomCode: string) {
     try {
       const b64 = await fileToBase64(item.file);
       const uploaded = await hub.uploadFile(roomCode, item.name, item.mime, b64);
@@ -438,14 +437,14 @@ export default function Chat(props: {
         return;
       }
       uploadedIds.current.set(item.localId, uploaded.id);
-      setPending((list) => list.map((p) => (p.localId === item.localId
-        ? { ...p, status: "ready", attachment: uploaded, error: undefined }
-        : p)));
+      setPending((list) => list.map((file) => file.localId === item.localId
+        ? { ...item, status: "ready", attachment: uploaded }
+        : file));
     } catch (e) {
-      if (draftFor.current !== roomCode) return;
-      setPending((list) => list.map((p) => (p.localId === item.localId
-        ? { ...p, status: "error", error: String(e) }
-        : p)));
+      if (!mounted.current || draftFor.current !== roomCode) return;
+      setPending((list) => list.map((file) => file.localId === item.localId
+        ? { ...item, status: "error", error: String(e) }
+        : file));
     }
   }
 
@@ -461,17 +460,17 @@ export default function Chat(props: {
       const name = fromPaste ? normalizePastedName(file, idx) : (file.name || "file");
       const mime = file.type || "application/octet-stream";
       const previewUrl = mime.startsWith("image/") ? URL.createObjectURL(file) : null;
-      const tooBig = file.size > MAX_ATTACHMENT_BYTES;
-      return {
+      const details: PendingFileDetails = {
         localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${idx}`,
         file,
         name,
         mime,
         bytes: file.size,
         previewUrl,
-        status: tooBig ? "error" : "uploading",
-        error: tooBig ? "Exceeds 25 MB limit" : undefined,
       };
+      return file.size > MAX_ATTACHMENT_BYTES
+        ? { ...details, status: "error", error: "Exceeds 25 MB limit" }
+        : { ...details, status: "uploading" };
     });
     setPending((old) => [...old, ...next]);
     for (const item of next) {
@@ -483,20 +482,20 @@ export default function Chat(props: {
     removedIds.current.add(localId);
     const id = uploadedIds.current.get(localId);
     if (id !== undefined) discardUpload(code, id);
-    // SQLite uses the deleted id again: keep it when you leave the deleted room and then upload the wrong file.
+    // The Hub can reuse a deleted attachment ID for a later upload.
     uploadedIds.current.delete(localId);
-    setPending((old) => {
-      const victim = old.find((p) => p.localId === localId);
-      if (victim?.previewUrl) URL.revokeObjectURL(victim.previewUrl);
-      return old.filter((p) => p.localId !== localId);
-    });
+    const victim = pending.find((file) => file.localId === localId);
+    if (victim?.previewUrl) URL.revokeObjectURL(victim.previewUrl);
+    setPending((files) => files.filter((file) => file.localId !== localId));
   }
 
   function retryPending(localId: string) {
     const item = pending.find((p) => p.localId === localId);
-    if (!item || item.bytes > MAX_ATTACHMENT_BYTES) return;
-    setPending((old) => old.map((p) => (p.localId === localId ? { ...p, status: "uploading", error: undefined } : p)));
-    void uploadItem({ ...item, status: "uploading", error: undefined }, code);
+    if (item?.status !== "error" || item.bytes > MAX_ATTACHMENT_BYTES) return;
+    const { error: _previousError, ...details } = item;
+    const retry: UploadingFile = { ...details, status: "uploading" };
+    setPending((files) => files.map((file) => file.localId === localId ? retry : file));
+    void uploadItem(retry, code);
   }
 
   function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
@@ -592,7 +591,7 @@ export default function Chat(props: {
     return () => observer.disconnect();
   }, []);
 
-  const readyFiles = pending.filter((p) => p.status === "ready" && p.attachment);
+  const readyFiles = pending.filter((file) => file.status === "ready");
   const hasUploading = pending.some((p) => p.status === "uploading");
 
   async function send() {
@@ -603,7 +602,7 @@ export default function Chat(props: {
     const room = code;
     const clearDraft = clearSentDraft(room);
     const composerIsActive = () => mounted.current && draftFor.current === room;
-    const sentIds = readyFiles.map((p) => p.attachment!.id);
+    const sentIds = readyFiles.map((file) => file.attachment.id);
     const sentLocalIds = new Set(readyFiles.map((p) => p.localId));
     // It's no longer "not yet sent": leaving the room at this time is not deleted.
     sentLocalIds.forEach((id) => uploadedIds.current.delete(id));
@@ -618,18 +617,16 @@ export default function Chat(props: {
         setDismissedStart(null);
       }
       if (sentLocalIds.size > 0) {
-        setPending((old) => {
-          old.forEach((p) => { if (sentLocalIds.has(p.localId) && p.previewUrl) URL.revokeObjectURL(p.previewUrl); });
-          return old.filter((p) => !sentLocalIds.has(p.localId));
-        });
+        readyFiles.forEach((file) => { if (file.previewUrl) URL.revokeObjectURL(file.previewUrl); });
+        setPending((files) => files.filter((file) => !sentLocalIds.has(file.localId)));
       }
       stick.current = true;
       props.onChanged();
     } catch (e) {
       // It's broken: the chip is still unshipped, left the room, deleted.
-      readyFiles.forEach((p) => {
-        if (composerIsActive()) uploadedIds.current.set(p.localId, p.attachment!.id);
-        else discardUpload(room, p.attachment!.id);
+      readyFiles.forEach((file) => {
+        if (composerIsActive()) uploadedIds.current.set(file.localId, file.attachment.id);
+        else discardUpload(room, file.attachment.id);
       });
       if (composerIsActive()) setError(String(e));
     } finally {
@@ -863,7 +860,7 @@ export default function Chat(props: {
                   <span className="attach-sub">
                     {p.status === "uploading" && "Uploading…"}
                     {p.status === "ready" && formatBytes(p.bytes)}
-                    {p.status === "error" && <span className="err" title={p.error}>{p.error ?? "Upload failed"}</span>}
+                    {p.status === "error" && <span className="err" title={p.error}>{p.error}</span>}
                   </span>
                 </div>
                 {p.status === "error" && p.bytes <= MAX_ATTACHMENT_BYTES && (
