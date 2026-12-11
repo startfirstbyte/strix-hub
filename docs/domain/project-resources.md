@@ -16,18 +16,26 @@ sources:
 
 # Project Resources
 
-| Term | Meaning |
-|---|---|
-| Project | The directory a room uses for files, canvas, and Git state. |
-| Attachment (`Attachment`) | A record associating a file with a room. A message can reference it. |
-| Artboard | An HTML file in a canvas page, normally in `.strix/canvas/<page>/`. The Hub also reads `canvas/` for older projects. |
-| PR State | GitHub data the Hub fetches through `gh`, such as CI, review, or merge status. |
+The project is the directory a room uses for attachments, canvas artboards, and Git state. The Hub associates files with rooms and reports project changes to the UI and agents.
 
-**Rules.** Picking a file, dropping a file, or pasting an image in chat uses the upload flow and creates a copy in `.strix/files/`. MCP `hub_attach` records a `FILE` message with a relative path and stores the name, type, size, and SHA-256. An agent file already in the project stays in place. An external file is copied into `.strix/files/`. The Hub ignores `files/` through `.strix/.gitignore`.[^room-files] The user flow for selecting a project file and attaching it by reference is pending at the source revision used here. [Issue #65](https://github.com/startfirstbyte/strix/issues/65)
+## Attachments and File Storage
 
-**Project monitoring.** `watch_loop` checks rooms active in the past hour every 10 seconds. The Hub reads branches with Git and PRs with `gh`. Override the executables with `STRIX_GIT` and `STRIX_GH`. The Hub discovers PRs from the room branch, a chat message, or explicit linking, then checks them every two minutes or after a related change. PR changes create room events. Canvas changes advance a version so the UI refreshes.[^project-watch] A canvas comment posts a chat message addressed to `@Designer` by default and includes the artboard path and coordinates.[^room-files]
+An `Attachment` associates a file with a room. A message can reference it.
 
-**Code path.** `POST /api/rooms/{code}/files` calls `upload_user_file` in [rooms/files.rs](../../crates/hub/src/rooms/files.rs). [Rooms and Chat](rooms-and-chat.md) associates attachment IDs with the message on send. For an incorrect PR status, start with `check_room` and `watch_loop` in [projects/watch.rs](../../crates/hub/src/projects/watch.rs).
+- Picking or dropping a file or pasting an image in chat creates a copy in `.strix/files/`. `POST /api/rooms/{code}/files` calls `upload_user_file`. On send, the room associates the attachment IDs with the message. [Upload code](../../crates/hub/src/rooms/files.rs) · [Rooms and Chat](rooms-and-chat.md).
+- MCP `hub_attach` records a `FILE` message with a relative path and stores the name, type, size, and SHA-256. An agent file already in the project stays in place. The Hub copies an external file into `.strix/files/` and adds `files/` to `.strix/.gitignore`.[^room-files]
+
+Attaching a project file by reference from the UI is pending at the source revision cited here. [Issue #65](https://github.com/startfirstbyte/strix/issues/65).
+
+## Canvas Artboards and Comments
+
+An artboard is an HTML file in a canvas page, normally in `.strix/canvas/<page>/`. The Hub also reads `canvas/` for older projects. Canvas changes advance a version so the UI refreshes.[^project-watch] A canvas comment posts a chat message addressed to `@Designer` by default, with the artboard path and coordinates.[^room-files]
+
+## Git and Pull Request Monitoring
+
+`watch_loop` checks rooms active in the past hour every 10 seconds. The Hub reads branches with Git and GitHub pull request state with `gh`, including CI, review, and merge status. Override the executables with `STRIX_GIT` and `STRIX_GH`.[^project-watch]
+
+The Hub discovers a PR from the room branch, a chat message, or an explicit link. It checks the PR every two minutes or after a related change. PR changes create room events. For incorrect PR status, start with `check_room` and `watch_loop`. [Project watcher](../../crates/hub/src/projects/watch.rs).
 
 [^room-files]: [rooms/files.rs](../../crates/hub/src/rooms/files.rs) manages room attachments and canvas.
 [^project-watch]: [projects/watch.rs](../../crates/hub/src/projects/watch.rs) tracks branch, PR, and canvas state per room.

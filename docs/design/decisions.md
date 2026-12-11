@@ -22,6 +22,15 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 
 **Implemented** means the code exists in `crates/hub`, `src`, or `src-tauri`. **Partial** lists the missing parts. **Removed** marks a decision that is no longer active.
 
+## Find a Decision
+
+- Product scope and UI choices. [Product](#product) · [Desktop app](#desktop-app).
+- Agent connections, sessions, and recovery. [Connections](#connections) · [CLI sign-in](#cli-sign-in) · [Disconnected members](#disconnected-members) · [Host resources](#host-resources).
+- Room setup, assignments, and approvals. [Rooms, roles, and permissions](#rooms-roles-and-permissions).
+- Chat, context, and agent replies. [Messages and token budget](#messages-and-token-budget) · [Context and storage](#context-and-storage) · [Secretary and Memo](#secretary-and-memo) · [Master and chat replies](#master-and-chat-replies).
+- Files and project state. [Attachments](#attachments) · [Design canvas](#design-canvas) · [Git branches and pull requests](#git-branches-and-pull-requests).
+- Work still outstanding. [Remaining limits](#remaining-limits).
+
 ## Product
 
 | Decision | Status |
@@ -116,7 +125,7 @@ For background launches on Windows, `cli_shim::resolve()` can bypass npm/pnpm `.
 | Decision | Status |
 |---|---|
 | Agents use short PLAN, DONE, WIP, ASK, or BLOCKED messages identifying the work, file, and `@vai`. Write code to a file and share its path. | Implemented in server instructions |
-| Role and label rooms share guidance for conclusion-first replies, verified delivery state, relevant configuration relationships, and decision questions at the end. Use Markdown tables and plain-text arrows where they clarify the answer. [Agent Responses](../playbooks/agent-responses.md) | Implemented in the shared turn prompt |
+| Role and label rooms share guidance for conclusion-first replies, verified delivery state, relevant configuration relationships, and decision questions at the end. Use Markdown tables and plain-text arrows where they clarify the answer. [Agent Responses](../playbooks/workflows/agent-responses.md) | Implemented in the shared turn prompt |
 | Wake only a mentioned member in `roles` rooms, a reply target, or an assignee through `handoff` in `roles` or dependency dispatch in `labels`. An unaddressed user message wakes the Master, or the whole room if no Master exists. Other members read the message during a later turn. | Implemented |
 | The message limit is about 1,500 tokens. The Hub rejects longer messages. Final replies posted by Strix are truncated at 6,000 tokens. | Implemented |
 | Each agent may send 30 messages per hour by default. | Implemented |

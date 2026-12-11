@@ -42,16 +42,16 @@ sources:
 
 # Rust Clean Code
 
-Apply these rules alongside the [shared clean code rules](agent-guidance.md#clean-code) when implementing or reviewing Rust in `strix-hub` and `strix-app`. Both crates use Rust edition 2024. [Workspace manifest](../../Cargo.toml).
+Apply these rules alongside the [shared clean code rules](index.md#shared-rules) when implementing or reviewing Rust in `strix-hub` and `strix-app`. Both crates use Rust edition 2024. [Workspace manifest](../../../Cargo.toml).
 
 ## Implementation Rules
 
-1. **Put each rule in the module that owns it.** Follow the normal entry point and reuse the existing domain operation. Keep request decoding and response mapping in HTTP, MCP, or Tauri adapters. Keep provider CLI details in the corresponding adapter. Default to private visibility and widen it only for a caller that needs it. Preserve existing request, response, storage, and provider contracts for refactors. [Strix repository map](../architecture/technical-spec.md#2-repository-map).
+1. **Put each rule in the module that owns it.** Follow the normal entry point and reuse the existing domain operation. Keep request decoding and response mapping in HTTP, MCP, or Tauri adapters. Keep provider CLI details in the corresponding adapter. Default to private visibility and widen it only for a caller that needs it. Preserve existing request, response, storage, and provider contracts for refactors. [Strix repository map](../../architecture/technical-spec.md#2-repository-map).
 2. **Use familiar Rust conventions.** Use standard Rust casing and an exhaustive `match` when each variant needs a decision. Introduce a trait or generic when it serves a concrete caller need. Let `rustfmt` handle layout.[^rust-style][^api-naming]
 3. **Express invariants with types.** Use `Option<T>` for valid absence and `Result<T, E>` for fallible operations. Use an enum for a closed set of states and a newtype when callers could confuse values with the same representation. Decode and validate external input at its boundary, then pass the typed value into domain code. Preserve the existing serialized form where compatibility matters.[^api-types][^error-handling]
 4. **Borrow when the caller keeps ownership.** Accept `&str`, `&Path`, or a slice for read-only inputs when appropriate. Take ownership for storage, moves into tasks, and other operations that need it. When adding a clone or allocation, check where ownership actually changes.[^borrowing]
 5. **Make failures actionable.** Propagate recoverable errors with `?` and add context where it identifies the failed operation or resource. Follow the module's error convention and keep typed errors when callers need to distinguish cases. Map errors to the existing boundary response. Reserve panics for tests and programmer invariants. For an invariant in production code, state why it holds where the compiler cannot prove it. Account for discarded errors and log actionable failures where they are handled.[^error-handling]
-6. **Keep locks, transactions, and task lifetimes explicit.** Release synchronous lock guards before `.await` and keep critical sections short. Follow the documented lock order. Move potentially blocking work off async executor threads and give long-running work an explicit cancellation path. Use a transaction for writes that must succeed together, and publish events that report persisted changes after commit. When changing retryable work, check whether a repeated call can duplicate side effects. Follow the shared migration rules for schema changes.[^tokio-locks][^tokio-blocking] [Permissions and Approval](../domain/permissions.md) · [Shared agent guide](agent-guidance.md#change-the-repository-and-update-documentation).
+6. **Keep locks, transactions, and task lifetimes explicit.** Release synchronous lock guards before `.await` and keep critical sections short. Follow the documented lock order. Move potentially blocking work off async executor threads and give long-running work an explicit cancellation path. Use a transaction for writes that must succeed together, and publish events that report persisted changes after commit. When changing retryable work, check whether a repeated call can duplicate side effects. Follow the shared migration rules for schema changes.[^tokio-locks][^tokio-blocking] [Permissions and Approval](../../domain/permissions.md) · [Shared agent guide](../agent-guidance.md#change-the-repository-and-update-documentation).
 7. **Document public API contracts and unsafe code.** In new public API docs, describe applicable error, panic, and safety conditions. At each new `unsafe` block, explain how the caller or surrounding code satisfies its safety requirements.[^api-docs]
 
 ## Verification
@@ -65,53 +65,26 @@ cargo test -p strix-hub
 ```
 
 - Check new or edited code against `rustfmt` and address new compiler or Clippy warnings in the change. Compare any existing diagnostics with the baseline and keep unrelated formatting out of the diff. If a lint exception is needed, apply it at the smallest scope and explain the reason.[^rustfmt][^clippy]
-- Give each regression case a distinct failure it can catch. Extend existing tests first and combine cases that exercise the same behavior with different inputs. Keep tests at multiple layers when each verifies a distinct contract, such as domain state and HTTP serialization. Write test names, descriptions, and diagnostics in English. Keep multilingual fixtures when they exercise Unicode or compatibility with stored data. Assert observable results and affected state, including rollback, retry, and concurrent execution where relevant.[^rust-tests] [Strix test map](../architecture/technical-spec.md#2-repository-map).
-- Record the commands and outcomes in the review handoff. Name any platform-specific check that could not run. [Shared testing instructions](agent-guidance.md#testing).
+- Give each regression case a distinct failure it can catch. Extend existing tests first and combine cases that exercise the same behavior with different inputs. Keep tests at multiple layers when each verifies a distinct contract, such as domain state and HTTP serialization. Write test names, descriptions, and diagnostics in English. Keep multilingual fixtures when they exercise Unicode or compatibility with stored data. Assert observable results and affected state, including rollback, retry, and concurrent execution where relevant.[^rust-tests] [Strix test map](../../architecture/technical-spec.md#2-repository-map).
+- Record the commands and outcomes in the review handoff. Name any platform-specific check that could not run. [Shared testing instructions](../agent-guidance.md#testing).
 
 ### Review Workflow
 
-```mermaid
-sequenceDiagram
-    participant A as Author
-    participant G as Shared agent guide
-    participant R as Rust clean code playbook
-    participant V as Cargo and affected tests
-    A->>G: Open repository instructions
-    G-->>A: Link to Rust rules
-    A->>R: Check entry point, contracts, and risk
-    A->>V: Check format, lints, and affected behavior
-    V-->>A: Return diagnostics and test results
-    A->>R: Confirm diff and report check outcomes
-```
+1. Start from the repository instructions and identify the affected Rust crate and its normal entry point. [Shared agent guide](../agent-guidance.md).
+2. Trace the contracts the caller relies on and check the paths where the operation can fail or repeat.
+3. Run the format check, lints, and tests for the affected code. Review the diff and report the observed results.
 
 ### Example for a Room Pin Refactor
 
-The existing HTTP handler decodes a boolean and calls `Hub::set_pinned`. The Hub updates only open rooms. The rooms list reads back the pinned flag and orders pinned rooms first. [HTTP handler](../../crates/hub/src/transport/api.rs) · [Hub room operations](../../crates/hub/src/hub.rs).
+1. The client sends `POST /api/rooms/{code}/pin` with `pinned: true`. The HTTP handler decodes the boolean and calls `Hub::set_pinned(code, true)`. SQLite updates the matching open room and the HTTP API returns `{"ok":true}` on success.
+2. The client sends `GET /api/rooms`. `list_rooms()` reads the pinned flag and orders open rooms by pin and recency. With two open rooms and only the older room pinned, the older room appears first with `pinned: true`.
 
-```mermaid
-sequenceDiagram
-    participant C as HTTP client
-    participant A as Hub HTTP API
-    participant H as Hub
-    participant D as SQLite
-    C->>A: POST /api/rooms/{code}/pin with pinned=true
-    A->>H: set_pinned(code, true)
-    H->>D: Update matching open room
-    D-->>H: Rows updated
-    H-->>A: Success
-    A-->>C: JSON with ok=true
-    C->>A: GET /api/rooms
-    A->>H: list_rooms()
-    H->>D: Read open rooms ordered by pin and recency
-    D-->>H: Room data
-    H-->>A: Room list
-    A-->>C: First room matches code and has pinned=true
-```
+See the [HTTP handler](../../../crates/hub/src/transport/api.rs) and [Hub room operations](../../../crates/hub/src/hub.rs).
 
 | Existing suite | Setup and action | Expected result |
 | --- | --- | --- |
-| [HTTP E2E](../../crates/hub/tests/e2e.rs) | Start the in-memory Hub, create an older and a newer room over HTTP, then pin the older room and fetch the list. | The older room is first and its JSON `pinned` field is `true`. The MCP tool list contains no pin tool. |
-| [Hub unit tests](../../crates/hub/src/hub.rs) | Set deterministic room timestamps, then pin and unpin a room. Close another room and attempt to pin it and a missing room. | Pinning moves the room first and unpinning restores recency order. Both the closed room and missing room operations return errors. |
+| [HTTP E2E](../../../crates/hub/tests/e2e.rs) | Start the in-memory Hub, create an older and a newer room over HTTP, then pin the older room and fetch the list. | The older room is first and its JSON `pinned` field is `true`. The MCP tool list contains no pin tool. |
+| [Hub unit tests](../../../crates/hub/src/hub.rs) | Set deterministic room timestamps, then pin and unpin a room. Close another room and attempt to pin it and a missing room. | Pinning moves the room first and unpinning restores recency order. Both the closed room and missing room operations return errors. |
 
 ```sh
 cargo test -p strix-hub --test e2e user_pins_a_room_through_the_api_only -- --exact

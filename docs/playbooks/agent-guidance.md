@@ -8,6 +8,8 @@ status: stable
 
 # Shared Strix Agent Guide
 
+Use the [playbooks index](index.md) to find the rules and workflows that apply to the task.
+
 ## Navigate the Source
 
 When the repository has `.codegraph/`, use `codegraph_explore` before searching or reading source code. Pass a file or symbol to get source and call paths. If the MCP tool is deferred, look it up by name. The shell alternative is `codegraph explore "<symbol or question>"`. If the repository has no index, use the usual source-navigation tools. The user decides whether to create an index.
@@ -16,27 +18,25 @@ Start with the [domain map](../domain/index.md) for behavior and the [repository
 
 ## Respond to the User
 
-Use the [agent response prompt](agent-responses.md#reusable-prompt). Lead with the verified outcome and surface the dependencies, configuration, and next decisions that affect it.
+Use the [agent response prompt](workflows/agent-responses.md#reusable-prompt). Lead with the verified outcome and surface the dependencies, configuration, and next decisions that affect it.
 
-Follow the [GitHub issue and PR playbook](github-issues-and-pull-requests.md) when drafting or creating issues and pull requests. Write their bodies in English.
+Follow the [GitHub issue and PR playbook](workflows/github-issues-and-pull-requests.md) when drafting or creating issues and pull requests. Write their bodies in English.
 
 ## Clean Code
 
-Apply these rules when implementing or reviewing Rust and TypeScript. Follow the [Rust clean code playbook](rust-clean-code.md) for Rust-specific rules.
+When implementing or reviewing code, apply the [shared clean code rules](code/index.md#shared-rules) together with the language playbook for each area you touch.
 
-- **Name the operation and its data.** Use domain terms from the UI, API, or surrounding module. A caller should be able to tell what a function does and which state it can change. Use types and named values to make valid states and important conditions visible.
-- **Keep the main flow easy to follow.** Give each function one coherent responsibility. Handle early exits with guard clauses where they make the main path clearer. Keep state changes and side effects visible. Extract a helper when its name describes a distinct operation or it gives a shared rule one home.
-- **Keep rules where they belong.** Reuse the existing operation at its normal entry point. Keep domain decisions in the module that owns them, and keep transport and UI code focused on their own responsibilities. During a refactor, preserve results, errors, and side effects that callers rely on.
-- **Use comments for context the code cannot express clearly.** Explain a surprising choice, an invariant the code cannot enforce, a lock order, a compatibility constraint, or a safety requirement. When a comment narrates a branch or assignment, first try a clearer name or simpler flow. Preserve public API documentation and meaningful constraints.
-
-In review, read the changed function with its comments hidden. Check that its purpose, main path, and effects are clear. Then read the comments and check that they add context a future maintainer needs. For example, `toggleProvider` names the `replacementMaster` it selects from enabled providers when the current Master is disabled. The name and branch make the state change visible. [Lobby](../../src/components/workspace/Lobby.tsx).
+- For Rust in `crates/hub/` and `src-tauri/`, follow [Rust Clean Code](code/rust-clean-code.md).
+- For TypeScript and React in `src/`, follow [TypeScript Clean Code](code/typescript-clean-code.md).
 
 ## Change the Repository and Update Documentation
+
+Follow [Writing Documentation](workflows/writing-documentation.md) when creating, editing, or moving repository documentation.
 
 - Write repository documentation, source comments, application messages, agent prompts, and test descriptions in English. Match terms to existing UI labels, API names, and code symbols. Use multilingual test data when it exercises language handling or compatibility with stored data. Agents should answer users in the user's language.
 - For a persistent schema change, update `db/schema.sql`, add a numbered migration under `db/migrations/`, and extend `prepare` and `SCHEMA_VERSION` in `crates/hub/src/storage/db.rs`. Verify fresh databases and upgrades from existing versions.
 - When behavior changes, update the [design decisions](../design/decisions.md). When module boundaries or runtime flows change, update the [technical specification](../architecture/technical-spec.md). Follow the [OKF maintenance guidance](../index.md#maintaining-the-documentation) when editing the bundle.
-- Keep `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` identical and under 40 lines each, including blank lines and comments. Update all three together when startup instructions change. Keep shared policy and CLI-specific details on this page.
+- Keep `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` identical and under 40 lines each, including blank lines and comments. Update all three together when startup instructions change. Put repository-wide guidance here and link to the playbook for each topic.
 
 ## CLI-Specific Guidance
 
@@ -47,13 +47,27 @@ In review, read the changed function with its comments hidden. Check that its pu
 <a name="kiểm-thử"></a>
 ## Testing
 
-Run checks from the repository root. See the [README](../../README.md#desktop-app) for desktop setup and startup.
+Run checks from the repository root. Choose them by the files and behavior affected. See the [README](../../README.md#desktop-app) for desktop setup and startup.
+
+### Rust
 
 ```sh
 cargo test
 cargo test -p strix-hub --test e2e
 cargo test -p strix-hub --lib migrates_v18_without_resetting_session_size
-npm run build
 ```
 
-`npm run build` type-checks TypeScript and builds the frontend. `crates/hub/tests/agents.rs` runs on Unix because it uses shell scripts to stand in for `claude` and `agy`.
+The `crates/hub/tests/agents.rs` suite runs on Unix because it uses shell scripts to stand in for `claude` and `agy`. See [Rust verification](code/rust-clean-code.md#verification) for targeted checks.
+
+### Frontend
+
+```sh
+npm run build
+npm test
+```
+
+`npm run build` type-checks TypeScript and builds the frontend. `npm test` runs the frontend unit tests. See [TypeScript verification](code/typescript-clean-code.md#verification) for affected desktop scenarios.
+
+### Documentation
+
+Follow the [documentation review steps](workflows/writing-documentation.md#verify-before-publishing). Read the raw Markdown and check the paths and anchors from the relevant index.

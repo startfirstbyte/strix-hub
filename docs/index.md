@@ -4,13 +4,15 @@ okf_version: "0.2"
 
 # Strix Knowledge Index
 
+Choose a folder by the question you need to answer. Each folder index links to its references, decisions, or procedures.
+
 ## Folders
 
-- [`domain/`](domain/index.md) covers domain terminology, rules, and source entry points.
-- [`architecture/`](architecture/index.md) covers the Rust architecture, shared layers, protocols, and source map.
-- [`design/`](design/index.md) covers design decisions and proposals.
-- [`playbooks/`](playbooks/index.md) covers development and operating procedures.
-- [`archive/`](archive/index.md) preserves historical designs and implementation snapshots.
+- How does a room, task, turn, or permission behave? Start with the [domain map](domain/index.md).
+- Where is the code, protocol, or data model? Start with the [architecture index](architecture/index.md).
+- Why was a behavior chosen, and what is its implementation status? See the [design index](design/index.md).
+- What rules apply to editing, reviewing, or testing the repository? See the [playbooks index](playbooks/index.md).
+- Where can I find an earlier design or session record? See the [archive index](archive/index.md).
 
 ## Quick Links
 
@@ -20,8 +22,16 @@ okf_version: "0.2"
 <a name="duy-trì-tài-liệu"></a>
 ## Maintaining the Documentation
 
-The bundle uses three YAML frontmatter types. Use `Reference` for reference material, `Design` for proposals and decisions, and `Playbook` for procedures. The `status` field marks current, draft, and historical material.
+Use [Writing Documentation](playbooks/workflows/writing-documentation.md) to name, organize, and review documentation pages.
+
+Use `Reference` for reference material, `Design` for proposals and decisions, and `Playbook` for procedures in YAML frontmatter. Use `status` to mark current, draft, or historical material.
 
 Footnotes in the form `[^id]` point to `sources[].id`. For Git sources pinned to a commit, use `git show <commit>:<path>` from the checkout.
 
-Link to the authoritative section when it already covers a fact. Update sources when content changes and record significant changes in the [log](log.md). Add `generated` when the producer and time are known, `verified` when an independent check has taken place, and `stale_after` when a review date is known. See the [OKF v0.2 specification](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md) for syntax.
+Update sources when content changes and record significant changes in the [log](log.md).
+
+- Add `generated` when the producer and time are known.
+- Add `verified` when an independent check has taken place.
+- Add `stale_after` when a review date is known.
+
+See the [OKF v0.2 specification](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md) for metadata syntax.
