@@ -3,6 +3,7 @@
 ## 2026-12-11
 
 - Add [GitHub issue and PR guidance](playbooks/github-issues-and-pull-requests.md) and English templates for scope, verification, and follow-ups.
+- Add [shared clean code rules](playbooks/agent-guidance.md#clean-code) for Rust and TypeScript, including how to review comments and state changes.
 - Standardize Rust messages, agent prompts, and tests in English, and document how to avoid redundant regression cases. [Product decisions](design/decisions.md#product) · [Rust clean code](playbooks/rust-clean-code.md#verification).
 - Add [agent response guidance](playbooks/agent-responses.md) to repository startup instructions and Strix room prompts.
 - Document how the desktop app cancels pending sign-in attempts and how the Hub reads room summaries in one SQLite statement. [Sign-in decisions](design/decisions.md#cli-sign-in) · [Data](architecture/technical-spec.md#3-data).
