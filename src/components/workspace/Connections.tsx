@@ -5,7 +5,7 @@ import { hub, type CliInfo, type LoginEvent, type Provider } from "../../lib/api
 import { Icon } from "../../lib/icons";
 import { INITIAL_LOGIN, PROVIDER_UI, isRunning, loginReducer, statusText } from "./providerLogin";
 
-/** Chép văn bản vào clipboard; trả Promise để nơi gọi xử lý lỗi. */
+/** Complete the text to the clipboard; return Promise to the call center to handle the error. */
 function copyText(text: string): Promise<void> {
   return navigator.clipboard.writeText(text);
 }
@@ -32,7 +32,7 @@ export default function Connections() {
   const [clisError, setClisError] = useState<string | null>(null);
   const [activeProvider, setActiveProvider] = useState<Provider | null>(null);
   const [login, dispatch] = useReducer(loginReducer, INITIAL_LOGIN);
-  // Provider vừa đăng nhập xong và đang chờ lần kiểm tra ngay sau đó (chỉ để hiện "Signed in" lạc quan).
+  // The provider has just logged in and is waiting for the check-in immediately afterwards (just to show "Signed in" is positive).
   const [postLoginCheck, setPostLoginCheck] = useState<Provider | null>(null);
   const [showTerminal, setShowTerminal] = useState(false);
   const [codeInput, setCodeInput] = useState("");
@@ -40,7 +40,7 @@ export default function Connections() {
   const logRef = useRef<HTMLPreElement | null>(null);
   const activeRef = useRef<Provider | null>(null);
   activeRef.current = activeProvider;
-  // Phiên đăng nhập đang chạy (id do UI sinh); sự kiện của phiên khác bị bỏ qua.
+  // The login version is running (UI-generated ID); the event of the other session is omitted.
   const activeSessionRef = useRef<number | null>(null);
   const lastSessionRef = useRef(0);
   const cliCheckSeqRef = useRef(0);
@@ -64,7 +64,7 @@ export default function Connections() {
       });
   };
 
-  /** Probe lại đúng một provider sau đăng nhập rồi thay phần tử của nó trong danh sách. */
+  /** Probe gets a provider after logging in and replaces its element in the list. */
   const refreshOne = (provider: Provider) => {
     const seq = ++cliCheckSeqRef.current;
     setCheckingClis(false);
@@ -137,7 +137,7 @@ export default function Connections() {
     setCodeInput("");
     setTermInput("");
     dispatch({ type: "start" });
-    // Id duy nhất, tăng dần, < 2^53; chặn trùng khi bấm nhiều lần trong cùng 1 ms.
+    // Single, incremental id, < 2^53; block the infection by clicking multiple times in the same 1 ms.
     const session = Math.max(Date.now(), lastSessionRef.current + 1);
     lastSessionRef.current = session;
     activeSessionRef.current = session;
@@ -149,7 +149,7 @@ export default function Connections() {
   };
 
   const cancelSignIn = (provider: Provider) => {
-    // Cập nhật UI ngay và bỏ qua Done muộn của phiên cũ.
+    // Update the UI now and skip the late done of the old session.
     activeSessionRef.current = null;
     setCodeInput("");
     dispatch({ type: "cancel" });
@@ -189,7 +189,7 @@ export default function Connections() {
     setShowTerminal(false);
   };
 
-  /** Trạng thái đăng nhập do CLI trả về, nếu Strix đọc được. */
+  /** Login status returned by CLI, if Strix can read it. */
   const authState = (c: CliInfo): "signed-in" | "expired" | "signed-out" | null => {
     if (c.logged_in == null) return null;
     if (!c.logged_in) return "signed-out";
@@ -321,7 +321,7 @@ export default function Connections() {
             const ui = PROVIDER_UI[c.provider];
             const isThis = activeProvider === c.provider;
             const rowRunning = isThis && running;
-            // Chỉ hiện "Signed in" lạc quan trong lúc chờ lần kiểm tra ngay sau đăng nhập; sau đó theo logged_in thật.
+            // Only show "Signed in" optimistic while waiting for the check-in immediately after logging in; then follow the real logged_in.
             const auth = postLoginCheck === c.provider ? "signed-in" : authState(c);
             const actionLabel = auth === "signed-in" || auth === "expired" ? "Reconnect" : "Sign in";
             const label = rowRunning

@@ -1,4 +1,4 @@
-// Test cho src/lib/reply.ts. Chạy: npm test (node --test, Node tự bỏ kiểu TS khi import).
+// Test for src/lib/reply.ts. Run: npm test.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { linkTarget, splitStatus } from "./reply.ts";
@@ -40,7 +40,7 @@ test("decode đường dẫn có khoảng trắng, Unicode và ổ đĩa Windows
   assert.equal(win.kind, "file");
   assert.equal(win.file.path, "C:/Users/Nam Nguyen/Dự án/main.rs");
   assert.equal(win.file.name, "main.rs");
-  // `%` lẻ không làm hỏng việc decode.
+  // `%` doesn't mess with the decoding.
   const bad = linkTarget("/tmp/100%.txt");
   assert.equal(bad.kind === "file" && bad.file.path, "/tmp/100%.txt");
 });

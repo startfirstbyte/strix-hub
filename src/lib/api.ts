@@ -1,4 +1,4 @@
-// Gọi Hub qua lệnh Tauri `api` (Hub từ chối request trực tiếp từ webview).
+// Call the Hub via the Tauri `api` command.
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
 export type Mode = "review" | "auto";
@@ -12,11 +12,11 @@ export interface RoomInfo {
   flow: "roles" | "labels";
   project: string | null;
   folder: string | null;
-  /** Số yêu cầu quyền đang chờ người dùng duyệt. */
+  /** License request number waiting for user approval. */
   pending_permissions: number;
-  /** Id dự án của phòng (để xem quy tắc quyền); thiếu nếu Hub chưa trả. */
+  /** Project ID of the room (see permission rule); missing if the Hub has not yet paid. */
   project_id?: number | null;
-  /** Người dùng đã ghim phòng lên đầu menu trái. */
+  /** The user has the room in the top left of the menu. */
   pinned: boolean;
 }
 
@@ -36,17 +36,17 @@ export interface Member {
   launched: boolean;
   model: string | null;
   effort: string | null;
-  /** Agent Strix mở: lượt gần nhất hỏng vì lỗi này; null = bình thường. */
+  /** Agent Strix open: the last turn is corrupted by this error; null = normal. */
   wake_error: string | null;
-  /** Người duy nhất được ghi file của phòng. */
+  /** The only one who recorded the room. */
   writer: boolean;
-  /** Phiên cửa sổ đã ngừng nghe vì lâu không có việc: đang ngủ, tin được giữ. */
+  /** The window has stopped listening because there's been no work for a long time: sleeping, trusted. */
   asleep: boolean;
-  /** Đang giữ vai Master: đầu mối nói chuyện với người dùng, mỗi phòng một người. */
+  /** Playing the role of the Master: the lead speaking to the user, one person per room. */
   master: boolean;
-  /** Nhãn được gắn cho thành viên (trong phòng dùng nhãn). */
+  /** Labels assigned to this member in a label-based room. */
   labels: MemberLabel[];
-  /** Tiến độ lượt đang chạy của agent Strix mở; null/thiếu = chưa có (hoặc Hub cũ). */
+  /** Activity for the current turn of a Strix-launched agent, when available. */
   activity?: Activity | null;
 }
 
@@ -85,18 +85,18 @@ export interface ActivityStep {
   status: "pending" | "in_progress" | "done";
 }
 
-/** Mốc thời gian là unix giây. */
+/** The time signature is a one-second. */
 export interface Activity {
-  /** Lúc lượt bắt đầu. */
+  /** At the start. */
   started_at: number;
   steps: ActivityStep[];
-  /** Công cụ đang chạy; null = agent đang suy nghĩ. */
+  /** The tool is running; null = agent is thinking. */
   current: { tool: string; detail: string; started_at: number } | null;
-  /** Tối đa 20 việc vừa làm, cũ trước. */
+  /** A maximum of 20 jobs, old ones. */
   recent: { tool: string; detail: string; seconds: number }[];
 }
 
-/** Máy thiếu RAM: Strix tạm dừng mở lượt mới tới khi RAM trống đạt `resume_percent`. */
+/** Machine without RAM: The Strix pauses to open up until the free RAM reaches `resume_percent`. */
 export interface MemoryPause {
   free_percent: number;
   resume_percent: number;
@@ -116,9 +116,9 @@ export interface CliInfo {
   path: string | null;
   version: string | null;
   models: string[];
-  /** Đã đăng nhập chưa; `null` khi CLI không cho biết. */
+  /** Logged in yet; `null` when CLI does not report. */
   logged_in: boolean | null;
-  /** Hạn phiên đăng nhập (ISO 8601) nếu CLI cho biết. */
+  /** Registration deadline (ISO 8601) if specified by the CLI. */
   login_expires_at: string | null;
 }
 
@@ -140,7 +140,7 @@ export interface Role {
   edited: boolean;
 }
 
-/** Vai Master nhận diện bằng template, không bằng tên. */
+/** The role of Master is identified by template, not name. */
 export const isMasterRole = (r: Role) => r.template === "master";
 
 export const EFFORTS: Record<Provider, { id: string; label: string }[]> = {
@@ -220,18 +220,18 @@ export interface PlanView {
   tasks: TaskView[];
 }
 
-/** `always_role`: luôn cho phép, nhưng chỉ với agent đang giữ vai của agent xin quyền (chỉ Claude). */
+/** `always_role`: always permitted, but only with the agent holding the role of the requesting agent (only Claude). */
 export type PermissionDecision = "once" | "always" | "always_role" | "deny";
 
-/** Một quy tắc đề xuất trên thẻ xin quyền (`agy_rule` là bản sẽ ghi cho Antigravity). */
+/** A proposed rule on the request card (`agy_rule` is the copy to be written for Antigravity). */
 export interface PermissionRuleOption {
   rule: string;
   agy_rule: string | null;
 }
 
 /**
- * Yêu cầu cấp quyền của agent. `rule` là các quy tắc kiểu Claude, mỗi dòng một cái (lệnh ghép
- * được tách thành nhiều đoạn); `rules` là cùng danh sách đó, từng cái một.
+ * `rule` is a Claude-style rule, each line one (the combination rule)
+ * `rules` is the same list, one by one.
  */
 export interface PermissionRequest {
   id: number;
@@ -246,11 +246,11 @@ export interface PermissionRequest {
   agy_rule: string | null;
   rules: PermissionRuleOption[];
   dangerous: boolean;
-  /** Claude đang chờ ngay trong lượt: lệnh không có quy tắc vẫn Allow once được. */
+  /** Claude is waiting in line: the command without rules is still Allow once. */
   in_turn: boolean;
-  /** Quy tắc khớp nguyên văn lệnh ghép không tách được: chỉ Allow once. */
+  /** The rule of thumb is not to separate: only Allow once. */
   once_only: boolean;
-  /** Quy tắc của thẻ đang chờ mà quy tắc Always của dự án đã bao phủ: quy tắc đó không có hiệu lực. */
+  /** The rules of the waiting card that the project's Always rule covered: that rule doesn't apply. */
   already_allowed: string[];
   status: "pending" | "approved_once" | "approved_always" | "denied" | "expired";
   note: string | null;
@@ -265,7 +265,7 @@ export interface PermissionRule {
   rule: string;
   scope: "once" | "always";
   member_id: number | null;
-  /** Quy tắc chỉ cho một vai; null = mọi agent của dự án. */
+  /** The rule points to one role; null = every agent of the project. */
   role_id: number | null;
   role: string | null;
   preexisting: boolean;
@@ -315,7 +315,7 @@ export interface Env {
   room: string;
   project: string | null;
   folder: string | null;
-  /** Id dự án (để xem quy tắc quyền); thiếu nếu Hub chưa trả. */
+  /** Project ID (to see the rights rule); missing if Hub has not paid. */
   project_id?: number | null;
   pending_permissions: number;
   git: {
@@ -340,7 +340,7 @@ export interface CanvasBoard {
   file: string;
   bytes: number;
   modified: number;
-  /** Cỡ khai báo bằng <meta name="strix:size" content="1440x1140">; null thì canvas đoán theo tên file (xem Canvas.tsx). */
+  /** The declaration size is <meta name="strix:size" content="1440x1140">; null is the canvas guess by the file name (see Canvas.tsx). */
   width: number | null;
   height: number | null;
 }
@@ -385,7 +385,7 @@ export const hub = {
   files: (code: string) => call<Attachment[]>("GET", `/rooms/${enc(code)}/files`),
   uploadFile: (code: string, name: string, mime: string, dataBase64: string) =>
     call<Attachment>("POST", `/rooms/${enc(code)}/files`, { name, mime, data_base64: dataBase64 }),
-  /** Xoá file đã tải lên nhưng chưa gửi (bỏ chip đính kèm). */
+  /** Delete the uploaded but not sent file (leaving the attached chip). */
   deleteFile: (code: string, id: number) => call("DELETE", `/rooms/${enc(code)}/files/${id}`),
   env: (code: string) => call<Env>("GET", `/rooms/${enc(code)}/env`),
   refreshEnv: (code: string) => call<Env>("POST", `/rooms/${enc(code)}/env/refresh`),
@@ -394,7 +394,7 @@ export const hub = {
   canvasComment: (code: string, page: string, file: string, text: string, selector?: string) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/canvas/comments`, { page, file, text, selector }),
   setRole: (memberId: number, role: string | null) => call("POST", `/members/${memberId}/role`, { role }),
-  /** Người duy nhất được ghi file; null = ai cũng được ghi. */
+  /** The only one who records the file; null = everyone is recorded. */
   setWriter: (code: string, memberId: number | null) => call("POST", `/rooms/${enc(code)}/writer`, { member_id: memberId }),
   remove: (memberId: number) => call("POST", `/members/${memberId}/remove`),
   decideHandoff: (id: number, approve: boolean) => call("POST", `/handoffs/${id}`, { approve }),
@@ -402,28 +402,28 @@ export const hub = {
   taskAction: (taskId: number, action: "retry" | "cancel" | "done") =>
     call<void>("POST", `/tasks/${taskId}`, { action }),
   permissions: (code: string) => call<PermissionRequest[]>("GET", `/rooms/${enc(code)}/permissions`),
-  /** `rule`: các quy tắc đã chọn, mỗi dòng một cái; bỏ trống = dùng quy tắc đề xuất. */
+  /** `rule`: rules selected, one line per line; empty = use the proposed rule. */
   decidePermission: (id: number, decision: PermissionDecision, rule?: string, note?: string) =>
     call("POST", `/permissions/${id}`, { decision, rule, note }),
   permissionRules: (projectId: number) => call<PermissionRule[]>("GET", `/projects/${projectId}/permission-rules`),
   revokePermissionRule: (id: number) => call("DELETE", `/permission-rules/${id}`),
-  /** Chạy CLI của provider qua ConPTY/PTY ngay trong ứng dụng để đăng nhập. */
+  /** Run the provider's CLI through ConPTY/PTY right in the app to log in. */
   startLogin: (provider: Provider, session: number) =>
     invoke<void>("start_login", { provider, session }),
-  /** Gửi phím/văn bản vào phiên đăng nhập PTY đang chạy. */
+  /** Send the key/copy to the PTY login session running. */
   sendLoginInput: (provider: Provider, input: string) =>
     invoke<void>("send_login_input", { provider, input }),
-  /** Huỷ phiên đăng nhập PTY đang chạy. */
+  /** The PTY log-in session is running. */
   cancelLogin: (provider: Provider) => invoke<void>("cancel_login", { provider }),
   providers: (refresh = false) => call<CliInfo[]>("GET", `/providers${refresh ? "?refresh=1" : ""}`),
-  /** Probe lại đúng một provider (không dùng lại probe đang chạy). */
+  /** The probe is back to a provider. */
   refreshProvider: (provider: Provider) => call<CliInfo>("POST", `/providers/${enc(provider)}/refresh`),
   launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
     call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),
-  /** Mở lại phiên cũ của agent Strix đã mở. */
+  /** The reopening of Agent Strix's old session is now open. */
   resume: (memberId: number) => call<{ ok: boolean }>("POST", `/members/${memberId}/resume`),
-  /** Master đứng đầu danh sách. */
+  /** Master is at the top of the list. */
   roles: () => call<Role[]>("GET", "/roles").then((rs) => rs.sort((a, b) => Number(isMasterRole(b)) - Number(isMasterRole(a)))),
   createRole: (name: string, instructions: string) => call<{ id: number }>("POST", "/roles", { name, instructions }),
   roleLibrary: () => call<LibraryRole[]>("GET", "/roles/library"),
@@ -431,12 +431,12 @@ export const hub = {
   updateRole: (id: number, instructions: string) => call("POST", `/roles/${id}`, { instructions }),
   file: (id: number) =>
     invoke<{ mime: string; text: string | null; data_url: string | null }>("api_file", { path: `/files/${id}` }),
-  /** Đọc file trên máy để xem trong app (file chip). Chỉ đọc, không mở bằng chương trình ngoài. */
+  /** Read files on the machine to see in the app (file chip). Read only, not open with an external program. */
   localFile: (path: string) =>
     invoke<{ path: string; mime: string; text: string | null; data_url: string | null; truncated: boolean }>("read_local_file", { path }),
 };
 
-/** URL cho iframe artboard: giao thức riêng `strixcanvas`, mang header CSP sandbox. */
+/** URL for the iframe artboard: `strixcanvas` special protocol, carrying the sandbox CSP header. */
 export function canvasUrl(code: string, page: string, file: string, version: number): string {
   return `${convertFileSrc(`${code}/${page}/${file}`, "strixcanvas")}?v=${version}`;
 }
@@ -463,7 +463,7 @@ export function roleColor(role: string | null | undefined): string {
   return (role && ROLE_COLOR[role]) || "var(--ink-2)";
 }
 
-/** Gấp dấu và hạ chữ thường để lọc tìm kiếm nhãn tiếng Việt/Anh không phân biệt hoa thường hay dấu. */
+/** Typically type and subtract to filter search for Vietnamese/English labels without distinguishing between regular flowers or signs. */
 export function foldText(s: string): string {
   return s
     .normalize("NFD")
@@ -472,7 +472,7 @@ export function foldText(s: string): string {
     .toLowerCase();
 }
 
-/** So tên nhãn bỏ qua khoảng trắng và hoa thường, khớp với `text::same_name` phía Hub. */
+/** Compare the label name to skip the white space and the usual flowers, matching the `text::same_name` on the Hub side. */
 export function sameLabelName(a: string, b: string): boolean {
   const norm = (s: string) => s.replace(/\s+/g, "").toLowerCase();
   return norm(a) === norm(b);

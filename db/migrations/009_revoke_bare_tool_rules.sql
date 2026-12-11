@@ -1,8 +1,8 @@
--- v8 -> v9: thu hồi quy tắc quyền trần của công cụ chạy lệnh hoặc sửa file.
--- Bản v8 cho duyệt `PowerShell` trần, tương đương Bash(*): agent chạy được mọi lệnh,
--- kể cả lệnh nguy hiểm. Chỉ xoá quy tắc kiểu Claude; không đổi lược đồ.
+-- v8 -> v9: retrieve the rule of thumb of the tool running the command or edit the file.
+-- V8 for bare `PowerShell` browser, equivalent to Bash(*):
+-- the agent runs every command, including the dangerous command.
 
--- Báo vào các phòng còn mở của dự án bị ảnh hưởng (hoặc phòng mới nhất nếu không còn phòng mở), trước khi xoá
+-- Report to the remaining open rooms of the affected project (or the latest room if there are no open rooms), before deleting
 INSERT INTO messages(room_id, kind, body)
 SELECT rm.id, 'event',
        'Strix đã thu hồi quy tắc quyền quá rộng: ' || group_concat(DISTINCT pr.rule) ||
@@ -10,7 +10,7 @@ SELECT rm.id, 'event',
 FROM permission_rules pr
 JOIN rooms rm ON rm.project_id = pr.project_id
   AND (rm.status = 'open'
-       -- dự án không còn phòng mở: báo vào phòng mới nhất để người dùng vẫn thấy khi mở lại
+       -- No more open rooms: sign in to the latest room so users can see when they reopen.
        OR (NOT EXISTS (SELECT 1 FROM rooms o WHERE o.project_id = pr.project_id AND o.status = 'open')
            AND rm.id = (SELECT max(l.id) FROM rooms l WHERE l.project_id = pr.project_id)))
 WHERE pr.provider = 'claude_code'

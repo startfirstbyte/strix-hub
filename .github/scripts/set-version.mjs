@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Đồng bộ phiên bản phát hành vào các file manifest của dự án.
-// Dùng: node .github/scripts/set-version.mjs <version> [--root <dir>]
+// A synchronized version is released into the project manifest files.
+// It is used by: node .github/scripts/set-version.mjs <version> [--root <dir>]
 
 import fs from "node:fs";
 import path from "node:path";

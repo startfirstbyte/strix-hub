@@ -1,4 +1,4 @@
-//! Router HTTP và MCP của Hub.
+//! The hub's HTTP and MCP routers.
 
 pub mod api;
 pub mod auth;
@@ -16,7 +16,7 @@ use crate::hub::Hub;
 
 use self::{auth::Guard, mcp::HubMcp};
 
-/// Dựng toàn bộ router: `/mcp` cho agent do Strix mở, `/api` cho người dùng.
+/// Build the entire router: `/mcp` for the agent opened by Strix, `/api` for the user.
 pub fn app(hub: Arc<Hub>, token: &str, ct: CancellationToken) -> Router {
     let mcp_hub = hub.clone();
     let config = StreamableHttpServerConfig::default().with_cancellation_token(ct);

@@ -127,7 +127,7 @@ export default function ProvidersDialog(props: {
       try {
         localStorage.setItem(MODELS_KEY, JSON.stringify(next));
       } catch {
-        /* bộ nhớ trình duyệt có thể không dùng được; bỏ qua */
+        /* browser memory may not be used; ignore */
       }
     } catch (e) {
       if (!aliveRef.current) return;

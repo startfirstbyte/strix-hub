@@ -1,4 +1,4 @@
-/* Bảng màu Morning Mist (sáng) và Night Mist (tối), giống bản thiết kế. */
+/* Morning Mist and Night Mist are the same design. */
 :root {
   --ground: #E6EBE8; --surface: #EEF2EF; --sunk: #DFE5E1; --line: #C9D2CD;
   --ink: #1F2B28; --ink-2: #46534F; --muted: #5A6763;
@@ -67,7 +67,7 @@ button { font: inherit; color: inherit; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); }
 
-/* Khung ứng dụng */
+/* Application code */
 .app { display: flex; height: 100%; }
 .nav {
   flex: 0 0 272px; background: var(--ground); padding: 20px 12px;
@@ -89,7 +89,7 @@ button { font: inherit; color: inherit; }
   cursor: pointer; color: var(--muted); opacity: 0;
 }
 .nav-pin:hover { background: var(--sunk); color: var(--ink); }
-/* Ẩn bằng opacity để nút vẫn nhận Tab. */
+/* The opacity is equal to the button still receiving the Tab. */
 .nav-row:hover .nav-pin, .nav-row:focus-within .nav-pin, .nav-pin[aria-pressed="true"] { opacity: 1; }
 .nav-pin[aria-pressed="true"] { color: var(--accent); }
 .nav-project {
@@ -101,9 +101,9 @@ button { font: inherit; color: inherit; }
 .nav-sub { padding-left: 24px; }
 .main { flex: 1; min-width: 0; display: flex; }
 
-/* Phòng */
+/* The room */
 .room { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; }
-/* Độ rộng thật do Splitter đặt qua flex-basis; cửa sổ hẹp thì co lại, không dưới 320px. */
+/* The actual width is set by Splitter via flex-basis; narrow windows shrink, not less than 320px. */
 .room.split { flex: 0 1 420px; min-width: 320px; }
 .splitter { flex: 0 0 7px; padding: 0 3px; background: var(--line) content-box; cursor: col-resize; touch-action: none; }
 .splitter:hover, .splitter:focus-visible, body.resizing .splitter { padding: 0 2px; background-color: var(--accent); }
@@ -132,8 +132,8 @@ body.resizing iframe { pointer-events: none !important; }
 .them .bubble { background: var(--ground); border-radius: 16px 16px 16px 4px; padding: 8px 14px; }
 .meta { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: baseline; }
 .meta b { font-weight: 600; }
-/* Phản hồi của agent dạng Markdown (#67). min-width: 0 để code, bảng và chip không đẩy
-   khung chat (320–420px khi chia đôi với Canvas) tràn ngang. */
+/* Markdown-type agent response (#67). min-width: 0 for code, tables and chips not pushed
+   The chat frame (320 ⁇ 420px when paired with Canvas) is overflowing. */
 .them { min-width: 0; }
 .them:has(.reply-card) { width: 80%; max-width: 76ch; }
 .room.split .them:has(.reply-card) { width: 100%; max-width: 100%; }
@@ -206,7 +206,7 @@ body.resizing iframe { pointer-events: none !important; }
 .file-chip .ln { flex: none; color: var(--muted); font-size: 11.5px; }
 .event { text-align: center; font-size: 14px; color: var(--muted); }
 .strip { background: var(--warn-bg); border-radius: 10px; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; max-width: 68ch; }
-/* Tiến độ lượt của agent: thẻ bước + dòng công cụ. position: relative để .sr không nhảy ra ngoài khung cuộn. */
+/* The agent's turn progression: step card + tool line. position: relative to .sr not jumping out of the coil. */
 .act { position: relative; display: flex; flex-direction: column; gap: 2px; max-width: 68ch; min-width: 0; }
 .act-card { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
 .act-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
@@ -225,7 +225,7 @@ body.resizing iframe { pointer-events: none !important; }
   font-size: 14px; color: var(--muted); text-align: left; white-space: nowrap;
 }
 .act-line:hover { background: var(--sunk); color: var(--ink); }
-/* detail chỉ lấy chỗ còn thừa (basis 0), nên tên công cụ và tên vai chỉ bị cắt khi tự chúng không vừa. */
+/* detail only takes up the remaining space (base 0), so the tool name and role name are cut only when they don't fit themselves. */
 .act-who, .act-tool { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .act-detail { flex: 1 1 0; max-width: max-content; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .act-time { flex: none; font-variant-numeric: tabular-nums; }
@@ -282,11 +282,11 @@ body.resizing iframe { pointer-events: none !important; }
   background: var(--surface); border: 1px solid var(--line); cursor: pointer; text-align: left; width: 100%;
 }
 
-/* Danh sách */
+/* The list */
 .list { list-style: none; margin: 0; padding: 0; }
 .list li { padding: 10px 0; border-bottom: 1px solid var(--line); }
 
-/* Popover, hộp thoại */
+/* Popover, the dial. */
 .scrim { position: fixed; inset: 0; background: var(--scrim); display: flex; align-items: center; justify-content: center; z-index: 20; padding: 24px; }
 .dialog { background: var(--surface); border-radius: 14px; padding: 16px 20px 20px; width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 12px; max-height: 90vh; overflow: auto; }
 .dialog.wide { max-width: 760px; }
@@ -336,19 +336,19 @@ body.resizing iframe { pointer-events: none !important; }
 .board-wrap .shield { position: absolute; inset: 0; cursor: crosshair; }
 .toolbar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 16px); white-space: nowrap; display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px; align-items: center; }
 .zoom { position: absolute; right: 16px; bottom: 16px; display: flex; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 2px; }
-/* Thiếu chỗ thì chỉ ô "Ask Designer" co lại, các nút giữ nguyên cỡ. */
+/* If there's no space, it's just the "Ask Designer" box that shrinks, and the buttons stay the same size. */
 .toolbar > * { flex: none; }
 .toolbar > form { flex: 0 1 auto; min-width: 0; }
 .toolbar > form input { min-width: 0; }
-/* Canvas hẹp: đưa cụm zoom lên trên thanh công cụ để khỏi đè nhau. Đang mở ô "Ask Designer" thì thanh
-   rộng hơn nên ngưỡng cao hơn. Ngưỡng 680px khớp với ZOOM_STACK_WIDTH trong Canvas.tsx. */
+/* Narrow canvas: place the zoom cluster on the toolbar so that it doesn't intersect.
+   The width is 680px and matches the ZOOM_STACK_WIDTH in Canvas.tsx. */
 @container (max-width: 680px) { .zoom { bottom: 76px; } }
 @container (max-width: 880px) { .toolbar:has(form) ~ .zoom { bottom: 76px; } }
 .menu { position: absolute; top: 44px; left: 0; width: 220px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 6px; z-index: 12; }
 .menu button { width: 100%; justify-content: space-between; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 100%; color: var(--muted); text-align: center; padding: 24px; }
 
-/* Phòng mới */
+/* New room */
 .lobby { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 32px; overflow-y: auto; }
 .composer-big { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 16px; }
 .composer-big h1 { font-size: 28px; font-weight: 600; }
@@ -358,7 +358,7 @@ body.resizing iframe { pointer-events: none !important; }
 .seg button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; cursor: pointer; color: var(--ink-2); }
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--ink); }
 
-/* Phòng mới (phân công theo nhãn) */
+/* New room (public division by label) */
 .new-room-form { width: 100%; max-width: 860px; margin: auto; display: flex; flex-direction: column; gap: 24px; }
 .new-room-form h1 { font-size: 28px; font-weight: 600; }
 .legend { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
@@ -448,7 +448,7 @@ body.resizing iframe { pointer-events: none !important; }
 .lobby-foot { display: flex; align-items: center; gap: 16px; }
 .lobby-foot .pri { padding: 10px 28px; min-height: 44px; }
 
-/* Thanh provider trong phòng & lưới khi thu hẹp cạnh Canvas */
+/* Cotton provider in room & net when narrowing canvas side */
 .room-head:has(+ .members-strip), .room-head:has(+ .members-grid) { border-bottom: 0; }
 .members-strip {
   display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
@@ -478,7 +478,7 @@ body.resizing iframe { pointer-events: none !important; }
 .member-card-top .member-state { margin-left: auto; font-size: 13px; }
 .member-card-labs { font-size: 13px; color: var(--muted); padding-left: 18px; overflow-wrap: anywhere; }
 
-/* Gợi ý @provider trong composer */
+/* Suggest @provider in composer */
 .suggest-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; max-width: 980px; }
 .suggest-bar:has(.sug:not(.sug-chip)) {
   padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
@@ -500,7 +500,7 @@ body.resizing iframe { pointer-events: none !important; }
 .sug-chip[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); }
 .composer-hint { font-size: 13px; color: var(--muted); margin-top: 6px; padding: 0 4px; max-width: 980px; }
 
-/* Danh sách việc theo nhãn (TaskBlock) */
+/* List of tasks by label (TaskBlock) */
 .num { font-variant-numeric: tabular-nums; }
 .tasks { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; flex: none; }
 .task { border-top: 1px solid var(--line); }
@@ -599,7 +599,7 @@ body.resizing iframe { pointer-events: none !important; }
 .viewer-img { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 8px; }
 .snippet { background: var(--sunk); border-radius: 8px; padding: 10px 12px; position: relative; }
 .page { padding: 32px; max-width: 860px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }
-/* Xem file từ file chip: đánh số dòng, tô sáng khoảng dòng agent nhắc tới (#67). */
+/* See file from file chip: line number, highlight the agent line mentioned (#67). */
 .fv-lines { font-size: 13px; line-height: 1.55; }
 .fv-line { display: block; padding-right: 8px; }
 .fv-line.hit { background: var(--accent-soft); }
@@ -607,5 +607,5 @@ body.resizing iframe { pointer-events: none !important; }
 
 .c-codex { color: #10a37f; }
 
-/* Ô nhập văn bản trong màn Connections (mã đăng nhập, nhập vào terminal). */
+/* Enter text in the Connections screen. */
 .field { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-size: 13px; }

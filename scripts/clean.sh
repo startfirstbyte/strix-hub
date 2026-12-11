@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Dọn artifact build của Strix (Rust + frontend) để giải phóng ổ đĩa. Bản macOS/Linux của clean.ps1.
+# Clean the artifact build of Strix (Rust + frontend) to release the drive.
 #
-# Các mức dọn (--mode), mức sau gồm cả mức trước:
-#   light (mặc định): xoá các thư mục lạ trong target/ (target riêng của các phiên review,
-#                     flycheck...), giữ debug/, release/, tmp/ và thư mục target triple
-#                     (aarch64-apple-darwin/...); xoá dist/; nếu đã cài cargo-sweep
-#                     thì xoá artifact không dùng quá --days ngày. Lần build sau vẫn tăng dần.
-#   hub:              light + `cargo clean -p strix-hub`. Dùng khi Cargo chạy test bằng binary
-#                     cũ (sửa code mà số test không đổi).
-#   debug:            light + xoá target/debug (giữ target/release). Lần build dev sau biên
-#                     dịch lại toàn bộ.
-#   full:             `cargo clean` (xoá cả target/), dist/, src-tauri/target/.
-# --node-modules xoá thêm node_modules/ (cần `npm install` lại).
+# The clearance levels (--mode), the following levels include the
+#   previous level: light (default): delete foreign folders in the
+#                     target/ (specific target of review sessions, flycheck...), keep debug/, release/,
+#                     tmp/ and target triple folders (aarch64-apple-darwin/...); delete dist/; if
+#                     load-sweep is installed delete artifact not used --days day.
+#   hub: light + `cargo clean -p strix-hub` . Used when Cargo runs the test
+#                     using the old binary (correct code with the test number unchanged).
+#   debug: light + delete
+#                     target/debug (keep target/release).
+#   `cargo clean` (including target/), dist/, src-tauri/target/.
+# --node-modules delete the node_modules/ (needs `npm install` again).
 #
-# Ví dụ:
-#   ./scripts/clean.sh                      # dọn nhẹ
-#   ./scripts/clean.sh --mode hub           # chữa test chạy binary cũ
-#   ./scripts/clean.sh --mode full -n       # xem sẽ xoá gì, không xoá thật
+# For example: ./scripts/clean.sh # lightly clear ./scripts/clean.sh --mode
+#   hub # fix the test running the
+#   old binary ./scripts/clean.sh --mode full -n #
+#   see what will be deleted, not actually deleted
 
 set -euo pipefail
 
@@ -87,7 +87,7 @@ if [ "$days" -lt 1 ] || [ "$days" -gt 365 ]; then
     die "--days phải trong khoảng 1-365 (nhận: $days)"
 fi
 
-# Gốc repo = thư mục cha của scripts/. Kiểm tra đúng workspace Strix trước khi xoá gì.
+# Quick repo = parent directory of scripts. Check the correct Strix workspace before deleting anything.
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 cargo_toml="$root/Cargo.toml"
 if [ ! -f "$cargo_toml" ] || ! grep -q '^\[workspace\]' "$cargo_toml"; then
@@ -95,7 +95,7 @@ if [ ! -f "$cargo_toml" ] || ! grep -q '^\[workspace\]' "$cargo_toml"; then
 fi
 target="$root/target"
 
-# Kích thước thư mục, tính bằng KB.
+# Folder size, calculated in KB.
 dir_size_kb() {
     if [ -d "$1" ]; then
         du -sk "$1" 2>/dev/null | awk '{print $1}'
@@ -116,7 +116,7 @@ format_size() {
 remove_dir() {
     local path="$1" full
     [ -e "$path" ] || return 0
-    # Chỉ xoá bên trong repo.
+    # Just erase the inside of the repository.
     full=$(cd "$path" && pwd -P) || die "không phân giải được đường dẫn: $path"
     case "$full" in
         "$root") die "từ chối xoá gốc repo: $full" ;;
@@ -138,12 +138,12 @@ run_cargo() {
         return 0
     fi
     echo "  $line"
-    # Chạy ở gốc repo (cargo-sweep không nhận --manifest-path).
+    # Run at the repo root (cargo-sweep not receiving --manifest-path).
     (cd "$root" && cargo "$@") || die "$line thất bại (mã $?)."
 }
 
-# File thực thi trong target/ đang chạy (Hub, app Tauri, test) có thể vẫn giữ file mở;
-# xoá giữa chừng làm chúng hỏng. Trên macOS, cột comm của ps là đường dẫn đầy đủ.
+# The executable files in the target/running (Hub, Tauri app, test) can still keep the files open; delete
+# the middle until they become corrupted. On macOS, the comm column of ps is the full path.
 if [ "$force" -eq 0 ] && [ -d "$target" ]; then
     running=$(ps -axww -o pid=,comm= | awk -v t="$target/" '
         { pid = $1; sub(/^[ \t]*[0-9]+[ \t]+/, ""); if (index($0, t) == 1) {
@@ -161,9 +161,9 @@ if [ "$mode" = "full" ]; then
     run_cargo clean
     remove_dir "$root/src-tauri/target"
 else
-    # Thư mục lạ trong target/: mọi thứ trừ debug/, release/, tmp/ (CARGO_TARGET_TMPDIR của test),
-    # thư mục target triple (vd. aarch64-apple-darwin/ của `tauri build --target ...`)
-    # và file đánh dấu của Cargo.
+    # Foreign directories in the target/: everything except debug/, release/, tmp/
+    # (CARGO_TARGET_TMPDIR of the test), the target triple directory (vd.
+    # aarch64-apple-darwin/ of the `tauri build --target ...` ) and the Cargo markup file.
     triples=$(rustc --print target-list 2>/dev/null || true)
     if [ -d "$target" ]; then
         for dir in "$target"/* "$target"/.[!.]*; do

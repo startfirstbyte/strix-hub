@@ -1,5 +1,5 @@
-//! Một lượt thật qua vòng agent với lệnh `claude` giả: câu trả lời cuối tự vào phòng.
-//! Chạy được cả trên Windows (shim `.cmd`) lẫn unix.
+//! A real turn through the agent's lap with a fake `claude` command: the final answer enters the room itself.
+//! It runs on both Windows (shim `.cmd`) and Unix.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -10,7 +10,7 @@ use strix::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// `claude` giả in ra kết quả JSON của một lượt thành công.
+/// `claude` fakes the JSON result of a successful turn.
 fn fake_claude(dir: &std::path::Path, json: &str) -> PathBuf {
     #[cfg(windows)]
     {
@@ -74,7 +74,7 @@ async fn successful_turn_posts_its_final_answer() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(replies(), ["Chao sep"]);
-    // Không có tin mới thì không chạy lại, tức không đăng thêm.
+    // No messages, no running, no posting.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(replies().len(), 1);
     ct.cancel();

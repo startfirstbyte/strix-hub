@@ -91,7 +91,7 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             },
         ])
         // Override the whole Strix entry so a stale user entry cannot change its transport.
-        // Tool Strix phải tự duyệt: với `approval_policy="never"`, tool cần hỏi sẽ bị từ chối.
+        // Tool Strix must self-check: with `approval_policy="never"`, the requested tool will be rejected.
         .arg("-c")
         .arg(format!(
             "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\"}}",
@@ -173,9 +173,9 @@ pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
         .last()
 }
 
-/// Cỡ phiên sau một lượt: lấy từ file phiên (rollout) của Codex. `usage` trong
-/// `turn.completed` cộng dồn cả phiên nên không phải cỡ ngữ cảnh. Không đọc được file thì
-/// cộng một mức cố định cho mỗi lượt chạy xong; lượt hỏng thì không cộng.
+/// Sessions after a turn: taken from the Codex's session file (rollout). `usage` in
+/// `turn.completed` adds up the session so it's not the context size.
+/// Plus a fixed rate for each run; no breakdown.
 pub(crate) fn session_size(hub: &Hub, job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
     let mut path = hub.codex_rollouts.lock().expect("codex rollouts").get(&job.member_id).cloned();
     let size = session_size_in(sessions_dir().as_deref(), job, stdout, &mut path);
@@ -225,7 +225,7 @@ fn sessions_dir() -> Option<PathBuf> {
     Some(home.join("sessions"))
 }
 
-/// File phiên nằm ở `sessions/<năm>/<tháng>/<ngày>/rollout-<giờ>-<thread_id>.jsonl`.
+/// The session file is at `sessions/<year>/<month>/<day>/rollout-<time>-<thread_id>.jsonl`.
 fn rollout_file(dir: &Path, suffix: &str) -> Option<PathBuf> {
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
@@ -238,7 +238,7 @@ fn rollout_file(dir: &Path, suffix: &str) -> Option<PathBuf> {
                 return Some(path);
             }
         }
-        // Tên thư mục ngày có thể xếp theo thời gian. Xem ngày mới trước khi tìm phiên mới.
+        // Date folders can be sorted in chronological order.
         children.sort_unstable();
         dirs.extend(children);
     }
@@ -250,7 +250,7 @@ fn is_rollout(name: &std::ffi::OsStr, suffix: &str) -> bool {
         .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(suffix))
 }
 
-/// Cỡ ngữ cảnh: token của lời gọi model cuối (`last_token_usage`) trong 2 MB cuối file.
+/// Context size: token of final model call (`last_token_usage`) in the last 2 MB of file.
 fn rollout_context_tokens(path: &Path) -> Option<i64> {
     use std::io::{Read, Seek, SeekFrom};
     const TAIL: u64 = 2 * 1024 * 1024;
@@ -471,19 +471,19 @@ mod tests {
         let former = day.join("rollout-2026-12-11T15-04-53-thread-1.jsonl");
         std::fs::write(&former, count(15856, 15856) + &count(33202, 17346)).unwrap();
         let mut cached = None;
-        // `turn.completed` báo số cộng dồn: không dùng.
+        // `turn.completed` report the additional number: not in use.
         let started = b"{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":33202,\"output_tokens\":10}}\n";
         assert_eq!(
             session_size_in(Some(&sessions), &job, started, &mut cached),
             Some(SessionSize::Exact(17351))
         );
         assert_eq!(cached.as_deref(), Some(former.as_path()));
-        // Lượt resume không có `thread.started`: lấy id phiên của lượt.
+        // Resume skip without `thread.started`: get the session ID of the shift.
         job.session = Some("thread-1".into());
         let later = sessions.join("2026/12/12/rollout-2026-12-12T15-04-53-thread-1.jsonl");
         std::fs::create_dir_all(later.parent().unwrap()).unwrap();
         std::fs::write(&later, count(50000, 18000)).unwrap();
-        // Có file cùng id ở thư mục mới hơn, nhưng file đã tìm được vẫn được dùng.
+        // There's a file with the same ID in the newer folder, but the file you found is still in use.
         assert_eq!(
             session_size_in(Some(&sessions), &job, b"", &mut cached),
             Some(SessionSize::Exact(17351))
@@ -499,7 +499,7 @@ mod tests {
             session_size_in(Some(&sessions), &job, b"{\"type\":\"turn.completed\"}", &mut cached),
             Some(SessionSize::Grew(AGY_TURN_TOKENS))
         );
-        // Lượt hỏng (ví dụ hết quota) không làm phiên lớn thêm.
+        // Failure (e.g. exhaustion of quota) does not make the session bigger.
         assert_eq!(
             session_size_in(Some(&sessions), &job, b"{\"type\":\"turn.failed\"}", &mut cached),
             None

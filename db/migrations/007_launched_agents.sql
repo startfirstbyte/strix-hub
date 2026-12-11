@@ -1,3 +1,3 @@
--- v6 -> v7: agent do Strix tự mở (Claude Code hoặc Gemini CLI chạy nền)
+-- v6 -> v7: agent by Strix itself (Claude Code or Gemini CLI running in the background)
 
-ALTER TABLE members ADD COLUMN effort TEXT;  -- mức effort đã chọn khi mở agent: low, medium, high, xhigh, max
+ALTER TABLE members ADD COLUMN effort TEXT;  -- The effort level selected when opening the agent: low, medium, high, xhigh, max

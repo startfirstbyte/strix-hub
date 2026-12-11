@@ -10,7 +10,7 @@ const STATUS: Record<string, string> = {
   removed: "Left",
 };
 
-/** Agent Strix mở ngủ giữa các lượt (không có tiến trình); phiên nghe thì đang lắng nghe. */
+/** Agent Strix opens the sleeper between turns (no progress); the hearing is listening. */
 function statusText(m: Member): string {
   if (m.asleep) return "Asleep after 15 idle minutes. You can close its window; messages are held";
   if (m.launched && m.status === "waiting") return "Asleep until a message wakes it";
@@ -19,7 +19,7 @@ function statusText(m: Member): string {
 
 export default function Members(props: { code: string; members: Member[]; env: Env | null; onClose: () => void; onChanged: () => void }) {
   const [roles, setRoles] = useState<Role[]>([]);
-  // Thành viên có yêu cầu quyền đang chờ: lấy một lần khi mở hộp thoại.
+  // Members have a waiting request: take one when opening the dialog box.
   const [waiting, setWaiting] = useState<Set<number>>(new Set());
   useEffect(() => { hub.roles().then(setRoles).catch(() => undefined); }, []);
   useEffect(() => {

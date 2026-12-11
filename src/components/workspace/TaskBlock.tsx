@@ -87,7 +87,7 @@ function isCanvasPath(path: string): boolean {
   return p.startsWith(".strix/canvas/") || p.startsWith("/.strix/canvas/");
 }
 
-/** Ngăn Space/Enter trên nút con bên trong `<summary>` làm bật/tắt `<details>`. */
+/** Press the Space/Enter button on the inner child. `<summary>` Turn it on/off. `<details>`. */
 function stopSummaryKey(e: KeyboardEvent<HTMLButtonElement>) {
   if (e.key === " " || e.key === "Enter") {
     e.stopPropagation();
@@ -99,7 +99,7 @@ function sameName(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
-/** Tìm provider khác được `@`nhắc tới trong tin nhắn giữa các provider. */
+/** Find another provider that `@` mentioned in the provider-to-provider message. */
 function findMentionedTarget(body: string, from: string, members: Member[]): { target: string; token: string } | null {
   const re = /(?:^|[^\p{L}\p{N}])@([\p{L}\p{N}_-]+)/gu;
   let match: RegExpExecArray | null;

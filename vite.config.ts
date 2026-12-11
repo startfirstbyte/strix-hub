@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// Cấu hình cho Tauri: cổng cố định, không xoá màn hình log của Tauri.
+// Configuration for Tauri: fixed port, not deleting Tauri's log screen.
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,

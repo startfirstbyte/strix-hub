@@ -1,5 +1,5 @@
-//! Tệp đính kèm, canvas, nhánh git và PR: chạy với repo git thật trong thư mục
-//! tạm và một lệnh `gh` giả.
+//! Attachments, canvas, git branches and PR: run with real git repo in the folder
+//! Temporary and a fake `gh` command.
 
 use std::{path::Path, process::Command, sync::Arc};
 
@@ -17,7 +17,7 @@ fn hub() -> Arc<Hub> {
     ))
 }
 
-/// Thêm thành viên vào phòng và nhận vai; trả về member_key.
+/// Add members to the room and take the role; return member_key.
 fn join_as(hub: &Hub, code: &str, role: &str) -> String {
     let (id, key) = hub.add_test_member(code, "claude_code", None).unwrap();
     hub.assign_role(id, Some(role)).unwrap();
@@ -119,7 +119,7 @@ fn canvas_comment_goes_to_designer() {
         last.body,
         "@Designer [.strix/canvas/checkout/Main.html, button.pay] cao 56px"
     );
-    // Chỉ Designer được đánh thức; Coder đọc ở lượt sau.
+    // Only the Designer is awakened; the Coder reads the next turn.
     let d = hub.read(&designer).unwrap();
     assert!(d.contains("cao 56px"), "{d}");
     let _ = coder;
@@ -159,7 +159,7 @@ fn pr_changes_become_room_events() {
         checks: "pending".into(),
         ..Default::default()
     };
-    // Lần đọc đầu của PR đã gắn: báo đã gắn.
+    // A PR was linked, so the room should contain a notice.
     assert!(
         hub.save_pr(room.id, "a/shop", &base, "agent")
             .unwrap()
@@ -260,7 +260,7 @@ async fn reads_git_branch_and_prs_with_gh() {
         "{calls}"
     );
 
-    // PR đã merge không hỏi lại ở vòng sau.
+    // PR merged without a question in the next round.
     std::fs::write(&log, "").unwrap();
     watch::check_room(&hub, &tools, &active, true)
         .await
@@ -268,7 +268,7 @@ async fn reads_git_branch_and_prs_with_gh() {
     let calls = std::fs::read_to_string(&log).unwrap();
     assert!(!calls.contains("pr view 9"), "{calls}");
 
-    // Canvas: thêm file thì số phiên bản tăng.
+    // Canvas: add files, and the number of versions increases.
     let v0 = hub.canvas_version(room.id);
     std::fs::create_dir_all(p.join(".strix/canvas/checkout")).unwrap();
     std::fs::write(p.join(".strix/canvas/checkout/Main.html"), "<p>x</p>").unwrap();

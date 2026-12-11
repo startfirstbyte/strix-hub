@@ -1,6 +1,11 @@
-# Docs
+---
+type: Reference
+title: Strix documentation landing page
+description: Entry point for the Strix knowledge index in the GitHub docs directory.
+tags: [documentation, agents]
+status: stable
+---
 
-- Đặc tả đầy đủ: https://claude.ai/artifact/DpHViNDZdfy2mimK9utRQr
-- Thiết kế giao diện: https://claude.ai/artifact/1j5FGQ8wwK37bfSwaEZhQH
-- [Các quyết định đã chốt](decisions.md), kèm phần nào đã có trong code
-- [Đặc tả kỹ thuật (bàn giao)](technical-spec.md): kiến trúc, dữ liệu, MCP, API, agent, build và việc còn lại
+# Strix Documentation
+
+Open the [Strix knowledge index](index.md) to find documentation by topic.

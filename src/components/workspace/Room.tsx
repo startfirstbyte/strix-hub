@@ -12,7 +12,7 @@ import ProvidersDialog from "../inspector/ProvidersDialog";
 import FileViewer from "../inspector/FileViewer";
 import type { FileRef } from "../../lib/reply";
 
-/** Màu chấm trên nút nhánh: đỏ khi PR lỗi CI, vàng khi đang chạy. */
+/** Dots on the branch button: red when PR is CI, yellow when running. */
 function prDot(env: Env | null): string | null {
   const open = env?.prs.filter((p) => p.state === "open" || p.state === "draft") ?? [];
   if (open.some((p) => p.checks === "fail" || p.conflict)) return "var(--err)";
@@ -20,7 +20,7 @@ function prDot(env: Env | null): string | null {
   return null;
 }
 
-/** Trạng thái hiện tại của một provider trong phòng dùng nhãn. */
+/** The current status of a provider in the labeling room. */
 function ProviderState({ member, waitingPermission }: { member: Member; waitingPermission: boolean }) {
   if (waitingPermission) return <span className="member-state ask">Needs you</span>;
   if (member.status === "working") return <span className="member-state on">{Icon.spinner(14)}Working</span>;
@@ -59,7 +59,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
     try {
       setPerms(await hub.permissions(code));
     } catch {
-      /* bỏ qua lỗi poll tạm thời */
+      /* Ignore transient polling errors. */
     }
   }, [code, isLabels]);
 
@@ -74,7 +74,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
         const ps = await hub.permissions(code);
         if (alive) setPerms(ps);
       } catch {
-        /* bỏ qua lỗi poll tạm thời */
+        /* Ignore transient polling errors. */
       }
     };
     void tick();

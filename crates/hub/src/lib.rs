@@ -1,4 +1,4 @@
-//! Strix: máy chủ MCP cục bộ để nhiều phiên agent họp trong một phòng.
+//! Strix: Local MCP server for multiple agent sessions meeting in one room.
 
 pub mod agents;
 pub mod hub;
@@ -10,7 +10,7 @@ pub mod tasks;
 pub mod text;
 mod transport;
 
-// Các đường dẫn công khai cho CLI, Tauri và test tích hợp.
+// Public routes for CLI, Tauri and integrated testing.
 pub use agents::{activity, cli_shim, login, memguard, proctree, runner};
 pub use projects::{git, watch};
 pub use rooms::{files, role_library};
@@ -26,10 +26,10 @@ use crate::hub::Hub;
 
 pub const DEFAULT_PORT: u16 = 7777;
 
-/// Thư mục dữ liệu: `STRIX_HOME`, nếu không có thì `%LOCALAPPDATA%\Strix`.
+/// Data directory: `STRIX_HOME`, if not then `%LOCALAPPDATA%\Strix`.
 ///
-/// Bản cũ tên Agent Hub lưu ở `%LOCALAPPDATA%\AgentHub`: nếu chỉ có thư mục cũ
-/// thì đổi tên nó (kèm `agenthub.db`) sang tên mới, để giữ phòng và token.
+/// The old version called Agent Hub is stored in `%LOCALAPPDATA%\AgentHub`: if only the old folder
+/// Then change its name to `agenthub.db`, to keep room and tokens.
 pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("STRIX_HOME") {
         return PathBuf::from(p);
@@ -56,7 +56,7 @@ pub fn port() -> u16 {
         .unwrap_or(DEFAULT_PORT)
 }
 
-/// Chạy Hub cho tới khi `ct` bị huỷ.
+/// Run the Hub until `ct` is destroyed.
 pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Result<()> {
     std::fs::create_dir_all(&data_dir)?;
     let _data_dir_lock = lock_data_dir(&data_dir)?;
@@ -64,7 +64,7 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
     let conn = db::open(&data_dir.join("strix.db"))?;
     let base = format!("http://127.0.0.1:{port}");
     let hub = Arc::new(Hub::new(conn, base));
-    // Giữ cổng trước: nếu đã có Hub khác thì dừng ở đây, không đụng agent nó đang chạy.
+    // Hold the gate ahead. If there's another Hub, stop here, don't touch the agent it's running on.
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     start_background(&hub, &data_dir, port, &token, &ct)?;
@@ -76,7 +76,7 @@ pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Resul
 }
 
 fn lock_data_dir(data_dir: &std::path::Path) -> Result<std::fs::File> {
-    // Giữ nguyên file để mọi tiến trình luôn khoá cùng một file, kể cả sau khi Hub tắt.
+    // Maintain the file intact so that every process is always the same file, even after the Hub is turned off.
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -88,7 +88,7 @@ fn lock_data_dir(data_dir: &std::path::Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
-/// Bật dọn dữ liệu cũ, theo dõi git/PR/canvas, và vòng chạy agent do Strix mở.
+/// Clean up old data, track git/PR/canvas, and run the agent loop that Strix opens.
 fn start_background(
     hub: &Arc<Hub>,
     data_dir: &std::path::Path,
@@ -96,7 +96,7 @@ fn start_background(
     token: &str,
     ct: &CancellationToken,
 ) -> Result<()> {
-    // Đặt trước các vòng chạy: thiếu RAM thì chúng không mở lượt mới.
+    // Pre-set the runs: without RAM, they won't open the new runs.
     hub.guard_memory(memguard::MemoryGuard::from_env());
     tokio::spawn(storage::maintenance::cleanup_loop(hub.clone(), ct.clone()));
     tokio::spawn(watch::watch_loop(
@@ -104,11 +104,11 @@ fn start_background(
         watch::Tools::find(),
         ct.clone(),
     ));
-    // Lượt bị cắt ngang lần chạy trước: đưa agent về chờ trước khi vòng agent chạy.
+    // Cut off the first run: get the agent to wait before the agent round runs.
     if let Err(e) = hub.reset_interrupted_turns() {
         tracing::warn!("không đặt lại được lượt dở dang: {e}");
     }
-    // Agent do Strix tự mở: chạy được khi có claude hoặc agy trên máy.
+    // Strix self-opening agent: run when there is claude or agy on the machine.
     remove_old_mcp_configs(data_dir);
     let claude_mcp = data_dir.join("claude-mcp.json");
     runner::write_mcp_config(&claude_mcp, port, token)?;
@@ -118,7 +118,7 @@ fn start_background(
     {
         tracing::warn!("chưa chuẩn bị được Antigravity CLI cho Strix: {e}");
     }
-    // Quy tắc quyền "một lần" của agy còn sót từ lần chạy trước (Hub tắt giữa lượt).
+    // The "once" rule of the agy is left over from the previous run (the Hub shut down mid-turn).
     agents::cleanup_once_agy_rules(hub);
     tokio::spawn(agents::agent_loop(
         hub.clone(),
@@ -134,8 +134,8 @@ fn start_background(
     Ok(())
 }
 
-/// Xoá cấu hình MCP còn chứa token mà không ai dùng nữa: tên cũ cố định hoặc theo member_id,
-/// và tên có nonce của lượt Claude bị cắt ngang (Hub tắt giữa lượt).
+/// The MCP configuration wheel still contains tokens that no one uses anymore: the old fixed name or according to member_id,
+/// and the nonce of Claude's turn is cut.
 fn remove_old_mcp_configs(data_dir: &std::path::Path) {
     let warn = |path: &std::path::Path, e: std::io::Error| {
         if e.kind() != std::io::ErrorKind::NotFound {
@@ -172,7 +172,7 @@ fn remove_old_mcp_configs(data_dir: &std::path::Path) {
 mod tests {
     use super::*;
 
-    /// Cổng đã có Hub khác: dừng ngay, agent đang chạy lượt của Hub kia giữ nguyên.
+    /// The port has another hub: stop now, the agent is running the hub's turn.
     #[tokio::test]
     async fn busy_port_leaves_running_agents_alone() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,7 +1,7 @@
-//! Lõi của Hub: phòng, thành viên, tin nhắn, định tuyến và gói bối cảnh.
+//! Hub core: rooms, members, messages, routing, and context packs.
 //!
-//! Mọi ghi vào database đi qua đây. Công cụ MCP và API quản lý chỉ gọi các
-//! hàm công khai của [`Hub`].
+//! All database writes go through this layer. MCP tools and the management API call
+//! public methods on [`Hub`].
 
 use std::{
     collections::{HashMap, HashSet},
@@ -17,66 +17,66 @@ use tokio::sync::Notify;
 
 use crate::text;
 
-/// Tin dài hơn mức này (ước lượng token) bị trả lại.
+/// Reject messages above this estimated token limit.
 pub const MAX_MESSAGE_TOKENS: usize = 1500;
-/// Câu trả lời cuối của lượt được Strix tự đăng, dài hơn mức này thì cắt. Phải nhỏ hơn
-/// [`CONTEXT_BUDGET_TOKENS`], nếu không agent khác không bao giờ nhận được tin đó.
+/// Strix posts the turn's final reply and truncates it at this limit. Keep it below
+/// [`CONTEXT_BUDGET_TOKENS`] so another agent can receive the message.
 pub const MAX_REPLY_TOKENS: usize = 6000;
-/// `roles.template_id` của vai Master: đầu mối nói chuyện với người dùng, mỗi phòng một người.
+/// `roles.template_id` of the Master role: the user-talking tip, one person per room.
 pub const MASTER_TEMPLATE: &str = "master";
-/// Mở đầu dòng sự kiện giao việc đã duyệt.
+/// Open the first round of the handover event.
 const HANDOFF_EVENT_PREFIX: &str = "Giao việc cho @";
-/// Trần token cho phần tin khi mở phiên mới.
+/// Nudge the messages section at the opening of the new session.
 pub const CONTEXT_BUDGET_TOKENS: usize = 32_000;
-/// Lượt nối phiên đã có bối cảnh, chỉ cần phần tin mới.
+/// The sequence has context, just a new piece of messages.
 const RESUMED_CONTEXT_BUDGET_TOKENS: usize = 8_000;
-/// Phiên mới nhận lại cả tin của chính mình: trần token mỗi tin, và tổng không quá một phần tư
-/// [`CONTEXT_BUDGET_TOKENS`] để còn chỗ cho tin của người khác.
+/// The new version gets its own messages: naked tokens for each messages story, and the total is no more than a quarter.
+/// [`CONTEXT_BUDGET_TOKENS`] to leave room for other people's information.
 const OWN_MESSAGE_TOKENS: usize = 2_000;
 const OWN_BUDGET_TOKENS: usize = CONTEXT_BUDGET_TOKENS / 4;
-/// Trần token trích câu trả lời cuối của một việc phụ thuộc, và của mọi việc phụ thuộc cộng lại.
+/// The token describes the final answer of a dependence, and of everything dependent combined.
 const DEP_REPLY_TOKENS: usize = 2000;
 const DEP_TOTAL_TOKENS: usize = 8000;
-/// Số tin tối đa mỗi trang liệt kê của `hub_history`, và số ký tự mỗi dòng.
+/// Maximum number of messages per listing page of `hub_history`, and number of characters per line.
 const HISTORY_PAGE: usize = 20;
 const HISTORY_LINE_CHARS: usize = 160;
-/// Yêu cầu quyền (mọi trạng thái) cũ hơn chừng này thì xoá. Quy tắc tạo từ yêu cầu vẫn giữ.
+/// An earlier claim is deleted. The rule of thumb is still valid.
 pub const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
-/// Dòng inbox đã giao cũ hơn chừng này thì xoá: chỉ là sổ giao tin, tin vẫn còn trong `messages`.
+/// The older inbox line is deleted: only the message book, the message is still in `messages`.
 pub const DELIVERED_INBOX_RETENTION_SECS: i64 = 14 * 86_400;
 pub struct Hub {
     db: Mutex<Connection>,
     wakers: Mutex<HashMap<i64, Arc<Notify>>>,
     pub base_url: String,
-    /// Dấu vân tay và số phiên bản canvas của từng phòng (chỉ giữ trong bộ nhớ).
+    /// Fingerprints and canvas version numbers of each room (kept in memory only).
     pub(crate) canvas: Mutex<HashMap<i64, (u64, i64)>>,
-    /// Phòng cần kiểm tra git và PR ngay ở vòng tới.
+    /// Room needs to run git and PR right next round.
     pub(crate) git_kicked: Mutex<std::collections::HashSet<i64>>,
     pub(crate) git_kick: Notify,
-    /// Lượt agent đang chạy, để dừng khi agent bị xoá khỏi phòng.
+    /// The agent is on the run, to stop when the agent is removed from the room.
     pub(crate) agent_runs: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
-    /// Agent vừa được người dùng mở lại: vòng agent bỏ thời gian chờ thử lại của nó.
+    /// The agent has just been reopened by the user: the agent loop has given up its waiting time.
     pub(crate) wake_now: Mutex<std::collections::HashSet<i64>>,
-    /// Lần người dùng mở lại (Resume, Restart) gần nhất của từng agent: lượt bắt đầu trước
-    /// mốc này mà hỏng thì không ghi lỗi, không lùi lượt sau.
+    /// The most recent user resumption (resume, restart) of each agent: first start turn
+    /// If this mark breaks, it won't fail, it won't turn back.
     pub(crate) resumed_at: Mutex<HashMap<i64, std::time::Instant>>,
-    /// Lần Claude Code đang chờ người dùng quyết định một thẻ quyền giữa lượt (xem
+    /// The time Claude Code is waiting for the user to decide on a permission card in the middle of the turn (see
     /// `permissions/prompt_waits.rs`).
     pub(crate) prompt_waits: crate::permissions::PromptWaits,
-    /// Đường dẫn file phiên Codex vừa đọc của từng agent.
+    /// The codex file trail was read by each agent.
     pub(crate) codex_rollouts: Mutex<HashMap<i64, PathBuf>>,
-    /// Thẻ quyền đã được duyệt thẳng cho lượt đang chờ: sau lượt không cần tin gọi lại.
+    /// The license card has been browsed directly for the waiting turn: after the turn there is no need to call back.
     pub(crate) answered_in_turn: Mutex<std::collections::HashSet<i64>>,
-    /// Canh RAM trống: thiếu thì không mở lượt mới (xem `memguard.rs`).
+    /// Free RAM: no new turn is opened if it is missing (see `memguard.rs`).
     pub(crate) memory: Mutex<crate::memguard::MemoryGuard>,
-    /// Việc đang làm của các lượt đang chạy (xem `activity.rs`), không ghi DB.
+    /// The current performance of the turns running (see `activity.rs`), does not record DB.
     pub(crate) activity: Mutex<HashMap<i64, crate::activity::TurnActivity>>,
-    /// Thông tin đầu lượt của các lượt agent Strix mở đang chạy (`member_id` → `TurnStart`).
+    /// Initial information of the open Strix agent turns is running (`member_id` → `TurnStart`).
     pub(crate) active_turns: Mutex<HashMap<i64, TurnStart>>,
-    /// Việc vừa được `hub_task_update` cập nhật trong lượt đang chạy (`member_id` → `task_id`).
+    /// `hub_task_update` is updated in the running order (`member_id` → `task_id`).
     pub(crate) task_updated_in_turn: Mutex<HashMap<i64, i64>>,
-    /// Giữ từ lúc ghi (hoặc nhận) file đính kèm tới khi có bản ghi trong DB, và trong lúc xoá:
-    /// không xoá nhầm file đang được tải lên hay `hub_attach`. Lấy trước khoá DB.
+    /// Keep from recording (or receiving) the attachment file until the recording is in the DB, and during deletion:
+    /// Do not delete the uploaded file or `hub_attach`.
     pub(crate) files: Mutex<()>,
 }
 
@@ -94,7 +94,7 @@ pub struct Member {
     pub status: String,
     pub flow: String,
     pub is_master: bool,
-    /// Cần nhận đủ gói bối cảnh ở lượt đọc tới (cột `summary_seen_version` = -1).
+    /// You need to get the full context packet at the next reading (column `summary_seen_version` = -1).
     needs_full: bool,
 }
 
@@ -155,12 +155,12 @@ pub struct RoomInfo {
     pub mode: String,
     pub flow: String,
     pub project: Option<String>,
-    /// Số của dự án (để lấy quy tắc cấp quyền theo dự án); None nếu phòng chưa có thư mục.
+    /// Project number (to get the project permission rule); None if the room does not have a directory yet.
     pub project_id: Option<i64>,
     pub folder: Option<String>,
-    /// Số yêu cầu cấp quyền của agent đang chờ người dùng duyệt.
+    /// The agent's authorization number is waiting for the user's approval.
     pub pending_permissions: i64,
-    /// Người dùng đã ghim phòng lên đầu menu trái.
+    /// The user has the room in the top left of the menu.
     pub pinned: bool,
 }
 
@@ -186,21 +186,21 @@ pub struct MemberView {
     pub role: Option<String>,
     pub status: String,
     pub observer: bool,
-    /// Strix tự mở và chạy agent này.
+    /// The Strix will open and run this agent on its own.
     pub launched: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// Agent Strix mở: lượt gần nhất hỏng vì lỗi này (đang ngủ chờ thử lại); `None` = bình thường.
+    /// Agent Strix opens: the last lap is broken due to this error (sleep awaiting rehearsal); `None` = normal.
     pub wake_error: Option<String>,
-    /// Người duy nhất được ghi file của phòng.
+    /// The only one who recorded the room.
     pub writer: bool,
-    /// Phiên cửa sổ đã ngừng nghe vì lâu không có việc: đang ngủ, tin được giữ.
+    /// The window has stopped listening because there's been no work for a long time: sleeping, trusted.
     pub asleep: bool,
-    /// Đang giữ vai Master.
+    /// Playing the Master.
     pub master: bool,
-    /// Nhãn được gắn cho thành viên (trong phòng dùng nhãn).
+    /// The tag is attached to the member (in the labeling room).
     pub labels: Vec<MemberLabelView>,
-    /// Việc đang làm trong lượt; chỉ có khi agent Strix mở đang `working`.
+    /// Work is in progress; only when agent Strix is open is `working`.
     pub activity: Option<crate::activity::Activity>,
 }
 
@@ -255,7 +255,7 @@ impl Hub {
         }
     }
 
-    // ---------------------------------------------------------------- phòng
+    // ---------------------------------------------------------------- Rooms
 
     pub fn create_room(
         &self,
@@ -324,8 +324,8 @@ impl Hub {
         })
     }
 
-    /// Các phòng đang mở: phòng ghim trước, rồi theo hoạt động mới nhất
-    /// (tin cuối trong phòng, hoặc lần người dùng tạo/nhắn).
+    /// The rooms are open: first the drill room, then the latest activity.
+    /// (the last message in the room, or the user's creation/response).
     pub fn list_rooms(&self) -> Result<Vec<RoomInfo>> {
         let codes: Vec<String> = {
             let conn = self.conn();
@@ -341,7 +341,7 @@ impl Hub {
         codes.iter().map(|c| self.room_info(c)).collect()
     }
 
-    /// Ghim hoặc bỏ ghim phòng. Chỉ người dùng làm (API), agent không có công cụ này.
+    /// It's the user-only API, the agent doesn't have this tool.
     pub fn set_pinned(&self, code: &str, pinned: bool) -> Result<()> {
         let n = self.conn().execute(
             "UPDATE rooms SET pinned = ?2 WHERE code = ?1 AND status = 'open'",
@@ -832,7 +832,7 @@ impl Hub {
             }
             out
         };
-        // Theo lượt còn chạy, không theo `status`: agent có thể tự báo done/waiting giữa lượt.
+        // On the run, not on the `status`: the agent can self-declare done/waiting in between turns.
         for m in rows.iter_mut() {
             m.activity = self.activity_view(m.id);
         }
@@ -866,11 +866,11 @@ impl Hub {
         Ok(rows)
     }
 
-    // ------------------------------------------------------------ thành viên
+    // ------------------------------------------------------------ the membership
 
-    /// Chỉ dùng cho test: thêm thành viên vào phòng như agent vừa vào (không do Strix mở,
-    /// `wake_mode = 'resume'` nên vòng agent không bao giờ mở lượt cho nó).
-    /// Trả về (id, member_key).
+    /// Just for testing: adding members to the room as the new agent (not open by the Strix,
+    /// `wake_mode = 'resume'` so the agent circle never opens its turn.
+    /// Get back to the (id, member_key).
     #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
     pub fn add_test_member(
@@ -941,7 +941,7 @@ impl Hub {
         self.touch(key)
     }
 
-    /// Ghi nhận một lần agent gọi Hub (cập nhật `last_seen_at`).
+    /// Recognize an agent calling the Hub (update) `last_seen_at`).
     fn touch(&self, key: &str) -> Result<Member> {
         let conn = self.conn();
         let m = find_member(&conn, key)?.ok_or_else(|| {
@@ -954,7 +954,7 @@ impl Hub {
         Ok(m)
     }
 
-    /// Người dùng gán vai (hoặc Chỉ quan sát khi `role` = None).
+    /// The user assigns a role (or Only Observe when `role` = None).
     pub fn assign_role(&self, member_id: i64, role: Option<&str>) -> Result<()> {
         let conn = self.conn();
         let m = member_by_id(&conn, member_id)?;
@@ -964,7 +964,7 @@ impl Hub {
         match role {
             None => {
                 conn.execute("UPDATE members SET role_id=NULL, observer=1, status='waiting', summary_seen_version=-1 WHERE id=?1", [member_id])?;
-                // Người chỉ quan sát không ghi file: bỏ chọn người ghi nếu là họ.
+                // The observer just doesn't record the file: drop the writer if it's them.
                 clear_writer(&conn, m.room_id, member_id)?;
                 insert_event(&conn, m.room_id, &format!("{} chỉ quan sát.", m.label))?;
             }
@@ -994,8 +994,8 @@ impl Hub {
         Ok(())
     }
 
-    /// Chọn người duy nhất được ghi file của phòng; `None` = ai cũng được ghi. Agent Strix
-    /// mở khác bị chặn sửa file ngoài `.strix/` từ lượt sau; agent nối từ cửa sổ chỉ được báo.
+    /// Select the only person recorded in the room; `None` = everyone recorded.
+    /// another open is blocked from correcting the file other than `.strix/` from the next turn; the link agent from the window is only notified.
     pub fn set_writer(&self, code: &str, member_id: Option<i64>) -> Result<()> {
         let conn = self.conn();
         let (rid, flow): (i64, String) = conn
@@ -1030,7 +1030,7 @@ impl Hub {
             params![rid, member_id],
         )?;
         insert_event(&conn, rid, &text)?;
-        // Mọi người cần biết luật mới ở lượt sau: gửi lại phần đầu gói bối cảnh.
+        // Everyone needs to know the new rule next: send back the first part of the context pack.
         conn.execute(
             "UPDATE members SET summary_seen_version = -1 WHERE room_id = ?1 AND status != 'removed'",
             [rid],
@@ -1038,7 +1038,7 @@ impl Hub {
         Ok(())
     }
 
-    // -------------------------------------------------------------- tin nhắn
+    // This is a message.
 
     pub fn post_user(&self, code: &str, body: &str) -> Result<i64> {
         let (id, woken) = {
@@ -1111,7 +1111,7 @@ impl Hub {
         }
         let (id, woken) = {
             let conn = self.conn();
-            // Một transaction cho tin, liên kết plan và hộp thư: lỗi giữa chừng thì không còn gì.
+            // A transaction for messages, linking plans and mailboxes: error in the middle is no more.
             let tx = conn.unchecked_transaction()?;
             check_turn_limit(&tx, &m)?;
             let out = self.post_member_message(&tx, &m, body, reply_to)?;
@@ -1131,7 +1131,7 @@ impl Hub {
         })
     }
 
-    /// Lấy ngay tin chưa đọc, kèm phần bối cảnh đã đổi.
+    /// Take the unreadable messages immediately, with a change of context.
     pub fn read(&self, key: &str) -> Result<String> {
         let m = self.member(key)?;
         let conn = self.conn();
@@ -1227,8 +1227,8 @@ impl Hub {
         Ok("ok".into())
     }
 
-    /// `hub_history`: đọc lại tin của phòng, không đổi mốc đã đọc, hộp thư hay đánh thức ai.
-    /// Có `message_id` thì trả nguyên văn tin đó; có `after_id` thì liệt kê một trang tin.
+    /// `hub_history`: Re-read the room messages, no change in the score, the inbox or whoever woke up.
+    /// If `message_id` is the original text of the messages; if `after_id` is the listing of a messages page.
     pub fn history(
         &self,
         key: &str,
@@ -1247,14 +1247,14 @@ impl Hub {
             ),
         };
         let conn = self.conn();
-        // Kiểm lại dưới cùng khoá với lúc đọc: thành viên có thể vừa bị xoá khỏi phòng.
+        // Check the bottom key as you read: the member may have just been removed from the room.
         if find_member(&conn, key)?.is_none() {
             bail!("member_key không đúng hoặc thành viên đã rời phòng.");
         }
         let mut msgs = load_messages(&conn, m.room_id, after, through, None, limit)?;
         localize_attachments(&mut msgs, &work_folders(&conn, m.id)?);
         if message_id.is_some() {
-            // Tin phòng khác và ID không tồn tại trả cùng một câu.
+            // Other messages and non-existent IDs answer the same question.
             return msgs
                 .first()
                 .map(text::format_message)
@@ -1316,9 +1316,9 @@ impl Hub {
 
         let folders = work_folders(&conn, m.id)?;
         let mut files: HashMap<i64, Vec<String>> = HashMap::new();
-        // Mới nhất trước, để tin khớp theo tên file lấy bản gần đây khi vượt `limit`.
+        // Most recently, to match the file name take the most recent copy when you cross `limit`.
         let mut by_name: Vec<i64> = vec![];
-        // `đ` không phải d có dấu nên phải tự quy về d.
+        // Normalize `đ` to `d` explicitly because it is a distinct letter.
         let fold = |s: &str| s.to_lowercase().replace('đ', "d");
         let words: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric())
@@ -1340,7 +1340,7 @@ impl Hub {
             }
             files.entry(id).or_default().push(path);
         }
-        // Tin chỉ có file không có chữ cho FTS: tìm thêm theo tên file.
+        // The messages is that there's only one file that doesn't have a word for FTS: find more by file name.
         for id in by_name {
             if hits.len() as i64 >= limit {
                 break;
@@ -1512,8 +1512,8 @@ pub(crate) struct RoomMember {
     pub(crate) master: bool,
 }
 
-/// Chặn người thứ hai nhận vai Master trong phòng. `member_id`: người đang được gán vai (giữ
-/// lại vai của chính mình thì được). Thay phiên không đi qua đây vì vai được chuyển, không nhân đôi.
+/// Allow only one Master per room. The current Master may keep the role when their `member_id` is supplied.
+/// Turn handoff bypasses this check because it transfers the role to a different member.
 pub(crate) fn check_single_master(
     conn: &Connection,
     room_id: i64,
@@ -1568,15 +1568,15 @@ pub(crate) fn room_members(conn: &Connection, room_id: i64) -> Result<Vec<RoomMe
     Ok(rows)
 }
 
-/// Ghi tin và định tuyến. Trả về id tin và danh sách thành viên cần đánh thức.
+/// Report and route, return the messages IDs and the list of members who need to wake up.
 ///
-/// - Tin của người dùng không gọi tên ai: đánh thức Master; phòng chưa có Master thì đánh thức
-///   mọi thành viên có vai.
-/// - Có `@vai`: chỉ đánh thức người giữ vai đó.
-/// - Tin của agent: chỉ đánh thức người được gọi tên hoặc tác giả tin được trả lời.
-/// - Người khác vẫn có dòng inbox (wake = 0) và đọc tin ở lượt sau.
+/// - The user's message is anonymous: wake up the Master; the room without the Master is awake.
+///   Every member has a role.
+/// - There's `@vai`: just wake up the guy who's holding the role.
+/// - Agent's messages: Only wake up the person named or the author of the messages.
+/// - Others still have an inbox (wake = 0) and read the messages on the next turn.
 ///
-/// Câu trả lời cuối Strix tự đăng có luật riêng: xem [`Hub::post_turn_reply`].
+/// Strix's final answer has its own rules: see [`Hub::post_turn_reply`].
 pub(crate) fn post_inner(
     conn: &Connection,
     room_id: i64,
@@ -1638,8 +1638,8 @@ pub(crate) fn mentioned(mentions: &[String], rm: &RoomMember) -> bool {
         .is_some_and(|r| mentions.iter().any(|m| text::same_name(m, r)))
 }
 
-/// Kiểm tra tin có mở đầu bằng từ khoá trạng thái (`ASK`, `BLOCKED`...) theo sau bởi
-/// khoảng trắng, `:`, dấu gạch ngang hoặc hết chuỗi (chấp nhận bọc `**...**`).
+/// The information check begins with the state key (`ASK`, `BLOCKED`...) followed by
+/// white space, `:`, horizontal or end-chain tiles (accept wrapping of `**...**`).
 pub(crate) fn starts_with_keyword(body: &str, kw: &str) -> bool {
     let s = body.trim_start();
     let rest = if let Some(inner) = s.strip_prefix("**") {
@@ -1870,7 +1870,7 @@ impl Hub {
         let mut task_id = if ctx.is_plan_report_only {
             None
         } else {
-            // Việc vừa đánh `done` trong lượt này: câu trả lời vẫn là kết quả của việc đó.
+            // Just hitting `done` in this turn: the answer is still the result.
             crate::tasks::pending_result_for_member(conn, m.id)?
                 .or(active_task)
                 .or(ctx.inherited_task_id)
@@ -1895,8 +1895,8 @@ impl Hub {
         })
     }
 
-    /// Ghi tin chat của agent đã qua kiểm tra quyền gửi: tin, liên kết plan và hộp thư. Chỉ
-    /// ghi; caller bọc cả lời gọi trong một transaction rồi mới đánh thức người trong `woken`.
+    /// Write the authorized agent message, plan link, and inbox rows. Only
+    /// The caller wrapped the call in a transaction and woke the person in `woken`.
     pub(crate) fn post_member_message(
         &self,
         conn: &Connection,
@@ -1926,9 +1926,9 @@ impl Hub {
     }
 }
 
-/// Phần ghi chung của tin chat agent: chèn tin, gắn các plan chưa có tin vào nó, rồi bỏ vào
-/// hộp thư mọi người khác (`wants` chọn ai được đánh thức). Không tự mở transaction: caller
-/// bọc để lỗi ở bước nào cũng hoàn tác cả ba.
+/// Insert the agent's message, link plans that still need a message, and create inbox entries
+/// for the other members. `wants` determines which members to wake.
+/// Callers provide the transaction so a failure at any step rolls back all three writes.
 fn write_routed_message(
     conn: &Connection,
     m: &Member,
@@ -1998,8 +1998,8 @@ pub(crate) fn insert_message(
     Ok(conn.last_insert_rowid())
 }
 
-/// Bỏ tin vào hộp thư của mọi người trong phòng trừ người gửi; `wake` quyết định ai được đánh
-/// thức (người chỉ quan sát và người chưa có vai thì không bao giờ). Trả về người cần đánh thức.
+/// Insert the message into each room member's inbox except the sender's. `wake` decides who is
+/// The one who is watching and the one who has no role is never.
 pub(crate) fn deliver(
     conn: &Connection,
     room_id: i64,
@@ -2024,7 +2024,7 @@ pub(crate) fn deliver(
     Ok(woken)
 }
 
-/// Ghi tin mà không đánh thức ai (đề xuất giao việc chờ duyệt).
+/// Report without waking anyone.
 fn post_inner_silent(
     conn: &Connection,
     room_id: i64,
@@ -2070,7 +2070,7 @@ fn approve_handoff(conn: &Connection, id: i64) -> Result<Vec<i64>> {
     Ok(woken)
 }
 
-/// Tin của phòng có `after < id <= through`, tăng dần; `limit` âm là không giới hạn.
+/// messages of the room has `after < id <= through`, increasing gradually; `limit` sound is unlimited.
 fn load_messages(
     conn: &Connection,
     room_id: i64,
@@ -2138,7 +2138,7 @@ fn load_messages(
     Ok(rows)
 }
 
-/// Thư mục làm việc của thành viên và thư mục dự án của phòng, nếu biết cả hai.
+/// Member's work directory and the room's project directory, if you know both.
 fn work_folders(conn: &Connection, member_id: i64) -> Result<Option<(PathBuf, PathBuf)>> {
     Ok(conn
         .query_row(
@@ -2150,8 +2150,8 @@ fn work_folders(conn: &Connection, member_id: i64) -> Result<Option<(PathBuf, Pa
         .optional()?)
 }
 
-/// Agent làm ở thư mục khác (worktree) không có file chỉ nằm trong dự án (`.strix/files/`
-/// bị gitignore): đưa đường dẫn đầy đủ thay cho đường dẫn tương đối không mở được.
+/// Agent working on another folder (worktree) that doesn't have files just in the project (`.strix/files/`)
+/// by gitignore): giving the full path instead of the relatively unopened path.
 fn local_path(folders: &Option<(PathBuf, PathBuf)>, rel: &str) -> String {
     if let Some((mine, project)) = folders {
         let full = project.join(rel);
@@ -2162,33 +2162,33 @@ fn local_path(folders: &Option<(PathBuf, PathBuf)>, rel: &str) -> String {
     rel.to_string()
 }
 
-/// Đổi đường dẫn đính kèm của các tin cho người đọc (xem [`local_path`]).
+/// Change the attached messages tracking to the reader (see [`local_path`]).
 fn localize_attachments(msgs: &mut [MessageView], folders: &Option<(PathBuf, PathBuf)>) {
     for a in msgs.iter_mut().flat_map(|msg| &mut msg.attachments) {
         a.path = local_path(folders, &a.path);
     }
 }
 
-/// Cắt nội dung tin `id` còn tối đa khoảng `max_tokens`, kèm cách đọc đủ.
+/// Cut the `id` messages content to a maximum of about `max_tokens`, with enough reading.
 fn clip_message(s: &str, max_tokens: usize, id: i64) -> String {
     if text::estimate_tokens(s) <= max_tokens {
         return s.to_string();
     }
     let hint = format!("… (đã cắt; đọc đủ bằng hub_history message_id={id})");
-    // `estimate_tokens` tính 3 ký tự một token.
+    // `estimate_tokens` counts three characters a token.
     let keep = (max_tokens * 3).saturating_sub(hint.chars().count());
     s.chars().take(keep).collect::<String>() + &hint
 }
 
-/// `note` chỉ là bản cắt ngắn của `reply` (xem cách `tasks` tự điền note từ câu trả lời cuối).
+/// `note` is simply a shortened version of `reply` (see how `tasks` self-filled notes from the final answer).
 fn is_cut_of(note: &str, reply: &str) -> bool {
     let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let note = flat(note);
     flat(reply).starts_with(note.trim_end_matches('…').trim_end())
 }
 
-/// `member_id` thôi làm người ghi file (chuyển sang quan sát): bỏ chọn người
-/// ghi, báo trong phòng và gửi lại phần đầu gói bối cảnh cho mọi người như `set_writer`.
+/// `member_id` stopped being the writer.
+/// Record, report in the room and send back the first part of the background pack to people like `set_writer`.
 fn clear_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<()> {
     let n = conn.execute(
         "UPDATE rooms SET writer_member_id=NULL WHERE id=?1 AND writer_member_id=?2",
@@ -2208,10 +2208,10 @@ fn clear_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Dựng gói bối cảnh cho thành viên rồi đánh dấu đã đọc.
+/// Pack the context for the member and mark it as read.
 ///
-/// Thành viên cần đủ gói (vừa vào, vào lại hoặc vừa đổi vai) nhận thông tin phòng và
-/// hướng dẫn vai; ngoài ra chỉ nhận tin mới.
+/// Members need sufficient packages (just in, just in or just changing roles) to receive room information and
+/// The role instruction; just receiving messages.
 #[allow(clippy::type_complexity)]
 fn briefing(conn: &Connection, m: &Member) -> Result<String> {
     let full = m.needs_full;
@@ -2389,8 +2389,8 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
         }
     }
 
-    // Tin mới sau lần đọc trước; giữ trong ngân sách, mới nhất trước. Chưa có mốc đọc (vừa vào
-    // hoặc vừa mở phiên mới) thì phiên không nhớ gì, nên đưa cả tin của chính mình.
+    // new messages after the first reading; keep in the budget, the latest first. If there is no reading
+    // mark (just entering or opening a new session) the session does not remember anything, so bring your own messages.
     let budget = if m.read_upto.is_none() {
         CONTEXT_BUDGET_TOKENS
     } else {
@@ -2412,8 +2412,8 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
             .query_map(params![m.room_id, m.id], |r| r.get(0))?
             .collect::<Result<_, _>>()?,
     };
-    // Chỉ giữ thông báo quyền gửi đích danh cho agent này, kể cả khi lượt trước đã chốt
-    // hộp thư nhưng agent chưa gọi hub_read.
+    // Just keep the identification notice for this agent, even if the
+    // previous turn locked the inbox but the agent hasn't called hub_read.
     let called: HashSet<i64> = conn
         .prepare(
             "SELECT message_id FROM inbox WHERE member_id = ?1 AND wake = 1 AND message_id > ?2",
@@ -2431,7 +2431,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
     let mut used = 0usize;
     let mut own_used = 0usize;
     let mut dropped: Vec<i64> = vec![];
-    // Tin hiện đủ trong gói này: phần phụ thuộc bên dưới không lặp lại nội dung.
+    // Enough information in this package: the dependent section below does not repeat the content.
     let mut shown_whole: HashSet<i64> = HashSet::new();
     for msg in msgs.iter().rev() {
         let mine = own.contains(&msg.id);
@@ -2465,7 +2465,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
     } else if !full && dropped.is_empty() {
         out.push_str("Không có tin mới.\n");
     }
-    // `dropped` xếp từ mới đến cũ.
+    // `dropped` ranks from new to old.
     if let (Some(&max), Some(&min)) = (dropped.first(), dropped.last()) {
         out.push_str(&format!(
             "({} tin bị lược vì quá ngân sách, nằm trong khoảng #{min}–#{max}; liệt kê bằng hub_history after_id={} through_id={max}, đọc đủ một tin bằng hub_history message_id=N.)\n",
@@ -2506,8 +2506,8 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                     "SELECT a.path FROM attachments a JOIN messages msg ON msg.id = a.message_id
                      WHERE msg.task_id = ?1 ORDER BY a.id ASC",
                 )?;
-                // Chỉ trích tin đã lưu là kết quả; không có (bấm Mark done, lượt lỗi) thì chỉ
-                // chuyển ghi chú, để tin báo tiến độ không bị hiểu là kết quả.
+                // Criticism of stored messages is a result; no (click Mark done, error turn) is
+                // merely a transfer of notes, so that messages of ununderstood progress is a result.
                 let mut reply_stmt = conn.prepare(
                     "SELECT msg.id, msg.body FROM tasks t JOIN messages msg ON msg.id = t.result_msg_id
                      WHERE t.id = ?1 AND t.status = 'done' AND msg.member_id = t.member_id",
@@ -2518,7 +2518,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                         .query_row([dep_id], |r| Ok((r.get(0)?, r.get(1)?)))
                         .optional()?;
                     let mut line = format!("- Phụ thuộc #{dep_id} ({dep_label}): {dep_title}");
-                    // Dòng kết quả, và gói này có mang nội dung kết quả hay chỉ có số tin.
+                    // The result line, and this package has either the result content or just the information.
                     let mut result_line = String::new();
                     let mut has_content = false;
                     if let Some((msg_id, body)) = &reply {
@@ -2537,7 +2537,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
                             }
                         }
                     }
-                    // Ghi chú chỉ lặp lại đầu câu trả lời thì bỏ, trừ khi nội dung bị lược.
+                    // Remove notes that repeat only the beginning of the answer, unless the contents are abbreviated.
                     if let Some(note) = dep_note
                         .as_deref()
                         .map(str::trim)
@@ -2583,16 +2583,16 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
     Ok(out.trim_end().to_string())
 }
 
-// ------------------------------------------------ câu trả lời cuối của lượt
+// ---------------------------------------------------- the last answer of the turn
 
-/// Mốc lúc bắt đầu một lượt agent Strix mở.
+/// The start of an open turn for Agent Strix.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TurnStart {
-    /// Tin mới nhất trong hộp thư của agent: sau lượt, tin tới mốc này coi như đã giao.
+    /// The latest messages in the agent's inbox: after the turn, this landmark is considered to be delivered.
     pub(crate) inbox_mark: i64,
-    /// Id tin mới nhất của Hub: tin agent tự gửi trong lượt nằm sau mốc này.
+    /// Hub's latest messages ID: the messages agent sent himself in the turn after this landmark.
     message_mark: i64,
-    /// Tin đánh thức đang chờ, tức lý do mở lượt.
+    /// The wake-up call is waiting, which is why it's opening.
     wakes: Vec<i64>,
     pub(crate) plan_mark: i64,
     pub(crate) woken_by_user: bool,
@@ -2664,14 +2664,14 @@ impl Hub {
         })
     }
 
-    /// Đăng câu trả lời cuối của một lượt thành công thành tin chat của agent. Không đăng khi
-    /// rỗng, agent đã rời phòng, chỉ quan sát hoặc chưa có vai. Nếu trùng tin agent đã
-    /// `hub_post` trong cùng lượt thì trả về ID của tin đó.
+    /// Post the last answer of a successful turn into the agent's chat messages.
+    /// The agent left the room, either observing or not.
+    /// `hub_post` in the same turn returns the ID of the messages.
     ///
-    /// Đánh thức người được `@`, không theo luật trả lời tin. Người gửi không phải Master và
-    /// lượt này có tin đánh thức của agent hoặc giao việc thì đánh thức thêm Master, để nó
-    /// tổng hợp cho người dùng. Chạm giới hạn tin mỗi giờ thì vẫn đăng nhưng không đánh thức
-    /// ai, nên hai agent gọi qua lại sẽ tự dừng; một dòng sự kiện báo ai đã không được gọi.
+    /// Wake up the person who was `@`, not according to the law to respond to the message.
+    /// This turn, if the agent is alerted or assigned, wake up the Master, so it's
+    /// The hourly messages limit is still posted, but it's not up.
+    /// who, so the two agents calling back will stop themselves; a chain of events telling who hasn't been called.
     pub(crate) fn post_turn_reply(
         &self,
         member_id: i64,
@@ -2704,7 +2704,7 @@ impl Hub {
                 return Ok(Some(id));
             }
             let body = cap_reply(reply);
-            // Một transaction cho tin, liên kết plan, hộp thư và dòng báo bị chặn.
+            // Use one transaction for the message, the plan link, inbox entries, and the notice for blocked recipients.
             let tx = conn.unchecked_transaction()?;
             let members = room_members(&tx, m.room_id)?;
             let routing = self.resolve_turn_routing(&tx, &m, &body, Some(start), &members)?;
@@ -2737,8 +2737,8 @@ impl Hub {
     }
 }
 
-/// Báo trong phòng những ai câu trả lời bị chặn đã không đánh thức được, để người dùng biết
-/// việc đang đứng lại.
+/// Notify the room which agents a blocked reply could not wake, so the user can see
+/// where work has stalled.
 fn note_muted_calls(
     conn: &Connection,
     sender: &Member,
@@ -2763,9 +2763,9 @@ fn note_muted_calls(
     Ok(())
 }
 
-/// Lượt có tin đánh thức không phải của người dùng: tin của agent, hoặc giao việc đã duyệt.
-/// Tính cả tin tới giữa lượt mà agent đã đọc. Lượt chỉ do dòng của Hub mở lại (cấp quyền sau
-/// lượt, Resume) thì theo người đã gọi gần nhất trước đó.
+/// Leaked with non-user alert: agent's message, or commissioned assignment.
+/// It's the message that comes in the middle of the turn that the agent has read.
+/// Turn, resume) is following the last caller.
 fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStart) -> Result<bool> {
     let mut ids = start.wakes.clone();
     let mid_turn: Vec<i64> = conn
@@ -2775,7 +2775,7 @@ fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStart) -> Resul
         .query_map(params![member_id, start.inbox_mark], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     ids.extend(mid_turn);
-    // 1: agent hoặc giao việc gọi; 0: người dùng gọi; NULL: dòng khác của Hub.
+    // 1: agent or call assignment; 0: user call; NULL: other line of Hub.
     const CALLER: &str = "CASE WHEN msg.member_id IS NOT NULL OR (msg.kind = 'event' AND instr(msg.body, ?2) = 1) THEN 1
                                WHEN msg.kind = 'chat' THEN 0 END";
     let mut stmt = conn.prepare(&format!(
@@ -2809,25 +2809,25 @@ fn woken_by_agent(conn: &Connection, member_id: i64, start: &TurnStart) -> Resul
     Ok(earlier == Some(true))
 }
 
-/// Cắt câu trả lời quá [`MAX_REPLY_TOKENS`].
+/// Cut off the answer too [`MAX_REPLY_TOKENS`].
 fn cap_reply(reply: &str) -> String {
     const NOTE: &str = "\n\n(Strix đã cắt bớt vì câu trả lời quá dài.)";
     if text::estimate_tokens(reply) <= MAX_REPLY_TOKENS {
         return reply.to_string();
     }
-    // `estimate_tokens` tính 3 ký tự một token.
+    // `estimate_tokens` counts three characters a token.
     let keep = MAX_REPLY_TOKENS * 3 - NOTE.chars().count();
     let mut out: String = reply.chars().take(keep).collect();
     out.push_str(NOTE);
     out
 }
 
-// ---------------------------------------------------------------- kết nối
+// I'm not going to tell you what I'm doing.
 
 impl Hub {
-    /// Dọn dữ liệu cũ theo quyết định lưu trữ: yêu cầu quyền sau 90 ngày, dòng inbox đã giao
-    /// sau 14 ngày. Không đụng nội dung trao đổi (`messages`).
-    /// Trả về (số yêu cầu quyền, số dòng inbox) đã xoá.
+    /// Clean up old data according to the storage decision: request permission after 90 days, the inbox has been delivered
+    /// After 14 days. No contact with the exchange content.`messages`).
+    /// The return (license number, inbox line number) has been deleted.
     pub fn sweep_old_data(&self) -> Result<(usize, usize)> {
         let conn = self.conn();
         let requests = conn.execute(
@@ -2841,7 +2841,7 @@ impl Hub {
         Ok((requests, inbox))
     }
 
-    /// Cho thành viên rời phòng. Biên bản giữ nguyên.
+    /// Get the members out of the room.
     pub fn remove_member(&self, member_id: i64) -> Result<()> {
         let conn = self.conn();
         let m = member_by_id(&conn, member_id)?;
@@ -2919,9 +2919,9 @@ fn remove_inner(conn: &Connection, m: &Member) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// Migration v17: cho mọi thành viên cửa sổ cũ (`launched_by_hub = 0`) rời phòng, giống
-/// `Hub::remove_member` nhưng gộp theo phòng để Master mới không bao giờ rơi vào một
-/// thành viên cửa sổ khác. Mỗi phòng một giao dịch.
+/// Migration v17: for all former window members (`launched_by_hub = 0`) to leave the room, like
+/// `Hub::remove_member` but join the room so the new master never falls into a
+/// The other window member.
 pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
     let rooms: Vec<i64> = conn
         .prepare(
@@ -2943,7 +2943,7 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
             .iter()
             .map(|&id| member_by_id(&tx, id))
             .collect::<Result<_>>()?;
-        // Đánh dấu removed và bỏ tin chưa giao của cả nhóm trước, rồi mới chọn Master mới.
+        // Mark removed and drop the previous group's undelivered message, then select the new Master.
         for m in &members {
             tx.execute("UPDATE members SET status = 'removed' WHERE id = ?1", [m.id])?;
             tx.execute(
@@ -2994,7 +2994,7 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
                 }
             }
             for m in &members {
-                // Danh sách đánh thức bỏ qua: agent_loop tự đọc hộp thư từ DB.
+                // Watchlist omitted: agent_loop reads the inbox from DB himself.
                 crate::tasks::on_member_removed(&tx, room_id, m.id)?;
             }
         }
@@ -3020,7 +3020,7 @@ mod tests {
         h.member(key).unwrap().id
     }
 
-    /// Vào phòng rồi nhận vai; trả về (member_key, id).
+    /// Go into the room and take the role; come back.member_key, id).
     fn seat(h: &Hub, code: &str, role: &str) -> (String, i64) {
         let key = join(h, code, "claude_code");
         let id = id_of(h, &key);
@@ -3028,7 +3028,7 @@ mod tests {
         (key, id)
     }
 
-    /// Đọc hết hộp thư của mọi người, để chỉ tin gửi sau đó mới đánh thức.
+    /// Read everyone's inbox, only to wake up with the message.
     fn drain(h: &Hub, keys: &[&str]) {
         for k in keys {
             h.read(k).unwrap();
@@ -3049,7 +3049,7 @@ mod tests {
         let code = h.create_room("", "việc", None, "review").unwrap().code;
         let (ck, c) = seat(&h, &code, "Coder");
         let (rk, r) = seat(&h, &code, "Reviewer");
-        // Chưa có Master: như cũ, đánh thức mọi người có vai.
+        // There's no Master: as always, wake up everyone with a role.
         drain(&h, &[&ck, &rk]);
         h.post_user(&code, "chào").unwrap();
         assert_eq!(woken(&h, &[c, r]), [true, true]);
@@ -3058,11 +3058,11 @@ mod tests {
         drain(&h, &[&ck, &rk, &mk]);
         h.post_user(&code, "thêm nút thanh toán").unwrap();
         assert_eq!(woken(&h, &[m, c, r]), [true, false, false]);
-        // Có @ thì như cũ, kể cả khi không gọi Master.
+        // There's an @ as old, even if you don't call Master.
         drain(&h, &[&ck, &rk, &mk]);
         h.post_user(&code, "@Coder làm đi").unwrap();
         assert_eq!(woken(&h, &[m, c, r]), [false, true, false]);
-        // Master rời phòng: lại đánh thức mọi người.
+        // Master leaves the room: wake everyone up again.
         h.remove_member(m).unwrap();
         drain(&h, &[&ck, &rk]);
         h.post_user(&code, "còn ai không").unwrap();
@@ -3083,24 +3083,24 @@ mod tests {
         assert!(h.members(&code).unwrap()[0].master);
         let other = join(&h, &code, "claude_code");
         let other_id = id_of(&h, &other);
-        // Gán vai, kể cả viết thường; mở agent mới.
+        // role pads, including regular writing; open new agents.
         for name in ["Master", "master"] {
             let err = h.assign_role(other_id, Some(name)).unwrap_err().to_string();
             assert!(err.contains("chỉ một Master") && err.contains("Claude Code 1"), "{err}");
         }
         let launch = || h.launch_agent(&code, crate::agents::Provider::Claude, "Master", None, None);
         assert!(launch().unwrap_err().to_string().contains("chỉ một Master"));
-        // Gán lại cho chính người đang giữ thì được; phòng khác có Master riêng.
+        // It's best to return it to the keeper himself; the other room has its own Master.
         h.assign_role(first, Some("Master")).unwrap();
         let second_room = h.create_room("", "khác", None, "review").unwrap().code;
         seat(&h, &second_room, "Master");
 
-        // Master mất kết nối vẫn là Master của phòng.
+        // The disconnected master is still the master of the room.
         h.conn()
             .execute("UPDATE members SET status = 'offline' WHERE id = ?1", [first])
             .unwrap();
         assert!(launch().is_err(), "Master mất kết nối vẫn là Master của phòng");
-        // Đổi vai Master đi chỗ khác thì người khác nhận được.
+        // If the Master goes somewhere else, someone else gets it.
         h.assign_role(first, None).unwrap();
         h.assign_role(other_id, Some("Master")).unwrap();
         assert_eq!(h.members(&code).unwrap().iter().filter(|m| m.master).count(), 1);
@@ -3117,7 +3117,7 @@ mod tests {
         let all = [mk.as_str(), ck.as_str(), rk.as_str()];
         let ids = [m, c, r];
 
-        // Người dùng gọi thẳng Coder: trả lời cho người dùng, không đánh thức ai.
+        // The user calls Coder directly: responds to the user, does not wake anyone.
         drain(&h, &all);
         h.post_user(&code, "@Coder sửa lỗi").unwrap();
         let turn = h.turn_start(c).unwrap();
@@ -3130,28 +3130,28 @@ mod tests {
         );
         assert_eq!(woken(&h, &ids), [false, false, false]);
 
-        // Master giao việc: chỉ vai được @ được đánh thức.
+        // Master assignment: only roles are awakened.
         drain(&h, &all);
         let turn = h.turn_start(m).unwrap();
         h.post_turn_reply(m, &turn, "@Coder thêm test cho phần đó.")
             .unwrap();
         assert_eq!(woken(&h, &ids), [false, true, false]);
 
-        // Coder làm theo tin của agent: báo về thì Master được đánh thức.
+        // Coder follows the agent's message: return and the Master is awakened.
         let turn = h.turn_start(c).unwrap();
         h.read(&ck).unwrap();
         drain(&h, &[&mk, &rk]);
         h.post_turn_reply(c, &turn, "Xong, 3 test.").unwrap();
         assert_eq!(woken(&h, &ids), [true, false, false]);
 
-        // Master tổng hợp: lượt của nó do agent đánh thức, nhưng không gọi ai thì không ai chạy.
+        // Master synthesis: its turn was awakened by the agent, but without calling anyone, no one ran.
         let turn = h.turn_start(m).unwrap();
         h.read(&mk).unwrap();
         drain(&h, &[&ck, &rk]);
         h.post_turn_reply(m, &turn, "Coder đã thêm 3 test.").unwrap();
         assert_eq!(woken(&h, &ids), [false, false, false]);
 
-        // Giao việc đã duyệt cũng tính là không phải người dùng gọi.
+        // The transfer of the approved work is also considered not to be a user call.
         drain(&h, &all);
         h.handoff(&mk, "Reviewer", "xem diff").unwrap();
         let hid = h.handoffs(&code).unwrap().pop().unwrap().id;
@@ -3162,7 +3162,7 @@ mod tests {
         h.post_turn_reply(r, &turn, "Không thấy lỗi.").unwrap();
         assert_eq!(woken(&h, &ids), [true, false, false]);
 
-        // Tin agent tới giữa lượt và đã được đọc cũng tính.
+        // The messages agent came in the middle of the shift and it was read.
         drain(&h, &all);
         h.post_user(&code, "@Coder kiểm lại").unwrap();
         let turn = h.turn_start(c).unwrap();
@@ -3185,16 +3185,16 @@ mod tests {
         h.read(&ck).unwrap();
         h.post_agent(&ck, "DONE đã làm", None).unwrap();
         let before = h.messages(&code, 0).unwrap().len();
-        // Rỗng, hoặc trùng y nguyên tin đã hub_post trong lượt.
+        // Empty, or matched the original hub_post in turn.
         assert!(h.post_turn_reply(c, &turn, " \n ").unwrap().is_none());
         let previous_id = h.messages(&code, 0).unwrap().last().unwrap().id;
         assert_eq!(h.post_turn_reply(c, &turn, "DONE đã làm\n").unwrap(), Some(previous_id));
         assert_eq!(h.messages(&code, 0).unwrap().len(), before);
-        // Tin trùng từ lượt trước thì vẫn đăng.
+        // messages from the first turn is still up.
         let later = h.turn_start(c).unwrap();
         assert!(h.post_turn_reply(c, &later, "DONE đã làm").unwrap().is_some());
 
-        // Dài hơn giới hạn của hub_post vẫn đăng; quá trần thì cắt.
+        // Longer than hub_post's limits remain posted; too bare is cut.
         let long = "x".repeat(MAX_MESSAGE_TOKENS * 3 + 30);
         h.post_turn_reply(c, &turn, &long).unwrap().unwrap();
         assert_eq!(last_body(&h, &code), long);
@@ -3205,7 +3205,7 @@ mod tests {
         assert!(text::estimate_tokens(&body) <= MAX_REPLY_TOKENS);
         assert!(body.ends_with("(Strix đã cắt bớt vì câu trả lời quá dài.)"));
 
-        // Chạm giới hạn tin mỗi giờ: người dùng vẫn thấy, không ai bị đánh thức.
+        // The hourly messages limit: users can still see, no one is awake.
         h.conn()
             .execute("UPDATE rooms SET turn_limit_per_hour = 1", [])
             .unwrap();
@@ -3215,11 +3215,11 @@ mod tests {
         assert_eq!(woken(&h, &[m]), [false]);
         let note = last_body(&h, &code);
         assert!(note.contains("giới hạn") && note.contains("@Master"), "{note}");
-        // Không định gọi ai thì không cần báo.
+        // You don't have to call anyone.
         h.post_turn_reply(m, &turn, "Đang chờ.").unwrap().unwrap();
         assert_eq!(last_body(&h, &code), "Đang chờ.");
 
-        // Chỉ quan sát, chưa có vai, đã rời phòng: không đăng.
+        // Just observing, without a role, leaving the room: no post.
         let turn = h.turn_start(c).unwrap();
         h.assign_role(c, None).unwrap();
         assert!(h.post_turn_reply(c, &turn, "a").unwrap().is_none());
@@ -3234,8 +3234,8 @@ mod tests {
         h.conn().query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    /// Lỗi ghi hộp thư giữa chừng phải hoàn tác cả tin lẫn liên kết plan, ở cả hai kiểu phòng,
-    /// và không để Hub kẹt: bỏ lỗi đi thì gửi lại được, plan được gắn đúng một lần.
+    /// The inbox error between completing both the messages and the linking plan, in both room types,
+    /// And don't let the hub get stuck: remove the error and send it back, the plan is fixed once.
     #[test]
     fn failed_inbox_write_rolls_back_message_and_plan_link() {
         let fail_inbox = |h: &Hub| {
@@ -3246,7 +3246,7 @@ mod tests {
                 .unwrap();
         };
 
-        // Phòng nhãn: Master đang trong lượt có plan chưa gắn tin.
+        // Master's in line for an unattached plan.
         let h = hub();
         let dir = tempfile::tempdir().unwrap();
         let room = h
@@ -3295,7 +3295,7 @@ mod tests {
         assert_eq!(count(&h, "SELECT count(*) FROM plans WHERE message_id IS NULL"), 0);
         assert_eq!(woken(&h, &[claude, agy]), [false, true]);
 
-        // Phòng vai: câu trả lời cuối đi cùng đường ghi.
+        // Back room: the last answer goes along the line.
         let h = hub();
         let code = h.create_room("", "việc", None, "review").unwrap().code;
         let (mk, m) = seat(&h, &code, "Master");
@@ -3310,8 +3310,8 @@ mod tests {
         assert_eq!(woken(&h, &[m, c]), [false, false]);
     }
 
-    /// Chạm giới hạn: tin và hộp thư vẫn được ghi (wake = 0); nếu dòng báo bị chặn không ghi
-    /// được thì cả câu trả lời cũng hoàn tác.
+    /// Boundary touch: messages and inbox still recorded (wake = 0); if the blocked message is not recorded
+    /// Well, then the answer works.
     #[test]
     fn muted_turn_reply_keeps_inbox_rows_and_is_atomic() {
         let h = hub();
@@ -3346,8 +3346,8 @@ mod tests {
         assert!(last_body(&h, &code).contains("giới hạn"));
     }
 
-    /// Trả lời tin của agent khác bằng `reply_to` thì chính agent đó được đánh thức, không
-    /// cần `@`, cả ở phòng vai lẫn phòng nhãn; người khác thì không.
+    /// Answering another agent's message with `reply_to`, that same agent is awakened, no.
+    /// I need `@`, both in the role room and the labeling room; others don't.
     #[test]
     fn post_with_reply_to_wakes_the_author_of_that_message() {
         let h = hub();
@@ -3394,8 +3394,8 @@ mod tests {
         assert_eq!(woken(&h, &[claude, agy]), [false, true]);
     }
 
-    /// Cấp quyền sau lượt hoặc Resume chỉ đánh thức bằng dòng của Hub: câu trả lời vẫn về
-    /// Master nếu việc đó do agent giao, không về nếu người dùng gọi thẳng.
+    /// Subtract right after turn or Resume only by waking up the line of the Hub: the answer remains
+    /// Master, if it's an agent, don't come back if the user calls directly.
     #[test]
     fn turn_restarted_by_hub_event_keeps_its_caller() {
         let h = hub();
@@ -3459,7 +3459,7 @@ mod tests {
         let names = || -> String { order().into_iter().map(|r| r.0).collect() };
         assert_eq!(names(), "cba");
 
-        // Tin mới (kể cả không phải của người dùng) đưa phòng lên đầu.
+        // new messages (including non-user messages) takes the room to the top.
         h.conn()
             .execute(
                 "INSERT INTO messages(room_id, kind, body, created_at)
@@ -3475,7 +3475,7 @@ mod tests {
         h.set_pinned(&b, false).unwrap();
         assert_eq!(names(), "acb");
 
-        // Phòng đã đóng không hiện và không ghim được; mã sai cũng báo lỗi.
+        // The locked room is not available and cannot be drilled; the wrong code is also a bug.
         h.conn()
             .execute("UPDATE rooms SET status = 'closed' WHERE code = ?1", [&c])
             .unwrap();
@@ -3510,11 +3510,11 @@ mod tests {
         assert!(h.has_wake(id_of(&h, &coder)).unwrap());
         assert!(!h.has_wake(id_of(&h, &rev)).unwrap());
 
-        // Reviewer vẫn đọc được tin ở lượt sau
+        // The reviewer still reads the messages in the next turn.
         let r = h.read(&rev).unwrap();
         assert!(r.contains("PLAN 1 PaymentService"), "{r}");
 
-        // Tin của người dùng không gọi tên: cả phòng thức
+        // Users' messages Not Named: The whole room
         h.read(&coder).unwrap();
         h.post_user(&room.code, "Giữ nguyên API cũ").unwrap();
         for k in [&arch, &coder, &rev] {
@@ -3591,7 +3591,7 @@ mod tests {
         let run = tokio_util::sync::CancellationToken::new();
         h.agent_runs.lock().unwrap().insert(lid, run.clone());
 
-        // Agent Strix mở: dừng lượt đang chạy, xoá lỗi, giữ phiên, chạy lại ngay.
+        // Agent Strix is open: stop the run, delete the error, hold the session, run again immediately.
         h.resume_agent(lid).unwrap();
         assert!(run.is_cancelled());
         let (after, err): (Option<String>, Option<String>) = h
@@ -3609,17 +3609,17 @@ mod tests {
             .unwrap();
         assert!(events.contains("tiếp tục phiên cũ"), "{events}");
 
-        // Thành viên không do Strix mở thì không mở lại được.
+        // Members who aren't open by the Strix can't reopen.
         let (wid, _) = h.add_test_member(&room.code, "antigravity", None).unwrap();
         let err = h.resume_agent(wid).unwrap_err().to_string();
         assert!(err.contains("không do Strix khởi chạy"), "{err}");
 
-        // Đã rời phòng thì không mở lại.
+        // When you leave the room, you don't open it.
         h.remove_member(wid).unwrap();
         assert!(h.resume_agent(wid).is_err());
 
-        // Agent chưa có phiên: vẫn mở lại, báo lượt này mở phiên mới, và được đánh thức dù
-        // không còn tin nào chờ.
+        // The agent is not in session: still reopens, this turn
+        // opens another session, and is awakened with no messages.
         let aid = h
             .launch_agent(&room.code, crate::agents::Provider::Antigravity, "Reviewer", None, None)
             .unwrap();
@@ -3702,7 +3702,7 @@ mod tests {
         let ck = member_key_of(&h, claude_id);
         let ak = member_key_of(&h, agy_id);
 
-        // Gói bối cảnh đầu đủ thông tin nhãn, quyền sửa code và nhiệm vụ Master.
+        // Pack up the background with label information, code editing and Master tasks.
         let c_brief = h.read(&ck).unwrap();
         assert!(c_brief.contains("Claude (Master), nhãn: Planning, Code"), "{c_brief}");
         assert!(c_brief.contains("Quyền sửa code: có"), "{c_brief}");
@@ -3712,12 +3712,12 @@ mod tests {
         assert!(a_brief.contains("Quyền sửa code: không"), "{a_brief}");
         assert!(!a_brief.contains("## Nhiệm vụ Master"), "{a_brief}");
 
-        // Không @: chỉ đánh thức Master.
+        // No @: just wake up the Master.
         drain(&h, &[&ck, &ak]);
         h.post_user(&room.code, "Thiết kế màn hình mới").unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
 
-        // @Claude / @claude: chỉ đánh thức Claude.
+        // @Claude / @claude: Just wake up Claude.
         drain(&h, &[&ck, &ak]);
         h.post_user(&room.code, "@claude xem giúp").unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
@@ -3725,17 +3725,17 @@ mod tests {
         h.post_user(&room.code, "@Claude kiểm tra").unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
 
-        // @Antigravity: chỉ đánh thức Antigravity.
+        // @Antigravity: Just wake up the Antigravity.
         drain(&h, &[&ck, &ak]);
         h.post_user(&room.code, "@Antigravity vẽ lại nút").unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [false, true]);
 
-        // @Foo không khớp ai trong phòng dùng nhãn -> coi như không @, đánh thức Master.
+        // @Foo doesn't match anyone in the labeling room -> considers no @, wakes the Master.
         drain(&h, &[&ck, &ak]);
         h.post_user(&room.code, "@Foo làm phần này").unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
 
-        // Agent gửi tin bằng hub_post và post_turn_reply hoạt động bình thường dù role_id = NULL.
+        // The agent sending the message with hub_post and post_turn_reply operating normally even though role_id = NULL.
         drain(&h, &[&ck, &ak]);
         h.post_agent(&ck, "@Antigravity thiết kế giúp", None).unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [false, true]);
@@ -3778,12 +3778,12 @@ mod tests {
         let ak = member_key_of(&h, agy_id);
         drain(&h, &[&ck, &ak]);
 
-        // Đổi Master sang Antigravity.
+        // Switch Master to Antigravity.
         h.set_master(&room.code, agy_id).unwrap();
         let views = h.members(&room.code).unwrap();
         assert!(!views.iter().find(|m| m.id == claude_id).unwrap().master);
         assert!(views.iter().find(|m| m.id == agy_id).unwrap().master);
-        // summary_seen_version được đặt lại -1 cho cả phòng.
+        // summary_seen_version has been reset to -1 for the whole room.
         let needs_full: Vec<bool> = h
             .conn()
             .prepare("SELECT summary_seen_version < 0 FROM members WHERE room_id = ?1 ORDER BY id")
@@ -3794,7 +3794,7 @@ mod tests {
             .unwrap();
         assert_eq!(needs_full, [true, true]);
 
-        // Master rời phòng -> tự động chuyển Master cho Claude còn lại.
+        // Master leaves the room -> automatically transfer Master to the rest of Claude.
         h.read(&ck).unwrap();
         h.remove_member(agy_id).unwrap();
         let left = h.members(&room.code).unwrap();
@@ -3808,7 +3808,7 @@ mod tests {
                 .any(|m| m.body.contains("Claude tự động làm Master."))
         );
 
-        // Thành viên cuối rời phòng -> master_member_id về NULL.
+        // The last member left the room -> master_member_id to NULL.
         h.remove_member(claude_id).unwrap();
         let master_col: Option<i64> = h
             .conn()
@@ -3820,7 +3820,7 @@ mod tests {
     #[test]
     fn room_defaults_picks_seed_then_latest_labels_room() {
         let h = hub();
-        // Chưa có phòng dùng nhãn nào -> mặc định Claude (Planning, Code; Master) và Antigravity (Design, Design review).
+        // There is no label room -> default Claude (Planning, Code; Master) and Antigravity (Design, Design review).
         let d0 = h.room_defaults().unwrap();
         assert!(d0.from_room.is_none());
         assert_eq!(d0.providers.len(), 3);
@@ -3837,7 +3837,7 @@ mod tests {
             [label_id(&h, "Design"), label_id(&h, "Design review")]
         );
 
-        // Tạo phòng dùng nhãn rồi đóng nó lại -> vẫn lấy từ phòng gần nhất (kể cả đã đóng).
+        // Create a labelled room and close it -> still take it from the nearest room (even closed).
         let dir = tempfile::tempdir().unwrap();
         let r1 = h
             .create_labels_room(
@@ -3870,7 +3870,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().to_str().unwrap();
 
-        // label_id không tồn tại -> không để lại phòng hay dự án trong DB.
+        // label_id does not exist -> does not leave room or project in DB.
         assert!(
             h.create_labels_room(
                 folder,
@@ -3884,7 +3884,7 @@ mod tests {
             )
             .is_err()
         );
-        // effort không hợp lệ -> không để lại phòng.
+        // No, no, no, no, no, no.
         assert!(
             h.create_labels_room(
                 folder,
@@ -3908,7 +3908,7 @@ mod tests {
             .unwrap();
         assert_eq!((room_count, proj_count), (0, 0));
 
-        // 0 master -> provider đầu tiên tự làm Master.
+        // 0 master -> first provider to become a master.
         let room = h
             .create_labels_room(
                 folder,
@@ -3933,7 +3933,7 @@ mod tests {
         assert_eq!(room.name, "New room");
         assert!(h.members(&room.code).unwrap()[0].master);
 
-        // Tin đầu tiên của người dùng đổi tên "New room"; tin sau không ghi đè.
+        // The user's first messages change the name to "New room"; the following messages is not overrated.
         h.post_user(&room.code, "  xây màn đăng nhập mới.  ").unwrap();
         assert_eq!(h.room_info(&room.code).unwrap().name, "Xây màn đăng nhập mới");
         h.post_user(&room.code, "Tin thứ hai").unwrap();
@@ -3948,14 +3948,14 @@ mod tests {
         assert!(h.create_label("a\nb").is_err());
         assert!(h.create_label("a\rb").is_err());
 
-        // Trùng nhãn có sẵn (kể cả khác hoa thường / dấu cách) -> trả về bản đã có.
+        // Available labels (including other common flowers/markings) -> return existing copies.
         let builtin = h.create_label("code review").unwrap();
         assert!(builtin.builtin);
         assert_eq!(builtin.name, "Code review");
         let builtin_no_space = h.create_label("codereview").unwrap();
         assert_eq!(builtin_no_space.id, builtin.id);
 
-        // Tạo mới có dấu cách, tối đa 30 ký tự.
+        // Create a pattern, up to 30 characters.
         let custom = h.create_label("  API Design  ").unwrap();
         assert!(!custom.builtin);
         assert!(!custom.writes_code);
@@ -3989,20 +3989,20 @@ mod tests {
         assert!(h.set_writer(&room.code, Some(claude.id)).is_err());
         assert!(h.set_writer(&room.code, None).is_err());
         assert!(h.handoff(&ck, "Coder", "làm đi").is_err());
-        // check_single_master bỏ qua phòng dùng nhãn.
+        // check_single_master missed the labeling room.
         let coder_role_id: i64 = h
             .conn()
             .query_row("SELECT id FROM roles WHERE name = 'Master'", [], |r| r.get(0))
             .unwrap();
         assert!(check_single_master(&h.conn(), room.id, coder_role_id, None).is_ok());
 
-        // Gắn thêm nhãn Code -> MemberView.writer bật lên.
+        // Add the tag Code -> MemberView.writer to pop.
         h.update_member_labels(claude.id, &[label_id(&h, "Planning"), label_id(&h, "Code")], None, None)
             .unwrap();
         assert!(h.members(&room.code).unwrap()[0].writer);
     }
 
-    /// Các số tin ở đầu dòng (`#12 ...`).
+    /// The messages numbers at the top of the line (`#12 ...`).
     fn line_ids(s: &str) -> std::collections::BTreeSet<i64> {
         s.lines()
             .filter_map(|l| l.strip_prefix('#')?.split(' ').next()?.parse().ok())
@@ -4037,7 +4037,7 @@ mod tests {
             shown.union(&line_ids(&listed)).copied().collect();
         assert_eq!(all, sent);
 
-        // Phiên mới có đủ ngân sách để nhận cả cụm tin cũ.
+        // The new version has enough budget to get all the old stuff.
         h.conn()
             .execute("UPDATE members SET read_upto_msg_id = NULL WHERE session_key = ?1", [&ck])
             .unwrap();
@@ -4111,7 +4111,7 @@ mod tests {
             sent[20..]
         );
         assert!(!second.contains("Còn nữa"), "{second}");
-        // Trang sau giữ through_id.
+        // The back page holds the through_id.
         let bounded = h.history(&ck, None, Some(after), Some(sent[22])).unwrap();
         assert!(
             bounded.contains(&format!("after_id={} through_id={}", sent[19], sent[22])),
@@ -4135,7 +4135,7 @@ mod tests {
         let code = h.create_room("", "việc", None, "review").unwrap().code;
         let (ck, c) = seat(&h, &code, "Coder");
         drain(&h, &[&ck]);
-        // Tin người khác cũ hơn và lớn: chỉ còn chỗ nếu tin của mình bị giới hạn.
+        // Trusting others is older and bigger: only if your faith is limited.
         let theirs = "k".repeat(12_000);
         h.post_user(&code, &theirs).unwrap();
         let turn = h.turn_start(c).unwrap();
@@ -4173,7 +4173,7 @@ mod tests {
         assert!(own_tokens <= OWN_BUDGET_TOKENS, "{own_tokens}");
         assert!(brief.contains("tin bị lược"));
 
-        // Ít tin thì tin ngắn của mình hiện nguyên.
+        // Well, at least my briefing is complete.
         h.conn()
             .execute("DELETE FROM inbox WHERE message_id > ?1", [short])
             .unwrap();
@@ -4184,12 +4184,12 @@ mod tests {
         let brief = h.read(&ck).unwrap();
         assert!(brief.contains("tôi đã chọn SQLite"), "{brief}");
 
-        // Đổi vai: gửi lại đủ gói nhưng mốc đọc còn, nên không phát lại tin của mình.
+        // Shift: Send back enough packages but read them out, so don't relay your message.
         h.assign_role(c, Some("Reviewer")).unwrap();
         let brief = h.read(&ck).unwrap();
         assert!(brief.contains("## Vai của bạn"), "{brief}");
         assert!(!brief.contains("tôi đã chọn SQLite"), "{brief}");
-        // Kể cả tin của mình gửi sau mốc đọc.
+        // Even my message sent after the reading mark.
         let turn = h.turn_start(c).unwrap();
         h.post_turn_reply(c, &turn, "ghi chú sau mốc").unwrap();
         assert!(!h.read(&ck).unwrap().contains("ghi chú sau mốc"));
@@ -4210,11 +4210,11 @@ mod tests {
             let found = line_ids(&h.search(&ck, query, 10).unwrap());
             assert_eq!(found, [marked, plain].into(), "{query}");
         }
-        // Nhiều từ vẫn phải khớp hết.
+        // A lot of words still have to fit.
         let found = line_ids(&h.search(&ck, "đang nhap", 10).unwrap());
         assert_eq!(found, [marked].into());
 
-        // Tin chỉ có file: tìm theo tên.
+        // The messages is just file: search by name.
         let send = |name: &str| {
             let file = h
                 .upload_user_file(&code, name, None, name.as_bytes())

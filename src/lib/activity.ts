@@ -1,22 +1,22 @@
-/** Một lần gọi công cụ đã xong (hoạt động đang chạy hoặc lưu trong việc). */
+/** Once the call to the tool is complete (activated running or saved in action). */
 export interface ToolRun {
   tool: string;
   detail: string;
   seconds: number;
 }
 
-/** Dòng công cụ đã gộp: các lần gọi liền nhau cùng công cụ và cùng chi tiết thành một dòng. */
+/** The toolbar is bundled: the calls are connected to the toolbar and the same details into a single line. */
 export interface ToolRow extends ToolRun {
   count: number;
 }
 
-// Đường dẫn tuyệt đối (Windows `C:\…`, UNC `\\…` hoặc Unix `/…`) có ít nhất hai phần, đứng
-// đầu một từ: không cắt nhầm đường dẫn tương đối (`src/a/b`) hay URL (`http://…`).
+// The absolute path (Windows `C:\…` , UNC `\\…` , or Unix `/…` ) has at least
+// two parts, headed by a word: do not cross the relative path (`src/a/b`) or URL (`http://…`).
 const ABS_PATH = /(?<=^|[\s"'=(])(?:[A-Za-z]:[\\/]|\\\\|\/)(?:[^\\/\s"'`|<>]+[\\/])+[^\\/\s"'`|<>]*/g;
 
 /**
- * Chi tiết rút gọn cho dòng hoạt động: đường dẫn tuyệt đối chỉ còn hai phần cuối
- * (`workspace/Chat.tsx`), khoảng trắng gom về một dòng. Bản đầy đủ để ở tooltip.
+ * Summary of the action line: the absolute path is just the last two sections
+ * (`workspace/Chat.tsx`), the white space is piled into a line.
  */
 export function shortDetail(detail: string): string {
   return detail
@@ -28,7 +28,7 @@ export function shortDetail(detail: string): string {
     .trim();
 }
 
-/** Gộp các lần gọi liền nhau giống hệt nhau (ví dụ bốn lần Edit cùng file) thành một dòng ×N. */
+/** Collect the same consecutive calls (e.g. four times Edit the same file) into a line ×N. */
 export function groupRuns(runs: ToolRun[]): ToolRow[] {
   const rows: ToolRow[] = [];
   for (const r of runs) {

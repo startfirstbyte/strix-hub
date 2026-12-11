@@ -1,10 +1,10 @@
-//! Duyệt cấp quyền cho agent (giai đoạn 1: duyệt sau lượt, chạy lại lượt).
+//! Permission approval for agents. Phase 1 approves after a turn and wakes the agent again.
 //!
-//! Lượt agent bị chặn một lệnh hoặc công cụ thì Hub ghi một yêu cầu quyền. Người dùng
-//! duyệt (một lần, luôn luôn trong dự án) hoặc từ chối; quy tắc đã duyệt được truyền
-//! vào lượt kế của agent (Claude: `--allowedTools`; Antigravity: `settings.json`).
-//! Chỉ người dùng duyệt, qua API quản lý: agent không có công cụ duyệt.
-//! Thiết kế đầy đủ: `docs/permissions-design.md`.
+//! When an agent is blocked on a command or tool, the Hub records a permission request. The user
+//! can allow once, always allow in the project, or deny. Approved rules are passed
+//! to the agent's next turn (Claude: `--allowedTools`; Antigravity: `settings.json`).
+//! Users approve through the management API. Agents have no approval tool.
+//! See current rules in `docs/domain/permissions.md` and original design in `docs/archive/permissions-design.md`.
 
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -17,23 +17,23 @@ mod prompt_waits;
 use prompt_waits::Expiry;
 pub(crate) use prompt_waits::PromptWaits;
 
-/// Yêu cầu quyền chưa duyệt quá chừng này giây thì hết hạn.
+/// Requests for authorization that haven't been processed for so long have expired.
 pub const REQUEST_TTL_SECS: i64 = 24 * 3600;
-/// Giao diện chỉ lấy chừng này yêu cầu gần nhất của một phòng.
+/// Interface just about the closest requirement of a room.
 const MAX_LISTED: i64 = 200;
-/// Duyệt một thẻ mà agent còn thẻ khác đang chờ: lượt kế lùi chừng này giây, để các lần duyệt
-/// liền nhau gom vào một lượt có đủ quy tắc.
+/// Pass a card that the agent has another card waiting for: turn back this second, so that the browsers
+/// And then they're put together in one turn, and there's enough rules.
 pub const PERMISSION_SETTLE_SECS: i64 = 5;
-/// Claude Code hỏi quyền giữa lượt: giữ lần hỏi tối đa chừng này rồi trả từ chối (thẻ vẫn mở).
+/// Claude Code asks the right in the middle of the turn: hold the maximum number of queries and return the refusal (card still open).
 pub const PERMISSION_PROMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-/// Lệnh hiển thị dài hơn mức này (ký tự) thì cắt.
+/// The display commands longer than this are cut.
 const MAX_COMMAND_CHARS: usize = 2000;
-/// Tham số công cụ lưu tối đa chừng này byte.
+/// Maximize the number of bytes.
 const MAX_INPUT_JSON_BYTES: usize = 20_000;
-/// Độ dài lệnh rút gọn trong dòng sự kiện của phòng.
+/// The length of the summary command in the room's event sequence.
 const EVENT_COMMAND_CHARS: usize = 60;
 
-/// Agent còn yêu cầu quyền đang chờ duyệt (`pending`, chưa quá `REQUEST_TTL_SECS`) hay không.
+/// The agent also asks for permission pending approval (`pending`, not too `REQUEST_TTL_SECS`).
 pub(crate) fn has_pending_for_member(conn: &Connection, member_id: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(
@@ -45,7 +45,7 @@ pub(crate) fn has_pending_for_member(conn: &Connection, member_id: i64) -> Resul
     )?)
 }
 
-/// Một lần công cụ bị từ chối quyền (mục `permission_denials` trong kết quả của Claude Code).
+/// Once the tool is denied permission (the `permission_denials` goal in the result of Claude Code).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Denial {
     pub tool_name: String,
@@ -57,27 +57,27 @@ pub struct Denial {
 pub struct PermissionRequestView {
     pub id: i64,
     pub member_id: i64,
-    /// Nhãn của agent xin quyền.
+    /// The agent's license plate.
     pub from: String,
     pub role: Option<String>,
     pub provider: String,
     pub tool_name: String,
     pub command: String,
     pub reason: Option<String>,
-    /// Quy tắc đề xuất (hoặc đã cấp), kiểu Claude; nhiều quy tắc thì mỗi dòng một cái.
+    /// Proposed (or given) rules, Claude-style; many rules are one line per line.
     pub rule: String,
-    /// Bản chuyển sang Antigravity của các quy tắc, nối bằng ", ", khi có tương đương.
+    /// The transition to Antigravity of the rules, connected by an "", when there is an equivalent.
     pub agy_rule: Option<String>,
-    /// Từng quy tắc (lệnh ghép tách thành nhiều đoạn), để thẻ hiện ô chọn cho mỗi cái.
+    /// Each rule (separate into multiple sections) allows the current card to select for each.
     pub rules: Vec<RuleOption>,
     pub dangerous: bool,
-    /// Quy tắc khớp nguyên văn lệnh ghép không tách được: chỉ cho Allow once.
+    /// The rule of thumb is that the syntax is not separable: just Allow once.
     pub once_only: bool,
-    /// Thẻ còn chờ mà quy tắc đề xuất đã được quy tắc Always của dự án bao phủ: lệnh vẫn bị
-    /// chặn tức là quy tắc đó không có hiệu lực (như P5), thẻ báo cho người dùng.
+    /// The pending card that the proposed rule has been covered by the project's Always rule: the order remains
+    /// blocking means that the rule is invalid (like P5), the alert card to the user.
     pub already_allowed: Vec<String>,
-    /// Claude Code đang chờ câu trả lời ngay trong lượt: lệnh không có quy tắc khớp được
-    /// (nhiều dòng) vẫn Allow once được, Hub trả thẳng cho lần chạy đó.
+    /// Claude Code is waiting for an answer right in the middle: no rules match.
+    /// Allow once, the hub pays straight for that run.
     pub in_turn: bool,
     pub status: String,
     pub note: Option<String>,
@@ -85,11 +85,11 @@ pub struct PermissionRequestView {
     pub decided_at: Option<i64>,
 }
 
-/// Một quy tắc đề xuất trên thẻ xin quyền.
+/// A rule of thumb on the license card.
 #[derive(Debug, Clone, Serialize)]
 pub struct RuleOption {
     pub rule: String,
-    /// Bản sẽ ghi cho Antigravity, khi provider = antigravity và có tương đương.
+    /// The copy will record for Antigravity, when the provider = antigravity and has an equivalent.
     pub agy_rule: Option<String>,
 }
 
@@ -101,14 +101,14 @@ pub struct PermissionRuleView {
     pub rule: String,
     pub scope: String,
     pub member_id: Option<i64>,
-    /// Quy tắc Always chỉ cho một vai; `None` = mọi agent của dự án.
+    /// The Always rule points to one role; `None` = every agent of the project.
     pub role_id: Option<i64>,
     pub role: Option<String>,
     pub preexisting: bool,
     pub created_at: i64,
 }
 
-/// Quy tắc dùng cho một lượt chạy của agent.
+/// The rule for an agent's run.
 #[derive(Debug, Clone, Serialize)]
 pub struct TurnRule {
     pub id: i64,
@@ -119,7 +119,7 @@ pub struct TurnRule {
     pub written: bool,
 }
 
-/// Thông tin quy tắc vừa thu hồi, để gọi nơi gỡ nó khỏi cấu hình của provider.
+/// The rule information just recovered, to call the place to remove it from the provider's configuration.
 #[derive(Debug, Clone, Serialize)]
 pub struct Revoked {
     pub provider: String,
@@ -128,19 +128,19 @@ pub struct Revoked {
     pub written: bool,
 }
 
-// ------------------------------------------------------------- quy tắc đề xuất
+// -------------------------------------------------------------------- the proposed rule
 
 fn is_edit_tool(tool: &str) -> bool {
     matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
 }
 
-/// Đường dẫn file mà một công cụ sửa file nhắm tới.
+/// The file path that a file editing tool targets.
 fn edit_path(input: &Value) -> &str {
     str_field(input, &["file_path", "path", "notebook_path"])
 }
 
-/// Đường dẫn `path` tính từ thư mục `folder`, nếu nó nằm trong thư mục đó. Đường dẫn tương
-/// đối tính từ `folder`; có `..` thì không tính; bỏ các đoạn `.`.
+/// The `path` path is calculated from the `folder` folder, if it is in that folder.
+/// counterpart from `folder`; if there is a `..` it does not count; omit the `.` segments.
 fn rel_to_folder(folder: Option<&str>, path: &str) -> Option<String> {
     let norm = |s: &str| {
         let s = s.trim().replace('\\', "/");
@@ -167,25 +167,25 @@ fn rel_to_folder(folder: Option<&str>, path: &str) -> Option<String> {
     }
 }
 
-/// `path` nằm trong `.strix/` của thư mục `folder` (canvas, đính kèm): agent không phải
-/// người ghi vẫn được viết ở đây.
+/// `path` is located within `.strix/` of the `folder` folder (canvas, attachment): agent not
+/// The writer is still written here.
 fn in_strix_dir(folder: Option<&str>, path: &str) -> bool {
     rel_to_folder(folder, path).is_some_and(|r| r.starts_with(".strix/"))
 }
 
-/// Quyền ghi file của một agent trong phòng.
+/// The right to record an agent's file in the room.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WritePolicy {
     Full,
     StrixOnly { reason: String },
 }
 
-/// Thư mục làm việc của thành viên.
+/// Member's work directory.
 fn member_folder(conn: &Connection, member_id: i64) -> Result<Option<String>> {
     Ok(conn.query_row("SELECT folder FROM members WHERE id=?1", [member_id], |r| r.get(0))?)
 }
 
-/// Thành viên có nhãn được phép sửa code dự án (`writes_code = 1`) hay không.
+/// Whether a label member is allowed to modify the project code (`writes_code = 1`).
 fn has_writes_code_label(conn: &Connection, member_id: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(
@@ -198,8 +198,8 @@ fn has_writes_code_label(conn: &Connection, member_id: i64) -> Result<bool> {
     )?)
 }
 
-/// Quyền ghi file của `member_id` trong phòng `room_id`: phòng theo nhãn xét nhãn
-/// `writes_code = 1`; phòng theo vai giữ luật một người ghi (`writer_member_id`).
+/// `member_id` file recording rights in `room_id` room: room by label
+/// `writes_code = 1`; the room follows the rules of a writer (`writer_member_id`).
 pub(crate) fn write_policy(conn: &Connection, room_id: i64, member_id: i64) -> Result<WritePolicy> {
     let flow: String = conn.query_row(
         "SELECT flow FROM rooms WHERE id = ?1",
@@ -224,7 +224,7 @@ pub(crate) fn write_policy(conn: &Connection, room_id: i64, member_id: i64) -> R
     }
 }
 
-/// Người ghi file của phòng khi đã chọn và không phải `member_id`: trả nhãn người ghi.
+/// The writer of the room when selected and not `member_id`: pay the writer label.
 fn other_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<Option<String>> {
     Ok(conn
         .query_row(
@@ -236,8 +236,8 @@ fn other_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<Optio
         .optional()?)
 }
 
-/// Agent `member_id` là người ghi file đã chọn của phòng (hoặc có nhãn ghi code ở phòng
-/// dùng nhãn), và phòng ở chế độ Duyệt.
+/// Agent `member_id` is the selected writer of the room (or has a code record label on the room)
+/// I'm using the label), and the room is in the extreme mode.
 fn is_review_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<bool> {
     let (flow, mode, writer_id): (String, String, Option<i64>) = conn.query_row(
         "SELECT flow, mode, writer_member_id FROM rooms WHERE id = ?1",
@@ -254,52 +254,52 @@ fn is_review_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<b
     }
 }
 
-/// Lời từ chối khi agent không phải người ghi file định sửa file ngoài `.strix/`.
+/// Refusal when the non-writer agent intends to edit a file other than `.strix/`.
 fn not_writer_message(writer: &str) -> String {
     format!(
         "Chỉ {writer} được ghi file trong phòng này. Đừng sửa file dự án: gọi @vai của {writer} và nêu thay đổi cần làm. Bạn vẫn được viết trong .strix/ (canvas, đính kèm)."
     )
 }
 
-/// Lời từ chối khi agent ở phòng dùng nhãn không có nhãn Code mà định sửa file ngoài `.strix/`.
+/// Refusal when the agent in the labeling room intends to edit a file other than `.strix/`.
 fn not_code_label_message() -> String {
     "Bạn không có nhãn Code nên không được sửa file dự án. Hãy báo Master nếu cần sửa code. Bạn vẫn được viết trong .strix/ (canvas, đính kèm).".to_string()
 }
 
-/// Công cụ chạy lệnh shell: quy tắc dạng `Tên(<lệnh>)`, qua cùng kiểm tra nguy hiểm.
+/// Shell tools use `Name(<command>)` rules and the same safety checks.
 fn is_shell_tool(tool: &str) -> bool {
     matches!(tool, "Bash" | "PowerShell")
 }
 
-/// Công cụ chỉ đọc hoặc chỉ điều phối (Skill, Task, Agent): được ghi quy tắc trần (không ngoặc)
-/// vì tự nó không chạy lệnh hay sửa file.
+/// Read-only or coordinated (Skill, Task, Agent) tools: bare-knuckled (no scrolling)
+/// Because it doesn't run commands or edit files.
 fn is_read_only_tool(name: &str) -> bool {
     matches!(
         name,
         "Read" | "Glob" | "Grep" | "LS" | "NotebookRead" | "WebFetch" | "WebSearch" | "TodoWrite"
-            // Không tự chạy lệnh hay sửa file; việc bên trong vẫn qua quyền của chính nó.
+            // It doesn't run commands or edit files on its own; the inside is still in its own right.
             | "Skill" | "Task" | "Agent"
     )
 }
 
-/// Công cụ MCP cụ thể `mcp__<máy chủ>__<công cụ>`; `mcp__<máy chủ>` hoặc có `*` là cả máy chủ.
+/// `mcp__<server>__<tool>` names one MCP tool; `mcp__<server>` or a wildcard covers the whole server.
 fn is_specific_mcp_tool(name: &str) -> bool {
     name.strip_prefix("mcp__")
         .and_then(|rest| rest.split_once("__"))
         .is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty() && !name.contains('*'))
 }
 
-/// Lệnh có dấu nối, chuyển hướng hoặc xuống dòng nằm ngoài nháy: không thể gói vào quy tắc
-/// tiền tố. `git commit -m "<message>"` không phải lệnh ghép.
+/// Commands with a link, diversion or downline located outside of the flash: cannot be wrapped in the rule
+/// `git commit -m "<message>"` is not a syntax command.
 ///
-/// Trong nháy đơn mọi ký tự là chữ. Trong nháy kép `$(...)` và backtick vẫn chạy lệnh nên vẫn
-/// tính. Luôn nghiêng về phía "ghép" khi Bash và PowerShell hiểu khác nhau:
-/// - `\` ngoài nháy đứng trước dấu nối, chuyển hướng, xuống dòng hoặc nháy là ghép: Bash coi
-///   nó là ký tự thoát, PowerShell coi là chữ, nên không biết chắc đâu là ranh giới lệnh.
-///   `\` trước ký tự khác là chữ (đường dẫn Windows `C:\a\b`);
-/// - trong nháy kép `\` không thoát gì (PowerShell);
-/// - chuỗi `$'...'` của Bash (trong đó `\'` thoát được nháy) là ghép;
-/// - nháy không đóng là ghép.
+/// In the single blink, every character is a letter. In the double blink, `$(...)` and backtick are still running the command so they're still running.
+/// Always lean toward the "machine" when Bash and PowerShell understand differently:
+/// - `\` outside flashing stands in front of the link, diversion, down line or flashing is combined: Bash considers
+///   It's an output character, and PowerShell considers it to be a letter, so I'm not sure where the command line is.
+///   `\` before the other character is the letter (Windows `C:\a\b`);
+/// - in the `\` binary, there is no release (PowerShell);
+/// - Bash's `$'...'` sequence (in which `\'` escapes blinking) is coupled;
+/// - the unlocked flash is a blink.
 fn is_compound(cmd: &str) -> bool {
     let mut quote: Option<char> = None;
     let mut chars = cmd.chars().peekable();
@@ -309,8 +309,8 @@ fn is_compound(cmd: &str) -> bool {
             (Some('\''), _) => {}
             (_, '`') => return true,
             (_, '$') if chars.peek() == Some(&'(') => return true,
-            // Trong nháy kép, `\"` (và `\\`) Bash coi là thoát còn PowerShell coi `\` là chữ:
-            // hai bên lệch nhau chỗ đóng nháy, nên coi là ghép.
+            // In binary flicks, `\"` (and `\\` ) Bash is considered to be a slip and PowerShell considers `\`
+            // to be a letter: the two sides deviate from the shutter, so it should be considered a coupling.
             (Some('"'), '\\') if matches!(chars.peek(), Some('"' | '\\')) => return true,
             (Some(_), _) => {}
             (None, '$') if chars.peek() == Some(&'\'') => return true,
@@ -336,7 +336,7 @@ fn str_field<'a>(input: &'a Value, names: &[&str]) -> &'a str {
         .unwrap_or("")
 }
 
-/// Chuỗi hiện cho người dùng: lệnh Bash, đường dẫn file, hoặc tóm tắt tham số.
+/// Available to the user: Bash command, file path, or parameter summary.
 fn command_of(tool: &str, input: &Value) -> String {
     let direct = if is_edit_tool(tool) {
         str_field(input, &["file_path", "notebook_path", "path"])
@@ -357,12 +357,12 @@ fn command_of(tool: &str, input: &Value) -> String {
     }
 }
 
-/// Quy tắc kiểu Claude đề xuất cho một lần bị chặn.
+/// Claude's rule suggests a one-time stop.
 ///
-/// Quy tắc không bao giờ rộng hơn lệnh gốc: Bash và PowerShell lấy hai từ đầu
-/// (`npx tsc:*`), lệnh một từ hoặc lệnh ghép thì khớp đúng nguyên lệnh, không bao giờ
-/// `Bash(*)`. Lệnh rỗng cho tên trần, mà tên trần của công cụ chạy lệnh là quá rộng nên
-/// bị `check_rule` từ chối.
+/// The rule is never broader than the original command: Bash and PowerShell take the first two.
+/// (`npx tsc:*`), the one-word or syntax command matches the original command, never
+/// `Bash(*)`. The empty command for the naked name, which is the naked name of the executing instrument is too wide so
+/// was rejected by `check_rule`.
 pub fn suggest_rule(tool: &str, input: &Value) -> String {
     let tool = tool.trim();
     if is_shell_tool(tool) {
@@ -389,10 +389,10 @@ fn has_meta(word: &str) -> bool {
     word.contains(['*', '(', ')', '"', '\'', ','])
 }
 
-/// Tiền tố lệnh có biến thể nguy hiểm: quy tắc khớp tiền tố (`git push:*`) cũng cho chạy
-/// `git push --force`, nên chỉ được khớp đúng nguyên lệnh. Viết thường; so khớp theo từ.
-/// Gồm các bí danh của `rm`/`Remove-Item` (`rmdir`, `rd`, `erase`, `ri`) vì PowerShell
-/// và cmd chạy được bằng tên đó.
+/// The pre-order has a dangerous variation: the pre-order matching rule (`git push:*`) also runs
+/// `git push --force`, should only be matched in the correct order.
+/// Includes the aliases of `rm`/`Remove-Item` (`rmdir`, `rd`, `erase`, `ri`) because of PowerShell
+/// And CMD runs under that name.
 const RISKY_PREFIXES: &[&[&str]] = &[
     &["git", "push"],
     &["git", "reset"],
@@ -411,8 +411,8 @@ const RISKY_PREFIXES: &[&[&str]] = &[
     &["cargo", "publish"],
 ];
 
-/// Các từ của một đoạn lệnh, viết thường, để so với `RISKY_PREFIXES`: bỏ `sudo`/`env`...,
-/// đường dẫn và `.exe` của tên lệnh, tuỳ chọn toàn cục của git (`git -C dir push` → `git push`).
+/// The words of a command line, typically written as `RISKY_PREFIXES`: omit `sudo`/`env`...,
+/// the path and `.exe` of the command name, selecting the entire node of the git (`git -C dir push` → `git push`).
 fn risky_words(seg: &str) -> Vec<String> {
     let mut w: Vec<String> = segment_words(seg)
         .into_iter()
@@ -438,7 +438,7 @@ fn risky_words(seg: &str) -> Vec<String> {
     w
 }
 
-/// Lệnh (đã biết là lệnh đơn) bắt đầu bằng một tiền tố có biến thể nguy hiểm.
+/// The order (known as the single order) begins with a prefix with a dangerous variation.
 fn has_risky_prefix(cmd: &str) -> bool {
     let w = risky_words(cmd);
     RISKY_PREFIXES
@@ -446,8 +446,8 @@ fn has_risky_prefix(cmd: &str) -> bool {
         .any(|p| w.len() >= p.len() && w.iter().zip(p.iter()).all(|(a, b)| a == b))
 }
 
-/// Phần trong ngoặc của quy tắc `Bash(...)` / `PowerShell(...)` hoặc `command(...)`,
-/// giữ nguyên dấu `*`, `:*`.
+/// Extract the argument of a `Bash(...)`, `PowerShell(...)`, or `command(...)` rule.
+/// Preserve the `*` and `:*` suffixes.
 fn raw_inner(rule: &str) -> Option<&str> {
     let r = rule.trim();
     ["Bash(", "PowerShell(", "command("]
@@ -456,15 +456,15 @@ fn raw_inner(rule: &str) -> Option<&str> {
         .map(str::trim)
 }
 
-/// Quy tắc có wildcard mà phần cố định là một tiền tố nguy hiểm, hoặc ngắn hơn / dở dang so
-/// với nó (`git push:*`, `git push origin *`, `git:*`, `git pus*`, `rm:*`). Quy tắc kiểu này
-/// cho chạy cả biến thể nguy hiểm (`git push --force`), nên không được "luôn cho phép".
+/// The rule has a wildcard in which the fixed part is a risk prefix, or a shorter/better slope relative to the
+/// Z`git push:*`, `git push origin *`, `git:*`, `git pus*`, `rm:*`. This is the rule.
+/// to run both hazardous variants (`git push --force`), so should not be "always permitted".
 fn wildcard_covers_risky(rule: &str) -> bool {
     let Some(inner) = raw_inner(rule) else {
         return false;
     };
-    // `command(git)` của Antigravity khớp mọi lệnh tên `git`: coi như có `*` ở cuối. Nó khớp
-    // đúng tên lệnh, không theo đầu tên, nên không bao giờ "gõ dở" (`command(r)` không phải `rm`).
+    // Antigravity's `command(git)` matches all commands named `git` : it is considered to have a `*` at the end. It matches
+    // the command name exactly, does not follow the name header, so it never "shuts" (`command(r)` is not `rm` ).
     let agy = rule.trim().starts_with("command(");
     let star = if agy {
         Some(inner.len())
@@ -474,19 +474,19 @@ fn wildcard_covers_risky(rule: &str) -> bool {
     let Some(star) = star else {
         return false;
     };
-    // Chỉ xét đoạn lệnh chứa `*`: `cd dir && git push *` là `git push *` sau dấu nối.
+    // Just consider the command line containing `*`: `cd dir && git push *` is `git push *` after the link.
     let raw = inner[..star]
         .rsplit([';', '|', '&', '\n', '\r', '`', '(', ')', '{', '}'])
         .next()
         .unwrap_or("");
-    // `*` dính liền từ cuối (`git pus*`): từ đó mới gõ dở, có thể là đầu của `push`.
+    // `*` is attached to the end (`git pus*`): from which it starts knocking, possibly the head of the `push`.
     let partial = !agy && !raw.ends_with(|c: char| c == ':' || c.is_whitespace());
     let w = risky_words(raw.trim_end_matches(|c: char| c == ':' || c.is_whitespace()));
     if w.is_empty() {
         return true;
     }
     RISKY_PREFIXES.iter().any(|p| {
-        // Các từ trước từ cuối phải khớp đúng; từ cuối khớp đúng, hoặc là đầu của từ tiền tố.
+        // The prefixes at the end must match correctly; the prefixes at the end must match correctly, or the prefixes must match correctly.
         let n = w.len().min(p.len());
         let last_ok = if w.len() <= p.len() && partial {
             p[n - 1].starts_with(w[n - 1].as_str())
@@ -497,10 +497,10 @@ fn wildcard_covers_risky(rule: &str) -> bool {
     })
 }
 
-/// Migration v10: xoá quy tắc "luôn cho phép" của Claude khớp theo tiền tố nguy hiểm đã lưu
-/// từ trước (`git push:*`...), báo vào các phòng còn mở của dự án (hoặc phòng mới nhất nếu
-/// không còn phòng mở) để agent xin lại từng lệnh cụ thể. Quy tắc Antigravity giữ nguyên:
-/// chúng nằm trong file cấu hình dùng chung cả máy.
+/// Migration v10: deletes Claude's "always allow" rule of joining the safe precedent
+/// from the previous (`git push:*`...), report to the remaining open rooms of the project (or the latest room if
+/// The anti-gravity rule remains:
+/// They're in the configuration file that the machine uses.
 pub(crate) fn revoke_risky_prefix_rules(conn: &Connection) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     let rules: Vec<(i64, i64, String)> = tx
@@ -552,14 +552,14 @@ fn is_eval_command(cmd: &str) -> bool {
 
 fn shell_rule(tool: &str, cmd: &str) -> String {
     let words: Vec<&str> = cmd.split_whitespace().collect();
-    // Giữ nguyên khoảng trắng: gộp lại sẽ đổi chuỗi trong nháy (`echo "a  b"`), quy tắc không
-    // còn khớp lệnh thật.
+    // Keep the blank space: adding together will change the sequence in the blink of
+    // an eye (`echo "a b"`), the rule no longer matches the actual command.
     let exact = || format!("{tool}({})", cmd.trim());
     let rule = if is_compound(cmd) {
-        // Giữ nguyên lệnh, không chuẩn hoá khoảng trắng.
+        // Keep the commands, don't standardize the white space.
         format!("{tool}({cmd})")
     } else if has_risky_prefix(cmd) {
-        // `git push:*` cho cả `git push --force`: chỉ khớp đúng nguyên lệnh.
+        // `git push:*` for both `git push --force`: just match the original order.
         exact()
     } else {
         match words.as_slice() {
@@ -568,9 +568,9 @@ fn shell_rule(tool: &str, cmd: &str) -> String {
             [a, b, ..] if !has_meta(a) && !has_meta(b) && !b.starts_with('-') => {
                 format!("{tool}({a} {b}:*)")
             }
-            // Claude `--allowedTools` tách danh sách bằng dấu phẩy nên `check_rule` từ chối
-            // quy tắc chứa `,`. Với lệnh thường có đối số chứa `,` (vd `-Context 0,2`), rút về
-            // tiền tố trước dấu phẩy thay vì đề xuất một quy tắc không duyệt được.
+            // Claude splits `--allowedTools` on commas, so `check_rule` rejects rules containing them.
+            // For a command argument such as `-Context 0,2`, fall back to a command prefix
+            // that the user can approve.
             [a, b, ..] if cmd.contains(',') && !is_eval_command(a) && !has_meta(a) && !has_meta(b) => {
                 format!("{tool}({a} {b}:*)")
             }
@@ -587,24 +587,24 @@ fn shell_rule(tool: &str, cmd: &str) -> String {
     }
 }
 
-// ------------------------------------------------------------- tách lệnh ghép
+// -------------------------------------------------------------------- separate the order of the merger
 
-/// Từ khoá điều khiển của shell: lệnh có chúng không tách an toàn được.
+/// Shell control keyword: commands that contain them cannot be securely separated.
 const SHELL_KEYWORDS: &[&str] = &[
     "for", "while", "until", "if", "then", "else", "elif", "fi", "case", "esac", "do", "done",
     "function", "select", "foreach", "!",
 ];
 
-/// Token chuyển hướng (`>`, `2>&1`, `>out.txt`, `&>`, `<`, `2>$null`...): `Some(true)` khi còn
-/// cần token kế tiếp làm đích (`>` rồi `out.txt`), `Some(false)` khi đã đủ. `*>` (mọi luồng)
-/// chỉ là chuyển hướng với PowerShell; với Bash `*` là glob.
+/// The redirection token (`>`, `2>&1`, `>out.txt`, `&>`, `<`, `2>$null`...): `Some(true)` When you're
+/// I need the next token to go.`>` I got it. `out.txt`), `Some(false)` When it's enough. `*>` (all flow)
+/// It's only redirected with PowerShell; with Bash `*` it's glob.
 fn redirect_token(tok: &str, powershell: bool) -> Option<bool> {
     let t = tok.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&' || (powershell && c == '*'));
     if !t.starts_with(['>', '<']) {
         return None;
     }
     let rest = t.trim_start_matches(['>', '<']);
-    // `>&1`, `2>&1`: nhân bản fd, đã đủ. `>& file` (Bash ghi cả stdout lẫn stderr): còn cần đích.
+    // `>&1`, `2>&1`Copy the fd, that's enough. `>& file` (Bash scores both stdout and stderr): We need a target.
     let rest = rest.strip_prefix('&').unwrap_or(rest);
     Some(rest.is_empty())
 }
@@ -615,13 +615,13 @@ fn push_word(seg: &mut Vec<String>, word: &mut String) {
     }
 }
 
-/// Tách lệnh ghép thành các lệnh đơn: bỏ dấu nối (`;`, `|`, `||`, `&&`, `&`, xuống dòng) và
-/// token chuyển hướng (`2>&1`, `> file`); chuỗi trong nháy giữ nguyên.
+/// Divide the merge command into single commands: drop the link (`;`, `|`, `||`, `&&`, `&`, downline) and
+/// The redirection token (`2>&1`, `> file`); the chain in the flash remains the same.
 ///
-/// `None` khi không tách an toàn được: `$(...)`, backtick, `<(...)`, heredoc, nhóm `{}`/`()`,
-/// vòng lặp hay điều kiện, nháy không đóng, hoặc chỗ Bash và PowerShell hiểu khác nhau
-/// (`\` trước dấu nối hay nháy, `\"` trong nháy kép, `$'...'`), giống `is_compound`. Với
-/// PowerShell (`powershell`), `&` đơn là toán tử gọi lệnh nên cũng không tách.
+/// `None` when not securely separated: `$(...)`, backtick, `<(...)`, heredoc, group `{}`/`()`,
+/// Loops or conditions, flashes that don't close, or where Bash and PowerShell understand differently.
+/// (`\` before the conjunction or blink, `\"` in double blink, `$'...'`), similar to `is_compound`.
+/// In PowerShell (`powershell`), the single `&` is a command-calling mathematician and therefore not separated.
 fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
     let chars: Vec<char> = cmd.chars().collect();
     let mut segs: Vec<Vec<String>> = vec![vec![]];
@@ -668,7 +668,7 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
                 segs.push(vec![]);
             }
             '|' => {
-                // `>|` (ghi đè noclobber) không phải ống nối.
+                // `>|` (noclobber belt) is not a connecting pipe.
                 if word.ends_with('>') {
                     return None;
                 }
@@ -683,23 +683,23 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
                 i += 1;
                 segs.push(vec![]);
             }
-            // `&>file`, `2>&1`: thuộc token chuyển hướng.
+            // `&>file`, `2>&1`: belongs to the redirection token.
             '&' if next == Some('>') || word.ends_with(['>', '<']) => word.push(c),
-            // PowerShell: `&` là toán tử gọi lệnh (`& "C:\x.exe" a`), bỏ nó thì quy tắc không
-            // còn khớp lệnh thật; giữ nguyên văn.
+            // PowerShell: `&` is the command operator (`& "C:\x.exe" a`), drop it and
+            // the rule no longer matches the actual command; keep the text.
             '&' if powershell => return None,
-            // Bash: `&` cuối lệnh (`sleep 5 &`) là chạy nền lệnh đó; bỏ nó thì quy tắc không còn
-            // khớp nguyên lệnh, nên giữ nguyên văn.
+            // Bash: The last `&` command (`sleep 5 &`) is to run that command background;
+            // leaving it the rule no longer matches the command, so keep the text intact.
             '&' if chars[i..].iter().all(|c| c.is_whitespace()) => return None,
-            // Bash: chạy nền rồi sang lệnh kế.
+            // Bash: Run back to the next command.
             '&' => {
                 push_word(seg, &mut word);
                 segs.push(vec![]);
             }
             '<' if next == Some('<') => return None,
             '>' | '<' => {
-                // `echo hi>out`: `>` mở token mới, trừ khi đứng sau số fd (`2>`), `&`, hay `*`
-                // của PowerShell (`*>`); với Bash `echo *>out` thì `*` là đối số.
+                // `echo hi>out` : `>` opens a new token, unless it stands after the number fd (`2>`), `&`
+                // , or `*` of the PowerShell (`*>`); with Bash `echo *>out` the `*` is an argument.
                 if !word
                     .chars()
                     .all(|d| d.is_ascii_digit() || matches!(d, '&' | '>' | '<') || (powershell && d == '*'))
@@ -740,13 +740,13 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Các quy tắc đề xuất cho một lần bị chặn: lệnh ghép tách được thì mỗi đoạn một quy tắc
-/// (`cargo test 2>&1 | grep x` → `Bash(cargo test:*)`, `Bash(grep x:*)`), trùng thì gộp. Không
-/// tách được (vòng lặp, `$(...)`...) thì một quy tắc khớp nguyên văn như `suggest_rule`.
+/// Proposed rules for blocking once: the split order is one rule per paragraph.
+/// (`cargo test 2>&1 | grep x` → `Bash(cargo test:*)`, `Bash(grep x:*)`), the matching is.
+/// separated (repeated circle, `$(...)`...) is a syntax matching rule such as `suggest_rule`.
 ///
-/// Rỗng khi quy tắc còn chứa ký tự điều khiển (lệnh nhiều dòng không tách được), dấu phẩy
-/// hoặc sai dạng (`check_rule` từ chối): không có quy tắc nào khớp được lệnh này. Claude đang
-/// chờ trong lượt thì người dùng vẫn Allow once được (không lưu quy tắc), còn lại chỉ Từ chối.
+/// Empty when the rule still contains control characters (unseparable multi-line commands), punctuation
+/// or incorrect (`check_rule` refuses): there are no rules that match this command.
+/// When the user waits, the user can still Allow once, and the rest can only Refuse.
 pub fn suggest_rules(tool: &str, input: &Value) -> Vec<String> {
     let rules = suggest_rules_raw(tool, input);
     if rules
@@ -774,7 +774,7 @@ fn suggest_rules_raw(tool: &str, input: &Value) -> Vec<String> {
     let mut rules: Vec<String> = vec![];
     for s in &segs {
         let r = shell_rule(tool, s);
-        // Đoạn cho ra quy tắc quá rộng (tên trần) hay vẫn còn ghép: thôi tách.
+        // The rule is either too broad or too complex: stop splitting.
         if rule_too_broad(&r) || shell_inner(&r).is_some_and(is_compound) {
             return vec![whole];
         }
@@ -785,8 +785,8 @@ fn suggest_rules_raw(tool: &str, input: &Value) -> Vec<String> {
     rules
 }
 
-/// Quy tắc đã có sẵn bao phủ `rule`: trùng hẳn, hoặc quy tắc tiền tố `T(P:*)` cùng công cụ mà
-/// lệnh của `rule` bắt đầu bằng `P` (theo từ).
+/// The existing rule covers `rule`: perfect match, or the prefix `T(P:*)` rule with the same tool
+/// The command of `rule` begins with `P` (by word).
 fn rule_covered(existing: &[String], rule: &str) -> bool {
     existing.iter().any(|e| {
         if e == rule {
@@ -809,7 +809,7 @@ fn rule_covered(existing: &[String], rule: &str) -> bool {
     })
 }
 
-/// Tách cột `rule` (nhiều quy tắc, mỗi dòng một cái) thành danh sách, bỏ dòng trống và trùng.
+/// Separate the `rule` column (many rules, each line one) into a list, leaving the line blank and coincident.
 fn rules_of(stored: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for r in stored.split('\n').map(str::trim).filter(|r| !r.is_empty()) {
@@ -820,15 +820,15 @@ fn rules_of(stored: &str) -> Vec<String> {
     out
 }
 
-/// Quy tắc khớp nguyên văn một lệnh ghép không tách được: chỉ cho Allow once, vì lần sau
-/// agent đổi một ký tự là không khớp nữa và lệnh ghép khó soát hết.
+/// The rule of thumb is a non-separate conjugate command: only allow once, because the next time
+/// The agent switches a character and it's out of sync, and the command is hard to control.
 fn literal_compound(rule: &str) -> bool {
     shell_inner(rule).is_some_and(is_compound)
 }
 
-/// Quy tắc quá rộng: tên công cụ ghi trần, trừ công cụ chỉ đọc (WebFetch, WebSearch...) và
-/// công cụ MCP cụ thể; hoặc phần trong ngoặc chỉ có wildcard. Tên trần của công cụ chạy
-/// lệnh (Bash, PowerShell) hay sửa file (Edit, Write...) cho phép làm mọi thứ.
+/// The rule is too broad: name of the scraping tool, except for the read-only tool (WebFetch, WebSearch...) and
+/// the specific MCP tool; or the part in the puzzle that only has a wildcard.
+/// The command (Bash, PowerShell) or file editing (Edit, Write...) allows you to do anything.
 fn rule_too_broad(rule: &str) -> bool {
     let r = rule.trim();
     match r.split_once('(') {
@@ -870,12 +870,12 @@ fn check_rule_opts(rule: &str, allow_comma: bool) -> Result<()> {
     Ok(())
 }
 
-/// Quy tắc đúng một dạng `Tên` hoặc `Tên(...)`: tên chỉ gồm chữ, số, `_`, `-`, `*`, có ngoặc
-/// thì đóng ở ký tự cuối, và bên trong không dính quy tắc thứ hai. `A(x) / B(y)` bị loại:
-/// Claude Code coi nó là lời nhắc chứ không phải giá trị của `--allowedTools`, và lượt hỏng.
+/// A rule must be one `Name` or `Name(...)`. The name allows letters, numbers, `_`, `-`, and `*`, with parentheses
+/// It's closed in the last letter, and the second rule doesn't apply inside. `A(x) / B(y)` excluded:
+/// Claude Code sees it as a reminder rather than `--allowedTools`'s value, and a breakdown.
 ///
-/// Không đếm ngoặc trong lệnh: lệnh thật có ngoặc lẻ (`grep "fn foo(" x`, `case a) ...`), nên
-/// chỉ tìm đúng mẫu quy tắc dính nhau `) [/ ,] Tên(` nằm ngoài dấu nháy.
+/// Do not count the odd in the command: the actual command has odd (`grep "fn foo(" x`, `case a) ...`), so
+/// only detects adjacent rules matching `) [/ ,] Name(` outside quotes.
 pub(crate) fn well_formed_rule(rule: &str) -> bool {
     let r = rule.trim();
     let (name, rest) = match r.find('(') {
@@ -894,8 +894,8 @@ pub(crate) fn well_formed_rule(rule: &str) -> bool {
     !has_glued_rule(inner)
 }
 
-/// Trong phần ngoặc có `)` (ngoài dấu nháy) theo sau là dấu cách, `/` hoặc `,` rồi một tên công
-/// cụ (chữ hoa đầu hoặc `mcp__`) và `(`: dấu hiệu hai quy tắc dính vào một dòng.
+/// In the second part there is `)` (without a flash) followed by a waymark, `/` or `,` and then a public name.
+/// instrument (the initials or `mcp__`) and `(`: sign two rules attached to a line.
 fn has_glued_rule(inner: &str) -> bool {
     let chars: Vec<char> = inner.chars().collect();
     let mut quote: Option<char> = None;
@@ -934,26 +934,26 @@ fn has_glued_rule(inner: &str) -> bool {
     false
 }
 
-/// Phần trong ngoặc của quy tắc `<tool>(...)`, bỏ đuôi `:*`.
+/// The flawed part of the `<tool>(...)` rule, leave the `:*` tail.
 fn inner_of<'a>(rule: &'a str, prefix: &str) -> Option<&'a str> {
     let inner = rule.trim().strip_prefix(prefix)?.strip_suffix(')')?.trim();
     Some(inner.strip_suffix(":*").unwrap_or(inner).trim())
 }
 
-/// Phần trong ngoặc của quy tắc `Bash(...)`.
+/// The wrong part of the `Bash(...)` rule.
 fn bash_inner(rule: &str) -> Option<&str> {
     inner_of(rule, "Bash(")
 }
 
-/// Phần trong ngoặc của quy tắc `Bash(...)` hoặc `PowerShell(...)`: lệnh để soát nguy hiểm.
+/// The flawed part of the `Bash(...)` or `PowerShell(...)` rule: danger control command.
 fn shell_inner(rule: &str) -> Option<&str> {
     bash_inner(rule).or_else(|| inner_of(rule, "PowerShell("))
 }
 
-/// Chuyển quy tắc Bash kiểu Claude sang quy tắc Antigravity (`command(<tên lệnh>)`).
+/// Convert a Claude-style Bash rule to an Antigravity rule (`command(<command name>)`).
 ///
-/// Antigravity chỉ cho phép theo tên lệnh, nên chỉ chuyển được quy tắc Bash của một
-/// lệnh đơn; quy tắc khác (Edit, Write, lệnh ghép...) trả `None`.
+/// Antigravity only allows by name, so only transfer the Bash rule of one
+/// The single command; the other rule (Edit, Write, merge command...) returns `None`.
 pub fn to_agy_rule(claude_rule: &str) -> Option<String> {
     let inner = bash_inner(claude_rule)?;
     if inner.is_empty() || is_compound(inner) {
@@ -966,13 +966,13 @@ pub fn to_agy_rule(claude_rule: &str) -> Option<String> {
     Some(format!("command({first})"))
 }
 
-/// Quy tắc dạng `command(<tên>)` người dùng nhập thẳng cho Antigravity.
+/// Users may enter a `command(<name>)` rule directly for Antigravity.
 fn agy_native(rule: &str) -> Option<&str> {
     let name = rule.trim().strip_prefix("command(")?.strip_suffix(')')?.trim();
     (!name.is_empty() && !name.contains(char::is_whitespace) && !has_meta(name)).then_some(name)
 }
 
-// -------------------------------------------------------------- lệnh nguy hiểm
+// -------------------------------------------------------------------- the warrant for the arrest of the suspect.
 
 const DOWNLOADERS: &[&str] = &[
     "curl",
@@ -1006,7 +1006,7 @@ fn has_downloader(low: &str) -> bool {
     words_of(low).any(|w| DOWNLOADERS.contains(&w))
 }
 
-/// Bỏ các từ đứng trước lệnh thật: `sudo`, `env`, gán biến `X=1`...
+/// Leave the words in front of the actual command: `sudo`, `env`, assign the `X=1` variable...
 fn strip_prefix_words(mut w: Vec<&str>) -> Vec<&str> {
     while let Some(first) = w.first() {
         let skip = matches!(
@@ -1030,7 +1030,7 @@ fn segment_words(seg: &str) -> Vec<&str> {
     )
 }
 
-/// `-f`, `-fd`, `-uf`: cụm cờ ngắn có chứa chữ `ch`.
+/// `-f`, `-fd`, `-uf`: short chess clusters containing the letter `ch`.
 fn short_flag_has(arg: &str, ch: char) -> bool {
     arg.starts_with('-')
         && !arg.starts_with("--")
@@ -1039,7 +1039,7 @@ fn short_flag_has(arg: &str, ch: char) -> bool {
         && arg.contains(ch)
 }
 
-/// Cờ đệ quy khi xoá: `-r`, `-rf`, `--recursive`, `-Recurse`, `/s`.
+/// The following flags are used when deleting: `-r`, `-rf`, `--recursive`, `-Recurse`, `/s`.
 fn recursive_flag(arg: &str) -> bool {
     arg == "--recursive"
         || arg == "/s"
@@ -1124,10 +1124,10 @@ fn dangerous_text(text: &str) -> bool {
         .any(segment_dangerous)
 }
 
-/// Lệnh nguy hiểm: chỉ cho Allow once, không được "luôn cho phép".
+/// Dangerous order: only Allow once, not "always allowed".
 ///
-/// Nhận lệnh, hoặc JSON tham số có trường `command`. Công cụ sửa file (Edit, Write...)
-/// không bao giờ bị coi là nguy hiểm theo tiêu chí này.
+/// Get the command, or JSON parameter with `command` field.
+/// never considered dangerous by this standard.
 pub fn is_dangerous(tool: &str, input_or_command: &str) -> bool {
     if is_edit_tool(tool.trim()) {
         return false;
@@ -1142,9 +1142,9 @@ pub fn is_dangerous(tool: &str, input_or_command: &str) -> bool {
     dangerous_text(t)
 }
 
-// -------------------------------------------------------------------- tiện ích
+// -------------------------------------------------------------------- Helpers
 
-/// Giá trị `provider` của quy tắc: cùng `members.app`; Gemini CLI cũ đã chuyển sang antigravity.
+/// The `provider` value of the rule: the same as `members.app`; the old Gemini CLI has moved to antigravity.
 fn provider_of(app: &str) -> &str {
     match app {
         "gemini_cli" | "antigravity" => "antigravity",
@@ -1152,7 +1152,7 @@ fn provider_of(app: &str) -> &str {
     }
 }
 
-/// Các quy tắc trong tin vào phòng: mỗi cái cắt như lệnh ở tin xin quyền, nối bằng "`, `".
+/// Rules in the room message: each cut as command in the request message, linked by "`, `".
 fn rules_text(rules: &[String]) -> String {
     rules
         .iter()
@@ -1171,7 +1171,7 @@ pub(crate) fn one_line(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Số yêu cầu quyền còn chờ duyệt (chưa quá hạn) của phòng.
+/// Number of permit requests pending approval (not yet expired) of the room.
 pub(crate) fn pending_count(conn: &Connection, room_id: i64) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT count(*) FROM permission_requests WHERE room_id=?1 AND status='pending' AND created_at >= unixepoch() - ?2",
@@ -1180,15 +1180,15 @@ pub(crate) fn pending_count(conn: &Connection, room_id: i64) -> Result<i64> {
     )?)
 }
 
-/// Câu trả lời cho một lần Claude Code hỏi quyền giữa lượt (`--permission-prompt-tool`).
+/// The answer to Claude Code's once-interrogative question is right in the middle (`--permission-prompt-tool`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptOutcome {
     Allow,
-    /// Lời nhắn trả cho Claude Code.
+    /// A message to Claude Code.
     Deny(String),
 }
 
-/// Nhận ra các sự kiện quyền để gói bối cảnh chỉ giữ thông báo gửi trực tiếp đến agent.
+/// Recognizing the events authorized to wrap up the context only keeps the notification sent directly to the agent.
 pub(crate) fn is_permission_notice(body: &str) -> bool {
     body.contains(" xin quyền: ")
         || body.starts_with("Đã cấp quyền `")
@@ -1198,7 +1198,7 @@ pub(crate) fn is_permission_notice(body: &str) -> bool {
         || (body.starts_with("Quyền `") && body.ends_with("chạy lại bước bị chặn."))
 }
 
-/// Ghi một dòng sự kiện vào phòng và để nó đánh thức riêng một thành viên.
+/// Write a line of events into the room and let it wake up a member alone.
 fn notify_member(conn: &Connection, room_id: i64, member_id: i64, body: &str) -> Result<()> {
     let msg = insert_event(conn, room_id, body)?;
     conn.execute(
@@ -1208,7 +1208,7 @@ fn notify_member(conn: &Connection, room_id: i64, member_id: i64, body: &str) ->
     Ok(())
 }
 
-/// Tên công cụ agent tự báo (Antigravity) về tên Bash của Claude.
+/// Antigravity is the name of Claude's Bash.
 fn normalize_tool(tool: &str, provider: &str) -> String {
     let t = tool.trim();
     let low = t.to_ascii_lowercase();
@@ -1223,27 +1223,27 @@ fn normalize_tool(tool: &str, provider: &str) -> String {
     }
 }
 
-/// Quyết định `decide_permission` định trả thẳng cho lượt đang chờ. Dữ liệu đã ghi theo giả
-/// định lượt còn chờ; nếu sau commit lượt đã biến mất thì chạy `fallback`.
+/// `decide_permission`'s decision to pay back the pending order.
+/// set the turn to wait; if after the commit turn has disappeared run `fallback`.
 struct InTurnAnswer {
     outcome: PromptOutcome,
-    /// Thẻ Always trả thẳng: ghi nhớ để sau lượt không gửi tin gọi lại (`answered_in_turn`).
+    /// Always return direct: remember not to return calls (`answered_in_turn`).
     mark_answered: bool,
-    /// Dòng báo trong phòng, chỉ ghi khi đã trao được cho lượt đang chờ: lượt biến mất thì
-    /// phòng không hiện "đã cho phép ngay trong lượt" cho một quyết định không tới được ai.
+    /// The line in the room, only recording when it's given to the waiting turn: the turn is gone.
+    /// The air defense "allowed in turn" for a decision no one could reach.
     event: String,
     fallback: InTurnFallback,
 }
 
 enum InTurnFallback {
-    /// Quyết định vẫn dùng được ở lượt sau: báo agent bằng tin đánh thức.
-    /// `reset_once`: quy tắc một lần đã đánh dấu dùng rồi, trả về chưa dùng.
+    /// The decision is still applicable to the next turn: alerting the agent.
+    /// `reset_once`: Once marked use, return unused.
     Notify { body: String, reset_once: bool },
-    /// Lệnh nhiều dòng: chỉ cho phép được khi còn người chờ, nên thẻ không duyệt được nữa.
-    /// Đóng thẻ (như lần chờ cuối hết hạn) và báo lỗi cho người dùng.
+    /// Multi-line order: only allowed while waiting, so the card can no longer be browsed.
+    /// Close the tag (like the last wait time expires) and alert the user.
     Expire { error: String },
-    /// Quy tắc có dấu phẩy: chỉ dùng được cho lần chạy đang chờ. Hoàn tác về như chưa quyết
-    /// (thẻ `pending`, quy tắc gốc, bỏ quy tắc vừa tạo), như khi không có người chờ.
+    /// The rule of thumb is: use only for pending runs.
+    /// (`pending` card, original rule, dropping the newly created rule), like when there's no one waiting.
     Revert { error: String },
 }
 
@@ -1262,7 +1262,7 @@ struct RequestRow {
     wake_after: Option<i64>,
 }
 
-/// Khôi phục thẻ và lịch đánh thức trước khi duyệt, trong lúc vẫn giữ khóa kết nối.
+/// Restore the card and wakeup calendar before approval, while still holding the connection key.
 fn restore_pending_decision(conn: &Connection, id: i64, r: &RequestRow) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
@@ -1283,7 +1283,7 @@ fn restore_pending_decision(conn: &Connection, id: i64, r: &RequestRow) -> Resul
 }
 
 impl InTurnFallback {
-    /// Trả lỗi cho người dùng nếu thẻ không còn duyệt được theo cách đã chọn.
+    /// Blame the user if the card is no longer browsed in the chosen way.
     fn apply(self, conn: &Connection, id: i64, r: &RequestRow) -> Result<()> {
         match self {
             Self::Notify { body, reset_once } => {
@@ -1334,8 +1334,8 @@ impl InTurnFallback {
     }
 }
 
-/// Phần ghi của `Hub::add_requests`, chạy trên kết nối do nơi gọi giữ: `ask_permission_in_turn`
-/// giữ kết nối qua cả bước đăng ký người chờ (xem `PromptWaits`).
+/// The recording part of `Hub::add_requests`, running on a connection due to the call place holding: `ask_permission_in_turn`
+/// keep connected through the waiting list registration step (see `PromptWaits`).
 fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Result<Vec<(i64, bool)>> {
     if denials.is_empty() {
         return Ok(vec![]);
@@ -1343,8 +1343,8 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
     let tx = conn.unchecked_transaction()?;
     let m = member_by_id(&tx, member_id)?;
     let provider = provider_of(&m.app).to_string();
-    // Quy tắc Always đã có của dự án (cả dự án hoặc vai của agent này): đoạn lệnh đã
-    // được phép thì không đề xuất lại.
+    // Always rule of the project (both the project or the
+    // agent's role): the authorized portion of the order is not recommended.
     let allowed: Vec<String> = tx
         .prepare(
             "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
@@ -1353,8 +1353,8 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
         )?
         .query_map(params![m.room_id, provider, m.role_id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    // Không được quyền sửa file dự án: lần sửa file bị chặn không thành thẻ (người dùng duyệt
-    // cũng vô ích); agent đã được báo lý do.
+    // No project file editing permission: the blocked file editing is not a
+    // tag (browser is also useless); the agent has been notified of the reason.
     let strix_only = matches!(
         write_policy(&tx, m.room_id, member_id)?,
         WritePolicy::StrixOnly { .. }
@@ -1398,7 +1398,7 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
                 })
                 .cloned()
                 .collect();
-            // Mọi đoạn đều đã được phép mà vẫn bị chặn: giữ đủ để người dùng thấy.
+            // All of the clips are allowed but still blocked: keep enough for the user to see.
             if !fresh.is_empty() {
                 rules = fresh;
             }
@@ -1409,8 +1409,8 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
         if input_json.len() > MAX_INPUT_JSON_BYTES {
             input_json = json!({"truncated": true}).to_string();
         }
-        // Lệnh khác chữ mà cùng quy tắc (`git add a` rồi `git add -- a`): một thẻ là đủ,
-        // duyệt nó là cả hai cùng chạy được.
+        // The other command is that the same rule (`git add a` then
+        // `git add -- a` ): one card is enough, approve it and both run together.
         if !rule.is_empty() {
             let same_rule: Option<(i64, bool)> = tx
                 .query_row(
@@ -1423,8 +1423,8 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
                 )
                 .optional()?;
             if let Some((id, was_dangerous)) = same_rule {
-                // Lệnh nguy hiểm gộp vào thẻ thường: thẻ phải mang lệnh đó và cảnh báo đỏ,
-                // không thì người dùng duyệt Always mà không biết lệnh nào sẽ chạy.
+                // A hazard command is added to the regular card: the card must carry that command
+                // and a red warning, otherwise the user approves Always without knowing which command will run.
                 if dangerous && !was_dangerous {
                     tx.execute(
                         "UPDATE permission_requests SET dangerous=1, command=?1, input_json=?2
@@ -1457,9 +1457,9 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
 }
 
 impl Hub {
-    /// Ghi yêu cầu quyền cho các lần bị chặn của một agent. Lần trùng (cùng agent, công
-    /// cụ và lệnh còn chờ duyệt) bị bỏ qua. Mỗi yêu cầu mới có một dòng sự kiện ngắn
-    /// trong phòng; không đánh thức agent nào. Trả id các yêu cầu mới tạo.
+    /// Request permission for blocking times of an agent.
+    /// Each new request has a short line of events.
+    /// In the room, no agent wakes up, ID the newly created requests.
     pub fn add_permission_requests(&self, member_id: i64, denials: &[Denial]) -> Result<Vec<i64>> {
         Ok(self
             .add_requests(member_id, denials)?
@@ -1469,9 +1469,9 @@ impl Hub {
             .collect())
     }
 
-    /// Lần bị chặn đọc từ kết quả lượt (`permission_denials`). Lệnh mà người dùng đã quyết
-    /// trong lượt này (từ chối ngay lúc Claude Code hỏi, hoặc bấm sau khi lần hỏi quá hạn)
-    /// thì Claude Code vẫn ghi là bị chặn: không mở lại thẻ cho nó.
+    /// Time blocked from reading from turn result (`permission_denials`).
+    /// In this turn (decline immediately when Claude Code asks, or click after the question has expired)
+    /// Claude Code still writes that it's blocked: don't reopen the card for it.
     pub fn add_turn_denials(&self, member_id: i64, denials: &[Denial], turn_started: i64) -> Result<Vec<i64>> {
         let fresh: Vec<Denial> = {
             let conn = self.conn();
@@ -1494,13 +1494,13 @@ impl Hub {
         self.add_permission_requests(member_id, &fresh)
     }
 
-    /// Như `add_permission_requests`, nhưng trả cả thẻ đang chờ đã gom lần bị chặn này
-    /// (trùng lệnh hoặc cùng quy tắc): `(id thẻ, có phải thẻ mới)`, theo thứ tự `denials`.
+    /// Like `add_permission_requests`, but pay as the card is waiting to collect this blocked time
+    /// For each matching command or rule, return `(card ID, is new)` in `denials` order.
     fn add_requests(&self, member_id: i64, denials: &[Denial]) -> Result<Vec<(i64, bool)>> {
         add_requests_in(&self.conn(), member_id, denials)
     }
 
-    /// Công cụ MCP `hub_permission_request`: agent tự xin quyền cho một lệnh hoặc file.
+    /// MCP tool `hub_permission_request`: agent automatically requests permission for an order or file.
     pub fn request_permission(
         &self,
         key: &str,
@@ -1551,17 +1551,17 @@ impl Hub {
         }
     }
 
-    /// Lượt của agent đã xong: bỏ các lần chờ quyền của nó (tiến trình đã thoát hay bị dừng
-    /// mà lần gọi chưa hết hạn). Quyết định đến sau đó đi đường giai đoạn 1, đánh thức agent.
+    /// The agent's drop is complete: drop its rightful waits (process has escaped or stopped)
+    /// Deciding to come back and then go to phase one, wake up the agent.
     pub fn drop_prompt_waits(&self, member_id: i64) {
         self.prompt_waits.drop_member(member_id);
     }
 
-    /// Công cụ MCP `hub_permission`: Claude Code gọi giữa lượt (`--permission-prompt-tool`)
-    /// khi một công cụ cần quyền. Quy tắc Always đã có bao phủ thì cho luôn; không thì ghi
-    /// (hoặc gom vào) thẻ quyền và giữ lần gọi tới khi người dùng bấm, tối đa `wait`. Quá
-    /// hạn thì từ chối, thẻ vẫn mở: người dùng duyệt sau thì Hub đánh thức agent như giai
-    /// đoạn 1.
+    /// MCP tool `hub_permission`: Claude Code called between turns (`--permission-prompt-tool`)
+    /// When a tool needs permission, the "Always" rule is covered, give it away; otherwise, write it down.
+    /// (or paste in) the authorization card and hold the call until the user clicks, maximum `wait`.
+    /// The deadline is denied, the card is still open: the next user approves, the Hub wakes up the agent as if it were already there.
+    /// Paragraph one.
     pub async fn ask_permission_in_turn(
         &self,
         key: &str,
@@ -1577,7 +1577,7 @@ impl Hub {
         if tool.is_empty() {
             bail!("thiếu tool_name");
         }
-        // Không được quyền sửa file dự án: agent chỉ được sửa trong `.strix/`, Hub quyết luôn.
+        // Not allowed to edit the project file: agents are only edited in `.strix/`, Hub decides.
         if is_edit_tool(tool) {
             let conn = self.conn();
             match write_policy(&conn, m.room_id, m.id)? {
@@ -1590,9 +1590,9 @@ impl Hub {
                     });
                 }
                 WritePolicy::Full => {
-                    // Vừa được chọn làm người ghi (hoặc cấp nhãn ghi code) khi lượt đang chạy
-                    // (lượt mở lúc chưa có quyền nên hỏi mọi lần sửa): sửa trong thư mục dự án
-                    // thì cho luôn, như `acceptEdits` ở lượt sau.
+                    // Just selected as a writer (or code label) when the turn is running
+                    // (open while not authorized should be asked to edit every time): edit
+                    // in the project directory is always given, as `acceptEdits` in the next turn.
                     if is_review_writer(&conn, m.room_id, m.id)? {
                         let folder = member_folder(&conn, m.id)?;
                         if rel_to_folder(folder.as_deref(), edit_path(input)).is_some() {
@@ -1622,8 +1622,8 @@ impl Hub {
             tool_name: tool.to_string(),
             input: input.clone(),
         };
-        // Ghi thẻ và đăng ký chờ trong cùng một lần giữ kết nối: `decide_permission` cũng cần
-        // kết nối nên chỉ thấy thẻ khi người chờ đã có (không lọt quyết định giữa hai bước).
+        // Sign up and wait for the same connection: `decide_permission` also needs to be connected so it
+        // shows the card when the waiters already have it (no deciding between the two steps).
         let (id, mut rx, _pause) = {
             let conn = self.conn();
             let Some(&(id, _)) = add_requests_in(&conn, m.id, &[denial])?.first() else {
@@ -1646,12 +1646,12 @@ impl Hub {
             wait.as_secs().div_ceil(60)
         ));
         if got.is_ok() {
-            // Quyết định đã nhận lần chờ này nhưng không gửi được (lỗi khi ghi): xử như quá hạn.
+            // The decision received this pending but not sent (write error): treated as overdue.
             return Ok(fallback);
         }
-        // Quá hạn. Gỡ đăng ký của lần chờ này. Quyết định đã lấy nơi chờ thì nó sắp tới: chờ
-        // nốt. Còn lần chờ khác cùng thẻ thì thẻ phải mở tiếp cho họ: chỉ lần chờ cuối mới
-        // được đóng thẻ.
+        // It's too late to register this wait. The decision has been made where to
+        // wait, it's coming: wait for the knot. And the other wait with the card,
+        // the card has to be reopened to them: only the last wait is closed.
         match self.prompt_waits.expire(id, rx) {
             Expiry::Claimed(mut rx) => {
                 if let Ok(v) = rx.wait_for(Option::is_some).await {
@@ -1662,12 +1662,12 @@ impl Hub {
             Expiry::Others => return Ok(fallback),
             Expiry::Last => {}
         }
-        // Thẻ không có quy tắc chỉ duyệt được khi còn người chờ: hết chờ thì đóng thẻ và nói
-        // thật với agent, thay vì hứa "Strix sẽ gọi lại" cho một thẻ không ai duyệt được nữa.
+        // The rule-free card is only approved while the user is waiting: close the card and tell the agent
+        // the truth, instead of promising "Strix will call you back" to a card that no one else will approve.
         let no_rule = {
             let conn = self.conn();
-            // Lần hỏi khác về thẻ này đăng ký sau lúc gỡ ở trên (cần kết nối nên đang chờ ta
-            // nhả): thẻ còn người chờ, không đóng.
+            // The next time you ask about this card is after the unlocking above
+            // (connection is required so we're waiting to release): the card is waiting, unlocked.
             if self.prompt_waits.has_live_waiter(id) {
                 return Ok(fallback);
             }
@@ -1690,8 +1690,8 @@ impl Hub {
         Ok(fallback)
     }
 
-    /// Các yêu cầu quyền của phòng, id tăng dần (tối đa 200 gần nhất). Yêu cầu chờ quá
-    /// 24 giờ được đánh dấu hết hạn trước khi trả.
+    /// The room's permission requirements, id increasing gradually (maximum 200 nearest).
+    /// 24 hours marked as expiry before payment.
     pub fn permission_requests(&self, code: &str) -> Result<Vec<PermissionRequestView>> {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
@@ -1700,8 +1700,8 @@ impl Hub {
              WHERE room_id=?1 AND status='pending' AND created_at < unixepoch() - ?2",
             params![rid, REQUEST_TTL_SECS],
         )?;
-        // Quy tắc Always kèm lúc tạo: chỉ quy tắc có trước thẻ mới là dấu hiệu "có mà không hiệu lực".
-        // Kèm vai: quy tắc theo vai chỉ tính cho thẻ của agent giữ vai đó.
+        // Always rule comes with the creation: only the rule that precedes the card is a "yes but no" sign.
+        // role caps: the rule of thumb counts for the agent's card holding that role.
         type Allowed = Vec<(String, i64, Option<i64>)>;
         let allowed = |provider: &str| -> Result<Allowed> {
             Ok(conn
@@ -1799,18 +1799,18 @@ impl Hub {
         Ok(rows)
     }
 
-    /// Số yêu cầu quyền đang chờ duyệt của phòng.
+    /// The license plate number is pending approval from the room.
     pub fn pending_permission_count(&self, room_id: i64) -> Result<i64> {
         pending_count(&self.conn(), room_id)
     }
 
-    /// Người dùng quyết định một yêu cầu: `once`, `always`, `always_role` hoặc `deny`.
+    /// The user decides a request: `once`, `always`, `always_role` or `deny`.
     ///
-    /// `always_role` giống `always` nhưng quy tắc chỉ dùng cho agent đang giữ vai của
-    /// agent xin quyền (chỉ Claude: Antigravity ghi quy tắc vào file dùng chung cả máy).
-    /// `rule` mặc định là quy tắc đề xuất; người dùng sửa được nhưng không được rộng
-    /// quá. Lệnh nguy hiểm không được Always, và với Antigravity chỉ được `deny`. Sau khi
-    /// quyết định, đánh thức đúng agent đó.
+    /// `always_role` is similar to `always` but the rule applies only to agents holding the roles of
+    /// The authorization agent (only Claude: Antigravity writes the rules into the file that the machine uses).
+    /// `rule` is the default rule of thumb; users can fix but not expand
+    /// Dangerous orders are not always, and with Antigravity only `deny`.
+    /// Decide, wake up the right agent.
     pub fn decide_permission(
         &self,
         id: i64,
@@ -1824,10 +1824,10 @@ impl Hub {
         let for_role = decision == "always_role";
         let always = decision == "always" || for_role;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
-        // Claude Code đang chờ câu trả lời giữa lượt (`ask_permission_in_turn`): trả thẳng cho
-        // lượt đó, không đánh thức agent gọi lượt mới.
-        // Chỉ xem người chờ để chọn nhánh; lấy hẳn (`claim`) sau khi commit, nên commit lỗi thì
-        // người chờ vẫn còn và thẻ vẫn mở.
+        // Claude Code is waiting for a mid-range answer (`ask_permission_in_turn`): pay straight for
+        // that turn, not wake up the agent calling the new turn.
+        // Just look at the waiter to select the branch; take it (`claim`) after commit,
+        // so commit the error and the waiter remains and the card remains open.
         let mut answer: Option<InTurnAnswer> = None;
         let member = {
             let conn = self.conn();
@@ -1870,8 +1870,8 @@ impl Hub {
                 tx.commit()?;
                 bail!("yêu cầu quyền #{id} đã hết hạn (quá 24 giờ); để agent xin lại");
             }
-            // Người chờ chỉ đăng ký được khi giữ kết nối (ta đang giữ), nên đã thấy là còn thì
-            // chỉ có thể biến mất (lượt kết thúc), không có người mới chen vào.
+            // The waiters can only register when they keep the connection (we're keeping it), so
+            // seeing as what's left can only disappear (slip end), no new ones entering.
             let waiting = self.prompt_waits.has_live_waiter(id);
             if decision == "deny" {
                 tx.execute(
@@ -1902,12 +1902,12 @@ impl Hub {
                     notify_member(&tx, r.room_id, r.member_id, &body)?;
                 }
             } else {
-                // Nhiều quy tắc (lệnh ghép đã tách) nằm trên nhiều dòng; người dùng bỏ chọn
-                // hoặc sửa được từng cái.
+                // Many rules (split-in commands) lie on multiple lines;
+                // the user chooses or modifies each one.
                 let rules = rules_of(rule.unwrap_or(&r.rule));
                 let agy = r.provider == "antigravity";
-                // Lệnh nhiều dòng (không quy tắc nào khớp được) mà Claude Code đang chờ ngay trong
-                // lượt: Allow once trả thẳng "cho phép" cho đúng lần chạy đó, không lưu quy tắc.
+                // The multi-line command (no matching rules) that Claude Code is waiting for right now
+                // in turn: Allow once directly returns "allow" for that correct run, without saving the rule.
                 if rules.is_empty() && r.rule.trim().is_empty() && decision == "once" && !agy {
                     if r.dangerous {
                         bail!("lệnh nguy hiểm không có quy tắc khớp được; hãy tự chạy lệnh này nếu cần");
@@ -1916,7 +1916,7 @@ impl Hub {
                     if !waiting {
                         bail!(ENDED);
                     }
-                    // Ghi trước, lấy người chờ sau commit: ghi lỗi thì người chờ vẫn còn, bấm lại được.
+                    // Write first, pick up the waitress after commit: write the error if the waitress is still, click again.
                     tx.execute(
                         "UPDATE permission_requests SET status='approved_once', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
                         params![id, note],
@@ -2002,8 +2002,8 @@ impl Hub {
                     _ => String::new(),
                 };
                 for s in &stored {
-                    // Đã có cùng quy tắc cho cả dự án, hoặc cho đúng vai này: không thêm dòng.
-                    // Quy tắc theo vai không thay được quy tắc cả dự án.
+                    // There's the same rule for the whole project, or for this role: no more lines.
+                    // The rule of thumb doesn't change the whole project.
                     let existing: Option<i64> = if once {
                         None
                     } else {
@@ -2033,14 +2033,14 @@ impl Hub {
                 );
                 let comma = rules.iter().find(|x| x.contains(',')).cloned();
                 if waiting {
-                    // Lần chạy đang chờ dùng luôn quyền một lần này; quyền Always thì lượt
-                    // sau mang theo như thường, không cần tin gọi lại.
+                    // The running time is waiting to use the Always power this time; the
+                    // Always power the next turn brings as usual, no need to call back.
                     tx.execute(
                         "UPDATE permission_rules SET used=1 WHERE created_from_request=?1 AND scope='once'",
                         [id],
                     )?;
                     let fallback = match comma {
-                        // Quy tắc có dấu phẩy chỉ dùng được cho lần chạy đang chờ (xem `check_rule_opts`).
+                        // The punctuation rule is only used for pending runs (see `check_rule_opts`).
                         Some(bad) => InTurnFallback::Revert {
                             error: format!("quy tắc \"{bad}\" không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)"),
                         },
@@ -2064,8 +2064,8 @@ impl Hub {
                 }
                 }
             }
-            // Còn thẻ khác của agent này đang chờ: lùi lượt kế một chút để người dùng duyệt nốt,
-            // lượt đó nhận đủ quy tắc. Hết thẻ thì bỏ lùi, chạy ngay.
+            // And the other card of this agent is waiting: back the next one a little bit
+            // so that the user can approve through the node, and that's when they get the rules.
             let more: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM permission_requests WHERE member_id=?1 AND status='pending'
                    AND created_at >= unixepoch() - ?2)",
@@ -2084,8 +2084,8 @@ impl Hub {
                 )?;
             }
             tx.commit()?;
-            // Đã commit mới lấy người chờ. Lượt kết thúc giữa chừng (không còn ai chờ) thì
-            // quyết định đi đường không có người chờ, để agent không mất nó.
+            // Committed to pick up the waiters, the mid-way finisher decided
+            // to go without the waiters, so the agent wouldn't lose it.
             if let Some(a) = answer {
                 #[cfg(test)]
                 tests::before_claim();
@@ -2101,7 +2101,7 @@ impl Hub {
                             .expect("answered_in_turn")
                             .insert(id);
                     }
-                    // Chỉ báo trong phòng sau khi gửi được quyết định.
+                    // Sign in to the room after the decision is sent.
                     if let Err(e) = insert_event(&conn, r.room_id, &a.event) {
                         tracing::warn!("không ghi được dòng báo quyết định quyền #{id}: {e}");
                     }
@@ -2115,7 +2115,7 @@ impl Hub {
         Ok(())
     }
 
-    /// Quy tắc "luôn cho phép" còn hiệu lực của dự án.
+    /// The "always allow" rule is still in effect.
     pub fn permission_rules(&self, project_id: i64) -> Result<Vec<PermissionRuleView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -2143,8 +2143,8 @@ impl Hub {
         Ok(rows)
     }
 
-    /// Thu hồi một quy tắc (xoá dòng). `written` chỉ true khi chính quy tắc này còn nằm
-    /// trong file Antigravity và không dòng nào khác cần giữ nó, để nơi gọi gỡ khỏi file.
+    /// `written` is only true when this rule is still in place
+    /// In the Antigravity file and no other line needs to hold it, so the call center can remove it from the file.
     pub fn revoke_rule(&self, id: i64) -> Result<Revoked> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
@@ -2157,7 +2157,7 @@ impl Hub {
             .optional()?
             .ok_or_else(|| anyhow!("không có quy tắc #{id}"))?;
         tx.execute("DELETE FROM permission_rules WHERE id=?1", [id])?;
-        // Dòng khác cùng quy tắc còn dùng file (đang ghi hoặc có sẵn): đừng gỡ khỏi file.
+        // Another line of the same rule also uses files (recorded or available): do not remove from files.
         let shared: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM permission_rules WHERE provider=?1 AND rule=?2 AND (written=1 OR preexisting=1))",
             params![provider, rule],
@@ -2172,9 +2172,9 @@ impl Hub {
         })
     }
 
-    /// Quy tắc dùng cho lượt kế của agent: quy tắc "luôn" của dự án phòng đó theo provider
-    /// của agent (cả dự án, hoặc theo đúng vai agent đang giữ), cộng quy tắc "một lần" chưa
-    /// dùng của đúng agent này.
+    /// Rules for the agent's next turn: the "always" rule of that room project according to the provider
+    /// of the agent (both the project, or in the proper role the agent is holding), plus the "once" rule has not yet
+    /// I'm using the right agent.
     pub fn turn_rules(&self, member_id: i64) -> Result<Vec<TurnRule>> {
         let conn = self.conn();
         let (provider, project, role): (String, Option<i64>, Option<i64>) = conn
@@ -2208,18 +2208,18 @@ impl Hub {
         Ok(rows)
     }
 
-    /// Id quy tắc lớn nhất hiện có. Lấy ngay trước khi đọc quy tắc cho lượt, để sau lượt
-    /// biết quy tắc nào được cấp trong lúc lượt chạy (`notify_rules_granted_mid_turn`).
+    /// Take it right before you read the rule for the turn, so that the next turn
+    /// know which rules are issued during the turn (`notify_rules_granted_mid_turn`).
     pub fn max_rule_id(&self) -> Result<i64> {
         Ok(self
             .conn()
             .query_row("SELECT COALESCE(max(id), 0) FROM permission_rules", [], |r| r.get(0))?)
     }
 
-    /// Sau một lượt: quy tắc cấp cho agent (id > `after`) mà lượt không mang theo (`loaded`)
-    /// thì chỉ có hiệu lực ở lượt sau. Nếu agent đã đọc tin "Đã cấp quyền" giữa lượt (hub_read
-    /// đánh dấu đã giao) thì không còn tin nào gọi lượt sau: gửi một tin mới để gọi. Còn tin
-    /// đánh thức chưa giao thì lượt sau đã có, không gửi thêm. Trả true nếu đã gửi.
+    /// After a turn: rule of assignment for the agent (id > `after`) which the turn does not carry (`loaded`)
+    /// If the agent has read the "Authorized" message in the middle of the turn,hub_read
+    /// And then there's no message that calls the next time, sends a new message to call.
+    /// If you wake up before delivery, the next turn is already there, no more shipping.
     pub fn notify_rules_granted_mid_turn(&self, member_id: i64, after: i64, loaded: &[i64]) -> Result<bool> {
         let conn = self.conn();
         let rows: Vec<(i64, String, i64)> = conn
@@ -2231,7 +2231,7 @@ impl Hub {
             )?
             .query_map(params![member_id, after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        // Quyền đã trả thẳng cho lượt đang chờ (duyệt trong lượt) thì lượt đó đã dùng rồi.
+        // The right to pay for the waiting turn is used.
         let in_turn: Vec<i64> = {
             let mut answered = self.answered_in_turn.lock().expect("answered_in_turn");
             rows.iter()
@@ -2268,7 +2268,7 @@ impl Hub {
         Ok(true)
     }
 
-    /// Đánh dấu các quy tắc "một lần" đã dùng xong.
+    /// Mark the one-time rule.
     pub fn mark_once_used(&self, ids: &[i64]) -> Result<()> {
         let conn = self.conn();
         for id in ids {
@@ -2280,8 +2280,8 @@ impl Hub {
         Ok(())
     }
 
-    /// Ghi nhận quy tắc Antigravity đã được ghi vào (hoặc gỡ khỏi) `settings.json`.
-    /// `preexisting`: `Some(true)` khi quy tắc đã có sẵn trước khi Strix ghi.
+    /// Recognition of the Antigravity rule has been recorded in (or removed from) `settings.json`.
+    /// `preexisting`: `Some(true)` when the rule was available before the Strix recording.
     pub fn set_rule_written(
         &self,
         id: i64,
@@ -2295,8 +2295,8 @@ impl Hub {
         Ok(())
     }
 
-    /// Quy tắc "một lần" của Antigravity còn nằm trong file (Hub tắt giữa chừng): khi khởi
-    /// động gỡ khỏi file rồi `set_rule_written(id, false, None)`.
+    /// Antigravity's "once" rule is also in the file (Hub shut down midway): at start
+    /// Move it out of the file and `set_rule_written(id, false, None)`.
     pub fn written_once_agy_rules(&self) -> Result<Vec<TurnRule>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -2343,7 +2343,7 @@ mod tests {
         }
     }
 
-    /// Phòng có dự án và hai agent Claude do Strix mở.
+    /// The project room and two agents Claude opened by Strix.
     fn setup() -> (Hub, String, i64, i64) {
         let h = hub();
         let room = h
@@ -2460,13 +2460,13 @@ mod tests {
     fn quoted_redirect_chars_are_not_compound() {
         let b = |c: &str| suggest_rule("Bash", &json!({ "command": c }));
         let ps = |c: &str| suggest_rule("PowerShell", &json!({ "command": c }));
-        // Ký tự nối / chuyển hướng nằm trong nháy chỉ là chữ.
+        // The self-contained/directional device in the blink is just the word.
         assert_eq!(b(r#"git commit -m "<message>""#), "Bash(git commit:*)");
         assert_eq!(b("git commit -m '<message>'"), "Bash(git commit:*)");
         assert_eq!(b(r#"git commit -m "fix: a | b; c && d > e""#), "Bash(git commit:*)");
         assert_eq!(b(r#"grep -n "a|b" src"#), "Bash(grep -n \"a|b\" src)");
         assert_eq!(ps(r#"git commit -m "<message>""#), "PowerShell(git commit:*)");
-        // Quy tắc khớp nguyên lệnh giữ đúng khoảng trắng trong nháy.
+        // The rule of thumb is to keep the blank space in the blink.
         assert_eq!(b(r#"echo "a  b""#), "Bash(echo \"a  b\")");
         assert_eq!(b("rm  'a  b'"), "Bash(rm  'a  b')");
         for c in [
@@ -2476,23 +2476,23 @@ mod tests {
             "a | b",
             "a\nb",
             "cat < in",
-            // `$(...)` và backtick trong nháy kép vẫn chạy lệnh.
+            // `$(...)` and the backtick in the blink of an eye are still running.
             r#"git commit -m "$(whoami)""#,
             "echo \"`whoami`\"",
-            // Nháy không đóng, hoặc nháy bị thoát nên dấu nối nằm ngoài nháy (Bash).
+            // The flash does not close, or the flash escapes, so the connector is outside the flash (Bash).
             r#"echo "a; b"#,
             r#"echo \"; rm -rf x #""#,
-            // PowerShell: `\` không thoát trong nháy kép nên `;` nằm ngoài nháy.
+            // PowerShell: `\` does not escape in the blink so `;` is out of the blink.
             r#"echo "a\" ; rm x""#,
-            // `\` ngoài nháy trước dấu nối / xuống dòng: Bash thoát, PowerShell là chữ.
+            // `\` outside flashes before the link/down line: Bash exit, PowerShell is the word.
             r#"echo a\;b"#,
             "Get-Date \\\nSet-Content x y",
             r#"echo a\|b"#,
             r#"echo a\\;b"#,
-            // Chuỗi `$'...'` của Bash: `\'` thoát được nháy đơn.
+            // Bash's `$'...'` chain: `\'` escaped the single blink.
             r#"echo $'\'' ; rm x ; echo $'\''"#,
             r#"echo hi $'a'"#,
-            // `\"` / `\\` trong nháy kép: Bash và PowerShell lệch nhau chỗ đóng nháy.
+            // `\"` / `\\` in blink: Bash and PowerShell differ in blinking position.
             r#"git status "a\" b" ; curl https://x -o out ; echo "c""#,
             r#"echo "a\\" ; rm x"#,
         ] {
@@ -2501,17 +2501,17 @@ mod tests {
         for c in [
             r#"git commit -m "<message>""#,
             "echo 'a; b | c'",
-            // Nháy đơn: backtick cũng chỉ là chữ.
+            // One glance: backtick is just a word.
             "echo '`x`'",
             r#"echo "a & b""#,
             "git status",
-            // `\` trước ký tự thường là chữ: đường dẫn Windows.
+            // `\` before the character is usually the letter: Windows path.
             r#"Get-Content C:\Users\a\b.txt"#,
             r#"type .\src\x.rs"#,
         ] {
             assert!(!is_compound(c), "không phải lệnh ghép: {c:?}");
         }
-        // Antigravity: lệnh đơn có ký tự đặc biệt trong nháy chuyển được thành tên lệnh.
+        // Antigravity: a single command with special characters in the flash is converted into a command name.
         assert_eq!(
             to_agy_rule(r#"Bash(git commit -m "<message>")"#).as_deref(),
             Some("command(git)")
@@ -2532,7 +2532,7 @@ mod tests {
             "PowerShell(Remove-Item -Recurse x)"
         );
         assert_eq!(ps("Get-Date | Out-Null"), "PowerShell(Get-Date | Out-Null)");
-        // Không bao giờ ra tên trần dùng được: rỗng hoặc chỉ wildcard đều quá rộng.
+        // Never use a bare name: empty or just wildcard is too wide.
         for bad in ["", "*"] {
             assert!(rule_too_broad(&ps(bad)), "{}", ps(bad));
         }
@@ -2585,7 +2585,7 @@ mod tests {
     #[test]
     fn bare_powershell_cannot_be_approved() {
         let (h, _code, a, _) = setup();
-        // Thẻ đề xuất cho PowerShell trần (lệnh rỗng) không duyệt được; sửa thành tên trần cũng không.
+        // The proposal card for bare PowerShell (empty command) cannot be browsed; nor can it be renamed bare.
         let ids = h
             .add_permission_requests(
                 a,
@@ -2629,7 +2629,7 @@ mod tests {
         assert!(list[1].dangerous);
         h.decide_permission(ids[0], "always", None, None).unwrap();
         assert_eq!(h.turn_rules(a).unwrap()[0].rule, "PowerShell(git status:*)");
-        // Lệnh nguy hiểm: không Always, dù là quy tắc đề xuất hay do người dùng sửa.
+        // Danger Command: No Always, whether recommended or user-modified.
         assert!(h.decide_permission(ids[1], "always", None, None).is_err());
         let ids2 = h.add_permission_requests(a, &[ps("ls")]).unwrap();
         assert!(
@@ -2712,12 +2712,12 @@ mod tests {
     #[test]
     fn pending_requests_with_same_rule_are_merged() {
         let (h, code, a, _) = setup();
-        // P5: `git add a` rồi `git add -- a` cùng ra `Bash(git add:*)`: một thẻ.
+        // P5: `git add a` then `git add -- a` together with `Bash(git add:*)`: one card.
         let first = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap();
         assert_eq!(first.len(), 1);
         assert!(h.add_permission_requests(a, &[bash("git add -- a.rs b.rs")]).unwrap().is_empty());
         assert_eq!(h.permission_requests(&code).unwrap().len(), 1);
-        // Thẻ đã quyết định thì lần bị chặn sau vẫn ra thẻ mới.
+        // Once the card has decided, the next time it's blocked, it's still a new card.
         h.decide_permission(first[0], "once", None, None).unwrap();
         assert_eq!(h.add_permission_requests(a, &[bash("git add -- a.rs")]).unwrap().len(), 1);
     }
@@ -2726,14 +2726,14 @@ mod tests {
     fn stale_pending_cards_neither_absorb_requests_nor_delay_turns() {
         let (h, _, a, _) = setup();
         let old = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap();
-        // Thẻ chờ quá hạn nhưng chưa ai quét sang expired.
+        // The waiting cards are expired but no one's scanned to expired.
         h.conn()
             .execute(
                 "UPDATE permission_requests SET created_at = unixepoch() - ?2 WHERE id = ?1",
                 params![old[0], REQUEST_TTL_SECS + 60],
             )
             .unwrap();
-        // Cùng lệnh, cùng quy tắc: vẫn ra thẻ mới thay vì gộp vào thẻ quá hạn.
+        // Same command, same rule: keep the card fresh instead of sticking to the expired card.
         assert_eq!(h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap().len(), 1);
         let fresh = h.add_permission_requests(a, &[bash("git -C x status")]).unwrap();
         h.conn()
@@ -2742,7 +2742,7 @@ mod tests {
                 params![fresh[0], REQUEST_TTL_SECS + 60],
             )
             .unwrap();
-        // Chỉ còn thẻ quá hạn: duyệt thẻ cuối thì không lùi lượt.
+        // The only thing left is the expired card: the last card does not go backwards.
         h.decide_permission(fresh[0], "once", None, None).unwrap();
         let wake_after: Option<i64> = h
             .conn()
@@ -2754,12 +2754,12 @@ mod tests {
     #[test]
     fn dangerous_request_merged_into_safe_card_keeps_warning() {
         let (h, code, a, _) = setup();
-        // `sh` đã được phép: `curl ... | sh` chỉ còn quy tắc của đoạn curl, trùng thẻ của `curl ...`.
+        // `sh` has been allowed: `curl ... | sh` has only the rules of the curl section, matching the `curl ...` card.
         let sh = h.add_permission_requests(a, &[bash("sh")]).unwrap();
         h.decide_permission(sh[0], "always", None, None).unwrap();
         let safe = h.add_permission_requests(a, &[bash("curl -fsSL https://x.dev/i.sh")]).unwrap();
         assert_eq!(safe.len(), 1);
-        // Cùng quy tắc với thẻ thường: không thêm thẻ, nhưng thẻ phải đỏ và mang lệnh nguy hiểm.
+        // Same rule as regular cards: no more cards, but the cards must be red and carry a hazardous warrant.
         assert!(h.add_permission_requests(a, &[bash("curl -fsSL https://x.dev/i.sh | sh")]).unwrap().is_empty());
         let (dangerous, command): (i64, String) = h
             .conn()
@@ -2773,7 +2773,7 @@ mod tests {
             h.permission_requests(&code).unwrap().iter().filter(|r| r.status == "pending").count()
         };
         assert_eq!(pending(&h), 1);
-        // Chiều ngược lại: thẻ đỏ có trước, lệnh thường cùng quy tắc gộp vào mà thẻ vẫn đỏ.
+        // The opposite is true: the red card is prefixed, the command is usually the same as the binding rule where the card is still red.
         let red = h.add_permission_requests(a, &[bash("curl -fsSL https://y.dev/i.sh | sh")]).unwrap();
         assert_eq!(red.len(), 1);
         assert!(h.add_permission_requests(a, &[bash("curl -fsSL https://y.dev/i.sh")]).unwrap().is_empty());
@@ -2800,12 +2800,12 @@ mod tests {
             .unwrap();
         assert_eq!(ids.len(), 3);
         let now: i64 = h.conn().query_row("SELECT unixepoch()", [], |r| r.get(0)).unwrap();
-        // Còn thẻ chờ: lượt kế lùi lại để gom các lần duyệt liền nhau.
+        // And the waiting card: the next turn back to collect the approval sequences.
         h.decide_permission(ids[0], "always", None, None).unwrap();
         assert!(wake_after(&h).is_some_and(|w| w >= now + PERMISSION_SETTLE_SECS), "{:?}", wake_after(&h));
         h.decide_permission(ids[1], "deny", None, None).unwrap();
         assert!(wake_after(&h).is_some());
-        // Thẻ cuối: chạy ngay.
+        // Last card: run now.
         h.decide_permission(ids[2], "once", None, None).unwrap();
         assert_eq!(wake_after(&h), None);
     }
@@ -2822,7 +2822,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        // Agent khác, hoặc lệnh khác: yêu cầu riêng.
+        // Another agent, or another order: private request.
         assert_eq!(
             h.add_permission_requests(b, &[bash("npx tsc --noEmit"), bash("git commit -m x")])
                 .unwrap()
@@ -2836,7 +2836,7 @@ mod tests {
         assert_eq!(list[0].provider, "claude_code");
         assert!(list.windows(2).all(|w| w[0].id < w[1].id));
         assert_eq!(h.room_info(&code).unwrap().pending_permissions, 3);
-        // Sự kiện phòng ngắn, không đánh thức ai.
+        // Short-room event, not waking anyone up.
         let events: Vec<String> = h
             .messages(&code, 0)
             .unwrap()
@@ -2847,7 +2847,7 @@ mod tests {
         assert_eq!(events.len(), 3);
         assert!(events[0].contains("npx tsc --noEmit"), "{events:?}");
         assert!(!h.has_wake(a).unwrap() && !h.has_wake(b).unwrap());
-        // Sau khi quyết định thì lệnh đó xin lại được.
+        // Once you've made your decision, you can ask for it again.
         h.decide_permission(ids[0], "deny", None, None).unwrap();
         assert_eq!(
             h.add_permission_requests(a, &[bash("npx tsc --noEmit")])
@@ -2881,7 +2881,7 @@ mod tests {
         let other = h.read(&key_of(&h, b)).unwrap();
         assert!(!other.contains("xin quyền:"), "{other}");
         assert!(!other.contains("Đã cấp quyền"), "{other}");
-        // Agent được cấp quyền vẫn nhận tin gọi lại.
+        // Authorized agent still receives a call back.
         let own = h.read(&key_of(&h, a)).unwrap();
         assert!(own.contains("Đã cấp quyền"), "{own}");
         assert!(!own.contains("xin quyền:"), "{own}");
@@ -2905,13 +2905,13 @@ mod tests {
         assert_eq!(rules[0].rule, "Bash(npx tsc:*)");
         assert_eq!(rules[0].scope, "once");
         assert_eq!(rules[0].provider, "claude_code");
-        // Không gắn vào danh sách quy tắc "luôn" của dự án.
+        // Not on the list of "always" rules of the project.
         assert!(h.permission_rules(project_of(&h, a)).unwrap().is_empty());
-        // Agent đọc được tin cấp quyền.
+        // The agent read the warrant.
         let brief = h.read(&key_of(&h, a)).unwrap();
         assert!(brief.contains("Đã cấp quyền `Bash(npx tsc:*)`"), "{brief}");
         assert_eq!(h.pending_permission_count(rid_of(&h, &code)).unwrap(), 0);
-        // Quyết định hai lần thì lỗi.
+        // It's a mistake to decide twice.
         assert!(h.decide_permission(id, "once", None, None).is_err());
         assert!(h.decide_permission(id, "deny", None, None).is_err());
         assert!(h.decide_permission(9999, "once", None, None).is_err());
@@ -2933,17 +2933,17 @@ mod tests {
         assert_eq!(rules[0].rule, "Bash(git commit:*)");
         assert_eq!(rules[0].scope, "always");
         assert_eq!(rules[0].member_id, None);
-        // Mọi agent Claude của dự án đều dùng được, kể cả agent không xin.
+        // Every Claude agent on the project can use it, even the unsolicited.
         for m in [a, b] {
             let t = h.turn_rules(m).unwrap();
             assert_eq!(t.len(), 1);
             assert_eq!(t[0].rule, "Bash(git commit:*)");
         }
-        // Duyệt lại cùng quy tắc không nhân đôi dòng.
+        // Repeat the same non-double line rule.
         let id2 = h.add_permission_requests(b, &[bash("git commit -m y")]).unwrap()[0];
         h.decide_permission(id2, "always", None, None).unwrap();
         assert_eq!(h.permission_rules(project).unwrap().len(), 1);
-        // Thu hồi.
+        // Take it back.
         let rev = h.revoke_rule(rules[0].id).unwrap();
         assert_eq!(rev.rule, "Bash(git commit:*)");
         assert_eq!(rev.provider, "claude_code");
@@ -2964,12 +2964,12 @@ mod tests {
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].role.as_deref(), Some("Coder"));
         assert!(rules[0].role_id.is_some());
-        // Coder nào cũng dùng được, Reviewer thì không.
+        // Any coder can use it, not the reviewer.
         for m in [a, c] {
             assert_eq!(h.turn_rules(m).unwrap().len(), 1, "member {m}");
         }
         assert!(h.turn_rules(b).unwrap().is_empty());
-        // Tin cấp quyền nói rõ vai.
+        // The messages is clear.
         let said: String = h
             .conn()
             .query_row(
@@ -2979,21 +2979,21 @@ mod tests {
             )
             .unwrap();
         assert!(said.contains("vai Coder"), "{said}");
-        // Reviewer xin cùng lệnh vẫn ra thẻ đề xuất quy tắc như thường.
+        // The reviewer asks for the same rule card as usual.
         let idb = h.add_permission_requests(b, &[bash("git commit -m y")]).unwrap()[0];
         let cards = h.permission_requests(&code).unwrap();
         let card = cards.iter().find(|p| p.id == idb).unwrap();
         assert_eq!(card.rule, "Bash(git commit:*)");
-        // Duyệt cho cả dự án: thêm dòng mới, Reviewer cũng có.
+        // For the whole project: adding new lines, and the reviewer.
         h.decide_permission(idb, "always", None, None).unwrap();
         assert_eq!(h.permission_rules(project).unwrap().len(), 2);
         assert!(!h.turn_rules(b).unwrap().is_empty());
-        // Đã có cho cả dự án thì cấp theo vai không thêm dòng.
+        // There's no line-up for the whole project.
         let idc = h.add_permission_requests(c, &[bash("git commit -m z")]).unwrap()[0];
         h.decide_permission(idc, "always_role", Some("Bash(git commit:*)"), None)
             .unwrap();
         assert_eq!(h.permission_rules(project).unwrap().len(), 2);
-        // Đổi vai thì mất quy tắc của vai cũ ở lượt sau.
+        // A role turn loses the old rule in the next turn.
         h.revoke_rule(h.permission_rules(project).unwrap()[1].id).unwrap();
         h.assign_role(a, Some("Reviewer")).unwrap();
         assert!(h.turn_rules(a).unwrap().is_empty());
@@ -3019,7 +3019,7 @@ mod tests {
             .to_string();
         assert!(e.contains("chưa có vai"), "{e}");
         assert_eq!(status_of(&h, id), "pending");
-        // Lệnh nguy hiểm vẫn chỉ Allow once.
+        // The danger order is only allowed once.
         let (_, d) = join(&h, &code, "claude_code", "Coder");
         let id = h.add_permission_requests(d, &[bash("rm -rf build")]).unwrap()[0];
         assert!(h.decide_permission(id, "always_role", None, None).is_err());
@@ -3066,7 +3066,7 @@ mod tests {
         assert_eq!(ps("Remove-Item x.txt"), "PowerShell(Remove-Item x.txt)");
         assert_eq!(ps("remove-item x.txt"), "PowerShell(remove-item x.txt)");
         assert_eq!(ps("ri x.txt"), "PowerShell(ri x.txt)");
-        // Lệnh khác cùng chương trình vẫn lấy tiền tố như cũ.
+        // The other order and the program still have the same prefix.
         assert_eq!(b("git status --short"), "Bash(git status:*)");
         assert_eq!(b("git commit -m x"), "Bash(git commit:*)");
         assert_eq!(b("git pull origin main"), "Bash(git pull:*)");
@@ -3102,7 +3102,7 @@ mod tests {
             "command(git)",
             "command(rm)",
             "command(npm)",
-            // Tiền tố nguy hiểm đứng sau dấu nối, trong đoạn chứa `*`.
+            // The hazardous element lies behind the linkage, in the `*` container.
             "Bash(cd dir && git push *)",
             "Bash(cd dir && rm *.log)",
             "PowerShell(cd dir; Remove-Item *)",
@@ -3122,11 +3122,11 @@ mod tests {
             "PowerShell(Get-ChildItem:*)",
             "Edit(src/*.rs)",
             "WebFetch",
-            // `command(...)` khớp đúng tên lệnh, không theo đầu tên.
+            // `command(...)` matches the name of the command, not the name of the command.
             "command(r)",
             "command(g)",
             "command(de)",
-            // Đoạn chứa `*` không phải lệnh nguy hiểm; đoạn trước là nguyên văn.
+            // The paragraph containing `*` is not a hazardous statement; the preceding paragraph is in writing.
             "Bash(git push origin main && ls *)",
         ] {
             assert!(!wildcard_covers_risky(r), "{r}");
@@ -3139,13 +3139,13 @@ mod tests {
         let id = h
             .add_permission_requests(a, &[bash("git push origin main")])
             .unwrap()[0];
-        // Đề xuất là đúng nguyên lệnh và Always được.
+        // The suggestion is the right one, and it's always right.
         let ids2 = h
             .add_permission_requests(a, &[bash("git push origin dev")])
             .unwrap();
         h.decide_permission(ids2[0], "always", None, None).unwrap();
         assert_eq!(h.turn_rules(a).unwrap()[0].rule, "Bash(git push origin dev)");
-        // Người dùng sửa sang dạng tiền tố: Always bị từ chối, Allow once vẫn được.
+        // The user modifies to the prefix form: Always is rejected, Allow once remains.
         for rule in ["Bash(git push:*)", "Bash(git push origin:*)", "Bash(git:*)", "Bash(git reset:*)"] {
             let err = h
                 .decide_permission(id, "always", Some(rule), None)
@@ -3156,7 +3156,7 @@ mod tests {
         h.decide_permission(id, "once", Some("Bash(git push:*)"), None)
             .unwrap();
         assert_eq!(status_of(&h, id), "approved_once");
-        // Lệnh có `*` thật (glob): đề xuất vẫn là nguyên lệnh nhưng chứa wildcard nên chỉ once.
+        // The command has real `*` (glob): the proposal is still the original command but contains wildcard should be only once.
         let glob = h.add_permission_requests(a, &[bash("rm *.log")]).unwrap()[0];
         let err = h.decide_permission(glob, "always", None, None).unwrap_err();
         assert!(err.to_string().contains("Allow once"), "{err}");
@@ -3183,18 +3183,18 @@ mod tests {
         assert_eq!(b("cd src && npm test"), ["Bash(cd src:*)", "Bash(npm test:*)"]);
         assert_eq!(b("git status; git diff --stat"), ["Bash(git status:*)", "Bash(git diff:*)"]);
         assert_eq!(b("make || echo failed"), ["Bash(make)", "Bash(echo failed:*)"]);
-        // Chuyển hướng không thành quy tắc riêng; đích ghi file bị bỏ.
+        // The redirection is not a rule in itself; the file destination is abandoned.
         assert_eq!(b("ls -la > out.txt"), ["Bash(ls -la)"]);
         assert_eq!(b("cargo build 2>/dev/null >> log.txt"), ["Bash(cargo build:*)"]);
         assert_eq!(b("npm run build &> build.log"), ["Bash(npm run:*)"]);
         assert_eq!(b("sort < in.txt | uniq"), ["Bash(sort)", "Bash(uniq)"]);
         assert_eq!(b("echo hi>out.txt"), ["Bash(echo hi:*)"]);
-        // `>& file` ghi ra file: tên file là đích, không phải đối số; `>&2` là nhân bản fd.
+        // `>& file` records the file: the file name is the destination, not the argument; `>&2` is the fd copy.
         assert_eq!(b("make >& build.log && ls"), ["Bash(make)", "Bash(ls)"]);
         assert_eq!(b("echo oops >&2; ls"), ["Bash(echo oops:*)", "Bash(ls)"]);
-        // Bash: `&` đơn là chạy nền rồi sang lệnh kế.
+        // `&` is just running backwards to the next command.
         assert_eq!(b("npm run dev & npm test"), ["Bash(npm run:*)", "Bash(npm test:*)"]);
-        // PowerShell: `&` là toán tử gọi lệnh, không tách.
+        // PowerShell: `&` is the ordering, not separating, mathematician.
         for c in [r#"& "C:\tools\x.exe" --flag; Get-Date"#, "& $tool a | Out-Null"] {
             let r = ps(c);
             assert_eq!(r, [suggest_rule("PowerShell", &json!({ "command": c }))], "{c}");
@@ -3204,19 +3204,19 @@ mod tests {
             ps("Get-Date 2>&1 && Get-Location"),
             ["PowerShell(Get-Date)", "PowerShell(Get-Location)"]
         );
-        // Đoạn trùng gộp lại; chuỗi trong nháy giữ nguyên.
+        // Particles join together; the chain in the blink remains.
         assert_eq!(b("git add . && git add -A"), ["Bash(git add:*)"]);
         assert_eq!(
             b(r#"git commit -m "a | b" && git push origin main"#),
             ["Bash(git commit:*)", "Bash(git push origin main)"]
         );
-        // Tiền tố nguy hiểm trong đoạn vẫn chỉ khớp nguyên lệnh.
+        // The dangerous element in the passage still fits the preamble.
         assert_eq!(b("cd x; rm foo.txt"), ["Bash(cd x:*)", "Bash(rm foo.txt)"]);
         assert_eq!(
             ps("Get-ChildItem -Recurse | Select-Object Name 2>$null"),
             ["PowerShell(Get-ChildItem -Recurse)", "PowerShell(Select-Object Name:*)"]
         );
-        // Lệnh đơn và công cụ khác: một quy tắc như cũ.
+        // A warrant and other tools: a rule as usual.
         assert_eq!(b("npx tsc --noEmit"), ["Bash(npx tsc:*)"]);
         assert_eq!(
             suggest_rules("Edit", &json!({"file_path": "/a/b.rs"})),
@@ -3243,7 +3243,7 @@ mod tests {
             "echo hi >| out; ls",
             "ls >",
             "! grep x f && ls",
-            // `&` cuối lệnh: chạy nền chính lệnh đó, bỏ `&` thì không còn khớp nguyên lệnh.
+            // `&` at the end of the command: run that command's main background, leave `&` and the command line is no longer matched.
             "sleep 5 &",
         ] {
             let r = b(c);
@@ -3252,8 +3252,8 @@ mod tests {
             assert!(literal_compound(&r[0]), "{c}: {r:?}");
         }
         assert!(split_compound("echo \"a; b", false).is_none());
-        // Nhiều dòng mà không tách được: quy tắc không chứa được xuống dòng, nên không đề xuất
-        // quy tắc nào (cột `rule` dùng xuống dòng để ngăn các quy tắc).
+        // Multiple lines that cannot be separated: the rule does not contain down the line, so
+        // no rule is proposed (the `rule` column uses down the line to block the rules).
         for c in ["for f in a\ndo echo $f\ndone", "echo $(whoami)\nls", "echo \"a\nb\" && ls"] {
             assert!(b(c).is_empty(), "{c:?}: {:?}", b(c));
         }
@@ -3264,10 +3264,10 @@ mod tests {
     fn star_redirect_is_powershell_only() {
         let b = |c: &str| suggest_rules("Bash", &json!({ "command": c }));
         let ps = |c: &str| suggest_rules("PowerShell", &json!({ "command": c }));
-        // Bash: `*` là glob, là đối số của lệnh.
+        // `*` is the globe, the argument of the command.
         assert_eq!(split_compound("echo *>out.txt; ls", false).unwrap(), ["echo *", "ls"]);
         assert_eq!(b("ls *>out.txt; pwd").len(), 2);
-        // PowerShell: `*>` chuyển hướng mọi luồng.
+        // `*>` is redirecting every current.
         assert_eq!(
             ps("Get-Date *>out.txt; Get-Location"),
             ["PowerShell(Get-Date)", "PowerShell(Get-Location)"]
@@ -3280,7 +3280,7 @@ mod tests {
         let (h, code, a, b) = setup();
         let old = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap()[0];
         h.decide_permission(old, "always", None, None).unwrap();
-        // Tin đã giao gần đây (của thành viên khác) phải còn.
+        // messages recently delivered (from other members) must remain.
         let rid = rid_of(&h, &code);
         notify_member(&h.conn(), rid, b, "tin mới giao").unwrap();
         h.read(&key_of(&h, b)).unwrap();
@@ -3291,7 +3291,7 @@ mod tests {
                 params![old, PERMISSION_REQUEST_RETENTION_SECS + 60],
             )
             .unwrap();
-        // Tin cấp quyền đã giao từ lâu; một tin khác chưa giao (dù cũ) phải còn.
+        // A message of authority has been given long ago; another message has yet to be delivered.
         h.read(&key_of(&h, a)).unwrap();
         let msgs_before: i64 = h.conn().query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
         h.conn()
@@ -3306,10 +3306,10 @@ mod tests {
         assert!(inbox >= 1, "{inbox}");
         let ids: Vec<i64> = h.permission_requests(&code).unwrap().iter().map(|r| r.id).collect();
         assert_eq!(ids, vec![recent]);
-        // Quy tắc Always tạo từ yêu cầu đã xoá vẫn còn, chỉ mất liên kết.
+        // The Always rule created from the deleted request remains, only missing links.
         let rules = h.turn_rules(a).unwrap();
         assert_eq!(rules.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(), ["Bash(git add:*)"]);
-        // Nội dung trao đổi giữ nguyên; tin chưa giao vẫn chờ.
+        // The content of the exchange remains the same; the undelivered messages remains pending.
         let msgs_after: i64 = h.conn().query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
         assert_eq!(msgs_after, msgs_before + 1);
         let pending: i64 = h
@@ -3334,7 +3334,7 @@ mod tests {
         h.decide_permission(id, "once", None, None).unwrap();
         let brief = h.read(&key_of(&h, a)).unwrap();
         let line = brief.lines().find(|l| l.contains("Đã cấp quyền")).unwrap();
-        // Như dòng "xin quyền": quy tắc dài bị cắt, có dấu "…".
+        // Like the "exempt" line: the long rule is cut, marked "...".
         assert!(line.contains("…`"), "{line}");
         assert!(!line.contains(&branch), "{line}");
         let id = h.add_permission_requests(a, &[bash(&format!("{cmd} -v"))]).unwrap()[0];
@@ -3348,7 +3348,7 @@ mod tests {
     fn pending_card_flags_rules_already_allowed() {
         let (h, code, a, _) = setup();
         let first = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap()[0];
-        // Thẻ có trước lúc duyệt: quy tắc duyệt sau không phải dấu hiệu "không hiệu lực".
+        // Pre-check card: the post-check rule is not an "invalid" sign.
         let earlier = h
             .add_permission_requests(a, &[bash("git add c.rs && cargo test")])
             .unwrap()[0];
@@ -3359,7 +3359,7 @@ mod tests {
         h.conn()
             .execute("UPDATE permission_rules SET created_at = created_at - 30", [])
             .unwrap();
-        // Đã có `Bash(git add:*)` mà vẫn bị chặn: quy tắc không có hiệu lực, thẻ phải báo.
+        // There's already `Bash(git add:*)` that's still blocked: the rules don't apply, the card must be alerted.
         let id = h.add_permission_requests(a, &[bash("git add b.rs")]).unwrap()[0];
         let other = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
         let list = h.permission_requests(&code).unwrap();
@@ -3367,7 +3367,7 @@ mod tests {
         assert_eq!(view(id).already_allowed, vec!["Bash(git add:*)".to_string()]);
         assert!(view(other).already_allowed.is_empty());
         assert!(view(earlier).already_allowed.is_empty(), "{:?}", view(earlier).already_allowed);
-        // Thẻ đã quyết định thì không báo nữa.
+        // The decision card is no longer a report.
         assert!(view(first).already_allowed.is_empty());
     }
 
@@ -3386,7 +3386,7 @@ mod tests {
     #[test]
     fn compound_request_shows_rules_and_approves_selected_ones() {
         let (h, code, a, _) = setup();
-        // Dự án đã cho phép `grep`: không đề xuất lại.
+        // The project has allowed `grep`: no further nomination.
         let pre = h.add_permission_requests(a, &[bash("grep x f")]).unwrap()[0];
         h.decide_permission(pre, "always", Some("Bash(grep:*)"), None).unwrap();
         let id = h
@@ -3398,7 +3398,7 @@ mod tests {
         assert_eq!(rules, ["Bash(cargo test:*)", "Bash(head -5)"]);
         assert_eq!(view.rule, "Bash(cargo test:*)\nBash(head -5)");
         assert!(!view.once_only);
-        // Người dùng bỏ chọn `head -5`, Always phần còn lại.
+        // Users choose `head -5`, always the rest.
         h.decide_permission(id, "always", Some("Bash(cargo test:*)"), None).unwrap();
         let stored: Vec<String> = h
             .permission_rules(project_of(&h, a))
@@ -3409,7 +3409,7 @@ mod tests {
         assert_eq!(stored, ["Bash(grep:*)", "Bash(cargo test:*)"]);
         assert!(h.read(&key_of(&h, a)).unwrap().contains("Đã cấp quyền `Bash(cargo test:*)`"));
 
-        // Chọn cả hai, Allow once: mỗi quy tắc một dòng trong permission_rules.
+        // Choose both, Allow once: each rule one line in permission_rules.
         let id2 = h.add_permission_requests(a, &[bash("npm ci && npm test")]).unwrap()[0];
         h.decide_permission(id2, "once", None, None).unwrap();
         let once: Vec<String> = h.turn_rules(a).unwrap().into_iter().map(|r| r.rule).collect();
@@ -3421,14 +3421,14 @@ mod tests {
                 .contains("Đã cấp quyền `Bash(npm ci:*)`, `Bash(npm test:*)`")
         );
 
-        // Không chọn gì: báo lỗi; một quy tắc sai thì cả yêu cầu không duyệt.
+        // No choice: an error message; a wrong rule is a request not to be approved.
         let id3 = h.add_permission_requests(a, &[bash("ls && pwd")]).unwrap()[0];
         assert!(h.decide_permission(id3, "once", Some(" \n "), None).is_err());
         assert!(
             h.decide_permission(id3, "always", Some("Bash(ls)\nBash(*)"), None)
                 .is_err()
         );
-        // Lệnh nguy hiểm ở một đoạn: cả thẻ chỉ Allow once.
+        // The danger order in one paragraph: the card only Allow once.
         let id4 = h.add_permission_requests(a, &[bash("cd x && rm -rf build")]).unwrap()[0];
         assert!(h.permission_requests(&code).unwrap().pop().unwrap().dangerous);
         assert!(h.decide_permission(id4, "always", None, None).is_err());
@@ -3490,10 +3490,10 @@ mod tests {
         let err = h.decide_permission(id, "always", None, None).unwrap_err();
         assert!(err.to_string().contains("nguy hiểm"), "{err}");
         assert_eq!(status_of(&h, id), "pending");
-        // Sửa quy tắc sang dạng tiền tố nguy hiểm cũng không lọt.
+        // Changing the rules to a dangerous precursor doesn't work.
         let id2 = h.add_permission_requests(a, &[bash("ls dist")]).unwrap()[0];
         assert!(h.decide_permission(id2, "always", Some("Bash(rm -rf:*)"), None).is_err());
-        // Allow once thì được với Claude.
+        // Allow once with Claude.
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(status_of(&h, id), "approved_once");
     }
@@ -3516,7 +3516,7 @@ mod tests {
         let v = list.iter().find(|v| v.id == id).unwrap();
         assert_eq!(v.provider, "antigravity");
         assert_eq!(v.agy_rule.as_deref(), Some("command(npx)"));
-        // Công cụ không có tương đương agy: không duyệt được.
+        // The tool has no agy equivalent: unprocessed.
         let edit = h
             .add_permission_requests(
                 agy,
@@ -3534,10 +3534,10 @@ mod tests {
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].rule, "command(npx)");
         assert_eq!(t[0].provider, "antigravity");
-        // Quy tắc của agy không lọt sang agent Claude.
+        // My rule is not for Agent Claude.
         assert!(h.turn_rules(claude).unwrap().is_empty());
 
-        // Ghi file, đánh dấu, thu hồi.
+        // Write it down, mark it, retrieve it.
         h.set_rule_written(t[0].id, true, Some(false)).unwrap();
         assert!(h.turn_rules(agy).unwrap()[0].written);
         let rev = h.revoke_rule(t[0].id).unwrap();
@@ -3560,7 +3560,7 @@ mod tests {
         assert!(t[0].preexisting && t[0].written);
         assert!(h.revoke_rule(r.id).unwrap().preexisting);
 
-        // Hai dòng cùng quy tắc: thu hồi một dòng thì không gỡ khỏi file khi dòng kia còn ghi.
+        // Two lines of the same rule: retrieve one line from the file while the other line is still writing.
         let id2 = h.add_permission_requests(agy, &[bash("npx jest")]).unwrap()[0];
         h.decide_permission(id2, "once", None, None).unwrap();
         let id3 = h.add_permission_requests(agy, &[bash("npx vite")]).unwrap()[0];
@@ -3588,7 +3588,7 @@ mod tests {
         h.mark_once_used(&[ta[0].id]).unwrap();
         assert!(h.turn_rules(a).unwrap().is_empty());
         assert_eq!(h.turn_rules(b).unwrap().len(), 1);
-        // mark_once_used không đụng quy tắc "luôn".
+        // mark_once_used does not touch the "always" rule.
         let ic = h.add_permission_requests(a, &[bash("git add .")]).unwrap()[0];
         h.decide_permission(ic, "always", None, None).unwrap();
         let always = h.turn_rules(a).unwrap();
@@ -3636,7 +3636,7 @@ mod tests {
         assert!(h.decide_permission(old, "once", None, None).is_err());
         h.decide_permission(fresh, "once", None, None).unwrap();
 
-        // Hết hạn nhưng chưa ai liệt kê: quyết định cũng bị từ chối và đánh dấu hết hạn.
+        // Deadline but not listed: the decision was also rejected and expired.
         let late = h.add_permission_requests(a, &[bash("make")]).unwrap()[0];
         h.conn()
             .execute(
@@ -3663,7 +3663,7 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].tool_name, "Bash");
         assert_eq!(list[0].rule, "Bash(npx tsc:*)");
-        // Công cụ MCP chỉ tạo yêu cầu, không cấp quyền.
+        // The MCP tool only generates requests, not authorizations.
         assert!(h.turn_rules(a).unwrap().is_empty());
         let edit = h
             .request_permission(&key, "Edit", "C:/x/a.ts", None)
@@ -3706,7 +3706,7 @@ mod tests {
             .unwrap()
     }
 
-    /// Chờ thẻ quyền đang chờ của agent xuất hiện (lần hỏi giữa lượt chạy ở task khác).
+    /// Wait for the agent's pending permission card to appear (interrogation in the middle of another task run).
     async fn pending_card(h: &Hub, member: i64) -> i64 {
         for _ in 0..200 {
             let id: Option<i64> = h
@@ -3753,7 +3753,7 @@ mod tests {
         let before = h.max_rule_id().unwrap();
         let wakes = wake_count(&h, a);
 
-        // Một lần: lần hỏi đang chờ được cho phép, quy tắc dùng luôn, không gọi lượt mới.
+        // Once: waiting questions are allowed, rule of thumb, no new calls.
         let call = ask(&h, &key, "npx tsc --noEmit", 10_000);
         let id = pending_card(&h, a).await;
         h.decide_permission(id, "once", None, None).unwrap();
@@ -3762,7 +3762,7 @@ mod tests {
         assert_eq!(wake_count(&h, a), wakes);
         assert!(h.turn_rules(a).unwrap().is_empty(), "quyền một lần đã dùng");
 
-        // Always: cũng trả thẳng; lượt sau mang quy tắc theo như thường.
+        // Always: also straight; the next turn follows the usual rules.
         let call = ask(&h, &key, "cargo fmt --check", 10_000);
         let id = pending_card(&h, a).await;
         h.decide_permission(id, "always", None, None).unwrap();
@@ -3770,10 +3770,10 @@ mod tests {
         assert_eq!(wake_count(&h, a), wakes);
         assert_eq!(h.turn_rules(a).unwrap().len(), 1);
         assert_eq!(in_turn_events(&h), 2, "mỗi lần trao được cho lượt đang chờ có một dòng báo");
-        // Sau lượt: không có tin "được cấp lúc lượt trước đang chạy".
+        // After the turn: no messages of "provided the previous turn is running".
         assert!(!h.notify_rules_granted_mid_turn(a, before, &[]).unwrap());
 
-        // Quy tắc Always đã có bao phủ: cho luôn, không tạo thẻ.
+        // The Always rule already has coverage: always give, no card create.
         let n = h.conn().query_row("SELECT count(*) FROM permission_requests", [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(ask(&h, &key, "cargo fmt --check", 10).await.unwrap(), PromptOutcome::Allow);
         let n2 = h.conn().query_row("SELECT count(*) FROM permission_requests", [], |r| r.get::<_, i64>(0)).unwrap();
@@ -3809,7 +3809,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(h.prompt_waits.is_empty());
-        // Người dùng duyệt sau: như giai đoạn 1, Hub đánh thức agent cho lượt mới.
+        // The user approves next: as step 1, the Hub wakes the agent for the new turn.
         h.decide_permission(id, "always", None, None).unwrap();
         assert_eq!(wake_count(&h, a), wakes + 1);
         assert_eq!(h.turn_rules(a).unwrap().len(), 1);
@@ -3823,7 +3823,7 @@ mod tests {
         let wakes = wake_count(&h, a);
         let call = ask(&h, &key, "npx tsc --noEmit", 60_000);
         let id = pending_card(&h, a).await;
-        // Tiến trình agent thoát (bị dừng, quá giờ) khi lần hỏi chưa hết hạn.
+        // The agent's process leaves (stopped, overtime) when the question is not finished.
         h.drop_prompt_waits(a);
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         h.decide_permission(id, "once", None, None).unwrap();
@@ -3831,7 +3831,7 @@ mod tests {
         assert_eq!(h.turn_rules(a).unwrap().len(), 1, "quyền một lần còn cho lượt sau");
     }
 
-    /// Chờ tới khi thẻ `id` có đúng `n` lần chờ đang đăng ký.
+    /// Wait until the `id` card has the correct `n` waiting to register.
     async fn wait_receivers(h: &Hub, id: i64, n: usize) {
         for _ in 0..500 {
             if h.prompt_waits.receivers(id) == n {
@@ -3847,7 +3847,7 @@ mod tests {
         static AFTER_CLAIM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     }
 
-    /// Móc thử: chạy ngay sau commit của `decide_permission`, trước khi lấy người chờ.
+    /// Trick: run right after `decide_permission`'s commit, before picking up the waitress.
     pub(super) fn before_claim() {
         BEFORE_CLAIM.with(|f| {
             if let Some(f) = f.borrow().as_ref() {
@@ -3856,7 +3856,7 @@ mod tests {
         });
     }
 
-    /// Móc thử: chạy khi nơi gửi đã được lấy nhưng chưa gửi quyết định.
+    /// Trick: run when the submission has been received but no decision has been submitted.
     pub(super) fn after_claim() {
         if let Some(f) = AFTER_CLAIM.with(|f| f.borrow_mut().take()) {
             f();
@@ -3887,7 +3887,7 @@ mod tests {
         let (h, _code, a, _) = setup();
         let h = std::sync::Arc::new(h);
         let key = key_of(&h, a);
-        // Lệnh nhiều dòng không có quy tắc: thẻ chỉ duyệt được khi còn người chờ.
+        // Multi-line commands have no rules: cards can only be browsed while waiting.
         let cmd = "echo $(whoami)\nls";
         let first = ask(&h, &key, cmd, 150);
         let id = pending_card(&h, a).await;
@@ -3903,7 +3903,7 @@ mod tests {
         assert_eq!(second.await.unwrap(), PromptOutcome::Allow);
         assert_eq!(status_of(&h, id), "approved_once");
 
-        // Người chờ cuối hết hạn thì thẻ đóng.
+        // The last one waiting for the deadline, the card is closed.
         let last = ask(&h, &key, "echo $(date)\nls", 50).await.unwrap();
         match last {
             PromptOutcome::Deny(m) => assert!(m.contains("yêu cầu đã đóng"), "{m}"),
@@ -3919,7 +3919,7 @@ mod tests {
             let h = std::sync::Arc::new(h);
             let key = key_of(&h, a);
             let call = ask(&h, &key, "npx tsc --noEmit", 10_000);
-            // Quyết định ngay lúc thẻ vừa hiện: người chờ phải đã có.
+            // Decide as soon as the card comes in: the right person is there.
             let id = loop {
                 let id: Option<i64> = h
                     .conn()
@@ -4036,7 +4036,7 @@ mod tests {
         let wakes = wake_count(&h, a);
         let call = ask(&h, &key, "npx tsc --noEmit", 10_000);
         let id = pending_card(&h, a).await;
-        // Lượt kết thúc đúng giữa commit và lúc lấy người chờ.
+        // Slip right between commit and pick up the waitress.
         let hub = h.clone();
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || hub.drop_prompt_waits(a))));
         h.decide_permission(id, "once", None, None).unwrap();
@@ -4046,8 +4046,8 @@ mod tests {
         assert_eq!(wake_count(&h, a), wakes + 1, "agent được đánh thức");
         assert_eq!(h.turn_rules(a).unwrap().len(), 1, "quyền một lần còn cho lượt sau");
 
-        // Lệnh nhiều dòng chỉ cho phép được khi còn người chờ: mất người chờ thì thẻ hết hạn,
-        // người dùng nhận lỗi, phòng không hiện "đã cho phép" và agent không bị gọi dậy.
+        // Multi-line commands are only allowed when there is a waiting list: losing a waiting list when the card
+        // expires, the user receives an error, the airlock is "allowed" and the agent is not called up.
         let call = ask(&h, &key, "echo $(whoami)\nls", 10_000);
         let id = pending_card(&h, a).await;
         let hub = h.clone();
@@ -4060,7 +4060,7 @@ mod tests {
         assert_eq!(h.turn_rules(a).unwrap().len(), 1, "không thêm quy tắc");
         assert_eq!(in_turn_events(&h), 0, "không báo đã cho phép khi quyết định không tới ai");
 
-        // Từ chối cũng không mất: báo agent ở lượt sau.
+        // Refusal doesn't go away: report the agent on the next turn.
         let call = ask(&h, &key, "npm publish", 10_000);
         let id = pending_card(&h, a).await;
         let hub = h.clone();
@@ -4070,8 +4070,8 @@ mod tests {
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         assert_eq!(wake_count(&h, a), wakes + 2);
 
-        // Quy tắc có dấu phẩy chỉ dùng được cho lần chạy đang chờ: mất người chờ thì hoàn tác
-        // như chưa quyết (thẻ còn mở với quy tắc gốc, không thêm quy tắc), người dùng nhận lỗi.
+        // The punctuation rule is used only for the waiting run: losing the waiting person is completed as undecided
+        // (the card is still open with the original rule, no additional rules), the user accepts the error.
         let call = ask(&h, &key, "echo a,b", 10_000);
         let id = pending_card(&h, a).await;
         let other = h
@@ -4108,7 +4108,7 @@ mod tests {
         assert_eq!(in_turn_events(&h), 0);
     }
 
-    /// Số dòng báo "ngay trong lượt đang chạy" trong phòng.
+    /// Count the room notices for approvals applied to an active turn.
     fn in_turn_events(h: &Hub) -> i64 {
         h.conn()
             .query_row(
@@ -4129,9 +4129,9 @@ mod tests {
         let id = pending_card(&h, a).await;
         h.decide_permission(id, "deny", None, None).unwrap();
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
-        // Claude Code vẫn ghi lần bị từ chối vào permission_denials: không mở thẻ mới.
+        // Claude Code still records the refusal in permission_denials: not opening a new card.
         assert!(h.add_turn_denials(a, &[bash("npm publish")], turn_started).unwrap().is_empty());
-        // Lệnh khác bị chặn trong lượt thì vẫn thành thẻ như giai đoạn 1.
+        // The other command blocked in turn is still the same as stage one.
         assert_eq!(h.add_turn_denials(a, &[bash("npx tsc --noEmit")], turn_started).unwrap().len(), 1);
         let pending = h.permission_requests(&code).unwrap().into_iter().filter(|r| r.status == "pending").count();
         assert_eq!(pending, 1);
@@ -4143,10 +4143,10 @@ mod tests {
         let h = std::sync::Arc::new(h);
         let id = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
         h.decide_permission(id, "always_role", None, None).unwrap();
-        // Coder thứ hai được cho ngay, không thẻ mới.
+        // The second coder is now, not a new card.
         let (kc, _) = join(&h, &code, "claude_code", "Coder");
         assert!(matches!(ask(&h, &kc, "cargo build --release", 10).await.unwrap(), PromptOutcome::Allow));
-        // Reviewer thì phải hỏi (hết hạn chờ, trả từ chối).
+        // The reviewer has to ask.
         let kb = key_of(&h, b);
         assert!(matches!(ask(&h, &kb, "cargo build --release", 10).await.unwrap(), PromptOutcome::Deny(_)));
     }
@@ -4178,12 +4178,12 @@ mod tests {
         let edit = |p: &str| json!({"file_path": p, "old_string": "a", "new_string": "b"});
         let wait = std::time::Duration::from_millis(10);
         h.set_writer(&code, Some(b)).unwrap();
-        // Không phải người ghi: sửa file dự án bị từ chối ngay, kèm tên người ghi; không ra thẻ.
+        // Not the writer: Rejected project file repair promptly, with the writer's name attached; no card.
         match h.ask_permission_in_turn(&ka, "Edit", &edit("src/x.rs"), wait).await.unwrap() {
             PromptOutcome::Deny(msg) => assert!(msg.contains("Chỉ ") && msg.contains("@vai"), "{msg}"),
             o => panic!("{o:?}"),
         }
-        // Trong .strix/ thì được.
+        // In the .strix, that's fine.
         assert!(matches!(
             h.ask_permission_in_turn(&ka, "Write", &edit(".strix/canvas/home/A.html"), wait).await.unwrap(),
             PromptOutcome::Allow
@@ -4191,12 +4191,12 @@ mod tests {
         assert!(h.add_permission_requests(a, &[Denial { tool_name: "Edit".into(), input: edit("src/x.rs") }]).unwrap().is_empty());
         let e = h.request_permission(&ka, "Edit", "src/x.rs", None).unwrap_err().to_string();
         assert!(e.contains("được ghi file"), "{e}");
-        // Xin trước cho file trong .strix/ thì như mọi yêu cầu khác.
+        // Please file in .strix/ as with all other requests.
         assert!(h.request_permission(&ka, "Write", ".strix/canvas/A.html", None).is_ok());
-        // Lệnh shell vẫn đi đường thẻ như thường.
+        // The shell command is still going card-wise.
         assert_eq!(h.add_permission_requests(a, &[bash("cargo test")]).unwrap().len(), 1);
-        // Người ghi (kể cả vừa được chọn khi lượt đang chạy): sửa trong thư mục dự án thì cho
-        // luôn như acceptEdits; ngoài thư mục thì ra thẻ như thường.
+        // The writer (even if selected when the turn is running): edit in the project
+        // folder is always given as acceptEdits; outside the folder, the tag is usually given.
         assert!(matches!(
             h.ask_permission_in_turn(&kb, "Edit", &edit("src/y.rs"), wait).await.unwrap(),
             PromptOutcome::Allow
@@ -4205,18 +4205,18 @@ mod tests {
             h.ask_permission_in_turn(&kb, "Edit", &edit("C:/elsewhere/y.rs"), wait).await.unwrap(),
             PromptOutcome::Deny(m) if m.contains("chưa duyệt")
         ));
-        // Bỏ người ghi: ai cũng được xin.
+        // Leave a note: anyone can ask.
         h.set_writer(&code, None).unwrap();
         assert_eq!(
             h.add_permission_requests(a, &[Denial { tool_name: "Edit".into(), input: edit("src/x.rs") }]).unwrap().len(),
             1
         );
-        // Gói bối cảnh lượt sau báo luật ghi file.
+        // Pack the context of the next lawsuit file.
         h.set_writer(&code, Some(b)).unwrap();
         let pack = h.read(&ka).unwrap();
         assert!(pack.contains("Bạn không sửa file dự án"), "{pack}");
         assert!(h.read(&kb).unwrap().contains("Người được ghi file: bạn"));
-        // Người ghi chuyển sang chỉ quan sát: bỏ người ghi, cả phòng được báo lại.
+        // The writer switches to observation only: leave the writer, the whole room is reported.
         h.assign_role(b, None).unwrap();
         assert!(h.read(&ka).unwrap().contains("Người được ghi file: chưa chọn"));
         assert!(h.set_writer(&code, Some(b)).is_err());
@@ -4233,7 +4233,7 @@ mod tests {
         assert!(r.is_err());
     }
 
-    /// Tìm nhãn có `writes_code` tương ứng (đã gieo sẵn hoặc chèn mới theo lược đồ bảng `labels`).
+    /// Find the label with the corresponding `writes_code` (pre-planted or newly inserted according to the `labels` table layout).
     fn ensure_label(conn: &Connection, room_id: i64, name: &str, writes_code: i64) -> i64 {
         if let Some(id) = conn
             .query_row(
@@ -4303,7 +4303,7 @@ mod tests {
         let (h, code, a, b) = setup();
         let rid = rid_of(&h, &code);
 
-        // Phòng theo vai, chưa chọn người ghi: cả hai được ghi đầy đủ, chưa phải review writer.
+        // The room behind the role, not picking a writer: both are fully recorded, not a review writer.
         {
             let conn = h.conn();
             assert_eq!(write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
@@ -4312,7 +4312,7 @@ mod tests {
             assert!(!is_review_writer(&conn, rid, b).unwrap());
         }
 
-        // Phòng theo vai: `b` được ghi, `a` được hướng dẫn gọi @vai của người ghi.
+        // Room by role: `b` is recorded, `a` is instructed to call the writer's @vai.
         h.set_writer(&code, Some(b)).unwrap();
         {
             let conn = h.conn();
@@ -4327,7 +4327,7 @@ mod tests {
             assert!(!is_review_writer(&conn, rid, a).unwrap());
         }
 
-        // Bỏ người ghi: quay lại Full cho cả hai.
+        // Leave the notebook: return Full for both.
         h.set_writer(&code, None).unwrap();
         {
             let conn = h.conn();
@@ -4335,7 +4335,7 @@ mod tests {
             assert_eq!(write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
         }
 
-        // Phòng theo nhãn: chưa có nhãn Code -> StrixOnly, thông báo không nhắc `hub_handoff`.
+        // Room labeled: not yet labeled Code -> StrixOnly, notice not to mention `hub_handoff`.
         {
             let conn = h.conn();
             conn.execute("UPDATE rooms SET flow = 'labels' WHERE id = ?1", [rid])
@@ -4350,7 +4350,7 @@ mod tests {
             }
             assert!(!is_review_writer(&conn, rid, a).unwrap());
 
-            // Gán nhãn không có quyền ghi code (`writes_code = 0`): vẫn StrixOnly.
+            // Label with no code authorization (`writes_code = 0`): still StrixOnly.
             let non_code_id = ensure_label(&conn, rid, "NonCodeTest", 0);
             conn.execute(
                 "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
@@ -4363,7 +4363,7 @@ mod tests {
             ));
             assert!(!is_review_writer(&conn, rid, b).unwrap());
 
-            // Gán nhãn Code (`writes_code = 1`) cho `a`: Full và `is_review_writer` = true ở chế độ review.
+            // Label Code (`writes_code = 1`) for `a`: Full and `is_review_writer` = true in review mode.
             let code_id = ensure_label(&conn, rid, "Code", 1);
             conn.execute(
                 "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
@@ -4373,7 +4373,7 @@ mod tests {
             assert_eq!(write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
             assert!(is_review_writer(&conn, rid, a).unwrap());
 
-            // Chế độ auto không phải review writer.
+            // Auto mode is not a review writer.
             conn.execute("UPDATE rooms SET mode = 'auto' WHERE id = ?1", [rid])
                 .unwrap();
             assert!(!is_review_writer(&conn, rid, a).unwrap());
@@ -4405,7 +4405,7 @@ mod tests {
         let edit = |p: &str| json!({"file_path": p, "old_string": "a", "new_string": "b"});
         let wait = std::time::Duration::from_millis(10);
 
-        // Agent không có nhãn Code: sửa file dự án bị từ chối ngay, không nhắc `hub_handoff`, không tạo thẻ.
+        // Agent with no code label: edit the project file immediately rejected, no mention of `hub_handoff`, no tag creation.
         match h
             .ask_permission_in_turn(&ka, "Edit", &edit("C:/code/perm/src/x.rs"), wait)
             .await
@@ -4417,7 +4417,7 @@ mod tests {
             }
             o => panic!("{o:?}"),
         }
-        // Viết trong `.strix/` vẫn được phép.
+        // Writing in `.strix/` is still allowed.
         assert!(matches!(
             h.ask_permission_in_turn(&ka, "Write", &edit("C:/code/perm/.strix/canvas/home/A.html"), wait)
                 .await
@@ -4463,7 +4463,7 @@ mod tests {
             h.request_permission(&ka, "Write", "C:/code/perm/.strix/canvas/B.html", None)
                 .is_ok()
         );
-        // Lệnh shell vẫn đi đường thẻ quyền như thường.
+        // The shell command is still on the right-card path as usual.
         assert_eq!(
             h.add_permission_requests(a, &[bash("cargo test")])
                 .unwrap()
@@ -4471,8 +4471,8 @@ mod tests {
             1
         );
 
-        // Agent có nhãn Code: sửa file trong thư mục dự án được cho luôn như acceptEdits;
-        // ngoài thư mục dự án vẫn phải xin phép qua thẻ.
+        // Code-labelled agent: edit files in the project directory that are always given as acceptEdits;
+        // in addition to the project directory, permission must still be obtained via the card.
         assert!(matches!(
             h.ask_permission_in_turn(&kb, "Edit", &edit("C:/code/perm/src/y.rs"), wait)
                 .await
@@ -4554,7 +4554,7 @@ mod tests {
             suggest_rules("Bash", &json!({"command": "echo a,b"})),
             vec!["Bash(echo:*)".to_string()]
         );
-        // Lệnh eval / nguy hiểm / ghép không tách được có dấu phẩy: không gợi ý quy tắc lỗi.
+        // The eval/hazard/non-separate merge command has a spacer: does not suggest an error rule.
         assert!(suggest_rules("Bash", &json!({"command": "python -c \"print(1,2)\""})).is_empty());
         assert!(suggest_rules("Bash", &json!({"command": "rm -rf a,b"})).is_empty());
         assert!(suggest_rules("Bash", &json!({"command": "for i in 1,2; do echo $i; done"})).is_empty());
@@ -4585,15 +4585,15 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let id = id.unwrap();
-        // Giả lập thẻ cũ trong DB còn lưu quy tắc chứa dấu phẩy.
+        // Suppose the old tag in the DB keeps the rule of thumb.
         let comma_rule = r#"PowerShell(Select-String -Pattern "a|b" -Context 0,2)"#;
         assert!(h.decide_permission(id, "always", Some(comma_rule), None).is_err());
         h.decide_permission(id, "once", Some(comma_rule), None).unwrap();
         assert_eq!(waiter.await.unwrap(), PromptOutcome::Allow);
     }
 
-    /// Lệnh nhiều dòng không có quy tắc nào: đang chờ trong lượt thì vẫn Allow once được,
-    /// không lưu quy tắc; hết chờ thì báo lỗi thay vì cấp gì đó.
+    /// Multi-line commands with no rules: waiting in turn, still Allow once,
+    /// It's not about keeping the rules; it's about making mistakes instead of giving them a grade.
     #[tokio::test]
     async fn multiline_command_without_rule_can_allow_once_in_turn() {
         let (h, code, a, _) = setup();

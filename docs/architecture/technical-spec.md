@@ -1,0 +1,187 @@
+---
+type: Reference
+title: Strix Technical Specification
+description: Rust architecture, SQLite, HTTP API, MCP, and the agent lifecycle on main.
+tags: [architecture, rust, sqlite, mcp, tauri]
+status: stable
+generated: { by: codex/gpt-6, at: "2026-12-11T13:54:16Z" }
+sources:
+  - id: workspace
+    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/Cargo.toml
+    title: Cargo workspace
+  - id: hub-entry
+    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/lib.rs
+    title: Hub startup and background loops
+  - id: tauri-bridge
+    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/src-tauri/src/lib.rs
+    title: Tauri to HTTP API bridge
+  - id: storage
+    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/storage/db.rs
+    title: SQLite schema and migration sequence
+  - id: mcp
+    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/transport/mcp.rs
+    title: Hub MCP tools
+  - id: http-api
+    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/transport/api.rs
+    title: HTTP API routes
+  - id: providers
+    resource: https://github.com/startfirstbyte/strix/tree/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/agents/providers
+    title: Provider CLI adapters
+---
+
+# Strix Technical Specification
+
+This specification describes Strix on `main` at commit `7d19a70`. Use the [domain map](../domain/index.md) for business rules and code entry points, or the [design decisions](../design/decisions.md) for change history.
+
+<a name="1-tổng-quan"></a>
+## 1. Overview
+
+Strix is a local desktop application developed primarily for Windows. Users create rooms, assign work, and approve actions for agents running Claude Code, Antigravity, or Codex.
+
+```mermaid
+flowchart LR
+    UI[React] -->|Tauri invoke| App[strix-app]
+    App -->|Local HTTP| API["/api"]
+    CLI[strix CLI] -->|Local HTTP| API
+    Agent[Claude Code, Antigravity, Codex] -->|MCP Streamable HTTP| MCP["/mcp"]
+    API --> Hub[Hub]
+    MCP --> Hub
+    Hub --> DB[(SQLite)]
+    Hub -->|One child process per turn| Agent
+```
+
+The app calls the Hub through local HTTP even when they share a process.[^tauri-bridge] The Hub listens on `127.0.0.1:7777` by default. Set `STRIX_PORT` to change the port.[^hub-entry] If `strix serve` is already running with the same port and data-directory token, the app uses that Hub.
+
+<a name="2-cấu-trúc-repo"></a>
+## 2. Repository Map
+
+The Cargo workspace contains [`strix-hub`](../../crates/hub/Cargo.toml) and [`strix-app`](../../src-tauri/Cargo.toml).[^workspace]
+
+### Hub Domain Code and Agents
+
+| Path | What to read next |
+|---|---|
+| [`crates/hub/src/hub.rs`](../../crates/hub/src/hub.rs) | `Hub` state, [rooms, members, messages, and inboxes](../domain/rooms-and-chat.md). Some orchestration methods call other domains. |
+| [`crates/hub/src/rooms/`](../../crates/hub/src/rooms/) | `role_library.rs` supplies [room roles](../domain/rooms-and-chat.md). `files.rs` handles [attachments and canvas](../domain/project-resources.md). |
+| [`crates/hub/src/tasks/`](../../crates/hub/src/tasks/) | [Work Planning](../domain/work-planning.md), including dependencies, dispatch, and task results. |
+| [`crates/hub/src/permissions/`](../../crates/hub/src/permissions/) | [Permissions and Approval](../domain/permissions.md), including write policy, permission requests, and in-turn waiters. |
+| [`crates/hub/src/agents/`](../../crates/hub/src/agents/) | [Agent Execution](../domain/agent-execution.md). `mod.rs` schedules turns, and `providers/` contains CLI adapters. The other modules handle activity, login, CLI shims, configuration, process trees, and memory. |
+| [`crates/hub/src/projects/`](../../crates/hub/src/projects/) | [Project Resources](../domain/project-resources.md). `git.rs` reads Git and PR information, and `watch.rs` monitors changes. |
+
+### Entry Points, Shared Layers, and Tests
+
+| Path | Role and navigation |
+|---|---|
+| [`crates/hub/src/lib.rs`](../../crates/hub/src/lib.rs), [`crates/hub/src/main.rs`](../../crates/hub/src/main.rs) | `lib.rs::serve` opens the database and starts background loops. `main.rs` handles `strix` commands. Follow the relevant route or background loop. |
+| [`crates/hub/src/transport/`](../../crates/hub/src/transport/) | `api.rs` receives HTTP, `mcp.rs` handles tool calls, and `mod.rs` builds the router. `auth.rs` checks the token and `Origin`. For room operations, see [Permissions and Approval](../domain/permissions.md). |
+| [`crates/hub/src/storage/`](../../crates/hub/src/storage/), [`db/`](../../db/) | SQLite setup, cleanup, schema, and migrations. See [Data](#3-data) and the domain that uses the table. |
+| [`crates/hub/src/text.rs`](../../crates/hub/src/text.rs) | Shared parsing for `@` mentions, PR references, and token estimation. Read the caller to see which rule uses the result. |
+| [`src-tauri/src/`](../../src-tauri/src/) | `main.rs` starts the app. `lib.rs` bridges to the Hub and provides the canvas protocol. `local_file.rs` reads files opened from path chips. |
+| [`src/`](../../src/) | `App.tsx` and `main.tsx` assemble the UI. `lib/api.ts` calls Tauri and `stores/` manages refresh state. See [Frontend](#11-frontend-src) to find a screen. |
+| [`crates/hub/tests/`](../../crates/hub/tests/) | `e2e.rs` exercises HTTP and MCP. `agents.rs`, `login.rs`, `memguard.rs`, and `proctree.rs` cover runtime behavior. `reply.rs` tests replies and `watch.rs` tests project monitoring. Domain unit tests also live next to the Rust code. |
+| [`Cargo.toml`](../../Cargo.toml), [`package.json`](../../package.json), [`src-tauri/`](../../src-tauri/), [`.github/`](../../.github/), [`scripts/`](../../scripts/) | Workspace, dependencies, desktop configuration, GitHub workflows, and build cleanup. [`index.html`](../../index.html), [`vite.config.ts`](../../vite.config.ts), and [`tsconfig.json`](../../tsconfig.json) support frontend startup and build. |
+| [`.strix/canvas/`](../../.strix/canvas/), [`docs/`](../index.md) | Project artboards and the knowledge bundle. Agent startup files are at the repository root. |
+
+For an **Allow** button failure, start at `POST /permissions/{id}` in `transport/api.rs` and follow `Hub::decide_permission` to [Permissions and Approval](../domain/permissions.md). For `db/migrations/018_task_result.sql`, use [Work Planning](../domain/work-planning.md) to understand `tasks.result_msg_id` and [Data](#3-data) for the migration path.
+
+These paths describe `main` at the reviewed revision. A local checkout with `project_files.rs`, `ProjectPicker.tsx`, or `018_linked_attachments.sql` may also contain the work in progress for issue #65. See [Project Resources](../domain/project-resources.md). Migration `018` on the reviewed `main` revision is `018_task_result.sql`.
+
+<a name="3-dữ-liệu"></a>
+## 3. Data
+
+SQLite (rusqlite) stores data in `%LOCALAPPDATA%\Strix\strix.db`. Set `STRIX_HOME` to change the directory. The old `AgentHub` directory moves on first startup. The `Hub` owns a `Mutex<rusqlite::Connection>` and writes to the database. [`storage/db.rs`](../../crates/hub/src/storage/db.rs) embeds `db/schema.sql` for fresh databases and uses `PRAGMA user_version` to upgrade supported databases from version 5 onward to version 19.[^storage] Migration [`018`](../../db/migrations/018_task_result.sql) adds `tasks.result_msg_id` for the task result. Migration [`019`](../../db/migrations/019_session_context_window.sql) adds `members.session_context_window` for the measured context window.
+
+The main tables are `projects`, `rooms`, `members`, `roles`, `labels`, `member_labels`, `messages`, `inbox`, `plans`, `tasks`, `task_deps`, `permission_requests`, `permission_rules`, and `attachments`. `messages_fts` uses FTS5 with diacritic removal for Vietnamese search. `room_notes`, `digests`, and `project_memory` retain data from older features.
+
+The seeded roles are Architect, Coder, Reviewer, Tester, Designer, and Master. A room has at most one Master, identified by `template_id = 'master'` in the role-based flow.
+
+<a name="4-giao-thức-mcp-mcp"></a>
+## 4. MCP Protocol (`/mcp`)
+
+MCP 2026-07-28 uses Streamable HTTP. Requests require `_meta` with `protocolVersion` and `clientCapabilities`, plus the `Mcp-Method` and `Mcp-Name` headers. See [Security](#9-security) for token requirements.
+
+The Hub creates each agent's `member_key` and supplies it in the prompt and MCP configuration for each turn. Every tool requires it and reports an unknown key as an error. Issue #83 removed `hub_join`, `hub_wait`, and the manually launched invitation flow.
+
+- Tools include `hub_read`, `hub_post`, `hub_status`, `hub_plan`, `hub_search`, `hub_history`, `hub_attach`, `hub_tasks`, `hub_task_update`, and `hub_permission_request`. Claude Code uses `hub_permission` through `--permission-prompt-tool`. `hub_history` rereads messages by ID or range while preserving the read position and inbox.[^mcp]
+
+Limits include roughly 1,500 tokens per message, 30 sends per agent per hour by default, 25 MB per attachment, and 5 MB per canvas file. The message budget in a context pack is 32,000 tokens for a new session and 8,000 when resuming.
+
+See [Rooms and Chat](../domain/rooms-and-chat.md) for routing and inbox rules.
+
+## 5. HTTP API (`/api`)
+
+The desktop UI uses the Tauri `api` command because the Hub rejects requests containing `Origin`. The CLI also uses the HTTP API. Management routes live in `transport/api.rs`.[^http-api]
+
+| Group | Route |
+|---|---|
+| Room | `GET/POST /rooms`, `GET /rooms/{code}`, `GET/POST /rooms/{code}/messages`, `POST …/writer` |
+| Environment | `GET …/env`, `POST …/env/refresh`, `POST …/prs` |
+| Files | `GET/POST /rooms/{code}/files`, `DELETE /rooms/{code}/files/{id}`, `GET /files/{id}` |
+| Canvas | `GET …/canvas`, `POST …/canvas/comments`, `GET …/canvas/{page}/{file}` |
+| Agent | `POST …/agents`, `GET /providers`, `POST /members/{id}/restart`, `/resume`, `/role`, `/remove` |
+| Roles | `GET/POST /roles`, `POST /roles/{id}` |
+| Handoff approval | `POST /handoffs/{id}` |
+| Tasks | `GET /rooms/{code}/tasks`, `POST /tasks/{id}` |
+| Permissions | `GET /rooms/{code}/permissions`, `POST /permissions/{id}` |
+
+<a name="6-agent-do-strix-mở-agents"></a>
+## 6. Agents Launched by Strix (`agents/`)
+
+Each provider adapter builds CLI commands and parses output.[^providers] See [Agent Execution](../domain/agent-execution.md) for scheduling and turn lifecycle, and [Work Planning](../domain/work-planning.md) for settling tasks at the end of a turn.
+
+| Adapter | Start and resume | Output and MCP configuration |
+|---|---|---|
+| [Claude Code](../../crates/hub/src/agents/providers/claude.rs) | `claude -p --output-format stream-json --verbose` uses `--session-id` to start and `--resume` to reconnect. | Reads the `result` event. `--strict-mcp-config` uses a per-turn file derived from `claude-mcp.json`. `TempMcpConfig` keeps the file for the turn and removes it afterward. |
+| [Antigravity](../../crates/hub/src/agents/providers/antigravity.rs) | `agy -p` with `--output-format stream-json` and `--mode accept-edits`. Uses `--conversation` to resume. | Reads `response` and the conversation ID from the result. The Hub registers Strix in Antigravity's MCP configuration at startup. |
+| [Codex](../../crates/hub/src/agents/providers/codex.rs) | `codex exec --json` starts a thread. `codex exec resume <id> --json` resumes it. | Reads `item.completed` events whose item type is `agent_message`. The Hub supplies process-specific MCP configuration and passes the token through the environment. |
+
+On Windows, the Job Object in `agents/proctree.rs` stops the process tree at the end of the turn and limits memory per process. Before dropping in-memory activity, the runner stores duration, tool calls, steps, and tool usage in `tasks`.
+
+Codex uses `workspace-write` or `read-only` according to the member's write policy in both Review and Auto. Operations outside the sandbox are handled outside the Codex turn. See [Permissions and Approval](../domain/permissions.md) for write policy and approval delivery.
+
+`agents/login.rs` opens sign-in sessions through a PTY for all three CLIs. Tauri sends `login-event` to the Connections screen. The Hub locates the CLI using `STRIX_CLAUDE_CMD`, `STRIX_AGY_CMD`, or `STRIX_CODEX_CMD`, PATH, and standard installation directories. Claude also accepts the legacy `STRIX_SECRETARY_CMD`.
+
+## 7. Project Watcher (`projects/watch.rs`)
+
+See [Project Resources](../domain/project-resources.md) for Git, pull request, and canvas monitoring. The separate `cleanup_loop` in `storage/maintenance.rs` removes old data.
+
+## 8. Attachments and Canvas (`rooms/files.rs`)
+
+See [Project Resources](../domain/project-resources.md) for selecting and storing files. The Hub serves `.html` artboards and rejects page names containing `..`. The `strixcanvas://` protocol returns a sandbox CSP through `SANDBOX_CSP` in `transport/api.rs`. Artboards run in an iframe with `sandbox="allow-scripts"`, without `allow-same-origin` or external network access. Attachments use `Content-Security-Policy: sandbox` and `nosniff`.
+
+<a name="9-bảo-mật"></a>
+## 9. Security
+
+- `/api` and `/mcp` require `Authorization: Bearer <token>` and reject requests with `Origin`. The token is in the `token` file in the Strix data directory.
+- Canvas HTML is rendered in a sandboxed iframe. Chat Markdown becomes React elements, and raw HTML appears as text.
+- Strix reuses the existing sign-in sessions for `claude`, `agy`, `codex`, and `gh`.
+- `--dangerously-skip-permissions` is used only for Antigravity agents in Auto rooms.
+
+## 10. Strix CLI
+
+Use `strix --help` to list commands. The [README](../../README.md#run-the-hub-from-the-windows-cli) shows how to start the Hub and use a room.
+
+<a name="11-giao-diện-src"></a>
+## 11. Frontend (`src/`)
+
+The frontend uses React 19, TypeScript, Vite, `marked`, and bundled Be Vietnam Pro and JetBrains Mono fonts. The UI polls the Hub every two to eight seconds through `stores/poll.ts`.
+
+- `navigator/Nav.tsx` shows pinned and recent rooms and the project list.
+- `workspace/` contains `Lobby` for creating rooms, `Room` for the room header and layout, and `Chat`, `Canvas`, `Connections`, and `Roles`.
+- `inspector/` contains `EnvPopover` for folders, branches, repositories, agents, permissions, and changes, plus `Members`, `AddAgent`, and `FileViewer`.
+
+## 12. Build, Run, and Test
+
+See [desktop setup](../../README.md#desktop-app) and [test commands](../playbooks/agent-guidance.md#testing).
+
+## 13. Status and Remaining Work
+
+See the [design decisions](../design/decisions.md) for implementation status and remaining limits.
+
+[^workspace]: [Cargo.toml](../../Cargo.toml) declares the workspace crates.
+[^hub-entry]: [`serve` and `start_background`](../../crates/hub/src/lib.rs) start the Hub and its background loops.
+[^tauri-bridge]: [`call_raw` and `api`](../../src-tauri/src/lib.rs) turn Tauri commands into local HTTP requests.
+[^storage]: [`SCHEMA_VERSION` and `prepare`](../../crates/hub/src/storage/db.rs) define database setup and upgrades.
+[^mcp]: [The MCP tools](../../crates/hub/src/transport/mcp.rs) receive requests and call the Hub.
+[^http-api]: [The HTTP API router](../../crates/hub/src/transport/api.rs) maps routes to handlers.
+[^providers]: [CLI adapters](../../crates/hub/src/agents/providers/) build commands, parse output, and identify sessions.

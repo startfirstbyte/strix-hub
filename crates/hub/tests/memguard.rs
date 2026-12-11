@@ -1,5 +1,5 @@
-//! Canh RAM (#22) trên vòng agent thật, với số đo RAM giả. Không mở CLI nào: lượt
-//! được mở thì hỏng ngay (thiếu lệnh), nên dòng báo lỗi cho biết lượt đã bắt đầu.
+//! Keep the RAM #22 on the real agent loop, with the fake RAM measurement.
+//! It's broken when it's opened, so the error line says the turn has started.
 
 use std::{
     sync::{
@@ -17,7 +17,7 @@ use strix::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// Hub canh RAM của một máy giả có 100 đơn vị, đang còn trống 5.
+/// The RAM hub of a virtual machine has 100 units, five of which are empty.
 fn low_memory_hub() -> (Arc<Hub>, Arc<AtomicU64>) {
     let hub = Arc::new(Hub::new(
         db::open_in_memory().unwrap(),
@@ -75,7 +75,7 @@ async fn agent_turns_wait_for_memory() {
         ct.clone(),
     ));
     hub.post_user(&room.code, "@Coder làm đi").unwrap();
-    // Hơn hai nhịp của vòng agent.
+    // More than two beats of the agent circle.
     tokio::time::sleep(Duration::from_millis(4500)).await;
     assert_eq!(count(&hub, &room.code, "Máy còn ít RAM"), 1);
     assert_eq!(count(&hub, &room.code, "chưa chạy được"), 0);
