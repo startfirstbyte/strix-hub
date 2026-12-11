@@ -1198,14 +1198,6 @@ fn notify_member(conn: &Connection, room_id: i64, member_id: i64, body: &str) ->
     Ok(())
 }
 
-/// Tin báo agent khi quyết định chỉ dùng được cho lượt đang chờ mà lượt đó đã kết thúc.
-fn ended_notice(what: &str) -> String {
-    format!(
-        "Người dùng đã duyệt `{}` một lần nhưng lượt đang chờ đã kết thúc trước khi nhận được, và quyền này chỉ dùng được cho lượt đó nên không có hiệu lực. Xin lại nếu vẫn cần.",
-        one_line(what, EVENT_COMMAND_CHARS)
-    )
-}
-
 /// Tên công cụ agent tự báo (Antigravity) về tên Bash của Claude.
 fn normalize_tool(tool: &str, provider: &str) -> String {
     let t = tool.trim();
@@ -1227,6 +1219,9 @@ struct InTurnAnswer {
     outcome: PromptOutcome,
     /// Thẻ Always trả thẳng: ghi nhớ để sau lượt không gửi tin gọi lại (`answered_in_turn`).
     mark_answered: bool,
+    /// Dòng báo trong phòng, chỉ ghi khi đã trao được cho lượt đang chờ: lượt biến mất thì
+    /// phòng không hiện "đã cho phép ngay trong lượt" cho một quyết định không tới được ai.
+    event: String,
     fallback: InTurnFallback,
 }
 
@@ -1234,9 +1229,12 @@ enum InTurnFallback {
     /// Quyết định vẫn dùng được ở lượt sau: báo agent bằng tin đánh thức.
     /// `reset_once`: quy tắc một lần đã đánh dấu dùng rồi, trả về chưa dùng.
     Notify { body: String, reset_once: bool },
-    /// Quyết định chỉ có nghĩa với lượt đang chờ (lệnh nhiều dòng, quy tắc có dấu phẩy):
-    /// huỷ nó, đóng thẻ, báo agent và báo lỗi cho người dùng.
-    Ended { notify: String, error: String },
+    /// Lệnh nhiều dòng: chỉ cho phép được khi còn người chờ, nên thẻ không duyệt được nữa.
+    /// Đóng thẻ (như lần chờ cuối hết hạn) và báo lỗi cho người dùng.
+    Expire { error: String },
+    /// Quy tắc có dấu phẩy: chỉ dùng được cho lần chạy đang chờ. Hoàn tác về như chưa quyết
+    /// (thẻ `pending`, quy tắc gốc `rule`, bỏ quy tắc vừa tạo), như khi không có người chờ.
+    Revert { error: String, rule: String },
 }
 
 struct RequestRow {
@@ -1804,7 +1802,6 @@ impl Hub {
                     None => format!("Người dùng từ chối quyền `{what}`."),
                 };
                 if waiting {
-                    insert_event(&tx, r.room_id, &body)?;
                     let reason = match note {
                         Some(n) => format!("Người dùng từ chối: {n}"),
                         None => "Người dùng từ chối quyền này.".into(),
@@ -1812,6 +1809,7 @@ impl Hub {
                     answer = Some(InTurnAnswer {
                         outcome: PromptOutcome::Deny(reason),
                         mark_answered: false,
+                        event: body.clone(),
                         fallback: InTurnFallback::Notify { body, reset_once: false },
                     });
                 } else {
@@ -1837,18 +1835,11 @@ impl Hub {
                         "UPDATE permission_requests SET status='approved_once', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
                         params![id, note],
                     )?;
-                    insert_event(
-                        &tx,
-                        r.room_id,
-                        &format!("Đã cho phép một lần `{}` ngay trong lượt đang chạy.", one_line(&r.command, EVENT_COMMAND_CHARS)),
-                    )?;
                     answer = Some(InTurnAnswer {
                         outcome: PromptOutcome::Allow,
                         mark_answered: false,
-                        fallback: InTurnFallback::Ended {
-                            notify: ended_notice(&r.command),
-                            error: ENDED.into(),
-                        },
+                        event: format!("Đã cho phép một lần `{}` ngay trong lượt đang chạy.", one_line(&r.command, EVENT_COMMAND_CHARS)),
+                        fallback: InTurnFallback::Expire { error: ENDED.into() },
                     });
                 } else {
                 if rules.is_empty() {
@@ -1962,26 +1953,22 @@ impl Hub {
                         "UPDATE permission_rules SET used=1 WHERE created_from_request=?1 AND scope='once'",
                         [id],
                     )?;
-                    insert_event(
-                        &tx,
-                        r.room_id,
-                        &format!(
-                            "Đã cấp quyền `{}`{} ngay trong lượt đang chạy.",
-                            rules_text(&stored),
-                            role_suffix
-                        ),
-                    )?;
                     let fallback = match comma {
                         // Quy tắc có dấu phẩy chỉ dùng được cho lần chạy đang chờ (xem `check_rule_opts`).
-                        Some(bad) => InTurnFallback::Ended {
-                            notify: ended_notice(&rules_text(&stored)),
+                        Some(bad) => InTurnFallback::Revert {
                             error: format!("quy tắc \"{bad}\" không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)"),
+                            rule: r.rule.clone(),
                         },
                         None => InTurnFallback::Notify { body: grant_body, reset_once: once },
                     };
                     answer = Some(InTurnAnswer {
                         outcome: PromptOutcome::Allow,
                         mark_answered: !once,
+                        event: format!(
+                            "Đã cấp quyền `{}`{} ngay trong lượt đang chạy.",
+                            rules_text(&stored),
+                            role_suffix
+                        ),
                         fallback,
                     });
                 } else {
@@ -2019,6 +2006,11 @@ impl Hub {
                 tests::before_claim();
                 match self.prompt_waits.claim(id) {
                     Some(w) => {
+                        // Quyết định đã có chủ: giờ mới báo trong phòng. Ghi lỗi thì chỉ mất
+                        // dòng báo, quyết định đã commit và vẫn tới lượt đang chờ.
+                        if let Err(e) = insert_event(&conn, r.room_id, &a.event) {
+                            tracing::warn!("không ghi được dòng báo quyết định quyền #{id}: {e}");
+                        }
                         if a.mark_answered {
                             self.answered_in_turn
                                 .lock()
@@ -2039,16 +2031,28 @@ impl Hub {
                                 }
                                 notify_member(&tx, r.room_id, r.member_id, &body)?;
                             }
-                            InTurnFallback::Ended { notify, error } => {
-                                tx.execute(
-                                    "DELETE FROM permission_rules WHERE created_from_request=?1 AND scope='once'",
-                                    [id],
-                                )?;
+                            InTurnFallback::Expire { error } => {
                                 tx.execute(
                                     "UPDATE permission_requests SET status='expired', decided_at=unixepoch() WHERE id=?1",
                                     [id],
                                 )?;
-                                notify_member(&tx, r.room_id, r.member_id, &notify)?;
+                                insert_event(
+                                    &tx,
+                                    r.room_id,
+                                    &format!("Yêu cầu quyền #{id} hết hạn: lượt đang chờ đã kết thúc trước khi nhận được quyết định, mà lệnh nhiều dòng chỉ cho phép được trong lượt đó."),
+                                )?;
+                                ended_error = Some(error);
+                            }
+                            InTurnFallback::Revert { error, rule } => {
+                                tx.execute(
+                                    "DELETE FROM permission_rules WHERE created_from_request=?1",
+                                    [id],
+                                )?;
+                                tx.execute(
+                                    "UPDATE permission_requests
+                                     SET status='pending', rule=?2, decided_note=NULL, decided_at=NULL WHERE id=?1",
+                                    params![id, rule],
+                                )?;
                                 ended_error = Some(error);
                             }
                         }
@@ -2062,6 +2066,8 @@ impl Hub {
             Some((w, outcome)) => {
                 let _ = w.send(Some(outcome));
             }
+            // Hết hạn hoặc hoàn tác: không có tin nào cho agent, không cần đánh thức.
+            None if ended_error.is_some() => {}
             None => self.wake(&[member]),
         }
         match ended_error {
@@ -3706,6 +3712,7 @@ mod tests {
         assert_eq!(call.await.unwrap(), PromptOutcome::Allow);
         assert_eq!(wake_count(&h, a), wakes);
         assert_eq!(h.turn_rules(a).unwrap().len(), 1);
+        assert_eq!(in_turn_events(&h), 2, "mỗi lần trao được cho lượt đang chờ có một dòng báo");
         // Sau lượt: không có tin "được cấp lúc lượt trước đang chạy".
         assert!(!h.notify_rules_granted_mid_turn(a, before, &[]).unwrap());
 
@@ -3905,7 +3912,8 @@ mod tests {
         assert_eq!(wake_count(&h, a), wakes + 1, "agent được đánh thức");
         assert_eq!(h.turn_rules(a).unwrap().len(), 1, "quyền một lần còn cho lượt sau");
 
-        // Lệnh nhiều dòng chỉ cho phép được khi còn người chờ: mất người chờ thì huỷ, báo lỗi.
+        // Lệnh nhiều dòng chỉ cho phép được khi còn người chờ: mất người chờ thì thẻ hết hạn,
+        // người dùng nhận lỗi, phòng không hiện "đã cho phép" và agent không bị gọi dậy.
         let call = ask(&h, &key, "echo $(whoami)\nls", 10_000);
         let id = pending_card(&h, a).await;
         let hub = h.clone();
@@ -3914,8 +3922,9 @@ mod tests {
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         assert_eq!(status_of(&h, id), "expired");
-        assert_eq!(wake_count(&h, a), wakes + 2);
+        assert_eq!(wake_count(&h, a), wakes + 1, "không gọi agent cho thẻ đã đóng");
         assert_eq!(h.turn_rules(a).unwrap().len(), 1, "không thêm quy tắc");
+        assert_eq!(in_turn_events(&h), 0, "không báo đã cho phép khi quyết định không tới ai");
 
         // Từ chối cũng không mất: báo agent ở lượt sau.
         let call = ask(&h, &key, "npm publish", 10_000);
@@ -3925,7 +3934,43 @@ mod tests {
         h.decide_permission(id, "deny", None, Some("chưa phát hành")).unwrap();
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
-        assert_eq!(wake_count(&h, a), wakes + 3);
+        assert_eq!(wake_count(&h, a), wakes + 2);
+
+        // Quy tắc có dấu phẩy chỉ dùng được cho lần chạy đang chờ: mất người chờ thì hoàn tác
+        // như chưa quyết (thẻ còn mở với quy tắc gốc, không thêm quy tắc), người dùng nhận lỗi.
+        let call = ask(&h, &key, "echo a,b", 10_000);
+        let id = pending_card(&h, a).await;
+        let rule_before: String = h
+            .conn()
+            .query_row("SELECT rule FROM permission_requests WHERE id=?1", [id], |r| r.get(0))
+            .unwrap();
+        let rules_before = h.turn_rules(a).unwrap().len();
+        let hub = h.clone();
+        BEFORE_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || hub.drop_prompt_waits(a))));
+        let err = h.decide_permission(id, "once", Some("Bash(echo a,b)"), None).unwrap_err();
+        BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
+        assert!(err.to_string().contains("dấu phẩy"), "{err}");
+        assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
+        assert_eq!(status_of(&h, id), "pending");
+        let rule_after: String = h
+            .conn()
+            .query_row("SELECT rule FROM permission_requests WHERE id=?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rule_after, rule_before);
+        assert_eq!(h.turn_rules(a).unwrap().len(), rules_before, "không còn quy tắc vừa tạo");
+        assert_eq!(wake_count(&h, a), wakes + 2);
+        assert_eq!(in_turn_events(&h), 0);
+    }
+
+    /// Số dòng báo "ngay trong lượt đang chạy" trong phòng.
+    fn in_turn_events(h: &Hub) -> i64 {
+        h.conn()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE kind='event' AND body LIKE '%ngay trong lượt đang chạy%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
     }
 
     #[tokio::test]
