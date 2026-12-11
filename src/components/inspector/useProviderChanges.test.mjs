@@ -22,7 +22,8 @@ const MEMBER_ID = 7;
 const INITIAL_LABEL = 1;
 const EDITED_LABEL = 2;
 const NEW_LABEL = 3;
-const ROOM_KEY = ["room", "test-room", "detail"];
+const ROOM_CODE = "test-room";
+const ROOM_KEY = ["room", ROOM_CODE, "detail"];
 
 function roomSnapshot(...labelIds) {
   return {
@@ -67,21 +68,26 @@ async function mountChanges(t, { resolveInitialRead = true } = {}) {
   let changes;
   function Harness() {
     room = useHubQuery(ROOM_KEY, load, 60_000);
-    changes = useProviderChanges(room, reloadRelated);
+    changes = useProviderChanges(ROOM_CODE, room, reloadRelated);
     return null;
   }
 
-  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Harness))));
+  const showRoom = (open) => act(async () => {
+    root.render(createElement(QueryClientProvider, { client }, open ? createElement(Harness) : null));
+  });
+  await showRoom(true);
   if (resolveInitialRead) {
     await act(async () => reads[0].resolve(roomSnapshot(INITIAL_LABEL)));
   }
   return {
     reads,
     reloadRelated,
+    showRoom,
     get room() { return room; },
     get changes() { return changes; },
     writes: () => updateLabels.mock.calls.map(({ arguments: args }) => args),
     editLabels: () => changes.run(() => hub.updateMemberLabels(MEMBER_ID, [EDITED_LABEL])),
+    addExistingLabel: () => changes.toggleLabel(MEMBER_ID, NEW_LABEL),
     updateLabels,
     assignLabel: () => changes.assignLabel(MEMBER_ID, NEW_LABEL),
   };
@@ -144,6 +150,46 @@ test("a newer room read unlocks provider edits while a stale read is still pendi
   await act(async () => h.reads[1].resolve(roomSnapshot(INITIAL_LABEL)));
   assert.deepEqual(h.room.data, editedRoom);
   assert.equal(h.reloadRelated.mock.callCount(), 1);
+});
+
+test("keeps a reopened room locked until the post-write snapshot arrives", async (t) => {
+  const h = await mountChanges(t);
+  await act(async () => h.editLabels());
+  await h.showRoom(false);
+  await h.showRoom(true);
+
+  assert.deepEqual(h.room.data, roomSnapshot(INITIAL_LABEL));
+  assert.equal(h.changes.busy, true);
+  await act(async () => h.addExistingLabel());
+  assert.deepEqual(h.writes(), [[MEMBER_ID, [EDITED_LABEL]]]);
+
+  await act(async () => h.reads[1].resolve(roomSnapshot(EDITED_LABEL)));
+  assert.equal(h.changes.busy, false);
+  await act(async () => h.addExistingLabel());
+  assert.deepEqual(h.writes(), [[MEMBER_ID, [EDITED_LABEL]], [MEMBER_ID, [EDITED_LABEL, NEW_LABEL]]]);
+  await act(async () => h.reads[2].resolve(roomSnapshot(EDITED_LABEL, NEW_LABEL)));
+});
+
+test("retries the post-write read after leaving while a write is still pending", async (t) => {
+  const h = await mountChanges(t);
+  const edit = Promise.withResolvers();
+  h.updateLabels.mock.mockImplementationOnce(() => edit.promise);
+  await act(async () => h.editLabels());
+  await h.showRoom(false);
+  await h.showRoom(true);
+  assert.equal(h.changes.busy, true);
+
+  await act(async () => edit.resolve());
+  await act(async () => h.reads[1].resolve(roomSnapshot(INITIAL_LABEL)));
+  assert.equal(h.changes.busy, true);
+  await act(async () => h.reads[2].reject(new Error("Room unavailable")));
+  assert.match(h.changes.error, /Changes were saved/);
+
+  await act(async () => { void h.changes.retry(); });
+  await act(async () => h.reads[3].resolve(roomSnapshot(EDITED_LABEL)));
+  assert.equal(h.changes.busy, false);
+  assert.deepEqual(h.room.data, roomSnapshot(EDITED_LABEL));
+  assert.deepEqual(h.writes(), [[MEMBER_ID, [EDITED_LABEL]]]);
 });
 
 test("retries a failed room read without replaying the edit and resumes queued label assignment", async (t) => {

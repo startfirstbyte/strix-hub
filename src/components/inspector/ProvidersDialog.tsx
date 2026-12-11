@@ -168,12 +168,7 @@ export default function ProvidersDialog(props: {
                   selectedIds={currentLabelIds}
                   providerName={meta.title}
                   disabled={busy}
-                  onToggle={(id) => {
-                    const nextIds = currentLabelIds.includes(id)
-                      ? currentLabelIds.filter((x) => x !== id)
-                      : [...currentLabelIds, id];
-                    run(() => hub.updateMemberLabels(m.id, nextIds));
-                  }}
+                  onToggle={(id) => changes.toggleLabel(m.id, id)}
                   onLabelCreated={(label) => {
                     changes.assignLabel(m.id, label.id);
                   }}
@@ -191,9 +186,7 @@ export default function ProvidersDialog(props: {
                     onRefresh={() => void refresh(true)}
                     onChange={(nextModel, nextEffort) => {
                       if ((m.model ?? null) === nextModel && (m.effort ?? null) === nextEffort) return;
-                      run(() =>
-                        hub.updateMemberLabels(m.id, currentLabelIds, nextModel, nextEffort),
-                      );
+                      changes.updateModel(m.id, nextModel, nextEffort);
                     }}
                   />
                 )}

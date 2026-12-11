@@ -33,6 +33,7 @@ const clampScale = (s: number) => Math.max(MIN_SCALE, Math.min(MAX_SCALE, s));
 
 type MemberWithLabels = Member & { labels?: { name: string }[] };
 type CommentDraft = { page: string; file: string; x: number; y: number; text: string };
+const EMPTY_ASK = { open: false, draft: { text: "" } };
 
 function useSubmission() {
   const inFlight = useRef(false);
@@ -95,7 +96,7 @@ export default function CanvasPanel(props: {
   const [auto, setAuto] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState(false);
   const [draft, setDraft] = useState<CommentDraft | null>(null);
-  const [ask, setAsk] = useState<{ text: string } | null>(null);
+  const [ask, setAsk] = useState(EMPTY_ASK);
   const [flash, setFlash] = useState<{ message: string } | null>(null);
   const commentSubmission = useSubmission();
   const askSubmission = useSubmission();
@@ -298,12 +299,14 @@ export default function CanvasPanel(props: {
   const askMention = props.isLabels ? askDesignerTarget(props.members) : "Designer";
 
   function sendAsk() {
-    if (!ask?.text.trim()) return;
+    const { draft } = ask;
+    const text = draft.text.trim();
+    if (!ask.open || !text) return;
     const where = current ? ` [.strix/canvas/${current.name}]` : "";
     void askSubmission.submit(async () => {
       try {
-        await hub.say(code, `@${askMention}${where} ${ask.text.trim()}`);
-        setAsk((latest) => latest === ask ? null : latest);
+        await hub.say(code, `@${askMention}${where} ${text}`);
+        setAsk((latest) => latest.draft === draft ? EMPTY_ASK : latest);
         say(`Sent to ${askMention}`);
       } catch (e) {
         say(String(e));
@@ -332,8 +335,10 @@ export default function CanvasPanel(props: {
                     setPage(p.name);
                     setOne(null);
                     setDraft(null);
-                    // An open Ask form now points at the new page.
-                    if (p.name !== current?.name) setAsk((draft) => draft && { ...draft });
+                    // The Ask draft now points at the new page, even when the form is hidden.
+                    if (p.name !== current?.name) {
+                      setAsk((latest) => latest.draft.text ? { ...latest, draft: { ...latest.draft } } : latest);
+                    }
                     setMenu(false);
                   }}>
                   <span>{p.name}</span><span className="small muted">{p.boards.length}</span>
@@ -426,7 +431,15 @@ export default function CanvasPanel(props: {
                       onClick={(e) => {
                         if (tool !== "comment" || !current) return;
                         const r = e.currentTarget.getBoundingClientRect();
-                        setDraft({ page: current.name, file: b.file, x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale, text: "" });
+                        const x = (e.clientX - r.left) / scale;
+                        const y = (e.clientY - r.top) / scale;
+                        setDraft((latest) => ({
+                          page: current.name,
+                          file: b.file,
+                          x,
+                          y,
+                          text: latest?.page === current.name ? latest.text : "",
+                        }));
                       }} />
                   )}
                   {draft?.file === b.file && draft.page === current?.name && (
@@ -460,14 +473,16 @@ export default function CanvasPanel(props: {
           <button className="btn icon-btn" aria-pressed={tool === "comment"} aria-label="Comment" title="Comment" onClick={() => setTool("comment")}>{Icon.comment()}</button>
           <button className="btn icon-btn" aria-label="Fit to view" title="Fit to view (Shift+1)" onClick={fit}>{Icon.target()}</button>
           <span style={{ width: 1, height: 24, background: "var(--line)", margin: "0 4px" }} />
-          {ask ? (
+          {ask.open ? (
             <form className="row" onSubmit={(e) => { e.preventDefault(); sendAsk(); }}>
-              <input className="field" autoFocus style={{ width: 260, padding: "6px 10px" }} value={ask.text}
-                onChange={(e) => setAsk({ text: e.target.value })} placeholder={props.isLabels ? `Ask ${askMention}` : "Ask the Designer"} onKeyDown={(e) => { if (e.key === "Escape") setAsk(null); }} />
-              <button className="pri" disabled={askSubmission.pending || !ask.text.trim()}>Send</button>
+              <input className="field" autoFocus style={{ width: 260, padding: "6px 10px" }} value={ask.draft.text}
+                onChange={(e) => setAsk({ open: true, draft: { text: e.target.value } })}
+                placeholder={props.isLabels ? `Ask ${askMention}` : "Ask the Designer"}
+                onKeyDown={(e) => { if (e.key === "Escape") setAsk((latest) => ({ ...latest, open: false })); }} />
+              <button className="pri" disabled={askSubmission.pending || !ask.draft.text.trim()}>Send</button>
             </form>
           ) : (
-            <button className="btn" style={{ background: "var(--sunk)" }} onClick={() => setAsk({ text: "" })}>Ask Designer</button>
+            <button className="btn" style={{ background: "var(--sunk)" }} onClick={() => setAsk((latest) => ({ ...latest, open: true }))}>Ask Designer</button>
           )}
         </div>
         <div className="zoom" onPointerDown={(e) => e.stopPropagation()}>

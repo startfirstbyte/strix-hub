@@ -167,7 +167,7 @@ Use `strix --help` to list commands. The [README](../../README.md#run-the-hub-fr
 
 The frontend uses React 19, TanStack Query, TypeScript, Vite, `marked`, and bundled Be Vietnam Pro and JetBrains Mono fonts. A single QueryClient caches Hub reads in the desktop window. Room data, messages, files, permissions, plans and artboards have separate keys scoped by room code. The provider catalog, roles and labels have shared keys. Connections updates the cached provider entry after checking sign-in status. Queries can reach the local Hub while the device is offline.
 
-Snapshot polling uses `stores/hubQueries.ts`. A post-write reload supersedes older reads for the same key and waits for an accepted result. Chat reads newer messages after the last cached message ID. Opening a room with a cached feed displays its history while fetching new messages. Drafts, form selections and sign-in events remain local to their feature.
+Snapshot polling uses `stores/hubQueries.ts`. A post-write reload supersedes older reads for the same key and waits for an accepted result. Provider edits keep their write and reload state in the room's query cache so the reload can finish while the room view is closed. Chat reads newer messages after the last cached message ID. Opening a room with a cached feed displays its history while fetching new messages. Drafts, form selections and sign-in events remain local to their feature.
 
 - `navigator/Nav.tsx` shows pinned and recent rooms and the project list.
 - `workspace/` contains `Lobby` for creating rooms, `Room` for the room header and layout, and `Chat`, `Canvas`, `Connections`, and `Roles`.

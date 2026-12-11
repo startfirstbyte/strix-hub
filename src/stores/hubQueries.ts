@@ -24,17 +24,22 @@ export function useHubQuery<T>(queryKey: QueryKey, load: () => Promise<T>, inter
 
   const isCurrent = () => query !== undefined && active.current === query;
 
-  async function reload() {
-    if (!isCurrent() || !query) return false;
+  async function reloadSnapshot(inBackground: boolean) {
+    if (!query || (!inBackground && !isCurrent())) return false;
     // Cancellation takes effect immediately even if the Tauri call is still in flight.
     // A post-write read must start after the write, including on an empty cache.
     void client.cancelQueries({ queryKey, exact: true });
-    let read = client.fetchQuery({ ...options, staleTime: 0 }).then(() => true, () => false);
+    let read = client.fetchQuery({
+      ...options,
+      // A provider write still needs a fresh snapshot after its room view unmounts.
+      queryFn: inBackground ? load : options.queryFn,
+      staleTime: 0,
+    }).then(() => true, () => false);
     latestReads.set(query, read);
-    while (isCurrent()) {
+    while (inBackground || isCurrent()) {
       const applied = await read;
       const latest = latestReads.get(query);
-      if (!latest || latest === read) return isCurrent() && applied;
+      if (!latest || latest === read) return (inBackground || isCurrent()) && applied;
       // A newer reload can cancel our read while other writes are waiting on it.
       read = latest;
     }
@@ -45,6 +50,7 @@ export function useHubQuery<T>(queryKey: QueryKey, load: () => Promise<T>, inter
     data: enabled ? result.data ?? null : null,
     error: enabled && result.error != null ? String(result.error) : null,
     getData: () => isCurrent() ? client.getQueryData<T>(queryKey) ?? null : null,
-    reload,
+    reload: () => reloadSnapshot(false),
+    reloadInBackground: () => reloadSnapshot(true),
   };
 }
