@@ -83,6 +83,7 @@ CREATE TABLE members (
   turn_window_at INTEGER,                   -- đầu cửa sổ đếm lượt
   turns_in_window INTEGER NOT NULL DEFAULT 0,
   session_tokens INTEGER NOT NULL DEFAULT 0, -- ước lượng; vượt ngưỡng thì mở phiên mới
+  session_context_window INTEGER,            -- cửa sổ ngữ cảnh đo được của phiên
   wake_after  INTEGER,                      -- gom tin: đánh thức sau thời điểm này
   git_branch  TEXT,                         -- nhánh trong thư mục của phiên (worktree), Hub tự đọc
   effort      TEXT,                         -- mức effort đã chọn khi Strix mở agent
@@ -173,7 +174,8 @@ CREATE TABLE tasks (
   steps_json  TEXT NOT NULL DEFAULT '[]',
   tools_json  TEXT NOT NULL DEFAULT '[]',   -- tối đa 20 công cụ cuối
   created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
-  finished_at INTEGER
+  finished_at INTEGER,
+  result_msg_id INTEGER REFERENCES messages(id) ON DELETE SET NULL -- câu trả lời cuối của lượt làm xong việc
 );
 CREATE INDEX idx_tasks_plan ON tasks(plan_id, id);
 CREATE INDEX idx_tasks_member ON tasks(member_id, status);

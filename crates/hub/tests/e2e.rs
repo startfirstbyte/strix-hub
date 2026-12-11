@@ -449,6 +449,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     let tools = claude.list_all_tools().await.unwrap();
     assert!(tools.iter().any(|t| t.name == "hub_tasks"));
     assert!(tools.iter().any(|t| t.name == "hub_task_update"));
+    assert!(tools.iter().any(|t| t.name == "hub_history"));
 
     // Agent do Strix mở nhận member_key trong lời nhắn của lượt.
     let kc = hub.agent_job(claude_id).unwrap().unwrap().key;

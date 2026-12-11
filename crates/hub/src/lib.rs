@@ -127,7 +127,7 @@ fn start_background(
             antigravity: agents::find_cli(agents::Provider::Antigravity),
             codex: agents::find_cli(agents::Provider::Codex),
             claude_mcp,
-            timeout: agents::TURN_TIMEOUT,
+            timeout: agents::turn_timeout(),
         },
         ct.clone(),
     ));
