@@ -140,7 +140,11 @@ pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
     if input.mcp_updated_this_task {
         return TaskTurnDecision::KeepMcpUpdate;
     }
-    let Some(r) = input.reply.filter(|s| !s.trim().is_empty()) else {
+    decide_task_reply(input.reply)
+}
+
+fn decide_task_reply(reply: Option<&str>) -> TaskTurnDecision {
+    let Some(r) = reply.filter(|s| !s.trim().is_empty()) else {
         return TaskTurnDecision::Fail {
             note: "Phản hồi rỗng".into(),
         };
@@ -1056,8 +1060,12 @@ impl Hub {
             }
 
             let tx = conn.unchecked_transaction()?;
-            // Gắn kết quả trước khi thả việc phụ thuộc và cùng transaction với việc thả.
-            if !stopped && error.is_none() && let Some(msg_id) = result_msg_id {
+            // Câu trả lời báo xong mới là kết quả. Ghi cùng transaction với việc thả phụ thuộc.
+            if !stopped
+                && error.is_none()
+                && let Some(msg_id) = result_msg_id
+                && matches!(decide_task_reply(reply), TaskTurnDecision::Done { .. })
+            {
                 tx.execute(
                     "UPDATE tasks SET result_msg_id = ?2
                      WHERE member_id = ?1 AND status = 'done'
@@ -2726,6 +2734,28 @@ mod tests {
         h.task_action(1, "done").unwrap();
         let dep = dependency_of(&h, &ck);
         assert!(!dep.contains("Kết quả"), "{dep}");
+    }
+
+    #[test]
+    fn question_or_blocker_after_explicit_done_is_not_kept_as_the_result() {
+        for reply in [
+            "ASK có triển khai thử không?",
+            "BLOCKED chưa có môi trường thử",
+        ] {
+            let h = hub();
+            let (_code, agy, ak, ck, turn) = chained_turn(&h);
+            h.update_task(&ak, 1, "done", None, Some("Bản vẽ đã xong"))
+                .unwrap();
+            let msg = h.post_turn_reply(agy, &turn, reply).unwrap();
+            assert!(msg.is_some());
+            h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, msg)), None)
+                .unwrap();
+            assert_eq!(task_status(&h, 1), "done");
+            assert_eq!(task_status(&h, 2), "queued");
+            let dep = dependency_of(&h, &ck);
+            assert!(dep.contains("Bản vẽ đã xong"), "{dep}");
+            assert!(!dep.contains("Kết quả"), "{dep}");
+        }
     }
 
     #[test]
