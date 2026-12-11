@@ -83,6 +83,7 @@ CREATE TABLE members (
   turn_window_at INTEGER,                   -- đầu cửa sổ đếm lượt
   turns_in_window INTEGER NOT NULL DEFAULT 0,
   session_tokens INTEGER NOT NULL DEFAULT 0, -- ước lượng; vượt ngưỡng thì mở phiên mới
+  session_context_window INTEGER,            -- cửa sổ ngữ cảnh đo được của phiên
   wake_after  INTEGER,                      -- gom tin: đánh thức sau thời điểm này
   git_branch  TEXT,                         -- nhánh trong thư mục của phiên (worktree), Hub tự đọc
   effort      TEXT,                         -- mức effort đã chọn khi Strix mở agent

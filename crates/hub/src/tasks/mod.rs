@@ -1271,22 +1271,19 @@ impl Hub {
 
         let mut incomplete_deps: HashMap<i64, Vec<String>> = HashMap::new();
         let mut dep_stmt = conn.prepare(
-            "SELECT d.task_id, dep.status, l.name
+            "SELECT d.task_id, l.name
              FROM task_deps d
              JOIN tasks t ON t.id = d.task_id
              JOIN plans p ON p.id = t.plan_id
              JOIN tasks dep ON dep.id = d.depends_on
              JOIN labels l ON l.id = dep.label_id
              WHERE p.room_id = ?1
+               AND (dep.status != 'done' OR dep.id IN (SELECT task_id FROM temp.pending_results))
              ORDER BY dep.id ASC",
         )?;
-        for row in dep_stmt.query_map([rid], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-        })? {
-            let (tid, dep_status, dep_label) = row?;
-            if dep_status != "done" {
-                incomplete_deps.entry(tid).or_default().push(dep_label);
-            }
+        for row in dep_stmt.query_map([rid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (tid, label) = row?;
+            incomplete_deps.entry(tid).or_default().push(label);
         }
 
         let pending_perm_members: HashSet<i64> = conn
@@ -2750,6 +2747,9 @@ mod tests {
         h.post_agent(&ak, "WIP đang vẽ", None).unwrap();
         h.update_task(&ak, 1, "done", None, None).unwrap();
         assert_eq!(task_status(&h, 2), "todo");
+        let plans = h.room_tasks(&_code).unwrap();
+        assert_eq!(plans[0].tasks[1].state, "waiting_dep");
+        assert_eq!(plans[0].tasks[1].waiting_for.as_deref(), Some("Design"));
 
         // Lượt của người khác chốt giữa chừng cũng không thả việc phụ thuộc.
         let other = h.turn_start(claude).unwrap();
