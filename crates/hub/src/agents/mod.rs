@@ -2273,11 +2273,10 @@ mod tests {
     fn fake_claude_reading_mcp(data: &Path, tail: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = data.join("claude");
-        let d = data.display();
         let script = format!(
-            "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"--mcp-config\" ]; then cfg=\"$2\"; fi; shift; done\n\
-             echo \"$cfg\" > {d}/seen.path\ncat \"$cfg\" > {d}/seen.json\nls -l \"$cfg\" | cut -c1-10 > {d}/seen.perm\n\
-             echo x > {d}/started\ncat > /dev/null\n{tail}\n"
+            "#!/bin/sh\nset -e\ndata=${{0%/*}}\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"--mcp-config\" ]; then cfg=\"$2\"; fi; shift; done\n\
+             printf '%s\\n' \"$cfg\" > \"$data/seen.path\"\ncat \"$cfg\" > \"$data/seen.json\"\nls -l \"$cfg\" | cut -c1-10 > \"$data/seen.perm\"\n\
+             echo x > \"$data/started\"\ncat > /dev/null\n{tail}\n"
         );
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2321,7 +2320,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn mcp_config_exists_only_while_turn_runs() {
-        let data = tempfile::tempdir().unwrap();
+        let data = tempfile::Builder::new().prefix("strix mcp ").tempdir().unwrap();
         let proj = tempfile::tempdir().unwrap();
         let claude = fake_claude_reading_mcp(
             data.path(),
