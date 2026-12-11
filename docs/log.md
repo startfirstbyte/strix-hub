@@ -2,12 +2,16 @@
 
 ## 2026-12-11
 
-- Add [GitHub issue and PR guidance](playbooks/github-issues-and-pull-requests.md) and English templates for scope, verification, and follow-ups.
-- Add [shared clean code rules](playbooks/agent-guidance.md#clean-code) for Rust and TypeScript, including how to review comments and state changes.
-- Standardize Rust messages, agent prompts, and tests in English, and document how to avoid redundant regression cases. [Product decisions](design/decisions.md#product) · [Rust clean code](playbooks/rust-clean-code.md#verification).
-- Add [agent response guidance](playbooks/agent-responses.md) to repository startup instructions and Strix room prompts.
+- Improve navigation in the [knowledge index](index.md) and use task-focused headings and plain-text flows in the [domain references](domain/index.md), [architecture](architecture/index.md), and [playbooks](playbooks/index.md). Name the [skill management proposal](design/skill-management-proposal.md) by its subject and status.
+- Add the [documentation writing rules](playbooks/workflows/writing-documentation.md) for file names, domain placement, and plain-text readability.
+- Organize the [playbooks](playbooks/index.md) by code rules and task workflows. Archive the [issue job template](archive/issue-job-prompt.md) for the 2026-12-08 session.
+- Add [TypeScript and React conventions](playbooks/code/typescript-clean-code.md) for frontend implementation, review, and verification.
+- Add [GitHub issue and PR guidance](playbooks/workflows/github-issues-and-pull-requests.md) and English templates for scope, verification, and follow-ups.
+- Add [shared clean code rules](playbooks/code/index.md#shared-rules) for Rust and TypeScript, including how to review comments and state changes.
+- Standardize Rust messages, agent prompts, and tests in English, and document how to avoid redundant regression cases. [Product decisions](design/decisions.md#product) · [Rust clean code](playbooks/code/rust-clean-code.md#verification).
+- Add [agent response guidance](playbooks/workflows/agent-responses.md) to repository startup instructions and Strix room prompts.
 - Document how the desktop app cancels pending sign-in attempts and how the Hub reads room summaries in one SQLite statement. [Sign-in decisions](design/decisions.md#cli-sign-in) · [Data](architecture/technical-spec.md#3-data).
-- Add the [Rust clean code playbook](playbooks/rust-clean-code.md) to the shared agent guidance.
+- Add the [Rust clean code playbook](playbooks/code/rust-clean-code.md) to the shared agent guidance.
 - Translate the documentation and repository guidance into English. Align domain terminology with the UI, API, and source.
 - Use identical [agent startup files](../AGENTS.md) and keep shared and CLI-specific rules in the [agent guide](playbooks/agent-guidance.md).
 - Group documentation by [architecture](architecture/index.md), [domain](domain/index.md), [design](design/index.md), [playbook](playbooks/index.md), and [archive](archive/index.md).

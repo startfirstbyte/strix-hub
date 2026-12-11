@@ -13,12 +13,12 @@ Write issue and pull request bodies in English. Use a specific title that names 
 ## Create an Issue
 
 1. Check for an existing issue or open PR that already tracks the work.
-2. On GitHub, choose **Issues → New issue → Engineering issue** for a bug, feature, or refactor. Use the [Release form](../../.github/ISSUE_TEMPLATE/release.yml) for release requests.
+2. On GitHub, choose **Issues → New issue → Engineering issue** for a bug, feature, or refactor. Use the [Release form](../../../.github/ISSUE_TEMPLATE/release.yml) for release requests.
 3. Describe the current situation, who it affects, and the desired result in **Summary**. Use **Scope** to identify what the work covers and what is outside it.
 4. For a bug, add the version or commit, relevant environment, steps, and observed result in **Reproduction**. In **Acceptance Criteria**, describe what someone should be able to observe when the work is complete.
 5. Use **Follow-ups and Open Issues** for dependencies, decisions, or work to track separately. Link an existing issue when available. Preview the body before submitting.
 
-For CLI use, copy the body of the [engineering template](../../.github/ISSUE_TEMPLATE/engineering.md) into a temporary Markdown file, leaving out the template's YAML frontmatter. Fill in the relevant rows and remove unused placeholders.
+For CLI use, copy the body of the [engineering template](../../../.github/ISSUE_TEMPLATE/engineering.md) into a temporary Markdown file, leaving out the template's YAML frontmatter. Fill in the relevant rows and remove unused placeholders.
 
 ~~~sh
 gh issue create --repo startfirstbyte/strix --title "Make Lobby Master reassignment easier to follow" --body-file issue-body.md
@@ -26,7 +26,7 @@ gh issue create --repo startfirstbyte/strix --title "Make Lobby Master reassignm
 
 ## Create a Pull Request
 
-1. Check the target branch and the diff that reviewers will see. On GitHub, start a new pull request with the intended base and compare branches. Fill in the [PR template](../../.github/pull_request_template.md).
+1. Check the target branch and the diff that reviewers will see. On GitHub, start a new pull request with the intended base and compare branches. Fill in the [PR template](../../../.github/pull_request_template.md).
 2. In **Summary**, state the result and why the change was needed. Use a closing reference such as `Closes #123` when the PR fulfills the issue and targets the default branch (`main`). Use `Related to #123` for partial work or a PR into an intermediate branch. [GitHub issue linking](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue).
 3. In **Scope**, group changes by affected area. Point the reviewer to the important decision, behavior, or diff. Put screenshots, migration details, or rollout steps near the change they explain.
 4. In **Verification**, record the command or manual steps, the observed result, and links to evidence when available. Use `Passed`, `Failed`, or `Not run`. For a failure or skipped check, explain the gap and its effect on review.
@@ -83,7 +83,7 @@ None.
 
 `Closes #123`
 
-The Lobby state update names the replacement Master and keeps selection in the existing provider order.
+The Lobby state update names the replacement Master and keeps selection in the existing provider order. Disabling the Master selects the first remaining enabled provider, if one exists. Disabling a different provider keeps the current Master.
 
 ~~~mermaid
 flowchart LR
@@ -96,7 +96,7 @@ flowchart LR
 
 | Area | Change | Reviewer Focus |
 | --- | --- | --- |
-| Lobby provider controls | Name the replacement Master in [Lobby](../../src/components/workspace/Lobby.tsx) | Check the first-enabled selection and the empty-list case |
+| Lobby provider controls | Name the replacement Master in [Lobby](../../../src/components/workspace/Lobby.tsx) | Check the first-enabled selection and the empty-list case |
 
 #### Verification
 

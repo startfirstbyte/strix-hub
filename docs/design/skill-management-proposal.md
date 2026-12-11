@@ -6,9 +6,9 @@ tags: [design, skills, agents]
 status: draft
 ---
 
-# Skill Management in Strix
+# Skill Management Proposal
 
-The goal is to let users add, enable, and disable a skill in Strix for both **Claude Code** and **Antigravity (agy)**.
+This draft proposes letting users add, enable, and disable skills for **Claude Code** and **Antigravity (agy)** from Strix.
 
 ## 1. Provider Behavior Observed Locally
 

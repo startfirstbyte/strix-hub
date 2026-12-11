@@ -13,17 +13,32 @@ sources:
 
 # Rooms and Chat
 
-| Term | Meaning |
-|---|---|
-| Room (`Room`) | The record that holds a conversation and its members. It uses the `roles` or `labels` flow. |
-| Member (`Member`) | An agent in a specific room. The Hub issues a `member_key` to identify it over MCP. |
-| Master | The member that coordinates the room. A `labels` room stores `master_member_id` and a `roles` room identifies the member by the Master role. |
-| Message and Inbox | `messages` stores the conversation. `inbox` records delivery to a member and can mark a message as a wake-up. |
+A `Room` holds a conversation and its members. The Hub uses each room's membership to route messages, wake agents, and record delivery.
 
-**Rules.** A mention, reply, or handoff can wake the relevant member. An unaddressed user message goes to the Master and can wake the whole room when there is no Master. A `labels` room has at most one active member per provider. `hub_history` rereads messages while preserving the delivery state and read position.[^hub]
+## Membership and the Master
 
-**Code path.** `POST /api/rooms/{code}/messages` calls `say` in the [HTTP API](../../crates/hub/src/transport/api.rs), then `Hub::post_user_with_attachments` in the [Hub](../../crates/hub/src/hub.rs). [Agent Execution](agent-execution.md) consumes the wake-up and passes its final reply to `post_reply_since`. `post_turn_reply` skips empty or duplicate replies, replies from stopped turns, and replies from members who have left. A reply is capped at 6,000 tokens. A response to a turn triggered by another agent or assigned work can also wake the Master, subject to routing rules.[^hub]
+A `Member` is an agent in a specific room. The Hub issues each member a `member_key` to identify it over MCP. A room uses the `roles` or `labels` flow. A `labels` room has at most one active member per provider.[^hub]
 
-**Consistency boundary.** `post_turn_reply` writes the message, plan link, and inbox records in one transaction. If the sender exceeds the hourly limit, the Hub can still record the accepted message with wake-ups muted. See `plain_user_message_wakes_only_the_master`, `post_with_reply_to_wakes_the_author_of_that_message`, and `muted_turn_reply_keeps_inbox_rows_and_is_atomic` in [hub.rs](../../crates/hub/src/hub.rs).[^hub]
+The Master coordinates the room. A `labels` room stores `master_member_id`. A `roles` room identifies the member by the Master role.[^hub]
+
+## Message Routing and Wake-Ups
+
+- A mention, reply, or handoff can wake the relevant member. An unaddressed user message goes to the Master and can wake the whole room when there is no Master.
+- A response to a turn triggered by another agent or assigned work can also wake the Master, subject to routing rules.
+- `messages` stores the conversation. `inbox` records delivery to each member and can mark a message as a wake-up. `hub_history` rereads messages while preserving delivery state and read position.[^hub]
+
+## Posting and Recording Replies
+
+`POST /api/rooms/{code}/messages` calls `say`, which calls `Hub::post_user_with_attachments`. Agent Execution consumes the wake-up and passes its final reply to `post_reply_since`. [HTTP API](../../crates/hub/src/transport/api.rs) · [Agent Execution](agent-execution.md).
+
+`post_turn_reply` skips empty or duplicate replies, replies from stopped turns, and replies from members who have left. The Hub caps a reply at 6,000 tokens. It writes the message, plan link, and inbox records in one transaction. If the sender exceeds the hourly limit, the Hub can still record an accepted message with wake-ups muted.[^hub]
+
+## Tests
+
+- `plain_user_message_wakes_only_the_master` covers where an unaddressed user message goes.
+- `post_with_reply_to_wakes_the_author_of_that_message` covers wake-ups from replies.
+- `muted_turn_reply_keeps_inbox_rows_and_is_atomic` covers inbox records when wake-ups are muted.
+
+See the [Hub tests](../../crates/hub/src/hub.rs).
 
 [^hub]: [hub.rs](../../crates/hub/src/hub.rs) writes messages, selects recipients, and maintains the inbox.
