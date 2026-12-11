@@ -149,14 +149,39 @@ fn start_background(
     Ok(())
 }
 
-/// Cấu hình MCP của bản cũ còn chứa token: xoá khỏi thư mục dữ liệu.
+/// Cấu hình MCP còn chứa token mà không ai dùng nữa: xoá khỏi thư mục dữ liệu. Gồm file của
+/// bản cũ (`secretary-mcp.json`, `agent-mcp.json`) và `agent-mcp-*.json` mồ côi của các lượt
+/// Claude bị cắt ngang (Hub tắt giữa lượt), cả tên cũ theo member_id lẫn tên có nonce.
 fn remove_old_mcp_configs(data_dir: &std::path::Path) {
+    let warn = |path: &std::path::Path, e: std::io::Error| {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!("không xoá được {} (file có token): {e}", path.display());
+        }
+    };
     for name in ["secretary-mcp.json", "agent-mcp.json"] {
         let path = data_dir.join(name);
-        if let Err(e) = std::fs::remove_file(&path)
-            && e.kind() != std::io::ErrorKind::NotFound
+        if let Err(e) = std::fs::remove_file(&path) {
+            warn(&path, e);
+        }
+    }
+    let entries = match std::fs::read_dir(data_dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            warn(data_dir, e);
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("agent-mcp-")
+            && name.ends_with(".json")
+            && entry.file_type().is_ok_and(|t| t.is_file())
         {
-            tracing::warn!("không xoá được {} (file có token): {e}", path.display());
+            let path = entry.path();
+            if let Err(e) = std::fs::remove_file(&path) {
+                warn(&path, e);
+            }
         }
     }
 }
@@ -191,7 +216,16 @@ mod tests {
     #[test]
     fn old_mcp_configs_with_tokens_are_removed() {
         let dir = tempfile::tempdir().unwrap();
-        let names = ["secretary-mcp.json", "agent-mcp.json", "claude-mcp.json"];
+        let names = [
+            "secretary-mcp.json",
+            "agent-mcp.json",
+            // Tên cũ theo member_id và tên mới có nonce của lượt bị cắt ngang.
+            "agent-mcp-7.json",
+            "agent-mcp-7-0123456789ab.json",
+            "claude-mcp.json",
+            "agent-notes.json",
+            "agent-mcp-7.txt",
+        ];
         for name in names {
             std::fs::write(dir.path().join(name), "token").unwrap();
         }
@@ -199,7 +233,7 @@ mod tests {
         remove_old_mcp_configs(dir.path());
         assert_eq!(
             names.map(|n| dir.path().join(n).exists()),
-            [false, false, true]
+            [false, false, false, false, true, true, true]
         );
     }
 }

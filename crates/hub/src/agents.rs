@@ -1394,14 +1394,16 @@ fn permission_hint(provider: Provider) -> &'static str {
     }
 }
 
-/// Cấu hình MCP riêng của một agent Claude (cạnh cấu hình chung `base`).
-pub(crate) fn member_mcp_path(base: &Path, member_id: i64) -> PathBuf {
-    base.with_file_name(format!("agent-mcp-{member_id}.json"))
+/// Đường dẫn cấu hình MCP riêng của MỘT lượt Claude (cạnh cấu hình chung `base`). Có nonce
+/// ngẫu nhiên để hai lượt, hoặc file sót của lượt trước, không bao giờ dùng chung một tên.
+pub(crate) fn turn_mcp_path(base: &Path, member_id: i64) -> PathBuf {
+    let nonce = uuid_v4().replace('-', "");
+    base.with_file_name(format!("agent-mcp-{member_id}-{}.json", &nonce[..12]))
 }
 
-/// Ghi cấu hình MCP riêng cho lượt: như cấu hình chung, thêm header mang `member_key` để
+/// Nội dung cấu hình MCP riêng cho lượt: như cấu hình chung, thêm header mang `member_key` để
 /// `hub_permission` (input không có `member_key`) biết agent nào đang hỏi.
-pub(crate) fn write_member_mcp(base: &Path, job: &AgentJob) -> Result<PathBuf> {
+fn member_mcp_config(base: &Path, job: &AgentJob) -> Result<Vec<u8>> {
     let mut cfg: Value = serde_json::from_slice(
         &std::fs::read(base).with_context(|| format!("không đọc được {}", base.display()))?,
     )?;
@@ -1410,15 +1412,63 @@ pub(crate) fn write_member_mcp(base: &Path, job: &AgentJob) -> Result<PathBuf> {
         .and_then(Value::as_object_mut)
         .ok_or_else(|| anyhow::anyhow!("{} thiếu mcpServers.strix.headers", base.display()))?;
     headers.insert(crate::mcp::MEMBER_HEADER.into(), json!(job.key));
-    let path = member_mcp_path(base, job.member_id);
-    std::fs::write(&path, serde_json::to_vec_pretty(&cfg)?)?;
-    Ok(path)
+    Ok(serde_json::to_vec_pretty(&cfg)?)
+}
+
+/// File cấu hình MCP riêng của một lượt Claude (chứa token và `member_key`). Sở hữu đường dẫn
+/// ngay khi file được tạo; `Drop` xoá file nên mọi đường ra khỏi lượt (xong, lỗi, quá giờ, bị
+/// dừng, future bị bỏ) đều dọn.
+pub(crate) struct TempMcpConfig {
+    path: PathBuf,
+}
+
+impl TempMcpConfig {
+    /// Đọc cấu hình chung `base`, thêm header của agent rồi tạo file `path` độc quyền (không
+    /// ghi đè file có sẵn, chỉ chủ file đọc được trên Unix).
+    pub(crate) fn create(base: &Path, path: PathBuf, job: &AgentJob) -> Result<Self> {
+        use std::io::Write;
+        let content = member_mcp_config(base, job)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&path)
+            .with_context(|| format!("không tạo được {}", path.display()))?;
+        // Từ đây guard giữ đường dẫn: ghi lỗi giữa chừng cũng xoá file; `file` khai báo sau nên
+        // đóng trước khi guard xoá (Windows không xoá được file đang mở).
+        let guard = Self { path };
+        file.write_all(&content)
+            .with_context(|| format!("không ghi được {}", guard.path.display()))?;
+        file.flush()?;
+        drop(file);
+        Ok(guard)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempMcpConfig {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("không xoá được {} (file có token): {e}", self.path.display());
+        }
+    }
 }
 
 /// Lệnh cho một lượt agent.
-fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
+/// `mcp_config`: đường dẫn cấu hình MCP riêng của lượt (chỉ Claude dùng; file chưa cần có).
+fn build_command(job: &AgentJob, eng: &AgentEngine, mcp_config: &Path) -> Result<tokio::process::Command> {
     match job.provider {
-        Provider::Claude => crate::claude::build_command(job, eng),
+        Provider::Claude => crate::claude::build_command(job, eng, mcp_config),
         Provider::Antigravity => crate::antigravity::build_command(job, eng),
         Provider::Codex => crate::codex::build_command(job, eng),
     }
@@ -1618,20 +1668,20 @@ pub async fn run_agent_turn(
     if !job.folder.is_dir() {
         bail!("không thấy thư mục dự án {}", job.folder.display());
     }
-    // Cấu hình riêng chỉ sống trong lượt: nó chứa token và member_key.
-    let member_mcp = match job.provider {
-        Provider::Claude => Some(write_member_mcp(&eng.claude_mcp, job)?),
+    // Dựng lệnh trước (chỉ cần đường dẫn); dựng lỗi thì chưa có file nào trên đĩa.
+    let mcp_path = turn_mcp_path(&eng.claude_mcp, job.member_id);
+    let cmd = build_command(job, eng, &mcp_path)?;
+    // Cấu hình riêng chỉ sống trong lượt: nó chứa token và member_key. Guard sống tới hết hàm
+    // (hoặc tới khi future bị bỏ) nên file luôn bị xoá sau khi tiến trình đã thoát.
+    let _member_mcp = match job.provider {
+        Provider::Claude => Some(TempMcpConfig::create(&eng.claude_mcp, mcp_path, job)?),
         Provider::Antigravity | Provider::Codex => None,
     };
-    let cmd = build_command(job, eng)?;
     tracing::info!("{}: lượt mới, quy tắc quyền: {}", job.label, rules_summary(job));
     let written = write_agy_rules(hub, job);
     let mut started = false;
     let result = run_spawned(hub, eng, job, cmd, cancel, &mut started).await;
     release_turn_rules(hub, job, &written, started);
-    if let Some(p) = member_mcp {
-        let _ = std::fs::remove_file(p);
-    }
     result
 }
 
@@ -2145,6 +2195,214 @@ mod tests {
         assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"));
     }
 
+    /// Hub, engine và job Claude cho test cấu hình MCP của lượt: `data` là thư mục dữ liệu
+    /// (có `claude-mcp.json` gốc), `proj` là thư mục dự án.
+    fn mcp_turn_setup(
+        data: &Path,
+        proj: &Path,
+        claude: Option<PathBuf>,
+        timeout: Duration,
+    ) -> (Hub, AgentEngine, AgentJob) {
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "việc", Some(proj.to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let base = data.join("claude-mcp.json");
+        crate::runner::write_mcp_config(&base, 7777, "tok-bi-mat").unwrap();
+        let eng = AgentEngine {
+            claude,
+            antigravity: None,
+            codex: None,
+            claude_mcp: base,
+            timeout,
+        };
+        let job = hub.agent_job(id).unwrap().unwrap();
+        (hub, eng, job)
+    }
+
+    /// Tên các file `agent-mcp-*` đang có trong thư mục dữ liệu.
+    fn mcp_turn_files(data: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(data)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("agent-mcp-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// `claude` giả: ghi đường dẫn, nội dung và quyền của file `--mcp-config` ra `<data>/seen.*`,
+    /// báo `started`, rồi chạy `tail` (in kết quả hoặc ngủ).
+    #[cfg(unix)]
+    fn fake_claude_reading_mcp(data: &Path, tail: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = data.join("claude");
+        let d = data.display();
+        let script = format!(
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"--mcp-config\" ]; then cfg=\"$2\"; fi; shift; done\n\
+             echo \"$cfg\" > {d}/seen.path\ncat \"$cfg\" > {d}/seen.json\nls -l \"$cfg\" | cut -c1-10 > {d}/seen.perm\n\
+             echo x > {d}/started\ncat > /dev/null\n{tail}\n"
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    async fn wait_started(data: &Path) {
+        for _ in 0..200 {
+            if data.join("started").exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("claude giả không chạy");
+    }
+
+    #[tokio::test]
+    async fn missing_claude_cli_leaves_no_mcp_config() {
+        let data = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), None, Duration::from_secs(30));
+        let err = run_agent_turn(&hub, &eng, &job, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("claude"), "{err}");
+        assert_eq!(mcp_turn_files(data.path()), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_failure_removes_mcp_config() {
+        let data = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let claude = Some(data.path().join("khong-co-claude"));
+        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), claude, Duration::from_secs(30));
+        assert!(run_agent_turn(&hub, &eng, &job, CancellationToken::new()).await.is_err());
+        assert_eq!(mcp_turn_files(data.path()), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_config_exists_only_while_turn_runs() {
+        let data = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let claude = fake_claude_reading_mcp(
+            data.path(),
+            "echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"xong\"}'",
+        );
+        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), Some(claude), Duration::from_secs(30));
+        let reply = run_agent_turn(&hub, &eng, &job, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(reply.as_deref(), Some("xong"));
+        // Lúc CLI chạy: file có token và member_key, riêng chủ file đọc được.
+        let seen = std::fs::read_to_string(data.path().join("seen.json")).unwrap();
+        assert!(seen.contains("Bearer tok-bi-mat"), "{seen}");
+        assert!(seen.contains(&job.key), "{seen}");
+        assert_eq!(
+            std::fs::read_to_string(data.path().join("seen.perm")).unwrap().trim(),
+            "-rw-------"
+        );
+        let used = PathBuf::from(std::fs::read_to_string(data.path().join("seen.path")).unwrap().trim());
+        assert_eq!(used.parent(), Some(data.path()));
+        let name = used.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with(&format!("agent-mcp-{}-", job.member_id)), "{name}");
+        // Xong lượt: file bị xoá, cấu hình gốc vẫn còn.
+        assert!(!used.exists());
+        assert_eq!(mcp_turn_files(data.path()), Vec::<String>::new());
+        assert!(eng.claude_mcp.exists());
+        // Hai lượt không dùng chung tên file.
+        assert_ne!(turn_mcp_path(&eng.claude_mcp, 1), turn_mcp_path(&eng.claude_mcp, 1));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_turn_removes_mcp_config() {
+        let data = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let claude = fake_claude_reading_mcp(data.path(), "sleep 30");
+        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), Some(claude), Duration::from_secs(60));
+        let cancel = CancellationToken::new();
+        let turn = run_agent_turn(&hub, &eng, &job, cancel.clone());
+        let watch = async {
+            wait_started(data.path()).await;
+            assert_eq!(mcp_turn_files(data.path()).len(), 1);
+            cancel.cancel();
+        };
+        let (result, ()) = tokio::join!(turn, watch);
+        assert!(result.unwrap_err().to_string().contains("đã dừng"));
+        assert_eq!(mcp_turn_files(data.path()), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timed_out_turn_removes_mcp_config() {
+        let data = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let claude = fake_claude_reading_mcp(data.path(), "sleep 30");
+        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), Some(claude), Duration::from_millis(600));
+        let err = run_agent_turn(&hub, &eng, &job, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("quá"), "{err}");
+        assert_eq!(mcp_turn_files(data.path()), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_turn_removes_mcp_config() {
+        let data = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let claude = fake_claude_reading_mcp(data.path(), "sleep 30");
+        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), Some(claude), Duration::from_secs(60));
+        {
+            let turn = run_agent_turn(&hub, &eng, &job, CancellationToken::new());
+            tokio::select! {
+                _ = turn => panic!("lượt không được tự xong"),
+                _ = wait_started(data.path()) => {}
+            }
+            // Future `turn` bị bỏ ở cuối nhánh select, giữa lúc tiến trình còn chạy.
+        }
+        assert_eq!(mcp_turn_files(data.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn temp_mcp_config_is_exclusive_and_removed_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let (_hub, eng, job) = mcp_turn_setup(dir.path(), proj.path(), None, Duration::from_secs(30));
+        let path = turn_mcp_path(&eng.claude_mcp, job.member_id);
+        assert_eq!(path.parent(), Some(dir.path()));
+        let guard = TempMcpConfig::create(&eng.claude_mcp, path.clone(), &job).unwrap();
+        assert!(path.exists());
+        // File đã có thì không ghi đè, và guard thất bại không xoá file của người khác.
+        assert!(TempMcpConfig::create(&eng.claude_mcp, path.clone(), &job).is_err());
+        assert!(path.exists());
+        drop(guard);
+        assert!(!path.exists());
+
+        // File sẵn có (không do guard tạo) giữ nguyên nội dung khi create_new thất bại.
+        std::fs::write(&path, "cu").unwrap();
+        assert!(TempMcpConfig::create(&eng.claude_mcp, path.clone(), &job).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "cu");
+        std::fs::remove_file(&path).unwrap();
+
+        // Cấu hình gốc hỏng: lỗi trước khi tạo file nên không để lại gì.
+        std::fs::write(&eng.claude_mcp, r#"{"mcpServers":{}}"#).unwrap();
+        assert!(TempMcpConfig::create(&eng.claude_mcp, path.clone(), &job).is_err());
+        assert!(!path.exists());
+
+        // File bị xoá trước khi guard thả: Drop không panic.
+        std::fs::write(&eng.claude_mcp, r#"{"mcpServers":{"strix":{"headers":{}}}}"#).unwrap();
+        let guard = TempMcpConfig::create(&eng.claude_mcp, path.clone(), &job).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        drop(guard);
+    }
+
     /// Chạy một lượt thật qua `claude.cmd` giả: sự kiện đọc được ngay khi lượt còn chạy,
     /// xong lượt thì activity mất.
     #[cfg(windows)]
@@ -2473,7 +2731,7 @@ mod tests {
                 claude_mcp: dir.path().join("mcp.json"),
                 timeout: Duration::from_secs(30),
             };
-            build_command(job, &eng)
+            build_command(job, &eng, Path::new("agent-mcp-test.json"))
                 .unwrap()
                 .as_std()
                 .get_args()
@@ -3034,7 +3292,7 @@ mod tests {
             claude_mcp: dir.path().join("mcp.json"),
             timeout: Duration::from_secs(30),
         };
-        let args = args_of(&build_command(&claude_job, &eng).unwrap());
+        let args = args_of(&build_command(&claude_job, &eng, Path::new("agent-mcp-test.json")).unwrap());
         assert!(args.windows(2).any(|w| w == ["--permission-mode", "default"]), "{args:?}");
         assert!(!args.iter().any(|a| a == "Edit(src/main.rs)" || a == "Write"), "{args:?}");
         assert!(args.iter().any(|a| a == "Write(.strix/canvas/**)"), "{args:?}");
@@ -3051,7 +3309,7 @@ mod tests {
         assert!(!claude_prompt.contains("hub_handoff"), "{claude_prompt}");
 
         claude_job.mode = "auto".into();
-        let auto_args = args_of(&build_command(&claude_job, &eng).unwrap());
+        let auto_args = args_of(&build_command(&claude_job, &eng, Path::new("agent-mcp-test.json")).unwrap());
         assert!(auto_args.windows(2).any(|w| w == ["--permission-mode", "auto"]));
         assert!(auto_args.iter().any(|a| a == "--disallowedTools"));
 
@@ -3110,7 +3368,7 @@ mod tests {
             "Write".into(),
             "Bash(cargo test:*)".into(),
         ];
-        let args = args_of(&build_command(&c2_job, &eng).unwrap());
+        let args = args_of(&build_command(&c2_job, &eng, Path::new("agent-mcp-test.json")).unwrap());
         assert!(args.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]), "{args:?}");
         assert!(args.iter().any(|a| a == "Edit(src/main.rs)"), "{args:?}");
         assert!(args.iter().any(|a| a == "Write"), "{args:?}");
