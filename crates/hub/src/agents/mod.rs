@@ -40,8 +40,23 @@ use providers::{antigravity, claude, codex};
 /// Các lần Claude Code bị từ chối quyền (giữ đường dẫn cũ cho nơi gọi bên ngoài).
 pub use claude::parse_denials;
 
-/// Một lượt agent chạy quá chừng này thì dừng.
-pub const TURN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// Một lượt agent chạy quá chừng này thì dừng (không tính lúc chờ người dùng duyệt quyền).
+pub const TURN_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+pub const TURN_TIMEOUT_ENV: &str = "STRIX_TURN_TIMEOUT_MINS";
+
+pub fn turn_timeout() -> Duration {
+    turn_timeout_from(std::env::var(TURN_TIMEOUT_ENV).ok().as_deref())
+}
+
+fn turn_timeout_from(value: Option<&str>) -> Duration {
+    value
+        .and_then(|n| n.trim().parse::<u64>().ok())
+        .and_then(|n| n.checked_mul(60))
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+        .filter(|duration| Instant::now().checked_add(*duration).is_some())
+        .unwrap_or(TURN_TIMEOUT)
+}
 /// Số lượt agent chạy cùng lúc trên máy.
 pub const MAX_PARALLEL: usize = 3;
 /// Công cụ sửa file của Claude Code, bị chặn với agent không phải người ghi ở chế độ Tự động.
@@ -53,16 +68,27 @@ pub const AGENT_BATCH_SECS: i64 = 20;
 /// Phiên agent ước lượng lớn hơn chừng này token thì lượt sau mở phiên mới kèm gói bối
 /// cảnh thay vì nối lại (`--resume`/`--conversation`). Đổi bằng `STRIX_SESSION_TOKENS`.
 pub const SESSION_ROLLOVER_TOKENS: i64 = 150_000;
+/// Ngưỡng cho model có cửa sổ ngữ cảnh từ 1 triệu token.
+pub const LARGE_SESSION_ROLLOVER_TOKENS: i64 = 500_000;
 /// Antigravity không báo cỡ phiên: mỗi lượt tính chừng này token.
 pub const AGY_TURN_TOKENS: i64 = 10_000;
 
-/// Ngưỡng mở phiên mới đang dùng.
+/// Ngưỡng mở phiên mới khi chưa biết cửa sổ ngữ cảnh.
 pub fn session_rollover_limit() -> i64 {
-    std::env::var("STRIX_SESSION_TOKENS")
-        .ok()
-        .and_then(|v| v.trim().parse::<i64>().ok())
+    session_rollover_limit_for(None)
+}
+
+fn session_rollover_limit_for(window: Option<i64>) -> i64 {
+    rollover_limit_from(std::env::var("STRIX_SESSION_TOKENS").ok().as_deref(), window)
+}
+
+fn rollover_limit_from(env: Option<&str>, window: Option<i64>) -> i64 {
+    env.and_then(|v| v.trim().parse::<i64>().ok())
         .filter(|n| *n > 0)
-        .unwrap_or(SESSION_ROLLOVER_TOKENS)
+        .unwrap_or(match window {
+            Some(w) if w >= 1_000_000 => LARGE_SESSION_ROLLOVER_TOKENS,
+            _ => SESSION_ROLLOVER_TOKENS,
+        })
 }
 
 /// Cỡ phiên đo được sau một lượt.
@@ -994,13 +1020,21 @@ impl Hub {
     /// id mới; Antigravity: để agy tạo cuộc hội thoại mới) và cho `hub_read` trả đủ gói
     /// bối cảnh. Sửa `job.session` theo. Trả true nếu đã đổi phiên.
     pub fn roll_large_session(&self, job: &mut AgentJob, limit: i64) -> Result<bool> {
+        self.roll_large_session_with_limit(job, |_| limit)
+    }
+
+    fn roll_large_session_with_limit(
+        &self,
+        job: &mut AgentJob,
+        limit_for: impl FnOnce(Option<i64>) -> i64,
+    ) -> Result<bool> {
         let conn = self.conn();
-        let tokens: i64 = conn.query_row(
-            "SELECT session_tokens FROM members WHERE id = ?1",
+        let (tokens, window): (i64, Option<i64>) = conn.query_row(
+            "SELECT session_tokens, session_context_window FROM members WHERE id = ?1",
             [job.member_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if tokens < limit || job.session.is_none() {
+        if tokens < limit_for(window) || job.session.is_none() {
             return Ok(false);
         }
         let session = initial_cli_session(job.provider);
@@ -1231,7 +1265,7 @@ fn start_fresh_session(
 ) -> Result<()> {
     conn.execute(
         "UPDATE members SET cli_session_id = ?2, session_tokens = 0, summary_seen_version = -1,
-                read_upto_msg_id = NULL
+                read_upto_msg_id = NULL, session_context_window = NULL
          WHERE id = ?1",
         params![member_id, session],
     )?;
@@ -1331,7 +1365,7 @@ Thư mục dự án là thư mục làm việc hiện tại.
 Lượt này:
 1. Gọi hub_read để đọc bối cảnh, hướng dẫn nhãn và tin mới.
 2. Làm phần việc theo nhãn của bạn ({labels}): đọc, làm theo hướng dẫn nhãn, chạy lệnh trong thư mục dự án khi cần. {plan}{master_tasks}
-3. Kết thúc bằng câu trả lời: Strix tự đăng câu trả lời cuối của lượt vào phòng cho người dùng đọc, nên viết gọn, như đang nói trực tiếp với họ, nêu kết quả, file liên quan và điều còn cần (DONE, ASK, BLOCKED chính là câu trả lời này). Nếu việc chưa xong hoặc cần chờ/dừng, hãy gọi hub_task_update (cùng với DONE, ASK hoặc BLOCKED trong câu trả lời cuối). Đừng gửi lại nội dung đó bằng hub_post; hub_post chỉ để báo giữa chừng hoặc gọi provider khác khi bạn còn việc làm tiếp trong lượt. Giao việc xong là hết lượt thì viết @Claude, @Antigravity hoặc @Codex ngay trong câu trả lời cuối, không gửi thêm hub_post. Chỉ viết @Claude/@Antigravity khi muốn provider đó làm ngay. Gửi file bằng hub_attach.
+3. Kết thúc bằng câu trả lời: Strix tự đăng câu trả lời cuối của lượt vào phòng cho người dùng đọc, nên viết gọn, như đang nói trực tiếp với họ, nêu kết quả, file liên quan và điều còn cần (DONE, ASK, BLOCKED chính là câu trả lời này). Nếu việc chưa xong hoặc cần chờ/dừng, hãy gọi hub_task_update (cùng với DONE, ASK hoặc BLOCKED trong câu trả lời cuối). Khi báo xong việc, nêu kết luận và đường dẫn/nguồn vì việc sau sẽ đọc. Đừng gửi lại nội dung đó bằng hub_post; hub_post chỉ để báo giữa chừng hoặc gọi provider khác khi bạn còn việc làm tiếp trong lượt. Giao việc xong là hết lượt thì viết @Claude, @Antigravity hoặc @Codex ngay trong câu trả lời cuối, không gửi thêm hub_post. Chỉ viết @Claude/@Antigravity khi muốn provider đó làm ngay. Gửi file bằng hub_attach.
 4. Xong phần việc của lượt này thì dừng. Strix sẽ gọi bạn lại khi có tin mới.
 {writer}{permission}
 {footer}",
@@ -1508,11 +1542,11 @@ fn build_command(job: &AgentJob, eng: &AgentEngine, mcp_config: &Path) -> Result
 }
 
 /// Cỡ phiên sau một lượt, do module của từng nhà cung cấp đo.
-fn session_size(job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
+fn session_size(hub: &Hub, job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
     match job.provider {
         Provider::Claude => claude::session_size(job, stdout),
         Provider::Antigravity => antigravity::session_size(),
-        Provider::Codex => codex::session_size(stdout),
+        Provider::Codex => codex::session_size(hub, job, stdout),
     }
 }
 
@@ -1756,6 +1790,7 @@ async fn run_spawned(
         .unwrap_or(0);
     // `tree` bị bỏ (xong, quá giờ, Restart/Resume/xoá, Hub tắt) là cả cây tiến trình của
     // lượt tắt theo.
+    let mut clock = hub.prompt_waits.track_turn(job.member_id);
     let (child, tree) = proctree::spawn(&mut cmd)
         .with_context(|| format!("không mở được {}", job.provider.app()))?;
     *started = true;
@@ -1769,10 +1804,12 @@ async fn run_spawned(
     };
     hub.set_agent_status(job.member_id, "working", child.id())?;
     let on_line = |line: &[u8]| hub.note_agent_output(job.member_id, line);
+    let input = prompt(job).into_bytes();
     let done = tokio::select! {
-        r = proctree::wait_lines(child, tree, prompt(job).into_bytes(), eng.timeout, on_line) => r?,
+        r = proctree::wait_lines(child, tree, input, clock.expire_after(eng.timeout), on_line) => r?,
         _ = cancel.cancelled() => bail!("đã dừng"),
     };
+    drop(clock);
     let memory = done.memory_note;
     let Some(out) = done.output else {
         let mins = eng.timeout.as_secs() / 60;
@@ -1795,7 +1832,17 @@ async fn run_spawned(
     if let Some(s) = session {
         hub.set_agent_session(job.member_id, &s)?;
     }
-    if let Some(size) = session_size(job, &out.stdout)
+    if job.provider == Provider::Claude
+        && let Some(window) = claude::context_window(&out.stdout)
+        && let Err(e) = hub.conn().execute(
+            "UPDATE members SET session_context_window = ?2
+             WHERE id = ?1 AND model IS ?3 AND cli_session_id IS ?4",
+            params![job.member_id, window, job.model, job.session],
+        )
+    {
+        tracing::warn!("{}: không ghi được cửa sổ ngữ cảnh: {e}", job.label);
+    }
+    if let Some(size) = session_size(hub, job, &out.stdout)
         && let Err(e) = hub.note_session_size(job.member_id, size)
     {
         tracing::warn!("{}: không ghi được cỡ phiên: {e}", job.label);
@@ -1927,7 +1974,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 // chưa tính là đã giao, lượt sau vẫn được gọi; duyệt trước mốc thì quy tắc đã có
                 // trong lượt này.
                 // Phiên quá lớn: mở phiên mới trước khi chốt hộp thư (đổi phiên đặt lại mốc đã đọc).
-                if let Err(e) = hub.roll_large_session(&mut job, session_rollover_limit()) {
+                if let Err(e) = hub.roll_large_session_with_limit(&mut job, session_rollover_limit_for) {
                     tracing::warn!("{}: không mở được phiên mới: {e}", job.label);
                 }
                 let turn = hub.turn_start(id).unwrap_or_default();
@@ -1944,12 +1991,17 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                     let _ = hub.settle_inbox(id, turn.inbox_mark);
                 }
                 // Đăng trước khi đổi trạng thái: giao diện bỏ dòng "đang làm" khi tin đã có.
-                if let Ok(Some(reply)) = &result
-                    && let Err(e) =
-                        hub.post_reply_since(id, started, cancelled.is_cancelled(), &turn, reply)
-                {
-                    tracing::warn!("{}: không đăng được câu trả lời: {e}", job.label);
-                }
+                let reply = result.as_ref().ok().and_then(|o| o.as_deref()).map(|body| {
+                    let message_id =
+                        match hub.post_reply_since(id, started, cancelled.is_cancelled(), &turn, body) {
+                            Ok(message_id) => message_id,
+                            Err(e) => {
+                                tracing::warn!("{}: không đăng được câu trả lời: {e}", job.label);
+                                None
+                            }
+                        };
+                    (body, message_id)
+                });
                 // Quyền duyệt giữa lượt mà agent đã đọc tin (rồi dừng lượt như tin dặn): gọi lượt sau.
                 let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
                 if let Err(e) = hub.notify_rules_granted_mid_turn(id, rules_before, &loaded) {
@@ -1969,7 +2021,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                     started,
                     cancelled.is_cancelled(),
                     &turn,
-                    result.as_ref().ok().and_then(|o| o.as_deref()),
+                    reply,
                     error.as_deref(),
                 ) {
                     tracing::warn!("{}: {e}", job.label);
@@ -2382,6 +2434,67 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("quá"), "{err}");
         assert_eq!(mcp_turn_files(data.path()), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn waiting_for_permission_does_not_count_toward_timeout() {
+        let data = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let claude = fake_claude_reading_mcp(
+            data.path(),
+            r#"sleep 3
+echo '{"type":"system","subtype":"init","model":"claude-opus"}'
+echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-opus":{"contextWindow":1000000}}}'"#,
+        );
+        let (hub, eng, job) = mcp_turn_setup(
+            data.path(),
+            proj.path(),
+            Some(claude),
+            Duration::from_millis(1500),
+        );
+        let turn = run_agent_turn(&hub, &eng, &job, CancellationToken::new());
+        let answer = async {
+            let a = json!({"command": "npm test"});
+            let b = json!({"command": "npm run build"});
+            let (a, b) = tokio::join!(
+                hub.ask_permission_in_turn(&job.key, "Bash", &a, Duration::from_millis(500)),
+                hub.ask_permission_in_turn(&job.key, "Bash", &b, Duration::from_millis(2500)),
+            );
+            assert!(a.is_ok() && b.is_ok());
+        };
+        let (result, ()) = tokio::join!(biased; turn, answer);
+        assert_eq!(result.unwrap().as_deref(), Some("xong"));
+        let window: i64 = hub.conn().query_row(
+            "SELECT session_context_window FROM members WHERE id = ?1",
+            [job.member_id],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(window, 1_000_000);
+        let mut job = job;
+        hub.note_session_size(job.member_id, SessionSize::Exact(178_000)).unwrap();
+        assert!(
+            !hub.roll_large_session_with_limit(&mut job, |window| rollover_limit_from(None, window))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn timeout_accepts_positive_minutes() {
+        assert_eq!(turn_timeout_from(None), Duration::from_secs(3600));
+        assert_eq!(turn_timeout_from(Some(" 25 ")), Duration::from_secs(1500));
+        for invalid in ["0", "-1", "abc", "18446744073709551615"] {
+            assert_eq!(turn_timeout_from(Some(invalid)), TURN_TIMEOUT);
+        }
+    }
+
+    #[test]
+    fn rollover_limit_follows_context_window() {
+        assert_eq!(rollover_limit_from(None, None), SESSION_ROLLOVER_TOKENS);
+        assert_eq!(rollover_limit_from(None, Some(200_000)), SESSION_ROLLOVER_TOKENS);
+        assert_eq!(rollover_limit_from(None, Some(1_000_000)), LARGE_SESSION_ROLLOVER_TOKENS);
+        assert_eq!(rollover_limit_from(Some("9000"), Some(1_000_000)), 9000);
+        assert_eq!(rollover_limit_from(Some("rac"), Some(1_000_000)), LARGE_SESSION_ROLLOVER_TOKENS);
     }
 
     #[cfg(unix)]
@@ -3078,6 +3191,31 @@ mod tests {
         hub.decide_permission(req, "once", None, None).unwrap();
         assert!(!hub.notify_rules_granted_mid_turn(id, before, &loaded).unwrap());
         assert!(hub.agents_with_work().unwrap().contains(&id));
+    }
+
+    #[test]
+    fn permission_denial_survives_a_turn_that_skips_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, _, job) = mcp_turn_setup(dir.path(), dir.path(), None, TURN_TIMEOUT);
+        hub.read(&job.key).unwrap();
+        let request = hub
+            .add_permission_requests(
+                job.member_id,
+                &[crate::permissions::Denial {
+                    tool_name: "Bash".into(),
+                    input: json!({"command": "npx tsc --noEmit"}),
+                }],
+            )
+            .unwrap()[0];
+        let reason = "hãy dùng bản cài sẵn";
+        hub.decide_permission(request, "deny", None, Some(reason))
+            .unwrap();
+        let turn = hub.turn_start(job.member_id).unwrap();
+        hub.settle_inbox(job.member_id, turn.inbox_mark).unwrap();
+
+        assert!(!hub.has_wake(job.member_id).unwrap());
+        assert!(hub.read(&job.key).unwrap().contains(reason));
+        assert!(!hub.read(&job.key).unwrap().contains(reason));
     }
 
     fn allow_of(path: &Path) -> Vec<String> {

@@ -2416,7 +2416,7 @@ mod tests {
                 std::time::Instant::now(),
                 false,
                 &m_turn,
-                Some("Đã chia 3 việc."),
+                Some(("Đã chia 3 việc.", None)),
                 None,
             )
             .unwrap();

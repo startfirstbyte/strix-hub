@@ -5,14 +5,13 @@
 //!
 //! Hệ khác Windows: không làm gì thêm, vẫn như `Command::spawn`.
 
-use std::{collections::VecDeque, process::Output, time::Duration};
+use std::{collections::VecDeque, future::Future, process::Output, time::Duration};
 
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
-    time::Instant,
 };
 
 /// Tiến trình chính đã thoát và job đã đóng: chờ đọc nốt output tối đa chừng này.
@@ -293,7 +292,7 @@ pub async fn wait(
     input: Vec<u8>,
     timeout: Duration,
 ) -> std::io::Result<Finished> {
-    wait_with(child, tree, input, timeout, None, |_| {}).await
+    wait_with(child, tree, input, tokio::time::sleep(timeout), None, |_| {}).await
 }
 
 /// Như [`wait`] cho CLI in sự kiện NDJSON: `on_line` được gọi cho từng dòng stdout ngay khi
@@ -303,7 +302,7 @@ pub async fn wait_lines(
     child: Child,
     tree: ProcessTree,
     input: Vec<u8>,
-    timeout: Duration,
+    timeout: impl Future<Output = ()>,
     on_line: impl FnMut(&[u8]),
 ) -> std::io::Result<Finished> {
     let retain = Some(Retain::new(KEEP_OTHER_BYTES));
@@ -314,11 +313,11 @@ async fn wait_with(
     mut child: Child,
     mut tree: ProcessTree,
     input: Vec<u8>,
-    timeout: Duration,
+    timeout: impl Future<Output = ()>,
     retain: Option<Retain>,
     on_line: impl FnMut(&[u8]),
 ) -> std::io::Result<Finished> {
-    let deadline = Instant::now() + timeout;
+    tokio::pin!(timeout);
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut pipes = Box::pin(async {
@@ -335,32 +334,33 @@ async fn wait_with(
         );
     });
     let mut closed = false;
-    let status = tokio::time::timeout_at(deadline, async {
-        loop {
-            tokio::select! {
-                status = child.wait() => break status,
-                _ = &mut pipes, if !closed => closed = true,
-            }
+    let status = loop {
+        tokio::select! {
+            status = child.wait() => break Some(status),
+            _ = &mut pipes, if !closed => closed = true,
+            _ = &mut timeout => break None,
         }
-    })
-    .await;
+    };
     // Đọc trước khi đóng job.
     let memory_note = tree.memory_limit_note();
-    let Ok(status) = status else {
+    let Some(status) = status else {
         return Ok(Finished {
             output: None,
             memory_note,
         });
     };
     let status = status?;
-    let until = if tree.has_job() {
-        Instant::now() + DRAIN_TIMEOUT
-    } else {
-        deadline
-    };
+    let has_job = tree.has_job();
     drop(tree);
     if !closed {
-        let _ = tokio::time::timeout_at(until, &mut pipes).await;
+        if has_job {
+            let _ = tokio::time::timeout(DRAIN_TIMEOUT, &mut pipes).await;
+        } else {
+            tokio::select! {
+                _ = &mut pipes => {}
+                _ = &mut timeout => {}
+            }
+        }
     }
     drop(pipes);
     Ok(Finished {
