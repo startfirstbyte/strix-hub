@@ -9,6 +9,7 @@ import EnvPopover from "../inspector/EnvPopover";
 import Members from "../inspector/Members";
 import AddAgent from "../inspector/AddAgent";
 import ProvidersDialog from "../inspector/ProvidersDialog";
+import { useProviderChanges } from "../inspector/useProviderChanges";
 import FileViewer from "../inspector/FileViewer";
 import type { FileRef } from "../../lib/reply";
 
@@ -62,6 +63,11 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
       /* Ignore transient polling errors. */
     }
   }, [code, isLabels]);
+
+  const providerChanges = useProviderChanges(room.reload, () => {
+    void env.reload();
+    void loadPerms();
+  });
 
   useEffect(() => {
     if (!isLabels) {
@@ -251,7 +257,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
           members={activeAgents}
           waitingPermissionIds={waitingPermissionIds}
           onClose={() => setDialog(null)}
-          onChanged={() => { void room.reload(); void env.reload(); void loadPerms(); }}
+          changes={providerChanges}
         />
       )}
       {file && <FileViewer file={file} onClose={() => setFile(null)} />}
