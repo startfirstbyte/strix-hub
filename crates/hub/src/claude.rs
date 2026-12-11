@@ -1,0 +1,612 @@
+//! Claude Code (`claude -p`): dựng lệnh cho một lượt, đọc kết quả `stream-json` và đo cỡ phiên.
+//! Phần chạy tiến trình, timeout và ghi phiên dùng chung nằm ở `agents.rs`.
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use serde_json::Value;
+
+use crate::{
+    agents::{
+        AgentEngine, AgentJob, SessionSize, WRITE_TOOLS, command, first_error_line, last_event, member_mcp_path,
+        uuid_v4,
+    },
+    permissions::Denial,
+    runner,
+};
+
+pub(crate) fn find_cli() -> Option<PathBuf> {
+    runner::find_claude()
+}
+
+/// Quy tắc kiểu Claude cho công cụ sửa file (`Edit(...)`, `Write` trần...) mà không chỉ
+/// nhắm vào `.strix/`.
+fn is_write_rule_outside_strix(rule: &str) -> bool {
+    let Some(tool) = WRITE_TOOLS
+        .iter()
+        .find(|t| rule == **t || rule.starts_with(&format!("{t}(")))
+    else {
+        return false;
+    };
+    let inner = rule[tool.len()..].trim_start_matches('(').trim_end_matches(')').trim();
+    let inner = inner.trim_start_matches("./");
+    !(inner.starts_with(".strix/") && !inner.contains(".."))
+}
+
+/// Thư mục chứa transcript các phiên Claude Code (`~/.claude/projects`).
+fn projects_dir() -> Option<PathBuf> {
+    Some(dirs::home_dir()?.join(".claude").join("projects"))
+}
+
+/// Lệnh cho một lượt Claude Code.
+pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
+    build_command_in(job, eng, projects_dir().as_deref())
+}
+
+/// Như `build_command`, nhưng thư mục transcript do người gọi chỉ định (test không đụng HOME thật).
+fn build_command_in(
+    job: &AgentJob,
+    eng: &AgentEngine,
+    projects: Option<&Path>,
+) -> Result<tokio::process::Command> {
+    let Some(prog) = &eng.claude else {
+        bail!("không tìm thấy lệnh claude; cài Claude Code và đăng nhập");
+    };
+    let mut cmd = command(prog);
+    // Mỗi sự kiện một dòng để theo dõi lượt; `-p` đòi `--verbose` cho dạng này.
+    cmd.arg("-p")
+        .args(["--output-format", "stream-json", "--verbose"]);
+    if let Some(m) = &job.model {
+        cmd.args(["--model", m]);
+    }
+    if let Some(e) = &job.effort {
+        cmd.args(["--effort", e]);
+    }
+    let session = job.session.clone().unwrap_or_else(uuid_v4);
+    if job.session.is_some() && session_started_in(projects, job) {
+        cmd.args(["--resume", &session]);
+    } else {
+        cmd.args(["--session-id", &session]);
+    }
+    // Chế độ Duyệt: tự sửa file, lệnh khác bị chặn. Chế độ Tự động: để Claude Code tự đánh giá rủi ro.
+    // Không phải người ghi file ở chế độ Duyệt: mọi lần sửa đều hỏi Hub, Hub chỉ cho sửa
+    // trong `.strix/` (canvas, đính kèm).
+    let mode = if job.mode == "auto" {
+        "auto"
+    } else if job.can_write {
+        "acceptEdits"
+    } else {
+        "default"
+    };
+    cmd.args(["--permission-mode", mode])
+        .arg("--strict-mcp-config")
+        .arg("--mcp-config")
+        .arg(member_mcp_path(&eng.claude_mcp, job.member_id))
+        // Cần quyền giữa lượt thì hỏi Hub, Hub giữ tới khi người dùng bấm.
+        .args(["--permission-prompt-tool", "mcp__strix__hub_permission"]);
+    // Claude Code không được bỏ lần hỏi quyền đang chờ người dùng: mặc định nó đẩy lời
+    // gọi MCP quá 2 phút ra nền và ở chế độ -p thì mất kết quả.
+    let wait_ms = (crate::permissions::PERMISSION_PROMPT_WAIT + Duration::from_secs(60)).as_millis().to_string();
+    cmd.env("MCP_TOOL_TIMEOUT", &wait_ms)
+        .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", &wait_ms);
+    // Công cụ Strix, cộng quy tắc người dùng đã duyệt; mỗi quy tắc một đối số riêng.
+    let mut allowed: Vec<&str> = vec!["mcp__strix"];
+    for r in &job.claude_rules {
+        let r = r.trim();
+        // Không phải người ghi: quy tắc sửa file đã duyệt (Always của dự án) sẽ cho Claude
+        // sửa mà không hỏi Hub, nên bỏ, trừ quy tắc chỉ nhắm `.strix/`.
+        if !job.can_write && is_write_rule_outside_strix(r) {
+            continue;
+        }
+        // Quy tắc sai dạng (lưu từ trước khi Hub kiểm) làm Claude Code đọc nhầm thành
+        // lời nhắc và từ chối chạy cả lượt: bỏ qua thay vì làm hỏng mọi lượt sau.
+        if r.is_empty() {
+            continue;
+        }
+        if !crate::permissions::well_formed_rule(r) {
+            tracing::warn!(rule = r, "bỏ quy tắc sai dạng khỏi --allowedTools");
+            continue;
+        }
+        if !allowed.contains(&r) {
+            allowed.push(r);
+        }
+    }
+    cmd.arg("--allowedTools").args(allowed);
+    // Chế độ Tự động không hỏi Hub trước khi sửa: chặn hẳn công cụ sửa file.
+    if !job.can_write && job.mode == "auto" {
+        cmd.arg("--disallowedTools").args(WRITE_TOOLS);
+    }
+    cmd.current_dir(&job.folder);
+    Ok(cmd)
+}
+
+/// Phiên Claude Code đã được tạo ở một lượt trước (file transcript có trên ổ đĩa).
+fn session_started_in(projects: Option<&Path>, job: &AgentJob) -> bool {
+    match (projects, job.session.as_deref()) {
+        (Some(dir), Some(id)) => claude_transcript_in(dir, id).is_some(),
+        _ => false,
+    }
+}
+
+/// File transcript của phiên trong `projects` (`<projects>/<thư mục>/<phiên>.jsonl`).
+fn claude_transcript_in(projects: &Path, session: &str) -> Option<PathBuf> {
+    std::fs::read_dir(projects)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|d| d.path().join(format!("{session}.jsonl")))
+        .find(|p| p.is_file())
+}
+
+/// Số token của một object `usage` kiểu Anthropic: phần đọc vào (kể cả cache) cộng phần viết ra.
+fn usage_tokens(u: &Value, with_cache_read: bool) -> Option<i64> {
+    if !u.is_object() {
+        return None;
+    }
+    let f = |k: &str| u[k].as_i64().unwrap_or(0);
+    let read = if with_cache_read { f("cache_read_input_tokens") } else { 0 };
+    let n = f("input_tokens") + f("cache_creation_input_tokens") + read + f("output_tokens");
+    (n > 0).then_some(n)
+}
+
+/// Cỡ ngữ cảnh của lời gọi model cuối trong transcript Claude Code: `usage` của dòng
+/// assistant cuối có nó. Sau khi Claude Code tự thu gọn phiên, số này tự nhỏ lại.
+fn transcript_context_tokens(text: &str) -> Option<i64> {
+    text.lines().rev().find_map(|line| {
+        let line = line.trim();
+        if !line.starts_with('{') || !line.contains("\"usage\"") {
+            return None;
+        }
+        let v: Value = serde_json::from_str(line).ok()?;
+        usage_tokens(&v["message"]["usage"], true)
+    })
+}
+
+/// Đọc phần cuối transcript (tối đa 2 MB) để lấy cỡ ngữ cảnh.
+fn transcript_tail_tokens(path: &Path) -> Option<i64> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 2 * 1024 * 1024;
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    transcript_context_tokens(&String::from_utf8_lossy(&buf))
+}
+
+/// Cỡ phiên sau một lượt: lấy từ transcript; không có thì cộng phần mới của lượt theo
+/// `usage` trong kết quả JSON (không tính phần đọc lại từ cache).
+pub(crate) fn session_size(job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
+    session_size_in(projects_dir().as_deref(), job, stdout)
+}
+
+fn session_size_in(projects: Option<&Path>, job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
+    if let Some(n) = projects
+        .zip(job.session.as_deref())
+        .and_then(|(dir, id)| claude_transcript_in(dir, id))
+        .and_then(|p| transcript_tail_tokens(&p))
+    {
+        return Some(SessionSize::Exact(n));
+    }
+    let v = claude_result(stdout)?;
+    usage_tokens(&v["usage"], false).map(SessionSize::Grew)
+}
+
+/// Kết quả của một lượt Claude Code: sự kiện `result` cuối trong NDJSON (`stream-json`),
+/// hoặc dạng `json` cũ (một object, hay mảng sự kiện).
+fn claude_result(stdout: &[u8]) -> Option<Value> {
+    match serde_json::from_slice::<Value>(stdout) {
+        Ok(Value::Array(mut items)) => {
+            let i = items
+                .iter()
+                .rposition(|e| e["type"] == "result")
+                .or_else(|| items.iter().rposition(|e| e.get("permission_denials").is_some()))?;
+            Some(items.swap_remove(i))
+        }
+        // Chỉ một dòng sự kiện khác `result` thì chưa phải kết quả.
+        Ok(v) => v.get("type").is_none_or(|t| t == "result").then_some(v),
+        Err(_) => last_event(stdout, |v| v["type"] == "result"),
+    }
+}
+
+/// Kết quả một lượt: lỗi (nếu có); Claude không trả id phiên mới nên phần thứ hai luôn None.
+pub(crate) fn parse_output(ok: bool, stdout: &[u8], stderr: &[u8]) -> (Option<String>, Option<String>) {
+    let v = claude_result(stdout);
+    let is_error = v
+        .as_ref()
+        .and_then(|v| v["is_error"].as_bool())
+        .unwrap_or(false);
+    if ok && !is_error {
+        return (None, None);
+    }
+    let msg = v
+        .as_ref()
+        // Một số lỗi (`error_max_turns`...) không có `result` mà có mảng `errors`.
+        .and_then(|v| v["result"].as_str().or_else(|| v["errors"][0].as_str()))
+        .map(str::to_string)
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| first_error_line(stdout, stderr));
+    (Some(msg), None)
+}
+
+/// Câu trả lời cuối của một lượt thành công: `result` trong kết quả của Claude Code.
+pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
+    claude_result(stdout)?["result"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// Các lần công cụ bị từ chối quyền trong kết quả của Claude Code
+/// (`permission_denials`). Phòng thủ: thiếu trường, không phải mảng hoặc phần tử
+/// lạ thì bỏ qua, không bao giờ làm hỏng lượt.
+pub fn parse_denials(stdout: &[u8]) -> Vec<Denial> {
+    let Some(v) = claude_result(stdout) else {
+        return Vec::new();
+    };
+    v["permission_denials"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|d| serde_json::from_value::<Denial>(d.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        agents::{Provider, write_member_mcp},
+        hub::Hub,
+    };
+    use serde_json::json;
+
+    fn args_of(cmd: &tokio::process::Command) -> Vec<String> {
+        cmd.as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn job_in(dir: &Path, session: Option<&str>) -> AgentJob {
+        AgentJob {
+            member_id: 3,
+            room_id: 1,
+            room_code: "abcd".into(),
+            flow: "roles".into(),
+            key: "mk_3".into(),
+            label: "Claude Code 1".into(),
+            role: "Coder".into(),
+            labels: Vec::new(),
+            is_master: false,
+            provider: Provider::Claude,
+            model: None,
+            effort: None,
+            session: session.map(String::from),
+            folder: dir.to_path_buf(),
+            mode: "review".into(),
+            can_write: true,
+            turn_rules: Vec::new(),
+            claude_rules: Vec::new(),
+        }
+    }
+
+    fn engine_in(dir: &Path) -> AgentEngine {
+        AgentEngine {
+            claude: Some(PathBuf::from("claude")),
+            antigravity: None,
+            codex: None,
+            claude_mcp: dir.join("mcp.json"),
+            timeout: Duration::from_secs(30),
+        }
+    }
+
+    /// Tạo `<projects>/<thư mục dự án>/<phiên>.jsonl` như Claude Code ghi.
+    fn write_transcript(projects: &Path, session: &str, body: &str) -> PathBuf {
+        let proj = projects.join("-tmp-du-an");
+        std::fs::create_dir_all(&proj).unwrap();
+        let path = proj.join(format!("{session}.jsonl"));
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn new_session_starts_with_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        let eng = engine_in(dir.path());
+        // Chưa có phiên: sinh UUID mới cho `--session-id`, không `--resume`.
+        let args = args_of(&build_command_in(&job_in(dir.path(), None), &eng, Some(&projects)).unwrap());
+        let i = args.iter().position(|a| a == "--session-id").expect("có --session-id");
+        assert_eq!(args[i + 1].len(), 36, "{args:?}");
+        assert!(!args.iter().any(|a| a == "--resume"), "{args:?}");
+        // Có id phiên nhưng chưa có transcript (lượt đầu chưa chạy): vẫn tạo phiên với id đó.
+        let id = "22222222-2222-4222-8222-222222222222";
+        let args = args_of(&build_command_in(&job_in(dir.path(), Some(id)), &eng, Some(&projects)).unwrap());
+        assert!(args.windows(2).any(|w| w == ["--session-id", id]), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--resume"), "{args:?}");
+        // Không tìm được thư mục transcript: coi như chưa bắt đầu.
+        let args = args_of(&build_command_in(&job_in(dir.path(), Some(id)), &eng, None).unwrap());
+        assert!(args.windows(2).any(|w| w == ["--session-id", id]), "{args:?}");
+    }
+
+    #[test]
+    fn existing_transcript_resumes_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        let id = "33333333-3333-4333-8333-333333333333";
+        write_transcript(&projects, id, "{\"type\":\"user\"}\n");
+        let eng = engine_in(dir.path());
+        let job = job_in(dir.path(), Some(id));
+        assert!(session_started_in(Some(&projects), &job));
+        let args = args_of(&build_command_in(&job, &eng, Some(&projects)).unwrap());
+        assert!(args.windows(2).any(|w| w == ["--resume", id]), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--session-id"), "{args:?}");
+        // Transcript của phiên khác không làm phiên này nối lại.
+        let other = job_in(dir.path(), Some("44444444-4444-4444-8444-444444444444"));
+        assert!(!session_started_in(Some(&projects), &other));
+        assert!(claude_transcript_in(&projects, other.session.as_deref().unwrap()).is_none());
+        assert!(claude_transcript_in(&dir.path().join("khong-co"), id).is_none());
+    }
+
+    #[test]
+    fn session_size_prefers_transcript_then_falls_back_to_result_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        let id = "55555555-5555-4555-8555-555555555555";
+        let out = br#"{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":10,"cache_read_input_tokens":500,"output_tokens":5}}"#;
+        let job = job_in(dir.path(), Some(id));
+        // Chưa có transcript: cộng phần mới của lượt (không tính cache đọc lại).
+        assert_eq!(session_size_in(Some(&projects), &job, out), Some(SessionSize::Grew(15)));
+        write_transcript(
+            &projects,
+            id,
+            "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":900,\"output_tokens\":7}}}\n",
+        );
+        assert_eq!(session_size_in(Some(&projects), &job, out), Some(SessionSize::Exact(910)));
+        // Không có cả transcript lẫn kết quả: không đo được.
+        assert_eq!(session_size_in(None, &job, b"rac"), None);
+    }
+
+    #[test]
+    fn final_reply_is_read_from_claude_result() {
+        let claude = |s: &str| final_reply(s.as_bytes());
+        assert_eq!(
+            claude(r#"{"is_error":false,"result":"  Xong rồi.\n"}"#).as_deref(),
+            Some("Xong rồi.")
+        );
+        assert_eq!(
+            claude(r#"[{"type":"system"},{"type":"result","result":"cuối"}]"#).as_deref(),
+            Some("cuối")
+        );
+        assert_eq!(claude(r#"{"is_error":false,"result":""}"#), None);
+        assert_eq!(claude("không phải JSON"), None);
+    }
+
+    #[test]
+    fn truncated_claude_output_is_an_error_without_reply() {
+        // Đứt giữa dòng `result`: không đọc được kết quả, lỗi lấy từ stderr hoặc dòng lạ.
+        let cut = b"{\"type\":\"system\",\"subtype\":\"init\"}\n{\"type\":\"result\",\"is_error\":fal";
+        assert_eq!(final_reply(cut), None);
+        assert!(parse_denials(cut).is_empty());
+        let (e, s) = parse_output(false, cut, b"claude: killed\n");
+        assert_eq!((e.as_deref(), s), (Some("claude: killed"), None));
+        let (e, _) = parse_output(false, cut, b"");
+        assert!(e.is_some_and(|m| m.starts_with("{\"type\":\"result\"")));
+        // Lỗi không có `result` mà có mảng `errors`.
+        let max_turns = br#"{"type":"result","is_error":true,"subtype":"error_max_turns","errors":["het luot"]}"#;
+        assert_eq!(parse_output(true, max_turns, b"").0.as_deref(), Some("het luot"));
+        // Rỗng và lỗi: không rõ lỗi; rỗng và thành công: không lỗi.
+        assert_eq!(parse_output(false, b"", b"").0.as_deref(), Some("không rõ lỗi"));
+        assert_eq!(parse_output(true, b"", b""), (None, None));
+    }
+
+    #[test]
+    fn transcript_gives_context_of_last_call() {
+        let t = r#"{"type":"user","message":{"content":"hi"}}
+{"type":"assistant","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":50}}}
+{"type":"assistant","message":{"usage":{"input_tokens":3,"cache_read_input_tokens":90000,"cache_creation_input_tokens":400,"output_tokens":100}}}
+{"type":"user","message":{"content":"tool result"}}
+dòng hỏng
+"#;
+        assert_eq!(transcript_context_tokens(t), Some(90_503));
+        assert_eq!(transcript_context_tokens("{\"type\":\"user\"}"), None);
+        // Kết quả JSON của lượt: không tính phần đọc lại từ cache.
+        let u = json!({"input_tokens": 10, "cache_read_input_tokens": 5000, "cache_creation_input_tokens": 300, "output_tokens": 40});
+        assert_eq!(usage_tokens(&u, false), Some(350));
+        assert_eq!(usage_tokens(&json!(null), false), None);
+    }
+
+    #[test]
+    fn parses_claude_json() {
+        assert_eq!(
+            parse_output(true, br#"{"is_error":false,"result":"ok"}"#, b""),
+            (None, None)
+        );
+        let (e, _) = parse_output(
+            false,
+            br#"{"is_error":true,"result":"Failed to authenticate"}"#,
+            b"",
+        );
+        assert_eq!(e.as_deref(), Some("Failed to authenticate"));
+    }
+
+    #[test]
+    fn claude_stream_json_is_read_from_the_result_event() {
+        let out = concat!(
+            r#"{"type":"system","subtype":"init","session_id":"s"}"#, "\n",
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{}}],"usage":{"input_tokens":999}}}"#, "\n",
+            "dòng log lạ\n",
+            r#"{"type":"result","is_error":false,"result":"  Xong. ","usage":{"input_tokens":10,"cache_read_input_tokens":500,"output_tokens":5},"permission_denials":[{"tool_name":"Bash","tool_use_id":"t","tool_input":{"command":"ls"}}]}"#, "\r\n",
+            r#"{"type":"system","subtype":"post_turn_summary"}"#, "\n",
+        )
+        .as_bytes();
+        assert_eq!(parse_output(true, out, b""), (None, None));
+        assert_eq!(final_reply(out).as_deref(), Some("Xong."));
+        assert_eq!(parse_denials(out).len(), 1);
+        // Phiên không có transcript: tính theo `usage` của sự kiện kết quả.
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub
+            .create_room("", "ndjson", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let job = hub.agent_job(id).unwrap().unwrap();
+        assert_eq!(session_size_in(None, &job, out), Some(SessionSize::Grew(15)));
+
+        let bad = concat!(
+            r#"{"type":"system","subtype":"init"}"#, "\n",
+            r#"{"type":"result","is_error":true,"result":"Failed to authenticate"}"#, "\n",
+        );
+        let (e, _) = parse_output(false, bad.as_bytes(), b"");
+        assert_eq!(e.as_deref(), Some("Failed to authenticate"));
+        // Đứt trước kết quả: không đưa dòng sự kiện làm thông báo lỗi.
+        let cut = b"{\"type\":\"system\",\"subtype\":\"init\"}\n";
+        assert_eq!(parse_output(false, cut, b"").0.as_deref(), Some("không rõ lỗi"));
+        assert_eq!(parse_output(false, cut, b"boom\n").0.as_deref(), Some("boom"));
+        assert_eq!(final_reply(cut), None);
+        assert!(parse_denials(cut).is_empty());
+    }
+
+    #[test]
+    fn parses_permission_denials() {
+        let json = r#"{"is_error":false,"result":"xong","permission_denials":[
+            {"tool_name":"Bash","tool_use_id":"x","tool_input":{"command":"npx tsc --noEmit","description":"kiểm tra kiểu"}},
+            {"khong":"phai denial"},
+            "lạ",
+            {"tool_name":"Edit","tool_input":{"file_path":"C:/x/a.rs"}}
+        ]}"#;
+        let d = parse_denials(json.as_bytes());
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].tool_name, "Bash");
+        assert_eq!(d[0].input["command"], "npx tsc --noEmit");
+        assert_eq!(d[1].tool_name, "Edit");
+        // Thiếu trường, không phải mảng, không phải JSON: rỗng, không panic.
+        assert!(parse_denials(br#"{"is_error":false,"result":"ok"}"#).is_empty());
+        assert!(parse_denials(br#"{"permission_denials":"x"}"#).is_empty());
+        assert!(parse_denials(br#"{"permission_denials":null}"#).is_empty());
+        assert!(parse_denials(b"not json").is_empty());
+        assert!(parse_denials(b"").is_empty());
+        // Dạng mảng sự kiện: lấy sự kiện result.
+        let events = br#"[{"type":"system"},{"type":"result","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"ls"}}]}]"#;
+        assert_eq!(parse_denials(events).len(), 1);
+    }
+
+    #[test]
+    fn claude_turn_asks_hub_for_permission_with_member_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("claude-mcp.json");
+        crate::runner::write_mcp_config(&base, 7777, "tok").unwrap();
+        let eng = AgentEngine {
+            claude: Some(PathBuf::from("claude")),
+            antigravity: None,
+            codex: None,
+            claude_mcp: base.clone(),
+            timeout: Duration::from_secs(30),
+        };
+        let job = AgentJob {
+            member_id: 7,
+            room_id: 1,
+            room_code: "abcd".into(),
+            flow: "roles".into(),
+            key: "mk_7".into(),
+            label: "Claude Code 1".into(),
+            role: "Coder".into(),
+            labels: Vec::new(),
+            is_master: false,
+            provider: Provider::Claude,
+            model: None,
+            effort: None,
+            session: None,
+            folder: dir.path().to_path_buf(),
+            mode: "review".into(),
+            can_write: true,
+            turn_rules: Vec::new(),
+            claude_rules: Vec::new(),
+        };
+        // Cấu hình riêng: giữ token, thêm header member_key; cấu hình chung không đổi.
+        let path = write_member_mcp(&base, &job).unwrap();
+        let cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let headers = &cfg["mcpServers"]["strix"]["headers"];
+        assert_eq!(headers["Authorization"], "Bearer tok");
+        assert_eq!(headers[crate::mcp::MEMBER_HEADER], "mk_7");
+        let shared: Value = serde_json::from_slice(&std::fs::read(&base).unwrap()).unwrap();
+        assert!(shared["mcpServers"]["strix"]["headers"].get(crate::mcp::MEMBER_HEADER).is_none());
+
+        let cmd = build_command_in(&job, &eng, Some(dir.path())).unwrap();
+        let args = args_of(&cmd);
+        let i = args.iter().position(|a| a == "--mcp-config").unwrap();
+        assert_eq!(PathBuf::from(&args[i + 1]), path);
+        let i = args.iter().position(|a| a == "--permission-prompt-tool").unwrap();
+        assert_eq!(args[i + 1], "mcp__strix__hub_permission");
+        // Claude Code không được đẩy lần hỏi quyền đang chờ ra nền trước khi Hub hết chờ.
+        let env: Vec<(String, String)> = cmd
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect();
+        let wait = crate::permissions::PERMISSION_PROMPT_WAIT.as_millis();
+        for name in ["MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"] {
+            let v: u128 = env.iter().find(|(k, _)| k == name).unwrap().1.parse().unwrap();
+            assert!(v > wait, "{name}={v}");
+        }
+    }
+
+    #[test]
+    fn claude_allowed_tools_include_approved_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = AgentEngine {
+            claude: Some(PathBuf::from("claude")),
+            antigravity: None,
+            codex: None,
+            claude_mcp: dir.path().join("mcp.json"),
+            timeout: Duration::from_secs(30),
+        };
+        let mut job = AgentJob {
+            member_id: 1,
+            room_id: 1,
+            room_code: "abcd".into(),
+            flow: "roles".into(),
+            key: "mk_123".into(),
+            label: "Claude Code 1".into(),
+            role: "Coder".into(),
+            labels: Vec::new(),
+            is_master: false,
+            provider: Provider::Claude,
+            model: None,
+            effort: None,
+            session: Some("11111111-1111-4111-8111-111111111111".into()),
+            folder: dir.path().to_path_buf(),
+            mode: "review".into(),
+            can_write: true,
+            turn_rules: Vec::new(),
+            claude_rules: Vec::new(),
+        };
+        // Không có quy tắc: chỉ công cụ Strix.
+        let args = args_of(&build_command_in(&job, &eng, Some(dir.path())).unwrap());
+        let i = args.iter().position(|a| a == "--allowedTools").unwrap();
+        assert_eq!(args[i + 1], "mcp__strix");
+        assert_eq!(args.len(), i + 2);
+
+        // Mỗi quy tắc một đối số riêng; bỏ qua rỗng và trùng.
+        job.claude_rules = vec![
+            "Bash(npx tsc:*)".into(),
+            "  ".into(),
+            "Bash(npx tsc:*)".into(),
+            "Bash(git commit:*)".into(),
+            "mcp__strix".into(),
+        ];
+        let args = args_of(&build_command_in(&job, &eng, Some(dir.path())).unwrap());
+        let i = args.iter().position(|a| a == "--allowedTools").unwrap();
+        assert_eq!(
+            args[i + 1..],
+            ["mcp__strix", "Bash(npx tsc:*)", "Bash(git commit:*)"]
+        );
+    }
+}

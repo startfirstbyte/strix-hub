@@ -24,9 +24,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hub::{Hub, MASTER_TEMPLATE, TurnStart, check_single_master, insert_event, member_by_id, random_code, room_id},
-    permissions::{Denial, TurnRule},
+    permissions::TurnRule,
     proctree, runner,
 };
+
+/// Các lần Claude Code bị từ chối quyền (giữ đường dẫn cũ cho nơi gọi bên ngoài).
+pub use crate::claude::parse_denials;
 
 /// Một lượt agent chạy quá chừng này thì dừng.
 pub const TURN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -34,21 +37,6 @@ pub const TURN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 pub const MAX_PARALLEL: usize = 3;
 /// Công cụ sửa file của Claude Code, bị chặn với agent không phải người ghi ở chế độ Tự động.
 pub const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-/// Quy tắc kiểu Claude cho công cụ sửa file (`Edit(...)`, `Write` trần...) mà không chỉ
-/// nhắm vào `.strix/`.
-fn is_write_rule_outside_strix(rule: &str) -> bool {
-    let Some(tool) = WRITE_TOOLS
-        .iter()
-        .find(|t| rule == **t || rule.starts_with(&format!("{t}(")))
-    else {
-        return false;
-    };
-    let inner = rule[tool.len()..].trim_start_matches('(').trim_end_matches(')').trim();
-    let inner = inner.trim_start_matches("./");
-    !(inner.starts_with(".strix/") && !inner.contains(".."))
-}
-
-/// Vòng chạy kiểm tra hộp thư mỗi chừng này.
 pub const TICK: Duration = Duration::from_secs(2);
 /// Tin của agent khác chỉ đánh thức sau chừng này giây, để các tin tới gần nhau được giao
 /// chung một lượt. Tin của người dùng và của Hub (member_id NULL) đánh thức ngay.
@@ -231,35 +219,9 @@ pub async fn auth_status(p: Provider, prog: &Path) -> Option<AuthStatus> {
     }
 }
 
-/// Tìm Antigravity CLI `agy`: biến `STRIX_AGY_CMD`, PATH, rồi chỗ bộ cài đặt nó
-/// (`%LOCALAPPDATA%\agy`, `%LOCALAPPDATA%\Antigravity`, `%LOCALAPPDATA%\Programs\Antigravity IDE\bin`
-/// trên Windows; `~/.gemini/antigravity/bin`, `~/.local/bin` trên mọi hệ điều hành).
+/// Tìm Antigravity CLI `agy` (xem `antigravity::find_cli`).
 pub fn find_agy() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("STRIX_AGY_CMD") {
-        return Some(PathBuf::from(p));
-    }
-    let names: &[&str] = if cfg!(windows) {
-        &["agy.exe", "agy.cmd"]
-    } else {
-        &["agy"]
-    };
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    if let Some(d) = dirs::data_local_dir() {
-        dirs.push(d.join("agy"));
-        dirs.push(d.join("agy").join("bin"));
-        dirs.push(d.join("Antigravity"));
-        dirs.push(d.join("Antigravity").join("bin"));
-        dirs.push(d.join("Programs").join("Antigravity IDE").join("bin"));
-    }
-    if let Some(h) = dirs::home_dir() {
-        dirs.push(h.join(".gemini").join("antigravity").join("bin"));
-        dirs.push(h.join(".local").join("bin"));
-    }
-    dirs.iter()
-        .flat_map(|d| names.iter().map(move |n| d.join(n)))
-        .find(|p| p.is_file())
+    crate::antigravity::find_cli()
 }
 
 /// Tên model từ `agy models`: chữ đầu của mỗi dòng trông như một slug.
@@ -328,8 +290,8 @@ pub fn parse_agy_models_auth(
 
 pub fn find_cli(p: Provider) -> Option<PathBuf> {
     match p {
-        Provider::Claude => runner::find_claude(),
-        Provider::Antigravity => find_agy(),
+        Provider::Claude => crate::claude::find_cli(),
+        Provider::Antigravity => crate::antigravity::find_cli(),
         Provider::Codex => crate::codex::find_cli(),
     }
 }
@@ -1321,7 +1283,7 @@ fn insert_launched_agent(
 }
 
 /// UUID v4 ngẫu nhiên cho `claude --session-id`.
-fn uuid_v4() -> String {
+pub(crate) fn uuid_v4() -> String {
     let mut b: [u8; 16] = rand::random();
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
@@ -1336,7 +1298,7 @@ fn uuid_v4() -> String {
     )
 }
 
-fn prompt(job: &AgentJob) -> String {
+pub(crate) fn prompt(job: &AgentJob) -> String {
     if job.flow == "labels" {
         let labels = if job.labels.is_empty() {
             "chưa có nhãn".to_string()
@@ -1433,13 +1395,13 @@ fn permission_hint(provider: Provider) -> &'static str {
 }
 
 /// Cấu hình MCP riêng của một agent Claude (cạnh cấu hình chung `base`).
-fn member_mcp_path(base: &Path, member_id: i64) -> PathBuf {
+pub(crate) fn member_mcp_path(base: &Path, member_id: i64) -> PathBuf {
     base.with_file_name(format!("agent-mcp-{member_id}.json"))
 }
 
 /// Ghi cấu hình MCP riêng cho lượt: như cấu hình chung, thêm header mang `member_key` để
 /// `hub_permission` (input không có `member_key`) biết agent nào đang hỏi.
-fn write_member_mcp(base: &Path, job: &AgentJob) -> Result<PathBuf> {
+pub(crate) fn write_member_mcp(base: &Path, job: &AgentJob) -> Result<PathBuf> {
     let mut cfg: Value = serde_json::from_slice(
         &std::fs::read(base).with_context(|| format!("không đọc được {}", base.display()))?,
     )?;
@@ -1456,187 +1418,23 @@ fn write_member_mcp(base: &Path, job: &AgentJob) -> Result<PathBuf> {
 /// Lệnh cho một lượt agent.
 fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     match job.provider {
+        Provider::Claude => crate::claude::build_command(job, eng),
+        Provider::Antigravity => crate::antigravity::build_command(job, eng),
         Provider::Codex => crate::codex::build_command(job, eng),
-        Provider::Claude => {
-            let Some(prog) = &eng.claude else {
-                bail!("không tìm thấy lệnh claude; cài Claude Code và đăng nhập");
-            };
-            let mut cmd = command(prog);
-            // Mỗi sự kiện một dòng để theo dõi lượt; `-p` đòi `--verbose` cho dạng này.
-            cmd.arg("-p")
-                .args(["--output-format", "stream-json", "--verbose"]);
-            if let Some(m) = &job.model {
-                cmd.args(["--model", m]);
-            }
-            if let Some(e) = &job.effort {
-                cmd.args(["--effort", e]);
-            }
-            let session = job.session.clone().unwrap_or_else(uuid_v4);
-            if job.session.is_some() && session_started(job) {
-                cmd.args(["--resume", &session]);
-            } else {
-                cmd.args(["--session-id", &session]);
-            }
-            // Chế độ Duyệt: tự sửa file, lệnh khác bị chặn. Chế độ Tự động: để Claude Code tự đánh giá rủi ro.
-            // Không phải người ghi file ở chế độ Duyệt: mọi lần sửa đều hỏi Hub, Hub chỉ cho sửa
-            // trong `.strix/` (canvas, đính kèm).
-            let mode = if job.mode == "auto" {
-                "auto"
-            } else if job.can_write {
-                "acceptEdits"
-            } else {
-                "default"
-            };
-            cmd.args(["--permission-mode", mode])
-                .arg("--strict-mcp-config")
-                .arg("--mcp-config")
-                .arg(member_mcp_path(&eng.claude_mcp, job.member_id))
-                // Cần quyền giữa lượt thì hỏi Hub, Hub giữ tới khi người dùng bấm.
-                .args(["--permission-prompt-tool", "mcp__strix__hub_permission"]);
-            // Claude Code không được bỏ lần hỏi quyền đang chờ người dùng: mặc định nó đẩy lời
-            // gọi MCP quá 2 phút ra nền và ở chế độ -p thì mất kết quả.
-            let wait_ms = (crate::permissions::PERMISSION_PROMPT_WAIT + Duration::from_secs(60)).as_millis().to_string();
-            cmd.env("MCP_TOOL_TIMEOUT", &wait_ms)
-                .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", &wait_ms);
-            // Công cụ Strix, cộng quy tắc người dùng đã duyệt; mỗi quy tắc một đối số riêng.
-            let mut allowed: Vec<&str> = vec!["mcp__strix"];
-            for r in &job.claude_rules {
-                let r = r.trim();
-                // Không phải người ghi: quy tắc sửa file đã duyệt (Always của dự án) sẽ cho Claude
-                // sửa mà không hỏi Hub, nên bỏ, trừ quy tắc chỉ nhắm `.strix/`.
-                if !job.can_write && is_write_rule_outside_strix(r) {
-                    continue;
-                }
-                // Quy tắc sai dạng (lưu từ trước khi Hub kiểm) làm Claude Code đọc nhầm thành
-                // lời nhắc và từ chối chạy cả lượt: bỏ qua thay vì làm hỏng mọi lượt sau.
-                if r.is_empty() {
-                    continue;
-                }
-                if !crate::permissions::well_formed_rule(r) {
-                    tracing::warn!(rule = r, "bỏ quy tắc sai dạng khỏi --allowedTools");
-                    continue;
-                }
-                if !allowed.contains(&r) {
-                    allowed.push(r);
-                }
-            }
-            cmd.arg("--allowedTools").args(allowed);
-            // Chế độ Tự động không hỏi Hub trước khi sửa: chặn hẳn công cụ sửa file.
-            if !job.can_write && job.mode == "auto" {
-                cmd.arg("--disallowedTools").args(WRITE_TOOLS);
-            }
-            cmd.current_dir(&job.folder);
-            Ok(cmd)
-        }
-        Provider::Antigravity => {
-            let Some(prog) = &eng.antigravity else {
-                bail!(
-                    "không tìm thấy lệnh agy (Antigravity CLI); cài Antigravity CLI và đăng nhập"
-                );
-            };
-            let mut cmd = command(prog);
-            // agy nhận lời nhắc qua -p; ở chế độ text nó không đọc stdin.
-            cmd.args(["-p", &prompt(job)])
-                .args(["--output-format", "stream-json"])
-                // Không phải người ghi file: chỉ dặn trong lời nhắc. `--mode plan` không dùng được:
-                // agy ở chế độ đó chỉ viết kế hoạch rồi hỏi xác nhận, không chạy lệnh hay gọi công cụ.
-                .args(["--mode", "accept-edits"])
-                .args(["--print-timeout", &format!("{}s", eng.timeout.as_secs())])
-                .stdin(Stdio::null());
-            if job.mode == "auto" {
-                cmd.arg("--dangerously-skip-permissions");
-            }
-            if let Some(m) = &job.model {
-                cmd.args(["--model", m]);
-            }
-            if let Some(e) = &job.effort {
-                cmd.args(["--effort", e]);
-            }
-            if let Some(c) = &job.session {
-                cmd.args(["--conversation", c]);
-            }
-            cmd.current_dir(&job.folder);
-            Ok(cmd)
-        }
     }
 }
 
-/// Phiên Claude Code đã được tạo ở một lượt trước (file transcript có trên ổ đĩa).
-fn session_started(job: &AgentJob) -> bool {
-    job.session.as_deref().and_then(claude_transcript).is_some()
-}
-
-/// File transcript của phiên Claude Code (`~/.claude/projects/<thư mục>/<phiên>.jsonl`).
-fn claude_transcript(session: &str) -> Option<PathBuf> {
-    let projects = dirs::home_dir()?.join(".claude").join("projects");
-    std::fs::read_dir(projects)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|d| d.path().join(format!("{session}.jsonl")))
-        .find(|p| p.is_file())
-}
-
-/// Số token của một object `usage` kiểu Anthropic: phần đọc vào (kể cả cache) cộng phần viết ra.
-fn usage_tokens(u: &Value, with_cache_read: bool) -> Option<i64> {
-    if !u.is_object() {
-        return None;
-    }
-    let f = |k: &str| u[k].as_i64().unwrap_or(0);
-    let read = if with_cache_read { f("cache_read_input_tokens") } else { 0 };
-    let n = f("input_tokens") + f("cache_creation_input_tokens") + read + f("output_tokens");
-    (n > 0).then_some(n)
-}
-
-/// Cỡ ngữ cảnh của lời gọi model cuối trong transcript Claude Code: `usage` của dòng
-/// assistant cuối có nó. Sau khi Claude Code tự thu gọn phiên, số này tự nhỏ lại.
-fn transcript_context_tokens(text: &str) -> Option<i64> {
-    text.lines().rev().find_map(|line| {
-        let line = line.trim();
-        if !line.starts_with('{') || !line.contains("\"usage\"") {
-            return None;
-        }
-        let v: Value = serde_json::from_str(line).ok()?;
-        usage_tokens(&v["message"]["usage"], true)
-    })
-}
-
-/// Đọc phần cuối transcript (tối đa 2 MB) để lấy cỡ ngữ cảnh.
-fn transcript_tail_tokens(path: &Path) -> Option<i64> {
-    use std::io::{Read, Seek, SeekFrom};
-    const TAIL: u64 = 2 * 1024 * 1024;
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    transcript_context_tokens(&String::from_utf8_lossy(&buf))
-}
-
-/// Cỡ phiên sau một lượt. Claude: lấy từ transcript; không có thì cộng phần mới của lượt
-/// theo `usage` trong kết quả JSON (không tính phần đọc lại từ cache). Antigravity: không
-/// báo, cộng một mức cố định mỗi lượt.
+/// Cỡ phiên sau một lượt, do module của từng nhà cung cấp đo.
 fn session_size(job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
     match job.provider {
-        Provider::Claude => {
-            if let Some(n) = job
-                .session
-                .as_deref()
-                .and_then(claude_transcript)
-                .and_then(|p| transcript_tail_tokens(&p))
-            {
-                return Some(SessionSize::Exact(n));
-            }
-            let v = claude_result(stdout)?;
-            usage_tokens(&v["usage"], false).map(SessionSize::Grew)
-        }
-        Provider::Antigravity => Some(SessionSize::Grew(AGY_TURN_TOKENS)),
+        Provider::Claude => crate::claude::session_size(job, stdout),
+        Provider::Antigravity => crate::antigravity::session_size(),
         Provider::Codex => crate::codex::session_size(stdout),
     }
 }
 
 /// Sự kiện NDJSON cuối cùng trong stdout thoả `want`; dòng không phải JSON thì bỏ qua.
-fn last_event(stdout: &[u8], want: impl Fn(&Value) -> bool) -> Option<Value> {
+pub(crate) fn last_event(stdout: &[u8], want: impl Fn(&Value) -> bool) -> Option<Value> {
     stdout
         .split(|b| *b == b'\n')
         .rev()
@@ -1652,60 +1450,6 @@ fn is_stream_event(line: &str) -> bool {
         .is_ok_and(|v| v.get("type").is_some() || v.get("event").is_some())
 }
 
-/// Kết quả của một lượt Claude Code: sự kiện `result` cuối trong NDJSON (`stream-json`),
-/// hoặc dạng `json` cũ (một object, hay mảng sự kiện).
-fn claude_result(stdout: &[u8]) -> Option<Value> {
-    match serde_json::from_slice::<Value>(stdout) {
-        Ok(Value::Array(mut items)) => {
-            let i = items
-                .iter()
-                .rposition(|e| e["type"] == "result")
-                .or_else(|| items.iter().rposition(|e| e.get("permission_denials").is_some()))?;
-            Some(items.swap_remove(i))
-        }
-        // Chỉ một dòng sự kiện khác `result` thì chưa phải kết quả.
-        Ok(v) => v.get("type").is_none_or(|t| t == "result").then_some(v),
-        Err(_) => last_event(stdout, |v| v["type"] == "result"),
-    }
-}
-
-/// Kết quả của một lượt agy: `result` trong sự kiện cuối của `stream-json`, hoặc envelope
-/// của dạng `json` cũ.
-fn agy_result(stdout: &[u8]) -> Option<Value> {
-    last_event(stdout, |v| v["event"] == "result" && v["result"].is_object())
-        .map(|mut v| v["result"].take())
-        .or_else(|| agy_envelope(&String::from_utf8_lossy(stdout)))
-}
-
-/// Object kết quả của `agy --output-format json` trong stdout: object có
-/// `conversation_id` hoặc `status`, viết trên một hay nhiều dòng, có thể có
-/// dòng log trước hoặc sau. Lấy object cuối cùng như vậy.
-fn agy_envelope(text: &str) -> Option<Value> {
-    let is_envelope = |v: &Value| {
-        v.is_object()
-            && v.get("event").is_none()
-            && (v.get("conversation_id").is_some() || v.get("status").is_some())
-    };
-    // Mỗi chỗ một dòng bắt đầu bằng `{`, xét từ cuối lên; chỉ đọc giá trị JSON
-    // đầu tiên từ đó nên phần log phía sau không làm hỏng việc đọc.
-    let mut starts: Vec<usize> = Vec::new();
-    let mut pos = 0;
-    for line in text.split_inclusive('\n') {
-        let indent = line.len() - line.trim_start().len();
-        if line.trim_start().starts_with('{') {
-            starts.push(pos + indent);
-        }
-        pos += line.len();
-    }
-    starts.iter().rev().find_map(|&i| {
-        serde_json::Deserializer::from_str(&text[i..])
-            .into_iter::<Value>()
-            .next()
-            .and_then(Result::ok)
-            .filter(is_envelope)
-    })
-}
-
 /// Kết quả một lượt: lỗi (nếu có) và id phiên Antigravity mới (nếu có).
 fn parse_output(
     provider: Provider,
@@ -1713,109 +1457,40 @@ fn parse_output(
     stdout: &[u8],
     stderr: &[u8],
 ) -> (Option<String>, Option<String>) {
-    let text = String::from_utf8_lossy(stdout);
-    let first_err = || {
-        let err_text = String::from_utf8_lossy(stderr);
-        let src = if err_text.trim().is_empty() {
-            text.as_ref()
-        } else {
-            err_text.as_ref()
-        };
-        src.lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty() && !is_stream_event(l))
-            .unwrap_or("không rõ lỗi")
-            .chars()
-            .take(200)
-            .collect::<String>()
-    };
     match provider {
+        Provider::Claude => crate::claude::parse_output(ok, stdout, stderr),
+        Provider::Antigravity => crate::antigravity::parse_output(ok, stdout, stderr),
         Provider::Codex => crate::codex::parse_output(ok, stdout, stderr),
-        Provider::Claude => {
-            let v = claude_result(stdout);
-            let is_error = v
-                .as_ref()
-                .and_then(|v| v["is_error"].as_bool())
-                .unwrap_or(false);
-            if ok && !is_error {
-                return (None, None);
-            }
-            let msg = v
-                .as_ref()
-                // Một số lỗi (`error_max_turns`...) không có `result` mà có mảng `errors`.
-                .and_then(|v| v["result"].as_str().or_else(|| v["errors"][0].as_str()))
-                .map(str::to_string)
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or_else(first_err);
-            (Some(msg), None)
-        }
-        Provider::Antigravity => {
-            // Kết quả của agy: một object có conversation_id, status, error.
-            if let Some(v) = agy_result(stdout) {
-                let session = v["conversation_id"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(String::from);
-                let status = v["status"].as_str().unwrap_or("");
-                let has_error = v.get("error").is_some_and(|e| !e.is_null());
-                if ok && !has_error && (status.is_empty() || status.eq_ignore_ascii_case("success"))
-                {
-                    return (None, session);
-                }
-                let msg = v["error"]["message"]
-                    .as_str()
-                    .or_else(|| v["error"].as_str())
-                    .or_else(|| v["message"].as_str())
-                    .filter(|m| !m.trim().is_empty())
-                    .map(String::from)
-                    .unwrap_or_else(|| {
-                        if !status.is_empty() && !status.eq_ignore_ascii_case("success") {
-                            format!("agy trả về {status}")
-                        } else {
-                            first_err()
-                        }
-                    });
-                return (Some(msg), session);
-            }
-            // Dòng sự kiện đứt trước `result`: vẫn giữ id cuộc hội thoại để lượt sau nối lại.
-            let session = last_event(stdout, |v| v["event"] == "init")
-                .and_then(|v| v["conversation_id"].as_str().map(String::from));
-            ((!ok).then(first_err), session)
-        }
     }
+}
+
+/// Dòng lỗi đầu tiên đưa cho người dùng khi lượt hỏng mà CLI không báo lý do: lấy từ stderr,
+/// không có thì từ stdout, bỏ dòng sự kiện JSON.
+pub(crate) fn first_error_line(stdout: &[u8], stderr: &[u8]) -> String {
+    let out_text = String::from_utf8_lossy(stdout);
+    let err_text = String::from_utf8_lossy(stderr);
+    let src = if err_text.trim().is_empty() {
+        out_text.as_ref()
+    } else {
+        err_text.as_ref()
+    };
+    src.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !is_stream_event(l))
+        .unwrap_or("không rõ lỗi")
+        .chars()
+        .take(200)
+        .collect::<String>()
 }
 
 /// Câu trả lời cuối của một lượt thành công: `result` trong kết quả của Claude Code,
 /// `response` trong kết quả của agy.
 fn final_reply(provider: Provider, stdout: &[u8]) -> Option<String> {
-    if provider == Provider::Codex { return crate::codex::final_reply(stdout); }
-    let (value, field) = match provider {
-        Provider::Codex => unreachable!(),
-        Provider::Claude => (claude_result(stdout)?, "result"),
-        Provider::Antigravity => (agy_result(stdout)?, "response"),
-    };
-    value[field]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-}
-
-/// Các lần công cụ bị từ chối quyền trong kết quả của Claude Code
-/// (`permission_denials`). Phòng thủ: thiếu trường, không phải mảng hoặc phần tử
-/// lạ thì bỏ qua, không bao giờ làm hỏng lượt.
-pub fn parse_denials(stdout: &[u8]) -> Vec<Denial> {
-    let Some(v) = claude_result(stdout) else {
-        return Vec::new();
-    };
-    v["permission_denials"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|d| serde_json::from_value::<Denial>(d.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_default()
+    match provider {
+        Provider::Claude => crate::claude::final_reply(stdout),
+        Provider::Antigravity => crate::antigravity::final_reply(stdout),
+        Provider::Codex => crate::codex::final_reply(stdout),
+    }
 }
 
 /// Quy tắc Antigravity Strix đã ghi vào settings.json cho một lượt.
@@ -2326,22 +2001,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transcript_gives_context_of_last_call() {
-        let t = r#"{"type":"user","message":{"content":"hi"}}
-{"type":"assistant","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":50}}}
-{"type":"assistant","message":{"usage":{"input_tokens":3,"cache_read_input_tokens":90000,"cache_creation_input_tokens":400,"output_tokens":100}}}
-{"type":"user","message":{"content":"tool result"}}
-dòng hỏng
-"#;
-        assert_eq!(transcript_context_tokens(t), Some(90_503));
-        assert_eq!(transcript_context_tokens("{\"type\":\"user\"}"), None);
-        // Kết quả JSON của lượt: không tính phần đọc lại từ cache.
-        let u = json!({"input_tokens": 10, "cache_read_input_tokens": 5000, "cache_creation_input_tokens": 300, "output_tokens": 40});
-        assert_eq!(usage_tokens(&u, false), Some(350));
-        assert_eq!(usage_tokens(&json!(null), false), None);
-    }
-
-    #[test]
     fn large_session_rolls_over_with_full_context_pack() {
         let dir = tempfile::tempdir().unwrap();
         let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
@@ -2484,117 +2143,6 @@ dòng hỏng
         assert_eq!(u.len(), 36);
         assert_eq!(&u[14..15], "4");
         assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"));
-    }
-
-    #[test]
-    fn parses_claude_json() {
-        assert_eq!(
-            parse_output(
-                Provider::Claude,
-                true,
-                br#"{"is_error":false,"result":"ok"}"#,
-                b""
-            ),
-            (None, None)
-        );
-        let (e, _) = parse_output(
-            Provider::Claude,
-            false,
-            br#"{"is_error":true,"result":"Failed to authenticate"}"#,
-            b"",
-        );
-        assert_eq!(e.as_deref(), Some("Failed to authenticate"));
-    }
-
-    #[test]
-    fn final_reply_is_read_from_both_clis() {
-        let claude = |s: &str| final_reply(Provider::Claude, s.as_bytes());
-        assert_eq!(
-            claude(r#"{"is_error":false,"result":"  Xong rồi.\n"}"#).as_deref(),
-            Some("Xong rồi.")
-        );
-        assert_eq!(
-            claude(r#"[{"type":"system"},{"type":"result","result":"cuối"}]"#).as_deref(),
-            Some("cuối")
-        );
-        assert_eq!(claude(r#"{"is_error":false,"result":""}"#), None);
-        assert_eq!(claude("không phải JSON"), None);
-        let agy = b"log\n{\n \"conversation_id\": \"c\",\n \"status\": \"SUCCESS\",\n \"response\": \"Da ve\"\n}\n";
-        assert_eq!(
-            final_reply(Provider::Antigravity, agy).as_deref(),
-            Some("Da ve")
-        );
-        assert_eq!(final_reply(Provider::Antigravity, b"{\"status\":\"SUCCESS\"}"), None);
-    }
-
-    #[test]
-    fn claude_stream_json_is_read_from_the_result_event() {
-        let out = concat!(
-            r#"{"type":"system","subtype":"init","session_id":"s"}"#, "\n",
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{}}],"usage":{"input_tokens":999}}}"#, "\n",
-            "dòng log lạ\n",
-            r#"{"type":"result","is_error":false,"result":"  Xong. ","usage":{"input_tokens":10,"cache_read_input_tokens":500,"output_tokens":5},"permission_denials":[{"tool_name":"Bash","tool_use_id":"t","tool_input":{"command":"ls"}}]}"#, "\r\n",
-            r#"{"type":"system","subtype":"post_turn_summary"}"#, "\n",
-        )
-        .as_bytes();
-        assert_eq!(parse_output(Provider::Claude, true, out, b""), (None, None));
-        assert_eq!(final_reply(Provider::Claude, out).as_deref(), Some("Xong."));
-        assert_eq!(parse_denials(out).len(), 1);
-        // Phiên không có transcript: tính theo `usage` của sự kiện kết quả.
-        let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
-        let room = hub
-            .create_room("", "ndjson", Some(dir.path().to_str().unwrap()), "review")
-            .unwrap();
-        let id = hub
-            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
-            .unwrap();
-        let job = hub.agent_job(id).unwrap().unwrap();
-        assert_eq!(session_size(&job, out), Some(SessionSize::Grew(15)));
-
-        let bad = concat!(
-            r#"{"type":"system","subtype":"init"}"#, "\n",
-            r#"{"type":"result","is_error":true,"result":"Failed to authenticate"}"#, "\n",
-        );
-        let (e, _) = parse_output(Provider::Claude, false, bad.as_bytes(), b"");
-        assert_eq!(e.as_deref(), Some("Failed to authenticate"));
-        // Đứt trước kết quả: không đưa dòng sự kiện làm thông báo lỗi.
-        let cut = b"{\"type\":\"system\",\"subtype\":\"init\"}\n";
-        assert_eq!(parse_output(Provider::Claude, false, cut, b"").0.as_deref(), Some("không rõ lỗi"));
-        assert_eq!(parse_output(Provider::Claude, false, cut, b"boom\n").0.as_deref(), Some("boom"));
-        assert_eq!(final_reply(Provider::Claude, cut), None);
-        assert!(parse_denials(cut).is_empty());
-    }
-
-    #[test]
-    fn agy_stream_json_is_read_from_the_result_event() {
-        let out = concat!(
-            r#"{"event":"init","conversation_id":"c-1","init":{}}"#, "\n",
-            r#"{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}"#, "\n",
-            r#"{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"ok\n"}}"#, "\n",
-        )
-        .as_bytes();
-        assert_eq!(
-            parse_output(Provider::Antigravity, true, out, b""),
-            (None, Some("c-1".into()))
-        );
-        assert_eq!(final_reply(Provider::Antigravity, out).as_deref(), Some("ok"));
-
-        let bad = concat!(
-            r#"{"event":"init","conversation_id":"c-1","init":{}}"#, "\n",
-            r#"{"event":"result","result":{"conversation_id":"c-1","status":"ERROR","error":{"message":"authentication required"}}}"#, "\n",
-        );
-        assert_eq!(
-            parse_output(Provider::Antigravity, false, bad.as_bytes(), b""),
-            (Some("authentication required".into()), Some("c-1".into()))
-        );
-        // Đứt trước kết quả: sự kiện `init` không bị coi là kết quả, id phiên vẫn giữ.
-        let cut = b"{\"event\":\"init\",\"conversation_id\":\"c-2\"}\n";
-        assert_eq!(
-            parse_output(Provider::Antigravity, false, cut, b""),
-            (Some("không rõ lỗi".into()), Some("c-2".into()))
-        );
-        assert_eq!(final_reply(Provider::Antigravity, cut), None);
     }
 
     /// Chạy một lượt thật qua `claude.cmd` giả: sự kiện đọc được ngay khi lượt còn chạy,
@@ -2796,54 +2344,6 @@ dòng hỏng
     }
 
     #[test]
-    fn parses_agy_envelope() {
-        let ok = br#"{"conversation_id":"c-9","status":"SUCCESS","response":"done"}"#;
-        assert_eq!(
-            parse_output(Provider::Antigravity, true, ok, b""),
-            (None, Some("c-9".into()))
-        );
-        let bad = br#"{"conversation_id":"c-9","status":"ERROR","error":{"message":"authentication required"}}"#;
-        assert_eq!(
-            parse_output(Provider::Antigravity, false, bad, b""),
-            (Some("authentication required".into()), Some("c-9".into()))
-        );
-        let bad_str = br#"{"status":"ERROR","error":"quota exceeded"}"#;
-        assert_eq!(
-            parse_output(Provider::Antigravity, false, bad_str, b"")
-                .0
-                .as_deref(),
-            Some("quota exceeded")
-        );
-        let bad_status = br#"{"conversation_id":"c-10","status":"FAILED"}"#;
-        assert_eq!(
-            parse_output(Provider::Antigravity, false, bad_status, b""),
-            (Some("agy trả về FAILED".into()), Some("c-10".into()))
-        );
-        assert_eq!(
-            parse_output(
-                Provider::Antigravity,
-                false,
-                b"",
-                b"  \nagy failed to start\n"
-            ),
-            (Some("agy failed to start".into()), None)
-        );
-        // JSON nhiều dòng, có log trước và sau.
-        let pretty = b"loading tools...\n{\n  \"conversation_id\": \"c-11\",\n  \"status\": \"SUCCESS\"\n}\nsaved log to agy.log\n";
-        assert_eq!(
-            parse_output(Provider::Antigravity, true, pretty, b""),
-            (None, Some("c-11".into()))
-        );
-        // Object khác ở dòng cuối không bị coi là kết quả.
-        let other =
-            b"{\"conversation_id\":\"c-12\",\"status\":\"SUCCESS\"}\n{\"event\":\"telemetry\"}\n";
-        assert_eq!(
-            parse_output(Provider::Antigravity, true, other, b""),
-            (None, Some("c-12".into()))
-        );
-    }
-
-    #[test]
     fn merges_agy_config_without_losing_entries() {
         let mut mcp = json!({"mcpServers": {"github": {"command": "gh-mcp"}}});
         assert!(merge_agy_mcp(&mut mcp, 7777, "t1"));
@@ -2960,80 +2460,6 @@ dòng hỏng
         assert!(Provider::Claude.efforts().contains(&"xhigh"));
         assert!(Provider::Antigravity.efforts().contains(&"xhigh"));
         assert!(Provider::Antigravity.efforts().contains(&"max"));
-    }
-
-    #[test]
-    fn build_command_antigravity_modes_and_missing_cli() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut job = AgentJob {
-            member_id: 1,
-            room_id: 1,
-            room_code: "abcd".into(),
-            flow: "roles".into(),
-            key: "mk_123".into(),
-            label: "Antigravity 1".into(),
-            role: "Designer".into(),
-            labels: Vec::new(),
-            is_master: false,
-            provider: Provider::Antigravity,
-            model: Some("gemini-3.5-pro".into()),
-            effort: Some("xhigh".into()),
-            session: Some("conv-1".into()),
-            folder: dir.path().to_path_buf(),
-            mode: "review".into(),
-            can_write: true,
-            turn_rules: Vec::new(),
-            claude_rules: Vec::new(),
-        };
-        let missing = AgentEngine {
-            claude: None,
-            antigravity: None,
-            codex: None,
-            claude_mcp: dir.path().join("mcp.json"),
-            timeout: Duration::from_secs(30),
-        };
-        let err = build_command(&job, &missing).unwrap_err().to_string();
-        assert!(err.contains("agy"), "{err}");
-
-        let eng = AgentEngine {
-            claude: None,
-            antigravity: Some(PathBuf::from("agy")),
-            codex: None,
-            claude_mcp: dir.path().join("mcp.json"),
-            timeout: Duration::from_secs(30),
-        };
-        let cmd = build_command(&job, &eng).unwrap();
-        let args: Vec<String> = cmd
-            .as_std()
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert!(args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
-        assert!(args.windows(2).any(|w| w == ["--mode", "accept-edits"]));
-        assert!(args.windows(2).any(|w| w == ["--print-timeout", "30s"]));
-        assert!(args.windows(2).any(|w| w == ["--model", "gemini-3.5-pro"]));
-        assert!(args.windows(2).any(|w| w == ["--effort", "xhigh"]));
-        assert!(args.windows(2).any(|w| w == ["--conversation", "conv-1"]));
-        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
-
-        job.mode = "auto".into();
-        let cmd_auto = build_command(&job, &eng).unwrap();
-        let args_auto: Vec<String> = cmd_auto
-            .as_std()
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            args_auto
-                .windows(2)
-                .any(|w| w == ["--mode", "accept-edits"])
-        );
-        assert!(!args_auto.windows(2).any(|w| w == ["--mode", "auto"]));
-        assert!(
-            args_auto
-                .iter()
-                .any(|a| a == "--dangerously-skip-permissions")
-        );
     }
 
     #[test]
@@ -3221,118 +2647,6 @@ dòng hỏng
     }
 
     #[test]
-    fn claude_turn_asks_hub_for_permission_with_member_header() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().join("claude-mcp.json");
-        crate::runner::write_mcp_config(&base, 7777, "tok").unwrap();
-        let eng = AgentEngine {
-            claude: Some(PathBuf::from("claude")),
-            antigravity: None,
-            codex: None,
-            claude_mcp: base.clone(),
-            timeout: Duration::from_secs(30),
-        };
-        let job = AgentJob {
-            member_id: 7,
-            room_id: 1,
-            room_code: "abcd".into(),
-            flow: "roles".into(),
-            key: "mk_7".into(),
-            label: "Claude Code 1".into(),
-            role: "Coder".into(),
-            labels: Vec::new(),
-            is_master: false,
-            provider: Provider::Claude,
-            model: None,
-            effort: None,
-            session: None,
-            folder: dir.path().to_path_buf(),
-            mode: "review".into(),
-            can_write: true,
-            turn_rules: Vec::new(),
-            claude_rules: Vec::new(),
-        };
-        // Cấu hình riêng: giữ token, thêm header member_key; cấu hình chung không đổi.
-        let path = write_member_mcp(&base, &job).unwrap();
-        let cfg: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        let headers = &cfg["mcpServers"]["strix"]["headers"];
-        assert_eq!(headers["Authorization"], "Bearer tok");
-        assert_eq!(headers[crate::mcp::MEMBER_HEADER], "mk_7");
-        let shared: Value = serde_json::from_slice(&std::fs::read(&base).unwrap()).unwrap();
-        assert!(shared["mcpServers"]["strix"]["headers"].get(crate::mcp::MEMBER_HEADER).is_none());
-
-        let cmd = build_command(&job, &eng).unwrap();
-        let args = args_of(&cmd);
-        let i = args.iter().position(|a| a == "--mcp-config").unwrap();
-        assert_eq!(PathBuf::from(&args[i + 1]), path);
-        let i = args.iter().position(|a| a == "--permission-prompt-tool").unwrap();
-        assert_eq!(args[i + 1], "mcp__strix__hub_permission");
-        // Claude Code không được đẩy lần hỏi quyền đang chờ ra nền trước khi Hub hết chờ.
-        let env: Vec<(String, String)> = cmd
-            .as_std()
-            .get_envs()
-            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
-            .collect();
-        let wait = crate::permissions::PERMISSION_PROMPT_WAIT.as_millis();
-        for name in ["MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"] {
-            let v: u128 = env.iter().find(|(k, _)| k == name).unwrap().1.parse().unwrap();
-            assert!(v > wait, "{name}={v}");
-        }
-    }
-
-    #[test]
-    fn claude_allowed_tools_include_approved_rules() {
-        let dir = tempfile::tempdir().unwrap();
-        let eng = AgentEngine {
-            claude: Some(PathBuf::from("claude")),
-            antigravity: None,
-            codex: None,
-            claude_mcp: dir.path().join("mcp.json"),
-            timeout: Duration::from_secs(30),
-        };
-        let mut job = AgentJob {
-            member_id: 1,
-            room_id: 1,
-            room_code: "abcd".into(),
-            flow: "roles".into(),
-            key: "mk_123".into(),
-            label: "Claude Code 1".into(),
-            role: "Coder".into(),
-            labels: Vec::new(),
-            is_master: false,
-            provider: Provider::Claude,
-            model: None,
-            effort: None,
-            session: Some("11111111-1111-4111-8111-111111111111".into()),
-            folder: dir.path().to_path_buf(),
-            mode: "review".into(),
-            can_write: true,
-            turn_rules: Vec::new(),
-            claude_rules: Vec::new(),
-        };
-        // Không có quy tắc: chỉ công cụ Strix.
-        let args = args_of(&build_command(&job, &eng).unwrap());
-        let i = args.iter().position(|a| a == "--allowedTools").unwrap();
-        assert_eq!(args[i + 1], "mcp__strix");
-        assert_eq!(args.len(), i + 2);
-
-        // Mỗi quy tắc một đối số riêng; bỏ qua rỗng và trùng.
-        job.claude_rules = vec![
-            "Bash(npx tsc:*)".into(),
-            "  ".into(),
-            "Bash(npx tsc:*)".into(),
-            "Bash(git commit:*)".into(),
-            "mcp__strix".into(),
-        ];
-        let args = args_of(&build_command(&job, &eng).unwrap());
-        let i = args.iter().position(|a| a == "--allowedTools").unwrap();
-        assert_eq!(
-            args[i + 1..],
-            ["mcp__strix", "Bash(npx tsc:*)", "Bash(git commit:*)"]
-        );
-    }
-
-    #[test]
     fn prompt_tells_agent_to_request_permission() {
         let dir = tempfile::tempdir().unwrap();
         let job = AgentJob {
@@ -3357,30 +2671,6 @@ dòng hỏng
         };
         let p = prompt(&job);
         assert!(p.contains("hub_permission_request(member_key, tool, command, reason)"));
-    }
-
-    #[test]
-    fn parses_permission_denials() {
-        let json = r#"{"is_error":false,"result":"xong","permission_denials":[
-            {"tool_name":"Bash","tool_use_id":"x","tool_input":{"command":"npx tsc --noEmit","description":"kiểm tra kiểu"}},
-            {"khong":"phai denial"},
-            "lạ",
-            {"tool_name":"Edit","tool_input":{"file_path":"C:/x/a.rs"}}
-        ]}"#;
-        let d = parse_denials(json.as_bytes());
-        assert_eq!(d.len(), 2);
-        assert_eq!(d[0].tool_name, "Bash");
-        assert_eq!(d[0].input["command"], "npx tsc --noEmit");
-        assert_eq!(d[1].tool_name, "Edit");
-        // Thiếu trường, không phải mảng, không phải JSON: rỗng, không panic.
-        assert!(parse_denials(br#"{"is_error":false,"result":"ok"}"#).is_empty());
-        assert!(parse_denials(br#"{"permission_denials":"x"}"#).is_empty());
-        assert!(parse_denials(br#"{"permission_denials":null}"#).is_empty());
-        assert!(parse_denials(b"not json").is_empty());
-        assert!(parse_denials(b"").is_empty());
-        // Dạng mảng sự kiện: lấy sự kiện result.
-        let events = br#"[{"type":"system"},{"type":"result","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"ls"}}]}]"#;
-        assert_eq!(parse_denials(events).len(), 1);
     }
 
     #[test]
