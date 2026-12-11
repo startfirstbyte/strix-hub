@@ -54,15 +54,6 @@ pub struct PostReq {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct HandoffReq {
-    pub member_key: String,
-    /// Vai nhận việc, ví dụ Tester
-    pub to_role: String,
-    /// Việc cần làm, một hai câu
-    pub brief: String,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct StatusReq {
     pub member_key: String,
     /// working, waiting hoặc done
@@ -177,13 +168,6 @@ impl HubMcp {
     )]
     async fn hub_post(&self, Parameters(r): Parameters<PostReq>) -> Result<String, String> {
         out(self.hub.post_agent(&r.member_key, &r.text, r.reply_to))
-    }
-
-    #[tool(
-        description = "Đề xuất giao việc cho một vai. Ở chế độ Duyệt, người dùng phải đồng ý trước."
-    )]
-    async fn hub_handoff(&self, Parameters(r): Parameters<HandoffReq>) -> Result<String, String> {
-        out(self.hub.handoff(&r.member_key, &r.to_role, &r.brief))
     }
 
     #[tool(

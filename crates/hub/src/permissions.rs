@@ -241,7 +241,7 @@ fn is_review_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<b
 /// Lời từ chối khi agent không phải người ghi file định sửa file ngoài `.strix/`.
 fn not_writer_message(writer: &str) -> String {
     format!(
-        "Chỉ {writer} được ghi file trong phòng này. Đừng sửa file dự án: gửi thay đổi cần làm cho {writer} qua hub_post hoặc hub_handoff. Bạn vẫn được viết trong .strix/ (canvas, đính kèm)."
+        "Chỉ {writer} được ghi file trong phòng này. Đừng sửa file dự án: gọi @vai của {writer} và nêu thay đổi cần làm. Bạn vẫn được viết trong .strix/ (canvas, đính kèm)."
     )
 }
 
@@ -3742,7 +3742,7 @@ mod tests {
         h.set_writer(&code, Some(b)).unwrap();
         // Không phải người ghi: sửa file dự án bị từ chối ngay, kèm tên người ghi; không ra thẻ.
         match h.ask_permission_in_turn(&ka, "Edit", &edit("src/x.rs"), wait).await.unwrap() {
-            PromptOutcome::Deny(msg) => assert!(msg.contains("Chỉ ") && msg.contains("hub_handoff"), "{msg}"),
+            PromptOutcome::Deny(msg) => assert!(msg.contains("Chỉ ") && msg.contains("@vai"), "{msg}"),
             o => panic!("{o:?}"),
         }
         // Trong .strix/ thì được.
@@ -3874,7 +3874,7 @@ mod tests {
             assert!(!is_review_writer(&conn, rid, b).unwrap());
         }
 
-        // Phòng theo vai, chọn `b` làm người ghi: `b` Full + review writer, `a` bị StrixOnly kèm `hub_handoff`.
+        // Phòng theo vai: `b` được ghi, `a` được hướng dẫn gọi @vai của người ghi.
         h.set_writer(&code, Some(b)).unwrap();
         {
             let conn = h.conn();
@@ -3882,7 +3882,7 @@ mod tests {
             assert!(is_review_writer(&conn, rid, b).unwrap());
             match write_policy(&conn, rid, a).unwrap() {
                 WritePolicy::StrixOnly { reason } => {
-                    assert!(reason.contains("Chỉ ") && reason.contains("hub_handoff"), "{reason}");
+                    assert!(reason.contains("Chỉ ") && reason.contains("@vai"), "{reason}");
                 }
                 other => panic!("kỳ vọng StrixOnly cho a, nhận {other:?}"),
             }

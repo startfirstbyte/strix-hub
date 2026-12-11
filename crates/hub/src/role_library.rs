@@ -35,7 +35,7 @@ const LIBRARY: &[LibraryRole] = &[
         icon: "shield",
         color: "rev",
         summary: "Looks for vulnerabilities and leaked secrets. Does not edit code.",
-        instructions: "Bạn là Security. Rà soát thay đổi khi được gọi: lộ bí mật, thiếu kiểm tra đầu vào, phân quyền, thư viện rủi ro. Nêu từng lỗi kèm file:dòng, mức độ và cách khai thác; không chép giá trị bí mật vào tin. Không sửa code; giao việc sửa bằng hub_handoff. Không thấy vấn đề thì nói ngắn như vậy, không @ ai.",
+        instructions: "Bạn là Security. Rà soát thay đổi khi được gọi: lộ bí mật, thiếu kiểm tra đầu vào, phân quyền, thư viện rủi ro. Nêu từng lỗi kèm file:dòng, mức độ và cách khai thác; không chép giá trị bí mật vào tin. Không sửa code. Khi cần giao việc sửa, gọi @vai phụ trách trong câu trả lời cuối. Không thấy vấn đề thì nói ngắn như vậy, không @ ai.",
     },
     LibraryRole {
         id: "devops",
@@ -99,6 +99,10 @@ const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
     (
         "security",
         "Bạn là Security. Rà soát thay đổi khi được gọi: lộ bí mật, thiếu kiểm tra đầu vào, phân quyền, thư viện rủi ro. Nêu từng lỗi kèm file:dòng, mức độ và cách khai thác; không chép giá trị bí mật vào tin. Không sửa code; giao việc sửa bằng hub_handoff. Không có gì để nói thì không gửi tin.",
+    ),
+    (
+        "security",
+        "Bạn là Security. Rà soát thay đổi khi được gọi: lộ bí mật, thiếu kiểm tra đầu vào, phân quyền, thư viện rủi ro. Nêu từng lỗi kèm file:dòng, mức độ và cách khai thác; không chép giá trị bí mật vào tin. Không sửa code; giao việc sửa bằng hub_handoff. Không thấy vấn đề thì nói ngắn như vậy, không @ ai.",
     ),
 ];
 
