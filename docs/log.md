@@ -2,6 +2,7 @@
 
 ## 2026-12-11
 
+- Add [agent response guidance](playbooks/agent-responses.md) to repository startup instructions and Strix room prompts.
 - Document how the desktop app cancels pending sign-in attempts and how the Hub reads room summaries in one SQLite statement. [Sign-in decisions](design/decisions.md#cli-sign-in) · [Data](architecture/technical-spec.md#3-data).
 - Add the [Rust clean code playbook](playbooks/rust-clean-code.md) to the shared agent guidance.
 - Translate the documentation and repository guidance into English. Align domain terminology with the UI, API, and source.
