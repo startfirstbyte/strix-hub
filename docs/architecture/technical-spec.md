@@ -165,11 +165,11 @@ Use `strix --help` to list commands. The [README](../../README.md#run-the-hub-fr
 <a name="11-giao-diện-src"></a>
 ## 11. Frontend (`src/`)
 
-The frontend uses React 19, TypeScript, Vite, `marked`, and bundled Be Vietnam Pro and JetBrains Mono fonts. Snapshot reads use `stores/poll.ts` and apply results from the latest request. Explicit reloads wait for that request or a newer one to settle before reporting whether a fresh snapshot was applied. Chat uses `useRoomMessages` to read messages after the last accepted ID, with one request per active room feed at a time.
+The frontend uses React 19, TypeScript, Vite, `marked`, and bundled Be Vietnam Pro and JetBrains Mono fonts. Snapshot reads use `stores/poll.ts` and apply results from the latest request. Polling skips interval ticks while a snapshot read is pending. Explicit reloads can supersede a pending read and wait for their own request or a newer one to settle before reporting whether a fresh snapshot was applied. Chat uses `useRoomMessages` to read messages after the last accepted ID, with one request per active room feed at a time.
 
 - `navigator/Nav.tsx` shows pinned and recent rooms and the project list.
 - `workspace/` contains `Lobby` for creating rooms, `Room` for the room header and layout, and `Chat`, `Canvas`, `Connections`, and `Roles`.
-- `Room` shares its permission snapshot with Chat and provider status. It also passes the project folder to Canvas, which polls artboards. Chat polls task plans in label rooms and renders standalone task messages when the task snapshot is unavailable.
+- `Room` owns the room, environment, file and permission snapshots. Chat reports message, attachment, handoff and task changes so Room can refresh the affected snapshots. Canvas receives the project folder from Room and polls artboards. Chat polls task plans in label rooms and renders standalone task messages when the task snapshot is unavailable. It recalculates the timeline when messages, permissions, plans or task visibility change.
 - `inspector/` contains `EnvPopover` for folders, branches, repositories, agents, permissions, and changes, plus `Members`, `AddAgent`, and `FileViewer`.
 
 ## 12. Build, Run, and Test

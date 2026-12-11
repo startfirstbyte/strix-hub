@@ -1,17 +1,22 @@
 import { useCallback, useMemo, useState } from "react";
-import { hub, type Attachment, type Env, type Member } from "../../lib/api";
+import { hub, type Attachment, type Env, type Handoff, type Member, type PermissionRequest } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { usePoll } from "../../stores/poll";
-import Chat from "./Chat";
+import Chat, { type ChatEvent } from "./Chat";
 import CanvasPanel from "./Canvas";
 import Splitter, { useChatWidth } from "./Splitter";
 import EnvPopover from "../inspector/EnvPopover";
-import Members from "../inspector/Members";
+import Members, { type MemberEvent } from "../inspector/Members";
 import AddAgent from "../inspector/AddAgent";
 import ProvidersDialog from "../inspector/ProvidersDialog";
 import { useProviderChanges } from "../inspector/useProviderChanges";
 import FileViewer from "../inspector/FileViewer";
 import type { FileRef } from "../../lib/reply";
+
+const EMPTY_MEMBERS: Member[] = [];
+const EMPTY_HANDOFFS: Handoff[] = [];
+const EMPTY_FILES: Attachment[] = [];
+const EMPTY_PERMISSIONS: PermissionRequest[] = [];
 
 /** Dots on the branch button: red when PR is CI, yellow when running. */
 function prDot(env: Env | null): string | null {
@@ -49,7 +54,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const info = room.data?.room;
   const isLabels = info?.flow === "labels";
   const lowMemory = room.data?.memory_pause;
-  const agents = room.data?.members ?? [];
+  const agents = room.data?.members ?? EMPTY_MEMBERS;
   const activeAgents = isLabels ? agents.filter((m) => m.status !== "removed") : agents;
   const hasMaster = agents.some((m) => m.master);
   const dot = prDot(env.data);
@@ -64,6 +69,25 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
     () => new Set(permissions.data?.filter((p) => p.status === "pending").map((p) => p.member_id)),
     [permissions.data],
   );
+
+  function handleChatEvent(event: ChatEvent) {
+    if (event.kind !== "uploadDiscarded") void room.reload();
+    if (event.kind === "uploadDiscarded" || (event.kind === "messageSent" && event.hasAttachments)) {
+      void files.reload();
+    }
+  }
+
+  function handlePermissionDecided() {
+    void room.reload();
+    void env.reload();
+    return permissions.reload();
+  }
+
+  function handleMemberEvent(event: MemberEvent) {
+    void room.reload();
+    if (event !== "writerChanged") void env.reload();
+    if (event === "memberRemoved" || event === "sessionRestarted") void permissions.reload();
+  }
 
   const hasClaude = activeAgents.some((m) => m.app === "claude_code");
   const hasAgy = activeAgents.some((m) => m.app === "antigravity");
@@ -204,10 +228,10 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
             Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
           </div>
         )}
-        <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? []} files={files.data ?? []}
+        <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
           compact={canvasOpen} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
-          permissions={permissions.data ?? []} reloadPermissions={permissions.reload}
-          onChanged={() => { void room.reload(); void files.reload(); }}
+          permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
+          onChatEvent={handleChatEvent}
           onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={() => setCanvasOpen(true)} />
       </section>
       {canvasOpen && !canvasFull && <Splitter onResize={setChatWidth} />}
@@ -217,8 +241,8 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
           onExpand={() => setCanvasFull(!canvasFull)} onClose={() => { setCanvasOpen(false); setCanvasFull(false); }} />
       )}
       {!isLabels && dialog === "members" && (
-        <Members code={code} members={room.data?.members ?? []} env={env.data} onClose={() => setDialog(null)}
-          onChanged={() => { void room.reload(); void env.reload(); }} />
+        <Members code={code} members={agents} env={env.data} waitingPermissionIds={waitingPermissionIds}
+          onClose={() => setDialog(null)} onMemberEvent={handleMemberEvent} />
       )}
       {!isLabels && dialog === "invite" && info && <AddAgent room={info} hasMaster={hasMaster} onClose={() => setDialog(null)} onAdded={() => void room.reload()} />}
       {isLabels && dialog === "providers" && info && (

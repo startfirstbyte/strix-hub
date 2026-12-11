@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import {
   hub, roleColor, timeOf,
   type Attachment, type Handoff, type Member, type Message, type PermissionDecision, type PermissionRequest, type PlanView,
@@ -339,17 +339,25 @@ function matchMention(value: string, pos: number): { start: number; end: number;
   return { start, end: clamped, query: m[1] };
 }
 
+const EMPTY_PLANS: readonly PlanView[] = [];
+
+export type ChatEvent =
+  | { kind: "messageSent"; hasAttachments: boolean }
+  | { kind: "uploadDiscarded" }
+  | { kind: "handoffDecided" }
+  | { kind: "taskUpdated" };
+
 export default function Chat(props: {
   code: string;
   members: Member[];
   handoffs: Handoff[];
   files: Attachment[];
   permissions: PermissionRequest[];
-  reloadPermissions: () => Promise<boolean>;
+  onPermissionDecided: () => Promise<boolean>;
   compact?: boolean;
   hasFolder?: boolean;
   isLabels?: boolean;
-  onChanged: () => void;
+  onChatEvent: (event: ChatEvent) => void;
   onOpenFile: (f: Attachment) => void;
   /** Click the chip file in the agent's message: view the contents of the file on the machine. */
   onOpenPath: (f: FileRef) => void;
@@ -419,7 +427,7 @@ export default function Chat(props: {
 
   /** The uploaded copy of the chip is removed; if it cannot be deleted, the file is only in `.strix/files/`. */
   function discardUpload(roomCode: string, id: number) {
-    hub.deleteFile(roomCode, id).then(props.onChanged).catch(() => {});
+    hub.deleteFile(roomCode, id).then(() => props.onChatEvent({ kind: "uploadDiscarded" })).catch(() => {});
   }
 
   function discardAll(roomCode: string) {
@@ -553,9 +561,11 @@ export default function Chat(props: {
     if (dropped.length) addFiles(dropped);
   }
 
-  const visiblePlans = tasks.data ?? [];
-  const { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds } = buildChatTimeline(
-    messages, perms, visiblePlans, tasks.data !== null && !tasks.error,
+  const visiblePlans = tasks.data ?? EMPTY_PLANS;
+  const hideTaskMessages = tasks.data !== null && !tasks.error;
+  const { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds } = useMemo(
+    () => buildChatTimeline(messages, perms, visiblePlans, hideTaskMessages),
+    [messages, perms, visiblePlans, hideTaskMessages],
   );
   const providers = props.isLabels ? props.members.filter((m) => m.status !== "removed") : [];
   const master = (props.isLabels ? providers : props.members).find((m) => m.master);
@@ -621,7 +631,7 @@ export default function Chat(props: {
         setPending((files) => files.filter((file) => !sentLocalIds.has(file.localId)));
       }
       stick.current = true;
-      props.onChanged();
+      props.onChatEvent({ kind: "messageSent", hasAttachments: sentIds.length > 0 });
     } catch (e) {
       // It's broken: the chip is still unshipped, left the room, deleted.
       readyFiles.forEach((file) => {
@@ -637,7 +647,7 @@ export default function Chat(props: {
   async function decide(id: number, approve: boolean) {
     try {
       await hub.decideHandoff(id, approve);
-      props.onChanged();
+      props.onChatEvent({ kind: "handoffDecided" });
     } catch (e) {
       setError(String(e));
     }
@@ -649,8 +659,7 @@ export default function Chat(props: {
     try {
       await hub.decidePermission(id, decision, rule, note);
       if (!mounted.current || draftFor.current !== code) return;
-      props.onChanged();
-      if (!(await props.reloadPermissions())) {
+      if (!(await props.onPermissionDecided()) && mounted.current && draftFor.current === code) {
         setError("Decision saved. Could not reload permissions.");
       }
     } catch (e) {
@@ -664,7 +673,7 @@ export default function Chat(props: {
     try {
       await hub.taskAction(taskId, action);
       if (!mounted.current || draftFor.current !== roomCode) return;
-      props.onChanged();
+      props.onChatEvent({ kind: "taskUpdated" });
       if (!(await tasks.reload()) && mounted.current && draftFor.current === roomCode) {
         setError("Task action saved. Could not reload tasks.");
       }
