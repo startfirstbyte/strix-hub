@@ -187,6 +187,7 @@ For background launches on Windows, `cli_shim::resolve()` can bypass npm/pnpm `.
 | The default Designer writes designs under `.strix/canvas/` and reports DONE with the file path. | Implemented |
 | A canvas comment becomes a normally routed `@vai` message, addressed to Designer by default. It contains the artboard path and coordinates. Cross-origin separation prevents selector capture. | Partial |
 | The Hub checks active rooms for canvas changes every 10 seconds and increments the room's canvas version so the UI reloads. Canvas changes do not add chat messages. | Implemented |
+| A Canvas comment or **Ask Designer** form sends once per submission. A pending send preserves a draft created or edited afterward. | Implemented |
 
 ## Git Branches and Pull Requests
 
