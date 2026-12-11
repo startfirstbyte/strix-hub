@@ -12,7 +12,7 @@ export type View = { kind: "lobby" } | { kind: "room"; code: string } | { kind: 
 
 export default function App() {
   const [view, setView] = useState<View>({ kind: "lobby" });
-  const rooms = usePoll<RoomInfo[]>(() => hub.rooms(), 5000, []);
+  const rooms = usePoll<RoomInfo[]>(hub.rooms, 5000);
   // Only clean when you've loaded the room list, so the temporary error doesn't erase the tower.
   const openCodes = rooms.data?.map((r) => r.code).join(",");
   useEffect(() => {
