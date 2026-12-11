@@ -18,6 +18,8 @@ Start with the [domain map](../domain/index.md) for behavior and the [repository
 
 Use the [agent response prompt](agent-responses.md#reusable-prompt). Lead with the verified outcome and surface the dependencies, configuration, and next decisions that affect it.
 
+Follow the [GitHub issue and PR playbook](github-issues-and-pull-requests.md) when drafting or creating issues and pull requests. Write their bodies in English.
+
 ## Change the Repository and Update Documentation
 
 - Apply the [Rust clean code rules](rust-clean-code.md) when implementing or reviewing Rust changes.
