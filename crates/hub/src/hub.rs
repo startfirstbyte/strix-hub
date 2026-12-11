@@ -63,6 +63,8 @@ pub struct Hub {
     /// Lần Claude Code đang chờ người dùng quyết định một thẻ quyền giữa lượt (xem
     /// `permissions/prompt_waits.rs`).
     pub(crate) prompt_waits: crate::permissions::PromptWaits,
+    /// Đường dẫn file phiên Codex vừa đọc của từng agent.
+    pub(crate) codex_rollouts: Mutex<HashMap<i64, PathBuf>>,
     /// Thẻ quyền đã được duyệt thẳng cho lượt đang chờ: sau lượt không cần tin gọi lại.
     pub(crate) answered_in_turn: Mutex<std::collections::HashSet<i64>>,
     /// Canh RAM trống: thiếu thì không mở lượt mới (xem `memguard.rs`).
@@ -224,6 +226,7 @@ impl Hub {
             wake_now: Mutex::new(Default::default()),
             resumed_at: Mutex::new(HashMap::new()),
             prompt_waits: Default::default(),
+            codex_rollouts: Default::default(),
             answered_in_turn: Mutex::new(Default::default()),
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
             activity: Mutex::new(HashMap::new()),
@@ -739,7 +742,9 @@ impl Hub {
         }
         if model.is_some() || effort.is_some() {
             tx.execute(
-                "UPDATE members SET model = ?2, effort = ?3 WHERE id = ?1",
+                "UPDATE members SET model = ?2, effort = ?3,
+                    session_context_window = CASE WHEN model IS ?2 THEN session_context_window END
+                 WHERE id = ?1",
                 params![member_id, new_model, new_effort],
             )?;
         }
@@ -2856,6 +2861,10 @@ impl Hub {
         drop(conn);
         self.wake(&woken);
         self.stop_agent(member_id);
+        self.codex_rollouts
+            .lock()
+            .expect("codex rollouts")
+            .remove(&member_id);
         Ok(())
     }
 

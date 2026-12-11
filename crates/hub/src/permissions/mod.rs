@@ -1624,12 +1624,16 @@ impl Hub {
         };
         // Ghi thẻ và đăng ký chờ trong cùng một lần giữ kết nối: `decide_permission` cũng cần
         // kết nối nên chỉ thấy thẻ khi người chờ đã có (không lọt quyết định giữa hai bước).
-        let (id, mut rx) = {
+        let (id, mut rx, _pause) = {
             let conn = self.conn();
             let Some(&(id, _)) = add_requests_in(&conn, m.id, &[denial])?.first() else {
                 bail!("không ghi được yêu cầu quyền");
             };
-            (id, self.prompt_waits.subscribe(id, m.id))
+            (
+                id,
+                self.prompt_waits.subscribe(id, m.id),
+                self.prompt_waits.pause_turn(m.id),
+            )
         };
         let got = tokio::time::timeout(wait, rx.wait_for(Option::is_some))
             .await

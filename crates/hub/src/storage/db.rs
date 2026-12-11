@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
 const MIGRATE_6: &str = include_str!("../../../../db/migrations/006_git_files.sql");
@@ -37,6 +37,8 @@ const MIGRATE_16: &str = include_str!("../../../../db/migrations/016_labels_task
 const MIGRATE_17: &str = include_str!("../../../../db/migrations/017_drop_window_members.sql");
 /// Nâng từ v17 lên v18: lưu tin kết quả của việc (#66).
 const MIGRATE_18: &str = include_str!("../../../../db/migrations/018_task_result.sql");
+/// Nâng từ v18 lên v19: lưu cửa sổ ngữ cảnh đã đo để giữ ngưỡng đổi phiên khi Hub mở lại.
+const MIGRATE_19: &str = include_str!("../../../../db/migrations/019_session_context_window.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
@@ -123,6 +125,10 @@ fn prepare(conn: Connection) -> Result<Connection> {
         if !has_column(&conn, "tasks", "result_msg_id")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_18};COMMIT;"))
                 .context("nâng lược đồ lên v18")?;
+        }
+        if !has_column(&conn, "members", "session_context_window")? {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_19};COMMIT;"))
+                .context("nâng lược đồ lên v19")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
@@ -971,6 +977,32 @@ mod tests {
         let e2 = events(2);
         assert_eq!(e2.len(), 1, "{e2:?}");
         assert!(e2[0].contains("Bash(rm:*)"));
+    }
+
+    #[test]
+    fn migrates_v18_without_resetting_session_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v18.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE members DROP COLUMN session_context_window;
+                 PRAGMA user_version = 18;
+                 INSERT INTO rooms(id, code, name) VALUES (1, 'aaa', 'Phòng cũ');
+                 INSERT INTO members(id, room_id, app, label, session_key, status, cli_session_id, session_tokens)
+                   VALUES (1, 1, 'claude_code', 'Claude', 'sk_1', 'waiting', 'phiên cũ', 178000);",
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let session: (String, i64, Option<i64>) = conn
+            .query_row(
+                "SELECT cli_session_id, session_tokens, session_context_window FROM members WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(session, ("phiên cũ".into(), 178_000, None));
     }
 
     #[test]
