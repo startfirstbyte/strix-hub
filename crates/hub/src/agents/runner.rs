@@ -1,17 +1,11 @@
-//! Phần dùng chung quanh lệnh `claude` (tìm lệnh, cấu hình MCP, giải thích lỗi) và vòng
-//! kiểm tra kết nối.
+//! Tìm lệnh `claude`, cấu hình MCP gốc và giải thích lỗi đăng nhập.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde_json::json;
-use tokio_util::sync::CancellationToken;
 
-use crate::hub::Hub;
+pub use crate::storage::maintenance::cleanup_loop;
 
 /// Lệnh người dùng chỉ định qua biến môi trường, nếu có.
 fn claude_override(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
@@ -68,25 +62,6 @@ pub(crate) fn explain(msg: &str) -> String {
         msg.to_string()
     }
 }
-
-/// Dọn dữ liệu cũ lúc khởi động rồi mỗi 6 giờ.
-pub async fn cleanup_loop(hub: Arc<Hub>, ct: CancellationToken) {
-    let mut tick = tokio::time::interval(CLEANUP_EVERY);
-    loop {
-        tokio::select! {
-            _ = ct.cancelled() => break,
-            _ = tick.tick() => match hub.sweep_old_data() {
-                Ok((0, 0)) => {}
-                Ok((requests, inbox)) => tracing::info!(
-                    "dọn dữ liệu cũ: {requests} yêu cầu quyền, {inbox} dòng inbox đã giao"
-                ),
-                Err(e) => tracing::warn!("dọn dữ liệu cũ: {e}"),
-            },
-        }
-    }
-}
-
-const CLEANUP_EVERY: Duration = Duration::from_secs(6 * 3600);
 
 #[cfg(test)]
 mod tests {

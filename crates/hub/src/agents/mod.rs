@@ -25,11 +25,20 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     hub::{Hub, MASTER_TEMPLATE, TurnStart, check_single_master, insert_event, member_by_id, random_code, room_id},
     permissions::TurnRule,
-    proctree, runner,
 };
 
+pub mod activity;
+pub mod cli_shim;
+pub mod login;
+pub mod memguard;
+pub mod proctree;
+mod providers;
+pub mod runner;
+
+use providers::{antigravity, claude, codex};
+
 /// Các lần Claude Code bị từ chối quyền (giữ đường dẫn cũ cho nơi gọi bên ngoài).
-pub use crate::claude::parse_denials;
+pub use claude::parse_denials;
 
 /// Một lượt agent chạy quá chừng này thì dừng.
 pub const TURN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -214,14 +223,14 @@ pub async fn claude_auth(program: Option<PathBuf>) -> Option<AuthStatus> {
 pub async fn auth_status(p: Provider, prog: &Path) -> Option<AuthStatus> {
     match p {
         Provider::Claude => claude_auth(Some(prog.to_path_buf())).await,
-        Provider::Codex => crate::codex::auth(prog).await,
+        Provider::Codex => codex::auth(prog).await,
         Provider::Antigravity => None,
     }
 }
 
 /// Tìm Antigravity CLI `agy` (xem `antigravity::find_cli`).
 pub fn find_agy() -> Option<PathBuf> {
-    crate::antigravity::find_cli()
+    antigravity::find_cli()
 }
 
 /// Tên model từ `agy models`: chữ đầu của mỗi dòng trông như một slug.
@@ -290,9 +299,9 @@ pub fn parse_agy_models_auth(
 
 pub fn find_cli(p: Provider) -> Option<PathBuf> {
     match p {
-        Provider::Claude => crate::claude::find_cli(),
-        Provider::Antigravity => crate::antigravity::find_cli(),
-        Provider::Codex => crate::codex::find_cli(),
+        Provider::Claude => claude::find_cli(),
+        Provider::Antigravity => antigravity::find_cli(),
+        Provider::Codex => codex::find_cli(),
     }
 }
 
@@ -1492,18 +1501,18 @@ impl Drop for TempMcpConfig {
 /// `mcp_config`: đường dẫn cấu hình MCP riêng của lượt (chỉ Claude dùng; file chưa cần có).
 fn build_command(job: &AgentJob, eng: &AgentEngine, mcp_config: &Path) -> Result<tokio::process::Command> {
     match job.provider {
-        Provider::Claude => crate::claude::build_command(job, eng, mcp_config),
-        Provider::Antigravity => crate::antigravity::build_command(job, eng),
-        Provider::Codex => crate::codex::build_command(job, eng),
+        Provider::Claude => claude::build_command(job, eng, mcp_config),
+        Provider::Antigravity => antigravity::build_command(job, eng),
+        Provider::Codex => codex::build_command(job, eng),
     }
 }
 
 /// Cỡ phiên sau một lượt, do module của từng nhà cung cấp đo.
 fn session_size(job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
     match job.provider {
-        Provider::Claude => crate::claude::session_size(job, stdout),
-        Provider::Antigravity => crate::antigravity::session_size(),
-        Provider::Codex => crate::codex::session_size(stdout),
+        Provider::Claude => claude::session_size(job, stdout),
+        Provider::Antigravity => antigravity::session_size(),
+        Provider::Codex => codex::session_size(stdout),
     }
 }
 
@@ -1532,9 +1541,9 @@ fn parse_output(
     stderr: &[u8],
 ) -> (Option<String>, Option<String>) {
     match provider {
-        Provider::Claude => crate::claude::parse_output(ok, stdout, stderr),
-        Provider::Antigravity => crate::antigravity::parse_output(ok, stdout, stderr),
-        Provider::Codex => crate::codex::parse_output(ok, stdout, stderr),
+        Provider::Claude => claude::parse_output(ok, stdout, stderr),
+        Provider::Antigravity => antigravity::parse_output(ok, stdout, stderr),
+        Provider::Codex => codex::parse_output(ok, stdout, stderr),
     }
 }
 
@@ -1561,9 +1570,9 @@ pub(crate) fn first_error_line(stdout: &[u8], stderr: &[u8]) -> String {
 /// `response` trong kết quả của agy.
 fn final_reply(provider: Provider, stdout: &[u8]) -> Option<String> {
     match provider {
-        Provider::Claude => crate::claude::final_reply(stdout),
-        Provider::Antigravity => crate::antigravity::final_reply(stdout),
-        Provider::Codex => crate::codex::final_reply(stdout),
+        Provider::Claude => claude::final_reply(stdout),
+        Provider::Antigravity => antigravity::final_reply(stdout),
+        Provider::Codex => codex::final_reply(stdout),
     }
 }
 
