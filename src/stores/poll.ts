@@ -13,7 +13,7 @@ interface Snapshot<T> {
 }
 
 /** Poll a stable loader. An explicit reload starts a fresh read and reports whether it was applied. */
-export function usePoll<T>(load: () => Promise<T>, ms: number) {
+export function usePoll<T>(load: () => Promise<T>, ms: number, enabled = true) {
   const active = useRef<PollRun<T> | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot<T> | null>(null);
 
@@ -44,6 +44,10 @@ export function usePoll<T>(load: () => Promise<T>, ms: number) {
   }, [load]);
 
   useEffect(() => {
+    if (!enabled) {
+      setSnapshot(null);
+      return;
+    }
     const run: PollRun<T> = { load, request: 0, pending: false };
     active.current = run;
     void reload();
@@ -54,8 +58,8 @@ export function usePoll<T>(load: () => Promise<T>, ms: number) {
       active.current = null;
       window.clearInterval(timer);
     };
-  }, [load, ms, reload]);
+  }, [enabled, load, ms, reload]);
 
-  const current = snapshot?.load === load ? snapshot : null;
+  const current = enabled && snapshot?.load === load ? snapshot : null;
   return { data: current?.data ?? null, error: current?.error ?? null, reload };
 }

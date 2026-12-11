@@ -169,6 +169,7 @@ The frontend uses React 19, TypeScript, Vite, `marked`, and bundled Be Vietnam P
 
 - `navigator/Nav.tsx` shows pinned and recent rooms and the project list.
 - `workspace/` contains `Lobby` for creating rooms, `Room` for the room header and layout, and `Chat`, `Canvas`, `Connections`, and `Roles`.
+- `Room` shares its permission snapshot with Chat and provider status. Chat polls task plans in label rooms and renders standalone task messages when the task snapshot is unavailable.
 - `inspector/` contains `EnvPopover` for folders, branches, repositories, agents, permissions, and changes, plus `Members`, `AddAgent`, and `FileViewer`.
 
 ## 12. Build, Run, and Test
