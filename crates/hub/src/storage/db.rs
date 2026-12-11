@@ -6,35 +6,35 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
 /// Lược đồ đầy đủ, cùng file với `db/schema.sql` trong repo.
-pub const SCHEMA: &str = include_str!("../../../db/schema.sql");
+pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Phiên bản lược đồ ghi vào `PRAGMA user_version`.
 pub const SCHEMA_VERSION: i64 = 17;
 
 /// Nâng từ v5 lên v6: tệp đính kèm, nhánh git và PR.
-const MIGRATE_6: &str = include_str!("../../../db/migrations/006_git_files.sql");
+const MIGRATE_6: &str = include_str!("../../../../db/migrations/006_git_files.sql");
 /// Nâng từ v6 lên v7: agent do Strix tự mở.
-const MIGRATE_7: &str = include_str!("../../../db/migrations/007_launched_agents.sql");
+const MIGRATE_7: &str = include_str!("../../../../db/migrations/007_launched_agents.sql");
 /// Nâng từ v7 lên v8: duyệt cấp quyền cho agent.
-const MIGRATE_8: &str = include_str!("../../../db/migrations/008_permissions.sql");
+const MIGRATE_8: &str = include_str!("../../../../db/migrations/008_permissions.sql");
 /// Nâng từ v8 lên v9: thu hồi quy tắc quyền trần (PowerShell...).
-const MIGRATE_9: &str = include_str!("../../../db/migrations/009_revoke_bare_tool_rules.sql");
+const MIGRATE_9: &str = include_str!("../../../../db/migrations/009_revoke_bare_tool_rules.sql");
 /// Nâng từ v9 lên v10: thu hồi quy tắc Always khớp tiền tố nguy hiểm (phần xoá nằm trong Rust).
-const MIGRATE_10: &str = include_str!("../../../db/migrations/010_revoke_risky_prefix_rules.sql");
+const MIGRATE_10: &str = include_str!("../../../../db/migrations/010_revoke_risky_prefix_rules.sql");
 /// Nâng từ v10 lên v11: quy tắc Always theo vai.
-const MIGRATE_11: &str = include_str!("../../../db/migrations/011_role_scoped_rules.sql");
+const MIGRATE_11: &str = include_str!("../../../../db/migrations/011_role_scoped_rules.sql");
 /// Nâng từ v11 lên v12: lỗi đánh thức của agent tách khỏi trạng thái mất kết nối.
-const MIGRATE_12: &str = include_str!("../../../db/migrations/012_wake_error.sql");
+const MIGRATE_12: &str = include_str!("../../../../db/migrations/012_wake_error.sql");
 /// Nâng từ v12 lên v13: phiên cửa sổ ngủ khi nghe quá lâu không có việc.
-const MIGRATE_13: &str = include_str!("../../../db/migrations/013_idle_window.sql");
+const MIGRATE_13: &str = include_str!("../../../../db/migrations/013_idle_window.sql");
 /// Nâng từ v13 lên v14: bỏ thành viên và vai thư ký.
-const MIGRATE_14: &str = include_str!("../../../db/migrations/014_remove_secretary.sql");
+const MIGRATE_14: &str = include_str!("../../../../db/migrations/014_remove_secretary.sql");
 /// Nâng từ v14 lên v15: vai Master.
-const MIGRATE_15: &str = include_str!("../../../db/migrations/015_master_role.sql");
+const MIGRATE_15: &str = include_str!("../../../../db/migrations/015_master_role.sql");
 /// Nâng từ v15 lên v16: luồng phân công theo nhãn và công việc (#63).
-const MIGRATE_16: &str = include_str!("../../../db/migrations/016_labels_tasks.sql");
+const MIGRATE_16: &str = include_str!("../../../../db/migrations/016_labels_tasks.sql");
 /// Nâng từ v16 lên v17: bỏ phiên cửa sổ vào phòng bằng link mời, chỉ còn agent do Strix mở.
-const MIGRATE_17: &str = include_str!("../../../db/migrations/017_drop_window_members.sql");
+const MIGRATE_17: &str = include_str!("../../../../db/migrations/017_drop_window_members.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;

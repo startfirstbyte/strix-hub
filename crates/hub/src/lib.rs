@@ -1,38 +1,28 @@
 //! Strix: máy chủ MCP cục bộ để nhiều phiên agent họp trong một phòng.
 
-pub mod activity;
 pub mod agents;
-mod antigravity;
-mod claude;
-mod codex;
-pub mod api;
-pub mod auth;
-pub mod cli_shim;
-pub mod db;
-pub mod files;
-pub mod git;
 pub mod hub;
-pub mod login;
-pub mod mcp;
-pub mod memguard;
 pub mod permissions;
-pub mod proctree;
-pub mod role_library;
-pub mod runner;
+mod projects;
+mod rooms;
+mod storage;
 pub mod tasks;
 pub mod text;
-pub mod watch;
+mod transport;
+
+// Các đường dẫn công khai cho CLI, Tauri và test tích hợp.
+pub use agents::{activity, cli_shim, login, memguard, proctree, runner};
+pub use projects::{git, watch};
+pub use rooms::{files, role_library};
+pub use storage::db;
+pub use transport::{api, app, auth, mcp};
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::Result;
-use axum::{Router, middleware};
-use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-};
 use tokio_util::sync::CancellationToken;
 
-use crate::{auth::Guard, hub::Hub, mcp::HubMcp};
+use crate::hub::Hub;
 
 pub const DEFAULT_PORT: u16 = 7777;
 
@@ -66,25 +56,6 @@ pub fn port() -> u16 {
         .unwrap_or(DEFAULT_PORT)
 }
 
-/// Dựng toàn bộ router: `/mcp` cho agent do Strix mở, `/api` cho người dùng.
-pub fn app(hub: Arc<Hub>, token: &str, ct: CancellationToken) -> Router {
-    let mcp_hub = hub.clone();
-    let config = StreamableHttpServerConfig::default().with_cancellation_token(ct);
-    let mcp = StreamableHttpService::new(
-        move || Ok(HubMcp::new(mcp_hub.clone())),
-        Arc::new(LocalSessionManager::default()),
-        config,
-    );
-    let guard = Guard {
-        token_hash: auth::hash(token),
-    };
-    let protected = Router::new()
-        .route_service("/mcp", mcp)
-        .nest("/api", api::router(hub))
-        .layer(middleware::from_fn_with_state(guard, auth::require_token));
-    Router::new().merge(protected)
-}
-
 /// Chạy Hub cho tới khi `ct` bị huỷ.
 pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Result<()> {
     std::fs::create_dir_all(&data_dir)?;
@@ -113,7 +84,7 @@ fn start_background(
 ) -> Result<()> {
     // Đặt trước các vòng chạy: thiếu RAM thì chúng không mở lượt mới.
     hub.guard_memory(memguard::MemoryGuard::from_env());
-    tokio::spawn(runner::cleanup_loop(hub.clone(), ct.clone()));
+    tokio::spawn(storage::maintenance::cleanup_loop(hub.clone(), ct.clone()));
     tokio::spawn(watch::watch_loop(
         hub.clone(),
         watch::Tools::find(),

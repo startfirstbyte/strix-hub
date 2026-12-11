@@ -32,24 +32,24 @@ Hub lắng nghe `127.0.0.1:7777` (đổi bằng `STRIX_PORT`). Nếu cổng đã
 | `Cargo.toml` | workspace: `crates/hub`, `src-tauri` |
 | `crates/hub` | package `strix-hub`, lib `strix`, bin `strix` (CLI + `serve`) |
 | `crates/hub/src/hub.rs` | lõi: phòng, thành viên, tin, inbox, giao việc, gói bối cảnh |
-| `crates/hub/src/mcp.rs` | máy chủ MCP (rmcp), các công cụ `hub_*`, hướng dẫn server |
-| `crates/hub/src/api.rs` | HTTP API cho giao diện và CLI |
-| `crates/hub/src/auth.rs` | token, từ chối request có `Origin` |
-| `crates/hub/src/db.rs` | mở database, migrate, seed vai |
-| `crates/hub/src/agents.rs` | mở agent Claude/Gemini, vòng lặp lượt, cấu hình `agy` |
-| `crates/hub/src/runner.rs` | tìm lệnh `claude`, cấu hình MCP gốc, dọn dữ liệu cũ (`cleanup_loop`) |
-| `crates/hub/src/watch.rs` | vòng dò git, PR, canvas |
-| `crates/hub/src/git.rs`, `files.rs`, `text.rs` | đọc git/`gh`; tệp đính kèm và canvas; tách `PR #n`, đếm token |
+| `crates/hub/src/transport/` | router, công cụ MCP `hub_*`, HTTP API, xác thực token và kiểm tra `Origin` |
+| `crates/hub/src/storage/` | mở SQLite, migrate, seed vai và dọn dữ liệu cũ |
+| `crates/hub/src/agents/` | vòng đời lượt chạy, đăng nhập CLI, cấu hình MCP và adapter của từng provider |
+| `crates/hub/src/rooms/` | tệp đính kèm, canvas và thư viện vai |
+| `crates/hub/src/tasks/` | kế hoạch, công việc và điều phối theo phụ thuộc |
+| `crates/hub/src/permissions/` | yêu cầu duyệt, quy tắc cấp quyền và lượt đang chờ duyệt |
+| `crates/hub/src/projects/` | đọc git/`gh` và theo dõi git, PR, canvas |
+| `crates/hub/src/text.rs` | tách `PR #n`, đếm token và xử lý văn bản dùng chung |
 | `crates/hub/src/main.rs` | lệnh `strix …` |
 | `crates/hub/tests` | `e2e.rs`, `watch.rs`, `agents.rs`, `memguard.rs`, `proctree.rs`, `reply.rs` |
-| `db/schema.sql`, `db/migrations` | lược đồ hiện tại (v15), migration 006 đến 015 |
+| `db/schema.sql`, `db/migrations` | lược đồ hiện tại (v17), migration 006 đến 017 |
 | `src-tauri` | package `strix-app`: Hub trong tiến trình, lệnh `api`, `api_file`, giao thức `strixcanvas://` |
 | `src` | React: `App.tsx`, `lib/api.ts`, `stores/poll.ts`, `components/{navigator,workspace,inspector}` |
 | `docs` | tài liệu này, `decisions.md` |
 
 ## 3. Dữ liệu
 
-SQLite (rusqlite), file trong `%LOCALAPPDATA%\Strix` (đổi bằng `STRIX_HOME`). Thư mục cũ `AgentHub` được tự chuyển sang khi chạy lần đầu. Chỉ Hub ghi database. Phiên bản lược đồ hiện tại **15**; `db.rs` tự migrate từ bản 5 trở lên.
+SQLite (rusqlite), file trong `%LOCALAPPDATA%\Strix` (đổi bằng `STRIX_HOME`). Thư mục cũ `AgentHub` được tự chuyển sang khi chạy lần đầu. Chỉ Hub ghi database. `storage/db.rs` tự migrate từ bản 5 lên phiên bản hiện tại.
 
 Bảng: `app_connections`, `projects`, `roles`, `rooms`, `members` (có `git_branch`, `effort`), `messages` (+ `messages_fts`), `inbox`, `handoffs`, `room_notes`, `approvals`, `digests`, `project_memory` (+ `project_memory_fts`), `attachments`, `room_git`, `room_prs`, `settings`. FTS5 bỏ dấu cho tìm kiếm tiếng Việt. `room_notes`, `digests`, `project_memory` (+ `project_memory_fts`) không còn dùng, giữ lại dữ liệu cũ.
 
@@ -81,7 +81,7 @@ Dùng cho giao diện (qua lệnh Tauri `api`, vì Hub từ chối request có `
 | Vai | `GET/POST /roles`, `POST /roles/{id}` |
 | Duyệt đề xuất giao việc đã lưu | `POST /handoffs/{id}` |
 
-## 6. Agent do Strix mở (`agents.rs`)
+## 6. Agent do Strix mở (`agents/`)
 
 Mỗi lượt một tiến trình rồi thoát (lúc rảnh không tốn RAM). Một lượt được mở khi agent có tin đánh thức. Tối đa 3 lượt song song, mỗi lượt tối đa 20 phút. Sau lượt, tin có từ trước coi như đã giao. Lượt hỏng ghi một dòng vào phòng và chờ 1, 2, 4… tới 15 phút. Xoá agent dừng lượt đang chạy; Restart mở lại với phiên mới; Resume chạy tiếp phiên cũ ngay, không đợi hết thời gian chờ. Lúc khởi động, agent còn ghi `working` (lượt bị cắt ngang) được đưa về chờ.
 
@@ -93,20 +93,20 @@ Mỗi lượt một tiến trình rồi thoát (lúc rảnh không tốn RAM). M
 
 Tìm lệnh: `STRIX_CLAUDE_CMD` (tên cũ `STRIX_SECRETARY_CMD`), rồi PATH, `~/.local/bin` cho `claude`; `STRIX_AGY_CMD`, rồi PATH, `%LOCALAPPDATA%\Antigravity`, `~/.local/bin`.
 
-## 7. Vòng dò (`watch.rs`)
+## 7. Vòng dò (`projects/watch.rs`)
 
 Mỗi 10 giây với phòng hoạt động trong 1 giờ qua:
 - Git: `git status --porcelain=v2 --branch` ở thư mục dự án và thư mục từng agent (nhánh, upstream, ahead/behind, số file sửa).
 - PR: `gh` với tài khoản đã đăng nhập; kiểm tra ngay khi thấy nhánh vừa push hoặc PR mới gắn, và mỗi 2 phút. PR gắn vào phòng theo ba cách: mở từ nhánh của phòng, được nhắc trong tin, gắn tay (`strix pr`). Trạng thái đổi (CI lỗi/qua, duyệt, yêu cầu sửa, conflict, merge, đóng) ghi một dòng sự kiện. Không có `gh` thì bỏ qua phần PR. Đường dẫn lệnh: `STRIX_GIT`, `STRIX_GH`.
 - Canvas: dấu vân tay các file trong `.strix/canvas/`; đổi thì tăng số phiên bản canvas của phòng để giao diện tải lại, không ghi thành tin.
 
-Không còn quét mất kết nối: phiên cửa sổ đã bỏ (#83), vòng nền `cleanup_loop` (`runner.rs`) chỉ dọn dữ liệu cũ.
+Vòng nền `cleanup_loop` trong `storage/maintenance.rs` dọn dữ liệu cũ sau khi tính năng phiên cửa sổ được gỡ (#83).
 
-## 8. Tệp đính kèm và canvas (`files.rs`)
+## 8. Tệp đính kèm và canvas (`rooms/files.rs`)
 
 - `hub_attach(path, note)` ghi tin `FILE <đường dẫn tương đối>` và một bản ghi `attachments` (tên, loại, cỡ, sha256). File nằm trong dự án giữ nguyên chỗ; file ngoài dự án được chép vào `.strix/files/`, và Hub ghi `.strix/.gitignore` riêng (không sửa `.gitignore` của dự án).
 - Canvas: `.strix/canvas/<page>/<Tên>.html` trong thư mục dự án (không nằm trong `.strix/.gitignore`, chỉ `files/` bị ignore; nếu chỉ có `canvas/` cũ ở gốc dự án thì Hub đọc thư mục đó); mỗi thư mục con là một page, mỗi file `.html` là một artboard, HTML tự chứa. Agent ghi bằng công cụ sửa file của nó, không qua Hub. Hub chỉ phục vụ file `.html`, từ chối tên page có `..`.
-- Hiển thị: giao thức `strixcanvas://` trả kèm CSP `sandbox` (`SANDBOX_CSP` trong `api.rs`), iframe `sandbox="allow-scripts"` không có `allow-same-origin`, không mạng ngoài. File đính kèm trả với `Content-Security-Policy: sandbox` và `nosniff`.
+- Hiển thị: giao thức `strixcanvas://` trả kèm CSP `sandbox` (`SANDBOX_CSP` trong `transport/api.rs`), iframe `sandbox="allow-scripts"` không có `allow-same-origin`, không mạng ngoài. File đính kèm trả với `Content-Security-Policy: sandbox` và `nosniff`.
 - Comment trên canvas thành tin của người dùng gửi `@Designer` (mặc định), kèm `.strix/canvas/<page>/<file>` và toạ độ.
 
 ## 9. Bảo mật
