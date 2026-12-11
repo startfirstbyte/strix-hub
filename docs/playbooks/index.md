@@ -1,7 +1,19 @@
 # Playbooks
 
-- [Shared Strix Agent Guide](agent-guidance.md) covers source navigation, clean code, repository changes, documentation, and testing.
-- [Agent Responses](agent-responses.md) provides the reusable prompt for reporting results and asking decision questions.
-- [GitHub Issues and Pull Requests](github-issues-and-pull-requests.md) explains how to write, create, and review GitHub issues and pull requests.
-- [Rust Clean Code](rust-clean-code.md) defines implementation and review rules for the Rust workspace.
-- [Issue Workflow Template](issue-job-prompt.md) records the workflow and scope of the session on 2026-12-08.
+Start with the [Shared Strix Agent Guide](agent-guidance.md) for repository navigation, documentation updates, and test commands. Then use the pages that apply to the task.
+
+## Code
+
+| When working on | Read |
+| --- | --- |
+| Any Rust or TypeScript implementation or review | [Shared Clean Code](code/index.md) |
+| Rust in `crates/hub/` or `src-tauri/` | [Rust Clean Code](code/rust-clean-code.md) |
+| TypeScript or React in `src/` | [TypeScript Clean Code](code/typescript-clean-code.md) |
+
+## Workflows
+
+| When working on | Read |
+| --- | --- |
+| A status report, handoff, or decision question | [Agent Responses](workflows/agent-responses.md#reusable-prompt) |
+| A GitHub issue or pull request | [GitHub Issues and Pull Requests](workflows/github-issues-and-pull-requests.md) |
+| Creating, editing, or moving documentation | [Writing Documentation](workflows/writing-documentation.md) |

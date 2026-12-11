@@ -38,19 +38,11 @@ This specification describes Strix on `main` at commit `7d19a70`. Use the [domai
 
 Strix is a local desktop application developed primarily for Windows. Users create rooms, assign work, and approve actions for agents running Claude Code, Antigravity, or Codex.
 
-```mermaid
-flowchart LR
-    UI[React] -->|Tauri invoke| App[strix-app]
-    App -->|Local HTTP| API["/api"]
-    CLI[strix CLI] -->|Local HTTP| API
-    Agent[Claude Code, Antigravity, Codex] -->|MCP Streamable HTTP| MCP["/mcp"]
-    API --> Hub[Hub]
-    MCP --> Hub
-    Hub --> DB[(SQLite)]
-    Hub -->|One child process per turn| Agent
-```
+- The React UI invokes Tauri commands in `strix-app`. Tauri calls the Hub at `/api` over local HTTP even when both share a process. The `strix` CLI also calls `/api` over local HTTP.[^tauri-bridge]
+- The Hub starts one child process per agent turn. Claude Code, Antigravity, and Codex call the Hub at `/mcp` using MCP Streamable HTTP.
+- Both endpoints use the same Hub and SQLite database.
 
-The app calls the Hub through local HTTP even when they share a process.[^tauri-bridge] The Hub listens on `127.0.0.1:7777` by default. Set `STRIX_PORT` to change the port.[^hub-entry] If `strix serve` is already running with the same port and data-directory token, the app uses that Hub.
+The Hub listens on `127.0.0.1:7777` by default. Set `STRIX_PORT` to change the port.[^hub-entry] If `strix serve` is already running with the same port and data-directory token, the app uses that Hub.
 
 <a name="2-cấu-trúc-repo"></a>
 ## 2. Repository Map
@@ -82,14 +74,21 @@ The Cargo workspace contains [`strix-hub`](../../crates/hub/Cargo.toml) and [`st
 | [`Cargo.toml`](../../Cargo.toml), [`package.json`](../../package.json), [`src-tauri/`](../../src-tauri/), [`.github/`](../../.github/), [`scripts/`](../../scripts/) | Workspace, dependencies, desktop configuration, GitHub workflows, and build cleanup. [`index.html`](../../index.html), [`vite.config.ts`](../../vite.config.ts), and [`tsconfig.json`](../../tsconfig.json) support frontend startup and build. |
 | [`.strix/canvas/`](../../.strix/canvas/), [`docs/`](../index.md) | Project artboards and the knowledge bundle. Agent startup files are at the repository root. |
 
-For an **Allow** button failure, start at `POST /permissions/{id}` in `transport/api.rs` and follow `Hub::decide_permission` to [Permissions and Approval](../domain/permissions.md). For `db/migrations/018_task_result.sql`, use [Work Planning](../domain/work-planning.md) to understand `tasks.result_msg_id` and [Data](#3-data) for the migration path.
+For an **Allow** button failure, start at `POST /api/permissions/{id}` in `transport/api.rs` and follow `Hub::decide_permission`. [Trace an Allow decision](../domain/permissions.md#trace-an-allow-decision).
+
+For `db/migrations/018_task_result.sql`, start with the task result rule and the migration path. [Turn completion and task results](../domain/work-planning.md#turn-completion-and-task-results) · [Data](#3-data).
 
 These paths describe `main` at the reviewed revision. A local checkout with `project_files.rs`, `ProjectPicker.tsx`, or `018_linked_attachments.sql` may also contain the work in progress for issue #65. See [Project Resources](../domain/project-resources.md). Migration `018` on the reviewed `main` revision is `018_task_result.sql`.
 
 <a name="3-dữ-liệu"></a>
 ## 3. Data
 
-SQLite (rusqlite) stores data in `%LOCALAPPDATA%\Strix\strix.db`. Set `STRIX_HOME` to change the directory. The old `AgentHub` directory moves on first startup. The `Hub` owns a `Mutex<rusqlite::Connection>` and writes to the database. [`storage/db.rs`](../../crates/hub/src/storage/db.rs) embeds `db/schema.sql` for fresh databases and uses `PRAGMA user_version` to upgrade supported databases from version 5 onward to version 19.[^storage] Migration [`018`](../../db/migrations/018_task_result.sql) adds `tasks.result_msg_id` for the task result. Migration [`019`](../../db/migrations/019_session_context_window.sql) adds `members.session_context_window` for the measured context window.
+SQLite (rusqlite) stores data in `%LOCALAPPDATA%\Strix\strix.db`. Set `STRIX_HOME` to change the directory. The old `AgentHub` directory moves on first startup. The `Hub` owns a `Mutex<rusqlite::Connection>` and writes to the database.
+
+For a fresh database, `storage/db.rs` uses the embedded `db/schema.sql`. For an existing database, it reads `PRAGMA user_version` and upgrades supported databases from version 5 onward to version 19.[^storage]
+
+- Migration `018` adds `tasks.result_msg_id` for the task result. [Task result migration](../../db/migrations/018_task_result.sql).
+- Migration `019` adds `members.session_context_window` for the measured context window. [Session context window migration](../../db/migrations/019_session_context_window.sql).
 
 The main tables are `projects`, `rooms`, `members`, `roles`, `labels`, `member_labels`, `messages`, `inbox`, `plans`, `tasks`, `task_deps`, `permission_requests`, `permission_rules`, and `attachments`. `messages_fts` uses FTS5 with diacritic removal for Vietnamese search. `room_notes`, `digests`, and `project_memory` retain data from older features.
 
@@ -114,17 +113,15 @@ See [Rooms and Chat](../domain/rooms-and-chat.md) for routing and inbox rules.
 
 The desktop UI uses the Tauri `api` command because the Hub rejects requests containing `Origin`. The CLI also uses the HTTP API. Management routes live in `transport/api.rs`.[^http-api]
 
-| Group | Route |
-|---|---|
-| Room | `GET/POST /rooms`, `GET /rooms/{code}`, `GET/POST /rooms/{code}/messages`, `POST …/writer` |
-| Environment | `GET …/env`, `POST …/env/refresh`, `POST …/prs` |
-| Files | `GET/POST /rooms/{code}/files`, `DELETE /rooms/{code}/files/{id}`, `GET /files/{id}` |
-| Canvas | `GET …/canvas`, `POST …/canvas/comments`, `GET …/canvas/{page}/{file}` |
-| Agent | `POST …/agents`, `GET /providers`, `POST /members/{id}/restart`, `/resume`, `/role`, `/remove` |
-| Roles | `GET/POST /roles`, `POST /roles/{id}` |
-| Handoff approval | `POST /handoffs/{id}` |
-| Tasks | `GET /rooms/{code}/tasks`, `POST /tasks/{id}` |
-| Permissions | `GET /rooms/{code}/permissions`, `POST /permissions/{id}` |
+- **Rooms** use `GET` or `POST /api/rooms`, `GET /api/rooms/{code}`, and `POST /api/rooms/{code}/writer`. Chat uses `GET` or `POST /api/rooms/{code}/messages`.
+- **Environment** uses `GET /api/rooms/{code}/env`, `POST /api/rooms/{code}/env/refresh`, and `POST /api/rooms/{code}/prs`.
+- **Files** use `GET` or `POST /api/rooms/{code}/files`, `DELETE /api/rooms/{code}/files/{id}`, and `GET /api/files/{id}`.
+- **Canvas** uses `GET /api/rooms/{code}/canvas`, `POST /api/rooms/{code}/canvas/comments`, and `GET /api/rooms/{code}/canvas/{page}/{file}`.
+- **Agents** launch through `POST /api/rooms/{code}/agents`. List providers with `GET /api/providers`. Member actions use `POST /api/members/{id}/restart`, `POST /api/members/{id}/resume`, `POST /api/members/{id}/role`, and `POST /api/members/{id}/remove`.
+- **Roles** use `GET` or `POST /api/roles` and `POST /api/roles/{id}`.
+- **Handoff approvals** use `POST /api/handoffs/{id}`.
+- **Tasks** use `GET /api/rooms/{code}/tasks` and `POST /api/tasks/{id}`.
+- **Permissions** use `GET /api/rooms/{code}/permissions` and `POST /api/permissions/{id}`.
 
 <a name="6-agent-do-strix-mở-agents"></a>
 ## 6. Agents Launched by Strix (`agents/`)

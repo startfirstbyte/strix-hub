@@ -3,6 +3,7 @@ type: Playbook
 title: Issue Workflow Template
 description: Handoff template for the job configuration used on 2026-12-08.
 tags: [workflow, issues, template]
+status: historical
 ---
 
 # Issue Workflow Template
