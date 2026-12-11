@@ -123,6 +123,8 @@ fn prepare(conn: Connection) -> Result<Connection> {
         anyhow::bail!(
             "database đang ở lược đồ {version}, bản này cần {SCHEMA_VERSION}; chưa có migration"
         );
+    } else {
+        refresh_stock_role_instructions(&conn)?;
     }
     Ok(conn)
 }
@@ -141,7 +143,7 @@ const ROLES: &[RoleSeed] = &[
         icon: "compass",
         color: "arch",
         template: "architect",
-        instructions: "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu rõ quyết định khi báo lại. Không tự sửa code; giao bước cho vai khác bằng hub_handoff.",
+        instructions: "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu rõ quyết định khi báo lại. Không tự sửa code. Khi cần giao bước, gọi @vai phụ trách trong câu trả lời cuối.",
     },
     RoleSeed {
         name: "Coder",
@@ -190,6 +192,10 @@ fn seed_roles(conn: &Connection) -> Result<()> {
     for r in ROLES {
         stmt.execute(params![r.name, r.icon, r.color, r.template, r.instructions])?;
     }
+    refresh_stock_role_instructions(conn)
+}
+
+fn refresh_stock_role_instructions(conn: &Connection) -> Result<()> {
     // Vai mẫu của bản cũ: thay bằng hướng dẫn hiện tại nếu người dùng chưa sửa.
     for r in ROLES {
         let mut old: Vec<String> = OLD_INSTRUCTIONS
@@ -214,11 +220,13 @@ fn seed_roles(conn: &Connection) -> Result<()> {
 
 /// Hướng dẫn Architect của bản trước khi bỏ `hub_note`.
 const OLD_ARCHITECT: &str = "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, ghi quyết định bằng hub_note(kind=decision). Không tự sửa code; giao bước cho vai khác bằng hub_handoff.";
+const ARCHITECT_WITH_HANDOFF: &str = "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu rõ quyết định khi báo lại. Không tự sửa code; giao bước cho vai khác bằng hub_handoff.";
 
 /// Hướng dẫn mẫu của các bản trước, theo `template_id`. Bản cũ hơn bảo agent "gửi tin",
 /// làm câu trả lời bị đăng hai lần từ khi Strix tự đăng câu trả lời cuối của lượt.
 const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
     ("architect", OLD_ARCHITECT),
+    ("architect", ARCHITECT_WITH_HANDOFF),
     (
         "architect",
         "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu quyết định trong tin gửi vào phòng. Không tự sửa code; giao bước cho vai khác bằng hub_handoff.",
@@ -626,6 +634,32 @@ mod tests {
             .unwrap();
         assert_eq!(v, "v");
     }
+
+    #[test]
+    fn reopening_refreshes_stock_handoff_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("roles.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute(
+                "UPDATE roles SET instructions = ?1 WHERE template_id = 'architect'",
+                [ARCHITECT_WITH_HANDOFF],
+            )
+            .unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+        let instructions: String = conn
+            .query_row(
+                "SELECT instructions FROM roles WHERE template_id = 'architect'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(instructions.contains("@vai"), "{instructions}");
+        assert!(!instructions.contains("hub_handoff"), "{instructions}");
+    }
+
     #[test]
     fn migrates_v11_database_adds_wake_error() {
         let dir = tempfile::tempdir().unwrap();

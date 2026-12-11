@@ -1130,7 +1130,7 @@ impl Hub {
     pub fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
         let m = self.member(key)?;
         if m.flow == "labels" {
-            bail!("phòng này phân công theo nhãn, không dùng hub_handoff; hãy gọi @Claude, @Antigravity hoặc @Codex");
+            bail!("phòng này phân công theo nhãn; hãy gọi @Claude, @Antigravity hoặc @Codex");
         }
         let woken;
         let reply = {
