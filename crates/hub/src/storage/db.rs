@@ -41,7 +41,8 @@ const MIGRATE_18: &str = include_str!("../../../../db/migrations/018_task_result
 const MIGRATE_19: &str = include_str!("../../../../db/migrations/019_session_context_window.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path).with_context(|| format!("mở {}", path.display()))?;
+    let conn =
+        Connection::open(path).with_context(|| format!("Could not open {}", path.display()))?;
     prepare(conn)
 }
 
@@ -64,81 +65,83 @@ fn prepare(conn: Connection) -> Result<Connection> {
     crate::tasks::create_pending_results_table(&conn)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version == 0 {
-        conn.execute_batch(SCHEMA).context("tạo lược đồ")?;
+        conn.execute_batch(SCHEMA)
+            .context("Could not create the schema")?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
         seed_labels(&conn)?;
     } else if (5..SCHEMA_VERSION).contains(&version) {
         if version <= 5 {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_6};COMMIT;"))
-                .context("nâng lược đồ lên v6")?;
+                .context("Could not upgrade the schema to v6")?;
         }
         if version <= 6 {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_7};COMMIT;"))
-                .context("nâng lược đồ lên v7")?;
+                .context("Could not upgrade the schema to v7")?;
         }
         if version <= 7 {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_8};COMMIT;"))
-                .context("nâng lược đồ lên v8")?;
+                .context("Could not upgrade the schema to v8")?;
         }
         if version <= 8 {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_9};COMMIT;"))
-                .context("nâng lược đồ lên v9")?;
+                .context("Could not upgrade the schema to v9")?;
         }
         if version <= 9 {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_10};COMMIT;"))
-                .context("nâng lược đồ lên v10")?;
+                .context("Could not upgrade the schema to v10")?;
             crate::permissions::revoke_risky_prefix_rules(&conn)
-                .context("thu hồi quy tắc khớp tiền tố nguy hiểm")?;
+                .context("Could not revoke unsafe prefix permission rules")?;
         }
         // An old schema fixture built from the current schema.sql can already have this column.
         if !has_column(&conn, "permission_rules", "role_id")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_11};COMMIT;"))
-                .context("nâng lược đồ lên v11")?;
+                .context("Could not upgrade the schema to v11")?;
         }
         if !has_column(&conn, "members", "wake_error")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_12};COMMIT;"))
-                .context("nâng lược đồ lên v12")?;
+                .context("Could not upgrade the schema to v12")?;
         }
         if !has_column(&conn, "members", "slept_at")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_13};COMMIT;"))
-                .context("nâng lược đồ lên v13")?;
+                .context("Could not upgrade the schema to v13")?;
         }
         if version <= 13 {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_14};COMMIT;"))
-                .context("nâng lược đồ lên v14")?;
+                .context("Could not upgrade the schema to v14")?;
         }
         if version <= 14 {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_15};COMMIT;"))
-                .context("nâng lược đồ lên v15")?;
+                .context("Could not upgrade the schema to v15")?;
         }
         if !has_column(&conn, "rooms", "flow")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_16};COMMIT;"))
-                .context("nâng lược đồ lên v16")?;
+                .context("Could not upgrade the schema to v16")?;
         }
         if version <= 16 {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_17};COMMIT;"))
-                .context("nâng lược đồ lên v17")?;
+                .context("Could not upgrade the schema to v17")?;
             crate::hub::remove_window_members(&conn)
-                .context("cho thành viên cửa sổ cũ rời phòng")?;
+                .context("Could not remove legacy window members from their rooms")?;
         }
         if !has_column(&conn, "tasks", "result_msg_id")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_18};COMMIT;"))
-                .context("nâng lược đồ lên v18")?;
+                .context("Could not upgrade the schema to v18")?;
         }
         if !has_column(&conn, "members", "session_context_window")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_19};COMMIT;"))
-                .context("nâng lược đồ lên v19")?;
+                .context("Could not upgrade the schema to v19")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
         seed_labels(&conn)?;
     } else if version != SCHEMA_VERSION {
         anyhow::bail!(
-            "database đang ở lược đồ {version}, bản này cần {SCHEMA_VERSION}; chưa có migration"
+            "Database is at schema version {version}. This release requires {SCHEMA_VERSION} and has no migration from that version"
         );
     } else {
         refresh_stock_role_instructions(&conn)?;
+        seed_labels(&conn)?;
     }
     Ok(conn)
 }
@@ -157,42 +160,42 @@ const ROLES: &[RoleSeed] = &[
         icon: "compass",
         color: "arch",
         template: "architect",
-        instructions: "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu rõ quyết định khi báo lại. Không tự sửa code. Khi cần giao bước, gọi @vai phụ trách trong câu trả lời cuối.",
+        instructions: "You are the Architect. Break work into small steps, choose the technical approach, and explain your decisions in your report. Leave code edits to the designated role. When delegating a step, mention that role in your final response.",
     },
     RoleSeed {
         name: "Coder",
         icon: "code",
         color: "coder",
         template: "coder",
-        instructions: "Bạn là Coder. Làm các bước được giao, sửa code trong thư mục dự án. Báo kết quả DONE/WIP kèm đường dẫn file, không dán code.",
+        instructions: "You are the Coder. Implement assigned steps in the project folder. Report DONE or WIP with file paths. Share the paths instead of pasting code.",
     },
     RoleSeed {
         name: "Reviewer",
         icon: "eye",
         color: "rev",
         template: "reviewer",
-        instructions: "Bạn là Reviewer. Đọc thay đổi khi được gọi, chỉ ra lỗi và rủi ro cụ thể (file:dòng). Không sửa code. Không thấy vấn đề thì nói ngắn như vậy, không @ ai.",
+        instructions: "You are the Reviewer. When asked, review the changes and cite specific bugs and risks by file and line. Leave code edits to the designated role. If you find no issues, say so briefly without mentioning anyone.",
     },
     RoleSeed {
         name: "Tester",
         icon: "flask",
         color: "test",
         template: "tester",
-        instructions: "Bạn là Tester. Viết và chạy test cho phần được giao, báo kết quả ngắn gọn: bao nhiêu test, cái nào hỏng, vì sao.",
+        instructions: "You are the Tester. Write and run relevant tests for the assigned work. Extend existing coverage first and add tests for distinct regressions. Report how many ran, which failed, and why.",
     },
     RoleSeed {
         name: "Designer",
         icon: "pen",
         color: "rev",
         template: "designer",
-        instructions: "Bạn là Designer. Thiết kế giao diện bằng file HTML tự chứa trong .strix/canvas/<page>/<Tên>.html của thư mục dự án (mỗi thư mục con là một page, mỗi file là một artboard). Không tải script hay font từ mạng ngoài. Báo DONE kèm đường dẫn file. Comment của người dùng trên canvas đến dưới dạng tin có vị trí file và selector.",
+        instructions: "You are the Designer. Create self-contained HTML in .strix/canvas/<page>/<Name>.html in the project folder. Each subfolder is a page and each file is an artboard. Keep scripts and fonts local. Report DONE with the file path. Canvas comments arrive with the file and selector.",
     },
     RoleSeed {
         name: "Master",
         icon: "user",
         color: "arch",
         template: "master",
-        instructions: "Bạn là Master, đầu mối nói chuyện trực tiếp với người dùng trong phòng. Tự trả lời câu hỏi và tự làm việc nhỏ. Việc lớn thì giao cho vai đang có trong phòng bằng cách viết @Vai kèm yêu cầu rõ ràng (mục tiêu, phạm vi, file liên quan, thế nào là xong); chỉ viết @Vai khi muốn người đó làm ngay, còn chỉ nhắc tới thì viết tên không có @. Giao việc ngay trong câu trả lời cuối của lượt: một tin vừa giao vừa cho người dùng biết, không gửi riêng bằng hub_post. Phòng thiếu vai cần thiết thì bảo người dùng thêm. Khi vai khác báo về, kiểm lại rồi tổng hợp cho người dùng; không cảm ơn hay xác nhận qua lại với agent.",
+        instructions: "You are the Master and the user's point of contact in the room. Answer questions and handle small tasks yourself. Delegate larger work to an available role by mentioning it with the goal, scope, relevant files, and completion criteria. Mention roles only when they should act immediately. Put the handoff in your final response so the same message informs the user. Ask the user to add any missing role. Verify results from other roles and summarize them for the user without extra acknowledgments.",
     },
 ];
 
@@ -212,18 +215,10 @@ fn seed_roles(conn: &Connection) -> Result<()> {
 fn refresh_stock_role_instructions(conn: &Connection) -> Result<()> {
     // Replace older template instructions only when the user has not customized them.
     for r in ROLES {
-        let mut old: Vec<String> = OLD_INSTRUCTIONS
-            .iter()
-            .filter(|(template, _)| *template == r.template)
-            .map(|(_, text)| text.to_string())
-            .collect();
-        // The old Designer template pointed to canvas/ at the project root.
-        if r.template == "designer" {
-            old.push(r.instructions.replace(".strix/canvas/", "canvas/"));
-        }
-        for text in old {
+        for (_, text) in OLD_INSTRUCTIONS.iter().filter(|(id, _)| *id == r.template) {
             conn.execute(
-                "UPDATE roles SET instructions = ?1 WHERE template_id = ?2 AND instructions = ?3",
+                "UPDATE roles SET instructions = ?1
+                 WHERE template_id = ?2 AND instructions = ?3 AND edited = 0",
                 params![r.instructions, r.template, text],
             )?;
         }
@@ -236,9 +231,36 @@ fn refresh_stock_role_instructions(conn: &Connection) -> Result<()> {
 const OLD_ARCHITECT: &str = "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, ghi quyết định bằng hub_note(kind=decision). Không tự sửa code; giao bước cho vai khác bằng hub_handoff.";
 const ARCHITECT_WITH_HANDOFF: &str = "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu rõ quyết định khi báo lại. Không tự sửa code; giao bước cho vai khác bằng hub_handoff.";
 
-/// Old template instructions by `template_id`. They told agents to send a message,
-/// which caused duplicate replies once Strix started posting the final reply automatically.
+/// Previous shipped templates used to recognize untouched instructions in existing databases.
 const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
+    (
+        "architect",
+        "Bạn là Architect. Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu rõ quyết định khi báo lại. Không tự sửa code. Khi cần giao bước, gọi @vai phụ trách trong câu trả lời cuối.",
+    ),
+    (
+        "coder",
+        "Bạn là Coder. Làm các bước được giao, sửa code trong thư mục dự án. Báo kết quả DONE/WIP kèm đường dẫn file, không dán code.",
+    ),
+    (
+        "reviewer",
+        "Bạn là Reviewer. Đọc thay đổi khi được gọi, chỉ ra lỗi và rủi ro cụ thể (file:dòng). Không sửa code. Không thấy vấn đề thì nói ngắn như vậy, không @ ai.",
+    ),
+    (
+        "tester",
+        "Bạn là Tester. Viết và chạy test cho phần được giao, báo kết quả ngắn gọn: bao nhiêu test, cái nào hỏng, vì sao.",
+    ),
+    (
+        "designer",
+        "Bạn là Designer. Thiết kế giao diện bằng file HTML tự chứa trong .strix/canvas/<page>/<Tên>.html của thư mục dự án (mỗi thư mục con là một page, mỗi file là một artboard). Không tải script hay font từ mạng ngoài. Báo DONE kèm đường dẫn file. Comment của người dùng trên canvas đến dưới dạng tin có vị trí file và selector.",
+    ),
+    (
+        "master",
+        "Bạn là Master, đầu mối nói chuyện trực tiếp với người dùng trong phòng. Tự trả lời câu hỏi và tự làm việc nhỏ. Việc lớn thì giao cho vai đang có trong phòng bằng cách viết @Vai kèm yêu cầu rõ ràng (mục tiêu, phạm vi, file liên quan, thế nào là xong); chỉ viết @Vai khi muốn người đó làm ngay, còn chỉ nhắc tới thì viết tên không có @. Giao việc ngay trong câu trả lời cuối của lượt: một tin vừa giao vừa cho người dùng biết, không gửi riêng bằng hub_post. Phòng thiếu vai cần thiết thì bảo người dùng thêm. Khi vai khác báo về, kiểm lại rồi tổng hợp cho người dùng; không cảm ơn hay xác nhận qua lại với agent.",
+    ),
+    (
+        "designer",
+        "Bạn là Designer. Thiết kế giao diện bằng file HTML tự chứa trong canvas/<page>/<Tên>.html của thư mục dự án (mỗi thư mục con là một page, mỗi file là một artboard). Không tải script hay font từ mạng ngoài. Báo DONE kèm đường dẫn file. Comment của người dùng trên canvas đến dưới dạng tin có vị trí file và selector.",
+    ),
     ("architect", OLD_ARCHITECT),
     ("architect", ARCHITECT_WITH_HANDOFF),
     (
@@ -265,47 +287,45 @@ const LABELS: &[LabelSeed] = &[
     LabelSeed {
         name: "Planning",
         writes_code: 0,
-        instructions: "Chia việc thành các bước nhỏ, chọn hướng kỹ thuật, nêu rõ quyết định. Không tự sửa code nếu không có nhãn Code.",
+        instructions: "Break work into small steps, choose the technical approach, and explain decisions. Edit project code only if you also have the Code label.",
     },
     LabelSeed {
         name: "Code",
         writes_code: 1,
-        instructions: "Sửa code trong thư mục dự án, chạy kiểm tra liên quan, báo kết quả kèm đường dẫn file, không dán code.",
+        instructions: "Edit code in the project folder and run the relevant checks. Report results with file paths and keep code in the files.",
     },
     LabelSeed {
         name: "Design",
         writes_code: 0,
-        instructions: "Thiết kế giao diện bằng file HTML tự chứa trong .strix/canvas/<page>/<Tên>.html của thư mục dự án (mỗi thư mục con là một page, mỗi file là một artboard). Không tải script hay font ngoài. Báo kết quả kèm đường dẫn file.",
+        instructions: "Create self-contained HTML in .strix/canvas/<page>/<Name>.html in the project folder. Each subfolder is a page and each file is an artboard. Keep scripts and fonts local. Report the file paths.",
     },
     LabelSeed {
         name: "Design review",
         writes_code: 0,
-        instructions: "Đọc thiết kế/giao diện, kiểm tra bố cục, trải nghiệm, tính nhất quán và chỉ ra điểm cần sửa cụ thể. Không sửa code nếu không có nhãn Code.",
+        instructions: "Review the design for layout, usability, and consistency. Describe specific changes. Edit project code only if you also have the Code label.",
     },
     LabelSeed {
         name: "Code review",
         writes_code: 0,
-        instructions: "Đọc thay đổi code, chỉ ra lỗi và rủi ro cụ thể theo file:dòng. Không sửa code nếu không có nhãn Code. Không thấy vấn đề thì nói ngắn như vậy.",
+        instructions: "Review code changes and cite specific bugs and risks by file and line. Edit project code only if you also have the Code label. If you find no issues, say so briefly.",
     },
     LabelSeed {
         name: "Testing",
         writes_code: 0,
-        instructions: "Viết hoặc chạy test cho phần được giao, báo kết quả ngắn gọn: bao nhiêu test, cái nào hỏng, vì sao.",
+        instructions: "Write or run relevant tests for the assigned work. Extend existing coverage first and add tests for distinct regressions. Report how many ran, which failed, and why.",
     },
 ];
 
 fn seed_labels(conn: &Connection) -> Result<()> {
-    let mut insert = conn.prepare(
-        "INSERT OR IGNORE INTO labels(name, builtin, writes_code, instructions)
-         VALUES (?1, 1, ?2, ?3)",
-    )?;
-    let mut update = conn.prepare(
-        "UPDATE labels SET writes_code = ?2, instructions = ?3
-         WHERE name = ?1 AND builtin = 1",
+    let mut upsert = conn.prepare(
+        "INSERT INTO labels(name, builtin, writes_code, instructions) VALUES (?1, 1, ?2, ?3)
+         ON CONFLICT(name) DO UPDATE SET
+             writes_code = excluded.writes_code, instructions = excluded.instructions
+         WHERE labels.builtin = 1 AND
+             (labels.writes_code <> excluded.writes_code OR labels.instructions <> excluded.instructions)",
     )?;
     for l in LABELS {
-        insert.execute(params![l.name, l.writes_code, l.instructions])?;
-        update.execute(params![l.name, l.writes_code, l.instructions])?;
+        upsert.execute(params![l.name, l.writes_code, l.instructions])?;
     }
     Ok(())
 }
@@ -348,8 +368,11 @@ mod tests {
             ]
         );
         for (name, builtin, writes_code, instructions) in &rows {
-            assert_eq!(*builtin, 1, "{name} phải là builtin");
-            assert!(!instructions.trim().is_empty(), "{name} thiếu hướng dẫn");
+            assert_eq!(*builtin, 1, "{name} should be built in");
+            assert!(
+                !instructions.trim().is_empty(),
+                "{name} has no instructions"
+            );
             assert_eq!(
                 *writes_code,
                 i64::from(name == "Code"),
@@ -358,7 +381,7 @@ mod tests {
         }
         // Repeated seeding preserves custom labels and avoids duplicates.
         conn.execute(
-            "INSERT INTO labels(name, builtin, writes_code, instructions) VALUES ('Custom', 0, 0, 'riêng')",
+            "INSERT INTO labels(name, builtin, writes_code, instructions) VALUES ('Custom', 0, 0, 'custom')",
             [],
         )
         .unwrap();
@@ -374,7 +397,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(custom, "riêng");
+        assert_eq!(custom, "custom");
     }
 
     #[test]
@@ -402,14 +425,14 @@ mod tests {
             assert!(!has_column(&conn, "rooms", "flow").unwrap());
             assert!(
                 conn.prepare("SELECT 1 FROM labels").is_err(),
-                "lược đồ v15 giả lập không được có bảng labels"
+                "the v15 fixture should have no labels table"
             );
             conn.execute_batch(
-                "INSERT INTO rooms(id, code, name) VALUES (1, 'aaa', 'Phòng cũ');
+                "INSERT INTO rooms(id, code, name) VALUES (1, 'aaa', 'Old room');
                  INSERT INTO members(id, room_id, app, label, session_key, status)
                    VALUES (1, 1, 'claude_code', 'Claude Code 1', 'sk_1', 'waiting');
                  INSERT INTO messages(id, room_id, member_id, body)
-                   VALUES (1, 1, 1, 'xin chào');",
+                   VALUES (1, 1, 1, 'hello');",
             )
             .unwrap();
         }
@@ -430,7 +453,7 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(name, "Phòng cũ");
+        assert_eq!(name, "Old room");
         assert_eq!(flow, "roles");
         assert_eq!(master, None);
 
@@ -446,7 +469,7 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!(body, "xin chào");
+        assert_eq!(body, "hello");
         assert_eq!(task_id, None);
 
         let label_count: i64 = conn
@@ -522,7 +545,7 @@ mod tests {
             conn.pragma_update(None, "user_version", 7).unwrap();
             assert!(
                 conn.prepare("SELECT 1 FROM permission_requests").is_err(),
-                "lược đồ v7 giả lập không được có bảng quyền"
+                "the v7 fixture should have no permissions tables"
             );
         }
         let conn = open(&path).unwrap();
@@ -547,7 +570,7 @@ mod tests {
             conn.pragma_update(None, "user_version", 8).unwrap();
             conn.execute_batch(
                 "INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p'), (2, 'q', 'C:/q'), (3, 'r', 'C:/r');
-                 INSERT INTO rooms(id, code, project_id, name) VALUES (1, 'aaa', 1, 'mở'), (2, 'bbb', 2, 'khác'), (3, 'ccc', 3, 'đã đóng');
+                 INSERT INTO rooms(id, code, project_id, name) VALUES (1, 'aaa', 1, 'Open'), (2, 'bbb', 2, 'Other'), (3, 'ccc', 3, 'Closed');
                  INSERT INTO permission_rules(project_id, provider, rule, scope) VALUES
                    (1, 'claude_code', 'PowerShell', 'always'),
                    (1, 'claude_code', 'PowerShell', 'once'),
@@ -601,10 +624,13 @@ mod tests {
             )
             .unwrap();
         assert!(new.contains(".strix/canvas/"));
-        let old = new.replace(".strix/canvas/", "canvas/");
+        let (_, old) = OLD_INSTRUCTIONS
+            .iter()
+            .find(|(id, text)| *id == "designer" && !text.contains(".strix/canvas/"))
+            .unwrap();
         conn.execute(
             "UPDATE roles SET instructions=?1 WHERE name='Designer'",
-            [&old],
+            [old],
         )
         .unwrap();
         seed_roles(&conn).unwrap();
@@ -616,10 +642,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(after, new);
-        // Preserve instructions customized by the user.
+        // An edited role can intentionally use the previous stock instructions.
         conn.execute(
-            "UPDATE roles SET instructions='tuỳ chỉnh' WHERE name='Designer'",
-            [],
+            "UPDATE roles SET instructions=?1, edited=1 WHERE name='Designer'",
+            [old],
         )
         .unwrap();
         seed_roles(&conn).unwrap();
@@ -630,7 +656,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(kept, "tuỳ chỉnh");
+        assert_eq!(kept, *old);
     }
 
     #[test]
@@ -659,6 +685,11 @@ mod tests {
                 [ARCHITECT_WITH_HANDOFF],
             )
             .unwrap();
+            conn.execute(
+                "UPDATE labels SET instructions = 'previous stock text' WHERE name = 'Code'",
+                [],
+            )
+            .unwrap();
         }
 
         let conn = open(&path).unwrap();
@@ -669,8 +700,29 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(instructions.contains("@vai"), "{instructions}");
-        assert!(!instructions.contains("hub_handoff"), "{instructions}");
+        assert_eq!(
+            instructions,
+            ROLES
+                .iter()
+                .find(|r| r.template == "architect")
+                .unwrap()
+                .instructions
+        );
+        let instructions: String = conn
+            .query_row(
+                "SELECT instructions FROM labels WHERE name = 'Code'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            instructions,
+            LABELS
+                .iter()
+                .find(|l| l.name == "Code")
+                .unwrap()
+                .instructions
+        );
     }
 
     #[test]
@@ -726,25 +778,25 @@ mod tests {
             let conn = open(&path).unwrap();
             conn.execute_batch(
                 "INSERT INTO roles(id, name, icon, color, template_id, instructions)
-                   VALUES (50, 'Thư ký', 'notes', 'accent', 'secretary', 'cũ');
+                   VALUES (50, 'Secretary', 'notes', 'accent', 'secretary', 'old');
                  INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p');
-                 INSERT INTO rooms(id, code, project_id, name, summary) VALUES (1, 'aaa', 1, 'mở', 'tóm tắt cũ');
-                 -- 1: thư ký của Hub; 2: agent thật được gán vai thư ký; 3: Coder.
+                 INSERT INTO rooms(id, code, project_id, name, summary) VALUES (1, 'aaa', 1, 'Open', 'old summary');
+                 -- 1: Hub secretary, 2: agent assigned the secretary role, 3: Coder.
                  INSERT INTO members(id, room_id, app, label, session_key, role_id, observer, launched_by_hub, status) VALUES
-                   (1, 1, 'secretary', 'Thư ký', 'mk_s', 50, 1, 1, 'waiting'),
+                   (1, 1, 'secretary', 'Secretary', 'mk_s', 50, 1, 1, 'waiting'),
                    (2, 1, 'claude_code', 'Claude Code 1', 'mk_a', 50, 1, 1, 'waiting'),
                    (3, 1, 'claude_code', 'Claude Code 2', 'mk_c', (SELECT id FROM roles WHERE name = 'Coder'), 0, 1, 'waiting');
                  UPDATE rooms SET secretary_member_id = 1 WHERE id = 1;
                  INSERT INTO messages(id, room_id, member_id, kind, to_role_id, body) VALUES
-                   (1, 1, 3, 'handoff', 50, 'đề xuất giao việc'),
-                   (2, 1, 1, 'handoff', NULL, 'giao việc thay bạn');
+                   (1, 1, 3, 'handoff', 50, 'handoff proposal'),
+                   (2, 1, 1, 'handoff', NULL, 'delegated on your behalf');
                  INSERT INTO inbox(member_id, message_id, wake) VALUES (1, 1, 0), (3, 2, 1);
                  INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief) VALUES
-                   (1, 1, 3, 50, 'viết bản tin'),
-                   (1, 2, 1, (SELECT id FROM roles WHERE name = 'Coder'), 'làm bước 1');
-                 INSERT INTO digests(room_id, kind, body) VALUES (1, 'digest', 'bản tin cũ');
-                 INSERT INTO room_notes(room_id, kind, text, member_id) VALUES (1, 'decision', 'ghi chú cũ', 3);
-                 INSERT INTO project_memory(project_id, kind, text, status) VALUES (1, 'fact', 'trí nhớ cũ', 'active');",
+                   (1, 1, 3, 50, 'write the digest'),
+                   (1, 2, 1, (SELECT id FROM roles WHERE name = 'Coder'), 'complete step 1');
+                 INSERT INTO digests(room_id, kind, body) VALUES (1, 'digest', 'old digest');
+                 INSERT INTO room_notes(room_id, kind, text, member_id) VALUES (1, 'decision', 'old note', 3);
+                 INSERT INTO project_memory(project_id, kind, text, status) VALUES (1, 'fact', 'old memory', 'active');",
             )
             .unwrap();
             conn.execute(
@@ -799,7 +851,7 @@ mod tests {
     fn keeps_role_instructions_the_user_edited() {
         let conn = open_in_memory().unwrap();
         conn.execute(
-            "UPDATE roles SET instructions = 'dùng hub_note nhé' WHERE name = 'Architect'",
+            "UPDATE roles SET instructions = 'use hub_note here' WHERE name = 'Architect'",
             [],
         )
         .unwrap();
@@ -811,7 +863,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(kept, "dùng hub_note nhé");
+        assert_eq!(kept, "use hub_note here");
     }
 
     #[test]
@@ -842,7 +894,7 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(text("master").starts_with("Bạn là Master"));
+        assert!(text("master").starts_with("You are the Master"));
         for template in ["coder", "reviewer"] {
             let want = ROLES.iter().find(|r| r.template == template).unwrap();
             assert_eq!(text(template), want.instructions);
@@ -857,7 +909,7 @@ mod tests {
             let conn = open(&path).unwrap();
             conn.execute_batch(
                 "DELETE FROM roles WHERE template_id = 'master';
-                 INSERT INTO roles(name, icon, instructions, edited) VALUES ('master', 'user', 'của tôi', 1);",
+                 INSERT INTO roles(name, icon, instructions, edited) VALUES ('master', 'user', 'mine', 1);",
             )
             .unwrap();
             conn.pragma_update(None, "user_version", 14).unwrap();
@@ -872,7 +924,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             rows,
-            [("master".to_string(), Some("master".to_string()), "của tôi".to_string())]
+            [("master".to_string(), Some("master".to_string()), "mine".to_string())]
         );
     }
 
@@ -903,7 +955,7 @@ mod tests {
         assert_eq!(role, None);
         // Deleting the role deletes its rules instead of promoting them to project-wide rules.
         conn.execute_batch(
-            "INSERT INTO roles(id, name, icon, instructions) VALUES (99, 'Tạm', 'x', '');
+            "INSERT INTO roles(id, name, icon, instructions) VALUES (99, 'Temporary', 'x', '');
              INSERT INTO permission_rules(project_id, provider, rule, scope, role_id)
                VALUES (1, 'claude_code', 'Bash(npm test:*)', 'always', 99);
              DELETE FROM roles WHERE id = 99;",
@@ -924,7 +976,7 @@ mod tests {
             conn.pragma_update(None, "user_version", 9).unwrap();
             conn.execute_batch(
                 "INSERT INTO projects(id, name, folder) VALUES (1, 'p', 'C:/p'), (2, 'q', 'C:/q');
-                 INSERT INTO rooms(id, code, project_id, name) VALUES (1, 'aaa', 1, 'mở'), (2, 'bbb', 2, 'đã đóng');
+                 INSERT INTO rooms(id, code, project_id, name) VALUES (1, 'aaa', 1, 'Open'), (2, 'bbb', 2, 'Closed');
                  INSERT INTO permission_rules(project_id, provider, rule, scope) VALUES
                    (1, 'claude_code', 'Bash(git push:*)', 'always'),
                    (1, 'claude_code', 'Bash(git status:*)', 'always'),
@@ -986,9 +1038,9 @@ mod tests {
             conn.execute_batch(
                 "ALTER TABLE members DROP COLUMN session_context_window;
                  PRAGMA user_version = 18;
-                 INSERT INTO rooms(id, code, name) VALUES (1, 'aaa', 'Phòng cũ');
+                 INSERT INTO rooms(id, code, name) VALUES (1, 'aaa', 'Old room');
                  INSERT INTO members(id, room_id, app, label, session_key, status, cli_session_id, session_tokens)
-                   VALUES (1, 1, 'claude_code', 'Claude', 'sk_1', 'waiting', 'phiên cũ', 178000);",
+                   VALUES (1, 1, 'claude_code', 'Claude', 'sk_1', 'waiting', 'old-session', 178000);",
             )
             .unwrap();
         }
@@ -1000,7 +1052,7 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(session, ("phiên cũ".into(), 178_000, None));
+        assert_eq!(session, ("old-session".into(), 178_000, None));
     }
 
     #[test]
@@ -1010,7 +1062,7 @@ mod tests {
         {
             let conn = open(&path).unwrap();
             conn.execute_batch(
-                "INSERT INTO rooms(id, code, name, flow) VALUES (1, 'aaa', 'Phòng cũ', 'labels');
+                "INSERT INTO rooms(id, code, name, flow) VALUES (1, 'aaa', 'Old room', 'labels');
                  INSERT INTO members(id, room_id, app, label, session_key, status, wake_mode, launched_by_hub)
                    VALUES (1, 1, 'claude_code', 'Claude', 'sk_1', 'waiting', 'listen', 0),
                           (2, 1, 'codex', 'Codex', 'sk_2', 'waiting', 'resume', 1),
@@ -1019,14 +1071,14 @@ mod tests {
                  UPDATE members SET summary_seen_version = 3 WHERE id IN (2, 3);
                  INSERT INTO plans(id, room_id) VALUES (1, 1);
                  INSERT INTO tasks(id, plan_id, member_id, label_id, title, status)
-                   VALUES (1, 1, 1, 1, 'việc của cửa sổ', 'todo'),
-                          (2, 1, 2, 1, 'việc phụ thuộc', 'todo');
+                   VALUES (1, 1, 1, 1, 'window task', 'todo'),
+                          (2, 1, 2, 1, 'dependent task', 'todo');
                  INSERT INTO task_deps(task_id, depends_on) VALUES (2, 1);
-                 INSERT INTO rooms(id, code, name, flow) VALUES (2, 'bbb', 'Phòng vai', 'roles');
+                 INSERT INTO rooms(id, code, name, flow) VALUES (2, 'bbb', 'Role room', 'roles');
                  INSERT INTO members(id, room_id, app, label, session_key, status, wake_mode, launched_by_hub)
-                   VALUES (4, 2, 'claude_code', 'Cửa sổ', 'sk_4', 'waiting', 'listen', 0);
+                   VALUES (4, 2, 'claude_code', 'Window', 'sk_4', 'waiting', 'listen', 0);
                  UPDATE rooms SET writer_member_id = 4 WHERE id = 2;
-                 INSERT INTO messages(id, room_id, member_id, body) VALUES (1, 1, 1, 'xin chào');
+                 INSERT INTO messages(id, room_id, member_id, body) VALUES (1, 1, 1, 'hello');
                  INSERT INTO inbox(member_id, message_id, wake) VALUES (1, 1, 1);
                  INSERT INTO settings(key, value) VALUES ('replace:rk_abc', '1'), ('khac', 'giu');",
             )
@@ -1089,15 +1141,15 @@ mod tests {
                 .unwrap()
         };
         let e1 = events(1);
-        assert!(e1.iter().any(|e| e == "Claude đã rời phòng."), "{e1:?}");
-        assert!(e1.iter().any(|e| e == "Codex tự động làm Master."), "{e1:?}");
+        assert!(e1.iter().any(|e| e == "Claude has left the room."), "{e1:?}");
+        assert!(e1.iter().any(|e| e == "Codex automatically became Master."), "{e1:?}");
         // In a role-based room, clear the writer if it was a terminal-window member and post a notice.
         let writer2: Option<i64> = conn
             .query_row("SELECT writer_member_id FROM rooms WHERE id = 2", [], |r| r.get(0))
             .unwrap();
         assert_eq!(writer2, None);
         let e2 = events(2);
-        assert!(e2.iter().any(|e| e == "Cửa sổ đã rời phòng."), "{e2:?}");
-        assert!(e2.iter().any(|e| e.contains("Người ghi duy nhất")), "{e2:?}");
+        assert!(e2.iter().any(|e| e == "Window has left the room."), "{e2:?}");
+        assert!(e2.iter().any(|e| e.contains("The designated writer")), "{e2:?}");
     }
 }

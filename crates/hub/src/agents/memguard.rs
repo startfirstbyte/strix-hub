@@ -110,7 +110,7 @@ fn parse_min_free(value: Option<&str>) -> Option<u8> {
         Ok(pct) if pct <= MAX_MIN_FREE_PCT => Some(pct),
         _ => {
             tracing::warn!(
-                "{MIN_FREE_ENV}={v} không phải số từ 0 tới {MAX_MIN_FREE_PCT}; dùng mặc định {DEFAULT_MIN_FREE_PCT}"
+                "{MIN_FREE_ENV}={v} is outside the range 0 to {MAX_MIN_FREE_PCT}. Using the default {DEFAULT_MIN_FREE_PCT}"
             );
             Some(DEFAULT_MIN_FREE_PCT)
         }
@@ -157,13 +157,13 @@ impl Hub {
     pub(crate) fn memory_low(&self) -> bool {
         let mut guard = self.memory.lock().expect("memory guard");
         if guard.refresh() {
-            tracing::info!("RAM đã hồi, mở lượt trở lại");
+            tracing::info!("Available memory recovered. Resuming agent turns");
             for room in guard.told.drain() {
                 if let Err(e) = self.event(
                     room,
-                    "RAM đã hồi: Strix đánh thức agent trở lại.",
+                    "Available memory recovered. Strix resumed waking agents.",
                 ) {
-                    tracing::warn!("báo RAM đã hồi: {e}");
+                    tracing::warn!("Could not post the memory recovery notice: {e}");
                 }
             }
         }
@@ -180,13 +180,13 @@ impl Hub {
             return;
         }
         let text = format!(
-            "Máy còn ít RAM trống ({}%): Strix tạm dừng mở lượt mới cho agent. Lượt đang chạy vẫn tiếp tục, tin được giữ; tự chạy lại khi RAM trống từ {}%.",
+            "Available memory is low ({}%). Strix paused new agent turns. Active turns continue and messages stay queued. Turns resume when available memory reaches {}%.",
             p.free_percent, p.resume_percent
         );
-        tracing::warn!("phòng {room_id}: {text}");
+        tracing::warn!("Room {room_id}: {text}");
         if let Err(e) = self.event(room_id, &text) {
             guard.told.remove(&room_id);
-            tracing::warn!("báo thiếu RAM: {e}");
+            tracing::warn!("Could not post the low-memory notice: {e}");
         }
     }
 
@@ -195,7 +195,7 @@ impl Hub {
         let room = member_by_id(&self.conn(), member_id).map(|m| m.room_id);
         match room {
             Ok(room) => self.note_memory_hold(room),
-            Err(e) => tracing::warn!("báo thiếu RAM: {e}"),
+            Err(e) => tracing::warn!("Could not post the low-memory notice: {e}"),
         }
     }
 }
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(parse_min_free(Some("OFF")), None);
         assert_eq!(parse_min_free(Some("0")), None);
         assert_eq!(parse_min_free(Some("95")), Some(15));
-        assert_eq!(parse_min_free(Some("nhiều")), Some(15));
+        assert_eq!(parse_min_free(Some("many")), Some(15));
     }
 
     #[test]
@@ -290,7 +290,7 @@ mod tests {
             assert!(hub.memory_low());
             hub.note_memory_hold(busy.id);
             hub.note_memory_hold(busy.id);
-            assert_eq!(count(&busy.code, "Máy còn ít RAM"), round);
+            assert_eq!(count(&busy.code, "Available memory is low"), round);
             assert_eq!(
                 hub.memory_pause(),
                 Some(MemoryPause {
@@ -303,11 +303,11 @@ mod tests {
             assert!(!hub.memory_low());
             // Stop and no more calls.
             hub.note_memory_hold(busy.id);
-            assert_eq!(count(&busy.code, "Máy còn ít RAM"), round);
-            assert_eq!(count(&busy.code, "RAM đã hồi"), round);
+            assert_eq!(count(&busy.code, "Available memory is low"), round);
+            assert_eq!(count(&busy.code, "Available memory recovered"), round);
         }
-        assert_eq!(count(&quiet.code, "Máy còn ít RAM"), 0);
-        assert_eq!(count(&quiet.code, "RAM đã hồi"), 0);
+        assert_eq!(count(&quiet.code, "Available memory is low"), 0);
+        assert_eq!(count(&quiet.code, "Available memory recovered"), 0);
         let inbox: i64 = hub
             .conn()
             .query_row("SELECT count(*) FROM inbox", [], |r| r.get(0))
@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(prompts.len(), codes.len());
         for code in codes {
             let n = prompts.iter().filter(|p| p.contains(code.as_str())).count();
-            assert_eq!(n, 1, "phòng {code}");
+            assert_eq!(n, 1, "Room {code}");
         }
     }
 
@@ -394,7 +394,7 @@ mod tests {
     async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
         while !f() {
-            assert!(tokio::time::Instant::now() < deadline, "hết giờ chờ: {what}");
+            assert!(tokio::time::Instant::now() < deadline, "Timed out waiting for {what}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -414,11 +414,11 @@ mod tests {
         let codes: Vec<String> = (0..total)
             .map(|_| {
                 let room = hub
-                    .create_room("", "việc", Some(dir.path().to_str().unwrap()), "auto")
+                    .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
                     .unwrap();
                 hub.launch_agent(&room.code, Provider::Claude, "Coder", None, None)
                     .unwrap();
-                hub.post_user(&room.code, "@Coder làm đi").unwrap();
+                hub.post_user(&room.code, "@Coder start").unwrap();
                 room.code
             })
             .collect();
@@ -440,15 +440,15 @@ mod tests {
             },
             ct.clone(),
         ));
-        wait_for("đủ lượt chạy", || runs(dir.path()).len() == MAX_PARALLEL).await;
-        assert_eq!(hub.agent_runs.lock().unwrap().len(), total, "có lượt đang chờ chỗ");
+        wait_for("all slots to fill", || runs(dir.path()).len() == MAX_PARALLEL).await;
+        assert_eq!(hub.agent_runs.lock().unwrap().len(), total, "some turns are waiting for a slot");
 
         free.store(5, Ordering::SeqCst);
         std::fs::write(dir.path().join("go"), "").unwrap();
         let held = || {
             codes
                 .iter()
-                .filter(|c| lines(&hub, c, "Máy còn ít RAM") == 1)
+                .filter(|c| lines(&hub, c, "Available memory is low") == 1)
                 .count()
         };
         let idle = || {
@@ -457,7 +457,7 @@ mod tests {
                 .all(|c| hub.members(c).unwrap().iter().all(|m| m.status == "waiting"))
         };
         // Indicates when a missed turn has left the agent's running list.
-        wait_for("lượt chờ chỗ được trả về hàng chờ", || {
+        wait_for("waiting turns to return to the queue", || {
             held() == total - MAX_PARALLEL && idle()
         })
         .await;
@@ -466,7 +466,7 @@ mod tests {
         assert_eq!(hub.agents_with_work().unwrap().len(), total - MAX_PARALLEL);
 
         free.store(50, Ordering::SeqCst);
-        wait_for("lượt bị giữ được chạy", || {
+        wait_for("paused turns to run", || {
             runs(dir.path()).len() == total && idle() && hub.agent_runs.lock().unwrap().is_empty()
         })
         .await;
@@ -475,7 +475,7 @@ mod tests {
         assert_ran_once_each(dir.path(), &codes);
         assert!(hub.agents_with_work().unwrap().is_empty());
         for code in &codes {
-            assert_eq!(lines(&hub, code, "chưa chạy được"), 0);
+            assert_eq!(lines(&hub, code, "could not run"), 0);
             assert!(hub.members(code).unwrap().iter().all(|m| m.wake_error.is_none()));
         }
         ct.cancel();
@@ -484,7 +484,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn reads_physical_memory_on_windows() {
-        let m = read_memory().expect("đọc được RAM");
+        let m = read_memory().expect("expected memory statistics");
         assert!(m.total > 0 && m.available <= m.total, "{m:?}");
     }
 }

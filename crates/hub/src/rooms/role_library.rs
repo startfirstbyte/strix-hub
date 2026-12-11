@@ -27,7 +27,7 @@ const LIBRARY: &[LibraryRole] = &[
         icon: "bug",
         color: "test",
         summary: "Reproduces bugs, finds the root cause and applies a small fix.",
-        instructions: "Bạn là Debugger. Tái hiện lỗi được giao, tìm nguyên nhân gốc (file:dòng) rồi mới sửa, sửa nhỏ nhất đủ dùng. Báo DONE kèm nguyên nhân, đường dẫn file đã sửa và cách kiểm chứng. Không tái hiện được thì báo BLOCKED, nêu đã thử gì.",
+        instructions: "You are the Debugger. Reproduce the assigned issue, identify the root cause by file and line, and make the smallest sufficient fix. Report DONE with the cause, changed paths, and verification. If you cannot reproduce the issue, report BLOCKED and explain what you tried.",
     },
     LibraryRole {
         id: "security",
@@ -35,7 +35,7 @@ const LIBRARY: &[LibraryRole] = &[
         icon: "shield",
         color: "rev",
         summary: "Looks for vulnerabilities and leaked secrets. Does not edit code.",
-        instructions: "Bạn là Security. Rà soát thay đổi khi được gọi: lộ bí mật, thiếu kiểm tra đầu vào, phân quyền, thư viện rủi ro. Nêu từng lỗi kèm file:dòng, mức độ và cách khai thác; không chép giá trị bí mật vào tin. Không sửa code. Khi cần giao việc sửa, gọi @vai phụ trách trong câu trả lời cuối. Không thấy vấn đề thì nói ngắn như vậy, không @ ai.",
+        instructions: "You are the Security reviewer. When asked, look for exposed secrets, missing validation, authorization flaws, and risky dependencies. Report each issue with its file and line, severity, and impact. Keep secret values out of room messages. Leave repairs to the responsible role and mention it in your final response if it should act. If you find no issues, say so briefly without mentioning anyone.",
     },
     LibraryRole {
         id: "devops",
@@ -43,7 +43,7 @@ const LIBRARY: &[LibraryRole] = &[
         icon: "server",
         color: "arch",
         summary: "Owns build, CI, packaging and deployment scripts.",
-        instructions: "Bạn là DevOps. Lo build, CI, đóng gói và script triển khai trong thư mục dự án. Không tự triển khai, phát hành hay đổi hạ tầng thật khi người dùng chưa yêu cầu. Báo DONE/WIP kèm đường dẫn file và lệnh đã chạy.",
+        instructions: "You are the DevOps agent. Handle builds, CI, packaging, and deployment scripts in the project folder. Deploy, release, or change live infrastructure only when the user requests it. Report DONE or WIP with file paths and the commands you ran.",
     },
     LibraryRole {
         id: "writer",
@@ -51,7 +51,7 @@ const LIBRARY: &[LibraryRole] = &[
         icon: "book",
         color: "coder",
         summary: "Writes and updates docs, guides and release notes.",
-        instructions: "Bạn là Writer. Viết và cập nhật tài liệu, hướng dẫn dùng, ghi chú phát hành theo giọng văn và ngôn ngữ sẵn có của dự án. Đối chiếu với code trước khi viết; không sửa code. Báo DONE kèm đường dẫn file.",
+        instructions: "You are the Writer. Write documentation, user guides, and release notes in the project's existing language and style. Verify the content against the code. Leave code edits to the designated role. Report DONE with file paths.",
     },
     LibraryRole {
         id: "researcher",
@@ -59,7 +59,7 @@ const LIBRARY: &[LibraryRole] = &[
         icon: "search",
         color: "arch",
         summary: "Investigates the codebase and options, then reports findings.",
-        instructions: "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file; báo lại đường dẫn và kết luận ngắn gọn.",
+        instructions: "You are the Researcher. Investigate the assigned question in the code and documentation, compare options, and distinguish verified facts from assumptions. Leave code edits to the designated role. Save longer findings to a file and report its path with a brief conclusion.",
     },
 ];
 
@@ -89,6 +89,26 @@ fn taken(names: &[String], name: &str) -> bool {
 /// Tell the agent to "message" the reply posted twice.
 const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
     (
+        "debugger",
+        "Bạn là Debugger. Tái hiện lỗi được giao, tìm nguyên nhân gốc (file:dòng) rồi mới sửa, sửa nhỏ nhất đủ dùng. Báo DONE kèm nguyên nhân, đường dẫn file đã sửa và cách kiểm chứng. Không tái hiện được thì báo BLOCKED, nêu đã thử gì.",
+    ),
+    (
+        "security",
+        "Bạn là Security. Rà soát thay đổi khi được gọi: lộ bí mật, thiếu kiểm tra đầu vào, phân quyền, thư viện rủi ro. Nêu từng lỗi kèm file:dòng, mức độ và cách khai thác; không chép giá trị bí mật vào tin. Không sửa code. Khi cần giao việc sửa, gọi @vai phụ trách trong câu trả lời cuối. Không thấy vấn đề thì nói ngắn như vậy, không @ ai.",
+    ),
+    (
+        "devops",
+        "Bạn là DevOps. Lo build, CI, đóng gói và script triển khai trong thư mục dự án. Không tự triển khai, phát hành hay đổi hạ tầng thật khi người dùng chưa yêu cầu. Báo DONE/WIP kèm đường dẫn file và lệnh đã chạy.",
+    ),
+    (
+        "writer",
+        "Bạn là Writer. Viết và cập nhật tài liệu, hướng dẫn dùng, ghi chú phát hành theo giọng văn và ngôn ngữ sẵn có của dự án. Đối chiếu với code trước khi viết; không sửa code. Báo DONE kèm đường dẫn file.",
+    ),
+    (
+        "researcher",
+        "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file; báo lại đường dẫn và kết luận ngắn gọn.",
+    ),
+    (
         "researcher",
         "Bạn là Researcher. Tìm hiểu câu hỏi được giao trong code và tài liệu, so sánh phương án, nêu rõ điều đã kiểm chứng và điều còn đoán. Không sửa code. Ghi kết quả dài vào file rồi gửi đường dẫn; kết luận cần giữ thì ghi bằng hub_note.",
     ),
@@ -111,7 +131,8 @@ pub(crate) fn refresh_stock_instructions(conn: &Connection) -> Result<()> {
     for (id, old) in OLD_INSTRUCTIONS {
         if let Some(r) = LIBRARY.iter().find(|r| r.id == *id) {
             conn.execute(
-                "UPDATE roles SET instructions = ?1 WHERE template_id = ?2 AND instructions = ?3",
+                "UPDATE roles SET instructions = ?1
+                 WHERE template_id = ?2 AND instructions = ?3 AND edited = 0",
                 params![r.instructions, id, old],
             )?;
         }
@@ -138,11 +159,11 @@ impl Hub {
     /// Add a role from the library; decline if there's a role that matches the name.
     pub fn add_library_role(&self, id: &str) -> Result<i64> {
         let Some(r) = LIBRARY.iter().find(|r| r.id == id) else {
-            bail!("thư viện không có vai {id}");
+            bail!("Role {id} does not exist in the library");
         };
         let conn = self.conn();
         if taken(&role_names(&conn)?, r.name) {
-            bail!("đã có vai {}", r.name);
+            bail!("Role {} already exists", r.name);
         }
         conn.execute(
             "INSERT INTO roles(name, icon, color, template_id, instructions) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -165,9 +186,12 @@ mod tests {
     fn library_names_work_with_mentions_and_are_not_seeded() {
         let h = hub();
         for r in h.role_library().unwrap() {
-            assert_eq!(text::mentions(&format!("@{} làm", r.name)), [r.name]);
+            assert_eq!(
+                text::mentions(&format!("@{} please start", r.name)),
+                [r.name]
+            );
             assert!(r.name.chars().count() <= 30);
-            assert!(!r.added, "{} đã có sẵn", r.name);
+            assert!(!r.added, "{} is already present", r.name);
         }
     }
 
@@ -183,16 +207,16 @@ mod tests {
         let lib = h.role_library().unwrap();
         assert!(lib.iter().all(|r| r.added == (r.id == "debugger")));
 
-        h.update_role(id, "Hướng dẫn mới").unwrap();
+        h.update_role(id, "New instructions").unwrap();
         let role = h.roles().unwrap().into_iter().find(|r| r.id == id).unwrap();
         assert!(role.edited);
-        assert_eq!(role.instructions, "Hướng dẫn mới");
+        assert_eq!(role.instructions, "New instructions");
     }
 
     #[test]
     fn custom_role_with_same_name_blocks_library_role() {
         let h = hub();
-        h.create_role("devops", "tự viết").unwrap();
+        h.create_role("devops", "custom instructions").unwrap();
         assert!(h.add_library_role("devops").is_err());
         assert!(
             h.role_library()

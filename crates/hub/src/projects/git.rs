@@ -168,14 +168,14 @@ pub fn parse_pr(v: &Value) -> PrState {
 pub fn pr_change(old: Option<&PrState>, new: &PrState) -> Option<String> {
     let n = new.number;
     let Some(old) = old else {
-        return Some(format!("Đã gắn PR #{n} \"{}\".", new.title));
+        return Some(format!("Tracking PR #{n} \"{}\".", new.title));
     };
     if old.state != new.state {
         match new.state.as_str() {
-            "merged" => return Some(format!("PR #{n} đã merge.")),
-            "closed" => return Some(format!("PR #{n} đã đóng.")),
+            "merged" => return Some(format!("PR #{n} was merged.")),
+            "closed" => return Some(format!("PR #{n} was closed.")),
             "open" if old.state == "draft" => {
-                return Some(format!("PR #{n} chuyển từ draft sang chờ review."));
+                return Some(format!("PR #{n} is ready for review."));
             }
             _ => {}
         }
@@ -183,22 +183,22 @@ pub fn pr_change(old: Option<&PrState>, new: &PrState) -> Option<String> {
     let mut parts = vec![];
     if old.checks != new.checks {
         match new.checks.as_str() {
-            "fail" => parts.push(format!("CI lỗi ({})", new.failing)),
+            "fail" => parts.push(format!("CI failed ({})", new.failing)),
             "pass" if old.checks != "none" => parts.push("CI qua".to_string()),
             _ => {}
         }
     } else if new.checks == "fail" && old.failing != new.failing {
-        parts.push(format!("CI lỗi ({})", new.failing));
+        parts.push(format!("CI failed ({})", new.failing));
     }
     if old.review != new.review {
         match new.review.as_str() {
-            "approved" => parts.push("được duyệt".to_string()),
-            "changes_requested" => parts.push("bị yêu cầu sửa".to_string()),
+            "approved" => parts.push("approved".to_string()),
+            "changes_requested" => parts.push("changes requested".to_string()),
             _ => {}
         }
     }
     if new.conflict && !old.conflict {
-        parts.push("có conflict với nhánh đích".to_string());
+        parts.push("conflicts with the base branch".to_string());
     }
     if parts.is_empty() {
         None
@@ -237,12 +237,12 @@ pub async fn run(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
         .await
         .map_err(|_| {
             anyhow::anyhow!(
-                "{} quá {} giây",
+                "{} timed out after {} seconds",
                 program.display(),
                 COMMAND_TIMEOUT.as_secs()
             )
         })?
-        .with_context(|| format!("không chạy được {}", program.display()))?;
+        .with_context(|| format!("Could not run {}", program.display()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         bail!("{} {}: {}", program.display(), args.join(" "), err.trim());
@@ -282,7 +282,7 @@ pub async fn prs_for_branch(
         dir,
     )
     .await?;
-    let v: Value = serde_json::from_str(&out).context("đọc kết quả gh pr list")?;
+    let v: Value = serde_json::from_str(&out).context("Could not parse gh pr list output")?;
     Ok(v.as_array().into_iter().flatten().map(parse_pr).collect())
 }
 
@@ -295,7 +295,7 @@ pub async fn pr(gh: &Path, dir: &Path, repo: &str, number: i64) -> Result<PrStat
         dir,
     )
     .await?;
-    let v: Value = serde_json::from_str(&out).context("đọc kết quả gh pr view")?;
+    let v: Value = serde_json::from_str(&out).context("Could not parse gh pr view output")?;
     Ok(parse_pr(&v))
 }
 
@@ -370,7 +370,7 @@ mod tests {
         fail.failing = "test_refund".into();
         assert_eq!(
             pr_change(Some(&base), &fail).unwrap(),
-            "PR #12: CI lỗi (test_refund)."
+            "PR #12: CI failed (test_refund)."
         );
         let mut pass = base.clone();
         pass.checks = "pass".into();
@@ -381,13 +381,20 @@ mod tests {
         assert_eq!(pr_change(Some(&base), &pending_more), None);
         let mut merged = base.clone();
         merged.state = "merged".into();
-        assert_eq!(pr_change(Some(&base), &merged).unwrap(), "PR #12 đã merge.");
+        assert_eq!(
+            pr_change(Some(&base), &merged).unwrap(),
+            "PR #12 was merged."
+        );
         let mut approved = pass.clone();
         approved.review = "approved".into();
         assert_eq!(
             pr_change(Some(&pass), &approved).unwrap(),
-            "PR #12: được duyệt."
+            "PR #12: approved."
         );
-        assert!(pr_change(None, &base).unwrap().starts_with("Đã gắn PR #12"));
+        assert!(
+            pr_change(None, &base)
+                .unwrap()
+                .starts_with("Tracking PR #12")
+        );
     }
 }

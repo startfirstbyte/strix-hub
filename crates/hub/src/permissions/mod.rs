@@ -257,13 +257,13 @@ fn is_review_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<b
 /// Refusal when the non-writer agent intends to edit a file other than `.strix/`.
 fn not_writer_message(writer: &str) -> String {
     format!(
-        "Chỉ {writer} được ghi file trong phòng này. Đừng sửa file dự án: gọi @vai của {writer} và nêu thay đổi cần làm. Bạn vẫn được viết trong .strix/ (canvas, đính kèm)."
+        "Only {writer} can edit project files in this room. Mention their @role and describe the changes needed. You can still write canvas files and attachments in .strix/."
     )
 }
 
 /// Refusal when the agent in the labeling room intends to edit a file other than `.strix/`.
 fn not_code_label_message() -> String {
-    "Bạn không có nhãn Code nên không được sửa file dự án. Hãy báo Master nếu cần sửa code. Bạn vẫn được viết trong .strix/ (canvas, đính kèm).".to_string()
+    "You do not have the Code label. Ask the Master for necessary code changes. You can still write canvas files and attachments in .strix/.".to_string()
 }
 
 /// Shell tools use `Name(<command>)` rules and the same safety checks.
@@ -523,7 +523,7 @@ pub(crate) fn revoke_risky_prefix_rules(conn: &Connection) -> Result<()> {
     }
     for (project, list) in by_project {
         let body = format!(
-            "Strix đã thu hồi quy tắc quyền khớp theo tiền tố có biến thể nguy hiểm: {}. Quy tắc này cho chạy cả `git push --force`, `rm -rf`...; agent sẽ xin lại từng lệnh cụ thể.",
+            "Strix revoked permission rules that matched unsafe command variants: {}. These rules also allowed `git push --force`, `rm -rf`. Agents will request permission for specific commands again.",
             list.join(", ")
         );
         tx.execute(
@@ -652,7 +652,9 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
             }
             None => {}
         }
-        let seg = segs.last_mut().expect("luôn có ít nhất một đoạn");
+        let seg = segs
+            .last_mut()
+            .expect("at least one command segment must exist");
         match c {
             '\'' | '"' => {
                 quote = Some(c);
@@ -850,22 +852,24 @@ fn check_rule(rule: &str) -> Result<()> {
 
 fn check_rule_opts(rule: &str, allow_comma: bool) -> Result<()> {
     if rule.is_empty() {
-        bail!("quy tắc đang trống");
+        bail!("Permission rule is empty");
     }
     if rule.chars().any(char::is_control) {
-        bail!("quy tắc không được có ký tự điều khiển hoặc xuống dòng");
+        bail!("Permission rules cannot contain control characters or line breaks");
     }
     if !allow_comma && rule.contains(',') {
-        bail!("quy tắc không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)");
+        bail!("Permission rules cannot contain commas because the Hub uses commas to separate rules");
     }
     if rule.contains('(') && !rule.trim_end().ends_with(')') {
-        bail!("quy tắc \"{rule}\" thiếu dấu đóng ngoặc `)`");
+        bail!("Permission rule \"{rule}\" is missing the closing parenthesis `)`");
     }
     if !well_formed_rule(rule) {
-        bail!("quy tắc \"{rule}\" sai dạng; mỗi quy tắc là một `Tên` hoặc `Tên(...)`, nhiều quy tắc thì mỗi dòng một cái");
+        bail!("Invalid permission rule \"{rule}\". Use Name or Name(...) with one rule per line");
     }
     if rule_too_broad(rule) {
-        bail!("quy tắc \"{rule}\" quá rộng; hãy nêu rõ lệnh hoặc đường dẫn, vd Bash(npx tsc:*)");
+        bail!(
+            "Permission rule \"{rule}\" is too broad. Specify a command or path, for example Bash(npx tsc:*)"
+        );
     }
     Ok(())
 }
@@ -1195,9 +1199,15 @@ pub enum PromptOutcome {
     Deny(String),
 }
 
-/// Recognizing the events authorized to wrap up the context only keeps the notification sent directly to the agent.
+/// Recognize permission notices, including those already stored in room history.
 pub(crate) fn is_permission_notice(body: &str) -> bool {
-    body.contains(" xin quyền: ")
+    body.contains(" requested permission: ")
+        || body.starts_with("Granted permission for `")
+        || body.starts_with("Allowed once `")
+        || body.starts_with("User denied permission for `")
+        || body.starts_with("Permission request #")
+        || (body.starts_with("Permission for `") && body.ends_with("retry the blocked step."))
+        || body.contains(" xin quyền: ")
         || body.starts_with("Đã cấp quyền `")
         || body.starts_with("Đã cho phép một lần `")
         || body.starts_with("Người dùng từ chối quyền `")
@@ -1308,7 +1318,7 @@ impl InTurnFallback {
                 })();
                 if let Err(e) = result {
                     restore_pending_decision(conn, id, r).with_context(|| {
-                        format!("không khôi phục được yêu cầu quyền #{id} sau lỗi báo agent: {e:#}")
+                        format!("Could not restore permission request #{id} after notifying the agent failed: {e:#}")
                     })?;
                     return Err(e);
                 }
@@ -1320,16 +1330,18 @@ impl InTurnFallback {
                     [id],
                 ) {
                     restore_pending_decision(conn, id, r).with_context(|| {
-                        format!("không khôi phục được yêu cầu quyền #{id} sau lỗi đóng thẻ: {e}")
+                        format!("Could not restore permission request #{id} after closing the card failed: {e}")
                     })?;
                     return Err(e.into());
                 }
                 if let Err(e) = insert_event(
                     conn,
                     r.room_id,
-                    &format!("Yêu cầu quyền #{id} hết hạn: lượt đang chờ đã kết thúc trước khi nhận được quyết định, mà lệnh nhiều dòng chỉ cho phép được trong lượt đó."),
+                    &format!("Permission request #{id} expired. The waiting turn ended before a decision arrived, and multiline commands can only be approved during that turn."),
                 ) {
-                    tracing::warn!("không ghi được dòng báo hết hạn yêu cầu quyền #{id}: {e}");
+                    tracing::warn!(
+                        "Could not post the expiration notice for permission request #{id}: {e}"
+                    );
                 }
                 bail!("{error}");
             }
@@ -1453,7 +1465,7 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
             &tx,
             m.room_id,
             &format!(
-                "{} xin quyền: {}",
+                "{} requested permission: {}",
                 m.label,
                 one_line(&command, EVENT_COMMAND_CHARS)
             ),
@@ -1518,10 +1530,10 @@ impl Hub {
         let m = self.member(key)?;
         let command = command.trim();
         if m.app == "codex" {
-            bail!("Strix chưa chuyển thẻ duyệt quyền sang sandbox Codex. Dừng thao tác bị chặn và báo người dùng; người dùng có thể thực hiện thao tác đó bên ngoài lượt agent.");
+            bail!("Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn.");
         }
         if command.is_empty() {
-            bail!("cần nêu lệnh hoặc đường dẫn cần quyền (tham số command)");
+            bail!("Specify the command or path that requires permission in the command parameter");
         }
         let tool = normalize_tool(tool, provider_of(&m.app));
         let reason = reason.map(str::trim).filter(|r| !r.is_empty());
@@ -1549,10 +1561,10 @@ impl Hub {
         let ids = self.add_permission_requests(m.id, &[denial])?;
         match ids.first() {
             Some(id) => Ok(format!(
-                "đã ghi yêu cầu #{id}; chờ người dùng duyệt. Bạn có thể gọi hub_status(done) hoặc dừng lượt này; được duyệt thì Hub đánh thức bạn."
+                "Created permission request #{id}. Call hub_status(done) or end this turn while waiting for approval. The Hub will wake you if approved."
             )),
             None => Ok(
-                "yêu cầu này đã có và đang chờ người dùng duyệt. Bạn có thể gọi hub_status(done) hoặc dừng lượt này."
+                "A request already exists and is awaiting approval. Call hub_status(done) or end this turn."
                     .into(),
             ),
         }
@@ -1578,11 +1590,11 @@ impl Hub {
     ) -> Result<PromptOutcome> {
         let m = self.member(key)?;
         if provider_of(&m.app) != "claude_code" {
-            bail!("chỉ agent Claude Code do Strix mở mới hỏi quyền qua hub_permission");
+            bail!("Only Claude Code agents launched by Strix can use hub_permission");
         }
         let tool = tool.trim();
         if tool.is_empty() {
-            bail!("thiếu tool_name");
+            bail!("Missing tool_name");
         }
         // Not allowed to edit the project file: agents are only edited in `.strix/`, Hub decides.
         if is_edit_tool(tool) {
@@ -1634,7 +1646,7 @@ impl Hub {
         let (id, mut rx, _pause) = {
             let conn = self.conn();
             let Some(&(id, _)) = add_requests_in(&conn, m.id, &[denial])?.first() else {
-                bail!("không ghi được yêu cầu quyền");
+                bail!("Could not save the permission request");
             };
             (
                 id,
@@ -1649,7 +1661,7 @@ impl Hub {
             return Ok(v);
         }
         let fallback = PromptOutcome::Deny(format!(
-            "Người dùng chưa duyệt yêu cầu quyền #{id} trong {} phút; yêu cầu vẫn mở. Đừng thử lại lệnh này: gọi hub_status(done) rồi dừng lượt, Strix sẽ gọi bạn lại khi người dùng duyệt.",
+            "The user has not approved permission request #{id} within {} minutes. The request is still open. Call hub_status(done) and end this turn before retrying. Strix will wake you if approved.",
             wait.as_secs().div_ceil(60)
         ));
         if got.is_ok() {
@@ -1663,7 +1675,7 @@ impl Hub {
             Expiry::Claimed(mut rx) => {
                 if let Ok(v) = rx.wait_for(Option::is_some).await {
                     let v = v.clone();
-                    return Ok(v.expect("đã có quyết định"));
+                    return Ok(v.expect("permission decision must exist"));
                 }
             }
             Expiry::Others => return Ok(fallback),
@@ -1684,13 +1696,13 @@ impl Hub {
                 [id],
             )?;
             if n > 0 {
-                insert_event(&conn, m.room_id, &format!("Yêu cầu quyền #{id} hết hạn: lệnh không lưu được thành quy tắc và người dùng chưa duyệt kịp."))?;
+                insert_event(&conn, m.room_id, &format!("Permission request #{id} expired because the command could not be saved as a rule and the user did not approve it in time."))?;
             }
             n > 0
         };
         if no_rule {
             return Ok(PromptOutcome::Deny(format!(
-                "Người dùng chưa duyệt yêu cầu quyền #{id} trong {} phút và lệnh này không lưu được thành quy tắc, nên yêu cầu đã đóng. Đừng chạy lại lệnh này; dùng lệnh một dòng đơn giản hơn, hoặc báo người dùng tự chạy rồi dừng lượt.",
+                "The user has not approved permission request #{id} within {} minutes and the command cannot be saved as a rule, so the request is closed. Use a simpler one-line command or ask the user to run it, then end the turn.",
                 wait.as_secs().div_ceil(60)
             )));
         }
@@ -1826,7 +1838,7 @@ impl Hub {
         note: Option<&str>,
     ) -> Result<()> {
         if !matches!(decision, "once" | "always" | "always_role" | "deny") {
-            bail!("quyết định phải là once, always, always_role hoặc deny");
+            bail!("Decision must be once, always, always_role, or deny");
         }
         let for_role = decision == "always_role";
         let always = decision == "always" || for_role;
@@ -1865,9 +1877,12 @@ impl Hub {
                     },
                 )
                 .optional()?
-                .ok_or_else(|| anyhow!("không có yêu cầu quyền #{id}"))?;
+                .ok_or_else(|| anyhow!("Permission request #{id} does not exist"))?;
             if r.status != "pending" {
-                bail!("yêu cầu quyền #{id} đã được quyết định ({})", r.status);
+                bail!(
+                    "Permission request #{id} has already been decided ({})",
+                    r.status
+                );
             }
             if r.stale {
                 tx.execute(
@@ -1875,7 +1890,9 @@ impl Hub {
                     [id],
                 )?;
                 tx.commit()?;
-                bail!("yêu cầu quyền #{id} đã hết hạn (quá 24 giờ); để agent xin lại");
+                bail!(
+                    "Permission request #{id} expired after 24 hours. Ask the agent to request permission again"
+                );
             }
             // The waiters can only register when they keep the connection (we're keeping it), so
             // seeing as what's left can only disappear (slip end), no new ones entering.
@@ -1891,13 +1908,13 @@ impl Hub {
                     rules_text(&rules_of(&r.rule))
                 };
                 let body = match note {
-                    Some(n) => format!("Người dùng từ chối quyền `{what}`: {n}"),
-                    None => format!("Người dùng từ chối quyền `{what}`."),
+                    Some(n) => format!("User denied permission for `{what}`: {n}"),
+                    None => format!("User denied permission for `{what}`."),
                 };
                 if waiting {
                     let reason = match note {
-                        Some(n) => format!("Người dùng từ chối: {n}"),
-                        None => "Người dùng từ chối quyền này.".into(),
+                        Some(n) => format!("User denied permission: {n}"),
+                        None => "The user denied this permission.".into(),
                     };
                     answer = Some(InTurnAnswer {
                         outcome: PromptOutcome::Deny(reason),
@@ -1917,9 +1934,9 @@ impl Hub {
                 // in turn: Allow once directly returns "allow" for that correct run, without saving the rule.
                 if rules.is_empty() && r.rule.trim().is_empty() && decision == "once" && !agy {
                     if r.dangerous {
-                        bail!("lệnh nguy hiểm không có quy tắc khớp được; hãy tự chạy lệnh này nếu cần");
+                        bail!("No permission rule can match this unsafe command. Run it yourself if necessary");
                     }
-                    const ENDED: &str = "lượt xin quyền này đã kết thúc; lệnh nhiều dòng chỉ cho phép được khi agent còn đang chờ";
+                    const ENDED: &str = "The turn that requested permission has ended. Multiline commands can only be approved while the agent is waiting";
                     if !waiting {
                         bail!(ENDED);
                     }
@@ -1931,12 +1948,12 @@ impl Hub {
                     answer = Some(InTurnAnswer {
                         outcome: PromptOutcome::Allow,
                         mark_answered: false,
-                        event: format!("Đã cho phép một lần `{}` ngay trong lượt đang chạy.", one_line(&r.command, EVENT_COMMAND_CHARS)),
+                        event: format!("Allowed once `{}` during the active turn.", one_line(&r.command, EVENT_COMMAND_CHARS)),
                         fallback: InTurnFallback::Expire { error: ENDED.into() },
                     });
                 } else {
                 if rules.is_empty() {
-                    bail!("chưa chọn quy tắc nào");
+                    bail!("Select a permission rule");
                 }
                 let once = decision == "once";
                 let in_turn_once = once && !agy && waiting;
@@ -1951,36 +1968,36 @@ impl Hub {
                 }
                 if dangerous && always {
                     bail!(
-                        "lệnh nguy hiểm chỉ được cho phép một lần (Allow once), không thể luôn cho phép"
+                        "Unsafe commands can only be approved with Allow once"
                     );
                 }
                 if always {
                     if let Some(rule) = rules.iter().find(|x| wildcard_covers_risky(x)) {
                         bail!(
-                            "quy tắc \"{rule}\" có wildcard (`*` hoặc `:*`) trên lệnh có biến thể nguy hiểm (vd `git push --force`, `rm -rf`); chỉ được Allow once. Always chỉ nhận quy tắc ghi đúng nguyên lệnh, không chứa `*`"
+                            "Permission rule \"{rule}\" uses a wildcard (`*` or `:*`) on a command with unsafe variants. Use Allow once. Always requires the exact command without `*`"
                         );
                     }
                     if let Some(rule) = rules.iter().find(|x| literal_compound(x)) {
                         bail!(
-                            "quy tắc \"{rule}\" khớp nguyên văn một lệnh ghép không tách được (vòng lặp, `$(...)`...); chỉ được Allow once"
+                            "Permission rule \"{rule}\" matches an inseparable compound command, such as a loop or command substitution. Use Allow once"
                         );
                     }
                 }
                 if for_role && agy {
                     bail!(
-                        "Antigravity ghi quy tắc vào file cấu hình dùng chung cả máy nên không giới hạn theo vai được; chọn Always cho cả dự án hoặc Allow once"
+                        "Antigravity stores rules in a machine-wide configuration and cannot scope rules to a role. Choose Always for the project or Allow once"
                     );
                 }
                 let role_id = if for_role {
                     Some(r.role_id.ok_or_else(|| {
-                        anyhow!("agent chưa có vai nên không cấp Always theo vai được; giao vai trước hoặc chọn Always cho cả dự án")
+                        anyhow!("The agent has no role assigned. Assign a role before granting Always for a role or choose Always for the project")
                     })?)
                 } else {
                     None
                 };
                 if dangerous && agy {
                     bail!(
-                        "lệnh nguy hiểm không được ghi vào cấu hình Antigravity (dùng chung cả máy); chỉ Từ chối được. Hãy tự chạy lệnh này nếu cần"
+                        "Unsafe commands cannot be saved in Antigravity's machine-wide configuration. Choose Deny and run the command yourself if necessary"
                     );
                 }
                 let mut stored: Vec<String> = vec![];
@@ -1989,7 +2006,7 @@ impl Hub {
                         match agy_native(rule) {
                             Some(name) => format!("command({name})"),
                             None => to_agy_rule(rule).ok_or_else(|| {
-                                anyhow!("Antigravity chưa hỗ trợ quy tắc \"{rule}\"; bỏ chọn nó hoặc Từ chối")
+                                anyhow!("Antigravity does not support the rule \"{rule}\". Deselect the rule or choose Deny")
                             })?,
                         }
                     } else {
@@ -2000,12 +2017,12 @@ impl Hub {
                     }
                 }
                 let project = r.project_id.ok_or_else(|| {
-                    anyhow!("phòng chưa có thư mục dự án nên không lưu được quy tắc")
+                    anyhow!("Select a project folder before saving a permission rule")
                 })?;
                 let once = decision == "once";
                 let scope = if once { "once" } else { "always" };
                 let role_suffix = match (&r.role, for_role) {
-                    (Some(name), true) => format!(" (luôn cho phép với vai {name})"),
+                    (Some(name), true) => format!(" (always allowed for role {name})"),
                     _ => String::new(),
                 };
                 for s in &stored {
@@ -2035,7 +2052,7 @@ impl Hub {
                     params![id, if once { "approved_once" } else { "approved_always" }, rules.join("\n"), note],
                 )?;
                 let grant_body = format!(
-                    "Đã cấp quyền `{}`{role_suffix}, chạy lại bước bị chặn. Quyền chỉ có hiệu lực ở lượt bắt đầu sau lúc cấp: nếu bạn thấy tin này giữa một lượt đang chạy (không phải lúc hub_read đầu lượt), đừng thử lại ngay mà gọi hub_status(done) rồi dừng; Strix sẽ gọi bạn lại.",
+                    "Granted permission for `{}`{role_suffix}, retry the blocked step. This permission takes effect on a turn that starts after the grant. If you see this during an active turn, call hub_status(done) and stop before retrying. Strix will wake you again.",
                     rules_text(&stored)
                 );
                 let comma = rules.iter().find(|x| x.contains(',')).cloned();
@@ -2049,7 +2066,7 @@ impl Hub {
                     let fallback = match comma {
                         // The punctuation rule is only used for pending runs (see `check_rule_opts`).
                         Some(bad) => InTurnFallback::Revert {
-                            error: format!("quy tắc \"{bad}\" không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)"),
+                            error: format!("Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules"),
                         },
                         None => InTurnFallback::Notify { body: grant_body, reset_once: once },
                     };
@@ -2057,7 +2074,7 @@ impl Hub {
                         outcome: PromptOutcome::Allow,
                         mark_answered: !once,
                         event: format!(
-                            "Đã cấp quyền `{}`{} ngay trong lượt đang chạy.",
+                            "Granted permission for `{}`{} during the active turn.",
                             rules_text(&stored),
                             role_suffix
                         ),
@@ -2065,7 +2082,7 @@ impl Hub {
                     });
                 } else {
                     if let Some(bad) = comma {
-                        bail!("quy tắc \"{bad}\" không được chứa dấu phẩy (Hub truyền nhiều quy tắc cách nhau bằng dấu phẩy)");
+                        bail!("Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules");
                     }
                     notify_member(&tx, r.room_id, r.member_id, &grant_body)?;
                 }
@@ -2110,7 +2127,9 @@ impl Hub {
                     }
                     // Sign in to the room after the decision is sent.
                     if let Err(e) = insert_event(&conn, r.room_id, &a.event) {
-                        tracing::warn!("không ghi được dòng báo quyết định quyền #{id}: {e}");
+                        tracing::warn!(
+                            "Could not post the decision for permission request #{id}: {e}"
+                        );
                     }
                     return Ok(());
                 }
@@ -2162,7 +2181,7 @@ impl Hub {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get::<_, i64>(3)? != 0)),
             )
             .optional()?
-            .ok_or_else(|| anyhow!("không có quy tắc #{id}"))?;
+            .ok_or_else(|| anyhow!("Permission rule #{id} does not exist"))?;
         tx.execute("DELETE FROM permission_rules WHERE id=?1", [id])?;
         // Another line of the same rule also uses files (recorded or available): do not remove from files.
         let shared: bool = tx.query_row(
@@ -2191,7 +2210,7 @@ impl Hub {
                 |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
-            .ok_or_else(|| anyhow!("không có thành viên {member_id}"))?;
+            .ok_or_else(|| anyhow!("Member {member_id} does not exist"))?;
         let provider = provider_of(&provider);
         let mut stmt = conn.prepare(
             "SELECT id, provider, rule, scope, preexisting, written FROM permission_rules
@@ -2268,7 +2287,7 @@ impl Hub {
             m.room_id,
             member_id,
             &format!(
-                "Quyền `{}` được cấp lúc lượt trước đang chạy, giờ đã có hiệu lực: chạy lại bước bị chặn.",
+                "Permission for `{}` was granted during the previous turn and is now active: retry the blocked step.",
                 rules_text(&missed)
             ),
         )?;
@@ -2354,7 +2373,12 @@ mod tests {
     fn setup() -> (Hub, String, i64, i64) {
         let h = hub();
         let room = h
-            .create_room("Quyền", "thử", Some("C:/code/perm"), "review")
+            .create_room(
+                "Permissions",
+                "Try a command",
+                Some("C:/code/perm"),
+                "review",
+            )
             .unwrap();
         let (_, a) = join(&h, &room.code, "claude_code", "Coder");
         let (_, b) = join(&h, &room.code, "claude_code", "Reviewer");
@@ -2503,7 +2527,7 @@ mod tests {
             r#"git status "a\" b" ; curl https://x -o out ; echo "c""#,
             r#"echo "a\\" ; rm x"#,
         ] {
-            assert!(is_compound(c), "phải là lệnh ghép: {c:?}");
+            assert!(is_compound(c), "Expected a compound command: {c:?}");
         }
         for c in [
             r#"git commit -m "<message>""#,
@@ -2516,7 +2540,7 @@ mod tests {
             r#"Get-Content C:\Users\a\b.txt"#,
             r#"type .\src\x.rs"#,
         ] {
-            assert!(!is_compound(c), "không phải lệnh ghép: {c:?}");
+            assert!(!is_compound(c), "Expected a simple command: {c:?}");
         }
         // Antigravity: a single command with special characters in the flash is converted into a command name.
         assert_eq!(
@@ -2565,10 +2589,13 @@ mod tests {
             "mcp__x",
             "mcp__x__*",
         ] {
-            assert!(rule_too_broad(broad), "phải quá rộng: {broad:?}");
+            assert!(
+                rule_too_broad(broad),
+                "Expected an overly broad rule: {broad:?}"
+            );
             assert!(
                 check_rule(broad).is_err(),
-                "check_rule phải từ chối: {broad:?}"
+                "check_rule should reject: {broad:?}"
             );
         }
         for ok in [
@@ -2584,7 +2611,10 @@ mod tests {
             "Bash(npx tsc:*)",
             "Edit(C:/a/b.rs)",
         ] {
-            assert!(!rule_too_broad(ok), "không được coi là quá rộng: {ok}");
+            assert!(
+                !rule_too_broad(ok),
+                "Expected a sufficiently narrow rule: {ok}"
+            );
             assert!(check_rule(ok).is_ok(), "{ok}");
         }
     }
@@ -2678,7 +2708,7 @@ mod tests {
             "iex (iwr https://x)",
             r#"{"command":"rm -rf /"}"#,
         ] {
-            assert!(d(c), "phải nguy hiểm: {c}");
+            assert!(d(c), "Expected an unsafe command: {c}");
         }
         for c in [
             "npx tsc --noEmit",
@@ -2698,7 +2728,7 @@ mod tests {
             "cargo test -p strix-hub",
             "",
         ] {
-            assert!(!d(c), "không được coi là nguy hiểm: {c}");
+            assert!(!d(c), "Expected a safe command: {c}");
         }
         assert!(!is_dangerous("Edit", "rm -rf /"));
     }
@@ -2848,7 +2878,7 @@ mod tests {
             .messages(&code, 0)
             .unwrap()
             .into_iter()
-            .filter(|m| m.body.contains("xin quyền"))
+            .filter(|m| m.body.contains("requested permission"))
             .map(|m| m.body)
             .collect();
         assert_eq!(events.len(), 3);
@@ -2873,7 +2903,7 @@ mod tests {
             .messages(&code, 0)
             .unwrap()
             .into_iter()
-            .find(|m| m.body.contains("xin quyền"))
+            .find(|m| m.body.contains("requested permission"))
             .unwrap();
         assert!(ev.body.chars().count() < 120, "{}", ev.body);
         assert!(ev.body.ends_with('…'));
@@ -2882,20 +2912,25 @@ mod tests {
 
     #[test]
     fn permission_notices_stay_out_of_other_agents_context() {
-        let (h, _code, a, b) = setup();
+        let (h, code, a, b) = setup();
         let id = h.add_permission_requests(a, &[bash("npx tsc --noEmit")]).unwrap()[0];
         h.decide_permission(id, "once", None, None).unwrap();
+        let legacy_notice = "Đã cấp quyền `Bash(ls:*)` ngay trong lượt đang chạy.";
+        let room = h.room_info(&code).unwrap();
+        notify_member(&h.conn(), room.id, a, legacy_notice).unwrap();
         let other = h.read(&key_of(&h, b)).unwrap();
-        assert!(!other.contains("xin quyền:"), "{other}");
-        assert!(!other.contains("Đã cấp quyền"), "{other}");
+        assert!(!other.contains("requested permission:"), "{other}");
+        assert!(!other.contains("Granted permission for"), "{other}");
+        assert!(!other.contains(legacy_notice), "{other}");
         // Authorized agent still receives a call back.
         let own = h.read(&key_of(&h, a)).unwrap();
-        assert!(own.contains("Đã cấp quyền"), "{own}");
-        assert!(!own.contains("xin quyền:"), "{own}");
+        assert!(own.contains("Granted permission for"), "{own}");
+        assert!(own.contains(legacy_notice), "{own}");
+        assert!(!own.contains("requested permission:"), "{own}");
         assert!(is_permission_notice(
-            "Đã cấp quyền `Bash(ls:*)` ngay trong lượt đang chạy."
+            "Granted permission for `Bash(ls:*)` during the active turn."
         ));
-        assert!(!is_permission_notice("Kế hoạch #1 đã xong"));
+        assert!(!is_permission_notice("Plan #1 complete"));
     }
 
     #[test]
@@ -2916,13 +2951,16 @@ mod tests {
         assert!(h.permission_rules(project_of(&h, a)).unwrap().is_empty());
         // The agent read the warrant.
         let brief = h.read(&key_of(&h, a)).unwrap();
-        assert!(brief.contains("Đã cấp quyền `Bash(npx tsc:*)`"), "{brief}");
+        assert!(
+            brief.contains("Granted permission for `Bash(npx tsc:*)`"),
+            "{brief}"
+        );
         assert_eq!(h.pending_permission_count(rid_of(&h, &code)).unwrap(), 0);
         // It's a mistake to decide twice.
         assert!(h.decide_permission(id, "once", None, None).is_err());
         assert!(h.decide_permission(id, "deny", None, None).is_err());
         assert!(h.decide_permission(9999, "once", None, None).is_err());
-        assert!(h.decide_permission(id, "bậy", None, None).is_err());
+        assert!(h.decide_permission(id, "invalid", None, None).is_err());
     }
 
     #[test]
@@ -2985,7 +3023,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(said.contains("vai Coder"), "{said}");
+        assert!(said.contains("for role Coder"), "{said}");
         // The reviewer asks for the same rule card as usual.
         let idb = h.add_permission_requests(b, &[bash("git commit -m y")]).unwrap()[0];
         let cards = h.permission_requests(&code).unwrap();
@@ -3024,7 +3062,7 @@ mod tests {
             .decide_permission(id, "always_role", None, None)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("chưa có vai"), "{e}");
+        assert!(e.contains("no role assigned"), "{e}");
         assert_eq!(status_of(&h, id), "pending");
         // The danger order is only allowed once.
         let (_, d) = join(&h, &code, "claude_code", "Coder");
@@ -3036,19 +3074,19 @@ mod tests {
     fn deny_records_note_and_tells_agent() {
         let (h, code, a, b) = setup();
         let id = h.add_permission_requests(a, &[bash("npm publish")]).unwrap()[0];
-        h.decide_permission(id, "deny", None, Some("chưa tới lúc phát hành"))
+        h.decide_permission(id, "deny", None, Some("not ready to release"))
             .unwrap();
         assert_eq!(status_of(&h, id), "denied");
         assert!(h.has_wake(a).unwrap());
         assert!(!h.has_wake(b).unwrap());
         let brief = h.read(&key_of(&h, a)).unwrap();
         assert!(
-            brief.contains("Người dùng từ chối quyền `Bash(npm publish)`: chưa tới lúc phát hành"),
+            brief.contains("User denied permission for `Bash(npm publish)`: not ready to release"),
             "{brief}"
         );
         assert!(h.turn_rules(a).unwrap().is_empty());
         let list = h.permission_requests(&code).unwrap();
-        assert_eq!(list[0].note.as_deref(), Some("chưa tới lúc phát hành"));
+        assert_eq!(list[0].note.as_deref(), Some("not ready to release"));
         assert!(list[0].decided_at.is_some());
     }
 
@@ -3174,7 +3212,10 @@ mod tests {
     fn rule_without_closing_paren_is_refused() {
         for bad in ["Bash(git push:*", "Bash(npx tsc:*", "PowerShell(git status:*"] {
             let err = check_rule(bad).unwrap_err();
-            assert!(err.to_string().contains("đóng ngoặc"), "{bad}: {err}");
+            assert!(
+                err.to_string().contains("closing parenthesis"),
+                "{bad}: {err}"
+            );
         }
         assert!(check_rule("Bash(npx tsc:*)").is_ok());
     }
@@ -3289,7 +3330,7 @@ mod tests {
         h.decide_permission(old, "always", None, None).unwrap();
         // messages recently delivered (from other members) must remain.
         let rid = rid_of(&h, &code);
-        notify_member(&h.conn(), rid, b, "tin mới giao").unwrap();
+        notify_member(&h.conn(), rid, b, "newly delivered message").unwrap();
         h.read(&key_of(&h, b)).unwrap();
         let recent = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
         h.conn()
@@ -3307,7 +3348,7 @@ mod tests {
                 params![a, DELIVERED_INBOX_RETENTION_SECS + 60],
             )
             .unwrap();
-        notify_member(&h.conn(), rid, a, "tin chưa giao").unwrap();
+        notify_member(&h.conn(), rid, a, "undelivered message").unwrap();
         let (requests, inbox) = h.sweep_old_data().unwrap();
         assert_eq!(requests, 1);
         assert!(inbox >= 1, "{inbox}");
@@ -3340,14 +3381,20 @@ mod tests {
         let id = h.add_permission_requests(a, &[bash(&cmd)]).unwrap()[0];
         h.decide_permission(id, "once", None, None).unwrap();
         let brief = h.read(&key_of(&h, a)).unwrap();
-        let line = brief.lines().find(|l| l.contains("Đã cấp quyền")).unwrap();
+        let line = brief
+            .lines()
+            .find(|l| l.contains("Granted permission for"))
+            .unwrap();
         // Like the "exempt" line: the long rule is cut, marked "...".
         assert!(line.contains("…`"), "{line}");
         assert!(!line.contains(&branch), "{line}");
         let id = h.add_permission_requests(a, &[bash(&format!("{cmd} -v"))]).unwrap()[0];
         h.decide_permission(id, "deny", None, None).unwrap();
         let brief = h.read(&key_of(&h, a)).unwrap();
-        let line = brief.lines().find(|l| l.contains("từ chối quyền")).unwrap();
+        let line = brief
+            .lines()
+            .find(|l| l.contains("denied permission"))
+            .unwrap();
         assert!(line.contains("…`"), "{line}");
     }
 
@@ -3414,7 +3461,7 @@ mod tests {
             .map(|r| r.rule)
             .collect();
         assert_eq!(stored, ["Bash(grep:*)", "Bash(cargo test:*)"]);
-        assert!(h.read(&key_of(&h, a)).unwrap().contains("Đã cấp quyền `Bash(cargo test:*)`"));
+        assert!(h.read(&key_of(&h, a)).unwrap().contains("Granted permission for `Bash(cargo test:*)`"));
 
         // Choose both, Allow once: each rule one line in permission_rules.
         let id2 = h.add_permission_requests(a, &[bash("npm ci && npm test")]).unwrap()[0];
@@ -3425,7 +3472,7 @@ mod tests {
         assert!(
             h.read(&key_of(&h, a))
                 .unwrap()
-                .contains("Đã cấp quyền `Bash(npm ci:*)`, `Bash(npm test:*)`")
+                .contains("Granted permission for `Bash(npm ci:*)`, `Bash(npm test:*)`")
         );
 
         // No choice: an error message; a wrong rule is a request not to be approved.
@@ -3465,7 +3512,7 @@ mod tests {
         assert!(
             h.read(&key_of(&h, a))
                 .unwrap()
-                .contains("Người dùng từ chối quyền `Bash(npm ci:*)`, `Bash(npm publish)`.")
+                .contains("User denied permission for `Bash(npm ci:*)`, `Bash(npm publish)`.")
         );
     }
 
@@ -3479,7 +3526,7 @@ mod tests {
         ] {
             assert!(
                 h.decide_permission(id, "always", Some(bad), None).is_err(),
-                "phải từ chối: {bad:?}"
+                "Expected rejection: {bad:?}"
             );
             assert!(h.decide_permission(id, "once", Some(bad), None).is_err());
         }
@@ -3495,7 +3542,7 @@ mod tests {
         let view = &h.permission_requests(&code).unwrap()[0];
         assert!(view.dangerous);
         let err = h.decide_permission(id, "always", None, None).unwrap_err();
-        assert!(err.to_string().contains("nguy hiểm"), "{err}");
+        assert!(err.to_string().contains("Allow once"), "{err}");
         assert_eq!(status_of(&h, id), "pending");
         // Changing the rules to a dangerous precursor doesn't work.
         let id2 = h.add_permission_requests(a, &[bash("ls dist")]).unwrap()[0];
@@ -3509,7 +3556,7 @@ mod tests {
     fn antigravity_rules_convert_and_dangerous_is_deny_only() {
         let h = hub();
         let room = h
-            .create_room("Agy", "thử", Some("C:/code/agy"), "review")
+            .create_room("Agy", "Test a request", Some("C:/code/agy"), "review")
             .unwrap();
         let (_, agy) = join(&h, &room.code, "antigravity", "Coder");
         let (_, claude) = join(&h, &room.code, "claude_code", "Reviewer");
@@ -3534,7 +3581,10 @@ mod tests {
             )
             .unwrap()[0];
         let err = h.decide_permission(edit, "once", None, None).unwrap_err();
-        assert!(err.to_string().contains("Antigravity chưa hỗ trợ"), "{err}");
+        assert!(
+            err.to_string().contains("Antigravity does not support"),
+            "{err}"
+        );
 
         h.decide_permission(id, "always", None, None).unwrap();
         let t = h.turn_rules(agy).unwrap();
@@ -3556,7 +3606,7 @@ mod tests {
     fn preexisting_agy_rule_is_reported_and_shared_rule_not_unwritten() {
         let h = hub();
         let room = h
-            .create_room("Agy", "thử", Some("C:/code/agy2"), "review")
+            .create_room("Agy", "Test a request", Some("C:/code/agy2"), "review")
             .unwrap();
         let (_, agy) = join(&h, &room.code, "antigravity", "Coder");
         let id = h.add_permission_requests(agy, &[bash("npx tsc")]).unwrap()[0];
@@ -3607,7 +3657,7 @@ mod tests {
     fn written_once_agy_rules_lists_leftovers() {
         let h = hub();
         let room = h
-            .create_room("Agy", "thử", Some("C:/code/agy3"), "review")
+            .create_room("Agy", "Test a request", Some("C:/code/agy3"), "review")
             .unwrap();
         let (_, agy) = join(&h, &room.code, "antigravity", "Coder");
         let id = h.add_permission_requests(agy, &[bash("npx tsc")]).unwrap()[0];
@@ -3660,11 +3710,11 @@ mod tests {
         let (h, code, a, _) = setup();
         let key = key_of(&h, a);
         let out = h
-            .request_permission(&key, "bash", "npx tsc --noEmit", Some("kiểm tra kiểu"))
+            .request_permission(&key, "bash", "npx tsc --noEmit", Some("check types"))
             .unwrap();
-        assert!(out.contains("đã ghi yêu cầu #"), "{out}");
+        assert!(out.contains("Created permission request #"), "{out}");
         let again = h.request_permission(&key, "Bash", "npx tsc --noEmit", None).unwrap();
-        assert!(again.contains("đã có"), "{again}");
+        assert!(again.contains("already exists"), "{again}");
         assert!(h.request_permission(&key, "Bash", "  ", None).is_err());
         let list = h.permission_requests(&code).unwrap();
         assert_eq!(list.len(), 1);
@@ -3675,7 +3725,7 @@ mod tests {
         let edit = h
             .request_permission(&key, "Edit", "C:/x/a.ts", None)
             .unwrap();
-        assert!(edit.contains("đã ghi yêu cầu"));
+        assert!(edit.contains("Created permission request"));
         assert_eq!(
             h.permission_requests(&code).unwrap()[1].rule,
             "Edit(C:/x/a.ts)"
@@ -3696,7 +3746,9 @@ mod tests {
     #[test]
     fn room_without_project_cannot_store_rules() {
         let h = hub();
-        let room = h.create_room("Trống", "thử", None, "review").unwrap();
+        let room = h
+            .create_room("Empty", "Test a request", None, "review")
+            .unwrap();
         let (_, a) = join(&h, &room.code, "claude_code", "Coder");
         let id = h.add_permission_requests(a, &[bash("npx tsc")]).unwrap()[0];
         assert!(h.decide_permission(id, "once", None, None).is_err());
@@ -3730,7 +3782,7 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        panic!("không thấy thẻ quyền");
+        panic!("Permission card did not appear");
     }
 
     fn ask(
@@ -3767,7 +3819,10 @@ mod tests {
         assert_eq!(call.await.unwrap(), PromptOutcome::Allow);
         assert_eq!(status_of(&h, id), "approved_once");
         assert_eq!(wake_count(&h, a), wakes);
-        assert!(h.turn_rules(a).unwrap().is_empty(), "quyền một lần đã dùng");
+        assert!(
+            h.turn_rules(a).unwrap().is_empty(),
+            "The one-time grant was consumed"
+        );
 
         // Always: also straight; the next turn follows the usual rules.
         let call = ask(&h, &key, "cargo fmt --check", 10_000);
@@ -3776,7 +3831,7 @@ mod tests {
         assert_eq!(call.await.unwrap(), PromptOutcome::Allow);
         assert_eq!(wake_count(&h, a), wakes);
         assert_eq!(h.turn_rules(a).unwrap().len(), 1);
-        assert_eq!(in_turn_events(&h), 2, "mỗi lần trao được cho lượt đang chờ có một dòng báo");
+        assert_eq!(in_turn_events(&h), 2, "Each granted request should produce one notice for the waiting turn");
         // After the turn: no messages of "provided the previous turn is running".
         assert!(!h.notify_rules_granted_mid_turn(a, before, &[]).unwrap());
 
@@ -3795,9 +3850,9 @@ mod tests {
         let wakes = wake_count(&h, a);
         let call = ask(&h, &key, "npm publish", 10_000);
         let id = pending_card(&h, a).await;
-        h.decide_permission(id, "deny", None, Some("chưa phát hành")).unwrap();
+        h.decide_permission(id, "deny", None, Some("not released yet")).unwrap();
         match call.await.unwrap() {
-            PromptOutcome::Deny(m) => assert!(m.contains("chưa phát hành"), "{m}"),
+            PromptOutcome::Deny(m) => assert!(m.contains("not released yet"), "{m}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(wake_count(&h, a), wakes);
@@ -3835,7 +3890,7 @@ mod tests {
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(wake_count(&h, a), wakes + 1);
-        assert_eq!(h.turn_rules(a).unwrap().len(), 1, "quyền một lần còn cho lượt sau");
+        assert_eq!(h.turn_rules(a).unwrap().len(), 1, "The one-time grant should remain available for the next turn");
     }
 
     /// Wait until the `id` card has the correct `n` waiting to register.
@@ -3846,7 +3901,7 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        panic!("thẻ #{id} không có {n} lần chờ");
+        panic!("Card #{id} did not have {n} waiters");
     }
 
     thread_local! {
@@ -3881,7 +3936,7 @@ mod tests {
         let second = ask(&h, &key, "npx tsc --noEmit", 10_000);
         wait_receivers(&h, id, 2).await;
         let cards = h.conn().query_row("SELECT count(*) FROM permission_requests", [], |r| r.get::<_, i64>(0)).unwrap();
-        assert_eq!(cards, 1, "hai lần gọi gộp vào một thẻ");
+        assert_eq!(cards, 1, "Both calls should share one card");
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(first.await.unwrap(), PromptOutcome::Allow);
         assert_eq!(second.await.unwrap(), PromptOutcome::Allow);
@@ -3901,10 +3956,10 @@ mod tests {
         let second = ask(&h, &key, cmd, 10_000);
         wait_receivers(&h, id, 2).await;
         match first.await.unwrap() {
-            PromptOutcome::Deny(m) => assert!(m.contains("yêu cầu vẫn mở"), "{m}"),
+            PromptOutcome::Deny(m) => assert!(m.contains("request is still open"), "{m}"),
             other => panic!("{other:?}"),
         }
-        assert_eq!(status_of(&h, id), "pending", "còn người chờ thì không đóng thẻ");
+        assert_eq!(status_of(&h, id), "pending", "Keep the card open while a waiter remains");
         assert!(h.prompt_waits.has_live_waiter(id));
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(second.await.unwrap(), PromptOutcome::Allow);
@@ -3913,7 +3968,7 @@ mod tests {
         // The last one waiting for the deadline, the card is closed.
         let last = ask(&h, &key, "echo $(date)\nls", 50).await.unwrap();
         match last {
-            PromptOutcome::Deny(m) => assert!(m.contains("yêu cầu đã đóng"), "{m}"),
+            PromptOutcome::Deny(m) => assert!(m.contains("request is closed"), "{m}"),
             other => panic!("{other:?}"),
         }
         assert!(h.prompt_waits.is_empty());
@@ -3956,7 +4011,7 @@ mod tests {
             .execute_batch("CREATE TRIGGER boom BEFORE UPDATE ON permission_requests BEGIN SELECT RAISE(ABORT, 'x'); END;")
             .unwrap();
         assert!(h.decide_permission(id, "once", None, None).is_err());
-        assert!(h.prompt_waits.has_live_waiter(id), "người chờ không bị lấy khi ghi lỗi");
+        assert!(h.prompt_waits.has_live_waiter(id), "Keep the waiter registered after a write fails");
         assert_eq!(status_of(&h, id), "pending");
         assert!(h.turn_rules(a).unwrap().is_empty());
         h.conn().execute_batch("DROP TRIGGER boom").unwrap();
@@ -3981,7 +4036,8 @@ mod tests {
 
         let err = h.decide_permission(id, "once", None, None).unwrap_err();
         assert!(
-            err.to_string().contains("lượt xin quyền này đã kết thúc"),
+            err.to_string()
+                .contains("turn that requested permission has ended"),
             "{err}"
         );
         assert_eq!(status_of(&h, id), "expired");
@@ -4050,8 +4106,8 @@ mod tests {
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         assert_eq!(status_of(&h, id), "approved_once");
-        assert_eq!(wake_count(&h, a), wakes + 1, "agent được đánh thức");
-        assert_eq!(h.turn_rules(a).unwrap().len(), 1, "quyền một lần còn cho lượt sau");
+        assert_eq!(wake_count(&h, a), wakes + 1, "The agent should wake");
+        assert_eq!(h.turn_rules(a).unwrap().len(), 1, "The one-time grant should remain available for the next turn");
 
         // Multi-line commands are only allowed when there is a waiting list: losing a waiting list when the card
         // expires, the user receives an error, the airlock is "allowed" and the agent is not called up.
@@ -4063,16 +4119,16 @@ mod tests {
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         assert_eq!(status_of(&h, id), "expired");
-        assert_eq!(wake_count(&h, a), wakes + 1, "không gọi agent cho thẻ đã đóng");
-        assert_eq!(h.turn_rules(a).unwrap().len(), 1, "không thêm quy tắc");
-        assert_eq!(in_turn_events(&h), 0, "không báo đã cho phép khi quyết định không tới ai");
+        assert_eq!(wake_count(&h, a), wakes + 1, "A closed card should not wake the agent");
+        assert_eq!(h.turn_rules(a).unwrap().len(), 1, "No rule should be added");
+        assert_eq!(in_turn_events(&h), 0, "No grant notice should be posted if the decision reaches no one");
 
         // Refusal doesn't go away: report the agent on the next turn.
         let call = ask(&h, &key, "npm publish", 10_000);
         let id = pending_card(&h, a).await;
         let hub = h.clone();
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || hub.drop_prompt_waits(a))));
-        h.decide_permission(id, "deny", None, Some("chưa phát hành")).unwrap();
+        h.decide_permission(id, "deny", None, Some("not released yet")).unwrap();
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         assert_eq!(wake_count(&h, a), wakes + 2);
@@ -4101,7 +4157,7 @@ mod tests {
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || hub.drop_prompt_waits(a))));
         let err = h.decide_permission(id, "once", Some("Bash(echo a,b)"), None).unwrap_err();
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
-        assert!(err.to_string().contains("dấu phẩy"), "{err}");
+        assert!(err.to_string().contains("commas"), "{err}");
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         assert_eq!(status_of(&h, id), "pending");
         let rule_after: String = h
@@ -4109,7 +4165,7 @@ mod tests {
             .query_row("SELECT rule FROM permission_requests WHERE id=?1", [id], |r| r.get(0))
             .unwrap();
         assert_eq!(rule_after, rule_before);
-        assert_eq!(h.turn_rules(a).unwrap().len(), rules_before, "không còn quy tắc vừa tạo");
+        assert_eq!(h.turn_rules(a).unwrap().len(), rules_before, "The newly created rule should be removed");
         assert_eq!(wake_count(&h, a), wakes + 3);
         assert_eq!(wake_after(), deadline);
         assert_eq!(in_turn_events(&h), 0);
@@ -4119,7 +4175,7 @@ mod tests {
     fn in_turn_events(h: &Hub) -> i64 {
         h.conn()
             .query_row(
-                "SELECT count(*) FROM messages WHERE kind='event' AND body LIKE '%ngay trong lượt đang chạy%'",
+                "SELECT count(*) FROM messages WHERE kind='event' AND body LIKE '%during the active turn%'",
                 [],
                 |r| r.get(0),
             )
@@ -4187,7 +4243,7 @@ mod tests {
         h.set_writer(&code, Some(b)).unwrap();
         // Not the writer: Rejected project file repair promptly, with the writer's name attached; no card.
         match h.ask_permission_in_turn(&ka, "Edit", &edit("src/x.rs"), wait).await.unwrap() {
-            PromptOutcome::Deny(msg) => assert!(msg.contains("Chỉ ") && msg.contains("@vai"), "{msg}"),
+            PromptOutcome::Deny(msg) => assert!(msg.contains("Only ") && msg.contains("@role"), "{msg}"),
             o => panic!("{o:?}"),
         }
         // In the .strix, that's fine.
@@ -4197,7 +4253,7 @@ mod tests {
         ));
         assert!(h.add_permission_requests(a, &[Denial { tool_name: "Edit".into(), input: edit("src/x.rs") }]).unwrap().is_empty());
         let e = h.request_permission(&ka, "Edit", "src/x.rs", None).unwrap_err().to_string();
-        assert!(e.contains("được ghi file"), "{e}");
+        assert!(e.contains("can edit project files"), "{e}");
         // Please file in .strix/ as with all other requests.
         assert!(h.request_permission(&ka, "Write", ".strix/canvas/A.html", None).is_ok());
         // The shell command is still going card-wise.
@@ -4210,7 +4266,7 @@ mod tests {
         ));
         assert!(matches!(
             h.ask_permission_in_turn(&kb, "Edit", &edit("C:/elsewhere/y.rs"), wait).await.unwrap(),
-            PromptOutcome::Deny(m) if m.contains("chưa duyệt")
+            PromptOutcome::Deny(m) if m.contains("has not approved")
         ));
         // Leave a note: anyone can ask.
         h.set_writer(&code, None).unwrap();
@@ -4221,18 +4277,18 @@ mod tests {
         // Pack the context of the next lawsuit file.
         h.set_writer(&code, Some(b)).unwrap();
         let pack = h.read(&ka).unwrap();
-        assert!(pack.contains("Bạn không sửa file dự án"), "{pack}");
-        assert!(h.read(&kb).unwrap().contains("Người được ghi file: bạn"));
+        assert!(pack.contains("Leave project files untouched"), "{pack}");
+        assert!(h.read(&kb).unwrap().contains("Designated writer: you"));
         // The writer switches to observation only: leave the writer, the whole room is reported.
         h.assign_role(b, None).unwrap();
-        assert!(h.read(&ka).unwrap().contains("Người được ghi file: chưa chọn"));
+        assert!(h.read(&ka).unwrap().contains("Designated writer: none"));
         assert!(h.set_writer(&code, Some(b)).is_err());
     }
 
     #[tokio::test]
     async fn only_claude_agents_ask_in_turn() {
         let h = hub();
-        let room = h.create_room("Q", "thử", Some("C:/code/q"), "review").unwrap();
+        let room = h.create_room("Q", "Test a request", Some("C:/code/q"), "review").unwrap();
         let (key, _) = join(&h, &room.code, "antigravity", "Coder");
         let r = h
             .ask_permission_in_turn(&key, "Bash", &json!({"command": "ls"}), std::time::Duration::from_millis(10))
@@ -4319,7 +4375,7 @@ mod tests {
             assert!(!is_review_writer(&conn, rid, b).unwrap());
         }
 
-        // Room by role: `b` is recorded, `a` is instructed to call the writer's @vai.
+        // In a role-based room, only b can write. Agent a should mention the writer's role.
         h.set_writer(&code, Some(b)).unwrap();
         {
             let conn = h.conn();
@@ -4327,9 +4383,9 @@ mod tests {
             assert!(is_review_writer(&conn, rid, b).unwrap());
             match write_policy(&conn, rid, a).unwrap() {
                 WritePolicy::StrixOnly { reason } => {
-                    assert!(reason.contains("Chỉ ") && reason.contains("@vai"), "{reason}");
+                    assert!(reason.contains("Only ") && reason.contains("@role"), "{reason}");
                 }
-                other => panic!("kỳ vọng StrixOnly cho a, nhận {other:?}"),
+                other => panic!("Expected StrixOnly for agent a, got {other:?}"),
             }
             assert!(!is_review_writer(&conn, rid, a).unwrap());
         }
@@ -4351,9 +4407,9 @@ mod tests {
                 WritePolicy::StrixOnly { reason } => {
                     assert_eq!(reason, not_code_label_message());
                     assert!(!reason.contains("hub_handoff"), "{reason}");
-                    assert!(reason.contains("nhãn Code") && reason.contains("Master"), "{reason}");
+                    assert!(reason.contains("Code label") && reason.contains("Master"), "{reason}");
                 }
-                other => panic!("kỳ vọng StrixOnly khi thiếu nhãn Code, nhận {other:?}"),
+                other => panic!("Expected StrixOnly without the Code label, got {other:?}"),
             }
             assert!(!is_review_writer(&conn, rid, a).unwrap());
 
@@ -4490,7 +4546,7 @@ mod tests {
             h.ask_permission_in_turn(&kb, "Edit", &edit("C:/elsewhere/y.rs"), wait)
                 .await
                 .unwrap(),
-            PromptOutcome::Deny(m) if m.contains("chưa duyệt")
+            PromptOutcome::Deny(m) if m.contains("has not approved")
         ));
         assert!(
             h.request_permission(&kb, "Edit", "C:/elsewhere/z.rs", None)
@@ -4502,21 +4558,21 @@ mod tests {
     fn permission_request_reason_reads_reason_or_description() {
         let (h, code, a, _) = setup();
         let ka = key_of(&h, a);
-        h.request_permission(&ka, "Bash", "cargo test", Some("  Chạy test đơn vị  "))
+        h.request_permission(&ka, "Bash", "cargo test", Some("  Run unit tests  "))
             .unwrap();
         h.add_permission_requests(
             a,
             &[
                 Denial {
                     tool_name: "Bash".into(),
-                    input: json!({"command": "npm ci", "description": "  Cài gói phụ thuộc "}),
+                    input: json!({"command": "npm ci", "description": "  Install dependencies "}),
                 },
                 Denial {
                     tool_name: "Bash".into(),
                     input: json!({
                         "command": "git diff",
-                        "reason": "Xem khác biệt",
-                        "description": "Mô tả khác",
+                        "reason": "Review the diff",
+                        "description": "Ignore this description",
                     }),
                 },
                 Denial {
@@ -4536,9 +4592,9 @@ mod tests {
         assert_eq!(
             reasons,
             vec![
-                ("cargo test", Some("Chạy test đơn vị")),
-                ("npm ci", Some("Cài gói phụ thuộc")),
-                ("git diff", Some("Xem khác biệt")),
+                ("cargo test", Some("Run unit tests")),
+                ("npm ci", Some("Install dependencies")),
+                ("git diff", Some("Review the diff")),
                 ("git status", None),
                 ("ls", None),
             ]

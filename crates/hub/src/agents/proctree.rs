@@ -39,7 +39,7 @@ fn parse_mem_limit(value: Option<&str>) -> Option<u64> {
         Ok(mb) => Some(mb),
         Err(_) => {
             tracing::warn!(
-                "{MEM_LIMIT_ENV}={v} không phải số MB; dùng mặc định {DEFAULT_MEM_LIMIT_MB}"
+                "{MEM_LIMIT_ENV}={v} is not a number of MB. Using the default {DEFAULT_MEM_LIMIT_MB}"
             );
             Some(DEFAULT_MEM_LIMIT_MB)
         }
@@ -69,7 +69,7 @@ impl ProcessTree {
             && job.hit_memory_limit()
         {
             return Some(format!(
-                "Có tiến trình của lượt chạm trần bộ nhớ {} MB (đổi bằng biến {MEM_LIMIT_ENV}, `off` để bỏ trần)",
+                "A process in this turn reached the {} MB memory limit. Set {MEM_LIMIT_ENV} to change the limit or `off` to disable it",
                 job.limit_mb.unwrap_or_default()
             ));
         }
@@ -508,7 +508,7 @@ mod win {
         pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
             let process = child
                 .raw_handle()
-                .ok_or_else(|| io::Error::other("tiến trình đã thoát"))?;
+                .ok_or_else(|| io::Error::other("Process has exited"))?;
             // Both hands are still alive during the call.
             check(unsafe { AssignProcessToJobObject(self.handle.as_raw_handle(), process) })
         }
@@ -627,8 +627,8 @@ mod win {
                 let pid = overlapped as usize as u32;
                 match message {
                     JOB_OBJECT_MSG_NEW_PROCESS => {
-                        let name = process_image_name(pid).unwrap_or_else(|| "<đã thoát>".into());
-                        tracing::debug!(pid, %name, "tiến trình mới trong job");
+                        let name = process_image_name(pid).unwrap_or_else(|| "<exited>".into());
+                        tracing::debug!(pid, %name, "New process in the Job Object");
                         live.insert(pid, name);
                     }
                     JOB_OBJECT_MSG_EXIT_PROCESS | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS => {
@@ -645,7 +645,7 @@ mod win {
                 for pid in visible_console_pids(&pids) {
                     if flagged.insert(pid) {
                         let name = live.get(&pid).map(String::as_str).unwrap_or("?");
-                        tracing::debug!(pid, name, "tiến trình đang có cửa sổ console hiện trên màn hình");
+                        tracing::debug!(pid, name, "Process has a visible console window");
                     }
                 }
             }
@@ -711,7 +711,7 @@ mod win {
         if resumed {
             Ok(())
         } else {
-            Err(io::Error::other("không tìm được luồng đang treo"))
+            Err(io::Error::other("Could not find the suspended thread"))
         }
     }
 
@@ -723,18 +723,22 @@ mod win {
         limit_mb: Option<u64>,
     ) -> io::Result<(Child, ProcessTree)> {
         let job = Job::new(limit_mb)
-            .inspect_err(|e| tracing::warn!("không tạo được Job Object, chạy không job: {e}"))
+            .inspect_err(|e| {
+                tracing::warn!("Could not create the Job Object. Running without it: {e}")
+            })
             .ok();
         if let Some(job) = job {
             cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
             let mut child = cmd.spawn()?;
             let assigned = job
                 .assign(&child)
-                .inspect_err(|e| tracing::warn!("không gán được tiến trình vào Job Object: {e}"))
+                .inspect_err(|e| {
+                    tracing::warn!("Could not assign the process to the Job Object: {e}")
+                })
                 .is_ok();
             let started = match child.id() {
                 Some(pid) => resume(pid),
-                None => Err(io::Error::other("tiến trình đã thoát")),
+                None => Err(io::Error::other("Process has exited")),
             };
             match started {
                 Ok(()) => {
@@ -743,7 +747,9 @@ mod win {
                 }
                 // The process is still pending, no orders have been executed: leave and reopen as usual.
                 Err(e) => {
-                    tracing::warn!("không cho tiến trình chạy tiếp được, mở lại không job: {e}");
+                    tracing::warn!(
+                        "Could not resume the process. Relaunching without a Job Object: {e}"
+                    );
                     let _ = child.start_kill();
                 }
             }
@@ -957,7 +963,7 @@ mod tests {
             let done = wait(child, tree, Vec::new(), Duration::from_secs(8))
                 .await
                 .unwrap();
-            let out = done.output.expect("tiến trình chính đã thoát");
+            let out = done.output.expect("expected the main process to exit");
             assert!(out.status.success());
             assert!(String::from_utf8_lossy(&out.stdout).contains("truoc"));
         }
@@ -977,7 +983,13 @@ mod tests {
             let done = wait(child, tree, input, Duration::from_secs(60))
                 .await
                 .unwrap();
-            assert_eq!(done.output.expect("không quá giờ").stdout.len(), len);
+            assert_eq!(
+                done.output
+                    .expect("process should finish before the timeout")
+                    .stdout
+                    .len(),
+                len
+            );
         }
 
         #[tokio::test]
@@ -988,7 +1000,7 @@ mod tests {
             assert!(tree.job.is_some());
             let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
                 .await
-                .expect("tiến trình phải được cho chạy tiếp")
+                .expect("process should resume")
                 .unwrap();
             assert!(out.status.success());
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "xin chao");
@@ -1023,7 +1035,7 @@ mod tests {
                 .map(|pid| {
                     // SAFETY: open the process in pid, just wait for it to come out.
                     let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, *pid) };
-                    assert!(!h.is_null(), "không mở được pid {pid}");
+                    assert!(!h.is_null(), "Could not open process {pid}");
                     // `h` is valid and no one else owns it.
                     unsafe { OwnedHandle::from_raw_handle(h) }
                 })
@@ -1034,7 +1046,7 @@ mod tests {
                 let waited = unsafe { WaitForSingleObject(h.as_raw_handle(), 5000) };
                 assert_eq!(
                     waited, WAIT_OBJECT_0,
-                    "còn tiến trình sống sau khi đóng job"
+                    "A process survived after closing the Job Object"
                 );
             }
         }
@@ -1059,7 +1071,9 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(!out.status.success(), "{out:?}");
-            let note = tree.memory_limit_note().expect("phải nhận ra chạm trần");
+            let note = tree
+                .memory_limit_note()
+                .expect("expected the memory limit to be detected");
             assert!(note.contains("300 MB"), "{note}");
         }
     }

@@ -260,10 +260,10 @@ impl Shared {
         let mut guard = self
             .writer
             .lock()
-            .map_err(|_| anyhow::anyhow!("không khoá được luồng ghi PTY"))?;
+            .map_err(|_| anyhow::anyhow!("Could not lock the PTY writer"))?;
         let w = guard
             .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("phiên đăng nhập đã đóng"))?;
+            .ok_or_else(|| anyhow::anyhow!("The sign-in session has closed"))?;
         w.write_all(input.as_bytes())?;
         w.flush()?;
         Ok(())
@@ -346,7 +346,7 @@ impl LoginSession {
             return;
         }
         sh.cancelled.store(true, Ordering::SeqCst);
-        sh.finish(false, Some("Đã huỷ đăng nhập.".into()));
+        sh.finish(false, Some("Sign-in cancelled.".into()));
         sh.kill_child();
         sh.drop_master_async();
     }
@@ -368,9 +368,9 @@ where
     F: Fn(LoginEvent) + Send + Sync + 'static,
 {
     let program = find_cli(provider).with_context(|| match provider {
-        Provider::Codex => "không tìm thấy lệnh codex; hãy cài Codex CLI rồi thử lại",
-        Provider::Claude => "không tìm thấy lệnh claude; hãy cài Claude Code rồi thử lại",
-        Provider::Antigravity => "không tìm thấy lệnh agy; hãy cài Antigravity CLI rồi thử lại",
+        Provider::Codex => "Could not find codex. Install the Codex CLI and try again",
+        Provider::Claude => "Could not find claude. Install Claude Code and try again",
+        Provider::Antigravity => "Could not find agy. Install the Antigravity CLI and try again",
     })?;
     start_login_with(
         &program,
@@ -401,7 +401,7 @@ where
             match crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT) {
                 Some(baseline) => Some((baseline, every)),
                 None => {
-                    tracing::debug!("không đọc được claude auth status; chỉ dựa vào output của CLI");
+                    tracing::debug!("Could not read Claude authentication status. Using CLI output");
                     None
                 }
             }
@@ -419,7 +419,7 @@ where
             pixel_width: 0,
             pixel_height: 0,
         })
-        .context("không tạo được pseudo-terminal")?;
+        .context("Could not create a pseudo-terminal")?;
 
     let mut cmd = CommandBuilder::new(&launch.program);
     for arg in &launch.prefix {
@@ -438,7 +438,7 @@ where
     let mut child = pair
         .slave
         .spawn_command(cmd)
-        .with_context(|| format!("không khởi chạy được {}", program.display()))?;
+        .with_context(|| format!("Could not launch {}", program.display()))?;
     // Close the slave head immediately after spawn so the reader receives the EOF as the child progresses.
     drop(pair.slave);
 
@@ -446,11 +446,11 @@ where
     let reader = pair
         .master
         .try_clone_reader()
-        .context("không mở được luồng đọc PTY");
+        .context("Could not open the PTY reader");
     let writer = pair
         .master
         .take_writer()
-        .context("không mở được luồng ghi PTY");
+        .context("Could not open the PTY writer");
     let (reader, writer) = match (reader, writer) {
         (Ok(r), Ok(w)) => (r, w),
         (Err(e), _) | (_, Err(e)) => {
@@ -496,19 +496,19 @@ where
             reader_loop(&sh, reader);
             drop(tx);
         })
-        .context("không tạo được luồng đọc PTY")?;
+        .context("Could not start the PTY reader thread")?;
 
     let sh = shared.clone();
     std::thread::Builder::new()
         .name(format!("strix-login-wait-{name}"))
         .spawn(move || waiter_loop(&sh, child, rx))
-        .context("không tạo được luồng đợi CLI")?;
+        .context("Could not start the CLI wait thread")?;
 
     let sh = shared.clone();
     std::thread::Builder::new()
         .name(format!("strix-login-dog-{name}"))
         .spawn(move || watchdog_loop(&sh, opts, started))
-        .context("không tạo được luồng giám sát")?;
+        .context("Could not start the watchdog thread")?;
 
     if let Some((baseline, every)) = status_poll {
         let sh = shared.clone();
@@ -516,7 +516,7 @@ where
         std::thread::Builder::new()
             .name(format!("strix-login-status-{name}"))
             .spawn(move || status_loop(&sh, &program, &baseline, every))
-            .context("không tạo được luồng hỏi trạng thái đăng nhập")?;
+            .context("Could not start the sign-in status thread")?;
     }
 
     // If there is an error above, `session_handle` is dropped and `cancel` clears the process.
@@ -706,10 +706,13 @@ fn waiter_loop(
         Ok(s) if s.success() => sh.finish(true, None),
         Ok(s) => {
             let msg = last_nonempty_line(&tail)
-                .unwrap_or_else(|| format!("CLI thoát với mã {}", s.exit_code()));
+                .unwrap_or_else(|| format!("CLI exited with code {}", s.exit_code()));
             sh.finish(false, Some(msg));
         }
-        Err(e) => sh.finish(false, Some(format!("Không đợi được CLI thoát: {e}"))),
+        Err(e) => sh.finish(
+            false,
+            Some(format!("Could not wait for the CLI to exit: {e}")),
+        ),
     }
 }
 
@@ -722,7 +725,7 @@ fn watchdog_loop(sh: &Arc<Shared>, opts: LoginOptions, started: Instant) {
         let elapsed = started.elapsed();
         if elapsed > opts.timeout {
             // Shoot Done before kill so the waiter doesn't report "CLI escapes with code".
-            sh.finish(false, Some("Quá thời gian chờ đăng nhập.".into()));
+            sh.finish(false, Some("Sign-in timed out.".into()));
             sh.kill_child();
             sh.drop_master_async();
             return;
@@ -1133,7 +1136,7 @@ fn detect_login_outcome_scoped(
         "oauth error",
     ];
     if error_markers.iter().any(|m| lower_full.contains(m)) {
-        let msg = last_nonempty_line(full_text).unwrap_or_else(|| "Đăng nhập thất bại.".into());
+        let msg = last_nonempty_line(full_text).unwrap_or_else(|| "Sign-in failed.".into());
         return Some(LoginOutcome::Error(msg));
     }
 

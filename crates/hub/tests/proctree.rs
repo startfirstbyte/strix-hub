@@ -41,12 +41,15 @@ async fn timed_out_turn_kills_grandchildren() {
     )
     .await;
 
-    assert!(done.output.is_none(), "lượt phải quá giờ");
-    assert!(started.exists(), "tiến trình cháu phải đã chạy");
+    assert!(done.output.is_none(), "The turn should time out");
+    assert!(
+        started.exists(),
+        "The grandchild process should have started"
+    );
     tokio::time::sleep(Duration::from_secs(8)).await;
     assert!(
         !survived.exists(),
-        "tiến trình cháu vẫn sống sau khi dừng lượt"
+        "The grandchild process survived turn cancellation"
     );
 }
 
@@ -84,5 +87,5 @@ async fn successful_turn_does_not_wait_for_a_grandchild_holding_the_pipe() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         removed = std::fs::remove_file(&alive);
     }
-    removed.expect("tiến trình cháu vẫn sống sau khi lượt xong");
+    removed.expect("The grandchild process survived turn completion");
 }
