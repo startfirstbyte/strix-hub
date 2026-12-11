@@ -116,6 +116,7 @@ For background launches on Windows, `cli_shim::resolve()` can bypass npm/pnpm `.
 | Decision | Status |
 |---|---|
 | Agents use short PLAN, DONE, WIP, ASK, or BLOCKED messages identifying the work, file, and `@vai`. Write code to a file and share its path. | Implemented in server instructions |
+| Role and label rooms share guidance for conclusion-first replies, verified delivery state, relevant configuration relationships, and decision questions at the end. Use Markdown tables and plain-text arrows where they clarify the answer. [Agent Responses](../playbooks/agent-responses.md) | Implemented in the shared turn prompt |
 | Wake only a mentioned member in `roles` rooms, a reply target, or an assignee through `handoff` in `roles` or dependency dispatch in `labels`. An unaddressed user message wakes the Master, or the whole room if no Master exists. Other members read the message during a later turn. | Implemented |
 | The message limit is about 1,500 tokens. The Hub rejects longer messages. Final replies posted by Strix are truncated at 6,000 tokens. | Implemented |
 | Each agent may send 30 messages per hour by default. | Implemented |
