@@ -2199,8 +2199,9 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 }
                 hub.agent_runs.lock().expect("agent runs").remove(&id);
                 // Bị dừng (Restart, Resume, xoá khỏi phòng) hoặc người dùng đã mở lại agent sau
-                // khi lượt bắt đầu: không phải lỗi đánh thức, không lùi lượt sau. Giữ khoá
-                // `resumed_at` tới khi ghi xong, để lần mở lại không chen vào giữa.
+                // khi lượt bắt đầu: không phải lỗi đánh thức, không lùi lượt sau. Khoá `resumed_at`
+                // chỉ giữ trong `finish_turn_since` (tới khi ghi xong lỗi); `settle_task_turn` tự đọc
+                // lại `resumed_at` để biết lượt có bị dừng không.
                 let error = result.as_ref().err().map(|e| e.to_string());
                 let err = hub
                     .finish_turn_since(id, started, cancelled.is_cancelled(), error.clone())
