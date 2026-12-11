@@ -1,0 +1,115 @@
+---
+type: Playbook
+title: GitHub issues and pull requests
+description: How to write and create issues and pull requests that are easy to review.
+tags: [development, github, review]
+status: stable
+---
+
+# GitHub Issues and Pull Requests
+
+Write issue and pull request bodies in English. Use a specific title that names the behavior or change. Put the outcome first and keep details in the section where a reviewer will look for them.
+
+## Create an Issue
+
+1. Check for an existing issue or open PR that already tracks the work.
+2. On GitHub, choose **Issues → New issue → Engineering issue** for a bug, feature, or refactor. Use the [Release form](../../.github/ISSUE_TEMPLATE/release.yml) for release requests.
+3. Describe the current situation, who it affects, and the desired result in **Summary**. Use **Scope** to identify what the work covers and what is outside it.
+4. For a bug, add the version or commit, relevant environment, steps, and observed result in **Reproduction**. In **Acceptance Criteria**, describe what someone should be able to observe when the work is complete.
+5. Use **Follow-ups and Open Issues** for dependencies, decisions, or work to track separately. Link an existing issue when available. Preview the body before submitting.
+
+For CLI use, copy the body of the [engineering template](../../.github/ISSUE_TEMPLATE/engineering.md) into a temporary Markdown file, leaving out the template's YAML frontmatter. Fill in the relevant rows and remove unused placeholders.
+
+~~~sh
+gh issue create --repo startfirstbyte/strix --title "Make Lobby Master reassignment easier to follow" --body-file issue-body.md
+~~~
+
+## Create a Pull Request
+
+1. Check the target branch and the diff that reviewers will see. On GitHub, start a new pull request with the intended base and compare branches. Fill in the [PR template](../../.github/pull_request_template.md).
+2. In **Summary**, state the result and why the change was needed. Use a closing reference such as `Closes #123` when the PR fulfills the issue and targets the default branch (`main`). Use `Related to #123` for partial work or a PR into an intermediate branch. [GitHub issue linking](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue).
+3. In **Scope**, group changes by affected area. Point the reviewer to the important decision, behavior, or diff. Put screenshots, migration details, or rollout steps near the change they explain.
+4. In **Verification**, record the command or manual steps, the observed result, and links to evidence when available. Use `Passed`, `Failed`, or `Not run`. For a failure or skipped check, explain the gap and its effect on review.
+5. In **Follow-ups and Open Issues**, state the impact, whether the item blocks merge, and the next step. Identify unfinished commitments separately from new findings outside the agreed scope. Link follow-up issues when they exist. Use a draft when feedback would help while a merge blocker is still open.
+6. Preview the body, then choose **Create pull request** or **Create draft pull request**.
+
+For CLI use, fill in a temporary Markdown body file and use `--body-file` to preserve the formatting. The example assumes the compare branch is already pushed to the repository.
+
+~~~sh
+gh pr create --repo startfirstbyte/strix --base main --head refactor/lobby-master-selection --title "Clarify how the Lobby selects a replacement Master" --body-file pr-body.md
+~~~
+
+## Format for Review
+
+- Prefer tables for scope, verification, and open work. Use one row per meaningful change or result. A single sentence works for an empty section, such as `None` when there are no open items.
+- Use a short Mermaid flowchart or sequence diagram when it helps explain a dependency, a cross-component path, or a state transition. Name the actual components and label branches or before-and-after behavior. Keep the acceptance criteria and outcomes readable in the surrounding Markdown. [GitHub Mermaid support](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams).
+- Replace placeholder rows before submitting. Preview links, tables, and diagrams in GitHub when using the web editor.
+
+## Example Issue and PR
+
+This example uses the Lobby's Master selection flow. The issue number and follow-up are illustrative.
+
+### Example Issue
+
+**Title** — Make Lobby Master reassignment easier to follow
+
+#### Summary
+
+The Lobby transfers the Master role when the current Master provider is disabled. The maintainer should be able to see how the replacement is chosen directly from the state update.
+
+#### Scope
+
+| Area | In scope | Out of scope |
+| --- | --- | --- |
+| Lobby provider controls | Clarify the Master reassignment in `toggleProvider` | Changes to provider order or room creation |
+
+#### Acceptance Criteria
+
+| Scenario | Expected Result |
+| --- | --- |
+| Disable Master with two other enabled providers | The first remaining enabled provider becomes Master |
+| Disable a regular provider | The current Master stays selected |
+| Disable the last enabled provider | The Lobby clears Master and disables **Open room** |
+
+#### Follow-ups and Open Issues
+
+None.
+
+### Example Pull Request
+
+**Title** — Clarify how the Lobby selects a replacement Master
+
+#### Summary
+
+`Closes #123`
+
+The Lobby state update names the replacement Master and keeps selection in the existing provider order.
+
+~~~mermaid
+flowchart LR
+    Toggle["Disable a provider in Lobby"] --> Master{"Was the provider Master?"}
+    Master -- Yes --> Replacement["Choose the first remaining enabled provider, if any"]
+    Master -- No --> Keep["Keep the current Master"]
+~~~
+
+#### Scope
+
+| Area | Change | Reviewer Focus |
+| --- | --- | --- |
+| Lobby provider controls | Name the replacement Master in [Lobby](../../src/components/workspace/Lobby.tsx) | Check the first-enabled selection and the empty-list case |
+
+#### Verification
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `npm test` | Passed | 13 tests passed |
+| Lobby in headless Chrome with mocked Tauri | Passed | Verified reassignment, the last-provider case, and the room creation payload |
+| Desktop app with real provider CLIs | Not run | The browser scenario used mocked Tauri calls |
+
+#### Follow-ups and Open Issues
+
+| Item | Impact | Blocks Merge? | Next Step |
+| --- | --- | --- | --- |
+| Follow-up finding — the Lobby browser scenario is outside the regular test suite | Routine test runs have no direct Lobby coverage | No | Track browser regression coverage in a separate issue |
+
+For a partial PR that still needs to handle the last-provider case, use `Related to #123` and record the missing acceptance criterion as a merge blocker. For example, `Disabling the last provider still leaves Open room enabled` gives the reviewer the exact behavior to recheck after the fix.
