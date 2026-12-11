@@ -14,6 +14,10 @@ When the repository has `.codegraph/`, use `codegraph_explore` before searching 
 
 Start with the [domain map](../domain/index.md) for behavior and the [repository map](../architecture/technical-spec.md#2-repository-map) for a known file.
 
+## Respond to the User
+
+Use the [agent response prompt](agent-responses.md#reusable-prompt). Lead with the verified outcome and surface the dependencies, configuration, and next decisions that affect it.
+
 ## Change the Repository and Update Documentation
 
 - Apply the [Rust clean code rules](rust-clean-code.md) when implementing or reviewing Rust changes.
