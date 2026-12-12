@@ -76,7 +76,9 @@ button { font: inherit; color: inherit; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 20px; font-weight: 600; }
 .brand .btn { margin-left: auto; }
 .nav-actions { display: grid; gap: 2px; }
-.nav select { width: 100%; }
+.nav-groups { flex: 1; min-height: 0; overflow-y: auto; }
+.nav-group + .nav-group { margin-top: 16px; }
+.compact .nav-group + .nav-group { margin-top: 0; }
 .nav { min-width: 0; overflow-x: hidden; overflow-wrap: anywhere; }
 .nav.compact { padding-inline: 4px; }
 .compact .brand { padding: 0; justify-content: center; }
@@ -89,13 +91,13 @@ button { font: inherit; color: inherit; }
   display: flex; flex-direction: column; width: 100%; text-align: left; border: 0; background: none;
   padding: 8px 12px; border-radius: 8px; cursor: pointer; color: var(--ink);
 }
-.nav-item:hover { background: var(--sunk); }
-.nav-item[aria-current="page"] { background: var(--surface); }
-.nav-item .sub { font-size: 13px; color: var(--muted); }
+.nav-row { border-radius: 8px; min-height: 37px; }
+.nav-row:hover { background: var(--sunk); }
+.nav-row:has(.nav-item[aria-current="page"]) { background: var(--accent-soft); }
 .nav-row { display: flex; align-items: center; gap: 2px; }
 .nav-row .nav-item { flex: 1; min-width: 0; }
-.nav-title { display: flex; align-items: center; max-width: 100%; }
-.nav-title > :first-child, .nav-item .sub { min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nav-title { display: flex; align-items: center; width: 100%; justify-content: space-between; }
+.nav-title > :first-child { min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .nav-title .badge { flex: none; }
 .nav-pin {
   flex: none; display: inline-flex; border: 0; background: none; padding: 6px; border-radius: 8px;
@@ -103,12 +105,13 @@ button { font: inherit; color: inherit; }
 }
 .nav-pin:hover { background: var(--sunk); color: var(--ink); }
 /* The opacity is equal to the button still receiving the Tab. */
-.nav-row:hover .nav-pin, .nav-row:focus-within .nav-pin, .nav-pin[aria-pressed="true"] { opacity: 1; }
+.nav-row:hover .nav-pin, .nav-row:focus-within .nav-pin { opacity: 1; }
 .nav-pin[aria-pressed="true"] { color: var(--accent); }
 .nav-project {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; text-align: left; border: 0;
   background: none; padding: 6px 12px; border-radius: 8px; cursor: pointer; color: var(--ink); overflow-wrap: anywhere;
 }
+.nav-project { font-size: 12px; font-weight: 600; color: var(--muted); }
 .nav-project:hover { background: var(--sunk); }
 .nav-project[aria-expanded="false"] svg:first-child { transform: rotate(-90deg); }
 .nav-sub { padding-left: 24px; }
