@@ -2040,16 +2040,21 @@ mod tests {
             serde_json::json!({"file_path":"ui.txt"}),
             serde_json::json!({"file_path":"ui.txt","content":"x".repeat(20_001)}),
         ] {
-            check_manual_denial(input, false).await;
+            check_manual_denial(input, false, "Code").await;
         }
     }
 
     #[tokio::test]
     async fn review_regression_manual_denial_keeps_dependents_waiting() {
-        check_manual_denial(serde_json::json!({"file_path":"ui.txt","content":"change"}), true).await;
+        check_manual_denial(serde_json::json!({"file_path":"ui.txt","content":"change"}), true, "Code").await;
     }
 
-    async fn check_manual_denial(input: serde_json::Value, expect_card: bool) {
+    #[tokio::test]
+    async fn manual_writer_policy_denial_keeps_dependents_waiting() {
+        check_manual_denial(serde_json::json!({"file_path":"ui.txt","content":"change"}), false, "Testing").await;
+    }
+
+    async fn check_manual_denial(input: serde_json::Value, expect_card: bool, label: &str) {
         use crate::permissions::{PromptOutcome, RoomPermissionMode};
         let h = hub();
         let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
@@ -2058,7 +2063,7 @@ mod tests {
         h.create_tasks(
             &key,
             &[
-                spec(Some("code"), "Code", "Implement", None),
+                spec(Some("code"), label, "Implement", None),
                 spec(None, "Design", "Review", Some(vec!["code"])),
             ],
         )
@@ -2067,6 +2072,9 @@ mod tests {
         let turn = h.turn_start(master).unwrap();
         h.begin_task_turn(master, &turn).unwrap();
         h.read(&key).unwrap();
+        if label == "Testing" {
+            h.update_member_labels(master, &[label_id(&h, "Testing")], None, None).unwrap();
+        }
         let request =
             h.ask_permission_in_turn(&key, "Write", &input, std::time::Duration::from_secs(2));
         let deny = async {

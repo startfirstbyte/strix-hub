@@ -228,7 +228,7 @@ function PermissionCard(props: {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   // The dangerous command with Antigravity was never entered into the configuration file: only Deny.
-  const denyOnly = p.dangerous && agy;
+  const denyOnly = p.dangerous && (agy || p.provider_approval);
   // There are no rules, but Claude is waiting in line for the Hub to run this time.
   const onceNoRule = noRule && p.in_turn && (!agy || p.provider_approval) && !p.dangerous;
   const chosen = rules.filter((r) => r.on && r.rule.trim()).map((r) => r.rule.trim());
@@ -255,7 +255,9 @@ function PermissionCard(props: {
       {p.reason && <p className="perm-reason">{p.reason}</p>}
       {denyOnly || noRule ? (
         <p className="small muted" style={{ margin: 0 }}>
-          {p.provider_approval && !p.dangerous
+          {p.provider_approval && p.dangerous
+            ? "Strix blocks approval of risky provider actions. Deny this request and ask for a safer approach."
+            : p.provider_approval
             ? "Approval applies to this action during the current turn."
             : onceNoRule
             ? "This command can't be saved as a rule (multi-line or comma), but you can allow this one run."

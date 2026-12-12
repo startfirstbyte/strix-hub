@@ -1336,14 +1336,8 @@ fn oversized_session(
     Ok((tokens >= limit_for(window)).then_some(tokens))
 }
 
-fn replace_large_session(
-    conn: &rusqlite::Connection,
-    job: &AgentJob,
-    session: Option<&str>,
-    tokens: i64,
-) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
-    let current = tx.query_row(
+fn check_current_session(conn: &rusqlite::Connection, job: &AgentJob) -> Result<()> {
+    let current = conn.query_row(
         "SELECT EXISTS(
              SELECT 1 FROM members WHERE id = ?1 AND status != 'removed' AND cli_session_id IS ?2
          )",
@@ -1351,8 +1345,19 @@ fn replace_large_session(
         |row| row.get::<_, bool>(0),
     )?;
     if !current {
-        bail!("The agent session changed before rollover");
+        bail!("The agent session changed before replacement");
     }
+    Ok(())
+}
+
+fn replace_large_session(
+    conn: &rusqlite::Connection,
+    job: &AgentJob,
+    session: Option<&str>,
+    tokens: i64,
+) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    check_current_session(&tx, job)?;
     start_fresh_session(&tx, job.member_id, session)?;
     let member = member_by_id(&tx, job.member_id)?;
     insert_event(
