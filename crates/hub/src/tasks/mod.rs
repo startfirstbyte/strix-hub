@@ -351,6 +351,55 @@ fn dispatch_ready_tasks_for(
     Ok(woken)
 }
 
+pub(crate) fn resume_plan_assignments(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
+    let assignments = conn
+        .prepare(
+            "SELECT DISTINCT t.id, t.member_id, m.label, t.title
+         FROM inbox i
+         JOIN messages msg ON msg.id = i.message_id
+         JOIN tasks t ON t.id = msg.task_id AND t.member_id = i.member_id
+         JOIN members m ON m.id = i.member_id
+         JOIN rooms r ON r.id = m.room_id
+         WHERE r.id = ?1 AND r.permission_mode IS NOT 'plan'
+           AND t.status = 'queued' AND m.status != 'removed'
+           AND i.wake = 2 AND i.delivered_at IS NULL
+         ORDER BY t.id",
+        )?
+        .query_map([room_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut woken = Vec::new();
+    for (task_id, member_id, label, title) in assignments {
+        conn.execute(
+            "UPDATE inbox SET wake = 0, delivered_at = unixepoch()
+             WHERE member_id = ?1 AND wake = 2
+               AND message_id IN (SELECT id FROM messages WHERE task_id = ?2)",
+            params![member_id, task_id],
+        )?;
+        let body = format!("Resuming task #{task_id} for @{label}: {title}");
+        let id = insert_message(
+            conn,
+            room_id,
+            None,
+            "event",
+            &body,
+            None,
+            "labels",
+            Some(task_id),
+        )?;
+        woken.extend(deliver(conn, room_id, None, id, |member| {
+            member.id == member_id
+        })?);
+    }
+    Ok(woken)
+}
+
 /// Check for unreported plans: if there's an interruption or everything's over
 /// (`done` / `cancelled` / `blocked`), recording `reported_at` and reporting privately to the Master.
 pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
@@ -956,7 +1005,9 @@ impl Hub {
 
     /// Record the running time, number of calls to the tool, the steps, and the last 20 tools of the turn on the opening.
     pub(crate) fn record_turn_activity(&self, member_id: i64, turn: &TurnStart) {
-        if turn.is_plan_report_only {
+        if turn.is_plan_report_only
+            || turn.permission_mode == Some(crate::permissions::RoomPermissionMode::Plan)
+        {
             return;
         }
         let Some(snap) = self.snapshot_activity(member_id) else {
@@ -1720,6 +1771,68 @@ mod tests {
             brief: Some(format!("Details for {title}")),
             after: after.map(|a| a.into_iter().map(str::to_string).collect()),
         }
+    }
+
+    #[test]
+    fn plan_defers_an_assignment_until_the_next_execution_message() {
+        use crate::permissions::RoomPermissionMode;
+        let h = hub();
+        let (code, _, master_key, worker, worker_key) = setup_room(&h);
+        h.create_tasks(&master_key, &[spec(None, "Design", "Prepare UI", None)])
+            .unwrap();
+        h.dispatch_for_test(&code);
+        h.conn().execute(
+            "UPDATE tasks SET run_seconds = 17, tool_count = 4, steps_json = '[{\"title\":\"Existing step\"}]' WHERE member_id = ?1",
+            [worker],
+        ).unwrap();
+        let stats = || {
+            h.conn().query_row(
+            "SELECT status, run_seconds, tool_count, steps_json FROM tasks WHERE member_id = ?1",
+            [worker],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?)),
+        ).unwrap()
+        };
+        let original = stats();
+        h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+            .unwrap();
+        assert!(h.has_wake(worker).unwrap());
+        let plan = h.turn_start(worker).unwrap();
+        assert!(plan.task_id.is_none());
+        h.begin_task_turn(worker, &plan).unwrap();
+        let _activity = h.begin_activity(worker);
+        h.note_agent_output(worker, br#"{"type":"item.completed","item":{"id":"r","type":"command_execution","command":"ls"}}"#);
+        assert_eq!(h.snapshot_activity(worker).unwrap().total_tools, 1);
+        h.record_turn_activity(worker, &plan);
+        assert_eq!(stats(), original);
+        h.read(&worker_key).unwrap();
+        assert!(!h.has_wake(worker).unwrap());
+
+        h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+            .unwrap();
+        assert!(!h.has_wake(worker).unwrap());
+        h.post_user(&code, "Implement the proposed plan").unwrap();
+        h.post_user(&code, "Use the current layout").unwrap();
+        // A Plan process still running when the message arrives must leave the execution wake pending.
+        h.read(&worker_key).unwrap();
+        assert!(h.has_wake(worker).unwrap());
+        let resumed = h.conn().query_row(
+            "SELECT count(*) FROM messages WHERE kind = 'event' AND body LIKE 'Resuming task %'",
+            [], |row| row.get::<_, i64>(0),
+        ).unwrap();
+        assert_eq!(resumed, 1);
+        h.settle_task_turn(
+            worker,
+            Instant::now(),
+            false,
+            &plan,
+            Some(("Plan ready", None)),
+            None,
+        )
+        .unwrap();
+        let execution = h.turn_start(worker).unwrap();
+        assert!(execution.task_id.is_some());
+        h.begin_task_turn(worker, &execution).unwrap();
+        assert_eq!(stats().0, "running");
     }
 
     #[test]

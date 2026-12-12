@@ -348,7 +348,7 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         &base,
         "POST",
         "/rooms",
-        json!({"folder": folder.path(), "providers": [{"provider": "codex", "master": true}]}),
+        json!({"folder": folder.path(), "providers": [{"provider": "antigravity", "master": true}]}),
     )
     .await;
     let other = api(&base, "POST", "/rooms", json!({"name": "Other room"})).await;
@@ -363,7 +363,7 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         detail["permission_mode_limits"]["manual"][0]
             .as_str()
             .unwrap()
-            .contains("Codex")
+            .contains("Antigravity")
     );
     let (status, error) = api_response(
         &base,
@@ -390,6 +390,63 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         api(&base, "GET", &other_path, json!(null)).await["room"]["permission_mode"],
         "auto"
     );
+    ct.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adding_a_provider_checks_the_saved_permission_mode_in_both_room_flows() {
+    let (base, ct, _hub) = start().await;
+    for labels in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let payload = if labels {
+            json!({"folder": folder.path(), "providers": [{"provider": "claude", "master": true}]})
+        } else {
+            json!({"folder": folder.path(), "goal": "Review the project"})
+        };
+        let room = api(&base, "POST", "/rooms", payload).await;
+        let code = room["code"].as_str().unwrap();
+        let path = format!("/rooms/{code}");
+        let add = format!("{path}/agents");
+        let agent = |provider| {
+            if labels {
+                json!({"provider":provider,"label_ids":[]})
+            } else {
+                json!({"provider":provider,"role":"Coder"})
+            }
+        };
+        for mode in ["manual", "accept_edits"] {
+            api(
+                &base,
+                "POST",
+                &format!("{path}/permission-mode"),
+                json!({"permission_mode":mode}),
+            )
+            .await;
+            let before = api(&base, "GET", &path, json!(null)).await["members"].clone();
+            let (status, error) = api_response(&base, "POST", &add, agent("antigravity")).await;
+            assert_eq!(status, 400, "{error}");
+            assert!(
+                error["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Choose Auto or Plan")
+            );
+            assert_eq!(
+                api(&base, "GET", &path, json!(null)).await["members"],
+                before
+            );
+        }
+        api(&base, "POST", &add, agent("codex")).await;
+        let resulting = api(&base, "GET", &path, json!(null)).await;
+        assert_eq!(resulting["room"]["permission_mode"], "accept_edits");
+        assert!(
+            resulting["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|member| member["app"] == "codex")
+        );
+    }
     ct.cancel();
 }
 

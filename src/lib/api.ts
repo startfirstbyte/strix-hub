@@ -261,6 +261,7 @@ export interface PermissionRequest {
   in_turn: boolean;
   /** The rule of thumb is not to separate: only Allow once. */
   once_only: boolean;
+  provider_approval?: boolean;
   /** The rules of the waiting card that the project's Always rule covered: that rule doesn't apply. */
   already_allowed: string[];
   status: "pending" | "approved_once" | "approved_always" | "denied" | "expired";

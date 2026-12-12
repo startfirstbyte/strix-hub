@@ -1,0 +1,340 @@
+//! Stdio transport for provider turns that require an interactive approval host.
+
+use std::path::{Component, Path};
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines},
+    process::Child,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    agents::{AgentEngine, AgentJob, SaveTaskActivityGuard, proctree},
+    hub::Hub,
+};
+
+use super::codex;
+
+pub(super) struct Rpc {
+    input: Box<dyn AsyncWrite + Unpin + Send>,
+    output: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
+    next_id: u64,
+}
+
+impl Rpc {
+    fn new(child: &mut Child) -> Result<Self> {
+        Ok(Self::from_streams(
+            child
+                .stdin
+                .take()
+                .context("Provider stdin is unavailable")?,
+            child
+                .stdout
+                .take()
+                .context("Provider stdout is unavailable")?,
+        ))
+    }
+
+    fn from_streams(
+        input: impl AsyncWrite + Unpin + Send + 'static,
+        output: impl AsyncRead + Unpin + Send + 'static,
+    ) -> Self {
+        let output: Box<dyn AsyncRead + Unpin + Send> = Box::new(output);
+        Self {
+            input: Box::new(input),
+            output: BufReader::new(output).lines(),
+            next_id: 1,
+        }
+    }
+
+    async fn write(&mut self, message: Value) -> Result<()> {
+        let mut line = serde_json::to_vec(&message)?;
+        line.push(b'\n');
+        self.input.write_all(&line).await?;
+        self.input.flush().await?;
+        Ok(())
+    }
+
+    pub(super) async fn recv(&mut self) -> Result<Value> {
+        let line = self
+            .output
+            .next_line()
+            .await?
+            .context("Provider closed its approval connection")?;
+        serde_json::from_str(&line).context("Provider sent an invalid approval protocol message")
+    }
+
+    pub(super) async fn send(&mut self, method: &str, params: Value) -> Result<u64> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.write(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await?;
+        Ok(id)
+    }
+
+    pub(super) async fn notify(&mut self, method: &str) -> Result<()> {
+        self.write(json!({"jsonrpc":"2.0","method":method})).await
+    }
+
+    pub(super) async fn reply(&mut self, id: &Value, result: Value) -> Result<()> {
+        self.write(json!({"jsonrpc":"2.0","id":id,"result":result}))
+            .await
+    }
+
+    pub(super) async fn reject(&mut self, id: &Value) -> Result<()> {
+        self.write(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Strix does not authorize this request"}})).await
+    }
+
+    pub(super) async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.send(method, params).await?;
+        loop {
+            let message = self.recv().await?;
+            if message["method"].is_string() && !message["id"].is_null() {
+                self.reject(&message["id"]).await?;
+            } else if message["id"].as_u64() == Some(id) {
+                return Self::result(message, method);
+            }
+        }
+    }
+
+    pub(super) fn result(mut response: Value, method: &str) -> Result<Value> {
+        if let Some(error) = response["error"]["message"].as_str() {
+            bail!("{method}: {error}");
+        }
+        response
+            .as_object_mut()
+            .and_then(|response| response.remove("result"))
+            .with_context(|| format!("{method} returned no result"))
+    }
+}
+
+pub(super) fn mcp_server(engine: &AgentEngine) -> Result<(String, String)> {
+    let config: Value = serde_json::from_slice(&std::fs::read(&engine.claude_mcp)?)?;
+    let server = &config["mcpServers"]["strix"];
+    let url = server["url"].as_str().context("Missing Strix MCP URL")?;
+    let auth = server["headers"]["Authorization"]
+        .as_str()
+        .context("Missing Strix MCP authorization")?;
+    Ok((url.to_owned(), auth.to_owned()))
+}
+
+/// Resolve the existing ancestor as well as the relative components of a proposed path.
+pub(super) fn inside_project(folder: &Path, path: &str) -> bool {
+    let path = Path::new(path);
+    if path.as_os_str().is_empty() || path.components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
+    let Ok(root) = folder.canonicalize() else {
+        return false;
+    };
+    let target = folder.join(path);
+    target
+        .ancestors()
+        .find_map(|ancestor| match ancestor.symlink_metadata() {
+            Ok(_) => Some(
+                ancestor
+                    .canonicalize()
+                    .is_ok_and(|resolved| resolved.starts_with(&root)),
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(false),
+        })
+        .unwrap_or(false)
+}
+
+pub(in crate::agents) async fn run(
+    hub: &Hub,
+    engine: &AgentEngine,
+    job: &AgentJob,
+    cancel: CancellationToken,
+) -> Result<Option<String>> {
+    let mut command = codex::review_command(job, engine)?;
+    let (mut child, mut tree) = proctree::spawn(&mut command)?;
+    let mut clock = hub.prompt_waits.track_turn(job.member_id);
+    let _activity = hub.begin_activity(job.member_id);
+    let _save = SaveTaskActivityGuard {
+        hub,
+        member_id: job.member_id,
+    };
+    hub.set_agent_status(job.member_id, "working", child.id())?;
+    let mut rpc = Rpc::new(&mut child)?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .context("Provider stderr is unavailable")?;
+    let drain = async {
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        std::future::pending::<()>().await;
+    };
+    let result = tokio::select! {
+        result = codex::review_turn(hub, job, &mut rpc) => result,
+        _ = drain => unreachable!(),
+        _ = cancel.cancelled() => Err(anyhow::anyhow!("Cancelled")),
+        _ = clock.expire_after(engine.timeout) => Err(anyhow::anyhow!("Provider turn timed out")),
+    };
+    match (result, tree.memory_limit_note()) {
+        (Err(error), Some(memory)) => Err(error.context(memory)),
+        (result, _) => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{agents::Provider, hub::NewRoomProvider, permissions::RoomPermissionMode};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
+        let project = tempfile::tempdir().unwrap();
+        let file = project.path().join("note.txt");
+        std::fs::write(&file, "original").unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_labels_room(
+                project.path().to_str().unwrap(),
+                &[NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![],
+                    model: None,
+                    effort: None,
+                }],
+            )
+            .unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
+            .unwrap();
+        let code = hub
+            .list_labels()
+            .unwrap()
+            .into_iter()
+            .find(|label| label.writes_code)
+            .unwrap()
+            .id;
+        let member = hub
+            .launch_labels_agent(&room.code, Provider::Codex, &[code], None, None)
+            .unwrap();
+
+        for (mode, approval, expected, sandbox) in [
+            (
+                RoomPermissionMode::Manual,
+                "untrusted",
+                "decline",
+                "readOnly",
+            ),
+            (
+                RoomPermissionMode::AcceptEdits,
+                "on-request",
+                "accept",
+                "workspaceWrite",
+            ),
+        ] {
+            hub.set_room_permission_mode(&room.code, mode).unwrap();
+            let turn = hub.turn_start(member).unwrap();
+            hub.begin_task_turn(member, &turn).unwrap();
+            let mut job = hub.agent_job(member).unwrap().unwrap();
+            job.permission_mode = turn.permission_mode;
+            let (client, fixture) = tokio::io::duplex(32 * 1024);
+            let (read, write) = tokio::io::split(client);
+            let mut client = Rpc::from_streams(write, read);
+            let (read, write) = tokio::io::split(fixture);
+            let mut fixture = Rpc::from_streams(write, read);
+            let manual = mode == RoomPermissionMode::Manual;
+
+            let provider = async {
+                let init = fixture.recv().await.unwrap();
+                assert_eq!(init["method"], "initialize");
+                fixture.reply(&init["id"], json!({})).await.unwrap();
+                assert_eq!(fixture.recv().await.unwrap()["method"], "initialized");
+                let thread = fixture.recv().await.unwrap();
+                assert_eq!(
+                    thread["method"],
+                    if manual {
+                        "thread/start"
+                    } else {
+                        "thread/resume"
+                    }
+                );
+                if !manual {
+                    assert_eq!(thread["params"]["threadId"], "thread-1");
+                }
+                assert_eq!(thread["params"]["approvalPolicy"], approval);
+                fixture.reply(&thread["id"], json!({
+                    "thread":{"id":"thread-1"},"approvalPolicy":approval,"approvalsReviewer":"user",
+                    "sandbox":{"type":sandbox},
+                })).await.unwrap();
+                let open_turn = fixture.recv().await.unwrap();
+                assert_eq!(open_turn["params"]["sandboxPolicy"]["type"], sandbox);
+                fixture
+                    .reply(&open_turn["id"], json!({"turn":{"id":"turn-1"}}))
+                    .await
+                    .unwrap();
+                let request = if manual {
+                    fixture.write(json!({"method":"item/started","params":{"threadId":"thread-1","item":{
+                        "type":"fileChange","id":"edit","changes":[{"path":file,"diff":"-original\n+edited"}]
+                    }}})).await.unwrap();
+                    json!({"id":"approval","method":"item/fileChange/requestApproval","params":{
+                        "threadId":"thread-1","turnId":"turn-1","itemId":"edit"
+                    }})
+                } else {
+                    std::fs::write(&file, "edited").unwrap();
+                    json!({"id":"approval","method":"item/commandExecution/requestApproval","params":{
+                        "threadId":"thread-1","turnId":"turn-1","itemId":"command",
+                        "command":"npm test","cwd":project.path()
+                    }})
+                };
+                fixture.write(request).await.unwrap();
+                assert_eq!(
+                    fixture.recv().await.unwrap()["result"]["decision"],
+                    expected
+                );
+                fixture
+                    .write(json!({"method":"turn/completed","params":{
+                        "threadId":"thread-1","turn":{"status":"completed"}
+                    }}))
+                    .await
+                    .unwrap();
+            };
+            let user = async {
+                loop {
+                    if let Some(card) = hub
+                        .permission_requests(&room.code)
+                        .unwrap()
+                        .into_iter()
+                        .find(|card| card.status == "pending")
+                    {
+                        assert!(card.in_turn && card.provider_approval);
+                        assert!(
+                            hub.decide_permission(card.id, "always", None, None)
+                                .is_err()
+                        );
+                        hub.decide_permission(
+                            card.id,
+                            if manual { "deny" } else { "once" },
+                            None,
+                            None,
+                        )
+                        .unwrap();
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let (result, (), ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(codex::review_turn(&hub, &job, &mut client), provider, user)
+            })
+            .await
+            .unwrap();
+            result.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                if manual { "original" } else { "edited" }
+            );
+        }
+    }
+}

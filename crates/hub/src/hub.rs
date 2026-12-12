@@ -1120,9 +1120,13 @@ impl Hub {
 
     pub fn post_user(&self, code: &str, body: &str) -> Result<i64> {
         let (id, woken) = {
-            let conn = self.conn();
-            let rid = room_id(&conn, code)?;
-            post_inner(&conn, rid, None, "chat", body, None)?
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let rid = room_id(&tx, code)?;
+            let (id, mut woken) = post_inner(&tx, rid, None, "chat", body, None)?;
+            woken.extend(crate::tasks::resume_plan_assignments(&tx, rid)?);
+            tx.commit()?;
+            (id, woken)
         };
         self.wake(&woken);
         Ok(id)
@@ -1147,10 +1151,11 @@ impl Hub {
             }
         }
         let (id, woken) = {
-            let conn = self.conn();
-            let rid = room_id(&conn, code)?;
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let rid = room_id(&tx, code)?;
             for &aid in &unique_ids {
-                let valid: bool = conn
+                let valid: bool = tx
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM attachments WHERE id = ?1 AND room_id = ?2 AND member_id IS NULL AND message_id IS NULL)",
                         params![aid, rid],
@@ -1160,13 +1165,15 @@ impl Hub {
                     bail!("Attachment #{aid} is invalid or has already been sent");
                 }
             }
-            let (msg_id, woken) = post_inner(&conn, rid, None, "chat", body, None)?;
+            let (msg_id, mut woken) = post_inner(&tx, rid, None, "chat", body, None)?;
             for &aid in &unique_ids {
-                conn.execute(
+                tx.execute(
                     "UPDATE attachments SET message_id = ?1 WHERE id = ?2 AND room_id = ?3",
                     params![msg_id, aid, rid],
                 )?;
             }
+            woken.extend(crate::tasks::resume_plan_assignments(&tx, rid)?);
+            tx.commit()?;
             (msg_id, woken)
         };
         self.wake(&woken);
@@ -1211,8 +1218,15 @@ impl Hub {
     /// Take the unreadable messages immediately, with a change of context.
     pub fn read(&self, key: &str) -> Result<String> {
         let m = self.member(key)?;
+        let inbox_through = self
+            .active_turns
+            .lock()
+            .expect("active_turns")
+            .get(&m.id)
+            .filter(|turn| turn.permission_mode == Some(RoomPermissionMode::Plan))
+            .map(|turn| turn.inbox_mark);
         let conn = self.conn();
-        briefing(&conn, &m)
+        briefing(&conn, &m, inbox_through)
     }
 
     #[cfg(test)]
@@ -2292,7 +2306,7 @@ fn clear_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<()> {
 /// Members need sufficient packages (just in, just in or just changing roles) to receive room information and
 /// The role instruction; just receiving messages.
 #[allow(clippy::type_complexity)]
-fn briefing(conn: &Connection, m: &Member) -> Result<String> {
+fn briefing(conn: &Connection, m: &Member, inbox_through: Option<i64>) -> Result<String> {
     let full = m.needs_full;
     let (code, name, goal, mode, writer, is_writer): (
         String,
@@ -2478,7 +2492,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
         conn,
         m.room_id,
         after,
-        i64::MAX,
+        inbox_through.unwrap_or(i64::MAX),
         m.read_upto.map(|_| m.id),
         -1,
     )?;
@@ -2645,8 +2659,8 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
     }
 
     let max_id: Option<i64> = conn.query_row(
-        "SELECT max(id) FROM messages WHERE room_id=?1",
-        [m.room_id],
+        "SELECT max(id) FROM messages WHERE room_id = ?1 AND id <= ?2",
+        params![m.room_id, inbox_through.unwrap_or(i64::MAX)],
         |r| r.get(0),
     )?;
     conn.execute(
@@ -2654,8 +2668,9 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
         params![m.id, max_id],
     )?;
     conn.execute(
-        "UPDATE inbox SET delivered_at=unixepoch() WHERE member_id=?1 AND delivered_at IS NULL",
-        [m.id],
+        "UPDATE inbox SET delivered_at = unixepoch()
+         WHERE member_id = ?1 AND message_id <= ?2 AND delivered_at IS NULL AND wake != 2",
+        params![m.id, inbox_through.unwrap_or(i64::MAX)],
     )?;
     Ok(out.trim_end().to_string())
 }
@@ -2701,6 +2716,18 @@ impl Hub {
             )
             .optional()?;
         let (room_id, permission_mode) = room.map_or((None, None), |(id, mode)| (Some(id), mode));
+        if permission_mode == Some(RoomPermissionMode::Plan) {
+            // Keep the assignment in the inbox without waking another Plan turn.
+            conn.execute(
+                "UPDATE inbox SET wake = 2
+                 WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL
+                   AND message_id IN (
+                       SELECT msg.id FROM messages msg JOIN tasks t ON t.id = msg.task_id
+                       WHERE msg.kind = 'event' AND t.member_id = ?1 AND t.status = 'queued'
+                   )",
+                [member_id],
+            )?;
+        }
         let plan_mark: i64 = match room_id {
             Some(rid) => conn.query_row(
                 "SELECT COALESCE(max(id), 0) FROM plans WHERE room_id = ?1",

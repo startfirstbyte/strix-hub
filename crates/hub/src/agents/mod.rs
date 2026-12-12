@@ -660,6 +660,7 @@ impl Hub {
         if flow == "labels" {
             bail!("Label-based rooms require a provider and labels");
         }
+        crate::permissions::validate_room_provider(&conn, rid, provider)?;
         insert_launched_agent(&conn, rid, provider, role, model.as_deref(), effort.as_deref())
     }
 
@@ -687,6 +688,7 @@ impl Hub {
         if flow != "labels" {
             bail!("Choose an agent role in this role-based room");
         }
+        crate::permissions::validate_room_provider(&conn, rid, provider)?;
         let Some(folder) = folder.filter(|f| !f.trim().is_empty()) else {
             bail!("Choose a project folder before launching an agent");
         };
@@ -967,6 +969,7 @@ impl Hub {
             [],
         )?;
         self.reset_interrupted_tasks()?;
+        self.expire_provider_approvals(None)?;
         Ok(count)
     }
 
@@ -1004,7 +1007,8 @@ impl Hub {
     /// hub_read: Avoid running around for a while.
     fn settle_inbox(&self, member_id: i64, upto: i64) -> Result<()> {
         self.conn().execute(
-            "UPDATE inbox SET delivered_at = unixepoch() WHERE member_id = ?1 AND message_id <= ?2 AND delivered_at IS NULL",
+            "UPDATE inbox SET delivered_at = unixepoch()
+             WHERE member_id = ?1 AND message_id <= ?2 AND delivered_at IS NULL AND wake != 2",
             params![member_id, upto],
         )?;
         Ok(())
@@ -1764,6 +1768,13 @@ pub async fn run_agent_turn(
     if !job.folder.is_dir() {
         bail!("Project folder {} does not exist", job.folder.display());
     }
+    if matches!(
+        job.permission_mode,
+        Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
+    ) && job.provider == Provider::Codex
+    {
+        return providers::review_rpc::run(hub, eng, job, cancel).await;
+    }
     // Pre-create the command (only paths are required); create the error so there are no files on the disk yet.
     let mcp_path = turn_mcp_path(&eng.claude_mcp, job.member_id);
     let cmd = build_command(job, eng, &mcp_path)?;
@@ -2028,6 +2039,18 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 let result = run_agent_turn(&hub, &eng, &job, cancel).await;
                 // The process is over: no one gets the right answer in the middle of the turn.
                 hub.drop_prompt_waits(id);
+                if job.provider == Provider::Codex
+                    && matches!(
+                        job.permission_mode,
+                        Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
+                    )
+                    && let Err(error) = hub.expire_provider_approvals(Some(id))
+                {
+                    tracing::warn!(
+                        "{}: could not expire provider approvals: {error}",
+                        job.label
+                    );
+                }
                 if result.is_ok() {
                     let _ = hub.settle_inbox(id, turn.inbox_mark);
                 }
