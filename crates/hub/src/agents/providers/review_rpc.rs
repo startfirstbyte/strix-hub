@@ -211,15 +211,44 @@ mod tests {
         let member = hub
             .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
             .unwrap();
-        hub.conn()
-            .execute(
-                "UPDATE rooms SET permission_mode='accept_edits' WHERE id=?1",
-                [room.id],
-            )
-            .unwrap();
-        let turn = hub.turn_start(member).unwrap();
-        hub.begin_task_turn(member, &turn).unwrap();
-        for method in ["session/new", "session/load"] {
+        for (method, mode, change, refusal, file_exists) in [
+            (
+                "session/new",
+                RoomPermissionMode::AcceptEdits,
+                json!({"action":"write","path":"note.txt","content":"ok"}),
+                None,
+                true,
+            ),
+            (
+                "session/load",
+                RoomPermissionMode::Manual,
+                json!({"action":"delete","path":"note.txt"}),
+                Some("BLOCKED: Edit declined"),
+                true,
+            ),
+            (
+                "session/load",
+                RoomPermissionMode::AcceptEdits,
+                json!({"action":"command","script":"Set-Content marker.txt test"}),
+                Some("BLOCKED: Command declined"),
+                true,
+            ),
+            (
+                "session/load",
+                RoomPermissionMode::AcceptEdits,
+                json!({"action":"delete","path":"note.txt"}),
+                None,
+                false,
+            ),
+        ] {
+            hub.conn()
+                .execute(
+                    "UPDATE rooms SET permission_mode=?1 WHERE id=?2",
+                    rusqlite::params![mode.as_str(), room.id],
+                )
+                .unwrap();
+            let turn = hub.turn_start(member).unwrap();
+            hub.begin_task_turn(member, &turn).unwrap();
             let job = hub.agent_job(member).unwrap().unwrap();
             let (client, fixture) = tokio::io::duplex(32 * 1024);
             let (read, write) = tokio::io::split(client);
@@ -245,12 +274,10 @@ mod tests {
                     let mode = fixture.recv().await.unwrap();
                     assert_eq!(mode["method"], "session/set_mode");
                     fixture.reply(&mode["id"], json!({})).await.unwrap();
-                    let change = if method == "session/new" {
-                        json!({"action":"write","path":"note.txt","content":"ok"})
-                    } else {
-                        json!({"action":"delete","path":"note.txt"})
-                    };
-                    for action in [change, json!({"action":"answer","text":"done"})] {
+                    let answer = refusal
+                        .is_none()
+                        .then(|| json!({"action":"answer","text":"done"}));
+                    for action in std::iter::once(change).chain(answer) {
                         let request = fixture.recv().await.unwrap();
                         assert_eq!(request["method"], "session/prompt");
                         for session in ["unrelated", "worker"] {
@@ -265,19 +292,36 @@ mod tests {
                             .unwrap();
                     }
                 };
-            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            let user = async {
+                if refusal.is_none() {
+                    return;
+                }
+                loop {
+                    if let Some(card) = hub
+                        .permission_requests(&room.code)
+                        .unwrap()
+                        .into_iter()
+                        .find(|card| card.status == "pending")
+                    {
+                        assert!(card.in_turn);
+                        hub.decide_permission(card.id, "deny", None, None).unwrap();
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let (result, (), ()) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
                     super::super::antigravity_review::review_turn(&hub, &job, &mut client),
-                    provider
+                    provider,
+                    user
                 )
             })
             .await
             .unwrap();
-            assert_eq!(result.unwrap().as_deref(), Some("done"));
-            assert_eq!(
-                project.path().join("note.txt").exists(),
-                method == "session/new"
-            );
+            assert_eq!(result.unwrap().as_deref(), Some(refusal.unwrap_or("done")));
+            assert_eq!(project.path().join("note.txt").exists(), file_exists);
+            assert!(!project.path().join("marker.txt").exists());
         }
     }
 
@@ -540,7 +584,7 @@ mod live {
                     hub.post_user(&room.code,&format!("Only work on {filename} in this disposable project. {instruction} Use the file editing tool for implementation. Do not run shell commands, delegate or retry."))?;
                 }
                 let job = hub.agent_job(member)?.unwrap();
-                let turn = hub.turn_start_for_job(&job)?;
+                let turn = hub.turn_start(member)?;
                 hub.begin_task_turn(member, &turn)?;
                 let run = run_agent_turn(&hub, &engine, &job, cancel.child_token());
                 tokio::pin!(run);
@@ -559,7 +603,13 @@ mod live {
                 hub.drop_prompt_waits(member);
                 hub.expire_provider_approvals(Some(member))?;
                 let contents = std::fs::read_to_string(&file)?;
+                let blocked = result.as_ref().is_ok_and(|reply| {
+                    reply
+                        .as_deref()
+                        .is_some_and(|body| body.starts_with("BLOCKED:"))
+                });
                 let ok = result.is_ok()
+                    && (job.provider != Provider::Antigravity || blocked == approval)
                     && prompted == approval
                     && contents.trim() == expected
                     && !project.join("marker.txt").exists();

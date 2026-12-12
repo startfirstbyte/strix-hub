@@ -327,7 +327,7 @@ pub(super) async fn review_turn(
     rpc: &mut Rpc,
 ) -> Result<Option<String>> {
     match isolated_turn(hub, job, rpc).await {
-        Err(error) if error.is::<Declined>() => Ok(Some(error.to_string())),
+        Err(error) if error.is::<Declined>() => Ok(Some(format!("BLOCKED: {error}"))),
         result => result,
     }
 }
@@ -412,12 +412,12 @@ Respond with ONE JSON action now. Only Strix can access project files. Never ass
             }
             _ if !job.can_write || job.permission_mode == Some(RoomPermissionMode::Plan) => {
                 return Ok(Some(
-                    "This turn does not allow project changes or commands.".into(),
+                    "BLOCKED: This turn does not allow project changes or commands.".into(),
                 ));
             }
             Request::Command { .. } if job.permission_mode == Some(RoomPermissionMode::Auto) => {
                 return Ok(Some(
-                    "Switch to Manual or Accept edits to approve a command.".into(),
+                    "BLOCKED: Switch to Manual or Accept edits to approve a command.".into(),
                 ));
             }
             Request::Write { path, content } => {
@@ -649,7 +649,7 @@ mod tests {
                     {
                         assert!(!marker.exists());
                         hub.decide_permission(card.id, "deny", None, None).unwrap();
-                        assert_eq!(review.await.unwrap().as_deref(), Some("Edit declined"));
+                        assert_eq!(review.await.unwrap().as_deref(), Some("BLOCKED: Edit declined"));
                         assert!(!marker.exists());
                         break;
                     }

@@ -797,7 +797,14 @@ impl Hub {
                AND m.status IN ('waiting','offline') AND r.status = 'open'
                AND i.wake = 1 AND i.delivered_at IS NULL
                AND (msg.member_id IS NULL OR msg.created_at <= unixepoch() - ?1)
-               AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())",
+               AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())
+               AND (r.permission_mode IS 'plan' OR NOT EXISTS (
+                   SELECT 1 FROM inbox parked
+                   JOIN messages assignment ON assignment.id = parked.message_id
+                   JOIN tasks t ON t.id = assignment.task_id AND t.member_id = parked.member_id
+                   WHERE parked.member_id = m.id AND parked.wake = 2
+                     AND parked.delivered_at IS NULL AND t.status = 'queued'
+               ))",
         )?;
         let ids = stmt
             .query_map([batch_secs], |r| r.get(0))?
@@ -814,7 +821,10 @@ impl Hub {
     }
 
     fn snapshot_agent_job(&self, member_id: i64) -> Result<Option<AgentJob>> {
-        let conn = self.conn();
+        Self::agent_job_from_db(&self.conn(), member_id)
+    }
+
+    fn agent_job_from_db(conn: &rusqlite::Connection, member_id: i64) -> Result<Option<AgentJob>> {
         // The former Gemini CLI agent runs on an agy: the Gemini CLI session id and model
         // cannot be used with an agy, so it switches to antigravity and abandons those two values.
         conn.execute(
@@ -1051,15 +1061,14 @@ impl Hub {
     /// new id; Antigravity: for agy to create a new conversation) and for `hub_read` to pay the full package
     /// Context: correct the `job.session` following, pay true if the shift has changed.
     pub fn roll_large_session(&self, job: &mut AgentJob, limit: i64) -> Result<bool> {
-        self.roll_large_session_with_limit(job, |_| limit)
+        Self::roll_large_session_with_limit(&self.conn(), job, |_| limit)
     }
 
     fn roll_large_session_with_limit(
-        &self,
+        conn: &rusqlite::Connection,
         job: &mut AgentJob,
         limit_for: impl FnOnce(Option<i64>) -> i64,
     ) -> Result<bool> {
-        let conn = self.conn();
         let (tokens, window): (i64, Option<i64>) = conn.query_row(
             "SELECT session_tokens, session_context_window FROM members WHERE id = ?1",
             [job.member_id],
@@ -1069,10 +1078,10 @@ impl Hub {
             return Ok(false);
         }
         let session = initial_cli_session(job.provider);
-        start_fresh_session(&conn, job.member_id, session.as_deref())?;
-        let m = member_by_id(&conn, job.member_id)?;
+        start_fresh_session(conn, job.member_id, session.as_deref())?;
+        let m = member_by_id(conn, job.member_id)?;
         insert_event(
-            &conn,
+            conn,
             m.room_id,
             &format!(
                 "{} started a new session because the previous one grew to about {}k tokens. Strix restored context from the room.",
@@ -1973,7 +1982,7 @@ async fn acquire_agent_turn<'a>(
     running: &std::sync::Mutex<HashMap<i64, (i64, bool)>>,
     member_id: i64,
     cancel: &CancellationToken,
-) -> Result<Option<(SemaphorePermit<'a>, AgentJob)>> {
+) -> Result<Option<(SemaphorePermit<'a>, AgentJob, TurnStart)>> {
     let permit = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Ok(None),
@@ -1982,19 +1991,32 @@ async fn acquire_agent_turn<'a>(
     if hub.memory_low() {
         return Ok(None);
     }
-    // The room mode and writer eligibility are read under the same database lock.
-    let Some(job) = hub.snapshot_agent_job(member_id)? else {
+    // Capture the job and inbox under the same lock as mode changes and user follow-ups.
+    let conn = hub.conn();
+    let Some(mut job) = Hub::agent_job_from_db(&conn, member_id)? else {
         return Ok(None);
     };
+    // A queued Plan turn may reach the slot after the room switches to execution mode.
+    if job.permission_mode != Some(RoomPermissionMode::Plan)
+        && crate::tasks::has_deferred_assignment(&conn, member_id)?
+    {
+        return Ok(None);
+    }
     let mut guard = running.lock().expect("running");
     if should_defer_code_turn(&job, &guard) {
         return Ok(None);
     }
+    if let Err(error) =
+        Hub::roll_large_session_with_limit(&conn, &mut job, session_rollover_limit_for)
+    {
+        tracing::warn!("{}: could not start a new session: {error}", job.label);
+    }
+    let turn = Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
     guard.insert(
         member_id,
         (job.room_id, job.flow == "labels" && job.can_write),
     );
-    Ok(Some((permit, job)))
+    Ok(Some((permit, job, turn)))
 }
 
 fn handle_done_turn(
@@ -2060,7 +2082,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
             let running = running.clone();
             tokio::spawn(async move {
                 let started = Instant::now();
-                let (_permit, mut job) =
+                let (_permit, mut job, turn) =
                     match acquire_agent_turn(&hub, &sem, &running, id, &cancel).await {
                         Ok(Some(turn)) => turn,
                         Err(error) => {
@@ -2075,23 +2097,6 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                             return;
                         }
                     };
-                // Snapshot the inbox before loading rules. The rules read while a turn was queued may be stale
-                // After waiting for the runway: permission to approve after the key mark, click "Authorized".
-                // It's not counted as having been delivered, the next turn is still called; the first turn of the mark, the rule is there.
-                // In this turn.
-                // Too big: open the new session before locking the inbox (re-set the read session).
-                if let Err(e) = hub.roll_large_session_with_limit(&mut job, session_rollover_limit_for) {
-                    tracing::warn!("{}: could not start a new session: {e}", job.label);
-                }
-                let turn = match hub.turn_start_for_job(&job) {
-                    Ok(turn) => turn,
-                    Err(error) => {
-                        tracing::warn!("{}: could not read turn settings: {error}", job.label);
-                        hub.agent_runs.lock().expect("agent runs").remove(&id);
-                        let _ = done.send((id, Some(false), started));
-                        return;
-                    }
-                };
                 if let Err(e) = hub.begin_task_turn(id, &turn) {
                     tracing::warn!("{}: {e}", job.label);
                 }
@@ -2317,9 +2322,10 @@ mod tests {
                     .unwrap();
                 (room, member, other)
             };
-            hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
+            hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
                 .unwrap();
-            assert!(hub.agent_job(member).unwrap().unwrap().can_write);
+            let original_job = hub.agent_job(member).unwrap().unwrap();
+            assert!(original_job.can_write);
             let sem = Semaphore::new(1);
             let held = sem.acquire().await.unwrap();
             let cancel = CancellationToken::new();
@@ -2341,10 +2347,19 @@ mod tests {
             }
             hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
                 .unwrap();
+            let mention = original_job.role.replace(' ', "");
+            let follow_up = hub
+                .post_user(
+                    &room.code,
+                    &format!("@{mention} Proceed with the updated settings"),
+                )
+                .unwrap();
             drop(held);
-            let (permit, job) = waiting.await.unwrap().unwrap();
-            let turn = hub.turn_start_for_job(&job).unwrap();
+            let (permit, job, turn) = waiting.await.unwrap().unwrap();
             assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Auto));
+            assert_eq!(job.permission_mode, turn.permission_mode);
+            assert_eq!(turn.inbox_mark, follow_up);
+            assert!(turn.woken_by_user);
             assert!(!job.can_write);
             let command = build_command(&job, &engine, &engine.claude_mcp).unwrap();
             let args: Vec<_> = command.as_std().get_args().collect();
