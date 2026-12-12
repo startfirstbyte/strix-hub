@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// v5 to v6: attachments, Git branches, and pull requests.
 const MIGRATE_6: &str = include_str!("../../../../db/migrations/006_git_files.sql");
@@ -40,6 +40,7 @@ const MIGRATE_18: &str = include_str!("../../../../db/migrations/018_task_result
 /// v18 to v19: persist the measured context window across Hub restarts.
 const MIGRATE_19: &str = include_str!("../../../../db/migrations/019_session_context_window.sql");
 const MIGRATE_20: &str = include_str!("../../../../db/migrations/020_room_permission_mode.sql");
+const MIGRATE_22: &str = include_str!("../../../../db/migrations/022_permission_delivery.sql");
 const MIGRATE_21: &str = include_str!("../../../../db/migrations/021_plan_follow_up.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -141,6 +142,10 @@ fn prepare(conn: Connection) -> Result<Connection> {
         if !has_column(&conn, "rooms", "plan_follow_up_required")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_21};COMMIT;"))
                 .context("Could not upgrade the schema to v21")?;
+        }
+        if !has_column(&conn, "permission_requests", "delivery")? {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_22};COMMIT;"))
+                .context("Could not upgrade the schema to v22")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
@@ -408,6 +413,18 @@ mod tests {
             )
             .unwrap();
         assert_eq!(custom, "custom");
+    }
+
+    #[test]
+    fn migrates_v21_permission_delivery() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE permission_requests DROP COLUMN delivery; PRAGMA user_version=21;",
+        )
+        .unwrap();
+        let conn = prepare(conn).unwrap();
+        assert!(has_column(&conn, "permission_requests", "delivery").unwrap());
     }
 
     #[test]

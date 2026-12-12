@@ -44,6 +44,12 @@ test("a pending permission-mode save blocks Send across room navigation and pres
         assert.deepEqual(body, { permission_mode: "manual" });
         return pendingSave.promise;
       }
+      if (path.endsWith("/permissions")) {
+        return Promise.resolve([{
+          id: 11, status: "approved_once", delivery: "unconfirmed", from: "Codex",
+          command: "npm test", rule: "", rules: [], created_at: 1, decided_at: 2,
+        }]);
+      }
       if (path.endsWith("/env")) return Promise.resolve(null);
       return Promise.resolve([]);
     },
@@ -69,6 +75,7 @@ test("a pending permission-mode save blocks Send across room navigation and pres
   )));
   try {
     await openRoom("demo");
+    assert.match(document.body.textContent, /Delivery to Codex unconfirmed/);
     await act(async () => menu().click());
     const manual = Array.from(document.querySelectorAll('[role="menuitemradio"]'))
       .find((item) => item.textContent.startsWith("Manual"));

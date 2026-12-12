@@ -594,13 +594,14 @@ mod tests {
             .launch_labels_agent(&room.code, Provider::Codex, &[code], None, None)
             .unwrap();
 
-        for (mode, approval, expected, sandbox, oversized_edit) in [
+        for (mode, approval, expected, sandbox, oversized_edit, disconnect) in [
             (
                 RoomPermissionMode::Manual,
                 "untrusted",
                 "decline",
                 "readOnly",
                 false,
+                None,
             ),
             (
                 RoomPermissionMode::AcceptEdits,
@@ -608,6 +609,23 @@ mod tests {
                 "accept",
                 "workspaceWrite",
                 false,
+                None,
+            ),
+            (
+                RoomPermissionMode::AcceptEdits,
+                "on-request",
+                "accept",
+                "workspaceWrite",
+                false,
+                Some("failed"),
+            ),
+            (
+                RoomPermissionMode::AcceptEdits,
+                "on-request",
+                "accept",
+                "workspaceWrite",
+                false,
+                Some("unconfirmed"),
             ),
             (
                 RoomPermissionMode::Manual,
@@ -615,6 +633,7 @@ mod tests {
                 "decline",
                 "readOnly",
                 true,
+                None,
             ),
         ] {
             hub.set_room_permission_mode(&room.code, mode).unwrap();
@@ -678,12 +697,32 @@ mod tests {
                     }})
                 };
                 fixture.write(request).await.unwrap();
+                if disconnect == Some("failed") {
+                    drop(fixture);
+                    return;
+                }
                 assert_eq!(
                     fixture.recv().await.unwrap()["result"]["decision"],
                     expected
                 );
-                if oversized_edit {
+                if oversized_edit || disconnect.is_some() {
+                    drop(fixture);
                     return;
+                }
+                if !manual {
+                    fixture
+                        .write(json!({"method":"serverRequest/resolved","params":{
+                            "threadId":"thread-1","requestId":"approval"
+                        }}))
+                        .await
+                        .unwrap();
+                    fixture
+                        .write(json!({"method":"item/completed","params":{
+                            "threadId":"thread-1","turnId":"turn-1",
+                            "item":{"id":"command","type":"commandExecution","status":"failed"}
+                        }}))
+                        .await
+                        .unwrap();
                 }
                 fixture
                     .write(json!({"method":"turn/completed","params":{
@@ -725,12 +764,24 @@ mod tests {
             })
             .await
             .unwrap();
-            if oversized_edit {
+            if let Some(expected_delivery) = disconnect {
+                assert!(result.is_err());
+                hub.reset_interrupted_turns().unwrap();
+                let cards = hub.permission_requests(&room.code).unwrap();
+                let card = cards.last().unwrap();
+                assert_eq!(card.status, "approved_once");
+                assert_eq!(card.delivery.as_deref(), Some(expected_delivery));
+                assert!(hub.decide_permission(card.id, "once", None, None).is_err());
+            } else if oversized_edit {
                 let error = result.unwrap_err();
                 assert!(error.to_string().contains("20000-byte review limit"), "{error}");
                 assert_eq!(hub.permission_requests(&room.code).unwrap().len(), card_count);
             } else {
                 result.unwrap();
+                let cards = hub.permission_requests(&room.code).unwrap();
+                let card = cards.last().unwrap();
+                assert!(hub.decide_permission(card.id, "once", None, None).is_err());
+                assert_eq!(card.delivery.as_deref(), (!manual).then_some("delivered"));
             }
             assert_eq!(
                 std::fs::read_to_string(&file).unwrap(),
@@ -793,7 +844,9 @@ mod live {
         hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)?;
         let codex = hub.launch_labels_agent(&room.code, Provider::Codex, &[label], None, None)?;
         let mut members = vec![claude, codex];
-        if std::env::var("STRIX_TEST_AGY_API").as_deref() == Ok("1") {
+        if std::env::var("STRIX_TEST_AGY_API").as_deref() == Ok("1")
+            || std::env::var("STRIX_TEST_AGY_OAUTH").as_deref() == Ok("1")
+        {
             let agy =
                 hub.launch_labels_agent(&room.code, Provider::Antigravity, &[label], None, None)?;
             members.insert(0, agy);

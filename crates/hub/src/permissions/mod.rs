@@ -159,6 +159,7 @@ pub struct PermissionRequestView {
     /// The rule of thumb is that the syntax is not separable: just Allow once.
     pub once_only: bool,
     pub provider_approval: bool,
+    pub delivery: Option<String>,
     /// The pending card that the proposed rule has been covered by the project's Always rule: the order remains
     /// blocking means that the rule is invalid (like P5), the alert card to the user.
     pub already_allowed: Vec<String>,
@@ -1409,7 +1410,8 @@ fn decide_provider_action(
         )
     };
     conn.execute(
-        "UPDATE permission_requests SET status=?2, decided_note=?3, decided_at=unixepoch() WHERE id=?1",
+        "UPDATE permission_requests SET status=?2, decided_note=?3, decided_at=unixepoch(),
+            delivery=CASE WHEN provider='codex' AND ?2='approved_once' THEN 'sending' END WHERE id=?1",
         params![id, status, note],
     )?;
     Ok(InTurnAnswer {
@@ -1469,7 +1471,7 @@ impl InTurnFallback {
             }
             Self::Expire { error } => {
                 if let Err(e) = conn.execute(
-                    "UPDATE permission_requests SET status='expired', decided_at=unixepoch() WHERE id=?1",
+                    "UPDATE permission_requests SET status='expired', delivery=NULL, decided_at=unixepoch() WHERE id=?1",
                     [id],
                 ) {
                     restore_pending_decision(conn, id, r).with_context(|| {
@@ -1640,15 +1642,28 @@ impl Hub {
         summary: &str,
         reason: Option<&str>,
     ) -> Result<bool> {
+        Ok(self
+            .provider_approval_id(member_id, tool, summary, reason)
+            .await?
+            .is_some())
+    }
+
+    pub(crate) async fn provider_approval_id(
+        &self,
+        member_id: i64,
+        tool: &str,
+        summary: &str,
+        reason: Option<&str>,
+    ) -> Result<Option<i64>> {
         if summary.len() > MAX_INPUT_JSON_BYTES {
             bail!(
                 "The {tool} approval exceeds Strix's {MAX_INPUT_JSON_BYTES}-byte review limit. Split the action into smaller requests and retry."
             );
         }
-        Ok(self
+        let (outcome, id) = self
             .ask_live_approval(member_id, tool, summary, reason, PERMISSION_PROMPT_WAIT)
-            .await?
-            == PromptOutcome::Allow)
+            .await?;
+        Ok(id.filter(|_| outcome == PromptOutcome::Allow))
     }
 
     async fn ask_live_approval(
@@ -1658,9 +1673,12 @@ impl Hub {
         summary: &str,
         reason: Option<&str>,
         wait: std::time::Duration,
-    ) -> Result<PromptOutcome> {
+    ) -> Result<(PromptOutcome, Option<i64>)> {
         if summary.trim().is_empty() || summary.len() > MAX_INPUT_JSON_BYTES {
-            return Ok(PromptOutcome::Deny("The action cannot be reviewed.".into()));
+            return Ok((
+                PromptOutcome::Deny("The action cannot be reviewed.".into()),
+                None,
+            ));
         }
         let (approval, mut receiver, _pause) = {
             let conn = self.conn();
@@ -1668,7 +1686,10 @@ impl Hub {
                 self.active_permission_mode(member_id),
                 Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
             ) {
-                return Ok(PromptOutcome::Deny("The approval turn has ended.".into()));
+                return Ok((
+                    PromptOutcome::Deny("The approval turn has ended.".into()),
+                    None,
+                ));
             }
             let member = member_by_id(&conn, member_id)?;
             conn.execute(
@@ -1700,11 +1721,11 @@ impl Hub {
                 Expiry::Last | Expiry::Others => None,
             },
         };
-        Ok(outcome.unwrap_or_else(|| {
+        Ok((outcome.unwrap_or_else(|| {
             PromptOutcome::Deny(
                 "The approval expired. Request the action again if it is still needed.".into(),
             )
-        }))
+        }), Some(approval.id)))
     }
 
     fn expire_provider_approval(&self, id: i64) -> Result<()> {
@@ -1827,7 +1848,20 @@ impl Hub {
         self.prompt_waits.drop_member(member_id);
     }
 
+    pub(crate) fn finish_delivery(&self, id: i64, delivery: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE permission_requests SET delivery=?2 WHERE id=?1 AND delivery='sending'",
+            params![id, delivery],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn expire_provider_approvals(&self, member_id: Option<i64>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE permission_requests SET delivery='unconfirmed'
+             WHERE (?1 IS NULL OR member_id=?1) AND delivery='sending'",
+            [member_id],
+        )?;
         self.conn().execute(
             "UPDATE permission_requests SET status = 'expired', decided_at = unixepoch()
              WHERE (?1 IS NULL OR member_id = ?1) AND status = 'pending'
@@ -1894,7 +1928,7 @@ impl Hub {
                 .get("reason")
                 .or_else(|| input.get("description"))
                 .and_then(Value::as_str);
-            let outcome = self
+            let (outcome, _) = self
                 .ask_live_approval(m.id, tool, &command, reason, wait)
                 .await?;
             if outcome == PromptOutcome::Allow
@@ -2018,7 +2052,7 @@ impl Hub {
         let mut stmt = conn.prepare(
             "SELECT * FROM (
                SELECT pr.id, pr.member_id, m.label, ro.name, pr.provider, pr.tool_name, pr.command, pr.rule,
-                      pr.dangerous, pr.status, pr.decided_note, pr.created_at, pr.decided_at, m.role_id, pr.input_json
+                      pr.dangerous, pr.status, pr.decided_note, pr.created_at, pr.decided_at, m.role_id, pr.input_json, pr.delivery
                FROM permission_requests pr JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
                WHERE pr.room_id = ?1 ORDER BY pr.id DESC LIMIT ?2
              ) ORDER BY id",
@@ -2090,6 +2124,7 @@ impl Hub {
                     dangerous: r.get::<_, i64>(8)? != 0,
                     once_only,
                     provider_approval,
+                    delivery: r.get(15)?,
                     already_allowed,
                     status,
                     note: r.get(10)?,

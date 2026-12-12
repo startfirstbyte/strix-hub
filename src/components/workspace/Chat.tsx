@@ -342,6 +342,13 @@ function matchMention(value: string, pos: number): { start: number; end: number;
   return { start, end: clamped, query: m[1] };
 }
 
+const DELIVERY_LABEL = {
+  sending: "Sending approval to Codex",
+  failed: "Could not send approval to Codex",
+  unconfirmed: "Delivery to Codex unconfirmed",
+  delivered: "Approval delivered to Codex",
+};
+
 const EMPTY_PLANS: readonly PlanView[] = [];
 
 export type ChatEvent =
@@ -800,6 +807,7 @@ export default function Chat(props: {
               const rules = rulesText(it.p);
               return (
                 <div key={it.key} className="event" title={rules ? `${it.p.command}\n\nRules: ${rules}` : it.p.command}>
+                  {it.p.delivery && <span>{DELIVERY_LABEL[it.p.delivery]} · </span>}
                   {PERM_VERB[it.p.status]} {it.p.from}: <span className="mono">{shortCommand(it.p.command)}</span>
                 </div>
               );
