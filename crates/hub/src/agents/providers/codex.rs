@@ -179,6 +179,7 @@ pub(super) async fn review_turn(
     let request = rpc.send("turn/start", turn).await?;
     let mut turn_id = None;
     let mut deliveries = Vec::<Delivery>::new();
+    let mut declined = false;
     let mut changes = std::collections::HashMap::new();
     let mut reply = None;
     loop {
@@ -220,6 +221,7 @@ pub(super) async fn review_turn(
                     None => Ok(None),
                 };
                 let card = decision.as_ref().ok().copied().flatten();
+                declined |= matching && card.is_none();
                 let sent = rpc.reply(
                     id,
                     json!({"decision": if card.is_some() { "accept" } else { "decline" }}),
@@ -301,6 +303,17 @@ pub(super) async fn review_turn(
                 events.extend_from_slice(b"\n{\"type\":\"turn.completed\"}\n");
                 if let Some(size) = session_size(hub, job, &events) {
                     hub.note_session_size(job.member_id, size)?;
+                }
+                // A completed RPC turn can still describe a declined action in ordinary prose.
+                if declined && hub.active_turns.lock().expect("active_turns")
+                    .get(&job.member_id).is_some_and(|turn| turn.task_id.is_some())
+                {
+                    let mut blocked = String::from("BLOCKED: Codex action declined.");
+                    if let Some(detail) = reply.as_deref().filter(|text| !text.trim().is_empty()) {
+                        blocked.push(' ');
+                        blocked.push_str(detail);
+                    }
+                    return Ok(Some(blocked));
                 }
                 return Ok(reply);
             }

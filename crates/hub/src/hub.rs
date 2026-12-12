@@ -1484,13 +1484,15 @@ impl Hub {
         }
         let limit = limit.clamp(1, 20) as i64;
         let conn = self.conn();
+        let through = self.read_through(m.id).unwrap_or(i64::MAX);
         let mut hits: Vec<(i64, String, String, String)> = vec![];
         let mut stmt = conn.prepare(
             "SELECT m.id, COALESCE(m.role_name, CASE WHEN m.member_id IS NULL THEN 'You' ELSE 'agent' END), snippet(messages_fts, 0, '[', ']', '…', 16), m.body
              FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
-             WHERE messages_fts MATCH ?1 AND m.room_id = ?2 ORDER BY rank LIMIT ?3",
+             WHERE messages_fts MATCH ?1 AND m.room_id = ?2 AND m.id <= ?3
+             ORDER BY rank LIMIT ?4",
         )?;
-        let rows = stmt.query_map(params![q, m.room_id, limit], |r| {
+        let rows = stmt.query_map(params![q, m.room_id, through, limit], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -1514,10 +1516,10 @@ impl Hub {
             .map(fold)
             .collect();
         let mut stmt = conn.prepare(
-            "SELECT message_id, path FROM attachments WHERE room_id = ?1 AND message_id IS NOT NULL
+            "SELECT message_id, path FROM attachments WHERE room_id = ?1 AND message_id <= ?2
              ORDER BY message_id DESC, id",
         )?;
-        let rows = stmt.query_map([m.room_id], |r| {
+        let rows = stmt.query_map([m.room_id, through], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?;
         for row in rows {

@@ -2368,6 +2368,12 @@ mod tests {
         hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
             .unwrap();
         let plan = hub.post_user(&room.code, "Plan only").unwrap();
+        let file = hub.upload_user_file(&room.code, "proposal.txt", None, b"draft").unwrap();
+        hub.post_user_with_attachments(&room.code, "", &[file.id]).unwrap();
+        let search = |query| hub.search(&job.key, query, 5).unwrap();
+        assert!(search("context").contains("Extra"));
+        assert_eq!(search("only"), "No matches found.");
+        assert_eq!(search("proposal"), "No matches found.");
         let read = hub.read(&job.key).unwrap();
         assert!(read.contains("Extra context") && !read.contains("Plan only"));
         assert!(hub.history(&job.key, Some(plan), None, None).is_err());
@@ -2383,7 +2389,14 @@ mod tests {
         );
         hub.begin_task_turn(id, &hub.turn_start(id).unwrap())
             .unwrap();
+        assert!(search("only").contains("Plan"));
+        assert!(search("proposal").contains("proposal.txt"));
+        hub.post_user(&room.code, "Later request").unwrap();
+        assert_eq!(search("Later"), "No matches found.");
         assert!(hub.read(&job.key).unwrap().contains("Plan only"));
+        assert!(hub.has_wake(id).unwrap());
+        hub.begin_task_turn(id, &hub.turn_start(id).unwrap()).unwrap();
+        assert!(hub.read(&job.key).unwrap().contains("Later request"));
         assert!(!hub.has_wake(id).unwrap());
     }
 
