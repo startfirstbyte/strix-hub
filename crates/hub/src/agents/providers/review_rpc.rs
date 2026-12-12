@@ -164,10 +164,12 @@ pub(in crate::agents) async fn run(
     };
     hub.set_agent_status(job.member_id, "working", child.id())?;
     let mut rpc = Rpc::new(&mut child)?;
+    #[cfg(windows)]
+    let turn_cancel = cancel.clone();
     let turn = async {
         #[cfg(windows)]
         if job.provider == crate::agents::Provider::Antigravity {
-            return super::antigravity_review::review_turn(hub, job, &mut rpc).await;
+            return super::antigravity_review::review_turn(hub, job, &mut rpc, turn_cancel).await;
         }
         codex::review_turn(hub, job, &mut rpc).await
     };
@@ -421,7 +423,7 @@ mod tests {
             };
             let (result, (), ()) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
-                    super::super::antigravity_review::review_turn(&hub, &job, &mut client),
+                    super::super::antigravity_review::review_turn(&hub, &job, &mut client, CancellationToken::new()),
                     provider,
                     user
                 )
@@ -437,6 +439,50 @@ mod tests {
             assert_eq!(recent[0].tool, "Read");
             assert_eq!(recent[0].detail, "context.txt");
             assert_eq!(recent[1].tool, tool);
+        }
+    }
+
+    #[tokio::test]
+    async fn restart_during_isolated_session_setup_preserves_the_reset() {
+        let project = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub.create_room("", "Review", project.path().to_str(), "review").unwrap();
+        let member = hub.launch_agent(&room.code, Provider::Antigravity, "Coder", None, None).unwrap();
+        for empty_session in [true, false] {
+            let cancel = CancellationToken::new();
+            if empty_session {
+                hub.agent_runs.lock().unwrap().insert(member, cancel.clone());
+            } else {
+                // Exercise the stored session check independently of cancellation.
+                hub.set_agent_session(member, "native-session").unwrap();
+            }
+            let mut job = hub.agent_job(member).unwrap().unwrap();
+            job.permission_mode = Some(RoomPermissionMode::Manual);
+            let (client, fixture) = tokio::io::duplex(4096);
+            let (read, write) = tokio::io::split(client);
+            let mut client = Rpc::from_streams(write, read);
+            let provider = async {
+                let (read, write) = tokio::io::split(fixture);
+                let mut fixture = Rpc::from_streams(write, read);
+                for (method, value) in [
+                    ("initialize", json!({"protocolVersion":1})),
+                    ("session/new", json!({"sessionId":"stale"})),
+                    ("session/set_mode", json!({})),
+                ] {
+                    let request = fixture.recv().await.unwrap();
+                    assert_eq!(request["method"], method);
+                    if method == "session/set_mode" {
+                        hub.restart_agent(member).unwrap();
+                    }
+                    fixture.reply(&request["id"], value).await.unwrap();
+                }
+            };
+            let (result, ()) = tokio::join!(
+                super::super::antigravity_review::review_turn(&hub, &job, &mut client, cancel),
+                provider,
+            );
+            assert!(result.is_err());
+            assert!(hub.agent_job(member).unwrap().unwrap().session.is_none());
         }
     }
 
@@ -527,7 +573,7 @@ mod tests {
             };
             let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
-                    super::super::antigravity_review::review_turn(&hub, &job, &mut client),
+                    super::super::antigravity_review::review_turn(&hub, &job, &mut client, CancellationToken::new()),
                     provider,
                 )
             })

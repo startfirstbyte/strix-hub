@@ -2,6 +2,7 @@
 use crate::tasks::TaskSpec;
 use crate::{agents::AgentJob, hub::Hub, permissions::RoomPermissionMode};
 use anyhow::{Context, Result, ensure};
+use tokio_util::sync::CancellationToken;
 use std::{
     fs,
     io::Write,
@@ -639,8 +640,9 @@ pub(super) async fn review_turn(
     hub: &Hub,
     job: &AgentJob,
     rpc: &mut Rpc,
+    cancel: CancellationToken,
 ) -> Result<Option<String>> {
-    match isolated_turn(hub, job, rpc).await {
+    match isolated_turn(hub, job, rpc, &cancel).await {
         Err(error) if error.is::<Declined>() => Ok(Some(format!("BLOCKED: {error}"))),
         result => result,
     }
@@ -689,7 +691,12 @@ async fn open_isolated_session(
     Ok(session)
 }
 
-async fn isolated_turn(hub: &Hub, job: &AgentJob, rpc: &mut Rpc) -> Result<Option<String>> {
+async fn isolated_turn(
+    hub: &Hub,
+    job: &AgentJob,
+    rpc: &mut Rpc,
+    cancel: &CancellationToken,
+) -> Result<Option<String>> {
     let previous_session = crate::agents::isolated_antigravity_session(job);
     let rollover = if previous_session.is_some() {
         crate::agents::oversized_session(
@@ -703,10 +710,16 @@ async fn isolated_turn(hub: &Hub, job: &AgentJob, rpc: &mut Rpc) -> Result<Optio
     let resume = previous_session.filter(|_| rollover.is_none());
     let session = open_isolated_session(job, rpc, resume).await?;
     let session_id = format!("isolated:{session}");
-    if let Some(tokens) = rollover {
-        crate::agents::replace_large_session(&hub.conn(), job, Some(&session_id), tokens)?;
-    } else if resume.is_none() {
-        crate::agents::start_fresh_session(&hub.conn(), job.member_id, Some(&session_id))?;
+    if resume.is_none() {
+        let conn = hub.conn();
+        // Restart can leave a previously empty session ID unchanged.
+        ensure!(!cancel.is_cancelled(), "Cancelled");
+        if let Some(tokens) = rollover {
+            crate::agents::replace_large_session(&conn, job, Some(&session_id), tokens)?;
+        } else {
+            crate::agents::check_current_session(&conn, job)?;
+            crate::agents::start_fresh_session(&conn, job.member_id, Some(&session_id))?;
+        }
     }
     let policy = match job.permission_mode {
         Some(RoomPermissionMode::Plan) => {

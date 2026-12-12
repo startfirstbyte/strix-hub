@@ -46,6 +46,9 @@ test("a pending permission-mode save blocks Send across room navigation and pres
       }
       if (path.endsWith("/permissions")) {
         return Promise.resolve([{
+          id: 12, status: "pending", provider: "codex", from: "Codex", dangerous: true,
+          command: "risky command", provider_approval: true, in_turn: true, rule: "", rules: [], created_at: 2,
+        }, {
           id: 11, status: "approved_once", delivery: "unconfirmed", from: "Codex",
           command: "npm test", rule: "", rules: [], created_at: 1, decided_at: 2,
         }]);
@@ -76,6 +79,9 @@ test("a pending permission-mode save blocks Send across room navigation and pres
   try {
     await openRoom("demo");
     assert.match(document.body.textContent, /Delivery to Codex unconfirmed/);
+    const card = document.querySelector('[aria-label="Permission request from Codex"]');
+    assert.match(card.textContent, /Strix blocks approval of risky provider actions/);
+    assert.deepEqual(Array.from(card.querySelectorAll("button"), (button) => button.textContent), ["Deny"]);
     await act(async () => menu().click());
     const manual = Array.from(document.querySelectorAll('[role="menuitemradio"]'))
       .find((item) => item.textContent.startsWith("Manual"));

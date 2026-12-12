@@ -1960,6 +1960,9 @@ impl Hub {
                     return Ok(if in_strix_dir(folder.as_deref(), edit_path(input)) {
                         PromptOutcome::Allow
                     } else {
+                        if mode == Some(RoomPermissionMode::Manual) {
+                            self.record_manual_edit_denial(m.id);
+                        }
                         PromptOutcome::Deny(reason)
                     });
                 }
