@@ -136,7 +136,7 @@ Each provider adapter builds CLI commands and parses output.[^providers] See [Ag
 
 On Windows, the Job Object in `agents/proctree.rs` stops the process tree at the end of the turn and limits memory per process. Before dropping in-memory activity, the runner stores duration, tool calls, steps, and tool usage in `tasks`.
 
-The Hub registers the turn while holding the database lock used by permission mode changes. Entering Plan caps active execution reads after commit and before releasing the lock. Codex correlates approval cards with request and item IDs within the active thread and turn. Migration v22 adds nullable `permission_requests.delivery`. A resolved request plus a completed or failed item confirms delivery. Startup marks interrupted sends unconfirmed.
+The Hub registers the turn while holding the database lock used by permission mode changes. Entering Plan captures the task section of each active execution briefing in the transaction and publishes it with the message cutoff after commit, before releasing the lock. Plan turns capture both at admission. This preserves task notes even when they change without a new message. Codex correlates approval cards with request and item IDs within the active thread and turn. Migration v22 adds nullable `permission_requests.delivery`. A resolved request plus a completed or failed item confirms delivery. Startup marks interrupted sends unconfirmed.
 
 The Hub records a declined Claude Manual edit on the active turn until task settlement. Cancellation and startup recovery both consult the temporary `pending_assignments` view to find an undelivered assignment for the same task. An unrelated chat message can wake a Plan turn without consuming the assignment.
 

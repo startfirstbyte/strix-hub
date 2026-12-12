@@ -418,12 +418,22 @@ impl Hub {
                 [room],
                 |row| row.get(0),
             )?;
-            tx.commit()?;
-            // Keep the first boundary even if the room switches back before the next read.
-            for turn in self.active_turns.lock().expect("active_turns").values_mut() {
-                if turn.room_id == Some(room) && mode == RoomPermissionMode::Plan {
-                    turn.read_through.get_or_insert(boundary);
+            if mode == RoomPermissionMode::Plan {
+                let mut turns = self.active_turns.lock().expect("active_turns");
+                let mut snapshots = Vec::new();
+                for (&id, turn) in turns.iter_mut() {
+                    if turn.room_id == Some(room) && turn.read_through.is_none() {
+                        snapshots.push((turn, snapshot_task_context(&tx, id)?));
+                    }
                 }
+                tx.commit()?;
+                // Publish only after commit and preserve the first boundary across switches.
+                for (turn, snapshot) in snapshots {
+                    turn.read_through = Some(boundary);
+                    turn.task_snapshot = Some(snapshot);
+                }
+            } else {
+                tx.commit()?;
             }
             woken
         };
@@ -1281,10 +1291,19 @@ impl Hub {
         let conn = self.conn();
         let inbox_through = self.read_through(m.id);
         let tx = conn.unchecked_transaction()?;
-        let briefing = briefing(&tx, &m, inbox_through)?;
+        let briefing = briefing(&tx, &m, inbox_through, self.task_snapshot(m.id).as_deref())?;
         briefing.acknowledge(&tx, m.id, None)?;
         tx.commit()?;
         Ok(briefing.text)
+    }
+
+    fn task_snapshot(&self, member_id: i64) -> Option<Arc<str>> {
+        self.active_turns
+            .lock()
+            .expect("active_turns")
+            .get(&member_id)?
+            .task_snapshot
+            .clone()
     }
 
     fn read_through(&self, member_id: i64) -> Option<i64> {
@@ -1299,7 +1318,7 @@ impl Hub {
         let conn = self.conn();
         let m = find_member(&conn, key)?.ok_or_else(|| anyhow!("Invalid member_key"))?;
         let through = self.isolated_read_boundary(m.id);
-        let preview = briefing(&conn, &m, through)?;
+        let preview = briefing(&conn, &m, through, self.task_snapshot(m.id).as_deref())?;
         // Negative values still require a full briefing on disconnect. A later
         // invalidation writes -1 again, even if this preview was already full.
         if m.needs_full {
@@ -2426,8 +2445,128 @@ impl RoomBriefing {
     }
 }
 
+// Task notes can change without a message. Freeze the rendered section alongside
+// the transcript boundary, including an empty section when no task is assigned.
+fn snapshot_task_context(conn: &Connection, member_id: i64) -> Result<Arc<str>> {
+    let member = member_by_id(conn, member_id)?;
+    let mut text = String::new();
+    if member.flow == "labels" {
+        let folders = work_folders(conn, member_id)?;
+        append_task_context(conn, &member, &folders, &HashSet::new(), &mut text)?;
+    }
+    Ok(text.into())
+}
+
+fn append_task_context(
+    conn: &Connection,
+    m: &Member,
+    folders: &Option<(PathBuf, PathBuf)>,
+    shown_whole: &HashSet<i64>,
+    out: &mut String,
+) -> Result<()> {
+    if m.flow == "labels" {
+        let open_task: Option<(i64, String, String, String)> = conn
+            .query_row(
+                "SELECT t.id, l.name, t.title, t.brief
+                 FROM tasks t JOIN labels l ON l.id = t.label_id
+                 WHERE t.member_id = ?1 AND t.status IN ('queued', 'running', 'failed')
+                 ORDER BY t.id LIMIT 1",
+                [m.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        if let Some((tid, tlabel, ttitle, tbrief)) = open_task {
+            out.push_str(&format!("\n## Your task\n#{tid} ({tlabel}): {ttitle}\n"));
+            if !tbrief.trim().is_empty() {
+                out.push_str(&format!("{}\n", tbrief.trim()));
+            }
+            let deps: Vec<(i64, String, String, Option<String>)> = conn
+                .prepare(
+                    "SELECT dep.id, l.name, dep.title, dep.note
+                     FROM task_deps d
+                     JOIN tasks dep ON dep.id = d.depends_on
+                     JOIN labels l ON l.id = dep.label_id
+                     WHERE d.task_id = ?1
+                     ORDER BY dep.id ASC",
+                )?
+                .query_map([tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<_, _>>()?;
+            if !deps.is_empty() {
+                let mut att_stmt = conn.prepare(
+                    "SELECT a.path FROM attachments a JOIN messages msg ON msg.id = a.message_id
+                     WHERE msg.task_id = ?1 ORDER BY a.id ASC",
+                )?;
+                // Criticism of stored messages is a result; no (click Mark done, error turn) is
+                // merely a transfer of notes, so that messages of ununderstood progress is a result.
+                let mut reply_stmt = conn.prepare(
+                    "SELECT msg.id, msg.body FROM tasks t JOIN messages msg ON msg.id = t.result_msg_id
+                     WHERE t.id = ?1 AND t.status = 'done' AND msg.member_id = t.member_id",
+                )?;
+                let mut quoted = 0usize;
+                for (dep_id, dep_label, dep_title, dep_note) in deps {
+                    let reply: Option<(i64, String)> = reply_stmt
+                        .query_row([dep_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .optional()?;
+                    let mut line = format!("- Depends on #{dep_id} ({dep_label}): {dep_title}");
+                    // The result line, and this package has either the result content or just the information.
+                    let mut result_line = String::new();
+                    let mut has_content = false;
+                    if let Some((msg_id, body)) = &reply {
+                        if shown_whole.contains(msg_id) {
+                            has_content = true;
+                            result_line = format!("  Result: see #{msg_id} above.\n");
+                        } else {
+                            let excerpt = clip_message(body.trim(), DEP_REPLY_TOKENS, *msg_id);
+                            let t = text::estimate_tokens(&excerpt);
+                            if quoted + t <= DEP_TOTAL_TOKENS {
+                                quoted += t;
+                                has_content = true;
+                                result_line = format!("  Result (#{msg_id}): {excerpt}\n");
+                            } else {
+                                result_line = format!("  Result: #{msg_id}\n");
+                            }
+                        }
+                    }
+                    // Remove notes that repeat only the beginning of the answer, unless the contents are abbreviated.
+                    if let Some(note) = dep_note
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .filter(|n| {
+                            !(has_content
+                                && reply.as_ref().is_some_and(|(_, body)| is_cut_of(n, body)))
+                        })
+                    {
+                        line.push_str(&format!(" — {note}"));
+                    }
+                    let mut paths = Vec::new();
+                    for raw_path in att_stmt.query_map([dep_id], |r| r.get::<_, String>(0))? {
+                        let p = local_path(folders, &raw_path?);
+                        if !paths.contains(&p) {
+                            paths.push(p);
+                        }
+                    }
+                    if !paths.is_empty() {
+                        line.push_str(&format!(" [Attachments: {}]", paths.join(", ")));
+                    }
+                    line.push('\n');
+                    line.push_str(&result_line);
+                    out.push_str(&line);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[allow(clippy::type_complexity)]
-fn briefing(conn: &Connection, m: &Member, inbox_through: Option<i64>) -> Result<RoomBriefing> {
+fn briefing(
+    conn: &Connection,
+    m: &Member,
+    inbox_through: Option<i64>,
+    task_snapshot: Option<&str>,
+) -> Result<RoomBriefing> {
     let full = m.needs_full;
     let (code, name, goal, mode, writer, is_writer): (
         String,
@@ -2686,97 +2825,10 @@ fn briefing(conn: &Connection, m: &Member, inbox_through: Option<i64>) -> Result
         ));
     }
 
-    if m.flow == "labels" {
-        let open_task: Option<(i64, String, String, String)> = conn
-            .query_row(
-                "SELECT t.id, l.name, t.title, t.brief
-                 FROM tasks t JOIN labels l ON l.id = t.label_id
-                 WHERE t.member_id = ?1 AND t.status IN ('queued', 'running', 'failed')
-                 ORDER BY t.id LIMIT 1",
-                [m.id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        if let Some((tid, tlabel, ttitle, tbrief)) = open_task {
-            out.push_str(&format!("\n## Your task\n#{tid} ({tlabel}): {ttitle}\n"));
-            if !tbrief.trim().is_empty() {
-                out.push_str(&format!("{}\n", tbrief.trim()));
-            }
-            let deps: Vec<(i64, String, String, Option<String>)> = conn
-                .prepare(
-                    "SELECT dep.id, l.name, dep.title, dep.note
-                     FROM task_deps d
-                     JOIN tasks dep ON dep.id = d.depends_on
-                     JOIN labels l ON l.id = dep.label_id
-                     WHERE d.task_id = ?1
-                     ORDER BY dep.id ASC",
-                )?
-                .query_map([tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<Result<_, _>>()?;
-            if !deps.is_empty() {
-                let mut att_stmt = conn.prepare(
-                    "SELECT a.path FROM attachments a JOIN messages msg ON msg.id = a.message_id
-                     WHERE msg.task_id = ?1 ORDER BY a.id ASC",
-                )?;
-                // Criticism of stored messages is a result; no (click Mark done, error turn) is
-                // merely a transfer of notes, so that messages of ununderstood progress is a result.
-                let mut reply_stmt = conn.prepare(
-                    "SELECT msg.id, msg.body FROM tasks t JOIN messages msg ON msg.id = t.result_msg_id
-                     WHERE t.id = ?1 AND t.status = 'done' AND msg.member_id = t.member_id",
-                )?;
-                let mut quoted = 0usize;
-                for (dep_id, dep_label, dep_title, dep_note) in deps {
-                    let reply: Option<(i64, String)> = reply_stmt
-                        .query_row([dep_id], |r| Ok((r.get(0)?, r.get(1)?)))
-                        .optional()?;
-                    let mut line = format!("- Depends on #{dep_id} ({dep_label}): {dep_title}");
-                    // The result line, and this package has either the result content or just the information.
-                    let mut result_line = String::new();
-                    let mut has_content = false;
-                    if let Some((msg_id, body)) = &reply {
-                        if shown_whole.contains(msg_id) {
-                            has_content = true;
-                            result_line = format!("  Result: see #{msg_id} above.\n");
-                        } else {
-                            let excerpt = clip_message(body.trim(), DEP_REPLY_TOKENS, *msg_id);
-                            let t = text::estimate_tokens(&excerpt);
-                            if quoted + t <= DEP_TOTAL_TOKENS {
-                                quoted += t;
-                                has_content = true;
-                                result_line = format!("  Result (#{msg_id}): {excerpt}\n");
-                            } else {
-                                result_line = format!("  Result: #{msg_id}\n");
-                            }
-                        }
-                    }
-                    // Remove notes that repeat only the beginning of the answer, unless the contents are abbreviated.
-                    if let Some(note) = dep_note
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty())
-                        .filter(|n| {
-                            !(has_content
-                                && reply.as_ref().is_some_and(|(_, body)| is_cut_of(n, body)))
-                        })
-                    {
-                        line.push_str(&format!(" — {note}"));
-                    }
-                    let mut paths = Vec::new();
-                    for raw_path in att_stmt.query_map([dep_id], |r| r.get::<_, String>(0))? {
-                        let p = local_path(&folders, &raw_path?);
-                        if !paths.contains(&p) {
-                            paths.push(p);
-                        }
-                    }
-                    if !paths.is_empty() {
-                        line.push_str(&format!(" [Attachments: {}]", paths.join(", ")));
-                    }
-                    line.push('\n');
-                    line.push_str(&result_line);
-                    out.push_str(&line);
-                }
-            }
-        }
+    if let Some(snapshot) = task_snapshot {
+        out.push_str(snapshot);
+    } else {
+        append_task_context(conn, m, &folders, &shown_whole, &mut out)?;
     }
 
     let through = conn.query_row(
@@ -2803,6 +2855,7 @@ pub(crate) struct TurnStart {
     message_mark: i64,
     room_id: Option<i64>,
     read_through: Option<i64>,
+    task_snapshot: Option<Arc<str>>,
     /// The wake-up call is waiting, which is why it's opening.
     wakes: Vec<i64>,
     pub(crate) plan_mark: i64,
@@ -2888,8 +2941,12 @@ impl Hub {
         } else {
             open_task_for_member(conn, member_id)?
         };
+        let task_snapshot = (permission_mode == Some(RoomPermissionMode::Plan))
+            .then(|| snapshot_task_context(conn, member_id))
+            .transpose()?;
         tx.commit()?;
         Ok(TurnStart {
+            task_snapshot,
             manual_edit_denied: false,
             permission_mode,
             inbox_mark,

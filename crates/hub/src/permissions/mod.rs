@@ -1790,6 +1790,17 @@ impl Hub {
             .collect())
     }
 
+    fn record_manual_edit_denial(&self, member_id: i64) {
+        if let Some(turn) = self
+            .active_turns
+            .lock()
+            .expect("active_turns")
+            .get_mut(&member_id)
+        {
+            turn.manual_edit_denied = true;
+        }
+    }
+
     /// Time blocked from reading from turn result (`permission_denials`).
     /// In this turn (decline immediately when Claude Code asks, or click after the question has expired)
     /// Claude Code still writes that it's blocked: don't reopen the card for it.
@@ -1806,6 +1817,8 @@ impl Hub {
             for d in denials {
                 let tool = d.tool_name.trim();
                 if manual && is_edit_tool(tool) {
+                    // Claude may report a denial only in its final result.
+                    self.record_manual_edit_denial(member_id);
                     continue;
                 }
                 let command: String = command_of(tool, &d.input).chars().take(MAX_COMMAND_CHARS).collect();
@@ -1982,14 +1995,8 @@ impl Hub {
             {
                 outcome = PromptOutcome::Deny(reason);
             }
-            if matches!(outcome, PromptOutcome::Deny(_))
-                && let Some(turn) = self
-                    .active_turns
-                    .lock()
-                    .expect("active_turns")
-                    .get_mut(&m.id)
-            {
-                turn.manual_edit_denied = true;
+            if matches!(outcome, PromptOutcome::Deny(_)) {
+                self.record_manual_edit_denial(m.id);
             }
             return Ok(outcome);
         }
