@@ -395,7 +395,7 @@ fn copy_into_project(src: &Path, project: &Path, sha: &str) -> Result<PathBuf> {
 }
 
 impl Hub {
-    fn project_folder(&self, room: i64) -> Result<Option<PathBuf>> {
+    pub(crate) fn project_folder(&self, room: i64) -> Result<Option<PathBuf>> {
         Ok(self
             .conn()
             .query_row(

@@ -34,7 +34,7 @@ Claude Manual edits, Codex App Server approvals, and isolated Antigravity approv
 
 Codex edit cards label each change as Add, Delete, Update, or Move. Command cards show the working directory relative to the project root (`.`). Room decision events summarize the first edit header and omit proposed file contents.
 
-Isolated Antigravity reads and writes UTF-8 text files up to 256 KiB without NUL bytes. A permitted write can create missing parent directories. In Manual mode, directories are created only after approval. In label rooms, an isolated Master can delegate tasks without the Code label. Assignees can report progress and the Master can cancel tasks. Plan blocks these task changes.
+Isolated Antigravity reads and writes UTF-8 text files up to 256 KiB without NUL bytes. The worker can retrieve omitted messages through history and read text uploads shared in the room by turn admission. The upload directory remains unavailable for listing, edits, and deletions. A permitted write can create missing parent directories. In Manual mode, directories are created only after approval. In label rooms, an isolated Master can delegate tasks without the Code label. Assignees can report progress and the Master can cancel tasks. Plan blocks these task changes.
 
 Claude Code Plan requires a CLI with restricted mode and an unmanaged personal sign-in. Codex Plan checks App Server for managed requirements and enabled external MCP servers before launching. When the Hub cannot verify the provider's Plan policy, the turn ends with an explanation. [Claude Code hooks](https://code.claude.com/docs/en/hooks#disable-or-remove-hooks) · [Codex App Server](https://learn.chatgpt.com/docs/app-server#read-admin-requirements-configrequirementsread).
 

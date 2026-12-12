@@ -11,10 +11,17 @@ use std::{
 const MAX_FILE_BYTES: usize = 256 * 1024;
 
 fn project_file(root: &Path, relative: &str) -> Result<PathBuf> {
-    resolve_project_path(root, relative, false)
+    resolve_project_path(root, relative, PathAccess::Read)
 }
 
-fn resolve_project_path(root: &Path, relative: &str, create_parents: bool) -> Result<PathBuf> {
+enum PathAccess {
+    Read,
+    Create,
+    SharedAttachment,
+}
+
+fn resolve_project_path(root: &Path, relative: &str, access: PathAccess) -> Result<PathBuf> {
+    let create_parents = matches!(access, PathAccess::Create);
     let mut target = root.canonicalize()?;
     ensure!(!relative.is_empty(), "Missing file path");
     let mut parts = Path::new(relative).components().peekable();
@@ -26,7 +33,11 @@ fn resolve_project_path(root: &Path, relative: &str, create_parents: bool) -> Re
         ensure!(
             !text.contains(':')
                 && !text.ends_with([' ', '.'])
-                && ![".git", ".strix", ".hg", ".svn"]
+                && (!text.eq_ignore_ascii_case(".strix")
+                    || (matches!(access, PathAccess::SharedAttachment)
+                        && text == ".strix"
+                        && target == root))
+                && ![".git", ".hg", ".svn"]
                     .iter()
                     .any(|s| text.eq_ignore_ascii_case(s)),
             "Protected project path"
@@ -147,7 +158,7 @@ async fn apply_edit(hub: &Hub, job: &AgentJob, path: &str, content: Option<&str>
         if original.is_none() {
             // Only an authorized creation may materialize missing directories.
             ensure!(
-                resolve_project_path(&job.folder, path, true)? == target
+                resolve_project_path(&job.folder, path, PathAccess::Create)? == target
                     && snapshot(&target)?.is_none(),
                 "Destination changed"
             );
@@ -346,6 +357,11 @@ enum Request {
         path: Option<String>,
         prefix: Option<String>,
     },
+    History {
+        message_id: Option<i64>,
+        after_id: Option<i64>,
+        through_id: Option<i64>,
+    },
     Read {
         path: String,
     },
@@ -412,8 +428,37 @@ fn list_project_files(root: &Path, path: Option<&str>, prefix: Option<&str>) -> 
     Ok(json!({"entries":entries,"truncated":truncated}).to_string())
 }
 
-fn read_project_file(root: &Path, path: &str) -> Result<String> {
-    let bytes = snapshot(&project_file(root, path)?)?.context("File not found")?;
+fn read_project_file(hub: &Hub, job: &AgentJob, path: &str) -> Result<String> {
+    let requested = Path::new(path);
+    let file = if requested.is_absolute() || requested.starts_with(crate::files::FILES_DIR) {
+        let through = hub
+            .isolated_read_boundary(job.member_id)
+            .context("No active turn")?;
+        let root = hub
+            .project_folder(job.room_id)?
+            .context("Missing project")?;
+        let relative = requested.strip_prefix(&root).unwrap_or(requested);
+        let name = relative
+            .strip_prefix(crate::files::FILES_DIR)
+            .context("Expected a shared attachment")?;
+        ensure!(name.components().count() == 1, "Invalid attachment name");
+        let stored = format!(
+            "{}/{}",
+            crate::files::FILES_DIR,
+            name.to_str().context("Invalid name")?
+        );
+        let shared: bool = hub.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM attachments
+             WHERE room_id = ?1 AND path = ?2 AND message_id <= ?3)",
+            rusqlite::params![job.room_id, stored, through],
+            |row| row.get(0),
+        )?;
+        ensure!(shared, "Attachment unavailable");
+        resolve_project_path(&root.canonicalize()?, &stored, PathAccess::SharedAttachment)?
+    } else {
+        project_file(&job.folder, path)?
+    };
+    let bytes = snapshot(&file)?.context("File not found")?;
     let text = project_text(&bytes)?;
     Ok(json!({"file":text}).to_string())
 }
@@ -438,7 +483,27 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
             list_project_files(&job.folder, path.as_deref(), prefix.as_deref())
                 .unwrap_or_else(|error| json!({"error":error.to_string()}).to_string())
         }
-        Request::Read { path } => read_project_file(&job.folder, &path)
+        Request::History {
+            message_id,
+            after_id,
+            through_id,
+        } => {
+            let limit = hub
+                .isolated_read_boundary(job.member_id)
+                .context("No active turn")?;
+            let result = match message_id {
+                Some(id) if id > limit => Err(anyhow::anyhow!("Message unavailable")),
+                Some(_) => hub.history(&job.key, message_id, after_id, through_id),
+                None => hub.history(
+                    &job.key,
+                    None,
+                    after_id,
+                    Some(through_id.unwrap_or(limit).min(limit)),
+                ),
+            };
+            task_response(result)
+        }
+        Request::Read { path } => read_project_file(hub, job, &path)
             .unwrap_or_else(|error| json!({"error":error.to_string()}).to_string()),
         Request::CreateTasks { .. } | Request::UpdateTask { .. }
             if job.permission_mode == Some(RoomPermissionMode::Plan)
@@ -488,6 +553,7 @@ impl Request {
     fn activity(&self) -> Option<(&'static str, &str)> {
         match self {
             Self::List { path, .. } => Some(("List", path.as_deref().unwrap_or("."))),
+            Self::History { .. } => Some(("hub_history", "Read room history")),
             Self::Read { path } => Some(("Read", path)),
             Self::Write { path, .. } => Some(("Write", path)),
             Self::Delete { path } => Some(("Delete", path)),
@@ -674,6 +740,8 @@ States: done, waiting (waiting_on user or provider), blocked, cancelled (Master 
 You are {} in a Strix room. Your local directory is isolated. Use only the Strix action protocol below, never native tools. Reply with exactly one JSON object without markdown. Paths are relative to the project. Strix handles approvals and sends results. Available actions:
 {{"action":"list","path":".","prefix":""}}
 {{"action":"read","path":"name"}}
+Use read for shared text attachments under .strix/files/ too.
+For hub_history use {{"action":"history","message_id":1}} for a full message or {{"action":"history","after_id":0,"through_id":10}} for a page. Retrieve omitted requests before answering.
 {{"action":"write","path":"name","content":"complete text"}}
 {{"action":"delete","path":"name"}}
 {{"action":"command","script":"PowerShell command"}}
@@ -735,6 +803,67 @@ mod tests {
         assert!(check(&native, Some(powershell.clone())).is_ok());
         assert!(check(&wrapper, Some(powershell)).is_err_and(|reason| reason.contains("agy.exe")));
         assert!(check(&native, None).is_err_and(|reason| reason.contains("PowerShell 7")));
+    }
+
+    #[tokio::test]
+    async fn isolated_context_respects_room_and_turn_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let room = hub
+            .create_room("", "Context", dir.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        let job = hub.agent_job(member).unwrap().unwrap();
+        let upload =
+            |code: &str, name: &str| hub.upload_user_file(code, name, None, b"notes").unwrap();
+        let file = upload(&room.code, "brief.txt");
+        let pending = upload(&room.code, "pending.txt");
+        let other = hub
+            .create_room("", "Other", dir.path().to_str(), "review")
+            .unwrap();
+        let foreign = upload(&other.code, "foreign.txt");
+        hub.post_user_with_attachments(&other.code, "Other", &[foreign.id])
+            .unwrap();
+        let body = "long ".repeat(crate::hub::CONTEXT_BUDGET_TOKENS);
+        let id = hub
+            .post_user_with_attachments(&room.code, &body, &[file.id])
+            .unwrap();
+        let turn = hub.turn_start(member).unwrap();
+        hub.begin_task_turn(member, &turn).unwrap();
+        assert!(
+            hub.preview_isolated_briefing(&job.key)
+                .unwrap()
+                .text
+                .contains("messages omitted")
+        );
+        let later = upload(&room.code, "later.txt");
+        let next = hub
+            .post_user_with_attachments(&room.code, "Later", &[later.id])
+            .unwrap();
+        let ask = async |value: serde_json::Value| {
+            let action = parse_action(&value.to_string()).unwrap();
+            let ActionResult::NextPrompt(text) = handle_action(&hub, &job, action).await.unwrap()
+            else {
+                panic!("Expected context")
+            };
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()
+        };
+        assert_eq!(
+            ask(json!({"action":"read","path":file.path})).await,
+            json!({"file":"notes"})
+        );
+        for path in [pending.path, foreign.path, later.path] {
+            assert!(ask(json!({"action":"read","path":path})).await["error"].is_string());
+        }
+        assert!(project_file(dir.path(), &file.path).is_err());
+        let full = ask(json!({"action":"history","message_id":id})).await;
+        assert!(full["result"].as_str().unwrap().contains(&body));
+        assert!(ask(json!({"action":"history","message_id":next})).await["error"].is_string());
+        let page = ask(json!({"action":"history","after_id":id})).await;
+        assert_eq!(page["result"], "No messages in this range.");
+        assert!(hub.has_wake(member).unwrap());
     }
 
     #[tokio::test]
@@ -918,7 +1047,7 @@ mod tests {
             let job = hub.agent_job(member).unwrap().unwrap();
             for bytes in [b"\x89PNG".as_slice(), b"a\0b", b"\xff"] {
                 fs::write(&binary, bytes).unwrap();
-                assert!(read_project_file(dir.path(), "asset").is_err());
+                assert!(read_project_file(&hub, &job, "asset").is_err());
                 assert!(
                     tokio::time::timeout(
                         Duration::from_secs(1),
