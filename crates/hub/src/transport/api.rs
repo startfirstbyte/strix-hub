@@ -20,7 +20,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{agents::Provider, hub::Hub};
+use crate::{agents::Provider, hub::Hub, permissions::RoomPermissionMode};
 
 pub fn router(hub: Arc<Hub>) -> Router {
     router_with_provider_cache(hub, Arc::clone(&PROVIDERS_CACHE))
@@ -36,6 +36,7 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
         .route("/rooms/{code}/tasks", get(room_tasks))
         .route("/tasks/{id}", post(task_action))
         .route("/rooms/{code}/pin", post(set_pinned))
+        .route("/rooms/{code}/permission-mode", post(set_permission_mode))
         .route("/rooms/{code}/env", get(env))
         .route("/rooms/{code}/env/refresh", post(refresh_env))
         .route("/rooms/{code}/prs", post(link_pr))
@@ -136,13 +137,30 @@ async fn list_rooms(State(h): State<Arc<Hub>>) -> ApiResult {
 }
 
 async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    let members = h.members(&code)?;
     Ok(Json(json!({
         "room": h.room_info(&code)?,
-        "members": h.members(&code)?,
+        "permission_mode_limits": Hub::permission_mode_limits(&members)
+            .into_iter().collect::<std::collections::HashMap<_, _>>(),
+        "members": members,
         "handoffs": h.handoffs(&code)?,
         // null = enough RAM; the value is that Strix is pausing to open the new turn.
         "memory_pause": h.memory_pause(),
     })))
+}
+
+#[derive(Deserialize)]
+struct SetPermissionMode {
+    permission_mode: RoomPermissionMode,
+}
+
+async fn set_permission_mode(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(request): Json<SetPermissionMode>,
+) -> ApiResult {
+    h.set_room_permission_mode(&code, request.permission_mode)?;
+    Ok(Json(json!({"permission_mode": request.permission_mode})))
 }
 
 #[derive(Deserialize)]

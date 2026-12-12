@@ -784,6 +784,7 @@ impl Hub {
     /// MCP tool `hub_tasks`: Master creates a plan consisting of one or more labelled tasks.
     pub fn create_tasks(&self, key: &str, specs: &[TaskSpec]) -> Result<String> {
         let m = self.member(key)?;
+        self.require_execution_mode(m.id)?;
         if m.flow != "labels" {
             bail!("Tasks can only be created in label-based rooms");
         }
@@ -816,6 +817,7 @@ impl Hub {
         note: Option<&str>,
     ) -> Result<String> {
         let m = self.member(key)?;
+        self.require_execution_mode(m.id)?;
         if !matches!(state, "done" | "waiting" | "blocked" | "cancelled") {
             bail!("State must be done, waiting, blocked, or cancelled");
         }

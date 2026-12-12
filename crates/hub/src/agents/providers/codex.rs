@@ -77,19 +77,35 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         .context("Missing Strix MCP token")?;
     let mut cmd = command(&prog);
     cmd.arg("exec");
+    if job.permission_mode.is_some() {
+        // Pass the sandbox before resume so it replaces the saved session policy.
+        let workspace_write = job.can_write
+            && job.permission_mode != Some(crate::permissions::RoomPermissionMode::Plan);
+        cmd.args([
+            "--sandbox",
+            if workspace_write {
+                "workspace-write"
+            } else {
+                "read-only"
+            },
+        ]);
+    }
     if let Some(session) = &job.session {
         cmd.args(["resume", session]);
     }
     cmd.args(["--json", "--skip-git-repo-check"])
-        .args(["-c", "approval_policy=\"never\""])
-        .args([
+        .args(["-c", "approval_policy=\"never\""]);
+    if job.permission_mode.is_none() {
+        cmd.args([
             "-c",
             if job.can_write {
                 "sandbox_mode=\"workspace-write\""
             } else {
                 "sandbox_mode=\"read-only\""
             },
-        ])
+        ]);
+    }
+    cmd
         // Override the whole Strix entry so a stale user entry cannot change its transport.
         // Tool Strix must self-check: with `approval_policy="never"`, the requested tool will be rejected.
         .arg("-c")
@@ -349,6 +365,14 @@ mod tests {
         }
         assert!(
             crate::agents::normalize_provider_opts(Provider::Codex, None, Some("max")).is_err()
+        );
+        job.permission_mode = Some(crate::permissions::RoomPermissionMode::Plan);
+        job.can_write = true;
+        let cmd = build_command(&job, &eng).unwrap();
+        let args: Vec<_> = cmd.as_std().get_args().collect();
+        assert_eq!(
+            &args[..5],
+            ["exec", "--sandbox", "read-only", "resume", "thread-123"]
         );
     }
 

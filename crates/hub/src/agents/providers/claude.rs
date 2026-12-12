@@ -10,7 +10,7 @@ use crate::{
     agents::{
         AgentEngine, AgentJob, SessionSize, WRITE_TOOLS, command, first_error_line, last_event, uuid_v4,
     },
-    permissions::Denial,
+    permissions::{Denial, RoomPermissionMode},
     runner,
 };
 
@@ -76,12 +76,14 @@ fn build_command_in(
     // Automatic mode: let Claude Code self-assess the risk.
     // Not the writer in Extreme mode: every time the edit asks
     // the Hub, the Hub directs the edit in `.strix/` (canvas, attachment).
-    let mode = if job.mode == "auto" {
-        "auto"
-    } else if job.can_write {
-        "acceptEdits"
-    } else {
-        "default"
+    let mode = match job.permission_mode {
+        Some(RoomPermissionMode::Plan) => "plan",
+        Some(RoomPermissionMode::Auto) => "auto",
+        Some(RoomPermissionMode::AcceptEdits) if job.can_write => "acceptEdits",
+        Some(_) => "default",
+        None if job.mode == "auto" => "auto",
+        None if job.can_write => "acceptEdits",
+        None => "default",
     };
     cmd.args(["--permission-mode", mode])
         .arg("--strict-mcp-config")
@@ -89,6 +91,25 @@ fn build_command_in(
         .arg(mcp_config)
         // Right in the middle of the turn, ask the Hub, the Hub holds until the user clicks.
         .args(["--permission-prompt-tool", "mcp__strix__hub_permission"]);
+    let plan = job.permission_mode == Some(RoomPermissionMode::Plan);
+    let strix_only = job.permission_mode.is_some() && !job.can_write && !plan;
+    if plan {
+        cmd.args(["--tools", "Read,Grep,Glob"]);
+    } else if strix_only {
+        // The Hub can approve writes under .strix/ when Claude asks per file.
+        cmd.args([
+            "--tools",
+            "Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit",
+        ]);
+    }
+    if strix_only || job.permission_mode == Some(RoomPermissionMode::Manual) {
+        let mut ask = WRITE_TOOLS.to_vec();
+        if !strix_only {
+            ask.extend(["Bash", "PowerShell"]);
+        }
+        let settings = serde_json::json!({"permissions": {"ask": ask}});
+        cmd.args(["--settings", &settings.to_string()]);
+    }
     // Claude Code is not exempt from the user waiting permission request: it defaulted to push the
     // MCP call to the background for more than two minutes and in -p mode it lost results.
     let wait_ms = (crate::permissions::PERMISSION_PROMPT_WAIT + Duration::from_secs(60)).as_millis().to_string();
@@ -96,7 +117,7 @@ fn build_command_in(
         .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", &wait_ms);
     // The Strix tool, plus the user's browsed rule; each rule has its own argument.
     let mut allowed: Vec<&str> = vec!["mcp__strix"];
-    for r in &job.claude_rules {
+    for r in job.claude_rules.iter().filter(|_| !plan) {
         let r = r.trim();
         // Not the writer: the revised file rule (Always of the project) would have Claude
         // edit without asking Hub, so remove, except for the rule that only targets `.strix/` .
@@ -118,7 +139,7 @@ fn build_command_in(
     }
     cmd.arg("--allowedTools").args(allowed);
     // Automatic mode doesn't ask the Hub before fixing: it completely blocks the file repair tool.
-    if !job.can_write && job.mode == "auto" {
+    if job.permission_mode.is_none() && !job.can_write && job.mode == "auto" {
         cmd.arg("--disallowedTools").args(WRITE_TOOLS);
     }
     cmd.current_dir(&job.folder);
@@ -322,6 +343,7 @@ mod tests {
             session: session.map(String::from),
             folder: dir.to_path_buf(),
             mode: "review".into(),
+            permission_mode: None,
             can_write: true,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
@@ -366,6 +388,55 @@ mod tests {
         // Couldn't find the transcript folder: it looks like it hasn't started.
         let args = args_of(&build_command_in(&job_in(dir.path(), Some(id)), &eng, None, test_mcp()).unwrap());
         assert!(args.windows(2).any(|w| w == ["--session-id", id]), "{args:?}");
+    }
+
+    #[test]
+    fn explicit_mode_overrides_the_legacy_room_setting_on_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        let id = "33333333-3333-4333-8333-333333333333";
+        write_transcript(&projects, id, "existing conversation");
+        let eng = engine_in(dir.path());
+        let mut job = job_in(dir.path(), Some(id));
+        job.mode = "auto".into();
+        job.can_write = true;
+        for (mode, cli_mode) in [
+            (RoomPermissionMode::Manual, "default"),
+            (RoomPermissionMode::AcceptEdits, "acceptEdits"),
+            (RoomPermissionMode::Plan, "plan"),
+        ] {
+            job.permission_mode = Some(mode);
+            let args = args_of(&build_command_in(&job, &eng, Some(&projects), test_mcp()).unwrap());
+            assert!(args.windows(2).any(|pair| pair == ["--resume", id]));
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--permission-mode", cli_mode])
+            );
+            if mode == RoomPermissionMode::Plan {
+                assert!(
+                    args.windows(2)
+                        .any(|pair| pair == ["--tools", "Read,Grep,Glob"])
+                );
+            }
+        }
+        job.permission_mode = Some(RoomPermissionMode::Auto);
+        job.can_write = false;
+        let args = args_of(&build_command_in(&job, &eng, Some(&projects), test_mcp()).unwrap());
+        assert!(args.windows(2).any(|pair| {
+            pair == [
+                "--tools",
+                "Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit",
+            ]
+        }));
+        let settings = args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .unwrap();
+        let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+        assert_eq!(
+            settings["permissions"]["ask"],
+            serde_json::json!(WRITE_TOOLS)
+        );
     }
 
     #[test]
@@ -574,6 +645,7 @@ invalid line
             session: None,
             folder: dir.path().to_path_buf(),
             mode: "review".into(),
+            permission_mode: None,
             can_write: true,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
@@ -633,6 +705,7 @@ invalid line
             session: Some("11111111-1111-4111-8111-111111111111".into()),
             folder: dir.path().to_path_buf(),
             mode: "review".into(),
+            permission_mode: None,
             can_write: true,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
