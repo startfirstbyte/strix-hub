@@ -351,6 +351,20 @@ fn dispatch_ready_tasks_for(
     Ok(woken)
 }
 
+pub(crate) fn has_deferred_assignment(conn: &Connection, member_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM inbox i
+             JOIN messages msg ON msg.id = i.message_id
+             JOIN tasks t ON t.id = msg.task_id AND t.member_id = i.member_id
+             WHERE i.member_id = ?1 AND i.wake = 2
+               AND i.delivered_at IS NULL AND t.status = 'queued'
+         )",
+        [member_id],
+        |row| row.get(0),
+    )?)
+}
+
 pub(crate) fn resume_plan_assignments(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
     let assignments = conn
         .prepare(
@@ -1818,7 +1832,16 @@ mod tests {
             h.reset_interrupted_turns().unwrap();
             assert!(!h.has_wake(worker).unwrap());
         }
+        let worker_label = h.agent_job(worker).unwrap().unwrap().label;
+        h.post_agent(&master_key, &format!("@{worker_label} Any updates?"), None)
+            .unwrap();
+        assert!(h.has_wake(worker).unwrap());
+        assert!(!h.agents_with_work_after(0).unwrap().contains(&worker));
+        assert!(h.turn_start(worker).unwrap().task_id.is_none());
+        assert_eq!(stats(), original);
+
         h.post_user(&code, "Implement the proposed plan").unwrap();
+        assert!(h.agents_with_work_after(0).unwrap().contains(&worker));
         h.post_user(&code, "Use the current layout").unwrap();
         // A Plan process still running when the message arrives must leave the execution wake pending.
         h.read(&worker_key).unwrap();

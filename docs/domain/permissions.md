@@ -30,11 +30,11 @@ The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New 
 | Accept edits | Claude Code, Codex, and isolated Antigravity automatically permit eligible edits for writers and ask for commands that need approval. |
 | Plan | All three adapters use read-only tool restrictions. Strix publishes the proposal as a chat reply. Task updates, attachments, and permission requests are blocked during the Plan turn. |
 
-Codex App Server and isolated Antigravity approvals authorize one action in the active turn. Strix expires pending provider approvals when the turn ends.
+Codex App Server and isolated Antigravity approvals authorize one action in the active turn. Strix expires pending provider approvals when the turn ends. An Antigravity refusal blocks the assigned task and keeps dependent tasks waiting.
 
 Antigravity requires Windows, PowerShell 7, and a dedicated AppContainer sign-in for Manual and Accept edits. From the repository root, run `pwsh -NoProfile -File scripts/antigravity-worker.ps1 -Login` and complete Google sign-in. Reopen the room to refresh the available modes. The first review turn starts a separate conversation. Later turns, including Plan and Auto, resume that isolated conversation. The Hub supplies the room briefing and handles individual file operations and PowerShell approval cards. If the profile is unavailable, the menu explains the restriction.
 
-When a Plan turn receives a queued assignment, Strix defers its wake. The deferred wake persists across Hub restarts. The next user message in execution mode reactivates the assignment once. Plan activity stays separate from task metrics.
+When a Plan turn receives a queued assignment, Strix defers its wake. The deferred wake persists across Hub restarts. In execution mode the worker waits through agent mentions until the next user message reactivates the assignment once. Plan activity stays separate from task metrics.
 
 ## Approval Delivery During a Turn
 

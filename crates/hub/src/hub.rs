@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::{
-    agents::{AgentJob, Provider},
+    agents::Provider,
     permissions::{PENDING_REQUEST_FILTER, REQUEST_TTL_SECS, RoomPermissionMode},
     text,
 };
@@ -1755,8 +1755,14 @@ pub(crate) fn starts_with_keyword(body: &str, kw: &str) -> bool {
 pub(crate) fn open_task_for_member(conn: &Connection, member_id: i64) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
-            "SELECT id FROM tasks WHERE member_id = ?1 AND status IN ('queued','running','failed')
-             ORDER BY id LIMIT 1",
+            "SELECT t.id FROM tasks t
+             WHERE t.member_id = ?1 AND t.status IN ('queued','running','failed')
+               AND NOT EXISTS (
+                   SELECT 1 FROM inbox i JOIN messages msg ON msg.id = i.message_id
+                   WHERE i.member_id = t.member_id AND msg.task_id = t.id
+                     AND i.wake = 2 AND i.delivered_at IS NULL
+               )
+             ORDER BY t.id LIMIT 1",
             [member_id],
             |r| r.get(0),
         )
@@ -2711,16 +2717,7 @@ impl Hub {
         Self::capture_turn_start(&conn, member_id, room_id, permission_mode)
     }
 
-    pub(crate) fn turn_start_for_job(&self, job: &AgentJob) -> Result<TurnStart> {
-        Self::capture_turn_start(
-            &self.conn(),
-            job.member_id,
-            Some(job.room_id),
-            job.permission_mode,
-        )
-    }
-
-    fn capture_turn_start(
+    pub(crate) fn capture_turn_start(
         conn: &Connection,
         member_id: i64,
         room_id: Option<i64>,
