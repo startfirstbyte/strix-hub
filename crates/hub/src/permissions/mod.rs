@@ -1964,17 +1964,18 @@ impl Hub {
             }
         }
         if mode == Some(RoomPermissionMode::Manual) && is_edit_tool(tool) {
-            let summary = match claude_edit_summary(tool, input) {
-                Ok(summary) => summary,
-                Err(error) => return Ok(PromptOutcome::Deny(error.to_string())),
+            let mut outcome = match claude_edit_summary(tool, input) {
+                Ok(summary) => {
+                    let reason = input
+                        .get("reason")
+                        .or_else(|| input.get("description"))
+                        .and_then(Value::as_str);
+                    self.ask_live_approval(m.id, tool, &summary, reason, wait)
+                        .await?
+                        .0
+                }
+                Err(error) => PromptOutcome::Deny(error.to_string()),
             };
-            let reason = input
-                .get("reason")
-                .or_else(|| input.get("description"))
-                .and_then(Value::as_str);
-            let (mut outcome, _) = self
-                .ask_live_approval(m.id, tool, &summary, reason, wait)
-                .await?;
             if outcome == PromptOutcome::Allow
                 && let WritePolicy::StrixOnly { reason } =
                     write_policy(&self.conn(), m.room_id, m.id)?

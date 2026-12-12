@@ -50,7 +50,9 @@ If an isolated Antigravity session loses its worker environment, restore the env
 
 Codex approval history records the user decision separately from delivery. A failed RPC write marks delivery failed. A disconnect or Hub restart before confirmation leaves delivery unconfirmed. Strix never retries that decision. A confirmed delivery can still lead to a failed command. If a Codex task turn includes a declined edit or command, Strix marks the final reply as blocked and preserves the provider’s explanation. Explicit task updates retain precedence.
 
-When a user denies a Claude Manual edit or the card expires, an ordinary final reply leaves the assigned task blocked and its dependents waiting. An explicit task update still takes precedence.
+When a user denies a Claude Manual edit, the card expires, or Strix rejects an incomplete or oversized edit, an ordinary final reply leaves the assigned task blocked and its dependents waiting. An explicit task update still takes precedence.
+
+If a queued assignment is the only reason to start a turn, entering Plan defers it without launching the provider. A separate chat request can still start a Plan turn while the assignment waits.
 
 After 24 actions, isolated Antigravity receives the last result and one chance to answer. If it requests another action, Strix skips that action and reports the turn as blocked.
 
