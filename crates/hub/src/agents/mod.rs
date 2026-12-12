@@ -799,11 +799,7 @@ impl Hub {
                AND (msg.member_id IS NULL OR msg.created_at <= unixepoch() - ?1)
                AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())
                AND (r.permission_mode IS 'plan' OR NOT EXISTS (
-                   SELECT 1 FROM inbox parked
-                   JOIN messages assignment ON assignment.id = parked.message_id
-                   JOIN tasks t ON t.id = assignment.task_id AND t.member_id = parked.member_id
-                   WHERE parked.member_id = m.id AND parked.wake = 2
-                     AND parked.delivered_at IS NULL AND t.status = 'queued'
+                   SELECT 1 FROM temp.deferred_assignments deferred WHERE deferred.member_id = m.id
                ))",
         )?;
         let ids = stmt
@@ -1036,12 +1032,7 @@ impl Hub {
     /// After a turn, consider the prefixed messages to be delivered, even if the agent is not.
     /// hub_read: Avoid running around for a while.
     fn settle_inbox(&self, member_id: i64, upto: i64) -> Result<()> {
-        self.conn().execute(
-            "UPDATE inbox SET delivered_at = unixepoch()
-             WHERE member_id = ?1 AND message_id <= ?2 AND delivered_at IS NULL AND wake != 2",
-            params![member_id, upto],
-        )?;
-        Ok(())
+        crate::tasks::settle_inbox_through(&self.conn(), member_id, upto)
     }
 
     /// The size of the session is measured after one turn.

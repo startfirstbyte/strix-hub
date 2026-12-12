@@ -18,6 +18,7 @@ use tokio::sync::Notify;
 use crate::{
     agents::Provider,
     permissions::{PENDING_REQUEST_FILTER, REQUEST_TTL_SECS, RoomPermissionMode},
+    tasks::{defer_plan_assignments, open_task_for_member, settle_inbox_through},
     text,
 };
 
@@ -1226,7 +1227,35 @@ impl Hub {
             .filter(|turn| turn.permission_mode == Some(RoomPermissionMode::Plan))
             .map(|turn| turn.inbox_mark);
         let conn = self.conn();
-        briefing(&conn, &m, inbox_through)
+        let tx = conn.unchecked_transaction()?;
+        let briefing = briefing(&tx, &m, inbox_through)?;
+        briefing.acknowledge(&tx, m.id, None)?;
+        tx.commit()?;
+        Ok(briefing.text)
+    }
+
+    pub(crate) fn preview_isolated_briefing(&self, key: &str) -> Result<RoomBriefing> {
+        let m = self.member(key)?;
+        let inbox_through = self
+            .active_turns
+            .lock()
+            .expect("active_turns")
+            .get(&m.id)
+            .map(|turn| turn.inbox_mark);
+        briefing(&self.conn(), &m, inbox_through)
+    }
+
+    pub(crate) fn acknowledge_isolated_briefing(
+        &self,
+        member_id: i64,
+        session: &str,
+        briefing: &RoomBriefing,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        briefing.acknowledge(&tx, member_id, Some(session))?;
+        tx.commit()?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -1750,23 +1779,6 @@ pub(crate) fn starts_with_keyword(body: &str, kw: &str) -> bool {
     };
     rest.is_empty()
         || rest.starts_with(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '—' | '–'))
-}
-
-pub(crate) fn open_task_for_member(conn: &Connection, member_id: i64) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT t.id FROM tasks t
-             WHERE t.member_id = ?1 AND t.status IN ('queued','running','failed')
-               AND NOT EXISTS (
-                   SELECT 1 FROM inbox i JOIN messages msg ON msg.id = i.message_id
-                   WHERE i.member_id = t.member_id AND msg.task_id = t.id
-                     AND i.wake = 2 AND i.delivered_at IS NULL
-               )
-             ORDER BY t.id LIMIT 1",
-            [member_id],
-            |r| r.get(0),
-        )
-        .optional()?)
 }
 
 #[derive(Debug, Clone)]
@@ -2310,9 +2322,34 @@ fn clear_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<()> {
 /// Pack the context for the member and mark it as read.
 ///
 /// Members need sufficient packages (just in, just in or just changing roles) to receive room information and
-/// The role instruction; just receiving messages.
+/// The rendered room context and the message boundary it covers.
+pub(crate) struct RoomBriefing {
+    pub(crate) text: String,
+    through: Option<i64>,
+}
+
+impl RoomBriefing {
+    fn acknowledge(&self, conn: &Connection, member_id: i64, session: Option<&str>) -> Result<()> {
+        let updated = conn.execute(
+            "UPDATE members
+             SET read_upto_msg_id = CASE
+                     WHEN ?2 IS NULL OR read_upto_msg_id > ?2 THEN read_upto_msg_id ELSE ?2 END,
+                 summary_seen_version = 0
+             WHERE id = ?1 AND status != 'removed' AND (?3 IS NULL OR cli_session_id = ?3)",
+            params![member_id, self.through, session],
+        )?;
+        if updated == 0 && session.is_some() {
+            bail!("The isolated Antigravity session changed before receiving its briefing");
+        }
+        if let Some(through) = self.through {
+            settle_inbox_through(conn, member_id, through)?;
+        }
+        Ok(())
+    }
+}
+
 #[allow(clippy::type_complexity)]
-fn briefing(conn: &Connection, m: &Member, inbox_through: Option<i64>) -> Result<String> {
+fn briefing(conn: &Connection, m: &Member, inbox_through: Option<i64>) -> Result<RoomBriefing> {
     let full = m.needs_full;
     let (code, name, goal, mode, writer, is_writer): (
         String,
@@ -2664,21 +2701,15 @@ fn briefing(conn: &Connection, m: &Member, inbox_through: Option<i64>) -> Result
         }
     }
 
-    let max_id: Option<i64> = conn.query_row(
+    let through = conn.query_row(
         "SELECT max(id) FROM messages WHERE room_id = ?1 AND id <= ?2",
         params![m.room_id, inbox_through.unwrap_or(i64::MAX)],
         |r| r.get(0),
     )?;
-    conn.execute(
-        "UPDATE members SET read_upto_msg_id=?2, summary_seen_version=0 WHERE id=?1",
-        params![m.id, max_id],
-    )?;
-    conn.execute(
-        "UPDATE inbox SET delivered_at = unixepoch()
-         WHERE member_id = ?1 AND message_id <= ?2 AND delivered_at IS NULL AND wake != 2",
-        params![m.id, inbox_through.unwrap_or(i64::MAX)],
-    )?;
-    Ok(out.trim_end().to_string())
+    Ok(RoomBriefing {
+        text: out.trim_end().to_string(),
+        through,
+    })
 }
 
 // ---------------------------------------------------- the last answer of the turn
@@ -2723,6 +2754,8 @@ impl Hub {
         room_id: Option<i64>,
         permission_mode: Option<RoomPermissionMode>,
     ) -> Result<TurnStart> {
+        let tx = conn.unchecked_transaction()?;
+        let conn = &tx;
         let inbox_mark = conn.query_row(
             "SELECT COALESCE(max(message_id), 0) FROM inbox WHERE member_id = ?1",
             [member_id],
@@ -2733,16 +2766,7 @@ impl Hub {
                 r.get(0)
             })?;
         if permission_mode == Some(RoomPermissionMode::Plan) {
-            // Keep the assignment in the inbox without waking another Plan turn.
-            conn.execute(
-                "UPDATE inbox SET wake = 2
-                 WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL
-                   AND message_id IN (
-                       SELECT msg.id FROM messages msg JOIN tasks t ON t.id = msg.task_id
-                       WHERE msg.kind = 'event' AND t.member_id = ?1 AND t.status = 'queued'
-                   )",
-                [member_id],
-            )?;
+            defer_plan_assignments(conn, member_id)?;
         }
         let plan_mark: i64 = match room_id {
             Some(rid) => conn.query_row(
@@ -2777,6 +2801,7 @@ impl Hub {
         } else {
             open_task_for_member(conn, member_id)?
         };
+        tx.commit()?;
         Ok(TurnStart {
             permission_mode,
             inbox_mark,

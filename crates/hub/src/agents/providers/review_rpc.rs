@@ -326,6 +326,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_disconnected_isolated_worker_leaves_its_first_briefing_pending() {
+        let project = tempfile::tempdir().unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Review", project.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        hub.conn()
+            .execute(
+                "UPDATE rooms SET permission_mode='accept_edits' WHERE id=?1",
+                [room.id],
+            )
+            .unwrap();
+        hub.post_user(&room.code, "Describe the project").unwrap();
+
+        for disconnect in [true, false] {
+            let turn = hub.turn_start(member).unwrap();
+            hub.begin_task_turn(member, &turn).unwrap();
+            let job = hub.agent_job(member).unwrap().unwrap();
+            let (client, fixture) = tokio::io::duplex(32 * 1024);
+            let (read, write) = tokio::io::split(client);
+            let mut client = Rpc::from_streams(write, read);
+            let provider = async {
+                let (read, write) = tokio::io::split(fixture);
+                let mut fixture = Rpc::from_streams(write, read);
+                for (method, value) in [
+                    ("initialize", json!({"protocolVersion":1})),
+                    (
+                        if disconnect {
+                            "session/new"
+                        } else {
+                            "session/load"
+                        },
+                        json!({"sessionId":"worker"}),
+                    ),
+                    ("session/set_mode", json!({})),
+                ] {
+                    let request = fixture.recv().await.unwrap();
+                    assert_eq!(request["method"], method);
+                    fixture.reply(&request["id"], value).await.unwrap();
+                }
+                if disconnect {
+                    return;
+                }
+                let request = fixture.recv().await.unwrap();
+                assert_eq!(request["method"], "session/prompt");
+                let text = request["params"]["prompt"][0]["text"].as_str().unwrap();
+                assert!(text.contains("Describe the project"));
+                hub.post_user(&room.code, "Include the layout").unwrap();
+                fixture.write(json!({"method":"session/update","params":{
+                    "sessionId":"worker","update":{"sessionUpdate":"agent_message_chunk",
+                    "content":{"type":"text","text":"{\"action\":\"answer\",\"text\":\"done\"}"}}
+                }})).await.unwrap();
+                fixture
+                    .reply(&request["id"], json!({"stopReason":"end_turn"}))
+                    .await
+                    .unwrap();
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    super::super::antigravity_review::review_turn(&hub, &job, &mut client),
+                    provider,
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.is_err(), disconnect, "{result:?}");
+            assert!(hub.has_wake(member).unwrap());
+        }
+        let remaining = hub
+            .preview_isolated_briefing(&hub.agent_job(member).unwrap().unwrap().key)
+            .unwrap();
+        // The second prompt acknowledged only messages from the original turn snapshot.
+        assert!(!remaining.text.contains("Describe the project"));
+        assert!(
+            hub.read(&hub.agent_job(member).unwrap().unwrap().key)
+                .unwrap()
+                .contains("Include the layout")
+        );
+    }
+
+    #[tokio::test]
     async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
         let project = tempfile::tempdir().unwrap();
         let file = project.path().join("note.txt");

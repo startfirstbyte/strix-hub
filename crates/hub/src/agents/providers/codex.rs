@@ -33,11 +33,13 @@ pub(super) fn review_command(
     Ok(cmd)
 }
 
-pub(super) async fn review_turn(
-    hub: &Hub,
-    job: &AgentJob,
-    rpc: &mut Rpc,
-) -> Result<Option<String>> {
+struct ReviewThread {
+    id: String,
+    approval: &'static str,
+    writable: bool,
+}
+
+async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThread> {
     rpc.request(
         "initialize",
         json!({"clientInfo":{"name":"strix","title":"Strix","version":env!("CARGO_PKG_VERSION")}}),
@@ -64,6 +66,19 @@ pub(super) async fn review_turn(
         "thread/start"
     };
     let started = rpc.request(method, params).await?;
+    validate_review_policy(&started, approval, writable)?;
+    let id = started["thread"]["id"]
+        .as_str()
+        .context("Codex did not return a thread ID")?
+        .to_owned();
+    Ok(ReviewThread {
+        id,
+        approval,
+        writable,
+    })
+}
+
+fn validate_review_policy(started: &Value, approval: &str, writable: bool) -> Result<()> {
     let sandbox_type = if writable {
         "workspaceWrite"
     } else {
@@ -77,9 +92,20 @@ pub(super) async fn review_turn(
     {
         bail!("Codex cannot enforce this room's approval policy. Choose another permission mode.");
     }
-    let thread = started["thread"]["id"]
-        .as_str()
-        .context("Codex did not return a thread ID")?;
+    Ok(())
+}
+
+pub(super) async fn review_turn(
+    hub: &Hub,
+    job: &AgentJob,
+    rpc: &mut Rpc,
+) -> Result<Option<String>> {
+    let ReviewThread {
+        id,
+        approval,
+        writable,
+    } = open_review_thread(job, rpc).await?;
+    let thread = id.as_str();
     let mut turn = json!({
         "threadId":thread,
         "input":[{"type":"text","text":crate::agents::prompt(job),"textElements":[]}],
@@ -524,6 +550,21 @@ fn rollout_context_tokens(path: &Path) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_thread_rejects_a_policy_mismatch() {
+        let manual = json!({
+            "approvalPolicy":"untrusted",
+            "approvalsReviewer":"user",
+            "sandbox":{"type":"readOnly"},
+        });
+        assert!(validate_review_policy(&manual, "untrusted", false).is_ok());
+        assert!(validate_review_policy(&manual, "on-request", false).is_err());
+        assert!(validate_review_policy(&manual, "untrusted", true).is_err());
+        let mut delegated = manual;
+        delegated["approvalsReviewer"] = json!("auto_review");
+        assert!(validate_review_policy(&delegated, "untrusted", false).is_err());
+    }
     use crate::{
         agents::Provider,
         hub::{Hub, NewRoomProvider},
