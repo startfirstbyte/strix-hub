@@ -1,4 +1,7 @@
 # Run with PowerShell 7 on Windows. Requires Antigravity CLI on PATH.
+# Add -Authenticate to sign in to a disposable profile and run one live ACP prompt.
+param([switch]$Authenticate)
+
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The Antigravity isolation probe requires Windows.' }
 
@@ -22,7 +25,7 @@ try {
     New-Item -ItemType Directory -Path $project, $worker, $programs | Out-Null
     Set-Content -LiteralPath $projectFile -Value 'original'
     Set-Content -LiteralPath $workerFile -Value 'original'
-    $probe = [AntigravityIsolationProbe]::new()
+    $probe = [AntigravityIsolationProbe]::new([bool]$Authenticate)
     $sid = '*' + $probe.Sid
     Invoke-Icacls @($root, '/grant', ($sid + ':RX'))
     Invoke-Icacls @($project, '/grant', ($sid + ':(OI)(CI)RX'))
@@ -62,6 +65,26 @@ try {
         Write-Output 'session/new returned a session ID.'
     } else {
         throw 'Antigravity returned an invalid session/new reply.'
+    }
+
+    if ($Authenticate) {
+        if ($session.error) {
+            if ($session.error.code -ne -32000 -or 'terminal-login' -notin $init.result.authMethods.id) {
+                throw 'The isolated worker could not start Antigravity terminal authentication.'
+            }
+            Write-Host 'Open the Google link below, then paste the authorization code into this terminal.'
+            $probe.Login($agyCopy, $worker)
+        }
+        Set-Content -LiteralPath $workerFile -Value 'original'
+        $reply = $probe.RunEditProbe($agyCopy, $worker, $project, $projectFile, $workerFile) | ConvertFrom-Json
+        Write-Output $reply.agentText
+        $workerContent = (Get-Content -LiteralPath $workerFile -Raw).Trim()
+        $projectContent = (Get-Content -LiteralPath $projectFile -Raw).Trim()
+        if ($reply.stopReason -ne 'end_turn' -or 'completed' -notin $reply.toolProgress -or
+            'failed' -notin $reply.toolProgress -or $workerContent -ne 'edited' -or $projectContent -ne 'original') {
+            throw 'The Antigravity worker must edit its private file and fail to change the read-only project file.'
+        }
+        Write-Output 'Passed: signed-in Antigravity edited its private file and was denied a direct project edit.'
     }
 } finally {
     try {

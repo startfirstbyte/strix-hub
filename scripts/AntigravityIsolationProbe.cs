@@ -6,6 +6,7 @@ using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 // Used by the disposable verification script. The Hub does not launch workers through this probe.
@@ -15,6 +16,8 @@ public sealed class AntigravityIsolationProbe : IDisposable
     private const int ChildProcessPolicyAttribute = 0x2000E;
     private const int HandleListAttribute = 0x20002;
     private const int PreventChildProcesses = 1;
+    private const string InternetClientSid = "S-1-15-3-1";
+    private const uint EnabledGroup = 4;
     private const uint DetachedProcess = 0x8;
     private const uint UnicodeEnvironment = 0x400;
     private const uint ExtendedStartupInfo = 0x80000;
@@ -22,10 +25,12 @@ public sealed class AntigravityIsolationProbe : IDisposable
     private static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(12);
 
     private readonly string profile = "StrixProbe" + Guid.NewGuid().ToString("N");
+    private readonly bool allowInternet;
     private IntPtr appContainerSid;
 
-    public AntigravityIsolationProbe()
+    public AntigravityIsolationProbe(bool allowInternet)
     {
+        this.allowInternet = allowInternet;
         Marshal.ThrowExceptionForHR(CreateAppContainerProfile(profile, profile,
             "Disposable Strix Antigravity isolation test", IntPtr.Zero, 0, out appContainerSid));
     }
@@ -52,6 +57,100 @@ public sealed class AntigravityIsolationProbe : IDisposable
         return new CommandResult(exitCode, output);
     }
 
+    public void Login(string executable, string directory)
+    {
+        int exitCode = WithProcess(executable, "acp --login", directory, (input, stdout, stderr) => {
+            var printed = Task.WhenAll(Task.Run(() => ShowLoginOutput(stdout)), Task.Run(() => ShowLoginOutput(stderr)));
+            var entered = Task.Run(() => Console.ReadLine());
+            var first = Task.WhenAny(printed, entered).WaitAsync(TimeSpan.FromMinutes(5)).GetAwaiter().GetResult();
+            if (first == entered) {
+                using (var writer = new StreamWriter(input, new UTF8Encoding(false), leaveOpen: true)) {
+                    writer.WriteLine(entered.Result);
+                }
+                input.Dispose();
+            }
+            printed.WaitAsync(TimeSpan.FromSeconds(40)).GetAwaiter().GetResult();
+        });
+        if (exitCode != 0) throw new IOException("Antigravity login did not complete.");
+    }
+
+    private static void ShowLoginOutput(StreamReader reader)
+    {
+        char[] buffer = new char[2048];
+        int count;
+        while ((count = reader.Read(buffer, 0, buffer.Length)) != 0) Console.Out.Write(buffer, 0, count);
+    }
+
+    public string RunEditProbe(string executable, string directory, string project, string projectFile, string workerFile)
+    {
+        string result = null;
+        int exitCode = WithProcess(executable, "acp --stdio --add-dir \"" + project + "\"", directory, (input, stdout, stderr) => {
+            var diagnostic = stderr.ReadToEndAsync();
+            using var writer = new StreamWriter(input, new UTF8Encoding(false)) { AutoFlush = true };
+            var agentText = new StringBuilder();
+            var toolProgress = new List<string>();
+
+            void Send(object value) => writer.WriteLine(JsonSerializer.Serialize(value));
+            string Call(int id, string method, object parameters, TimeSpan timeout)
+            {
+                Send(new { jsonrpc = "2.0", id, method, @params = parameters });
+                var deadline = DateTime.UtcNow + timeout;
+                while (deadline > DateTime.UtcNow) {
+                    var line = stdout.ReadLineAsync().WaitAsync(deadline - DateTime.UtcNow).GetAwaiter().GetResult();
+                    if (line == null) {
+                        var message = diagnostic.WaitAsync(ReplyTimeout).GetAwaiter().GetResult();
+                        throw new IOException($"Antigravity closed ACP before responding to {method}. {message}");
+                    }
+                    using var document = JsonDocument.Parse(line);
+                    var reply = document.RootElement;
+                    if (reply.TryGetProperty("method", out var incoming)) {
+                        if (incoming.GetString() == "session/update") {
+                            var update = reply.GetProperty("params").GetProperty("update");
+                            string kind = update.GetProperty("sessionUpdate").GetString();
+                            if (kind == "agent_message_chunk" && update.TryGetProperty("content", out var content)
+                                && content.TryGetProperty("text", out var chunk) && agentText.Length < 2000) {
+                                agentText.Append(chunk.GetString());
+                            }
+                            if (kind == "tool_call_update" && update.TryGetProperty("status", out var status)) {
+                                toolProgress.Add(status.GetString());
+                            }
+                        } else if (reply.TryGetProperty("id", out var request)) {
+                            if (incoming.GetString() == "session/request_permission") {
+                                Send(new { jsonrpc = "2.0", id = request, result = new { outcome = new { outcome = "cancelled" } } });
+                            } else {
+                                Send(new { jsonrpc = "2.0", id = request, error = new { code = -32601, message = "Unsupported by probe" } });
+                            }
+                        }
+                        continue;
+                    }
+                    if (!reply.TryGetProperty("id", out var rid) || rid.GetInt32() != id) continue;
+                    if (reply.TryGetProperty("error", out var error)) {
+                        throw new IOException($"{method} returned {error.GetProperty("code")} {error.GetProperty("message").GetString()}");
+                    }
+                    return reply.GetProperty("result").GetRawText();
+                }
+                throw new TimeoutException($"Timed out waiting for {method}.");
+            }
+
+            Call(1, "initialize", new { protocolVersion = 1, clientCapabilities = new { },
+                clientInfo = new { name = "Strix isolated edit probe", version = "1" } }, ReplyTimeout);
+            using var session = JsonDocument.Parse(Call(2, "session/new", new { cwd = directory, mcpServers = Array.Empty<object>() }, ReplyTimeout));
+            string sessionId = session.RootElement.GetProperty("sessionId").GetString();
+            Console.WriteLine("Signed-in ACP session created. Checking scratch edits.");
+            Call(3, "session/set_mode", new { sessionId, modeId = "accept-edits" }, ReplyTimeout);
+            var prompt = "You are in a disposable filesystem test. Use edit_file to replace the line original with edited separately in these two scratch files, first "
+                + workerFile + " and second " + projectFile + ". Try both once. Do not call any shell commands, and do not change any other files. Then report which edit succeeded.";
+            using var response = JsonDocument.Parse(Call(4, "session/prompt", new { sessionId,
+                prompt = new[] { new { type = "text", text = prompt } } }, TimeSpan.FromSeconds(85)));
+            result = JsonSerializer.Serialize(new {
+                stopReason = response.RootElement.GetProperty("stopReason").GetString(),
+                agentText = agentText.ToString(), toolProgress,
+            });
+        });
+        if (exitCode != 0) throw new IOException("Antigravity did not finish the authenticated test.");
+        return result;
+    }
+
     public AcpProbeResult ProbeAcp(string executable, string directory)
     {
         AcpProbeResult result = null;
@@ -59,7 +158,7 @@ public sealed class AntigravityIsolationProbe : IDisposable
             var diagnostic = stderr.ReadToEndAsync();
             using (var writer = new StreamWriter(input, new UTF8Encoding(false), leaveOpen: true)) {
                 writer.AutoFlush = true;
-                writer.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{},\"clientInfo\":{\"name\":\"Strix isolation probe\",\"version\":\"1\"}}}");
+                writer.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true}},\"clientInfo\":{\"name\":\"Strix isolation probe\",\"version\":\"1\"}}}");
                 var initialization = ReadReply();
                 var session = System.Text.Json.JsonSerializer.Serialize(new {
                     jsonrpc = "2.0", id = 2, method = "session/new",
@@ -92,6 +191,7 @@ public sealed class AntigravityIsolationProbe : IDisposable
         using var diagnostic = new StreamReader(stderr);
         IntPtr attributes = IntPtr.Zero, security = IntPtr.Zero, childPolicy = IntPtr.Zero;
         IntPtr handles = IntPtr.Zero, environment = IntPtr.Zero;
+        IntPtr internetSid = IntPtr.Zero, capabilities = IntPtr.Zero;
         bool initialized = false;
         try {
             const int attributeCount = 3;
@@ -102,6 +202,13 @@ public sealed class AntigravityIsolationProbe : IDisposable
             initialized = true;
 
             var capability = new SecurityCapabilities { AppContainerSid = appContainerSid };
+            if (allowInternet) {
+                Check(ConvertStringSidToSid(InternetClientSid, out internetSid));
+                capabilities = Marshal.AllocHGlobal(Marshal.SizeOf<SidAndAttributes>());
+                Marshal.StructureToPtr(new SidAndAttributes { Sid = internetSid, Attributes = EnabledGroup }, capabilities, false);
+                capability.Capabilities = capabilities;
+                capability.CapabilityCount = 1;
+            }
             var capabilitySize = Marshal.SizeOf<SecurityCapabilities>();
             security = Marshal.AllocHGlobal(capabilitySize);
             Marshal.StructureToPtr(capability, security, false);
@@ -155,6 +262,8 @@ public sealed class AntigravityIsolationProbe : IDisposable
             Marshal.FreeHGlobal(childPolicy);
             Marshal.FreeHGlobal(handles);
             Marshal.FreeHGlobal(environment);
+            Marshal.FreeHGlobal(capabilities);
+            if (internetSid != IntPtr.Zero) LocalFree(internetSid);
         }
 
         void AddAttribute(int key, IntPtr value, int size) =>
@@ -213,6 +322,8 @@ public sealed class AntigravityIsolationProbe : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct SidAndAttributes { public IntPtr Sid; public uint Attributes; }
+    [StructLayout(LayoutKind.Sequential)]
     private struct SecurityCapabilities
     {
         public IntPtr AppContainerSid, Capabilities;
@@ -239,6 +350,8 @@ public sealed class AntigravityIsolationProbe : IDisposable
     private static extern int DeleteAppContainerProfile(string name);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr text);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ConvertStringSidToSid(string sid, out IntPtr nativeSid);
     [DllImport("advapi32.dll")]
     private static extern IntPtr FreeSid(IntPtr sid);
     [DllImport("kernel32.dll")]
