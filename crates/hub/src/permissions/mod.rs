@@ -75,6 +75,9 @@ impl RoomPermissionMode {
             (Self::Auto, Provider::Antigravity) => Some(
                 "Standard Antigravity sessions use Default when the account or terminal sandbox does not support Auto.",
             ),
+            (Self::Auto, Provider::Codex) => Some(
+                "Codex members with write access can use the network without approval in Auto.",
+            ),
             (Self::Auto, Provider::Claude) => Some(
                 "Claude Code uses Manual if Auto is unavailable for its account, model, or settings.",
             ),

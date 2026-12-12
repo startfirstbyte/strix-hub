@@ -45,8 +45,13 @@ export default function ModelEffortControls(props: {
 }) {
   const selectId = useId();
   const [modelDraft, setModelDraft] = useState<string | null>(null);
-  const cliModels = props.cli?.models ?? [];
-  const { order, variants } = modelFamilies(cliModels);
+  const [customCodex, setCustomCodex] = useState(false);
+  const isCodex = props.provider === "codex";
+  const cliModels = (props.cli?.models ?? []).filter((model) => !isCodex || model !== "default");
+  const showInput = isCodex && (customCodex || cliModels.length === 0);
+  const { order, variants } = isCodex
+    ? { order: cliModels, variants: new Map<string, string[]>() }
+    : modelFamilies(cliModels);
   // The model is selecting which line, to what extent (only if the variation is in the list).
   const hit = props.model ? EFFORT_SUFFIX.exec(props.model) : null;
   const inFamily = Boolean(hit && variants.get(hit[1])?.includes(hit[2]));
@@ -79,7 +84,7 @@ export default function ModelEffortControls(props: {
         Model
       </label>
       <div className="row" style={{ gap: 6 }}>
-        {props.provider === "codex" ? (
+        {showInput ? (
           <input
             id={selectId}
             className="field grow"
@@ -114,16 +119,28 @@ export default function ModelEffortControls(props: {
           style={{ padding: "6px 10px" }}
           value={family}
           disabled={props.disabled}
-          onChange={(e) => pickFamily(e.target.value)}
+          onChange={(e) => {
+            if (isCodex && e.target.selectedOptions[0].dataset.custom) {
+              setCustomCodex(true);
+              return;
+            }
+            pickFamily(e.target.value);
+          }}
         >
-          <option value="">Default</option>
+          <option value="">{isCodex ? "Default (Codex CLI)" : "Default"}</option>
           {order.map((m) => (
             <option key={m} value={m}>
               {m}
             </option>
           ))}
           {hasCustomModel && <option value={family}>{family}</option>}
+          {isCodex && <option data-custom="true">Custom…</option>}
         </select>}
+        {showInput && cliModels.length > 0 && (
+          <button type="button" className="btn" disabled={props.disabled} onClick={() => setCustomCodex(false)}>
+            List
+          </button>
+        )}
         <button
           type="button"
           className="btn icon-btn"
