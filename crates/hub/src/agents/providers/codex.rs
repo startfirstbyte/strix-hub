@@ -539,6 +539,12 @@ mod tests {
         let room = hub
             .create_room("", "Codex", Some(dir.to_str().unwrap()), "review")
             .unwrap();
+        hub.conn()
+            .execute(
+                "UPDATE rooms SET permission_mode = NULL WHERE id = ?1",
+                [room.id],
+            )
+            .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Codex, "Coder", None, Some("high"))
             .unwrap();

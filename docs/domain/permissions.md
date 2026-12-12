@@ -32,7 +32,7 @@ The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New 
 
 Codex App Server approvals authorize one action in its active turn. Strix expires pending provider approvals when the turn ends. Antigravity ACP can edit workspace files without reporting an approval request, so the composer and Hub reject Manual and Accept edits for rooms with Antigravity.
 
-When a Plan turn receives a queued assignment, Strix defers its wake. The next user message in execution mode reactivates the assignment once. Plan activity stays separate from task metrics.
+When a Plan turn receives a queued assignment, Strix defers its wake. The deferred wake persists across Hub restarts. The next user message in execution mode reactivates the assignment once. Plan activity stays separate from task metrics.
 
 ## Approval Delivery During a Turn
 

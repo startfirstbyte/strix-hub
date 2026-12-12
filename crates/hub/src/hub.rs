@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::{
-    agents::Provider,
+    agents::{AgentJob, Provider},
     permissions::{PENDING_REQUEST_FILTER, REQUEST_TTL_SECS, RoomPermissionMode},
     text,
 };
@@ -2696,17 +2696,9 @@ pub(crate) struct TurnStart {
 }
 
 impl Hub {
+    #[cfg(test)]
     pub(crate) fn turn_start(&self, member_id: i64) -> Result<TurnStart> {
         let conn = self.conn();
-        let inbox_mark = conn.query_row(
-            "SELECT COALESCE(max(message_id), 0) FROM inbox WHERE member_id = ?1",
-            [member_id],
-            |r| r.get(0),
-        )?;
-        let message_mark =
-            conn.query_row("SELECT COALESCE(max(id), 0) FROM messages", [], |r| {
-                r.get(0)
-            })?;
         let room: Option<(i64, Option<RoomPermissionMode>)> = conn
             .query_row(
                 "SELECT r.id, r.permission_mode FROM rooms r JOIN members m ON m.room_id = r.id
@@ -2716,6 +2708,33 @@ impl Hub {
             )
             .optional()?;
         let (room_id, permission_mode) = room.map_or((None, None), |(id, mode)| (Some(id), mode));
+        Self::capture_turn_start(&conn, member_id, room_id, permission_mode)
+    }
+
+    pub(crate) fn turn_start_for_job(&self, job: &AgentJob) -> Result<TurnStart> {
+        Self::capture_turn_start(
+            &self.conn(),
+            job.member_id,
+            Some(job.room_id),
+            job.permission_mode,
+        )
+    }
+
+    fn capture_turn_start(
+        conn: &Connection,
+        member_id: i64,
+        room_id: Option<i64>,
+        permission_mode: Option<RoomPermissionMode>,
+    ) -> Result<TurnStart> {
+        let inbox_mark = conn.query_row(
+            "SELECT COALESCE(max(message_id), 0) FROM inbox WHERE member_id = ?1",
+            [member_id],
+            |r| r.get(0),
+        )?;
+        let message_mark =
+            conn.query_row("SELECT COALESCE(max(id), 0) FROM messages", [], |r| {
+                r.get(0)
+            })?;
         if permission_mode == Some(RoomPermissionMode::Plan) {
             // Keep the assignment in the inbox without waking another Plan turn.
             conn.execute(
@@ -2755,11 +2774,11 @@ impl Hub {
             .collect::<Result<_, _>>()?;
         let wakes: Vec<i64> = wake_rows.iter().map(|w| w.id).collect();
         let (woken_by_user, is_plan_report_only, inherited_task_id, ask_asker_member_id) =
-            summarize_wakes(&conn, member_id, &wake_rows)?;
+            summarize_wakes(conn, member_id, &wake_rows)?;
         let task_id = if is_plan_report_only || permission_mode == Some(RoomPermissionMode::Plan) {
             None
         } else {
-            open_task_for_member(&conn, member_id)?
+            open_task_for_member(conn, member_id)?
         };
         Ok(TurnStart {
             permission_mode,
