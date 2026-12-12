@@ -208,12 +208,12 @@ pub(super) async fn review_turn(
                 "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
             ) {
                 let decision = match summary {
-                    Some((tool, summary)) => {
+                    Some((tool, summary, reason)) => {
                         hub.provider_approval_id(
                             job.member_id,
                             tool,
                             &summary,
-                            params["reason"].as_str(),
+                            reason.as_deref(),
                         )
                         .await
                     }
@@ -312,10 +312,11 @@ fn codex_approval(
     params: &Value,
     changes: &std::collections::HashMap<String, Value>,
     job: &AgentJob,
-) -> Option<(&'static str, String)> {
+) -> Option<(&'static str, String, Option<String>)> {
     if !job.can_write {
         return None;
     }
+    let reason = params["reason"].as_str();
     match method {
         "item/commandExecution/requestApproval" => {
             if !params["networkApprovalContext"].is_null() {
@@ -326,7 +327,16 @@ fn codex_approval(
             if !inside_project(&job.folder, cwd) {
                 return None;
             }
-            Some(("Bash", command.to_owned()))
+            let root = job.folder.canonicalize().ok()?;
+            let directory = job.folder.join(cwd).canonicalize().ok()?;
+            let relative = directory.strip_prefix(root).ok()?.to_str()?;
+            let relative = if relative.is_empty() { "." } else { relative };
+            let mut context = format!("Working directory: {relative}");
+            if let Some(reason) = reason {
+                context.push('\n');
+                context.push_str(reason);
+            }
+            Some(("Bash", command.to_owned(), Some(context)))
         }
         "item/fileChange/requestApproval" => {
             let changes = changes.get(params["itemId"].as_str()?)?.as_array()?;
@@ -340,12 +350,14 @@ fn codex_approval(
                     let destination = change["kind"]["move_path"]
                         .as_str()
                         .or_else(|| change["kind"]["movePath"].as_str());
-                    let label = match destination {
-                        Some(destination) if inside_project(&job.folder, destination) => {
-                            format!("{path} → {destination}")
+                    let label = match (change["kind"]["type"].as_str()?, destination) {
+                        ("add", None) => format!("Add {path}"),
+                        ("delete", None) => format!("Delete {path}"),
+                        ("update", None) => format!("Update {path}"),
+                        ("update", Some(to)) if inside_project(&job.folder, to) => {
+                            format!("Move {path} → {to}")
                         }
-                        Some(_) => return None,
-                        None => path.to_owned(),
+                        _ => return None,
                     };
                     Some(format!("{label}\n{}", change["diff"].as_str()?))
                 })
@@ -353,7 +365,7 @@ fn codex_approval(
             if summaries.is_empty() {
                 return None;
             }
-            Some(("Edit", summaries.join("\n\n")))
+            Some(("Edit", summaries.join("\n\n"), reason.map(str::to_owned)))
         }
         _ => None,
     }
@@ -727,6 +739,37 @@ mod tests {
             timeout: Duration::from_secs(20),
         };
         (hub, job, eng)
+    }
+
+    #[test]
+    fn approval_cards_identify_operations_and_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_hub, job, _) = fixture(dir.path());
+        std::fs::create_dir(dir.path().join("client")).unwrap();
+        let changes = std::collections::HashMap::from([(
+            "edit".to_owned(),
+            json!([
+                {"path":"a","kind":{"type":"add"},"diff":"new"},
+                {"path":"b","kind":{"type":"delete"},"diff":"old"},
+                {"path":"c","kind":{"type":"update","move_path":null},"diff":"patch"},
+                {"path":"d","kind":{"type":"update","move_path":"e"},"diff":""}
+            ]),
+        )]);
+        let (_, summary, _) = codex_approval(
+            "item/fileChange/requestApproval",
+            &json!({"itemId":"edit"}),
+            &changes,
+            &job,
+        ).unwrap();
+        assert_eq!(summary, "Add a\nnew\n\nDelete b\nold\n\nUpdate c\npatch\n\nMove d → e\n");
+        let (_, command, reason) = codex_approval(
+            "item/commandExecution/requestApproval",
+            &json!({"cwd":"client","command":"npm test","reason":"Check UI"}),
+            &changes,
+            &job,
+        ).unwrap();
+        assert_eq!(command, "npm test");
+        assert_eq!(reason.as_deref(), Some("Working directory: client\nCheck UI"));
     }
 
     #[test]

@@ -1419,7 +1419,7 @@ fn decide_provider_action(
         bail!("Provider approvals only apply to the pending action in its current turn");
     }
     // Keep the edit body on the permission card and out of room messages.
-    let action = if request.provider == "claude_code" && is_edit_tool(&request.tool_name) {
+    let action = if is_edit_tool(&request.tool_name) {
         request.command.lines().next().unwrap_or_default()
     } else {
         &request.command

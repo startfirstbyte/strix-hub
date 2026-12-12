@@ -684,7 +684,7 @@ mod tests {
                         "-original\n+edited".into()
                     };
                     fixture.write(json!({"method":"item/started","params":{"threadId":"thread-1","item":{
-                        "type":"fileChange","id":"edit","changes":[{"path":file,"diff":diff}]
+                        "type":"fileChange","id":"edit","changes":[{"path":file,"kind":{"type":"update","move_path":null},"diff":diff}]
                     }}})).await.unwrap();
                     json!({"id":"approval","method":"item/fileChange/requestApproval","params":{
                         "threadId":"thread-1","turnId":"turn-1","itemId":"edit"
@@ -743,6 +743,13 @@ mod tests {
                         .find(|card| card.status == "pending")
                     {
                         assert!(card.in_turn && card.provider_approval);
+                        if manual {
+                            assert!(card.command.starts_with("Update "));
+                            assert!(card.command.contains("-original\n+edited"));
+                        } else {
+                            assert_eq!(card.command, "npm test");
+                            assert_eq!(card.reason.as_deref(), Some("Working directory: ."));
+                        }
                         assert!(
                             hub.decide_permission(card.id, "always", None, None)
                                 .is_err()
@@ -754,6 +761,11 @@ mod tests {
                             None,
                         )
                         .unwrap();
+                        if manual {
+                            let messages = hub.messages(&room.code, 0).unwrap();
+                            let event = &messages.last().unwrap().body;
+                            assert!(event.contains("Update ") && !event.contains("-original"), "{event}");
+                        }
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(10)).await;
