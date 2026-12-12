@@ -1871,11 +1871,9 @@ pub async fn run_agent_turn(
         job.permission_mode,
         Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
     );
-    let isolated = job.provider == Provider::Antigravity
-        && job.permission_mode.is_some()
-        && (review
-            || job.permission_mode == Some(RoomPermissionMode::Plan)
-            || isolated_antigravity_session(job).is_some());
+    let isolated = job.permission_mode.is_some_and(|mode| {
+        mode.uses_isolation(job.provider, isolated_antigravity_session(job).is_some())
+    });
     #[cfg(not(windows))]
     if isolated {
         bail!("Antigravity isolation requires Windows.");
@@ -2325,6 +2323,29 @@ pub fn cleanup_once_agy_rules(hub: &Hub) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_leaves_isolated_auto_but_resume_preserves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let room = hub
+            .create_room("", "Recovery", dir.path().to_str(), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        let isolated = || {
+            RoomPermissionMode::Auto.uses_isolation(
+                Provider::Antigravity,
+                hub.members(&room.code).unwrap()[0].isolated,
+            )
+        };
+        hub.set_agent_session(id, "isolated:demo").unwrap();
+        hub.resume_agent(id).unwrap();
+        assert!(isolated());
+        hub.restart_agent(id).unwrap();
+        assert!(!isolated());
+    }
 
     #[tokio::test]
     async fn running_execution_cannot_consume_plan_messages() {

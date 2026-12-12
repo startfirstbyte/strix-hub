@@ -58,12 +58,15 @@ impl RoomPermissionMode {
         }
     }
 
+    pub(crate) fn uses_isolation(self, provider: Provider, isolated_session: bool) -> bool {
+        provider == Provider::Antigravity && (self != Self::Auto || isolated_session)
+    }
+
     pub(crate) fn unsupported_reason(self, provider: Provider) -> Option<&'static str> {
-        match (self, provider) {
-            (Self::Manual | Self::AcceptEdits | Self::Plan, Provider::Antigravity) => {
-                crate::agents::antigravity_review_unavailable_reason()
-            }
-            _ => None,
+        if self.uses_isolation(provider, false) {
+            crate::agents::antigravity_review_unavailable_reason()
+        } else {
+            None
         }
     }
 
