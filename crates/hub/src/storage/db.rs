@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// v5 to v6: attachments, Git branches, and pull requests.
 const MIGRATE_6: &str = include_str!("../../../../db/migrations/006_git_files.sql");
@@ -39,6 +39,7 @@ const MIGRATE_17: &str = include_str!("../../../../db/migrations/017_drop_window
 const MIGRATE_18: &str = include_str!("../../../../db/migrations/018_task_result.sql");
 /// v18 to v19: persist the measured context window across Hub restarts.
 const MIGRATE_19: &str = include_str!("../../../../db/migrations/019_session_context_window.sql");
+const MIGRATE_20: &str = include_str!("../../../../db/migrations/020_room_permission_mode.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
@@ -131,6 +132,10 @@ fn prepare(conn: Connection) -> Result<Connection> {
         if !has_column(&conn, "members", "session_context_window")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_19};COMMIT;"))
                 .context("Could not upgrade the schema to v19")?;
+        }
+        if !has_column(&conn, "rooms", "permission_mode")? {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_20};COMMIT;"))
+                .context("Could not upgrade the schema to v20")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
@@ -398,6 +403,35 @@ mod tests {
             )
             .unwrap();
         assert_eq!(custom, "custom");
+    }
+
+    #[test]
+    fn migrates_v19_rooms_without_selecting_a_new_permission_mode() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE rooms DROP COLUMN permission_mode;
+             INSERT INTO rooms(code, name, mode) VALUES ('one', 'Review room', 'review'),
+                 ('two', 'Auto room', 'auto');
+             PRAGMA user_version = 19;",
+        )
+        .unwrap();
+        let conn = prepare(conn).unwrap();
+        let rooms = conn
+            .prepare("SELECT mode, permission_mode FROM rooms ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(rooms, [("review".into(), None), ("auto".into(), None)]);
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            20
+        );
     }
 
     #[test]

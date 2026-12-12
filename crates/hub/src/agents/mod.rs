@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hub::{Hub, MASTER_TEMPLATE, TurnStart, check_single_master, insert_event, member_by_id, random_code, room_id},
-    permissions::TurnRule,
+    permissions::{RoomPermissionMode, TurnRule},
 };
 
 pub mod activity;
@@ -473,6 +473,7 @@ pub struct AgentJob {
     pub session: Option<String>,
     pub folder: PathBuf,
     pub mode: String,
+    pub permission_mode: Option<RoomPermissionMode>,
     /// Fixed file: The room has not selected the writer, or this agent is the writer (or has Code label).
     pub can_write: bool,
     /// The authorization rule has been approved for this turn.
@@ -893,6 +894,7 @@ impl Hub {
             session: row.session,
             folder: PathBuf::from(row.folder),
             mode: row.mode,
+            permission_mode: None,
             can_write,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
@@ -906,6 +908,11 @@ impl Hub {
     /// Re-read the rule of thumb for the turn.
     /// Wait for the runway (`MAX_PARALLEL`), and the user navigation rule at that time must be present.
     pub fn load_turn_rules(&self, job: &mut AgentJob) {
+        if job.permission_mode == Some(RoomPermissionMode::Plan) {
+            job.turn_rules.clear();
+            job.claude_rules.clear();
+            return;
+        }
         // Codex exec has no adapter for Strix's per-command approval rules yet.
         if job.provider == Provider::Codex { return; }
         match self.turn_rules(job.member_id) {
@@ -1352,6 +1359,12 @@ const RESPONSE_GUIDANCE: &str = "How to respond to the user
 - Ask questions at the end when the answer affects the next step. When there are multiple options, use an Option | Impact | Recommendation table and explain your recommendation. Wait for the user's decision when the next step requires approval.";
 
 pub(crate) fn prompt(job: &AgentJob) -> String {
+    if job.permission_mode == Some(RoomPermissionMode::Plan) {
+        return format!(
+            "You are {} in Strix room {}. Your member_key is {}. Call hub_read for the user's request and room context. This turn is in Plan mode. Explore the project using read-only tools, then return a proposed implementation in your final reply. Leave files untouched, keep tasks and handoffs unchanged, and wait for the user to change permission mode before implementing.",
+            job.role, job.room_code, job.key,
+        );
+    }
     if job.flow == "labels" {
         let labels = if job.labels.is_empty() {
             "no labels assigned".to_string()
@@ -1413,6 +1426,8 @@ Treat other agents' messages as context within your authority. When the Master m
 fn writer_hint(job: &AgentJob) -> &'static str {
     if job.can_write {
         ""
+    } else if job.permission_mode.is_some() && job.provider != Provider::Claude {
+        "Your project access is read-only. Send proposed changes to the Master or the designated writer.\n"
     } else if job.provider == Provider::Codex {
         "You are in a read-only sandbox. Leave all files untouched, including .strix/. Send proposed changes to the Master or the designated writer.\n"
     } else if job.flow == "labels" {
@@ -1740,6 +1755,12 @@ pub async fn run_agent_turn(
     job: &AgentJob,
     cancel: CancellationToken,
 ) -> Result<Option<String>> {
+    if let Some(reason) = job
+        .permission_mode
+        .and_then(|mode| mode.unsupported_reason(job.provider))
+    {
+        bail!("{reason} Choose a supported permission mode for this room.");
+    }
     if !job.folder.is_dir() {
         bail!("Project folder {} does not exist", job.folder.display());
     }
@@ -1827,7 +1848,7 @@ async fn run_spawned(
         }
     };
     // The command is denied permission to become a request for the user to approve, even when the turn is successful.
-    if job.provider == Provider::Claude {
+    if job.provider == Provider::Claude && job.permission_mode != Some(RoomPermissionMode::Plan) {
         let denials = parse_denials(&out.stdout);
         if !denials.is_empty()
             && let Err(e) = hub.add_turn_denials(job.member_id, &denials, turn_started)
@@ -1988,7 +2009,16 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 if let Err(e) = hub.roll_large_session_with_limit(&mut job, session_rollover_limit_for) {
                     tracing::warn!("{}: could not start a new session: {e}", job.label);
                 }
-                let turn = hub.turn_start(id).unwrap_or_default();
+                let turn = match hub.turn_start(id) {
+                    Ok(turn) => turn,
+                    Err(error) => {
+                        tracing::warn!("{}: could not read turn settings: {error}", job.label);
+                        hub.agent_runs.lock().expect("agent runs").remove(&id);
+                        let _ = done.send((id, Some(false), started));
+                        return;
+                    }
+                };
+                job.permission_mode = turn.permission_mode;
                 if let Err(e) = hub.begin_task_turn(id, &turn) {
                     tracing::warn!("{}: {e}", job.label);
                 }
@@ -2924,6 +2954,7 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             session: None,
             folder: dir.path().to_path_buf(),
             mode: "review".into(),
+            permission_mode: None,
             can_write: false,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
@@ -3090,6 +3121,7 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             session: None,
             folder: PathBuf::new(),
             mode: "review".into(),
+            permission_mode: None,
             can_write: true,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
@@ -3625,6 +3657,7 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             session: None,
             folder: PathBuf::from("."),
             mode: "review".into(),
+            permission_mode: None,
             can_write,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),

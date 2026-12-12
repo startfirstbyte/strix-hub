@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parseHTML } from "linkedom";
+import { act, createElement } from "react";
+import { createServer } from "vite";
+
+test("permission menu displays the saved mode and prevents unsupported selections", async (t) => {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  for (const [name, value] of Object.entries({ window, document, IS_REACT_ACT_ENVIRONMENT: true })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    });
+  }
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+  t.after(() => server.close());
+  const { default: PermissionModeMenu } = await server.ssrLoadModule("/src/components/workspace/PermissionModeMenu.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const selections = [];
+  const props = {
+    limits: { manual: ["Codex CLI approvals are unavailable in Strix."] },
+    saving: false,
+    onSelect: (mode) => selections.push(mode),
+  };
+  const trigger = () => document.querySelector('[aria-haspopup="menu"]');
+  const options = () => Array.from(document.querySelectorAll('[role="menuitemradio"]'));
+  try {
+    await act(async () => root.render(createElement(PermissionModeMenu, { ...props, value: "auto" })));
+    await act(async () => trigger().click());
+    assert.equal(options().length, 4);
+    assert.equal(options()[0].getAttribute("aria-checked"), "true");
+    assert.equal(options()[1].getAttribute("aria-disabled"), "true");
+    assert.match(options()[1].textContent, /Codex CLI approvals/);
+    await act(async () => options()[1].click());
+    assert.deepEqual(selections, []);
+
+    await act(async () => options()[3].click());
+    assert.deepEqual(selections, ["plan"]);
+    assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Auto");
+    assert.equal(options().length, 0);
+
+    await act(async () => root.render(createElement(PermissionModeMenu, { ...props, value: "plan" })));
+    assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Plan");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

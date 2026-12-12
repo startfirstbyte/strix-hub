@@ -8,6 +8,7 @@ import { useHubQuery } from "../../stores/hubQueries";
 import AgentActivity from "./AgentActivity";
 import AgentMessage from "./AgentMessage";
 import TaskBlock from "./TaskBlock";
+import PermissionModeMenu, { type PermissionModeMenuProps } from "./PermissionModeMenu";
 import { useRoomMessages } from "./useRoomMessages";
 import { clearSentDraft, loadDraft, saveDraft } from "./chatDrafts";
 import { buildChatTimeline, PERM_VERB } from "./chatTimeline";
@@ -357,6 +358,7 @@ export default function Chat(props: {
   compact?: boolean;
   hasFolder?: boolean;
   isLabels?: boolean;
+  permissionMode?: PermissionModeMenuProps;
   onChatEvent: (event: ChatEvent) => void;
   onOpenFile: (f: Attachment) => void;
   /** Click the chip file in the agent's message: view the contents of the file on the machine. */
@@ -606,7 +608,7 @@ export default function Chat(props: {
 
   async function send() {
     const t = text.trim();
-    if ((!t && readyFiles.length === 0) || sending || hasUploading) return;
+    if ((!t && readyFiles.length === 0) || sending || hasUploading || props.permissionMode?.saving) return;
     setSending(true);
     setError(null);
     const room = code;
@@ -977,9 +979,13 @@ export default function Chat(props: {
                 void send();
               }
             }} />
+          {props.permissionMode && <PermissionModeMenu {...props.permissionMode} />}
           <button className="pri icon-btn" style={{ padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-            aria-label="Send" disabled={sending || hasUploading || (!text.trim() && readyFiles.length === 0)}>{Icon.send()}</button>
+            aria-label="Send" disabled={sending || hasUploading || props.permissionMode?.saving || (!text.trim() && readyFiles.length === 0)}>{Icon.send()}</button>
         </form>
+        {props.permissionMode?.error
+          ? <div className="composer-hint err" role="alert">{props.permissionMode.error}</div>
+          : props.permissionMode?.working && <div className="composer-hint">Permission mode changes apply to the next turn.</div>}
         {props.isLabels && master && !props.compact && (
           <div className="composer-hint">
             Without @, your message goes to {master.label} (Master).

@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
-import { hub, type Attachment, type Env, type Handoff, type Member, type PermissionRequest } from "../../lib/api";
+import { useQueryClient } from "@tanstack/react-query";
+import { useMemo, useRef, useState } from "react";
+import { hub, type Attachment, type Env, type Handoff, type Member, type PermissionRequest, type RoomDetail, type RoomPermissionMode } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
@@ -45,8 +46,13 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const [dialog, setDialog] = useState<null | "members" | "invite" | "providers">(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
+  const [permissionModeSaving, setPermissionModeSaving] = useState(false);
+  const [permissionModeError, setPermissionModeError] = useState<string | null>(null);
+  const savingPermissionMode = useRef(false);
 
-  const room = useHubQuery(["room", code, "detail"], () => hub.room(code), 3000);
+  const client = useQueryClient();
+  const roomKey = ["room", code, "detail"];
+  const room = useHubQuery(roomKey, () => hub.room(code), 3000);
   const env = useHubQuery(["room", code, "env"], () => hub.env(code), 8000);
   const files = useHubQuery(["room", code, "files"], () => hub.files(code), 5000);
   const permissions = useHubQuery(["room", code, "permissions"], () => hub.permissions(code), 2000);
@@ -69,6 +75,31 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
     () => new Set(permissions.data?.filter((p) => p.status === "pending").map((p) => p.member_id)),
     [permissions.data],
   );
+
+  async function changePermissionMode(mode: RoomPermissionMode) {
+    if (savingPermissionMode.current) return;
+    savingPermissionMode.current = true;
+    setPermissionModeSaving(true);
+    setPermissionModeError(null);
+    try {
+      const saved = await hub.setPermissionMode(code, mode);
+      await client.cancelQueries({ queryKey: roomKey, exact: true });
+      client.setQueryData<RoomDetail>(roomKey, (current) => current && ({
+        ...current,
+        room: { ...current.room, permission_mode: saved.permission_mode },
+      }));
+      void room.reloadInBackground();
+    } catch (error) {
+      setPermissionModeError(String(error));
+    } finally {
+      savingPermissionMode.current = false;
+      setPermissionModeSaving(false);
+    }
+  }
+
+  const selectedMode = info?.permission_mode ?? null;
+  const modeLimits = room.data?.permission_mode_limits;
+  const selectedModeError = selectedMode ? modeLimits?.[selectedMode]?.join(" ") || null : null;
 
   function handleChatEvent(event: ChatEvent) {
     if (event.kind !== "uploadDiscarded") void room.reload();
@@ -230,6 +261,11 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
         )}
         <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
           compact={canvasOpen} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
+          permissionMode={info ? {
+            value: selectedMode, limits: modeLimits, saving: permissionModeSaving,
+            working: activeAgents.some((member) => member.status === "working"),
+            error: permissionModeError ?? selectedModeError, onSelect: changePermissionMode,
+          } : undefined}
           permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
           onChatEvent={handleChatEvent}
           onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={() => setCanvasOpen(true)} />

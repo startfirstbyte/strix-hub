@@ -113,7 +113,7 @@ See [Rooms and Chat](../domain/rooms-and-chat.md) for routing and inbox rules.
 
 The desktop UI uses the Tauri `api` command because the Hub rejects requests containing `Origin`. The CLI also uses the HTTP API. Management routes live in `transport/api.rs`.[^http-api]
 
-- **Rooms** use `GET` or `POST /api/rooms`, `GET /api/rooms/{code}`, and `POST /api/rooms/{code}/writer`. Chat uses `GET` or `POST /api/rooms/{code}/messages`.
+- **Rooms** use `GET` or `POST /api/rooms`, `GET /api/rooms/{code}`, `POST /api/rooms/{code}/writer`, and `POST /api/rooms/{code}/permission-mode`. Room details include provider limitations for each permission mode. Chat uses `GET` or `POST /api/rooms/{code}/messages`.
 - **Environment** uses `GET /api/rooms/{code}/env`, `POST /api/rooms/{code}/env/refresh`, and `POST /api/rooms/{code}/prs`.
 - **Files** use `GET` or `POST /api/rooms/{code}/files`, `DELETE /api/rooms/{code}/files/{id}`, and `GET /api/files/{id}`.
 - **Canvas** uses `GET /api/rooms/{code}/canvas`, `POST /api/rooms/{code}/canvas/comments`, and `GET /api/rooms/{code}/canvas/{page}/{file}`.
@@ -136,7 +136,7 @@ Each provider adapter builds CLI commands and parses output.[^providers] See [Ag
 
 On Windows, the Job Object in `agents/proctree.rs` stops the process tree at the end of the turn and limits memory per process. Before dropping in-memory activity, the runner stores duration, tool calls, steps, and tool usage in `tasks`.
 
-Codex uses `workspace-write` or `read-only` according to the member's write policy in both Review and Auto. Operations outside the sandbox are handled outside the Codex turn. See [Permissions and Approval](../domain/permissions.md) for write policy and approval delivery.
+After acquiring an execution slot, `agent_loop` reads the room permission mode with `turn_start`. The resulting snapshot drives the provider launch and the Hub approval callback. Codex passes the selected sandbox before the resume subcommand so a resumed thread receives the new sandbox. Antigravity's explicit Auto uses native Auto. Legacy rooms without a selection keep their previous adapter behavior. See [Permissions and Approval](../domain/permissions.md#room-permission-mode) for mode availability.
 
 `agents/login.rs` opens sign-in sessions through a PTY for all three CLIs. Tauri sends `login-event` to the Connections screen. The Hub locates the CLI using `STRIX_CLAUDE_CMD`, `STRIX_AGY_CMD`, or `STRIX_CODEX_CMD`, PATH, and standard installation directories. Claude also accepts the legacy `STRIX_SECRETARY_CMD`.
 

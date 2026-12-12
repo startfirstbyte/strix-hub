@@ -19,6 +19,19 @@ The write policy determines which members may write files. A permission request 
 
 `write_policy` checks the `writes_code` label in `labels` rooms and `writer_member_id` in `roles` rooms. Agent Execution uses `WritePolicy` to prepare the turn. Enforcement depends on the CLI adapter.[^permission-policy] [Agent Execution](agent-execution.md).
 
+## Room Permission Mode
+
+The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New rooms start in Auto. A room upgraded from schema v19 uses its existing provider rules until the user selects a mode. Each turn takes a snapshot after acquiring an execution slot, including on a resumed session. Room handoffs use the workflow mode.
+
+| Choice | Behavior |
+| --- | --- |
+| Auto | Uses native Auto in Claude Code and Antigravity and Codex's non-interactive sandbox policy. Member write access determines whether the provider can edit project files. |
+| Manual | Claude Code routes eligible edits and shell requests through the existing approval cards. |
+| Accept edits | Claude Code automatically permits eligible edits for writers and asks for commands that need approval. |
+| Plan | All three adapters use read-only tool restrictions. Strix publishes the proposal as a chat reply. Task updates, attachments, and permission requests are blocked during the Plan turn. |
+
+The headless Codex and Antigravity adapters cannot route native Manual or Accept edits approval prompts to Strix. The composer shows those limitations and the Hub rejects an unsupported room selection.
+
 ## Approval Delivery During a Turn
 
 An in-turn waiter is a pending call that can resume the same turn after the user decides. For a Claude turn that is waiting, the Hub registers the waiter before releasing the database lock. It delivers the answer after the transaction commits. Preserve the lock order by acquiring `conn` before `prompt_waits`. For a card without a rule, the final waiter to time out closes the card.[^permission-policy]

@@ -75,6 +75,12 @@ async fn call(
 }
 
 async fn api(base: &str, method: &str, path: &str, body: Value) -> Value {
+    let (status, value) = api_response(base, method, path, body).await;
+    assert!((200..300).contains(&status), "{path}: {status}: {value}");
+    value
+}
+
+async fn api_response(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
     let url = format!("{base}/api{path}");
     let auth = format!("Bearer {TOKEN}");
     let is_get = method == "GET";
@@ -103,8 +109,10 @@ async fn api(base: &str, method: &str, path: &str, body: Value) -> Value {
                 .send_json(body)
                 .unwrap()
         };
-        assert!(resp.status().is_success(), "{url}: {}", resp.status());
-        resp.body_mut().read_json::<Value>().unwrap()
+        (
+            resp.status().as_u16(),
+            resp.body_mut().read_json::<Value>().unwrap(),
+        )
     })
     .await
     .unwrap()
@@ -329,6 +337,59 @@ async fn user_pins_a_room_through_the_api_only() {
     let a = agent(&base).await;
     let tools = a.list_all_tools().await.unwrap();
     assert!(tools.iter().all(|t| !t.name.contains("pin")), "{tools:?}");
+    ct.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn room_permission_mode_is_saved_and_checked_against_providers() {
+    let (base, ct, _hub) = start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let room = api(
+        &base,
+        "POST",
+        "/rooms",
+        json!({"folder": folder.path(), "providers": [{"provider": "codex", "master": true}]}),
+    )
+    .await;
+    let other = api(&base, "POST", "/rooms", json!({"name": "Other room"})).await;
+    let code = room["code"].as_str().unwrap();
+    let path = format!("/rooms/{code}");
+    let endpoint = format!("{path}/permission-mode");
+    assert_eq!(room["permission_mode"], "auto");
+    assert_eq!(room["mode"], "review");
+
+    let detail = api(&base, "GET", &path, json!(null)).await;
+    assert!(
+        detail["permission_mode_limits"]["manual"][0]
+            .as_str()
+            .unwrap()
+            .contains("Codex")
+    );
+    let (status, error) = api_response(
+        &base,
+        "POST",
+        &endpoint,
+        json!({"permission_mode": "manual"}),
+    )
+    .await;
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(
+        api(&base, "GET", &path, json!(null)).await["room"]["permission_mode"],
+        "auto"
+    );
+    assert_eq!(
+        api(&base, "POST", &endpoint, json!({"permission_mode": "plan"})).await["permission_mode"],
+        "plan"
+    );
+
+    let reopened = api(&base, "GET", &path, json!(null)).await;
+    assert_eq!(reopened["room"]["permission_mode"], "plan");
+    assert_eq!(reopened["room"]["mode"], "review");
+    let other_path = format!("/rooms/{}", other["code"].as_str().unwrap());
+    assert_eq!(
+        api(&base, "GET", &other_path, json!(null)).await["room"]["permission_mode"],
+        "auto"
+    );
     ct.cancel();
 }
 

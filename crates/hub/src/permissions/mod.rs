@@ -11,7 +11,10 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::hub::{Hub, insert_event, member_by_id, room_id};
+use crate::{
+    agents::Provider,
+    hub::{Hub, insert_event, member_by_id, room_id},
+};
 
 mod prompt_waits;
 use prompt_waits::Expiry;
@@ -33,6 +36,54 @@ const MAX_INPUT_JSON_BYTES: usize = 20_000;
 /// The length of the summary command in the room's event sequence.
 const EVENT_COMMAND_CHARS: usize = 60;
 
+/// Room setting applied at the start of each Strix-managed turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomPermissionMode {
+    Auto,
+    Manual,
+    AcceptEdits,
+    Plan,
+}
+
+impl RoomPermissionMode {
+    pub(crate) const ALL: [Self; 4] = [Self::Auto, Self::Manual, Self::AcceptEdits, Self::Plan];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Manual => "manual",
+            Self::AcceptEdits => "accept_edits",
+            Self::Plan => "plan",
+        }
+    }
+
+    pub(crate) fn unsupported_reason(self, provider: Provider) -> Option<&'static str> {
+        match (self, provider) {
+            (Self::Manual | Self::AcceptEdits, Provider::Codex) => {
+                Some("Codex CLI approvals are unavailable in Strix.")
+            }
+            (Self::Manual | Self::AcceptEdits, Provider::Antigravity) => {
+                Some("Antigravity CLI approvals are unavailable in Strix.")
+            }
+            _ => None,
+        }
+    }
+}
+
+impl rusqlite::types::FromSql for RoomPermissionMode {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        let value = value.as_str()?;
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.as_str() == value)
+            .ok_or_else(|| {
+                rusqlite::types::FromSqlError::Other(
+                    anyhow::anyhow!("Invalid room permission mode").into(),
+                )
+            })
+    }
+}
 /// The agent also asks for permission pending approval (`pending`, not too `REQUEST_TTL_SECS`).
 pub(crate) fn has_pending_for_member(conn: &Connection, member_id: i64) -> Result<bool> {
     Ok(conn.query_row(
@@ -1528,6 +1579,7 @@ impl Hub {
         reason: Option<&str>,
     ) -> Result<String> {
         let m = self.member(key)?;
+        self.require_execution_mode(m.id)?;
         let command = command.trim();
         if m.app == "codex" {
             bail!("Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn.");
@@ -1589,6 +1641,12 @@ impl Hub {
         wait: std::time::Duration,
     ) -> Result<PromptOutcome> {
         let m = self.member(key)?;
+        let mode = self.active_permission_mode(m.id);
+        if mode == Some(RoomPermissionMode::Plan) {
+            return Ok(PromptOutcome::Deny(
+                "Plan mode allows exploration and a final proposal.".into(),
+            ));
+        }
         if provider_of(&m.app) != "claude_code" {
             bail!("Only Claude Code agents launched by Strix can use hub_permission");
         }
@@ -1612,7 +1670,7 @@ impl Hub {
                     // Just selected as a writer (or code label) when the turn is running
                     // (open while not authorized should be asked to edit every time): edit
                     // in the project directory is always given, as `acceptEdits` in the next turn.
-                    if is_review_writer(&conn, m.room_id, m.id)? {
+                    if mode.is_none() && is_review_writer(&conn, m.room_id, m.id)? {
                         let folder = member_folder(&conn, m.id)?;
                         if rel_to_folder(folder.as_deref(), edit_path(input)).is_some() {
                             return Ok(PromptOutcome::Allow);
@@ -3840,6 +3898,65 @@ mod tests {
         assert_eq!(ask(&h, &key, "cargo fmt --check", 10).await.unwrap(), PromptOutcome::Allow);
         let n2 = h.conn().query_row("SELECT count(*) FROM permission_requests", [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(n, n2);
+    }
+
+    #[tokio::test]
+    async fn switching_to_plan_preserves_the_running_manual_approval() {
+        let (h, code, member, _) = setup();
+        let h = std::sync::Arc::new(h);
+        h.set_writer(&code, Some(member)).unwrap();
+        h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+            .unwrap();
+        let manual = h.turn_start(member).unwrap();
+        h.begin_task_turn(member, &manual).unwrap();
+
+        h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+            .unwrap();
+        assert_eq!(
+            h.active_permission_mode(member),
+            Some(RoomPermissionMode::Manual)
+        );
+        let key = key_of(&h, member);
+        let input = json!({"file_path": "C:/code/perm/ui.txt"});
+        let request = {
+            let h = h.clone();
+            let key = key.clone();
+            let input = input.clone();
+            tokio::spawn(async move {
+                h.ask_permission_in_turn(&key, "Edit", &input, std::time::Duration::from_secs(10))
+                    .await
+                    .unwrap()
+            })
+        };
+        let id = pending_card(&h, member).await;
+        h.decide_permission(id, "once", None, None).unwrap();
+        assert_eq!(request.await.unwrap(), PromptOutcome::Allow);
+
+        let plan = h.turn_start(member).unwrap();
+        h.begin_task_turn(member, &plan).unwrap();
+        assert_eq!(
+            h.active_permission_mode(member),
+            Some(RoomPermissionMode::Plan)
+        );
+        let result = h
+            .ask_permission_in_turn(&key, "Edit", &input, std::time::Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(matches!(result, PromptOutcome::Deny(message) if message.contains("Plan mode")));
+        assert!(h.post_agent(&key, "@Reviewer implement it", None).is_err());
+        let id = h
+            .post_turn_reply(member, &plan, "Proposed change for @Reviewer")
+            .unwrap()
+            .unwrap();
+        let wakes = h
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM inbox WHERE message_id = ?1 AND wake = 1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(wakes, 0);
     }
 
     #[tokio::test]

@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::{
-    permissions::{PENDING_REQUEST_FILTER, REQUEST_TTL_SECS},
+    agents::Provider,
+    permissions::{PENDING_REQUEST_FILTER, REQUEST_TTL_SECS, RoomPermissionMode},
     text,
 };
 
@@ -157,6 +158,7 @@ pub struct RoomInfo {
     pub name: String,
     pub goal: String,
     pub mode: String,
+    pub permission_mode: Option<RoomPermissionMode>,
     pub flow: String,
     pub project: Option<String>,
     /// Project number (to get the project permission rule); None if the room does not have a directory yet.
@@ -174,7 +176,7 @@ impl RoomInfo {
             "SELECT r.id, r.code, r.name, r.goal, r.mode, r.flow,
                     p.name, p.folder, r.project_id, r.pinned,
                     (SELECT count(*) FROM permission_requests
-                     WHERE room_id = r.id AND {PENDING_REQUEST_FILTER})
+                     WHERE room_id = r.id AND {PENDING_REQUEST_FILTER}), r.permission_mode
              FROM rooms r LEFT JOIN projects p ON p.id = r.project_id"
         )
     }
@@ -192,6 +194,7 @@ impl RoomInfo {
             project_id: row.get(8)?,
             pinned: row.get(9)?,
             pending_permissions: row.get(10)?,
+            permission_mode: row.get(11)?,
         })
     }
 }
@@ -323,7 +326,8 @@ impl Hub {
             }
         };
         conn.execute(
-            "INSERT INTO rooms(code, project_id, name, goal, mode, last_opened_at) VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())",
+            "INSERT INTO rooms(code, project_id, name, goal, mode, permission_mode, last_opened_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'auto', unixepoch())",
             params![code, project_id, name, goal, mode],
         )?;
         drop(conn);
@@ -369,6 +373,55 @@ impl Hub {
             params![code, pinned],
         )?;
         if n == 0 {
+            bail!("Room {code} is not open");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn permission_mode_limits(
+        members: &[MemberView],
+    ) -> Vec<(RoomPermissionMode, Vec<&'static str>)> {
+        let providers = members
+            .iter()
+            .filter(|member| member.launched && member.status != "removed")
+            .filter_map(|member| Provider::parse(&member.app).ok());
+        RoomPermissionMode::ALL
+            .into_iter()
+            .map(|mode| {
+                let mut reasons: Vec<_> = providers
+                    .clone()
+                    .filter_map(|provider| mode.unsupported_reason(provider))
+                    .collect();
+                reasons.sort_unstable();
+                reasons.dedup();
+                (mode, reasons)
+            })
+            .collect()
+    }
+
+    pub(crate) fn set_room_permission_mode(
+        &self,
+        code: &str,
+        mode: RoomPermissionMode,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let id = room_id(&conn, code)?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT app FROM members WHERE room_id = ?1 AND launched_by_hub = 1 AND status != 'removed'",
+        )?;
+        let apps = stmt
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for app in apps {
+            if let Some(reason) = mode.unsupported_reason(Provider::parse(&app)?) {
+                bail!("{reason}");
+            }
+        }
+        let changed = conn.execute(
+            "UPDATE rooms SET permission_mode = ?2 WHERE id = ?1 AND status = 'open'",
+            params![id, mode.as_str()],
+        )?;
+        if changed == 0 {
             bail!("Room {code} is not open");
         }
         Ok(())
@@ -595,8 +648,8 @@ impl Hub {
                 }
             };
             tx.execute(
-                "INSERT INTO rooms(code, project_id, name, goal, mode, flow, last_opened_at)
-                 VALUES (?1, ?2, 'New room', '', 'review', 'labels', unixepoch())",
+                "INSERT INTO rooms(code, project_id, name, goal, mode, flow, permission_mode, last_opened_at)
+                 VALUES (?1, ?2, 'New room', '', 'review', 'labels', 'auto', unixepoch())",
                 params![code, project_id],
             )?;
             let rid = tx.last_insert_rowid();
@@ -1122,6 +1175,7 @@ impl Hub {
 
     pub fn post_agent(&self, key: &str, body: &str, reply_to: Option<i64>) -> Result<String> {
         let m = self.member(key)?;
+        self.require_execution_mode(m.id)?;
         if m.observer {
             bail!("Observers cannot post to the room");
         }
@@ -1173,6 +1227,7 @@ impl Hub {
 
     pub fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
         let m = self.member(key)?;
+        self.require_execution_mode(m.id)?;
         if m.flow == "labels" {
             bail!("Mention @Claude, @Antigravity, or @Codex in this label-based room");
         }
@@ -2610,6 +2665,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
 /// The start of an open turn for Agent Strix.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TurnStart {
+    pub(crate) permission_mode: Option<RoomPermissionMode>,
     /// The latest messages in the agent's inbox: after the turn, this landmark is considered to be delivered.
     pub(crate) inbox_mark: i64,
     /// Hub's latest messages ID: the messages agent sent himself in the turn after this landmark.
@@ -2632,14 +2688,19 @@ impl Hub {
             [member_id],
             |r| r.get(0),
         )?;
-        let message_mark = conn.query_row("SELECT COALESCE(max(id), 0) FROM messages", [], |r| {
-            r.get(0)
-        })?;
-        let room_id: Option<i64> = conn
-            .query_row("SELECT room_id FROM members WHERE id = ?1", [member_id], |r| {
+        let message_mark =
+            conn.query_row("SELECT COALESCE(max(id), 0) FROM messages", [], |r| {
                 r.get(0)
-            })
+            })?;
+        let room: Option<(i64, Option<RoomPermissionMode>)> = conn
+            .query_row(
+                "SELECT r.id, r.permission_mode FROM rooms r JOIN members m ON m.room_id = r.id
+             WHERE m.id = ?1",
+                [member_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
+        let (room_id, permission_mode) = room.map_or((None, None), |(id, mode)| (Some(id), mode));
         let plan_mark: i64 = match room_id {
             Some(rid) => conn.query_row(
                 "SELECT COALESCE(max(id), 0) FROM plans WHERE room_id = ?1",
@@ -2668,12 +2729,13 @@ impl Hub {
         let wakes: Vec<i64> = wake_rows.iter().map(|w| w.id).collect();
         let (woken_by_user, is_plan_report_only, inherited_task_id, ask_asker_member_id) =
             summarize_wakes(&conn, member_id, &wake_rows)?;
-        let task_id = if is_plan_report_only {
+        let task_id = if is_plan_report_only || permission_mode == Some(RoomPermissionMode::Plan) {
             None
         } else {
             open_task_for_member(&conn, member_id)?
         };
         Ok(TurnStart {
+            permission_mode,
             inbox_mark,
             message_mark,
             wakes,
@@ -2684,6 +2746,21 @@ impl Hub {
             inherited_task_id,
             ask_asker_member_id,
         })
+    }
+
+    pub(crate) fn active_permission_mode(&self, member_id: i64) -> Option<RoomPermissionMode> {
+        self.active_turns
+            .lock()
+            .expect("active_turns")
+            .get(&member_id)
+            .and_then(|turn| turn.permission_mode)
+    }
+
+    pub(crate) fn require_execution_mode(&self, member_id: i64) -> Result<()> {
+        if self.active_permission_mode(member_id) == Some(RoomPermissionMode::Plan) {
+            bail!("This turn is in Plan mode. Present the proposal in your final reply.");
+        }
+        Ok(())
     }
 
     /// Post the last answer of a successful turn into the agent's chat messages.
@@ -2726,6 +2803,12 @@ impl Hub {
                 return Ok(Some(id));
             }
             let body = cap_reply(reply);
+            if start.permission_mode == Some(RoomPermissionMode::Plan) {
+                let tx = conn.unchecked_transaction()?;
+                let (id, ()) = post_inner_silent(&tx, m.room_id, Some(&m), "chat", &body)?;
+                tx.commit()?;
+                return Ok(Some(id));
+            }
             // Use one transaction for the message, the plan link, inbox entries, and the notice for blocked recipients.
             let tx = conn.unchecked_transaction()?;
             let members = room_members(&tx, m.room_id)?;

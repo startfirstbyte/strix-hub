@@ -411,6 +411,7 @@ impl Hub {
     /// other than the project copied to `.strix/files/`.
     pub fn attach(&self, key: &str, path: &str, note: Option<&str>) -> Result<String> {
         let m = self.member(key)?;
+        self.require_execution_mode(m.id)?;
         if m.observer {
             bail!("Observers cannot send files to the room");
         }
