@@ -6,6 +6,14 @@ const prompt = { id: 1, kind: "chat", body: "Review this", created_at: 2 };
 const reply = { id: 2, kind: "chat", task_id: 8, body: "Reviewed", created_at: 3 };
 const plan = { id: 4, message_id: 1, created_at: 2, tasks: [{ id: 8, member_id: 11, state: "running" }] };
 
+test("label rooms hide assignment events and keep agent messages and startup failures", () => {
+  const events = ["Codex: Planning, Code", "Claude: My custom label", "Antigravity: no labels assigned",
+    "Codex could not run: unsupported model"].map((body, id) => ({ ...prompt, id, kind: "event", body }));
+  const messages = [...events, { ...prompt, id: 4, body: events[0].body }];
+  assert.deepEqual(buildChatTimeline(messages, [], [], false, true).items.map(i => i.key), ["m3", "m4"]);
+  assert.equal(buildChatTimeline(messages, [], [], false, false).items.length, 5);
+});
+
 test("groups replies under the attached plan and restores them if plan polling fails", () => {
   const timeline = buildChatTimeline([prompt, reply], [], [plan], true);
   assert.deepEqual(timeline.items.map(({ key }) => key), ["m1"]);
@@ -18,13 +26,24 @@ test("groups replies under the attached plan and restores them if plan polling f
   assert.equal(fallback.runningTaskMemberIds.size, 0);
 });
 
-test("keeps older permission history and orders simultaneous message IDs", () => {
+test("hides successful approvals including older events and orders simultaneous message IDs", () => {
   const old = { id: 3, kind: "event", body: "Đã cấp quyền đọc", created_at: 1 };
   const current = { id: 4, kind: "event", body: "Đã cấp quyền đọc", created_at: 3 };
   const laterId = { id: 8, kind: "chat", body: "Later ID", created_at: 2 };
   const allowed = { id: 7, status: "approved_once", created_at: 3, decided_at: 4 };
   const pending = { id: 9, status: "pending", created_at: 5 };
   const timeline = buildChatTimeline([laterId, current, prompt, old], [allowed, pending], [], false);
-  assert.deepEqual(timeline.items.map(({ key }) => key), ["m3", "m1", "m8", "p7"]);
+  assert.deepEqual(timeline.items.map(({ key }) => key), ["m1", "m8"]);
   assert.deepEqual(timeline.pendingPerms, [pending]);
+});
+
+test("hides tracking notices and delivered grants while preserving PR outcomes and delivery problems", () => {
+  const tracking = { ...prompt, kind: "event", body: 'Tracking PR #114 "Group rooms".' };
+  const merged = { ...tracking, id: 2, body: "PR #114 was merged." };
+  const quoted = { ...tracking, id: 3, kind: "chat" };
+  const grant = { id: 4, status: "approved_always", created_at: 4, delivery: "delivered" };
+  const failed = { ...grant, id: 5, delivery: "failed" };
+  const denied = { ...grant, id: 6, status: "denied" };
+  const result = buildChatTimeline([tracking, merged, quoted], [grant, failed, denied], [], false);
+  assert.deepEqual(result.items.map(item => item.key), ["m2", "m3", "p5", "p6"]);
 });

@@ -22,12 +22,16 @@ export const PERM_VERB: Record<string, string> = {
 
 // Hide raw Hub events that are represented by permission cards or timeline rows.
 const PERM_EVENT = /^(\S.* (?:requested permission|xin quyền): |Granted permission for |Allowed once |User denied permission for |Đã cấp quyền |Đã cho phép một lần |Người dùng từ chối quyền )/;
+const QUIET_EVENT = /^(?:Tracking PR #\d+ "|Granted permission for |Allowed once |Đã cấp quyền |Đã cho phép một lần )/;
+// update_member_labels emits "<provider>: <labels>" for both assignment and removal.
+const LABEL_ASSIGNMENT = /^(?:Codex|Claude|Antigravity): /;
 
 export function buildChatTimeline(
   messages: readonly Message[],
   perms: readonly PermissionRequest[],
   visiblePlans: readonly PlanView[],
   hideTaskMessages: boolean,
+  isLabelsRoom = false,
 ) {
   const knownTaskIds = new Set<number>();
   for (const p of visiblePlans) {
@@ -49,7 +53,8 @@ export function buildChatTimeline(
   const visibleMessages = messages.filter(
     (m) =>
       m.kind !== "handoff" &&
-      !(m.kind === "event" && m.created_at >= permsSince && PERM_EVENT.test(m.body)) &&
+      !(isLabelsRoom && m.kind === "event" && LABEL_ASSIGNMENT.test(m.body)) &&
+      !(m.kind === "event" && (QUIET_EVENT.test(m.body) || (m.created_at >= permsSince && PERM_EVENT.test(m.body)))) &&
       !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),
   );
   const visibleMessageIds = new Set(visibleMessages.map((m) => m.id));
@@ -75,7 +80,9 @@ export function buildChatTimeline(
   const items: Item[] = [
     ...visibleMessages.map((m) => ({ kind: "msg" as const, at: m.created_at, key: `m${m.id}`, m })),
     // Pending requests render as cards after the timeline.
-    ...perms.filter((p) => p.status in PERM_VERB).map((p) => ({ kind: "perm" as const, at: p.decided_at ?? p.created_at, key: `p${p.id}`, p })),
+    ...perms.filter((p) => p.status in PERM_VERB &&
+      (p.status === "denied" || (p.delivery && p.delivery !== "delivered")))
+      .map((p) => ({ kind: "perm" as const, at: p.decided_at ?? p.created_at, key: `p${p.id}`, p })),
     ...standalonePlans.map((plan) => ({ kind: "plan" as const, at: plan.created_at, key: `t${plan.id}`, plan })),
   ].sort(compareItems);
   const pendingPerms = perms.filter((p) => p.status === "pending");
