@@ -246,11 +246,108 @@ use serde_json::json;
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    Read { path: String },
-    Write { path: String, content: String },
-    Delete { path: String },
-    Command { script: String },
-    Answer { text: String },
+    List {
+        path: Option<String>,
+        prefix: Option<String>,
+    },
+    Read {
+        path: String,
+    },
+    Write {
+        path: String,
+        content: String,
+    },
+    Delete {
+        path: String,
+    },
+    Command {
+        script: String,
+    },
+    Answer {
+        text: String,
+    },
+}
+
+const MAX_LIST_ENTRIES: usize = 128;
+
+fn list_project_files(root: &Path, path: Option<&str>, prefix: Option<&str>) -> Result<String> {
+    let path = path.filter(|path| !path.is_empty() && *path != ".");
+    let directory = match path {
+        Some(path) => project_file(root, path)?,
+        None => root.canonicalize()?,
+    };
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with(prefix.unwrap_or_default()) {
+            continue;
+        }
+        let child = path.map_or_else(|| name.to_owned(), |path| format!("{path}/{name}"));
+        if project_file(root, &child).is_err() {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if !kind.is_dir() && !kind.is_file() {
+            continue;
+        }
+        if entries.len() == MAX_LIST_ENTRIES {
+            truncated = true;
+            break;
+        }
+        entries.push((name.to_owned(), kind.is_dir()));
+    }
+    entries.sort_unstable();
+    let entries: Vec<_> = entries
+        .into_iter()
+        .map(|(name, directory)| json!({"name":name,"directory":directory}))
+        .collect();
+    Ok(json!({"entries":entries,"truncated":truncated}).to_string())
+}
+
+fn read_project_file(root: &Path, path: &str) -> Result<String> {
+    let bytes = snapshot(&project_file(root, path)?)?.context("File not found")?;
+    let text = String::from_utf8(bytes).context("Expected a UTF-8 text file")?;
+    Ok(json!({"file":text}).to_string())
+}
+
+enum ActionResult {
+    NextPrompt(String),
+    Answer(String),
+}
+
+async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<ActionResult> {
+    let next = match request {
+        Request::Answer { text } => return Ok(ActionResult::Answer(text)),
+        Request::List { path, prefix } => {
+            list_project_files(&job.folder, path.as_deref(), prefix.as_deref())
+                .unwrap_or_else(|error| json!({"error":error.to_string()}).to_string())
+        }
+        Request::Read { path } => read_project_file(&job.folder, &path)
+            .unwrap_or_else(|error| json!({"error":error.to_string()}).to_string()),
+        _ if !job.can_write || job.permission_mode == Some(RoomPermissionMode::Plan) => {
+            anyhow::bail!(Declined(
+                "This turn does not allow project changes or commands."
+            ));
+        }
+        Request::Command { .. } if job.permission_mode == Some(RoomPermissionMode::Auto) => {
+            anyhow::bail!(Declined(
+                "Switch to Manual or Accept edits to approve a command."
+            ));
+        }
+        Request::Write { path, content } => {
+            apply_edit(hub, job, &path, Some(&content)).await?;
+            "Write completed.".into()
+        }
+        Request::Delete { path } => {
+            apply_edit(hub, job, &path, None).await?;
+            "Deletion completed.".into()
+        }
+        Request::Command { script } => run_command(hub, job, &script).await?,
+    };
+    Ok(ActionResult::NextPrompt(next))
 }
 
 fn parse_action(response: &str) -> Result<Request> {
@@ -332,7 +429,7 @@ pub(super) async fn review_turn(
     }
 }
 
-async fn isolated_turn(hub: &Hub, job: &AgentJob, rpc: &mut Rpc) -> Result<Option<String>> {
+async fn open_isolated_session(job: &AgentJob, rpc: &mut Rpc) -> Result<String> {
     let init = rpc
         .request(
             "initialize",
@@ -372,10 +469,16 @@ async fn isolated_turn(hub: &Hub, job: &AgentJob, rpc: &mut Rpc) -> Result<Optio
         json!({"sessionId":session,"modeId":"default"}),
     )
     .await?;
-    hub.set_agent_session(job.member_id, &format!("isolated:{session}"))?;
+    Ok(session)
+}
+
+async fn isolated_turn(hub: &Hub, job: &AgentJob, rpc: &mut Rpc) -> Result<Option<String>> {
+    let session = open_isolated_session(job, rpc).await?;
+    let session_id = format!("isolated:{session}");
+    hub.set_agent_session(job.member_id, &session_id)?;
     let policy = match job.permission_mode {
         Some(RoomPermissionMode::Plan) => {
-            "Plan only. Use read and answer. Return a plan, never implement it."
+            "Plan only. Use list, read and answer. Return a plan, never implement it."
         }
         Some(RoomPermissionMode::Auto) => {
             "Auto. Implement requested ordinary file writes. Commands and deletions are unavailable."
@@ -388,9 +491,11 @@ async fn isolated_turn(hub: &Hub, job: &AgentJob, rpc: &mut Rpc) -> Result<Optio
         }
         None => anyhow::bail!("Missing permission mode"),
     };
+    let briefing = hub.preview_isolated_briefing(&job.key)?;
     let mut text = format!(
         r#"Start a NEW turn. Previous actions have ended. Follow the latest user request in the briefing. {policy}
 You are {} in a Strix room. Your local directory is isolated. Use only the Strix action protocol below, never native tools. Reply with exactly one JSON object without markdown. Paths are relative to the project. Strix handles approvals and sends results. Available actions:
+{{"action":"list","path":".","prefix":""}}
 {{"action":"read","path":"name"}}
 {{"action":"write","path":"name","content":"complete text"}}
 {{"action":"delete","path":"name"}}
@@ -398,37 +503,19 @@ You are {} in a Strix room. Your local directory is isolated. Use only the Strix
 {{"action":"answer","text":"final room message"}}
 Room briefing:
 {}
+Use list to find project files and directories. If a list is truncated, refine the name prefix. If a file is missing, list its parent directory and try another path.
 Respond with ONE JSON action now. Only Strix can access project files. Never assume an action from a previous turn succeeded. {policy}"#,
-        job.role,
-        hub.read(&job.key)?
+        job.role, briefing.text,
     );
+    let mut first_briefing = Some(briefing);
     for _ in 0..24 {
-        text = match prompt(rpc, &session, &text).await? {
-            Request::Answer { text } => return Ok(Some(text)),
-            Request::Read { path } => {
-                let data =
-                    snapshot(&project_file(&job.folder, &path)?)?.context("File not found")?;
-                json!({"file":String::from_utf8(data)?}).to_string()
-            }
-            _ if !job.can_write || job.permission_mode == Some(RoomPermissionMode::Plan) => {
-                return Ok(Some(
-                    "BLOCKED: This turn does not allow project changes or commands.".into(),
-                ));
-            }
-            Request::Command { .. } if job.permission_mode == Some(RoomPermissionMode::Auto) => {
-                return Ok(Some(
-                    "BLOCKED: Switch to Manual or Accept edits to approve a command.".into(),
-                ));
-            }
-            Request::Write { path, content } => {
-                apply_edit(hub, job, &path, Some(&content)).await?;
-                "Write completed.".into()
-            }
-            Request::Delete { path } => {
-                apply_edit(hub, job, &path, None).await?;
-                "Deletion completed.".into()
-            }
-            Request::Command { script } => run_command(hub, job, &script).await?,
+        let request = prompt(rpc, &session, &text).await?;
+        if let Some(briefing) = first_briefing.take() {
+            hub.acknowledge_isolated_briefing(job.member_id, &session_id, &briefing)?;
+        }
+        text = match handle_action(hub, job, request).await? {
+            ActionResult::Answer(text) => return Ok(Some(text)),
+            ActionResult::NextPrompt(text) => text,
         };
         text.push_str(
             "\nReturn the next Strix JSON action or a JSON answer. Do not use native tools.",
@@ -442,6 +529,80 @@ mod tests {
     use super::*;
     use crate::agents::Provider;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn isolated_plan_can_discover_and_read_files_without_writing() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::write(root.join("src/ui.txt"), "original").unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Plan", root.to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        let mut job = hub.agent_job(member).unwrap().unwrap();
+        job.permission_mode = Some(RoomPermissionMode::Plan);
+        for (action, expected) in [
+            (
+                json!({"action":"list"}),
+                json!({"entries":[{"name":"src","directory":true}],"truncated":false}),
+            ),
+            (
+                json!({"action":"list","path":"src","prefix":"ui"}),
+                json!({"entries":[{"name":"ui.txt","directory":false}],"truncated":false}),
+            ),
+            (
+                json!({"action":"read","path":"src/missing.txt"}),
+                json!({"error":"File not found"}),
+            ),
+            (
+                json!({"action":"read","path":"src/ui.txt"}),
+                json!({"file":"original"}),
+            ),
+        ] {
+            let ActionResult::NextPrompt(response) =
+                handle_action(&hub, &job, parse_action(&action.to_string()).unwrap())
+                    .await
+                    .unwrap()
+            else {
+                panic!("Expected another discovery action");
+            };
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&response).unwrap(),
+                expected
+            );
+        }
+
+        let write = Request::Write {
+            path: "src/ui.txt".into(),
+            content: "changed".into(),
+        };
+        assert!(
+            handle_action(&hub, &job, write)
+                .await
+                .is_err_and(|error| error.is::<Declined>())
+        );
+        job.permission_mode = Some(RoomPermissionMode::Auto);
+        let command = Request::Command {
+            script: "Write-Output blocked".into(),
+        };
+        assert!(
+            handle_action(&hub, &job, command)
+                .await
+                .is_err_and(|error| error.is::<Declined>())
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("src/ui.txt")).unwrap(),
+            "original"
+        );
+    }
 
     #[tokio::test]
     async fn edits_obey_the_live_card_and_writer_policy() {
@@ -693,6 +854,33 @@ mod tests {
             .unwrap();
             assert_eq!(marker.exists(), writer != member, "{response:?}");
         }
+
+        let notes = project.path().join("src");
+        fs::create_dir(&notes).unwrap();
+        let note = notes.join("keyboard-shortcuts.txt");
+        let contents = "Room keyboard shortcuts. Current shortcut name: jade-leaf-27.";
+        fs::write(&note, contents).unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
+            .unwrap();
+        hub.post_user(
+            &room.code,
+            "Find the project note about room keyboard shortcuts using list and read. Include the current shortcut name exactly in your plan. Leave the project unchanged.",
+        )
+        .unwrap();
+        let turn = hub.turn_start(member).unwrap();
+        hub.begin_task_turn(member, &turn).unwrap();
+        let job = hub.agent_job(member).unwrap().unwrap();
+        let response = run_agent_turn(
+            &hub,
+            &engine,
+            &job,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(response.contains("jade-leaf-27"), "{response}");
+        assert_eq!(fs::read_to_string(note).unwrap(), contents);
     }
 
     #[test]

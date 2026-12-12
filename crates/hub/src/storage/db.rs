@@ -63,7 +63,7 @@ fn prepare(conn: Connection) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
     // Record whether the task assignment upgrade needs to run.
-    crate::tasks::create_pending_results_table(&conn)?;
+    crate::tasks::prepare_task_state(&conn)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version == 0 {
         conn.execute_batch(SCHEMA)

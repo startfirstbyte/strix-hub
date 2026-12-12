@@ -1323,8 +1323,7 @@ enum InTurnFallback {
     /// The decision is still applicable to the next turn: alerting the agent.
     /// `reset_once`: Once marked use, return unused.
     Notify { body: String, reset_once: bool },
-    /// Multi-line order: only allowed while waiting, so the card can no longer be browsed.
-    /// Close the tag (like the last wait time expires) and alert the user.
+    /// Close a decision that could only apply to the waiting turn.
     Expire { error: String },
     /// The rule of thumb is: use only for pending runs.
     /// (`pending` card, original rule, dropping the newly created rule), like when there's no one waiting.
@@ -1345,6 +1344,56 @@ struct RequestRow {
     role: Option<String>,
     wake_after: Option<i64>,
     provider_approval: bool,
+}
+
+fn decide_provider_action(
+    conn: &Connection,
+    id: i64,
+    request: &RequestRow,
+    decision: &str,
+    rule: Option<&str>,
+    note: Option<&str>,
+    waiting: bool,
+) -> Result<InTurnAnswer> {
+    if !waiting
+        || !matches!(decision, "once" | "deny")
+        || rule.is_some_and(|r| !r.trim().is_empty())
+    {
+        bail!("Provider approvals only apply to the pending action in its current turn");
+    }
+    let action = one_line(&request.command, EVENT_COMMAND_CHARS);
+    let (status, outcome, event) = if decision == "deny" {
+        let reason = note.map_or_else(
+            || "The user denied this permission.".into(),
+            |note| format!("User denied permission: {note}"),
+        );
+        let event = note.map_or_else(
+            || format!("User denied permission for `{action}`."),
+            |note| format!("User denied permission for `{action}`: {note}"),
+        );
+        ("denied", PromptOutcome::Deny(reason), event)
+    } else {
+        if request.dangerous {
+            bail!("Strix cannot approve this unsafe provider action");
+        }
+        (
+            "approved_once",
+            PromptOutcome::Allow,
+            format!("Allowed once `{action}` during the active turn."),
+        )
+    };
+    conn.execute(
+        "UPDATE permission_requests SET status=?2, decided_note=?3, decided_at=unixepoch() WHERE id=?1",
+        params![id, status, note],
+    )?;
+    Ok(InTurnAnswer {
+        outcome,
+        mark_answered: false,
+        event,
+        fallback: InTurnFallback::Expire {
+            error: "The provider turn ended before receiving the decision. Ask the agent to request the action again.".into(),
+        },
+    })
 }
 
 /// Restore the card and wakeup calendar before approval, while still holding the connection key.
@@ -1405,7 +1454,7 @@ impl InTurnFallback {
                 if let Err(e) = insert_event(
                     conn,
                     r.room_id,
-                    &format!("Permission request #{id} expired. The waiting turn ended before a decision arrived, and multiline commands can only be approved during that turn."),
+                    &format!("Permission request #{id} expired. {error}"),
                 ) {
                     tracing::warn!(
                         "Could not post the expiration notice for permission request #{id}: {e}"
@@ -1769,7 +1818,8 @@ impl Hub {
             }
         }
         let command = command_of(tool, input);
-        if !is_dangerous(tool, &command) {
+        let manual_edit = mode == Some(RoomPermissionMode::Manual) && is_edit_tool(tool);
+        if !manual_edit && !is_dangerous(tool, &command) {
             let allowed: Vec<String> = self
                 .conn()
                 .prepare(
@@ -2046,12 +2096,11 @@ impl Hub {
             // The waiters can only register when they keep the connection (we're keeping it), so
             // seeing as what's left can only disappear (slip end), no new ones entering.
             let waiting = self.prompt_waits.has_live_waiter(id);
-            if r.provider_approval
-                && (!waiting || always || rule.is_some_and(|r| !r.trim().is_empty()))
-            {
-                bail!("Provider approvals only apply to the pending action in its current turn");
-            }
-            if decision == "deny" {
+            if r.provider_approval {
+                answer = Some(decide_provider_action(
+                    &tx, id, &r, decision, rule, note, waiting,
+                )?);
+            } else if decision == "deny" {
                 tx.execute(
                     "UPDATE permission_requests SET status='denied', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
                     params![id, note],
@@ -2086,11 +2135,7 @@ impl Hub {
                 let agy = r.provider == "antigravity";
                 // The multi-line command (no matching rules) that Claude Code is waiting for right now
                 // in turn: Allow once directly returns "allow" for that correct run, without saving the rule.
-                if rules.is_empty()
-                    && r.rule.trim().is_empty()
-                    && decision == "once"
-                    && (!agy || r.provider_approval)
-                {
+                if rules.is_empty() && r.rule.trim().is_empty() && decision == "once" && !agy {
                     if r.dangerous {
                         bail!("No permission rule can match this unsafe command. Run it yourself if necessary");
                     }
@@ -4005,6 +4050,17 @@ mod tests {
         let (h, code, member, _) = setup();
         let h = std::sync::Arc::new(h);
         h.set_writer(&code, Some(member)).unwrap();
+        let input = json!({"file_path": "C:/code/perm/ui.txt"});
+        let saved = h
+            .add_permission_requests(
+                member,
+                &[Denial {
+                    tool_name: "Edit".into(),
+                    input: input.clone(),
+                }],
+            )
+            .unwrap()[0];
+        h.decide_permission(saved, "always", None, None).unwrap();
         h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
             .unwrap();
         let manual = h.turn_start(member).unwrap();
@@ -4017,7 +4073,6 @@ mod tests {
             Some(RoomPermissionMode::Manual)
         );
         let key = key_of(&h, member);
-        let input = json!({"file_path": "C:/code/perm/ui.txt"});
         let request = {
             let h = h.clone();
             let key = key.clone();
@@ -4260,6 +4315,39 @@ mod tests {
         assert_eq!(status_of(&h, id), "expired");
         assert_eq!(in_turn_events(&h), 0);
         assert_eq!(wake_count(&h, a), wakes);
+    }
+
+    #[test]
+    fn provider_edit_decision_expires_when_its_waiter_disconnects() {
+        for decision in ["once", "deny"] {
+            let (h, code, _, _) = setup();
+            let member = h
+                .launch_agent(
+                    &code,
+                    crate::agents::Provider::Codex,
+                    "Reviewer",
+                    None,
+                    None,
+                )
+                .unwrap();
+            let (id, rx) = {
+                let conn = h.conn();
+                conn.execute(
+                    "INSERT INTO permission_requests(room_id,member_id,provider,tool_name,input_json,command)
+                     SELECT room_id,id,'codex','Edit','{\"provider_approval\":true}','Edit ui.txt'
+                     FROM members WHERE id=?1",
+                    [member],
+                ).unwrap();
+                let id = conn.last_insert_rowid();
+                (id, h.prompt_waits.subscribe(id, member))
+            };
+            AFTER_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || drop(rx))));
+            let wakes = wake_count(&h, member);
+            let error = h.decide_permission(id, decision, None, None).unwrap_err();
+            assert!(error.to_string().contains("provider turn ended"), "{error}");
+            assert_eq!(status_of(&h, id), "expired");
+            assert_eq!(wake_count(&h, member), wakes);
+        }
     }
 
     #[tokio::test]

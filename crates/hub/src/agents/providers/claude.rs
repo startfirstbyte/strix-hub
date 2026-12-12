@@ -102,7 +102,8 @@ fn build_command_in(
             "Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit",
         ]);
     }
-    if strix_only || job.permission_mode == Some(RoomPermissionMode::Manual) {
+    let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
+    if strix_only || manual {
         let mut ask = WRITE_TOOLS.to_vec();
         if !strix_only {
             ask.extend(["Bash", "PowerShell"]);
@@ -119,9 +120,8 @@ fn build_command_in(
     let mut allowed: Vec<&str> = vec!["mcp__strix"];
     for r in job.claude_rules.iter().filter(|_| !plan) {
         let r = r.trim();
-        // Not the writer: the revised file rule (Always of the project) would have Claude
-        // edit without asking Hub, so remove, except for the rule that only targets `.strix/` .
-        if !job.can_write && is_write_rule_outside_strix(r) {
+        // Project edit rules would let Claude skip the Hub callback.
+        if (manual || !job.can_write) && is_write_rule_outside_strix(r) {
             continue;
         }
         // The incorrect rule (from before the Hub check) causes Claude Code to misread as a
@@ -730,5 +730,15 @@ invalid line
             args[i + 1..],
             ["mcp__strix", "Bash(npx tsc:*)", "Bash(git commit:*)"]
         );
+        job.claude_rules.push("Edit(src/ui.txt)".into());
+        for mode in [RoomPermissionMode::Manual, RoomPermissionMode::AcceptEdits] {
+            job.permission_mode = Some(mode);
+            let args =
+                args_of(&build_command_in(&job, &eng, Some(dir.path()), test_mcp()).unwrap());
+            assert_eq!(
+                args.iter().any(|arg| arg == "Edit(src/ui.txt)"),
+                mode == RoomPermissionMode::AcceptEdits,
+            );
+        }
     }
 }

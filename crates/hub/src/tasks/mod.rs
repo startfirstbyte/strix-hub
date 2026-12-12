@@ -231,17 +231,85 @@ fn cascade_cancel_dependents(conn: &Connection, room_id: i64, seeds: &[i64]) -> 
     Ok(cancelled)
 }
 
-/// The `done` was just struck in the middle of the turn: the final response of the employee was not posted, so the sub-
-/// The temporary table, because the hub is restarted, does not allow the system to be activated.
-/// There's a turn coming up.
-pub(crate) fn create_pending_results_table(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
+const DEFERRED_ASSIGNMENT_WAKE: i64 = 2;
+
+/// Prepare per-connection task state. Deferred inbox entries persist across restarts.
+pub(crate) fn prepare_task_state(conn: &Connection) -> Result<()> {
+    conn.execute_batch(&format!(
         "CREATE TEMP TABLE IF NOT EXISTS pending_results (
              task_id INTEGER NOT NULL UNIQUE,
              member_id INTEGER NOT NULL
-         )",
+          );
+          CREATE TEMP TABLE IF NOT EXISTS active_plan_turns (member_id INTEGER PRIMARY KEY);
+          CREATE TEMP VIEW IF NOT EXISTS deferred_assignments AS
+              SELECT t.id AS task_id, i.member_id
+              FROM inbox i
+              JOIN messages msg ON msg.id = i.message_id
+              JOIN tasks t ON t.id = msg.task_id AND t.member_id = i.member_id
+              WHERE i.wake = {DEFERRED_ASSIGNMENT_WAKE}
+                AND i.delivered_at IS NULL AND t.status = 'queued';",
+    ))?;
+    Ok(())
+}
+
+pub(crate) fn defer_plan_assignments(conn: &Connection, member_id: i64) -> Result<()> {
+    // New assignments consult this marker until the admitted turn is settled.
+    conn.execute(
+        "INSERT OR IGNORE INTO temp.active_plan_turns VALUES (?1)",
+        [member_id],
+    )?;
+    conn.execute(
+        "UPDATE inbox SET wake = ?2
+         WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL
+           AND message_id IN (
+               SELECT msg.id FROM messages msg JOIN tasks t ON t.id = msg.task_id
+               WHERE msg.kind = 'event' AND t.member_id = ?1 AND t.status = 'queued'
+           )",
+        params![member_id, DEFERRED_ASSIGNMENT_WAKE],
     )?;
     Ok(())
+}
+
+pub(crate) fn settle_inbox_through(conn: &Connection, member_id: i64, through: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE inbox SET delivered_at = unixepoch()
+         WHERE member_id = ?1 AND message_id <= ?2 AND delivered_at IS NULL AND wake != ?3",
+        params![member_id, through, DEFERRED_ASSIGNMENT_WAKE],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn open_task_for_member(conn: &Connection, member_id: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT t.id FROM tasks t
+             WHERE t.member_id = ?1 AND t.status IN ('queued','running','failed')
+               AND NOT EXISTS (
+                   SELECT 1 FROM temp.deferred_assignments deferred
+                   WHERE deferred.member_id = t.member_id AND deferred.task_id = t.id
+               )
+             ORDER BY t.id LIMIT 1",
+            [member_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn deliver_assignment(
+    conn: &Connection,
+    room_id: i64,
+    message_id: i64,
+    member_id: i64,
+) -> Result<Vec<i64>> {
+    let woken = deliver(conn, room_id, None, message_id, |member| {
+        member.id == member_id
+    })?;
+    let deferred = conn.execute(
+        "UPDATE inbox SET wake = ?3 WHERE member_id = ?1 AND message_id = ?2 AND wake = 1
+         AND EXISTS (SELECT 1 FROM temp.active_plan_turns WHERE member_id = ?1)",
+        params![member_id, message_id, DEFERRED_ASSIGNMENT_WAKE],
+    )?;
+    Ok(if deferred == 0 { woken } else { Vec::new() })
 }
 
 /// The member who hits the nearest `done` in the running order (`rowid` keeps the order of record).
@@ -341,7 +409,7 @@ fn dispatch_ready_tasks_for(
         )?;
         let body = format!("Task #{} cho @{} ({}): {}", c.id, c.member_label, c.label_name, c.title);
         let msg_id = insert_message(conn, room_id, None, "event", &body, None, "labels", Some(c.id))?;
-        let delivered = deliver(conn, room_id, None, msg_id, |rm| rm.id == c.member_id)?;
+        let delivered = deliver_assignment(conn, room_id, msg_id, c.member_id)?;
         for id in delivered {
             if !woken.contains(&id) {
                 woken.push(id);
@@ -353,13 +421,7 @@ fn dispatch_ready_tasks_for(
 
 pub(crate) fn has_deferred_assignment(conn: &Connection, member_id: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS (
-             SELECT 1 FROM inbox i
-             JOIN messages msg ON msg.id = i.message_id
-             JOIN tasks t ON t.id = msg.task_id AND t.member_id = i.member_id
-             WHERE i.member_id = ?1 AND i.wake = 2
-               AND i.delivered_at IS NULL AND t.status = 'queued'
-         )",
+        "SELECT EXISTS (SELECT 1 FROM temp.deferred_assignments WHERE member_id = ?1)",
         [member_id],
         |row| row.get(0),
     )?)
@@ -369,14 +431,12 @@ pub(crate) fn resume_plan_assignments(conn: &Connection, room_id: i64) -> Result
     let assignments = conn
         .prepare(
             "SELECT DISTINCT t.id, t.member_id, m.label, t.title
-         FROM inbox i
-         JOIN messages msg ON msg.id = i.message_id
-         JOIN tasks t ON t.id = msg.task_id AND t.member_id = i.member_id
-         JOIN members m ON m.id = i.member_id
+         FROM temp.deferred_assignments deferred
+         JOIN tasks t ON t.id = deferred.task_id
+         JOIN members m ON m.id = deferred.member_id
          JOIN rooms r ON r.id = m.room_id
          WHERE r.id = ?1 AND r.permission_mode IS NOT 'plan'
-           AND t.status = 'queued' AND m.status != 'removed'
-           AND i.wake = 2 AND i.delivered_at IS NULL
+           AND m.status != 'removed'
          ORDER BY t.id",
         )?
         .query_map([room_id], |row| {
@@ -392,9 +452,9 @@ pub(crate) fn resume_plan_assignments(conn: &Connection, room_id: i64) -> Result
     for (task_id, member_id, label, title) in assignments {
         conn.execute(
             "UPDATE inbox SET wake = 0, delivered_at = unixepoch()
-             WHERE member_id = ?1 AND wake = 2
+             WHERE member_id = ?1 AND wake = ?3 AND delivered_at IS NULL
                AND message_id IN (SELECT id FROM messages WHERE task_id = ?2)",
-            params![member_id, task_id],
+            params![member_id, task_id, DEFERRED_ASSIGNMENT_WAKE],
         )?;
         let body = format!("Resuming task #{task_id} for @{label}: {title}");
         let id = insert_message(
@@ -1105,6 +1165,10 @@ impl Hub {
         let mut woken = Vec::new();
         {
             let conn = self.conn();
+            conn.execute(
+                "DELETE FROM temp.active_plan_turns WHERE member_id = ?1",
+                [member_id],
+            )?;
             // Take the marker while holding `conn` (conn -> marker); take it even when leaving early below.
             let updated_task = self
                 .task_updated_in_turn
@@ -1193,9 +1257,7 @@ impl Hub {
                                 "labels",
                                 Some(task_id),
                             )?;
-                            woken.extend(deliver(&tx, room_id, None, msg_id, |rm| {
-                                rm.id == member_id
-                            })?);
+                            woken.extend(deliver_assignment(&tx, room_id, msg_id, member_id)?);
                         }
                     }
                     TaskTurnDecision::Fail { note } => {
@@ -1287,9 +1349,8 @@ impl Hub {
                            SELECT 1 FROM inbox i WHERE i.member_id = m.id AND i.wake = 1 AND i.delivered_at IS NULL
                        )
                        AND NOT EXISTS(
-                           SELECT 1 FROM inbox i JOIN messages msg ON msg.id = i.message_id
-                           WHERE i.member_id = t.member_id AND msg.task_id = t.id
-                             AND i.wake = 2 AND i.delivered_at IS NULL
+                           SELECT 1 FROM temp.deferred_assignments deferred
+                           WHERE deferred.member_id = t.member_id AND deferred.task_id = t.id
                        )
                      ORDER BY t.id ASC",
                 )?
@@ -1323,7 +1384,7 @@ impl Hub {
                 }
                 let body = format!("Resuming task #{tid} for @{mlabel} ({lname}): {title}");
                 let msg_id = insert_message(&tx, rid, None, "event", &body, None, "labels", Some(tid))?;
-                for id in deliver(&tx, rid, None, msg_id, |rm| rm.id == mid)? {
+                for id in deliver_assignment(&tx, rid, msg_id, mid)? {
                     if !woken.contains(&id) {
                         woken.push(id);
                     }
@@ -1547,7 +1608,7 @@ impl Hub {
                         "labels",
                         Some(task_id),
                     )?;
-                    deliver(&tx, room_id, None, msg_id, |rm| rm.id == member_id)?
+                    deliver_assignment(&tx, room_id, msg_id, member_id)?
                 }
                 "cancel" => {
                     if matches!(status.as_str(), "done" | "cancelled") {
@@ -1864,6 +1925,63 @@ mod tests {
         assert!(execution.task_id.is_some());
         h.begin_task_turn(worker, &execution).unwrap();
         assert_eq!(stats().0, "running");
+    }
+
+    #[test]
+    fn a_retry_during_plan_waits_for_an_execution_follow_up() {
+        use crate::permissions::RoomPermissionMode;
+        for follow_up_during_plan in [false, true] {
+            let h = hub();
+            let (code, _, master_key, worker, worker_key) = setup_room(&h);
+            h.create_tasks(&master_key, &[spec(None, "Design", "Prepare UI", None)])
+                .unwrap();
+            h.dispatch_for_test(&code);
+            let initial = h.turn_start(worker).unwrap();
+            h.begin_task_turn(worker, &initial).unwrap();
+            h.read(&worker_key).unwrap();
+            h.settle_task_turn(
+                worker,
+                Instant::now(),
+                false,
+                &initial,
+                Some(("BLOCKED: Waiting for design", None)),
+                None,
+            )
+            .unwrap();
+            let task_id = initial.task_id.unwrap();
+
+            h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+                .unwrap();
+            let plan = h.turn_start(worker).unwrap();
+            h.begin_task_turn(worker, &plan).unwrap();
+            h.task_action(task_id, "retry").unwrap();
+            assert!(!h.has_wake(worker).unwrap());
+            h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+                .unwrap();
+
+            if follow_up_during_plan {
+                h.post_user(&code, "Implement the design").unwrap();
+                assert!(h.has_wake(worker).unwrap());
+            }
+            h.read(&worker_key).unwrap();
+            h.settle_task_turn(
+                worker,
+                Instant::now(),
+                false,
+                &plan,
+                Some(("Plan ready", None)),
+                None,
+            )
+            .unwrap();
+            if !follow_up_during_plan {
+                h.reset_interrupted_turns().unwrap();
+                assert!(!h.agents_with_work_after(0).unwrap().contains(&worker));
+                assert!(h.turn_start(worker).unwrap().task_id.is_none());
+                h.post_user(&code, "Implement the design").unwrap();
+            }
+            assert!(h.has_wake(worker).unwrap());
+            assert_eq!(h.turn_start(worker).unwrap().task_id, Some(task_id));
+        }
     }
 
     #[test]
