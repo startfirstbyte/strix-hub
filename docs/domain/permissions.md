@@ -30,6 +30,8 @@ The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New 
 | Accept edits | Claude Code, Codex, and isolated Antigravity automatically permit eligible edits for writers and ask for commands that need approval. |
 | Plan | Claude Code uses restricted mode with read-only tools and hooks disabled. Codex uses a read-only sandbox with local execution rules, hooks, plugins, and app connectors disabled. Isolated Antigravity reads through the Hub. Strix publishes the proposal as a chat reply and blocks task updates, attachments, and permission requests during the turn. |
 
+Changing the room's permission mode retires unused one-time rules for that room. Saving the same mode preserves them. Permanent rules and decisions already delivered to a running turn remain in effect under their existing policies.
+
 Claude Manual edits, Codex App Server approvals, and isolated Antigravity approvals authorize one action in the active turn. Strix expires the card if the turn ends, the approval times out, or the provider disconnects before receiving a decision. Claude Manual edit cards show the target path and complete proposed tool input. Strix declines incomplete edits and rejects approval summaries over 20,000 bytes. Split large changes into smaller requests and retry. An Antigravity refusal blocks the assigned task and keeps dependent tasks waiting.
 
 Codex edit cards label each change as Add, Delete, Update, or Move. Command cards show the working directory relative to the project root (`.`). Room decision events summarize the first edit header and omit proposed file contents.
