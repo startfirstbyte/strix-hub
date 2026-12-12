@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { View } from "../../App";
 import type { RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+
+import Splitter from "../workspace/Splitter";
 
 function Owl() {
   return (
@@ -16,50 +18,6 @@ function Owl() {
   );
 }
 
-/** A row of rooms: a room opening knob and a pit knob standing next to each other (no knob cage). */
-function RoomRow(props: {
-  room: RoomInfo;
-  current: boolean;
-  sub?: string;
-  pinRef?: (el: HTMLButtonElement | null) => void;
-  onOpen: () => void;
-  onPin: () => void;
-}) {
-  const r = props.room;
-  const label = `${r.pinned ? "Unpin" : "Pin"} ${r.name}`;
-  return (
-    <div className="nav-row">
-      <button className="nav-item" aria-current={props.current ? "page" : undefined} onClick={props.onOpen}>
-        <span>
-          {r.name}
-          {r.pending_permissions > 0 && (
-            <span className="badge" title={`${r.pending_permissions} waiting for permission`}
-              aria-label={`${r.pending_permissions} waiting for permission`}>{r.pending_permissions}</span>
-          )}
-        </span>
-        {props.sub && <span className="sub">{props.sub}</span>}
-      </button>
-      <button ref={props.pinRef} className="nav-pin" aria-pressed={r.pinned} aria-label={label} title={label}
-        onClick={props.onPin}>
-        {Icon.pin(16)}
-      </button>
-    </div>
-  );
-}
-
-/** The project derives from the open rooms (closed rooms are not on the menu). */
-function byProject(rooms: RoomInfo[]) {
-  const projects = new Map<number, { id: number; name: string; folder: string; rooms: RoomInfo[] }>();
-  for (const r of rooms) {
-    if (r.project_id == null) continue;
-    const p = projects.get(r.project_id) ?? { id: r.project_id, name: r.project ?? "", folder: r.folder ?? "", rooms: [] };
-    p.rooms.push(r);
-    projects.set(p.id, p);
-  }
-  // Name it so the list doesn't jump every time the room has messages.
-  return [...projects.values()].sort((a, b) => a.name.localeCompare(b.name) || a.folder.localeCompare(b.folder));
-}
-
 export default function Nav(props: {
   rooms: RoomInfo[];
   error: string | null;
@@ -68,76 +26,60 @@ export default function Nav(props: {
   onPin: (code: string, pinned: boolean) => Promise<void>;
 }) {
   const { rooms, view, onView } = props;
-  const [expanded, setExpanded] = useState<number[]>([]);
+  const [project, setProject] = useState("");
+  const [compact, setCompact] = useState(false);
+  const [width, setWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("strix.sidebarWidth"));
+      if (Number.isFinite(saved) && saved >= 180 && saved <= 420) return saved;
+    } catch { /* Storage may be unavailable. */ }
+    return 272;
+  });
   const [pinError, setPinError] = useState<string | null>(null);
-  // Pinned <-> Recent: returns the focus of the keyboard to its pin button.
-  const refocus = useRef<{ code: string; pinned: boolean } | null>(null);
-  const pinButtons = useRef(new Map<string, HTMLButtonElement>());
-  useEffect(() => {
-    const want = refocus.current;
-    if (!want || rooms.find((r) => r.code === want.code)?.pinned !== want.pinned) return;
-    refocus.current = null;
-    if (document.activeElement === document.body) pinButtons.current.get(want.code)?.focus();
-  }, [rooms]);
-
-  const pin = (r: RoomInfo, moves: boolean) => {
-    setPinError(null);
-    if (moves) refocus.current = { code: r.code, pinned: !r.pinned };
-    props.onPin(r.code, !r.pinned).catch((e) => setPinError(String(e)));
-  };
-  const row = (r: RoomInfo, sub: string | undefined, main: boolean) => (
-    <RoomRow key={r.code} room={r} sub={sub}
-      current={view.kind === "room" && view.code === r.code}
-      pinRef={main ? (el) => { if (el) pinButtons.current.set(r.code, el); else pinButtons.current.delete(r.code); } : undefined}
-      onOpen={() => onView({ kind: "room", code: r.code })}
-      onPin={() => pin(r, main)} />
-  );
-  const pinned = rooms.filter((r) => r.pinned);
-  const recent = rooms.filter((r) => !r.pinned);
-  const projects = byProject(rooms);
-  return (
-    <nav className="nav" aria-label="Rooms">
-      <div className="brand"><Owl />Strix</div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-        <button className="btn" aria-current={view.kind === "lobby" ? "page" : undefined} onClick={() => onView({ kind: "lobby" })}>
-          {Icon.plus()}New room
-        </button>
-        <button className="btn" aria-current={view.kind === "connections" ? "page" : undefined} onClick={() => onView({ kind: "connections" })}>
-          {Icon.plug()}Connections
-        </button>
+  const projects = new Map(rooms.filter(room => room.project_id != null)
+    .map(room => [String(room.project_id), room.project ?? room.folder ?? "Project"]));
+  const selected = projects.has(project) ? project : "";
+  const visible = rooms.filter(room => !selected || String(room.project_id) === selected);
+  return <>
+    <nav className={compact ? "nav compact" : "nav"} aria-label="Rooms"
+      style={{ flexBasis: compact ? 64 : `min(${width}px, max(180px, calc(100% - 327px)))` }}>
+      <div className="brand"><Owl /><span>Strix</span>
+        <button className="btn" aria-expanded={!compact} aria-label={compact ? "Expand sidebar" : "Collapse sidebar"}
+          title={compact ? "Expand sidebar" : "Collapse sidebar"} onClick={() => setCompact(!compact)}>{compact ? "›" : "‹"}</button>
       </div>
-      {props.error && <p className="small err" style={{ padding: "0 12px" }}>Hub not reachable: {props.error}</p>}
-      {pinError && <p className="small err" role="alert" style={{ padding: "0 12px" }}>Could not pin: {pinError}</p>}
-      {rooms.length === 0 && !props.error && <p className="small muted" style={{ padding: "0 12px" }}>No rooms yet.</p>}
-      {pinned.length > 0 && (
-        <div>
-          <h2>Pinned</h2>
-          {pinned.map((r) => row(r, r.project ?? "No folder", true))}
-        </div>
-      )}
-      {recent.length > 0 && (
-        <div>
-          <h2>Recent</h2>
-          {recent.map((r) => row(r, r.project ?? "No folder", true))}
-        </div>
-      )}
-      {projects.length > 0 && (
-        <div>
-          <h2>Projects</h2>
-          {projects.map((p) => {
-            const open = expanded.includes(p.id);
-            return (
-              <div key={p.id}>
-                <button className="nav-project" aria-expanded={open} title={p.folder}
-                  onClick={() => setExpanded(open ? expanded.filter((id) => id !== p.id) : [...expanded, p.id])}>
-                  {Icon.chevronDown(16)}{Icon.folder(16)}<span>{p.name}</span>
-                </button>
-                {open && <div className="nav-sub">{p.rooms.map((r) => row(r, undefined, false))}</div>}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <div className="nav-actions">
+        <button className="btn" aria-label="New room" title="New room" aria-current={view.kind === "lobby" ? "page" : undefined}
+          onClick={() => onView({ kind: "lobby" })}>{Icon.plus()}<span>New room</span></button>
+        <button className="btn" aria-label="Connections" title="Connections" aria-current={view.kind === "connections" ? "page" : undefined}
+          onClick={() => onView({ kind: "connections" })}>{Icon.plug()}<span>Connections</span></button>
+      </div>
+      {!compact && projects.size > 0 && <select aria-label="Filter by project" value={selected} onChange={event => setProject(event.target.value)}>
+        <option value="">All projects</option>
+        {Array.from(projects).sort((left, right) => left[1].localeCompare(right[1])).map(([id, name]) =>
+          <option key={id} value={id}>{name}</option>)}
+      </select>}
+      {props.error && <p className="small err">Hub not reachable: {props.error}</p>}
+      {pinError && <p className="small err" role="alert">Could not pin: {pinError}</p>}
+      {!rooms.length && !props.error && <p className="small muted">No rooms yet.</p>}
+      <div>{visible.map(room => {
+        const pinLabel = `${room.pinned ? "Unpin" : "Pin"} ${room.name}`;
+        return <div className="nav-row" key={room.code}>
+          <button className="nav-item" title={room.name} aria-label={room.pending_permissions
+            ? `${room.name}, ${room.pending_permissions} waiting for permission` : room.name}
+            aria-current={view.kind === "room" && view.code === room.code ? "page" : undefined}
+            onClick={() => onView({ kind: "room", code: room.code })}>
+            <span className="nav-title"><span>{compact ? Array.from(room.name)[0] : room.name}</span>
+              {room.pending_permissions > 0 && <span className="badge">{room.pending_permissions}</span>}</span>
+            {!compact && <span className="sub">{room.project ?? "No folder"}</span>}
+          </button>
+          <button className="nav-pin" aria-label={pinLabel} title={pinLabel} aria-pressed={room.pinned}
+            onClick={() => {
+              setPinError(null);
+              props.onPin(room.code, !room.pinned).catch(error => setPinError(String(error)));
+            }}>{Icon.pin(16)}</button>
+        </div>;
+      })}</div>
     </nav>
-  );
+    {!compact && <Splitter sidebar onResize={setWidth} />}
+  </>;
 }
