@@ -2056,7 +2056,7 @@ fn should_defer_code_turn(job: &AgentJob, running: &HashMap<i64, (i64, bool)>) -
             .any(|(&mid, &(rid, is_code))| mid != job.member_id && rid == job.room_id && is_code)
 }
 
-async fn acquire_agent_turn<'a>(
+pub(crate) async fn acquire_agent_turn<'a>(
     hub: &Hub,
     sem: &'a Semaphore,
     running: &std::sync::Mutex<HashMap<i64, (i64, bool)>>,
@@ -2090,6 +2090,10 @@ async fn acquire_agent_turn<'a>(
         tracing::warn!("{}: could not start a new session: {error}", job.label);
     }
     let turn = Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
+    // Deferring assignments can remove the last wake while a Plan turn waits for a slot.
+    if turn.permission_mode == Some(RoomPermissionMode::Plan) && !turn.has_wakes() {
+        return Ok(None);
+    }
     hub.register_turn(&conn, member_id, &turn)?;
     guard.insert(
         member_id,

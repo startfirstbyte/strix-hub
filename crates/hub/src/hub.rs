@@ -2813,6 +2813,12 @@ pub(crate) struct TurnStart {
     pub(crate) ask_asker_member_id: Option<i64>,
 }
 
+impl TurnStart {
+    pub(crate) fn has_wakes(&self) -> bool {
+        !self.wakes.is_empty()
+    }
+}
+
 impl Hub {
     #[cfg(test)]
     pub(crate) fn turn_start(&self, member_id: i64) -> Result<TurnStart> {

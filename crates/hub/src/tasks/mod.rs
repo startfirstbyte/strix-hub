@@ -1909,7 +1909,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_regression_plan_assignment_alone_skips_admission() {
+        use crate::permissions::RoomPermissionMode;
+        let h = hub();
+        let (code, _, key, worker, _) = setup_room_with_worker(&h, "codex");
+        h.create_tasks(&key, &[spec(None, "Design", "Prepare UI", None)]).unwrap();
+        h.dispatch_for_test(&code);
+        assert!(h.has_wake(worker).unwrap());
+        h.set_room_permission_mode(&code, RoomPermissionMode::Plan).unwrap();
+        let sem = tokio::sync::Semaphore::new(1);
+        let running = Default::default();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &cancel);
+        assert!(admit().await.unwrap().is_none());
+        assert!(!h.has_wake(worker).unwrap());
+        assert_eq!(task_status(&h, 1), "queued");
+        assert_eq!(sem.available_permits(), 1);
+        h.post_user(&code, "@Codex outline the design").unwrap();
+        let (_, _, plan) = admit().await.unwrap().unwrap();
+        assert!(plan.woken_by_user && plan.task_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn review_regression_manual_invalid_edits_keep_dependents_waiting() {
+        for input in [
+            serde_json::json!({"file_path":"ui.txt"}),
+            serde_json::json!({"file_path":"ui.txt","content":"x".repeat(20_001)}),
+        ] {
+            check_manual_denial(input, false).await;
+        }
+    }
+
+    #[tokio::test]
     async fn review_regression_manual_denial_keeps_dependents_waiting() {
+        check_manual_denial(serde_json::json!({"file_path":"ui.txt","content":"change"}), true).await;
+    }
+
+    async fn check_manual_denial(input: serde_json::Value, expect_card: bool) {
         use crate::permissions::{PromptOutcome, RoomPermissionMode};
         let h = hub();
         let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
@@ -1927,10 +1963,12 @@ mod tests {
         let turn = h.turn_start(master).unwrap();
         h.begin_task_turn(master, &turn).unwrap();
         h.read(&key).unwrap();
-        let input = serde_json::json!({"file_path":"ui.txt","content":"change"});
         let request =
             h.ask_permission_in_turn(&key, "Write", &input, std::time::Duration::from_secs(2));
         let deny = async {
+            if !expect_card {
+                return;
+            }
             loop {
                 if let Some(card) = h.permission_requests(&code).unwrap().first() {
                     h.decide_permission(card.id, "deny", None, None).unwrap();
@@ -1945,6 +1983,7 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(answer.unwrap(), PromptOutcome::Deny(_)));
+        assert_eq!(h.permission_requests(&code).unwrap().is_empty(), !expect_card);
         h.settle_task_turn(
             master,
             Instant::now(),
