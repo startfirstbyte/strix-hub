@@ -641,6 +641,16 @@ mod tests {
             hub.begin_task_turn(member, &turn).unwrap();
             let mut job = hub.agent_job(member).unwrap().unwrap();
             job.permission_mode = turn.permission_mode;
+            let tokens = || {
+                hub.conn()
+                    .query_row(
+                        "SELECT session_tokens FROM members WHERE id = ?1",
+                        [member],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap()
+            };
+            let before = tokens();
             let card_count = hub.permission_requests(&room.code).unwrap().len();
             let (client, fixture) = tokio::io::duplex(32 * 1024);
             let (read, write) = tokio::io::split(client);
@@ -776,6 +786,12 @@ mod tests {
             })
             .await
             .unwrap();
+            let growth = if result.is_ok() {
+                crate::agents::AGY_TURN_TOKENS
+            } else {
+                0
+            };
+            assert_eq!(tokens(), before + growth);
             if let Some(expected_delivery) = disconnect {
                 assert!(result.is_err());
                 hub.reset_interrupted_turns().unwrap();

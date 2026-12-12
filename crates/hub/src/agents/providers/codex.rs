@@ -297,7 +297,9 @@ pub(super) async fn review_turn(
                 }
                 hub.set_agent_session(job.member_id, thread)?;
                 let opened = json!({"type":"thread.started","thread_id":thread});
-                if let Some(size) = session_size(hub, job, &serde_json::to_vec(&opened)?) {
+                let mut events = serde_json::to_vec(&opened)?;
+                events.extend_from_slice(b"\n{\"type\":\"turn.completed\"}\n");
+                if let Some(size) = session_size(hub, job, &events) {
                     hub.note_session_size(job.member_id, size)?;
                 }
                 return Ok(reply);

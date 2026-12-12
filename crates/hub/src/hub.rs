@@ -1288,14 +1288,27 @@ impl Hub {
     }
 
     pub(crate) fn preview_isolated_briefing(&self, key: &str) -> Result<RoomBriefing> {
-        let m = self.member(key)?;
-        let inbox_through = self
-            .active_turns
+        let conn = self.conn();
+        let m = find_member(&conn, key)?.ok_or_else(|| anyhow!("Invalid member_key"))?;
+        let through = self.isolated_read_boundary(m.id);
+        let preview = briefing(&conn, &m, through)?;
+        // Negative values still require a full briefing on disconnect. A later
+        // invalidation writes -1 again, even if this preview was already full.
+        if m.needs_full {
+            conn.execute(
+                "UPDATE members SET summary_seen_version = -2 WHERE id = ?1",
+                [m.id],
+            )?;
+        }
+        Ok(preview)
+    }
+
+    pub(crate) fn isolated_read_boundary(&self, member_id: i64) -> Option<i64> {
+        self.active_turns
             .lock()
             .expect("active_turns")
-            .get(&m.id)
-            .map(|turn| turn.inbox_mark);
-        briefing(&self.conn(), &m, inbox_through)
+            .get(&member_id)
+            .map(|turn| turn.inbox_mark.min(turn.read_through.unwrap_or(i64::MAX)))
     }
 
     pub(crate) fn acknowledge_isolated_briefing(
@@ -2388,7 +2401,8 @@ impl RoomBriefing {
             "UPDATE members
              SET read_upto_msg_id = CASE
                      WHEN ?2 IS NULL OR read_upto_msg_id > ?2 THEN read_upto_msg_id ELSE ?2 END,
-                 summary_seen_version = 0
+                 summary_seen_version = CASE
+                     WHEN ?3 IS NOT NULL AND summary_seen_version = -1 THEN -1 ELSE 0 END
              WHERE id = ?1 AND status != 'removed' AND (?3 IS NULL OR cli_session_id = ?3)",
             params![member_id, self.through, session],
         )?;
@@ -4367,6 +4381,28 @@ mod tests {
         );
         let full = h.history(&ck, Some(id), None, None).unwrap();
         assert_eq!(full, format!("#{id} User: {body}"));
+    }
+
+    #[test]
+    fn isolated_ack_preserves_writer_refresh() {
+        let h = hub();
+        let code = h.create_room("", "Review", None, "review").unwrap().code;
+        let (key, member) = seat(&h, &code, "Coder");
+        h.conn()
+            .execute(
+                "UPDATE members SET cli_session_id='isolated:test' WHERE id=?1",
+                [member],
+            )
+            .unwrap();
+        let first = h.preview_isolated_briefing(&key).unwrap();
+        h.set_writer(&code, Some(member)).unwrap();
+        h.acknowledge_isolated_briefing(member, "isolated:test", &first)
+            .unwrap();
+        let next = h.preview_isolated_briefing(&key).unwrap();
+        assert!(next.text.contains("Designated writer: you"));
+        h.acknowledge_isolated_briefing(member, "isolated:test", &next)
+            .unwrap();
+        assert!(!h.member(&key).unwrap().needs_full);
     }
 
     #[test]
