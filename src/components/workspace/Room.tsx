@@ -1,5 +1,6 @@
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { hub, type Attachment, type Env, type Handoff, type Member, type PermissionRequest } from "../../lib/api";
+import { hub, type Attachment, type Env, type Handoff, type Member, type PermissionRequest, type RoomDetail, type RoomPermissionMode } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
@@ -46,7 +47,9 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
 
-  const room = useHubQuery(["room", code, "detail"], () => hub.room(code), 3000);
+  const client = useQueryClient();
+  const roomKey = ["room", code, "detail"];
+  const room = useHubQuery(roomKey, () => hub.room(code), 3000);
   const env = useHubQuery(["room", code, "env"], () => hub.env(code), 8000);
   const files = useHubQuery(["room", code, "files"], () => hub.files(code), 5000);
   const permissions = useHubQuery(["room", code, "permissions"], () => hub.permissions(code), 2000);
@@ -69,6 +72,36 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
     () => new Set(permissions.data?.filter((p) => p.status === "pending").map((p) => p.member_id)),
     [permissions.data],
   );
+
+  const permissionModeMutationKey = ["room", code, "permission-mode"];
+  const permissionModeMutationFilter = { mutationKey: permissionModeMutationKey, exact: true };
+  const permissionModeSave = useMutation({
+    mutationKey: permissionModeMutationKey,
+    mutationFn: (mode: RoomPermissionMode) => hub.setPermissionMode(code, mode),
+    retry: false,
+    onSuccess: async (saved) => {
+      await client.cancelQueries({ queryKey: roomKey, exact: true });
+      client.setQueryData<RoomDetail>(roomKey, (current) => current && ({
+        ...current,
+        room: { ...current.room, permission_mode: saved.permission_mode },
+      }));
+      void room.reloadInBackground();
+    },
+  });
+  const latestPermissionModeSave = useMutationState({ filters: permissionModeMutationFilter }).at(-1);
+  const permissionModeError = latestPermissionModeSave?.status === "error"
+    ? String(latestPermissionModeSave.error)
+    : null;
+  const permissionModeSaving = latestPermissionModeSave?.status === "pending";
+  const isPermissionModeSaving = () => client.isMutating(permissionModeMutationFilter) > 0;
+
+  function changePermissionMode(mode: RoomPermissionMode) {
+    if (!isPermissionModeSaving()) permissionModeSave.mutate(mode);
+  }
+
+  const selectedMode = info?.permission_mode ?? null;
+  const modeLimits = room.data?.permission_mode_limits;
+  const selectedModeError = selectedMode ? modeLimits?.[selectedMode]?.join(" ") || null : null;
 
   function handleChatEvent(event: ChatEvent) {
     if (event.kind !== "uploadDiscarded") void room.reload();
@@ -230,6 +263,13 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
         )}
         <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
           compact={canvasOpen} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
+          permissionMode={info ? {
+            value: selectedMode, limits: modeLimits, saving: permissionModeSaving,
+            notices: room.data?.permission_mode_notices,
+            working: activeAgents.some((member) => member.status === "working"),
+            error: permissionModeError ?? selectedModeError, onSelect: changePermissionMode,
+            isSaving: isPermissionModeSaving,
+          } : undefined}
           permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
           onChatEvent={handleChatEvent}
           onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={() => setCanvasOpen(true)} />

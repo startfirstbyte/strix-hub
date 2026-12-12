@@ -263,9 +263,13 @@ impl TurnActivity {
 
     /// Read an NDJSON event by Claude Code (`type`) or agy (`event`).
     pub(crate) fn apply(&mut self, v: &Value) {
-        match v["type"].as_str() {
-            Some("item.started" | "item.updated" | "item.completed") => {
-                let item = &v["item"];
+        let event = v["type"].as_str().or_else(|| v["method"].as_str());
+        match event {
+            Some(
+                "item.started" | "item.updated" | "item.completed" | "item/started"
+                | "item/completed",
+            ) => {
+                let item = v.get("item").unwrap_or(&v["params"]["item"]);
                 let Some(id) = item["id"].as_str() else { return };
                 let kind = item["type"].as_str().unwrap_or("");
                 if kind == "todo_list" {
@@ -276,16 +280,31 @@ impl TurnActivity {
                     return;
                 }
                 let (tool, description) = match kind {
-                    "command_execution" => ("Shell".to_string(), detail(item)),
-                    "mcp_tool_call" => (tool_name(item["tool"].as_str().unwrap_or("MCP")), detail(&item["arguments"])),
-                    "file_change" => ("Edit".to_string(), item["changes"].as_array().map(|c| c.iter()
-                        .filter_map(|v| v["path"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
-                    "web_search" => ("Web search".to_string(), detail(item)),
+                    "command_execution" | "commandExecution" => ("Shell".to_string(), detail(item)),
+                    "mcp_tool_call" | "mcpToolCall" => (
+                        tool_name(item["tool"].as_str().unwrap_or("MCP")),
+                        detail(&item["arguments"]),
+                    ),
+                    "file_change" | "fileChange" => (
+                        "Edit".to_string(),
+                        item["changes"]
+                            .as_array()
+                            .map(|c| {
+                                c.iter()
+                                    .filter_map(|v| v["path"].as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or_default(),
+                    ),
+                    "web_search" | "webSearch" => ("Web search".to_string(), detail(item)),
                     _ => return,
                 };
                 if is_plan_tool(&tool) { return; }
                 self.start(id, tool, one_line(&description, MAX_DETAIL_CHARS));
-                if v["type"] == "item.completed" { self.finish(id, None); }
+                if matches!(event, Some("item.completed" | "item/completed")) {
+                    self.finish(id, None);
+                }
             }
             Some("assistant") => {
                 for c in content(v, "tool_use") {
@@ -413,6 +432,18 @@ impl Hub {
             .expect("activity")
             .get(&member_id)
             .map(TurnActivity::snapshot)
+    }
+
+    pub(crate) fn start_tool_activity(&self, member_id: i64, id: &str, tool: &str, detail: &str) {
+        if let Some(turn) = self.activity.lock().expect("activity").get_mut(&member_id) {
+            turn.start(id, tool_name(tool), one_line(detail, MAX_DETAIL_CHARS));
+        }
+    }
+
+    pub(crate) fn finish_tool_activity(&self, member_id: i64, id: &str) {
+        if let Some(turn) = self.activity.lock().expect("activity").get_mut(&member_id) {
+            turn.finish(id, None);
+        }
     }
 
     /// A stdout line of the turn is running.

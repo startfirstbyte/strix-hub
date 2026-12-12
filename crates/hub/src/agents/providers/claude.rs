@@ -3,19 +3,132 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
 use crate::{
     agents::{
         AgentEngine, AgentJob, SessionSize, WRITE_TOOLS, command, first_error_line, last_event, uuid_v4,
     },
-    permissions::Denial,
+    permissions::{Denial, RoomPermissionMode},
     runner,
 };
 
 pub(crate) fn find_cli() -> Option<PathBuf> {
     runner::find_claude()
+}
+
+/// Managed policy can keep lifecycle hooks active even in restricted mode.
+pub(crate) async fn verify_plan_profile(program: &Path) -> Result<()> {
+    let managed =
+        local_managed_policy().context("Could not check Claude Code's managed settings")?;
+    ensure!(
+        !managed,
+        "Claude Code Plan is unavailable with managed settings"
+    );
+
+    let mut probe = command(program);
+    probe
+        .args(["--restricted", "auth", "status", "--json"])
+        .stdin(std::process::Stdio::null());
+    let output = probe
+        .output()
+        .await
+        .context("Could not check Claude Code's Plan profile")?;
+    let status: Value = serde_json::from_slice(&output.stdout)
+        .context("Could not verify Claude Code's Plan profile")?;
+    ensure!(
+        output.status.success()
+            && personal_plan_profile(&status)
+            && std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN").is_none()
+            && std::env::var_os("ANTHROPIC_API_KEY").is_none()
+            && std::env::var_os("ANTHROPIC_AUTH_TOKEN").is_none(),
+        "Claude Code Plan requires an unmanaged personal sign-in"
+    );
+    Ok(())
+}
+
+fn personal_plan_profile(status: &Value) -> bool {
+    status["loggedIn"] == true
+        && status["authMethod"] == "claude.ai"
+        && status["apiProvider"] == "firstParty"
+        && matches!(
+            status["subscriptionType"].as_str(),
+            Some("free" | "pro" | "max" | "max_5x" | "max_20x")
+        )
+}
+
+fn local_managed_policy() -> Result<bool> {
+    #[cfg(windows)]
+    let directory = PathBuf::from(
+        std::env::var_os("ProgramFiles").context("Missing Windows Program Files directory")?,
+    )
+    .join("ClaudeCode");
+    #[cfg(target_os = "macos")]
+    let directory = PathBuf::from("/Library/Application Support/ClaudeCode");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let directory = PathBuf::from("/etc/claude-code");
+
+    let mut paths = [
+        "managed-settings.json",
+        "managed-settings.d",
+        "managed-mcp.json",
+    ]
+    .map(|file| directory.join(file))
+    .to_vec();
+    #[cfg(target_os = "macos")]
+    {
+        let domain = "com.anthropic.claudecode.plist";
+        let preferences = Path::new("/Library/Managed Preferences");
+        paths.push(preferences.join(domain));
+        if let Some(user) = std::env::var_os("USER") {
+            paths.push(preferences.join(user).join(domain));
+        }
+    }
+    for path in paths.drain(..) {
+        match path.symlink_metadata() {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    #[cfg(windows)]
+    return windows_managed_policy();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return Ok(std::env::var_os("WSL_DISTRO_NAME").is_some());
+    #[cfg(target_os = "macos")]
+    Ok(false)
+}
+
+#[cfg(windows)]
+fn windows_managed_policy() -> Result<bool> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
+        System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_ANY, RegGetValueW},
+    };
+    let key: Vec<u16> = "SOFTWARE\\Policies\\ClaudeCode\0".encode_utf16().collect();
+    let value: Vec<u16> = "Settings\0".encode_utf16().collect();
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let mut size = 0;
+        // The key and value are NUL-terminated, and a null data buffer queries only the size.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_ANY,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        match status {
+            ERROR_SUCCESS => return Ok(true),
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => {}
+            other => return Err(std::io::Error::from_raw_os_error(other as i32).into()),
+        }
+    }
+    Ok(false)
 }
 
 /// Claude-style rules for file editing tools (`Edit(...)`, `Write` bare...) but not only
@@ -30,6 +143,11 @@ fn is_write_rule_outside_strix(rule: &str) -> bool {
     let inner = rule[tool.len()..].trim_start_matches('(').trim_end_matches(')').trim();
     let inner = inner.trim_start_matches("./");
     !(inner.starts_with(".strix/") && !inner.contains(".."))
+}
+
+pub(in crate::agents) fn uses_saved_rule(job: &AgentJob, rule: &str) -> bool {
+    !((job.permission_mode == Some(RoomPermissionMode::Manual) || !job.can_write)
+        && is_write_rule_outside_strix(rule.trim()))
 }
 
 /// The directory contains transcripts of sessions of Claude Code (`~/.claude/projects`).
@@ -76,12 +194,14 @@ fn build_command_in(
     // Automatic mode: let Claude Code self-assess the risk.
     // Not the writer in Extreme mode: every time the edit asks
     // the Hub, the Hub directs the edit in `.strix/` (canvas, attachment).
-    let mode = if job.mode == "auto" {
-        "auto"
-    } else if job.can_write {
-        "acceptEdits"
-    } else {
-        "default"
+    let mode = match job.permission_mode {
+        Some(RoomPermissionMode::Plan) => "plan",
+        Some(RoomPermissionMode::Auto) => "auto",
+        Some(RoomPermissionMode::AcceptEdits) if job.can_write => "acceptEdits",
+        Some(_) => "default",
+        None if job.mode == "auto" => "auto",
+        None if job.can_write => "acceptEdits",
+        None => "default",
     };
     cmd.args(["--permission-mode", mode])
         .arg("--strict-mcp-config")
@@ -89,6 +209,31 @@ fn build_command_in(
         .arg(mcp_config)
         // Right in the middle of the turn, ask the Hub, the Hub holds until the user clicks.
         .args(["--permission-prompt-tool", "mcp__strix__hub_permission"]);
+    let plan = job.permission_mode == Some(RoomPermissionMode::Plan);
+    let strix_only = job.permission_mode.is_some() && !job.can_write && !plan;
+    if plan {
+        cmd.arg("--restricted")
+            .args(["--tools", "Read,Grep,Glob"])
+            .args([
+                "--settings",
+                r#"{"disableAllHooks":true,"autoMemoryEnabled":false}"#,
+            ]);
+    } else if strix_only {
+        // The Hub can approve writes under .strix/ when Claude asks per file.
+        cmd.args([
+            "--tools",
+            "Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit",
+        ]);
+    }
+    let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
+    if strix_only || manual {
+        let mut ask = WRITE_TOOLS.to_vec();
+        if !strix_only {
+            ask.extend(["Bash", "PowerShell"]);
+        }
+        let settings = serde_json::json!({"permissions": {"ask": ask}});
+        cmd.args(["--settings", &settings.to_string()]);
+    }
     // Claude Code is not exempt from the user waiting permission request: it defaulted to push the
     // MCP call to the background for more than two minutes and in -p mode it lost results.
     let wait_ms = (crate::permissions::PERMISSION_PROMPT_WAIT + Duration::from_secs(60)).as_millis().to_string();
@@ -96,11 +241,10 @@ fn build_command_in(
         .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", &wait_ms);
     // The Strix tool, plus the user's browsed rule; each rule has its own argument.
     let mut allowed: Vec<&str> = vec!["mcp__strix"];
-    for r in &job.claude_rules {
+    for r in job.claude_rules.iter().filter(|_| !plan) {
         let r = r.trim();
-        // Not the writer: the revised file rule (Always of the project) would have Claude
-        // edit without asking Hub, so remove, except for the rule that only targets `.strix/` .
-        if !job.can_write && is_write_rule_outside_strix(r) {
+        // Project edit rules would let Claude skip the Hub callback.
+        if !uses_saved_rule(job, r) {
             continue;
         }
         // The incorrect rule (from before the Hub check) causes Claude Code to misread as a
@@ -118,7 +262,7 @@ fn build_command_in(
     }
     cmd.arg("--allowedTools").args(allowed);
     // Automatic mode doesn't ask the Hub before fixing: it completely blocks the file repair tool.
-    if !job.can_write && job.mode == "auto" {
+    if job.permission_mode.is_none() && !job.can_write && job.mode == "auto" {
         cmd.arg("--disallowedTools").args(WRITE_TOOLS);
     }
     cmd.current_dir(&job.folder);
@@ -322,6 +466,7 @@ mod tests {
             session: session.map(String::from),
             folder: dir.to_path_buf(),
             mode: "review".into(),
+            permission_mode: None,
             can_write: true,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
@@ -366,6 +511,77 @@ mod tests {
         // Couldn't find the transcript folder: it looks like it hasn't started.
         let args = args_of(&build_command_in(&job_in(dir.path(), Some(id)), &eng, None, test_mcp()).unwrap());
         assert!(args.windows(2).any(|w| w == ["--session-id", id]), "{args:?}");
+    }
+
+    #[test]
+    fn plan_profile_requires_an_unmanaged_personal_account() {
+        let mut status = serde_json::json!({
+            "loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty",
+            "subscriptionType": "pro",
+        });
+        assert!(personal_plan_profile(&status));
+        status["subscriptionType"] = serde_json::json!("team");
+        assert!(!personal_plan_profile(&status));
+        status["subscriptionType"] = serde_json::json!("max");
+        status["authMethod"] = serde_json::json!("api_key");
+        assert!(!personal_plan_profile(&status));
+    }
+
+    #[test]
+    fn explicit_mode_overrides_the_legacy_room_setting_on_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        let id = "33333333-3333-4333-8333-333333333333";
+        write_transcript(&projects, id, "existing conversation");
+        let eng = engine_in(dir.path());
+        let mut job = job_in(dir.path(), Some(id));
+        job.mode = "auto".into();
+        job.can_write = true;
+        for (mode, cli_mode) in [
+            (RoomPermissionMode::Manual, "default"),
+            (RoomPermissionMode::AcceptEdits, "acceptEdits"),
+            (RoomPermissionMode::Plan, "plan"),
+        ] {
+            job.permission_mode = Some(mode);
+            let args = args_of(&build_command_in(&job, &eng, Some(&projects), test_mcp()).unwrap());
+            assert!(args.windows(2).any(|pair| pair == ["--resume", id]));
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--permission-mode", cli_mode])
+            );
+            if mode == RoomPermissionMode::Plan {
+                assert!(args.iter().any(|arg| arg == "--restricted"));
+                let settings = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "--settings")
+                    .unwrap();
+                let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+                assert_eq!(settings["disableAllHooks"], true);
+                assert_eq!(settings["autoMemoryEnabled"], false);
+                assert!(
+                    args.windows(2)
+                        .any(|pair| pair == ["--tools", "Read,Grep,Glob"])
+                );
+            }
+        }
+        job.permission_mode = Some(RoomPermissionMode::Auto);
+        job.can_write = false;
+        let args = args_of(&build_command_in(&job, &eng, Some(&projects), test_mcp()).unwrap());
+        assert!(args.windows(2).any(|pair| {
+            pair == [
+                "--tools",
+                "Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit",
+            ]
+        }));
+        let settings = args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .unwrap();
+        let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+        assert_eq!(
+            settings["permissions"]["ask"],
+            serde_json::json!(WRITE_TOOLS)
+        );
     }
 
     #[test]
@@ -574,6 +790,7 @@ invalid line
             session: None,
             folder: dir.path().to_path_buf(),
             mode: "review".into(),
+            permission_mode: None,
             can_write: true,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
@@ -633,6 +850,7 @@ invalid line
             session: Some("11111111-1111-4111-8111-111111111111".into()),
             folder: dir.path().to_path_buf(),
             mode: "review".into(),
+            permission_mode: None,
             can_write: true,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
@@ -657,5 +875,15 @@ invalid line
             args[i + 1..],
             ["mcp__strix", "Bash(npx tsc:*)", "Bash(git commit:*)"]
         );
+        job.claude_rules.push("Edit(src/ui.txt)".into());
+        for mode in [RoomPermissionMode::Manual, RoomPermissionMode::AcceptEdits] {
+            job.permission_mode = Some(mode);
+            let args =
+                args_of(&build_command_in(&job, &eng, Some(dir.path()), test_mcp()).unwrap());
+            assert_eq!(
+                args.iter().any(|arg| arg == "Edit(src/ui.txt)"),
+                mode == RoomPermissionMode::AcceptEdits,
+            );
+        }
     }
 }

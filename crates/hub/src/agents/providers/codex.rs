@@ -1,13 +1,390 @@
 //! Codex CLI adapter. Credentials stay in the CLI's own auth store.
+use super::review_rpc::{Rpc, inside_project, mcp_server};
 use crate::agents::{AGY_TURN_TOKENS, AgentEngine, AgentJob, AuthStatus, SessionSize, command};
 use crate::hub::Hub;
-use anyhow::{Context, Result};
-use serde_json::Value;
+use crate::permissions::RoomPermissionMode;
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
+
+const PLAN_FEATURE_FLAGS: [&str; 6] = [
+    "--disable", "hooks", "--disable", "plugins", "--disable", "apps",
+];
+
+pub(super) fn review_command(
+    job: &AgentJob,
+    engine: &AgentEngine,
+) -> Result<tokio::process::Command> {
+    let program = engine
+        .codex
+        .clone()
+        .or_else(find_cli)
+        .context("Could not find the Codex CLI")?;
+    let (url, auth) = mcp_server(engine)?;
+    let token = auth
+        .strip_prefix("Bearer ")
+        .context("Missing Strix MCP token")?;
+    let mut cmd = command(&program);
+    cmd.args(["-c", &format!(
+        "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\"}}",
+        serde_json::to_string(&url)?,
+    )]).args(["app-server", "--listen", "stdio://"])
+        .env("STRIX_MCP_TOKEN", token).current_dir(&job.folder);
+    Ok(cmd)
+}
+
+/// Read configuration without admitting a thread or starting any model work.
+pub(in crate::agents) async fn verify_plan_profile(
+    job: &AgentJob,
+    engine: &AgentEngine,
+) -> Result<()> {
+    let mut command = review_command(job, engine)?;
+    command.args(PLAN_FEATURE_FLAGS);
+    let mut child = command.stderr(std::process::Stdio::null()).spawn()?;
+    let mut rpc = Rpc::new(&mut child)?;
+    rpc.request(
+        "initialize",
+        json!({
+            "clientInfo": {"name":"strix","title":"Strix","version":env!("CARGO_PKG_VERSION")}
+        }),
+    )
+    .await?;
+    rpc.notify("initialized").await?;
+    let requirements = rpc.request("configRequirements/read", json!({})).await?;
+    let config = rpc
+        .request("config/read", json!({"cwd":job.folder}))
+        .await?;
+    validate_plan_profile(&requirements, &config)
+}
+
+fn validate_plan_profile(requirements: &Value, response: &Value) -> Result<()> {
+    ensure!(
+        requirements.get("requirements").is_some_and(Value::is_null),
+        "Codex Plan is unavailable with managed requirements"
+    );
+    let servers = response["config"]["mcp_servers"]
+        .as_object()
+        .context("Could not verify the Codex Plan MCP servers")?;
+    ensure!(
+        servers.get("strix").is_some_and(Value::is_object),
+        "Could not verify the Strix MCP server in the Codex Plan configuration"
+    );
+    ensure!(
+        servers
+            .iter()
+            .all(|(name, server)| name == "strix" || server["enabled"] == false),
+        "Codex Plan requires external MCP servers to be disabled"
+    );
+    Ok(())
+}
+
+struct ReviewThread {
+    id: String,
+    approval: &'static str,
+    writable: bool,
+}
+
+async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThread> {
+    rpc.request(
+        "initialize",
+        json!({"clientInfo":{"name":"strix","title":"Strix","version":env!("CARGO_PKG_VERSION")}}),
+    )
+    .await?;
+    rpc.notify("initialized").await?;
+    let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
+    let approval = if manual { "untrusted" } else { "on-request" };
+    let writable = job.can_write && !manual;
+    let mut params = json!({
+        "cwd": job.folder,
+        "approvalPolicy": approval,
+        "approvalsReviewer": "user",
+        "sandbox": if writable { "workspace-write" } else { "read-only" },
+    });
+    if let Some(model) = &job.model {
+        params["model"] = json!(model);
+    }
+    let method = if let Some(session) = &job.session {
+        params["threadId"] = json!(session);
+        params["excludeTurns"] = json!(true);
+        "thread/resume"
+    } else {
+        "thread/start"
+    };
+    let started = rpc.request(method, params).await?;
+    validate_review_policy(&started, approval, writable)?;
+    let id = started["thread"]["id"]
+        .as_str()
+        .context("Codex did not return a thread ID")?
+        .to_owned();
+    Ok(ReviewThread {
+        id,
+        approval,
+        writable,
+    })
+}
+
+fn validate_review_policy(started: &Value, approval: &str, writable: bool) -> Result<()> {
+    let sandbox_type = if writable {
+        "workspaceWrite"
+    } else {
+        "readOnly"
+    };
+    if started["approvalPolicy"] != approval
+        || started["approvalsReviewer"]
+            .as_str()
+            .is_some_and(|reviewer| reviewer != "user")
+        || started["sandbox"]["type"] != sandbox_type
+    {
+        bail!("Codex cannot enforce this room's approval policy. Choose another permission mode.");
+    }
+    Ok(())
+}
+
+struct Delivery {
+    request: Value,
+    item: Value,
+    card: i64,
+    resolved: bool,
+}
+
+pub(super) async fn review_turn(
+    hub: &Hub,
+    job: &AgentJob,
+    rpc: &mut Rpc,
+) -> Result<Option<String>> {
+    let ReviewThread {
+        id,
+        approval,
+        writable,
+    } = open_review_thread(job, rpc).await?;
+    let thread = id.as_str();
+    let mut turn = json!({
+        "threadId":thread,
+        "input":[{"type":"text","text":crate::agents::prompt(job),"textElements":[]}],
+        "approvalPolicy":approval,
+        "approvalsReviewer":"user",
+        "sandboxPolicy": if writable {
+            json!({"type":"workspaceWrite","writableRoots":[job.folder],"networkAccess":false})
+        } else {
+            json!({"type":"readOnly","networkAccess":false})
+        },
+    });
+    if let Some(effort) = &job.effort {
+        turn["effort"] = json!(effort);
+    }
+    let request = rpc.send("turn/start", turn).await?;
+    let mut turn_id = None;
+    let mut deliveries = Vec::<Delivery>::new();
+    let mut declined = false;
+    let mut changes = std::collections::HashMap::new();
+    let mut reply = None;
+    loop {
+        let message = rpc.recv().await?;
+        let method = message["method"].as_str().unwrap_or_default();
+        let params = &message["params"];
+        if let Some(id) = message.get("id") {
+            if method.is_empty() {
+                if id.as_u64() == Some(request) {
+                    let response = Rpc::result(message, "turn/start")?;
+                    if let Some(id) = response["turn"]["id"].as_str() {
+                        turn_id = Some(id.to_owned());
+                    }
+                    hub.set_agent_session(job.member_id, thread)?;
+                }
+                continue;
+            }
+            let matching = params["threadId"] == thread
+                && turn_id
+                    .as_deref()
+                    .is_some_and(|turn| params["turnId"] == turn);
+            let summary = matching
+                .then(|| codex_approval(method, params, &changes, job))
+                .flatten();
+            if matches!(
+                method,
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+            ) {
+                let decision = match summary {
+                    Some((tool, summary, reason)) => {
+                        hub.provider_approval_id(
+                            job.member_id,
+                            tool,
+                            &summary,
+                            reason.as_deref(),
+                        )
+                        .await
+                    }
+                    None => Ok(None),
+                };
+                let card = decision.as_ref().ok().copied().flatten();
+                declined |= matching && card.is_none();
+                let sent = rpc.reply(
+                    id,
+                    json!({"decision": if card.is_some() { "accept" } else { "decline" }}),
+                ).await;
+                if let Some(card) = card {
+                    if sent.is_err() {
+                        hub.finish_delivery(card, "failed")?;
+                    } else {
+                        deliveries.push(Delivery {
+                            request: id.clone(),
+                            item: params["itemId"].clone(),
+                            card,
+                            resolved: false,
+                        });
+                    }
+                }
+                sent?;
+                decision?;
+            } else {
+                rpc.reject(id).await?;
+            }
+            continue;
+        }
+        if params["threadId"] != thread {
+            continue;
+        }
+        if method == "serverRequest/resolved" {
+            for delivery in &mut deliveries {
+                if delivery.request == params["requestId"] {
+                    delivery.resolved = true;
+                }
+            }
+        }
+        // Resolution alone can also mean the server cleared an interrupted request.
+        if method == "item/completed"
+            && turn_id.as_deref().is_some_and(|id| params["turnId"] == id)
+            && matches!(
+                params["item"]["status"].as_str(),
+                Some("completed" | "failed")
+            )
+        {
+            for delivery in &deliveries {
+                if delivery.resolved && delivery.item == params["item"]["id"] {
+                    hub.finish_delivery(delivery.card, "delivered")?;
+                }
+            }
+        }
+        if matches!(method, "item/started" | "item/completed") {
+            hub.note_agent_output(job.member_id, &serde_json::to_vec(&message)?);
+        }
+        let item = &params["item"];
+        match method {
+            "turn/started" => turn_id = params["turn"]["id"].as_str().map(str::to_owned),
+            "item/started" if item["type"] == "fileChange" => {
+                if let Some(id) = item["id"].as_str() {
+                    changes.insert(id.to_owned(), item["changes"].clone());
+                }
+            }
+            "item/completed" if item["type"] == "agentMessage" => {
+                reply = item["text"].as_str().map(str::to_owned)
+            }
+            "item/completed" if item["type"] == "fileChange" => {
+                if let Some(id) = item["id"].as_str() {
+                    changes.remove(id);
+                }
+            }
+            "turn/completed" => {
+                if params["turn"]["status"] != "completed" {
+                    bail!(
+                        "{}",
+                        params["turn"]["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Codex did not complete the turn")
+                    );
+                }
+                hub.set_agent_session(job.member_id, thread)?;
+                let opened = json!({"type":"thread.started","thread_id":thread});
+                let mut events = serde_json::to_vec(&opened)?;
+                events.extend_from_slice(b"\n{\"type\":\"turn.completed\"}\n");
+                if let Some(size) = session_size(hub, job, &events) {
+                    hub.note_session_size(job.member_id, size)?;
+                }
+                // A completed RPC turn can still describe a declined action in ordinary prose.
+                if declined && hub.active_turns.lock().expect("active_turns")
+                    .get(&job.member_id).is_some_and(|turn| turn.task_id.is_some())
+                {
+                    let mut blocked = String::from("BLOCKED: Codex action declined.");
+                    if let Some(detail) = reply.as_deref().filter(|text| !text.trim().is_empty()) {
+                        blocked.push(' ');
+                        blocked.push_str(detail);
+                    }
+                    return Ok(Some(blocked));
+                }
+                return Ok(reply);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn codex_approval(
+    method: &str,
+    params: &Value,
+    changes: &std::collections::HashMap<String, Value>,
+    job: &AgentJob,
+) -> Option<(&'static str, String, Option<String>)> {
+    if !job.can_write {
+        return None;
+    }
+    let reason = params["reason"].as_str();
+    match method {
+        "item/commandExecution/requestApproval" => {
+            if !params["networkApprovalContext"].is_null() {
+                return None;
+            }
+            let cwd = params["cwd"].as_str()?;
+            let command = params["command"].as_str()?;
+            if !inside_project(&job.folder, cwd) {
+                return None;
+            }
+            let root = job.folder.canonicalize().ok()?;
+            let directory = job.folder.join(cwd).canonicalize().ok()?;
+            let relative = directory.strip_prefix(root).ok()?.to_str()?;
+            let relative = if relative.is_empty() { "." } else { relative };
+            let mut context = format!("Working directory: {relative}");
+            if let Some(reason) = reason {
+                context.push('\n');
+                context.push_str(reason);
+            }
+            Some(("Bash", command.to_owned(), Some(context)))
+        }
+        "item/fileChange/requestApproval" => {
+            let changes = changes.get(params["itemId"].as_str()?)?.as_array()?;
+            let summaries = changes
+                .iter()
+                .map(|change| {
+                    let path = change["path"].as_str()?;
+                    if !inside_project(&job.folder, path) {
+                        return None;
+                    }
+                    let destination = change["kind"]["move_path"]
+                        .as_str()
+                        .or_else(|| change["kind"]["movePath"].as_str());
+                    let label = match (change["kind"]["type"].as_str()?, destination) {
+                        ("add", None) => format!("Add {path}"),
+                        ("delete", None) => format!("Delete {path}"),
+                        ("update", None) => format!("Update {path}"),
+                        ("update", Some(to)) if inside_project(&job.folder, to) => {
+                            format!("Move {path} → {to}")
+                        }
+                        _ => return None,
+                    };
+                    Some(format!("{label}\n{}", change["diff"].as_str()?))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            if summaries.is_empty() {
+                return None;
+            }
+            Some(("Edit", summaries.join("\n\n"), reason.map(str::to_owned)))
+        }
+        _ => None,
+    }
+}
 
 pub(crate) fn find_cli() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("STRIX_CODEX_CMD") {
@@ -77,19 +454,38 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         .context("Missing Strix MCP token")?;
     let mut cmd = command(&prog);
     cmd.arg("exec");
+    let plan = job.permission_mode == Some(RoomPermissionMode::Plan);
+    if plan {
+        cmd.arg("--ignore-rules").args(PLAN_FEATURE_FLAGS);
+    }
+    if job.permission_mode.is_some() {
+        // Pass the sandbox before resume so it replaces the saved session policy.
+        let workspace_write = job.can_write && !plan;
+        cmd.args([
+            "--sandbox",
+            if workspace_write {
+                "workspace-write"
+            } else {
+                "read-only"
+            },
+        ]);
+    }
     if let Some(session) = &job.session {
         cmd.args(["resume", session]);
     }
     cmd.args(["--json", "--skip-git-repo-check"])
-        .args(["-c", "approval_policy=\"never\""])
-        .args([
+        .args(["-c", "approval_policy=\"never\""]);
+    if job.permission_mode.is_none() {
+        cmd.args([
             "-c",
             if job.can_write {
                 "sandbox_mode=\"workspace-write\""
             } else {
                 "sandbox_mode=\"read-only\""
             },
-        ])
+        ]);
+    }
+    cmd
         // Override the whole Strix entry so a stale user entry cannot change its transport.
         // Tool Strix must self-check: with `approval_policy="never"`, the requested tool will be rejected.
         .arg("-c")
@@ -276,6 +672,53 @@ fn rollout_context_tokens(path: &Path) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_requires_unmanaged_configuration_and_only_strix_mcp() {
+        let local = json!({"requirements":null});
+        let config = json!({"config":{"mcp_servers":{
+            "strix":{"enabled":true},
+            "disabled":{"enabled":false}
+        }}});
+        assert!(validate_plan_profile(&local, &config).is_ok());
+        assert!(
+            validate_plan_profile(
+                &json!({"requirements":{"featureRequirements":{"hooks":true}}}),
+                &config
+            )
+            .is_err()
+        );
+        assert!(validate_plan_profile(&json!({}), &config).is_err());
+        assert!(validate_plan_profile(&local, &json!({"config": {}})).is_err());
+        assert!(
+            validate_plan_profile(&local, &json!({"config": {"mcp_servers": {}}})).is_err()
+        );
+        assert!(
+            validate_plan_profile(
+                &local,
+                &json!({"config":{"mcp_servers":{
+                    "strix":{"enabled":true},
+                    "workspace-tools":{"command":"helper"}
+                }}})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn review_thread_rejects_a_policy_mismatch() {
+        let manual = json!({
+            "approvalPolicy":"untrusted",
+            "approvalsReviewer":"user",
+            "sandbox":{"type":"readOnly"},
+        });
+        assert!(validate_review_policy(&manual, "untrusted", false).is_ok());
+        assert!(validate_review_policy(&manual, "on-request", false).is_err());
+        assert!(validate_review_policy(&manual, "untrusted", true).is_err());
+        let mut delegated = manual;
+        delegated["approvalsReviewer"] = json!("auto_review");
+        assert!(validate_review_policy(&delegated, "untrusted", false).is_err());
+    }
     use crate::{
         agents::Provider,
         hub::{Hub, NewRoomProvider},
@@ -291,6 +734,12 @@ mod tests {
         let room = hub
             .create_room("", "Codex", Some(dir.to_str().unwrap()), "review")
             .unwrap();
+        hub.conn()
+            .execute(
+                "UPDATE rooms SET permission_mode = NULL WHERE id = ?1",
+                [room.id],
+            )
+            .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Codex, "Coder", None, Some("high"))
             .unwrap();
@@ -305,6 +754,37 @@ mod tests {
             timeout: Duration::from_secs(20),
         };
         (hub, job, eng)
+    }
+
+    #[test]
+    fn approval_cards_identify_operations_and_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_hub, job, _) = fixture(dir.path());
+        std::fs::create_dir(dir.path().join("client")).unwrap();
+        let changes = std::collections::HashMap::from([(
+            "edit".to_owned(),
+            json!([
+                {"path":"a","kind":{"type":"add"},"diff":"new"},
+                {"path":"b","kind":{"type":"delete"},"diff":"old"},
+                {"path":"c","kind":{"type":"update","move_path":null},"diff":"patch"},
+                {"path":"d","kind":{"type":"update","move_path":"e"},"diff":""}
+            ]),
+        )]);
+        let (_, summary, _) = codex_approval(
+            "item/fileChange/requestApproval",
+            &json!({"itemId":"edit"}),
+            &changes,
+            &job,
+        ).unwrap();
+        assert_eq!(summary, "Add a\nnew\n\nDelete b\nold\n\nUpdate c\npatch\n\nMove d → e\n");
+        let (_, command, reason) = codex_approval(
+            "item/commandExecution/requestApproval",
+            &json!({"cwd":"client","command":"npm test","reason":"Check UI"}),
+            &changes,
+            &job,
+        ).unwrap();
+        assert_eq!(command, "npm test");
+        assert_eq!(reason.as_deref(), Some("Working directory: client\nCheck UI"));
     }
 
     #[test]
@@ -349,6 +829,27 @@ mod tests {
         }
         assert!(
             crate::agents::normalize_provider_opts(Provider::Codex, None, Some("max")).is_err()
+        );
+        job.permission_mode = Some(crate::permissions::RoomPermissionMode::Plan);
+        job.can_write = true;
+        let cmd = build_command(&job, &eng).unwrap();
+        let args: Vec<_> = cmd.as_std().get_args().collect();
+        assert_eq!(
+            &args[..12],
+            [
+                "exec",
+                "--ignore-rules",
+                "--disable",
+                "hooks",
+                "--disable",
+                "plugins",
+                "--disable",
+                "apps",
+                "--sandbox",
+                "read-only",
+                "resume",
+                "thread-123",
+            ]
         );
     }
 

@@ -8,6 +8,7 @@ import { useHubQuery } from "../../stores/hubQueries";
 import AgentActivity from "./AgentActivity";
 import AgentMessage from "./AgentMessage";
 import TaskBlock from "./TaskBlock";
+import PermissionModeMenu, { type PermissionModeMenuProps } from "./PermissionModeMenu";
 import { useRoomMessages } from "./useRoomMessages";
 import { clearSentDraft, loadDraft, saveDraft } from "./chatDrafts";
 import { buildChatTimeline, PERM_VERB } from "./chatTimeline";
@@ -227,9 +228,9 @@ function PermissionCard(props: {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   // The dangerous command with Antigravity was never entered into the configuration file: only Deny.
-  const denyOnly = p.dangerous && agy;
+  const denyOnly = p.dangerous && (agy || p.provider_approval);
   // There are no rules, but Claude is waiting in line for the Hub to run this time.
-  const onceNoRule = noRule && p.in_turn && !agy && !p.dangerous;
+  const onceNoRule = noRule && p.in_turn && (!agy || p.provider_approval) && !p.dangerous;
   const chosen = rules.filter((r) => r.on && r.rule.trim()).map((r) => r.rule.trim());
   const many = rules.length > 1;
 
@@ -254,7 +255,11 @@ function PermissionCard(props: {
       {p.reason && <p className="perm-reason">{p.reason}</p>}
       {denyOnly || noRule ? (
         <p className="small muted" style={{ margin: 0 }}>
-          {onceNoRule
+          {p.provider_approval && p.dangerous
+            ? "Strix blocks approval of risky provider actions. Deny this request and ask for a safer approach."
+            : p.provider_approval
+            ? "Approval applies to this action during the current turn."
+            : onceNoRule
             ? "This command can't be saved as a rule (multi-line or comma), but you can allow this one run."
             : <>
                 {noRule && !denyOnly && "This command can't be matched by a rule safely (multi-line or comma). "}
@@ -339,6 +344,13 @@ function matchMention(value: string, pos: number): { start: number; end: number;
   return { start, end: clamped, query: m[1] };
 }
 
+const DELIVERY_LABEL = {
+  sending: "Sending approval to Codex",
+  failed: "Could not send approval to Codex",
+  unconfirmed: "Delivery to Codex unconfirmed",
+  delivered: "Approval delivered to Codex",
+};
+
 const EMPTY_PLANS: readonly PlanView[] = [];
 
 export type ChatEvent =
@@ -357,6 +369,7 @@ export default function Chat(props: {
   compact?: boolean;
   hasFolder?: boolean;
   isLabels?: boolean;
+  permissionMode?: PermissionModeMenuProps & { isSaving: () => boolean };
   onChatEvent: (event: ChatEvent) => void;
   onOpenFile: (f: Attachment) => void;
   /** Click the chip file in the agent's message: view the contents of the file on the machine. */
@@ -606,7 +619,7 @@ export default function Chat(props: {
 
   async function send() {
     const t = text.trim();
-    if ((!t && readyFiles.length === 0) || sending || hasUploading) return;
+    if ((!t && readyFiles.length === 0) || sending || hasUploading || props.permissionMode?.isSaving()) return;
     setSending(true);
     setError(null);
     const room = code;
@@ -796,6 +809,7 @@ export default function Chat(props: {
               const rules = rulesText(it.p);
               return (
                 <div key={it.key} className="event" title={rules ? `${it.p.command}\n\nRules: ${rules}` : it.p.command}>
+                  {it.p.delivery && <span>{DELIVERY_LABEL[it.p.delivery]} · </span>}
                   {PERM_VERB[it.p.status]} {it.p.from}: <span className="mono">{shortCommand(it.p.command)}</span>
                 </div>
               );
@@ -977,9 +991,13 @@ export default function Chat(props: {
                 void send();
               }
             }} />
+          {props.permissionMode && <PermissionModeMenu {...props.permissionMode} />}
           <button className="pri icon-btn" style={{ padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-            aria-label="Send" disabled={sending || hasUploading || (!text.trim() && readyFiles.length === 0)}>{Icon.send()}</button>
+            aria-label="Send" disabled={sending || hasUploading || props.permissionMode?.saving || (!text.trim() && readyFiles.length === 0)}>{Icon.send()}</button>
         </form>
+        {props.permissionMode?.error
+          ? <div className="composer-hint err" role="alert">{props.permissionMode.error}</div>
+          : props.permissionMode?.working && <div className="composer-hint">Permission mode changes apply to the next turn.</div>}
         {props.isLabels && master && !props.compact && (
           <div className="composer-hint">
             Without @, your message goes to {master.label} (Master).
