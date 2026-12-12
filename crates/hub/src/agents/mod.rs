@@ -446,7 +446,10 @@ pub async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe {
             None => None,
         },
         Provider::Antigravity => agy_auth,
-        Provider::Codex => auth_status(p, &prog).await,
+        Provider::Codex => {
+            models.extend(codex::cached_models().await);
+            auth_status(p, &prog).await
+        }
     };
     let info = CliInfo {
         provider: p,

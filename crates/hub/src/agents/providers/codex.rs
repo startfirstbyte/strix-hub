@@ -390,11 +390,21 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("STRIX_CODEX_CMD") {
         return Some(p.into());
     }
-    let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
+    let paths: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
-    if let Some(p) = dirs::data_local_dir() {
-        paths.push(p.join("Programs/OpenAI/Codex/bin"));
+    find_installed_cli(dirs::data_local_dir(), paths)
+}
+
+fn find_installed_cli(local_data: Option<PathBuf>, mut paths: Vec<PathBuf>) -> Option<PathBuf> {
+    if let Some(root) = local_data {
+        let desktop = root.join("Programs/OpenAI/Codex/bin");
+        if cfg!(windows) {
+            // An older npm shim can precede Codex Desktop on PATH.
+            paths.insert(0, desktop);
+        } else {
+            paths.push(desktop);
+        }
     }
     if let Some(p) = dirs::data_dir() {
         paths.push(p.join("npm"));
@@ -475,6 +485,9 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     }
     cmd.args(["--json", "--skip-git-repo-check"])
         .args(["-c", "approval_policy=\"never\""]);
+    if job.permission_mode == Some(RoomPermissionMode::Auto) && job.can_write {
+        cmd.args(["-c", "sandbox_workspace_write.network_access=true"]);
+    }
     if job.permission_mode.is_none() {
         cmd.args([
             "-c",
@@ -614,11 +627,44 @@ fn session_size_in(
     }
 }
 
-fn sessions_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("CODEX_HOME")
+fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
-        .or_else(|| Some(dirs::home_dir()?.join(".codex")))?;
-    Some(home.join("sessions"))
+        .or_else(|| Some(dirs::home_dir()?.join(".codex")))
+}
+
+fn sessions_dir() -> Option<PathBuf> {
+    Some(codex_home()?.join("sessions"))
+}
+
+pub(in crate::agents) async fn cached_models() -> Vec<String> {
+    let Some(home) = codex_home() else {
+        return Vec::new();
+    };
+    let Ok(bytes) = tokio::fs::read(home.join("models_cache.json")).await else {
+        return Vec::new();
+    };
+    visible_models(&bytes)
+}
+
+fn visible_models(bytes: &[u8]) -> Vec<String> {
+    let Ok(cache) = serde_json::from_slice::<Value>(bytes) else {
+        return Vec::new();
+    };
+    let mut models = Vec::new();
+    if let Some(entries) = cache["models"].as_array() {
+        for entry in entries {
+            if entry["visibility"] == "list"
+                && let Some(slug) = entry["slug"].as_str().map(str::trim)
+                && !slug.is_empty()
+                && slug != "default"
+                && !models.iter().any(|model| model == slug)
+            {
+                models.push(slug.to_owned());
+            }
+        }
+    }
+    models
 }
 
 /// The session file is at `sessions/<year>/<month>/<day>/rollout-<time>-<thread_id>.jsonl`.
@@ -671,6 +717,37 @@ fn rollout_context_tokens(path: &Path) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn windows_prefers_codex_desktop_and_falls_back_to_npm() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = dir.path().join("Programs/OpenAI/Codex/bin/codex.exe");
+        let npm = dir.path().join("npm/codex.cmd");
+        let resolve = || {
+            super::find_installed_cli(
+                Some(dir.path().to_owned()),
+                vec![npm.parent().unwrap().to_owned()],
+            )
+        };
+        std::fs::create_dir_all(npm.parent().unwrap()).unwrap();
+        std::fs::write(&npm, b"").unwrap();
+        assert_eq!(resolve().as_ref(), Some(&npm));
+        std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+        std::fs::write(&desktop, b"").unwrap();
+        assert_eq!(resolve(), Some(desktop));
+    }
+
+    #[test]
+    fn visible_models_preserves_cli_order_and_skips_hidden_or_invalid_entries() {
+        let cache = br#"{"models":[
+            {"slug":"b","visibility":"list"},{"slug":"hidden","visibility":"hide"},
+            {"slug":"a","visibility":"list"},{"slug":"b","visibility":"list"},
+            {"visibility":"list"},{"slug":"default","visibility":"list"}
+        ]}"#;
+        assert_eq!(super::visible_models(cache), ["b", "a"]);
+        assert!(super::visible_models(b"{").is_empty());
+    }
+
     use super::*;
 
     #[test]
@@ -851,6 +928,34 @@ mod tests {
                 "thread-123",
             ]
         );
+    }
+
+    #[test]
+    fn only_writable_auto_turns_enable_network_on_start_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_hub, mut job, eng) = fixture(dir.path());
+        for mode in [Some(RoomPermissionMode::Auto), Some(RoomPermissionMode::Plan), None] {
+            job.permission_mode = mode;
+            for writable in [false, true] {
+                job.can_write = writable;
+                for session in [None, Some("thread-123".to_owned())] {
+                    job.session = session;
+                    let cmd = build_command(&job, &eng).unwrap();
+                    let args: Vec<_> = cmd.as_std().get_args().collect();
+                    let network = writable && mode == Some(RoomPermissionMode::Auto);
+                    assert_eq!(
+                        args.windows(2).any(|pair| {
+                            pair == ["-c", "sandbox_workspace_write.network_access=true"]
+                        }),
+                        network
+                    );
+                    if mode.is_some() {
+                        let sandbox = if network { "workspace-write" } else { "read-only" };
+                        assert!(args.windows(2).any(|pair| pair == ["--sandbox", sandbox]));
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]
