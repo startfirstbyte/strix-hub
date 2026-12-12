@@ -362,6 +362,7 @@ mod tests {
             let mut client = Rpc::from_streams(write, read);
             let (read, write) = tokio::io::split(fixture);
             let mut fixture = Rpc::from_streams(write, read);
+            let reads = if method == "session/new" { 23 } else { 1 };
             let provider =
                 async {
                     let init = fixture.recv().await.unwrap();
@@ -385,7 +386,7 @@ mod tests {
                         .is_none()
                         .then(|| json!({"action":"answer","text":"done"}));
                     let read = json!({"action":"read","path":"context.txt"});
-                    for action in [read, change].into_iter().chain(answer) {
+                    for action in std::iter::repeat_n(read, reads).chain([change]).chain(answer) {
                         let request = fixture.recv().await.unwrap();
                         assert_eq!(request["method"], "session/prompt");
                         for session in ["unrelated", "worker"] {
@@ -431,10 +432,11 @@ mod tests {
             assert_eq!(project.path().join("note.txt").exists(), file_exists);
             assert!(!project.path().join("marker.txt").exists());
             let activity = hub.snapshot_activity(member).unwrap();
-            assert_eq!(activity.total_tools, 2);
-            assert_eq!(activity.recent[0].tool, "Read");
-            assert_eq!(activity.recent[0].detail, "context.txt");
-            assert_eq!(activity.recent[1].tool, tool);
+            assert_eq!(activity.total_tools as usize, reads + 1);
+            let recent = &activity.recent[activity.recent.len() - 2..];
+            assert_eq!(recent[0].tool, "Read");
+            assert_eq!(recent[0].detail, "context.txt");
+            assert_eq!(recent[1].tool, tool);
         }
     }
 
