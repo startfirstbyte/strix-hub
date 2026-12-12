@@ -410,7 +410,19 @@ impl Hub {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
             let woken = Self::change_room_permission_mode(&tx, code, mode)?;
+            let room = room_id(&tx, code)?;
+            let boundary: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM messages WHERE room_id = ?1",
+                [room],
+                |row| row.get(0),
+            )?;
             tx.commit()?;
+            // Keep the first boundary even if the room switches back before the next read.
+            for turn in self.active_turns.lock().expect("active_turns").values_mut() {
+                if turn.room_id == Some(room) && mode == RoomPermissionMode::Plan {
+                    turn.read_through.get_or_insert(boundary);
+                }
+            }
             woken
         };
         self.wake(&woken);
@@ -1252,19 +1264,21 @@ impl Hub {
     /// Take the unreadable messages immediately, with a change of context.
     pub fn read(&self, key: &str) -> Result<String> {
         let m = self.member(key)?;
-        let inbox_through = self
-            .active_turns
-            .lock()
-            .expect("active_turns")
-            .get(&m.id)
-            .filter(|turn| turn.permission_mode == Some(RoomPermissionMode::Plan))
-            .map(|turn| turn.inbox_mark);
         let conn = self.conn();
+        let inbox_through = self.read_through(m.id);
         let tx = conn.unchecked_transaction()?;
         let briefing = briefing(&tx, &m, inbox_through)?;
         briefing.acknowledge(&tx, m.id, None)?;
         tx.commit()?;
         Ok(briefing.text)
+    }
+
+    fn read_through(&self, member_id: i64) -> Option<i64> {
+        self.active_turns
+            .lock()
+            .expect("active_turns")
+            .get(&member_id)
+            .and_then(|turn| turn.read_through)
     }
 
     pub(crate) fn preview_isolated_briefing(&self, key: &str) -> Result<RoomBriefing> {
@@ -1405,6 +1419,7 @@ impl Hub {
         if find_member(&conn, key)?.is_none() {
             bail!("Invalid member_key or the member has left the room.");
         }
+        let through = through.min(self.read_through(m.id).unwrap_or(i64::MAX));
         let mut msgs = load_messages(&conn, m.room_id, after, through, None, limit)?;
         localize_attachments(&mut msgs, &work_folders(&conn, m.id)?);
         if message_id.is_some() {
@@ -2755,6 +2770,8 @@ pub(crate) struct TurnStart {
     pub(crate) inbox_mark: i64,
     /// Hub's latest messages ID: the messages agent sent himself in the turn after this landmark.
     message_mark: i64,
+    room_id: Option<i64>,
+    read_through: Option<i64>,
     /// The wake-up call is waiting, which is why it's opening.
     wakes: Vec<i64>,
     pub(crate) plan_mark: i64,
@@ -2839,6 +2856,9 @@ impl Hub {
             permission_mode,
             inbox_mark,
             message_mark,
+            room_id,
+            read_through: (permission_mode == Some(RoomPermissionMode::Plan))
+                .then_some(message_mark),
             wakes,
             plan_mark,
             woken_by_user,

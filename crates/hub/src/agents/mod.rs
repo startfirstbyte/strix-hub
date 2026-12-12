@@ -2086,6 +2086,7 @@ async fn acquire_agent_turn<'a>(
         tracing::warn!("{}: could not start a new session: {error}", job.label);
     }
     let turn = Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
+    hub.register_turn(&conn, member_id, &turn)?;
     guard.insert(
         member_id,
         (job.room_id, job.flow == "labels" && job.can_write),
@@ -2171,9 +2172,6 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                             return;
                         }
                     };
-                if let Err(e) = hub.begin_task_turn(id, &turn) {
-                    tracing::warn!("{}: {e}", job.label);
-                }
                 let rules_before = hub.max_rule_id().unwrap_or(i64::MAX);
                 hub.load_turn_rules(&mut job);
                 let cancelled = cancel.clone();
@@ -2327,6 +2325,46 @@ pub fn cleanup_once_agy_rules(hub: &Hub) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn running_execution_cannot_consume_plan_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let room = hub
+            .create_room("", "Boundary", dir.path().to_str(), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
+            .unwrap();
+        hub.post_user(&room.code, "Start").unwrap();
+        let sem = Semaphore::new(1);
+        let running = std::sync::Mutex::new(HashMap::new());
+        let (_, job, _) = acquire_agent_turn(&hub, &sem, &running, id, &CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap();
+        hub.post_user(&room.code, "Extra context").unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
+            .unwrap();
+        let plan = hub.post_user(&room.code, "Plan only").unwrap();
+        let read = hub.read(&job.key).unwrap();
+        assert!(read.contains("Extra context") && !read.contains("Plan only"));
+        assert!(hub.history(&job.key, Some(plan), None, None).is_err());
+        assert!(hub.has_wake(id).unwrap());
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
+            .unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
+            .unwrap();
+        assert!(
+            !hub.history(&job.key, None, Some(0), None)
+                .unwrap()
+                .contains("Plan only")
+        );
+        hub.begin_task_turn(id, &hub.turn_start(id).unwrap())
+            .unwrap();
+        assert!(hub.read(&job.key).unwrap().contains("Plan only"));
+        assert!(!hub.has_wake(id).unwrap());
+    }
 
     #[tokio::test]
     async fn queued_plan_chat_waits_for_an_execution_follow_up() {

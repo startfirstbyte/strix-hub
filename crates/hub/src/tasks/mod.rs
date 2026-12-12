@@ -1094,7 +1094,24 @@ impl Hub {
 
     /// Sign up to start an agent turn: save `TurnStart`, delete the `task_updated_in_turn` flag,
     /// And if it's not just a reading of the plan report, then take the opening to `running`.
+    #[cfg(test)]
     pub(crate) fn begin_task_turn(&self, member_id: i64, turn: &TurnStart) -> Result<()> {
+        self.register_turn(&self.conn(), member_id, turn)
+    }
+
+    pub(crate) fn register_turn(
+        &self,
+        conn: &Connection,
+        member_id: i64,
+        turn: &TurnStart,
+    ) -> Result<()> {
+        if let Some(task_id) = turn.task_id {
+            conn.execute(
+                "UPDATE tasks SET status = 'running', waiting_on = NULL
+                 WHERE id = ?1 AND member_id = ?2 AND status IN ('queued','running','failed')",
+                params![task_id, member_id],
+            )?;
+        }
         self.active_turns
             .lock()
             .expect("active_turns")
@@ -1103,13 +1120,6 @@ impl Hub {
             .lock()
             .expect("task_updated_in_turn")
             .remove(&member_id);
-        if let Some(task_id) = turn.task_id {
-            self.conn().execute(
-                "UPDATE tasks SET status = 'running', waiting_on = NULL
-                 WHERE id = ?1 AND member_id = ?2 AND status IN ('queued','running','failed')",
-                params![task_id, member_id],
-            )?;
-        }
         Ok(())
     }
 
