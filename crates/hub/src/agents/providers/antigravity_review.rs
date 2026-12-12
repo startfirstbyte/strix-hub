@@ -117,7 +117,7 @@ async fn apply_edit(hub: &Hub, job: &AgentJob, path: &str, content: Option<&str>
     if mode == RoomPermissionMode::Auto {
         ensure!(
             content.is_some() && !path.split(['/', '\\']).any(|part| part.starts_with('.')),
-            "Auto requires an ordinary project edit"
+            Declined("Auto requires an ordinary project edit")
         );
     }
     let target = project_file(&job.folder, path)?;
@@ -1121,6 +1121,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn review_regression_isolated_auto_delete_is_declined() {
+        let project = tempfile::tempdir().unwrap();
+        let file = project.path().join("note.txt");
+        fs::write(&file, "original").unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let room = hub
+            .create_room("", "Review", project.path().to_str(), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        hub.set_agent_session(id, "isolated:test").unwrap();
+        hub.begin_task_turn(id, &hub.turn_start(id).unwrap())
+            .unwrap();
+        let job = hub.agent_job(id).unwrap().unwrap();
+        let deletion = Request::Delete {
+            path: "note.txt".into(),
+        };
+        assert!(
+            handle_action(&hub, &job, deletion)
+                .await
+                .is_err_and(|e| e.is::<Declined>())
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "original");
+        assert!(hub.permission_requests(&room.code).unwrap().is_empty());
     }
 
     #[tokio::test]

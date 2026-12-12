@@ -1930,6 +1930,79 @@ mod tests {
         assert!(plan.woken_by_user && plan.task_id.is_none());
     }
 
+    #[test]
+    fn review_regression_final_manual_denial_blocks_dependents() {
+        let h = hub();
+        let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
+        h.set_room_permission_mode(&code, crate::permissions::RoomPermissionMode::Manual)
+            .unwrap();
+        h.create_tasks(
+            &key,
+            &[
+                spec(Some("code"), "Code", "Implement", None),
+                spec(None, "Design", "Review", Some(vec!["code"])),
+            ],
+        )
+        .unwrap();
+        h.dispatch_for_test(&code);
+        let turn = h.turn_start(master).unwrap();
+        h.begin_task_turn(master, &turn).unwrap();
+        h.read(&key).unwrap();
+        let denial = crate::permissions::Denial {
+            tool_name: "Write".into(),
+            input: serde_json::json!({"file_path":"ui.txt","content":"change"}),
+        };
+        assert!(h.add_turn_denials(master, &[denial], 0).unwrap().is_empty());
+        h.settle_task_turn(
+            master,
+            Instant::now(),
+            false,
+            &turn,
+            Some(("The file could not be changed.", None)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(task_status(&h, turn.task_id.unwrap()), "blocked");
+        assert_eq!(task_status(&h, 2), "todo");
+    }
+
+    #[test]
+    fn review_regression_plan_freezes_task_briefing() {
+        use crate::permissions::RoomPermissionMode;
+        let h = hub();
+        let (code, _, key, worker, worker_key) = setup_room_with_worker(&h, "codex");
+        let execution = h.turn_start(worker).unwrap();
+        h.begin_task_turn(worker, &execution).unwrap();
+        h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+            .unwrap();
+        h.create_tasks(&key, &[spec(None, "Design", "Late task", None)])
+            .unwrap();
+        h.dispatch_for_test(&code);
+        assert!(!h.read(&worker_key).unwrap().contains("Late task"));
+        let plan = h.turn_start(worker).unwrap();
+        h.begin_task_turn(worker, &plan).unwrap();
+        h.conn()
+            .execute("UPDATE tasks SET brief = 'Later revision'", [])
+            .unwrap();
+        let text = h.read(&worker_key).unwrap();
+        assert!(
+            text.contains("Late task") && !text.contains("Later revision"),
+            "{text}"
+        );
+        assert!(
+            !h.preview_isolated_briefing(&worker_key)
+                .unwrap()
+                .text
+                .contains("Later revision")
+        );
+        h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+            .unwrap();
+        h.post_user(&code, "Proceed").unwrap();
+        h.begin_task_turn(worker, &h.turn_start(worker).unwrap())
+            .unwrap();
+        assert!(h.read(&worker_key).unwrap().contains("Later revision"));
+    }
+
     #[tokio::test]
     async fn review_regression_manual_invalid_edits_keep_dependents_waiting() {
         for input in [

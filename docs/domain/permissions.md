@@ -32,7 +32,7 @@ The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New 
 
 Changing the room's permission mode retires unused one-time rules for that room. Saving the same mode preserves them. Permanent rules and decisions already delivered to a running turn remain in effect under their existing policies.
 
-Claude Manual edits, Codex App Server approvals, and isolated Antigravity approvals authorize one action in the active turn. Strix expires the card if the turn ends, the approval times out, or the provider disconnects before receiving a decision. Claude Manual edit cards show the target path and complete proposed tool input. Strix declines incomplete edits and rejects approval summaries over 20,000 bytes. Split large changes into smaller requests and retry. An Antigravity refusal blocks the assigned task and keeps dependent tasks waiting.
+Claude Manual edits, Codex App Server approvals, and isolated Antigravity approvals authorize one action in the active turn. Strix expires the card if the turn ends, the approval times out, or the provider disconnects before receiving a decision. Claude Manual edit cards show the target path and complete proposed tool input. Strix declines incomplete edits and rejects approval summaries over 20,000 bytes. Split large changes into smaller requests and retry. An Antigravity refusal, including a deletion in isolated Auto, blocks the assigned task and keeps dependent tasks waiting.
 
 Codex edit cards label each change as Add, Delete, Update, or Move. Command cards show the working directory relative to the project root (`.`). Room decision events summarize the first edit header and omit proposed file contents.
 
@@ -44,13 +44,13 @@ The Auto option lists fallback behavior for the room's managed providers. When n
 
 Antigravity requires Windows, PowerShell 7, and a dedicated AppContainer sign-in for Manual, Accept edits, and Plan. From the Strix desktop installation folder or the repository root, run `pwsh -NoProfile -File scripts/antigravity-worker.ps1 -Login`. From the extracted Windows CLI bundle, run `pwsh -NoProfile -File antigravity-worker.ps1 -Login`. Add `-Executable` with the path to the native `agy.exe` if it is outside PATH. Complete Google sign-in and reopen the room to refresh the available modes. The first isolated turn starts a separate conversation with a fresh room briefing. Later turns, including Auto, resume that conversation. The Hub handles file operations and PowerShell approval cards and records execution actions in task activity.
 
-When a room enters Plan, running execution turns can still read messages posted before the switch. Later messages stay queued for the next turn. `hub_read`, `hub_history`, and `hub_search` use the first boundary across repeated switches, including attachment name searches. Plan turns read through their admission snapshot.
+When a room enters Plan, running execution turns can still read messages posted before the switch. Later messages stay queued for the next turn. `hub_read`, `hub_history`, and `hub_search` use the first boundary across repeated switches, including attachment name searches. Plan turns read through their admission snapshot. The Hub freezes the task briefing at the same cutoff, including the assignment, dependency replies, notes, and attachment paths. Later changes appear on a subsequent turn.
 
 If an isolated Antigravity session loses its worker environment, restore the environment to resume the same session. To start a standard session, select Auto and use Restart. Resume retains the isolated session.
 
 Codex approval history records the user decision separately from delivery. A failed RPC write marks delivery failed. A disconnect or Hub restart before confirmation leaves delivery unconfirmed. Strix never retries that decision. A confirmed delivery can still lead to a failed command. If a Codex task turn includes a declined edit or command, Strix marks the final reply as blocked and preserves the provider’s explanation. Explicit task updates retain precedence.
 
-When a user denies a Claude Manual edit, the card expires, or Strix rejects an incomplete or oversized edit, an ordinary final reply leaves the assigned task blocked and its dependents waiting. An explicit task update still takes precedence.
+When Claude reports a Manual edit denial in its final result, a user denies a Claude Manual edit, the card expires, or Strix rejects an incomplete or oversized edit, an ordinary final reply leaves the assigned task blocked and its dependents waiting. An explicit task update still takes precedence.
 
 If a queued assignment is the only reason to start a turn, entering Plan defers it without launching the provider. A separate chat request can still start a Plan turn while the assignment waits.
 
