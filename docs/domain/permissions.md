@@ -32,6 +32,8 @@ The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New 
 
 Claude Manual edits, Codex App Server approvals, and isolated Antigravity approvals authorize one action in the active turn. Strix expires the card if the turn ends, the approval times out, or the provider disconnects before receiving a decision. Claude Manual edit cards show the target path and complete proposed tool input. Strix declines incomplete edits and rejects approval summaries over 20,000 bytes. Split large changes into smaller requests and retry. An Antigravity refusal blocks the assigned task and keeps dependent tasks waiting.
 
+Codex edit cards label each change as Add, Delete, Update, or Move. Command cards show the working directory relative to the project root (`.`). Room decision events summarize the first edit header and omit proposed file contents.
+
 Isolated Antigravity reads and writes UTF-8 text files up to 256 KiB without NUL bytes. A permitted write can create missing parent directories. In Manual mode, directories are created only after approval. In label rooms, an isolated Master can delegate tasks without the Code label. Assignees can report progress and the Master can cancel tasks. Plan blocks these task changes.
 
 Claude Code Plan requires a CLI with restricted mode and an unmanaged personal sign-in. Codex Plan checks App Server for managed requirements and enabled external MCP servers before launching. When the Hub cannot verify the provider's Plan policy, the turn ends with an explanation. [Claude Code hooks](https://code.claude.com/docs/en/hooks#disable-or-remove-hooks) · [Codex App Server](https://learn.chatgpt.com/docs/app-server#read-admin-requirements-configrequirementsread).
