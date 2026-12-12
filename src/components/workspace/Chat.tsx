@@ -360,7 +360,7 @@ export default function Chat(props: {
   compact?: boolean;
   hasFolder?: boolean;
   isLabels?: boolean;
-  permissionMode?: PermissionModeMenuProps;
+  permissionMode?: PermissionModeMenuProps & { isSaving: () => boolean };
   onChatEvent: (event: ChatEvent) => void;
   onOpenFile: (f: Attachment) => void;
   /** Click the chip file in the agent's message: view the contents of the file on the machine. */
@@ -610,7 +610,7 @@ export default function Chat(props: {
 
   async function send() {
     const t = text.trim();
-    if ((!t && readyFiles.length === 0) || sending || hasUploading || props.permissionMode?.saving) return;
+    if ((!t && readyFiles.length === 0) || sending || hasUploading || props.permissionMode?.isSaving()) return;
     setSending(true);
     setError(null);
     const room = code;

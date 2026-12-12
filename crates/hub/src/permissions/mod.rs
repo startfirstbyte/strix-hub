@@ -60,10 +60,8 @@ impl RoomPermissionMode {
 
     pub(crate) fn unsupported_reason(self, provider: Provider) -> Option<&'static str> {
         match (self, provider) {
-            (Self::Manual | Self::AcceptEdits, Provider::Antigravity)
-                if !crate::agents::antigravity_review_configured() =>
-            {
-                Some("Antigravity requires a signed-in Strix isolation profile on Windows with PowerShell 7.")
+            (Self::Manual | Self::AcceptEdits | Self::Plan, Provider::Antigravity) => {
+                crate::agents::antigravity_review_unavailable_reason()
             }
             _ => None,
         }
@@ -76,6 +74,12 @@ impl RoomPermissionMode {
             ),
             (Self::Auto, Provider::Claude) => Some(
                 "Claude Code uses Manual if Auto is unavailable for its account, model, or settings.",
+            ),
+            (Self::Plan, Provider::Claude) => Some(
+                "Claude Code Plan requires a CLI with restricted mode and an unmanaged personal sign-in.",
+            ),
+            (Self::Plan, Provider::Codex) => Some(
+                "Codex Plan requires read-only sandbox support and a configuration without managed requirements or enabled external MCP servers.",
             ),
             _ => None,
         }
@@ -107,7 +111,7 @@ pub(crate) fn validate_room_provider(
         |row| row.get(0),
     )?;
     if let Some(reason) = mode.and_then(|mode| mode.unsupported_reason(provider)) {
-        bail!("{reason} Choose Auto or Plan before adding this provider.");
+        bail!("{reason} Choose Auto to add this provider without isolation.");
     }
     Ok(())
 }
@@ -1356,6 +1360,8 @@ struct RequestRow {
     role: Option<String>,
     wake_after: Option<i64>,
     provider_approval: bool,
+    tool_name: String,
+    permission_mode: Option<RoomPermissionMode>,
 }
 
 fn decide_provider_action(
@@ -1387,6 +1393,11 @@ fn decide_provider_action(
     } else {
         if request.dangerous {
             bail!("Strix cannot approve this unsafe provider action");
+        }
+        if let WritePolicy::StrixOnly { reason } =
+            write_policy(conn, request.room_id, request.member_id)?
+        {
+            bail!("{reason}");
         }
         (
             "approved_once",
@@ -1604,6 +1615,20 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
     Ok(ids)
 }
 
+struct LiveApproval<'a> {
+    hub: &'a Hub,
+    id: i64,
+}
+
+impl Drop for LiveApproval<'_> {
+    fn drop(&mut self) {
+        self.hub.prompt_waits.claim(self.id);
+        if let Err(error) = self.hub.expire_provider_approval(self.id) {
+            tracing::warn!("Could not expire permission request #{}: {error}", self.id);
+        }
+    }
+}
+
 impl Hub {
     pub(crate) async fn ask_provider_approval(
         &self,
@@ -1612,16 +1637,35 @@ impl Hub {
         summary: &str,
         reason: Option<&str>,
     ) -> Result<bool> {
-        if summary.trim().is_empty() || summary.len() > MAX_INPUT_JSON_BYTES {
-            return Ok(false);
+        if summary.len() > MAX_INPUT_JSON_BYTES {
+            bail!(
+                "The {tool} approval exceeds Strix's {MAX_INPUT_JSON_BYTES}-byte review limit. Split the action into smaller requests and retry."
+            );
         }
-        let (id, mut receiver, _pause) = {
+        Ok(self
+            .ask_live_approval(member_id, tool, summary, reason, PERMISSION_PROMPT_WAIT)
+            .await?
+            == PromptOutcome::Allow)
+    }
+
+    async fn ask_live_approval(
+        &self,
+        member_id: i64,
+        tool: &str,
+        summary: &str,
+        reason: Option<&str>,
+        wait: std::time::Duration,
+    ) -> Result<PromptOutcome> {
+        if summary.trim().is_empty() || summary.len() > MAX_INPUT_JSON_BYTES {
+            return Ok(PromptOutcome::Deny("The action cannot be reviewed.".into()));
+        }
+        let (approval, mut receiver, _pause) = {
             let conn = self.conn();
             if !matches!(
                 self.active_permission_mode(member_id),
                 Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
             ) {
-                return Ok(false);
+                return Ok(PromptOutcome::Deny("The approval turn has ended.".into()));
             }
             let member = member_by_id(&conn, member_id)?;
             conn.execute(
@@ -1633,19 +1677,18 @@ impl Hub {
             )?;
             let id = conn.last_insert_rowid();
             (
-                id,
+                LiveApproval { hub: self, id },
                 self.prompt_waits.subscribe(id, member_id),
                 self.prompt_waits.pause_turn(member_id),
             )
         };
-        let received =
-            tokio::time::timeout(PERMISSION_PROMPT_WAIT, receiver.wait_for(Option::is_some))
-                .await
-                .map(|result| result.map(|answer| answer.clone()));
+        let received = tokio::time::timeout(wait, receiver.wait_for(Option::is_some))
+            .await
+            .map(|result| result.map(|answer| answer.clone()));
         let outcome = match received {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => None,
-            Err(_) => match self.prompt_waits.expire(id, receiver) {
+            Err(_) => match self.prompt_waits.expire(approval.id, receiver) {
                 Expiry::Claimed(mut receiver) => receiver
                     .wait_for(Option::is_some)
                     .await
@@ -1654,8 +1697,11 @@ impl Hub {
                 Expiry::Last | Expiry::Others => None,
             },
         };
-        self.expire_provider_approval(id)?;
-        Ok(outcome == Some(PromptOutcome::Allow))
+        Ok(outcome.unwrap_or_else(|| {
+            PromptOutcome::Deny(
+                "The approval expired. Request the action again if it is still needed.".into(),
+            )
+        }))
     }
 
     fn expire_provider_approval(&self, id: i64) -> Result<()> {
@@ -1683,6 +1729,7 @@ impl Hub {
     /// In this turn (decline immediately when Claude Code asks, or click after the question has expired)
     /// Claude Code still writes that it's blocked: don't reopen the card for it.
     pub fn add_turn_denials(&self, member_id: i64, denials: &[Denial], turn_started: i64) -> Result<Vec<i64>> {
+        let manual = self.active_permission_mode(member_id) == Some(RoomPermissionMode::Manual);
         let fresh: Vec<Denial> = {
             let conn = self.conn();
             let mut stmt = conn.prepare(
@@ -1693,6 +1740,9 @@ impl Hub {
             let mut out = vec![];
             for d in denials {
                 let tool = d.tool_name.trim();
+                if manual && is_edit_tool(tool) {
+                    continue;
+                }
                 let command: String = command_of(tool, &d.input).chars().take(MAX_COMMAND_CHARS).collect();
                 let decided: bool = stmt.query_row(params![member_id, tool, command, turn_started], |r| r.get(0))?;
                 if !decided {
@@ -1728,6 +1778,12 @@ impl Hub {
             bail!("Specify the command or path that requires permission in the command parameter");
         }
         let tool = normalize_tool(tool, provider_of(&m.app));
+        if m.app == "claude_code"
+            && is_edit_tool(&tool)
+            && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Manual)
+        {
+            bail!("In Manual mode, use the edit tool to request approval for the active edit.");
+        }
         let reason = reason.map(str::trim).filter(|r| !r.is_empty());
         let mut input = if is_edit_tool(&tool) {
             json!({"file_path": command})
@@ -1830,8 +1886,23 @@ impl Hub {
             }
         }
         let command = command_of(tool, input);
-        let manual_edit = mode == Some(RoomPermissionMode::Manual) && is_edit_tool(tool);
-        if !manual_edit && !is_dangerous(tool, &command) {
+        if mode == Some(RoomPermissionMode::Manual) && is_edit_tool(tool) {
+            let reason = input
+                .get("reason")
+                .or_else(|| input.get("description"))
+                .and_then(Value::as_str);
+            let outcome = self
+                .ask_live_approval(m.id, tool, &command, reason, wait)
+                .await?;
+            if outcome == PromptOutcome::Allow
+                && let WritePolicy::StrixOnly { reason } =
+                    write_policy(&self.conn(), m.room_id, m.id)?
+            {
+                return Ok(PromptOutcome::Deny(reason));
+            }
+            return Ok(outcome);
+        }
+        if !is_dangerous(tool, &command) {
             let allowed: Vec<String> = self
                 .conn()
                 .prepare(
@@ -2064,7 +2135,8 @@ impl Hub {
                 .query_row(
                     "SELECT pr.room_id, pr.member_id, pr.provider, pr.command, pr.rule, pr.dangerous, pr.status,
                             pr.created_at < unixepoch() - ?2, rm.project_id, m.role_id, ro.name, m.wake_after,
-                            json_extract(pr.input_json, '$.provider_approval') IS 1
+                            json_extract(pr.input_json, '$.provider_approval') IS 1,
+                            pr.tool_name, rm.permission_mode
                      FROM permission_requests pr JOIN rooms rm ON rm.id = pr.room_id
                      JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
                      WHERE pr.id = ?1",
@@ -2084,6 +2156,8 @@ impl Hub {
                             role: r.get(10)?,
                             wake_after: r.get(11)?,
                             provider_approval: r.get(12)?,
+                            tool_name: r.get(13)?,
+                            permission_mode: r.get(14)?,
                         })
                     },
                 )
@@ -2108,6 +2182,22 @@ impl Hub {
             // The waiters can only register when they keep the connection (we're keeping it), so
             // seeing as what's left can only disappear (slip end), no new ones entering.
             let waiting = self.prompt_waits.has_live_waiter(id);
+            if decision != "deny"
+                && !waiting
+                && !r.provider_approval
+                && r.provider == "claude_code"
+                && r.permission_mode == Some(RoomPermissionMode::Manual)
+                && is_edit_tool(&r.tool_name)
+            {
+                tx.execute(
+                    "UPDATE permission_requests SET status='expired', decided_at=unixepoch() WHERE id=?1",
+                    [id],
+                )?;
+                tx.commit()?;
+                bail!(
+                    "Claude Code Manual edit approvals require a fresh request from an active turn"
+                );
+            }
             if r.provider_approval {
                 answer = Some(decide_provider_action(
                     &tx, id, &r, decision, rule, note, waiting,
@@ -4055,6 +4145,76 @@ mod tests {
         assert_eq!(ask(&h, &key, "cargo fmt --check", 10).await.unwrap(), PromptOutcome::Allow);
         let n2 = h.conn().query_row("SELECT count(*) FROM permission_requests", [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(n, n2);
+    }
+
+    #[tokio::test]
+    async fn manual_edit_approval_expires_with_its_waiter() {
+        let (h, code, member, other) = setup();
+        let h = std::sync::Arc::new(h);
+        h.set_writer(&code, Some(member)).unwrap();
+        h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+            .unwrap();
+        h.begin_task_turn(member, &h.turn_start(member).unwrap())
+            .unwrap();
+        let key = key_of(&h, member);
+        let input = json!({"file_path": "C:/code/perm/ui.txt"});
+        let wakes = wake_count(&h, member);
+
+        let outcome = h
+            .ask_permission_in_turn(&key, "Edit", &input, std::time::Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, PromptOutcome::Deny(message) if message.contains("expired")));
+        let expired = h.permission_requests(&code).unwrap().pop().unwrap();
+        assert!(expired.provider_approval && expired.rule.is_empty());
+        assert_eq!(expired.status, "expired");
+        assert!(h.decide_permission(expired.id, "once", None, None).is_err());
+        assert!(
+            h.add_turn_denials(
+                member,
+                &[Denial {
+                    tool_name: "Edit".into(),
+                    input: input.clone(),
+                }],
+                0
+            )
+            .unwrap()
+            .is_empty()
+        );
+
+        for disconnect in [true, false] {
+            let request = {
+                let (h, key, input) = (h.clone(), key.clone(), input.clone());
+                tokio::spawn(async move {
+                    h.ask_permission_in_turn(
+                        &key,
+                        "Edit",
+                        &input,
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+                    .unwrap()
+                })
+            };
+            let id = pending_card(&h, member).await;
+            assert!(h.decide_permission(id, "always", None, None).is_err());
+            if disconnect {
+                request.abort();
+                assert!(request.await.unwrap_err().is_cancelled());
+                assert_eq!(status_of(&h, id), "expired");
+                assert!(h.decide_permission(id, "once", None, None).is_err());
+            } else {
+                h.set_writer(&code, Some(other)).unwrap();
+                assert!(h.decide_permission(id, "once", None, None).is_err());
+                assert_eq!(status_of(&h, id), "pending");
+                h.set_writer(&code, Some(member)).unwrap();
+                h.decide_permission(id, "once", None, None).unwrap();
+                assert_eq!(request.await.unwrap(), PromptOutcome::Allow);
+                assert_eq!(status_of(&h, id), "approved_once");
+            }
+        }
+        assert_eq!(wake_count(&h, member), wakes);
+        assert!(h.turn_rules(member).unwrap().is_empty());
     }
 
     #[tokio::test]

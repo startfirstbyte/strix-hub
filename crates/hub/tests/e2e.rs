@@ -397,12 +397,20 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         if available { "manual" } else { "auto" }
     );
     assert_eq!(
-        api(&base, "POST", &endpoint, json!({"permission_mode": "plan"})).await["permission_mode"],
-        "plan"
+        detail["permission_mode_limits"]["plan"][0]
+            .as_str()
+            .is_none(),
+        available
     );
+    let (status, body) =
+        api_response(&base, "POST", &endpoint, json!({"permission_mode": "plan"})).await;
+    assert_eq!(status, if available { 200 } else { 400 }, "{body}");
 
     let reopened = api(&base, "GET", &path, json!(null)).await;
-    assert_eq!(reopened["room"]["permission_mode"], "plan");
+    assert_eq!(
+        reopened["room"]["permission_mode"],
+        if available { "plan" } else { "auto" }
+    );
     assert_eq!(reopened["room"]["mode"], "review");
     let other_path = format!("/rooms/{}", other["code"].as_str().unwrap());
     assert_eq!(
@@ -450,12 +458,7 @@ async fn adding_a_provider_checks_the_saved_permission_mode_in_both_room_flows()
             let before = api(&base, "GET", &path, json!(null)).await["members"].clone();
             let (status, error) = api_response(&base, "POST", &add, agent("antigravity")).await;
             assert_eq!(status, 400, "{error}");
-            assert!(
-                error["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Choose Auto or Plan")
-            );
+            assert!(error["error"].as_str().unwrap().contains("Choose Auto"));
             assert_eq!(
                 api(&base, "GET", &path, json!(null)).await["members"],
                 before

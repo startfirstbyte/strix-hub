@@ -241,28 +241,18 @@ pub(crate) fn prepare_task_state(conn: &Connection) -> Result<()> {
              task_id INTEGER NOT NULL UNIQUE,
              member_id INTEGER NOT NULL
           );
-          CREATE TEMP TABLE IF NOT EXISTS active_plan_turns (member_id INTEGER PRIMARY KEY);
           CREATE TEMP VIEW IF NOT EXISTS deferred_assignments AS
               SELECT t.id AS task_id, i.member_id
               FROM inbox i
               JOIN messages msg ON msg.id = i.message_id
               JOIN tasks t ON t.id = msg.task_id AND t.member_id = i.member_id
               WHERE i.wake = {DEFERRED_ASSIGNMENT_WAKE}
-                AND i.delivered_at IS NULL AND t.status = 'queued';
-          CREATE TEMP VIEW IF NOT EXISTS plan_follow_up_members AS
-              SELECT member_id FROM deferred_assignments
-              UNION ALL
-              SELECT member_id FROM inbox WHERE wake = {DEFERRED_CHAT_WAKE} AND delivered_at IS NULL;",
+                 AND i.delivered_at IS NULL AND t.status = 'queued';",
     ))?;
     Ok(())
 }
 
 pub(crate) fn defer_plan_assignments(conn: &Connection, member_id: i64) -> Result<()> {
-    // New assignments consult this marker until the admitted turn is settled.
-    conn.execute(
-        "INSERT OR IGNORE INTO temp.active_plan_turns VALUES (?1)",
-        [member_id],
-    )?;
     conn.execute(
         "UPDATE inbox SET wake = ?2
          WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL
@@ -311,8 +301,11 @@ fn deliver_assignment(
     })?;
     let deferred = conn.execute(
         "UPDATE inbox SET wake = ?3 WHERE member_id = ?1 AND message_id = ?2 AND wake = 1
-         AND EXISTS (SELECT 1 FROM temp.active_plan_turns WHERE member_id = ?1)",
-        params![member_id, message_id, DEFERRED_ASSIGNMENT_WAKE],
+         AND EXISTS (
+             SELECT 1 FROM rooms WHERE id = ?4
+             AND (permission_mode = 'plan' OR plan_follow_up_required = 1)
+         )",
+        params![member_id, message_id, DEFERRED_ASSIGNMENT_WAKE, room_id],
     )?;
     Ok(if deferred == 0 { woken } else { Vec::new() })
 }
@@ -424,21 +417,24 @@ fn dispatch_ready_tasks_for(
     Ok(woken)
 }
 
-pub(crate) fn awaiting_plan_follow_up(conn: &Connection, member_id: i64) -> Result<bool> {
+pub(crate) fn awaiting_plan_follow_up(conn: &Connection, room_id: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM temp.plan_follow_up_members WHERE member_id = ?1)",
-        [member_id],
+        "SELECT plan_follow_up_required FROM rooms WHERE id = ?1",
+        [room_id],
         |row| row.get(0),
     )?)
 }
 
-pub(crate) fn defer_plan_chats(conn: &Connection, room_id: i64) -> Result<()> {
+pub(crate) fn defer_plan_work(conn: &Connection, room_id: i64) -> Result<()> {
     conn.execute(
-        "UPDATE inbox SET wake = ?2
-         WHERE wake = 1 AND delivered_at IS NULL
-           AND member_id IN (SELECT id FROM members WHERE room_id = ?1 AND launched_by_hub = 1)
-           AND message_id IN (SELECT id FROM messages WHERE room_id = ?1 AND kind = 'chat')",
-        params![room_id, DEFERRED_CHAT_WAKE],
+        "UPDATE inbox SET wake = CASE WHEN msg.kind = 'chat' THEN ?2 ELSE ?3 END
+         FROM messages msg LEFT JOIN tasks t ON t.id = msg.task_id
+         WHERE inbox.message_id = msg.id AND msg.room_id = ?1
+           AND inbox.wake = 1 AND inbox.delivered_at IS NULL
+           AND inbox.member_id IN (SELECT id FROM members WHERE room_id = ?1 AND launched_by_hub = 1)
+           AND (msg.kind = 'chat' OR
+                (msg.kind = 'event' AND t.member_id = inbox.member_id AND t.status = 'queued'))",
+        params![room_id, DEFERRED_CHAT_WAKE, DEFERRED_ASSIGNMENT_WAKE],
     )?;
     Ok(())
 }
@@ -456,12 +452,12 @@ pub(crate) fn resume_plan_chats(conn: &Connection, room_id: i64) -> Result<Vec<i
 }
 
 pub(crate) fn resume_plan_work(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
-    let mode: Option<crate::permissions::RoomPermissionMode> = conn.query_row(
-        "SELECT permission_mode FROM rooms WHERE id = ?1",
+    let released = conn.execute(
+        "UPDATE rooms SET plan_follow_up_required = 0
+         WHERE id = ?1 AND plan_follow_up_required = 1 AND permission_mode IS NOT 'plan'",
         [room_id],
-        |row| row.get(0),
     )?;
-    if mode == Some(crate::permissions::RoomPermissionMode::Plan) {
+    if released == 0 {
         return Ok(Vec::new());
     }
     let mut woken = resume_plan_chats(conn, room_id)?;
@@ -1205,10 +1201,6 @@ impl Hub {
         let mut woken = Vec::new();
         {
             let conn = self.conn();
-            conn.execute(
-                "DELETE FROM temp.active_plan_turns WHERE member_id = ?1",
-                [member_id],
-            )?;
             // Take the marker while holding `conn` (conn -> marker); take it even when leaving early below.
             let updated_task = self
                 .task_updated_in_turn
@@ -1848,6 +1840,10 @@ mod tests {
     }
 
     fn setup_room(h: &Hub) -> (String, i64, String, i64, String) {
+        setup_room_with_worker(h, "antigravity")
+    }
+
+    fn setup_room_with_worker(h: &Hub, provider: &str) -> (String, i64, String, i64, String) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_string_lossy().into_owned();
         // Keep the path existing in the DB: Temporary directory needed only to create space.
@@ -1863,7 +1859,7 @@ mod tests {
                         effort: None,
                     },
                     NewRoomProvider {
-                        provider: "antigravity".into(),
+                        provider: provider.into(),
                         master: false,
                         label_ids: vec![label_id(h, "Design"), label_id(h, "Design review")],
                         model: None,
@@ -1874,12 +1870,12 @@ mod tests {
             .unwrap();
         let ms = h.members(&room.code).unwrap();
         let claude = ms.iter().find(|m| m.label == "Claude").unwrap().id;
-        let agy = ms.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        let worker = ms.iter().find(|m| !m.master).unwrap().id;
         let ck = member_key(h, claude);
-        let ak = member_key(h, agy);
+        let wk = member_key(h, worker);
         h.read(&ck).unwrap();
-        h.read(&ak).unwrap();
-        (room.code, claude, ck, agy, ak)
+        h.read(&wk).unwrap();
+        (room.code, claude, ck, worker, wk)
     }
 
     fn spec(ref_id: Option<&str>, label: &str, title: &str, after: Option<Vec<&str>>) -> TaskSpec {
@@ -1897,7 +1893,7 @@ mod tests {
     fn plan_defers_an_assignment_until_the_next_execution_message() {
         use crate::permissions::RoomPermissionMode;
         let h = hub();
-        let (code, _, master_key, worker, worker_key) = setup_room(&h);
+        let (code, _, master_key, worker, worker_key) = setup_room_with_worker(&h, "codex");
         h.create_tasks(&master_key, &[spec(None, "Design", "Prepare UI", None)])
             .unwrap();
         h.dispatch_for_test(&code);
@@ -1968,11 +1964,51 @@ mod tests {
     }
 
     #[test]
+    fn assignment_waiting_for_a_plan_slot_survives_exit_and_restart() {
+        use crate::permissions::RoomPermissionMode;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hub.db");
+        let open = || Hub::new(crate::db::open(&db).unwrap(), "http://127.0.0.1:7777");
+        let h = open();
+        let (code, _, master_key, worker, _) = setup_room_with_worker(&h, "codex");
+        h.create_tasks(&master_key, &[spec(None, "Design", "Prepare UI", None)])
+            .unwrap();
+        h.dispatch_for_test(&code);
+        assert!(h.agents_with_work_after(0).unwrap().contains(&worker));
+        h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+            .unwrap();
+        // The worker has not reached turn admission yet.
+        h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+            .unwrap();
+        assert!(!h.agents_with_work_after(0).unwrap().contains(&worker));
+        drop(h);
+
+        for _ in 0..2 {
+            let h = open();
+            h.reset_interrupted_turns().unwrap();
+            assert!(!h.agents_with_work_after(0).unwrap().contains(&worker));
+        }
+        let h = open();
+        h.post_user(&code, "Implement the design").unwrap();
+        h.post_user(&code, "Keep the layout").unwrap();
+        assert!(h.agents_with_work_after(0).unwrap().contains(&worker));
+        assert!(h.turn_start(worker).unwrap().task_id.is_some());
+        let resumed: i64 = h.conn().query_row(
+            "SELECT count(*) FROM messages WHERE kind = 'event' AND body LIKE 'Resuming task %'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(resumed, 1);
+    }
+
+    #[test]
     fn a_retry_during_plan_waits_for_an_execution_follow_up() {
         use crate::permissions::RoomPermissionMode;
-        for follow_up_during_plan in [false, true] {
+        for (follow_up_during_plan, retry_after_follow_up) in
+            [(false, false), (true, false), (true, true)]
+        {
             let h = hub();
-            let (code, _, master_key, worker, worker_key) = setup_room(&h);
+            let (code, _, master_key, worker, worker_key) = setup_room_with_worker(&h, "codex");
             h.create_tasks(&master_key, &[spec(None, "Design", "Prepare UI", None)])
                 .unwrap();
             h.dispatch_for_test(&code);
@@ -1994,13 +2030,18 @@ mod tests {
                 .unwrap();
             let plan = h.turn_start(worker).unwrap();
             h.begin_task_turn(worker, &plan).unwrap();
-            h.task_action(task_id, "retry").unwrap();
-            assert!(!h.has_wake(worker).unwrap());
+            if !retry_after_follow_up {
+                h.task_action(task_id, "retry").unwrap();
+                assert!(!h.has_wake(worker).unwrap());
+            }
             h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
                 .unwrap();
 
             if follow_up_during_plan {
                 h.post_user(&code, "Implement the design").unwrap();
+                if retry_after_follow_up {
+                    h.task_action(task_id, "retry").unwrap();
+                }
                 assert!(h.has_wake(worker).unwrap());
             }
             h.read(&worker_key).unwrap();

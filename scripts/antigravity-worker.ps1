@@ -1,4 +1,4 @@
-param([switch]$Login, [switch]$PrepareApiTest)
+param([switch]$Login, [switch]$PrepareApiTest, [string]$Executable)
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Requires Windows and PowerShell 7.' }
 Add-Type -Path (Join-Path $PSScriptRoot 'AntigravityWorker.cs')
@@ -29,7 +29,12 @@ try {
         Write-Host 'Prepared the isolated Gemini API test profile.'
         return
     }
-    $exe = (Get-Command agy.exe -CommandType Application).Source
+    $exe = if ($Executable) {
+        (Get-Item -LiteralPath $Executable).FullName
+    } else {
+        (Get-Command agy.exe -CommandType Application).Source
+    }
+    if ([IO.Path]::GetExtension($exe) -ne '.exe') { throw 'Choose the native agy.exe executable.' }
     if ($Login) {
         $worker.Login($exe, $private)
         Write-Host 'Signed in to the isolated Strix profile.'

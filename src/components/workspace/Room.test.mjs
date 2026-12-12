@@ -5,10 +5,13 @@ import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createServer } from "vite";
 
-test("a failed permission-mode save preserves the draft and the confirmed mode", async (t) => {
+test("a pending permission-mode save blocks Send across room navigation and preserves the draft on failure", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   window.HTMLElement.prototype.scrollIntoView = () => {};
-  const storage = new Map([["strix.draft.demo", "Please keep this draft."]]);
+  const storage = new Map([
+    ["strix.draft.demo", "Please keep this draft."],
+    ["strix.draft.other", "A separate draft."],
+  ]);
   const globals = {
     window, document, IS_REACT_ACT_ENVIRONMENT: true,
     ResizeObserver: class { observe() {} disconnect() {} },
@@ -30,7 +33,7 @@ test("a failed permission-mode save preserves the draft and the confirmed mode",
   window.__TAURI_INTERNALS__ = {
     invoke(command, { method, path, body }) {
       assert.equal(command, "api");
-      if (path === "/rooms/demo") {
+      if (path === "/rooms/demo" || path === "/rooms/other") {
         return Promise.resolve({
           room: { name: "Demo", folder: null, flow: "roles", permission_mode: "auto" },
           members: [], handoffs: [], permission_mode_limits: {},
@@ -41,7 +44,7 @@ test("a failed permission-mode save preserves the draft and the confirmed mode",
         assert.deepEqual(body, { permission_mode: "manual" });
         return pendingSave.promise;
       }
-      if (path === "/rooms/demo/env") return Promise.resolve(null);
+      if (path.endsWith("/env")) return Promise.resolve(null);
       return Promise.resolve([]);
     },
   };
@@ -61,14 +64,20 @@ test("a failed permission-mode save preserves the draft and the confirmed mode",
 
   const menu = () => document.querySelector('[aria-haspopup="menu"]');
   const send = () => document.querySelector('[aria-label="Send"]');
+  const openRoom = (code) => act(async () => root.render(createElement(QueryClientProvider, { client },
+    createElement(Room, { code, key: code, onOpenRoles() {} }),
+  )));
   try {
-    await act(async () => root.render(createElement(QueryClientProvider, { client },
-      createElement(Room, { code: "demo", onOpenRoles() {} }),
-    )));
+    await openRoom("demo");
     await act(async () => menu().click());
     const manual = Array.from(document.querySelectorAll('[role="menuitemradio"]'))
       .find((item) => item.textContent.startsWith("Manual"));
     await act(async () => manual.click());
+    assert.ok(send().disabled);
+    await openRoom("other");
+    assert.equal(send().disabled, false);
+    await openRoom("demo");
+    assert.equal(storage.get("strix.draft.demo"), "Please keep this draft.");
     assert.ok(send().disabled);
     await act(async () => pendingSave.reject(new Error("Permission mode could not be saved")));
     assert.equal(menu().getAttribute("aria-label"), "Permission mode: Auto");

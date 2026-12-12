@@ -440,7 +440,13 @@ impl Hub {
             }
         }
         let changed = conn.execute(
-            "UPDATE rooms SET permission_mode = ?2 WHERE id = ?1 AND status = 'open'",
+            "UPDATE rooms SET permission_mode = ?2,
+                 plan_follow_up_required = CASE
+                     WHEN ?2 = 'plan' THEN 0
+                     WHEN permission_mode = 'plan' THEN 1
+                     ELSE plan_follow_up_required
+                 END
+             WHERE id = ?1 AND status = 'open'",
             params![id, mode.as_str()],
         )?;
         if changed == 0 {
@@ -450,7 +456,7 @@ impl Hub {
             return crate::tasks::resume_plan_chats(conn, id);
         }
         if previous == Some(RoomPermissionMode::Plan) {
-            crate::tasks::defer_plan_chats(conn, id)?;
+            crate::tasks::defer_plan_work(conn, id)?;
         }
         Ok(Vec::new())
     }
