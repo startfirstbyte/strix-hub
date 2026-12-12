@@ -211,6 +211,29 @@ enum Request {
     Answer { text: String },
 }
 
+fn parse_action(response: &str) -> Result<Request> {
+    let text = response.trim();
+    ensure!(!text.is_empty(), "Empty isolated response");
+    if text
+        .trim_start_matches('⚠')
+        .trim_start()
+        .starts_with("Individual quota reached")
+    {
+        anyhow::bail!("Antigravity quota reached. Check the signed-in profile with agy usage.");
+    }
+    let action = text
+        .strip_prefix("```json")
+        .and_then(|body| body.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(text);
+    if !action.starts_with('{') {
+        return Ok(Request::Answer {
+            text: text.to_owned(),
+        });
+    }
+    serde_json::from_str(action).context("Invalid isolated action")
+}
+
 async fn prompt(rpc: &mut Rpc, session: &str, text: &str) -> Result<Request> {
     let id = rpc
         .send(
@@ -251,7 +274,7 @@ async fn prompt(rpc: &mut Rpc, session: &str, text: &str) -> Result<Request> {
                 result["stopReason"] == "end_turn",
                 "Incomplete ACP response"
             );
-            return serde_json::from_str(response.trim()).context("Invalid isolated action");
+            return parse_action(&response);
         }
     }
 }
@@ -284,6 +307,17 @@ pub(super) async fn review_turn(
             .context("Missing ACP session")?
             .to_owned()
     };
+    for (config, value) in [("model", &job.model), ("thought_level", &job.effort)] {
+        if let Some(value) = value {
+            rpc.request(
+                "session/set_config_option",
+                json!({
+                    "sessionId":session,"configId":config,"value":value
+                }),
+            )
+            .await?;
+        }
+    }
     rpc.request(
         "session/set_mode",
         json!({"sessionId":session,"modeId":"default"}),
@@ -320,6 +354,9 @@ Room briefing:
             }
             Request::Command { script } => run_command(hub, job, &script).await?,
         };
+        text.push_str(
+            "\nReturn the next Strix JSON action or a JSON answer. Do not use native tools.",
+        );
     }
     anyhow::bail!("Isolated action limit reached")
 }
@@ -551,6 +588,23 @@ mod tests {
                 assert_eq!(fs::read_to_string(marker).unwrap(), "hello");
             }
         }
+    }
+
+    #[test]
+    fn quota_notices_fail_without_interpreting_prose_as_actions() {
+        assert!(parse_action("\u{26a0} Individual quota reached. Resets in 26h").is_err());
+        assert!(matches!(parse_action("done"), Ok(Request::Answer { .. })));
+        assert!(matches!(
+            parse_action("Example: {\"action\":\"delete\",\"path\":\"note.txt\"}"),
+            Ok(Request::Answer { .. })
+        ));
+        assert!(matches!(
+            parse_action(
+                "```json\n{\"action\":\"write\",\"path\":\"note.txt\",\"content\":\"quota reached\"}\n```"
+            ),
+            Ok(Request::Write { .. })
+        ));
+        assert!(parse_action("{\"action\":\"write\"}").is_err());
     }
 
     #[test]

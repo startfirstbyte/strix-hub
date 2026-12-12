@@ -2085,7 +2085,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 let result = run_agent_turn(&hub, &eng, &job, cancel).await;
                 // The process is over: no one gets the right answer in the middle of the turn.
                 hub.drop_prompt_waits(id);
-                if job.provider == Provider::Codex
+                if matches!(job.provider, Provider::Codex | Provider::Antigravity)
                     && matches!(
                         job.permission_mode,
                         Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
