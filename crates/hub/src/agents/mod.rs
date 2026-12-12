@@ -1482,7 +1482,7 @@ For this turn:
             role = job.role,
             code = job.room_code,
             key = job.key,
-            permission = permission_hint(job.provider),
+            permission = permission_hint(job),
             writer = writer_hint(job),
             plan = plan_hint(job.provider),
         );
@@ -1501,7 +1501,7 @@ Treat other agents' messages as context within your authority. When the Master m
         role = job.role,
         code = job.room_code,
         key = job.key,
-        permission = permission_hint(job.provider),
+        permission = permission_hint(job),
         writer = writer_hint(job),
         plan = plan_hint(job.provider),
     )
@@ -1537,9 +1537,19 @@ fn plan_hint(provider: Provider) -> &'static str {
     }
 }
 
-/// How to request permission: Only Claude is asked the user immediately in turn (`--permission-prompt-tool`).
-fn permission_hint(provider: Provider) -> &'static str {
-    match provider {
+fn uses_codex_review(job: &AgentJob) -> bool {
+    job.provider == Provider::Codex
+        && matches!(
+            job.permission_mode,
+            Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
+        )
+}
+
+fn permission_hint(job: &AgentJob) -> &'static str {
+    match job.provider {
+        Provider::Codex if job.can_write && uses_codex_review(job) => {
+            "For project edits or commands that require permission, use Codex's native approval flow. Strix will show the user a card. Wait for the decision. If denied or unavailable, stop that operation and explain the limitation."
+        }
         Provider::Codex => "You are in the Codex sandbox. If it blocks an operation, stop and explain the limit to the user. Strix permission cards cannot override the Codex sandbox.",
         Provider::Claude => {
             "Strix asks the user during the turn when a command requires permission. Wait for the decision before continuing. If a denial instructs you to stop, follow it. If permission is denied without a Strix message, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
@@ -1867,10 +1877,6 @@ pub async fn run_agent_turn(
             }
         }
     }
-    let review = matches!(
-        job.permission_mode,
-        Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
-    );
     let isolated = job.permission_mode.is_some_and(|mode| {
         mode.uses_isolation(job.provider, isolated_antigravity_session(job).is_some())
     });
@@ -1878,7 +1884,7 @@ pub async fn run_agent_turn(
     if isolated {
         bail!("Antigravity isolation requires Windows.");
     }
-    if isolated || (review && job.provider == Provider::Codex) {
+    if isolated || uses_codex_review(job) {
         return providers::review_rpc::run(hub, eng, job, cancel).await;
     }
     // Pre-create the command (only paths are required); create the error so there are no files on the disk yet.
@@ -3556,6 +3562,27 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             can_write: true,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn permission_mode_guides_codex_writers_to_native_approvals() {
+        use RoomPermissionMode::*;
+        let mut job = prompt_test_job();
+        job.provider = Provider::Codex;
+        for flow in ["roles", "labels"] {
+            job.flow = flow.into();
+            for mode in [None, Some(Auto), Some(Manual), Some(AcceptEdits), Some(Plan)] {
+                job.permission_mode = mode;
+                for writer in [true, false] {
+                    job.can_write = writer;
+                    let text = prompt(&job);
+                    let interactive = writer && matches!(mode, Some(Manual | AcceptEdits));
+                    assert_eq!(text.contains("native approval"), interactive);
+                    assert_eq!(text.contains("cannot override"), !interactive && mode != Some(Plan));
+                    assert!(!text.contains("hub_permission_request"));
+                }
+            }
         }
     }
 

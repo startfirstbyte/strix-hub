@@ -466,6 +466,14 @@ impl Hub {
         if changed == 0 {
             bail!("Room {code} is not open");
         }
+        if previous != Some(mode) {
+            conn.execute(
+                "UPDATE permission_rules SET used = 1
+                 WHERE scope = 'once' AND used = 0
+                   AND member_id IN (SELECT id FROM members WHERE room_id = ?1)",
+                [id],
+            )?;
+        }
         if mode == RoomPermissionMode::Plan {
             return crate::tasks::resume_plan_chats(conn, id);
         }

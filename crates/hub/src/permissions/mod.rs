@@ -4020,6 +4020,29 @@ mod tests {
     }
 
     #[test]
+    fn permission_mode_change_retires_only_this_rooms_once_rules() {
+        let (h, code, a, b) = setup();
+        let other = h.create_room("Other", "", Some("C:/code/perm"), "review").unwrap();
+        let (_, c) = join(&h, &other.code, "claude_code", "Coder");
+        h.conn().execute("UPDATE members SET launched_by_hub=1 WHERE id=?1", [c]).unwrap();
+        for member in [a, b, c] {
+            let id = h.add_permission_requests(member, &[bash("cargo test")]).unwrap()[0];
+            h.decide_permission(id, "once", None, None).unwrap();
+        }
+        let id = h.add_permission_requests(a, &[bash("git add .")]).unwrap()[0];
+        h.decide_permission(id, "always", None, None).unwrap();
+        let has_once = |member| h.turn_rules(member).unwrap().iter().any(|r| r.scope == "once");
+        h.set_room_permission_mode(&code, RoomPermissionMode::Auto).unwrap();
+        assert!(has_once(a) && has_once(b));
+        h.set_room_permission_mode(&code, RoomPermissionMode::Plan).unwrap();
+        assert!(!has_once(a) && !has_once(b));
+        h.set_room_permission_mode(&code, RoomPermissionMode::Auto).unwrap();
+        assert!(!has_once(a) && !has_once(b));
+        assert!(has_once(c));
+        assert!(h.turn_rules(a).unwrap().iter().any(|r| r.scope == "always"));
+    }
+
+    #[test]
     fn once_rules_belong_to_one_member_and_expire_after_use() {
         let (h, _code, a, b) = setup();
         let ia = h.add_permission_requests(a, &[bash("npx tsc")]).unwrap()[0];
