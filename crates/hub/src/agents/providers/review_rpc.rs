@@ -24,7 +24,7 @@ pub(super) struct Rpc {
 }
 
 impl Rpc {
-    fn new(child: &mut Child) -> Result<Self> {
+    pub(super) fn new(child: &mut Child) -> Result<Self> {
         Ok(Self::from_streams(
             child
                 .stdin
@@ -465,10 +465,24 @@ mod tests {
             .unwrap();
         hub.post_user(&room.code, "Implement the plan").unwrap();
 
-        for disconnect in [true, false] {
+        for (disconnect, rollover) in [(true, false), (false, false), (false, true)] {
+            if rollover {
+                hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
+                    .unwrap();
+                hub.note_session_size(
+                    member,
+                    crate::agents::SessionSize::Exact(crate::agents::session_rollover_limit()),
+                )
+                .unwrap();
+            }
             let turn = hub.turn_start(member).unwrap();
             hub.begin_task_turn(member, &turn).unwrap();
-            let job = hub.agent_job(member).unwrap().unwrap();
+            let mut job = hub.agent_job(member).unwrap().unwrap();
+            if rollover {
+                assert!(!hub.roll_large_session(&mut job, 1).unwrap());
+                assert_eq!(job.session.as_deref(), Some("isolated:worker"));
+            }
+            let session = if rollover { "replacement" } else { "worker" };
             let (client, fixture) = tokio::io::duplex(32 * 1024);
             let (read, write) = tokio::io::split(client);
             let mut client = Rpc::from_streams(write, read);
@@ -478,12 +492,12 @@ mod tests {
                 for (method, value) in [
                     ("initialize", json!({"protocolVersion":1})),
                     (
-                        if disconnect {
+                        if disconnect || rollover {
                             "session/new"
                         } else {
                             "session/load"
                         },
-                        json!({"sessionId":"worker"}),
+                        json!({"sessionId":session}),
                     ),
                     ("session/set_mode", json!({})),
                 ] {
@@ -501,7 +515,7 @@ mod tests {
                 assert!(text.contains("Implement the plan"));
                 hub.post_user(&room.code, "Include the layout").unwrap();
                 fixture.write(json!({"method":"session/update","params":{
-                    "sessionId":"worker","update":{"sessionUpdate":"agent_message_chunk",
+                    "sessionId":session,"update":{"sessionUpdate":"agent_message_chunk",
                     "content":{"type":"text","text":"{\"action\":\"answer\",\"text\":\"done\"}"}}
                 }})).await.unwrap();
                 fixture
@@ -519,6 +533,20 @@ mod tests {
             .unwrap();
             assert_eq!(result.is_err(), disconnect, "{result:?}");
             assert!(hub.has_wake(member).unwrap());
+            let (stored, tokens): (String, i64) = hub
+                .conn()
+                .query_row(
+                    "SELECT cli_session_id, session_tokens FROM members WHERE id = ?1",
+                    [member],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(stored, format!("isolated:{session}"));
+            if disconnect {
+                assert_eq!(tokens, 0);
+            } else {
+                assert!((1..crate::agents::session_rollover_limit()).contains(&tokens));
+            }
         }
         let remaining = hub
             .preview_isolated_briefing(&hub.agent_job(member).unwrap().unwrap().key)
@@ -566,18 +594,27 @@ mod tests {
             .launch_labels_agent(&room.code, Provider::Codex, &[code], None, None)
             .unwrap();
 
-        for (mode, approval, expected, sandbox) in [
+        for (mode, approval, expected, sandbox, oversized_edit) in [
             (
                 RoomPermissionMode::Manual,
                 "untrusted",
                 "decline",
                 "readOnly",
+                false,
             ),
             (
                 RoomPermissionMode::AcceptEdits,
                 "on-request",
                 "accept",
                 "workspaceWrite",
+                false,
+            ),
+            (
+                RoomPermissionMode::Manual,
+                "untrusted",
+                "decline",
+                "readOnly",
+                true,
             ),
         ] {
             hub.set_room_permission_mode(&room.code, mode).unwrap();
@@ -585,6 +622,7 @@ mod tests {
             hub.begin_task_turn(member, &turn).unwrap();
             let mut job = hub.agent_job(member).unwrap().unwrap();
             job.permission_mode = turn.permission_mode;
+            let card_count = hub.permission_requests(&room.code).unwrap().len();
             let (client, fixture) = tokio::io::duplex(32 * 1024);
             let (read, write) = tokio::io::split(client);
             let mut client = Rpc::from_streams(write, read);
@@ -600,13 +638,13 @@ mod tests {
                 let thread = fixture.recv().await.unwrap();
                 assert_eq!(
                     thread["method"],
-                    if manual {
-                        "thread/start"
-                    } else {
+                    if job.session.is_some() {
                         "thread/resume"
+                    } else {
+                        "thread/start"
                     }
                 );
-                if !manual {
+                if job.session.is_some() {
                     assert_eq!(thread["params"]["threadId"], "thread-1");
                 }
                 assert_eq!(thread["params"]["approvalPolicy"], approval);
@@ -621,8 +659,13 @@ mod tests {
                     .await
                     .unwrap();
                 let request = if manual {
+                    let diff = if oversized_edit {
+                        format!("-original\n+{}", "é".repeat(10_001))
+                    } else {
+                        "-original\n+edited".into()
+                    };
                     fixture.write(json!({"method":"item/started","params":{"threadId":"thread-1","item":{
-                        "type":"fileChange","id":"edit","changes":[{"path":file,"diff":"-original\n+edited"}]
+                        "type":"fileChange","id":"edit","changes":[{"path":file,"diff":diff}]
                     }}})).await.unwrap();
                     json!({"id":"approval","method":"item/fileChange/requestApproval","params":{
                         "threadId":"thread-1","turnId":"turn-1","itemId":"edit"
@@ -639,6 +682,9 @@ mod tests {
                     fixture.recv().await.unwrap()["result"]["decision"],
                     expected
                 );
+                if oversized_edit {
+                    return;
+                }
                 fixture
                     .write(json!({"method":"turn/completed","params":{
                         "threadId":"thread-1","turn":{"status":"completed"}
@@ -647,6 +693,9 @@ mod tests {
                     .unwrap();
             };
             let user = async {
+                if oversized_edit {
+                    return;
+                }
                 loop {
                     if let Some(card) = hub
                         .permission_requests(&room.code)
@@ -676,10 +725,16 @@ mod tests {
             })
             .await
             .unwrap();
-            result.unwrap();
+            if oversized_edit {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("20000-byte review limit"), "{error}");
+                assert_eq!(hub.permission_requests(&room.code).unwrap().len(), card_count);
+            } else {
+                result.unwrap();
+            }
             assert_eq!(
                 std::fs::read_to_string(&file).unwrap(),
-                if manual { "original" } else { "edited" }
+                if manual && !oversized_edit { "original" } else { "edited" }
             );
         }
     }

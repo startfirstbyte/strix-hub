@@ -1,5 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 import { hub, type Attachment, type Env, type Handoff, type Member, type PermissionRequest, type RoomDetail, type RoomPermissionMode } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { useHubQuery } from "../../stores/hubQueries";
@@ -46,9 +46,6 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
   const [dialog, setDialog] = useState<null | "members" | "invite" | "providers">(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
-  const [permissionModeSaving, setPermissionModeSaving] = useState(false);
-  const [permissionModeError, setPermissionModeError] = useState<string | null>(null);
-  const savingPermissionMode = useRef(false);
 
   const client = useQueryClient();
   const roomKey = ["room", code, "detail"];
@@ -76,25 +73,30 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
     [permissions.data],
   );
 
-  async function changePermissionMode(mode: RoomPermissionMode) {
-    if (savingPermissionMode.current) return;
-    savingPermissionMode.current = true;
-    setPermissionModeSaving(true);
-    setPermissionModeError(null);
-    try {
-      const saved = await hub.setPermissionMode(code, mode);
+  const permissionModeMutationKey = ["room", code, "permission-mode"];
+  const permissionModeMutationFilter = { mutationKey: permissionModeMutationKey, exact: true };
+  const permissionModeSave = useMutation({
+    mutationKey: permissionModeMutationKey,
+    mutationFn: (mode: RoomPermissionMode) => hub.setPermissionMode(code, mode),
+    retry: false,
+    onSuccess: async (saved) => {
       await client.cancelQueries({ queryKey: roomKey, exact: true });
       client.setQueryData<RoomDetail>(roomKey, (current) => current && ({
         ...current,
         room: { ...current.room, permission_mode: saved.permission_mode },
       }));
       void room.reloadInBackground();
-    } catch (error) {
-      setPermissionModeError(String(error));
-    } finally {
-      savingPermissionMode.current = false;
-      setPermissionModeSaving(false);
-    }
+    },
+  });
+  const latestPermissionModeSave = useMutationState({ filters: permissionModeMutationFilter }).at(-1);
+  const permissionModeError = latestPermissionModeSave?.status === "error"
+    ? String(latestPermissionModeSave.error)
+    : null;
+  const permissionModeSaving = latestPermissionModeSave?.status === "pending";
+  const isPermissionModeSaving = () => client.isMutating(permissionModeMutationFilter) > 0;
+
+  function changePermissionMode(mode: RoomPermissionMode) {
+    if (!isPermissionModeSaving()) permissionModeSave.mutate(mode);
   }
 
   const selectedMode = info?.permission_mode ?? null;
@@ -266,6 +268,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
             notices: room.data?.permission_mode_notices,
             working: activeAgents.some((member) => member.status === "working"),
             error: permissionModeError ?? selectedModeError, onSelect: changePermissionMode,
+            isSaving: isPermissionModeSaving,
           } : undefined}
           permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
           onChatEvent={handleChatEvent}

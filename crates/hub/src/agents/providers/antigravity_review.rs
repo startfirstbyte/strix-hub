@@ -156,7 +156,9 @@ async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> 
                 .is_some_and(|current| current.can_write && current.folder == job.folder),
         "Write access changed"
     );
-    let mut command = crate::agents::command(Path::new("pwsh.exe"));
+    let powershell =
+        powershell_path().context("Antigravity isolation requires PowerShell 7 on PATH")?;
+    let mut command = crate::agents::command(&powershell);
     command
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .current_dir(&job.folder)
@@ -172,22 +174,63 @@ async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> 
     ))
 }
 
+fn powershell_path() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("pwsh.exe"))
+        .find(|candidate| candidate.is_file())
+        .and_then(|candidate| candidate.canonicalize().ok())
+}
+
+#[cfg(windows)]
+pub(in crate::agents) struct ReviewEnvironment {
+    executable: PathBuf,
+    powershell: PathBuf,
+    home: PathBuf,
+}
+
+#[cfg(windows)]
+impl ReviewEnvironment {
+    pub(in crate::agents) fn resolve(executable: Option<&Path>) -> Result<Self, &'static str> {
+        Self::with_paths(executable, powershell_path(), worker_home().ok())
+    }
+
+    fn with_paths(
+        executable: Option<&Path>,
+        powershell: Option<PathBuf>,
+        home: Option<PathBuf>,
+    ) -> Result<Self, &'static str> {
+        let executable = executable
+            .and_then(|path| path.canonicalize().ok())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            })
+            .ok_or(
+                "Antigravity isolation requires a native agy.exe. Select it in provider settings.",
+            )?;
+        let powershell =
+            powershell.ok_or("Antigravity isolation requires PowerShell 7 on PATH.")?;
+        let home = home
+            .filter(|home| profile_ready(home))
+            .ok_or("Antigravity needs its Windows isolation profile. Run antigravity-worker.ps1 -Login with PowerShell 7 from the Strix installation's scripts folder.")?;
+        Ok(Self {
+            executable,
+            powershell,
+            home,
+        })
+    }
+}
+
 #[cfg(windows)]
 pub(super) fn review_command(
     engine: &crate::agents::AgentEngine,
 ) -> Result<tokio::process::Command> {
-    let executable = engine
-        .antigravity
-        .as_ref()
-        .context("Missing Antigravity CLI")?
-        .canonicalize()?;
-    ensure!(
-        executable
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe")),
-        "Antigravity requires a native executable"
-    );
-    let mut cmd = crate::agents::command(Path::new("pwsh.exe"));
+    let environment =
+        ReviewEnvironment::resolve(engine.antigravity.as_deref()).map_err(anyhow::Error::msg)?;
+    let mut cmd = crate::agents::command(&environment.powershell);
     cmd.args([
         "-NoProfile",
         "-NonInteractive",
@@ -207,8 +250,8 @@ pub(super) fn review_command(
         "STRIX_WORKER_SOURCE",
         include_str!("../../../../../scripts/AntigravityWorker.cs"),
     )
-    .env("STRIX_WORKER_EXE", executable)
-    .env("STRIX_WORKER_HOME", worker_home()?);
+    .env("STRIX_WORKER_EXE", environment.executable)
+    .env("STRIX_WORKER_HOME", environment.home);
     cmd.env_remove("STRIX_TEST_KEY");
     #[cfg(test)]
     if std::env::var("STRIX_TEST_AGY_API").as_deref() == Ok("1") {
@@ -218,15 +261,13 @@ pub(super) fn review_command(
 }
 
 #[cfg(windows)]
-pub(in crate::agents) fn configured() -> bool {
-    worker_home().is_ok_and(|home| {
-        #[cfg(test)]
-        if std::env::var("STRIX_TEST_AGY_API").as_deref() == Ok("1") {
-            return home.is_dir();
-        }
-        home.join(".gemini/antigravity-cli/antigravity-oauth-token")
-            .is_file()
-    })
+fn profile_ready(home: &Path) -> bool {
+    #[cfg(test)]
+    if std::env::var("STRIX_TEST_AGY_API").as_deref() == Ok("1") {
+        return home.is_dir();
+    }
+    home.join(".gemini/antigravity-cli/antigravity-oauth-token")
+        .is_file()
 }
 
 fn worker_home() -> Result<PathBuf> {
@@ -386,7 +427,7 @@ fn parse_action(response: &str) -> Result<Request> {
     serde_json::from_str(action).context("Invalid isolated action")
 }
 
-async fn prompt(rpc: &mut Rpc, session: &str, text: &str) -> Result<Request> {
+async fn prompt(rpc: &mut Rpc, session: &str, text: &str) -> Result<(Request, i64)> {
     let id = rpc
         .send(
             "session/prompt",
@@ -426,7 +467,9 @@ async fn prompt(rpc: &mut Rpc, session: &str, text: &str) -> Result<Request> {
                 result["stopReason"] == "end_turn",
                 "Incomplete ACP response"
             );
-            return parse_action(&response);
+            let tokens =
+                crate::text::estimate_tokens(text) + crate::text::estimate_tokens(&response);
+            return Ok((parse_action(&response)?, tokens as i64));
         }
     }
 }
@@ -486,13 +529,22 @@ async fn open_isolated_session(
 }
 
 async fn isolated_turn(hub: &Hub, job: &AgentJob, rpc: &mut Rpc) -> Result<Option<String>> {
-    let resume = job
-        .session
-        .as_deref()
-        .and_then(|id| id.strip_prefix("isolated:"));
+    let previous_session = crate::agents::isolated_antigravity_session(job);
+    let rollover = if previous_session.is_some() {
+        crate::agents::oversized_session(
+            &hub.conn(),
+            job.member_id,
+            crate::agents::session_rollover_limit_for,
+        )?
+    } else {
+        None
+    };
+    let resume = previous_session.filter(|_| rollover.is_none());
     let session = open_isolated_session(job, rpc, resume).await?;
     let session_id = format!("isolated:{session}");
-    if resume.is_none() {
+    if let Some(tokens) = rollover {
+        crate::agents::replace_large_session(&hub.conn(), job, Some(&session_id), tokens)?;
+    } else if resume.is_none() {
         crate::agents::start_fresh_session(&hub.conn(), job.member_id, Some(&session_id))?;
     }
     let policy = match job.permission_mode {
@@ -528,7 +580,8 @@ Respond with ONE JSON action now. Only Strix can access project files. Never ass
     );
     let mut first_briefing = Some(briefing);
     for step in 0..24 {
-        let request = prompt(rpc, &session, &text).await?;
+        let (request, tokens) = prompt(rpc, &session, &text).await?;
+        hub.note_isolated_session_growth(job.member_id, &session_id, tokens)?;
         if let Some(briefing) = first_briefing.take() {
             hub.acknowledge_isolated_briefing(job.member_id, &session_id, &briefing)?;
         }
@@ -554,6 +607,28 @@ mod tests {
     use super::*;
     use crate::agents::Provider;
     use std::time::Duration;
+
+    #[cfg(windows)]
+    #[test]
+    fn isolated_review_requires_the_native_cli_and_powershell_with_a_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("profile");
+        let settings = home.join(".gemini/antigravity-cli");
+        fs::create_dir_all(&settings).unwrap();
+        fs::write(settings.join("antigravity-oauth-token"), "").unwrap();
+        let native = root.path().join("agy.exe");
+        let wrapper = root.path().join("agy.cmd");
+        let powershell = root.path().join("pwsh.exe");
+        for path in [&native, &wrapper, &powershell] {
+            fs::write(path, "").unwrap();
+        }
+        let check = |executable: &Path, shell: Option<PathBuf>| {
+            ReviewEnvironment::with_paths(Some(executable), shell, Some(home.clone()))
+        };
+        assert!(check(&native, Some(powershell.clone())).is_ok());
+        assert!(check(&wrapper, Some(powershell)).is_err_and(|reason| reason.contains("agy.exe")));
+        assert!(check(&native, None).is_err_and(|reason| reason.contains("PowerShell 7")));
+    }
 
     #[tokio::test]
     async fn isolated_plan_can_discover_and_read_files_without_writing() {

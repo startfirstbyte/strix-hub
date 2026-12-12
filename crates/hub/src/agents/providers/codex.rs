@@ -3,13 +3,17 @@ use super::review_rpc::{Rpc, inside_project, mcp_server};
 use crate::agents::{AGY_TURN_TOKENS, AgentEngine, AgentJob, AuthStatus, SessionSize, command};
 use crate::hub::Hub;
 use crate::permissions::RoomPermissionMode;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
+
+const PLAN_FEATURE_FLAGS: [&str; 6] = [
+    "--disable", "hooks", "--disable", "plugins", "--disable", "apps",
+];
 
 pub(super) fn review_command(
     job: &AgentJob,
@@ -31,6 +35,51 @@ pub(super) fn review_command(
     )]).args(["app-server", "--listen", "stdio://"])
         .env("STRIX_MCP_TOKEN", token).current_dir(&job.folder);
     Ok(cmd)
+}
+
+/// Read configuration without admitting a thread or starting any model work.
+pub(in crate::agents) async fn verify_plan_profile(
+    job: &AgentJob,
+    engine: &AgentEngine,
+) -> Result<()> {
+    let mut command = review_command(job, engine)?;
+    command.args(PLAN_FEATURE_FLAGS);
+    let mut child = command.stderr(std::process::Stdio::null()).spawn()?;
+    let mut rpc = Rpc::new(&mut child)?;
+    rpc.request(
+        "initialize",
+        json!({
+            "clientInfo": {"name":"strix","title":"Strix","version":env!("CARGO_PKG_VERSION")}
+        }),
+    )
+    .await?;
+    rpc.notify("initialized").await?;
+    let requirements = rpc.request("configRequirements/read", json!({})).await?;
+    let config = rpc
+        .request("config/read", json!({"cwd":job.folder}))
+        .await?;
+    validate_plan_profile(&requirements, &config)
+}
+
+fn validate_plan_profile(requirements: &Value, response: &Value) -> Result<()> {
+    ensure!(
+        requirements.get("requirements").is_some_and(Value::is_null),
+        "Codex Plan is unavailable with managed requirements"
+    );
+    let servers = response["config"]["mcp_servers"]
+        .as_object()
+        .context("Could not verify the Codex Plan MCP servers")?;
+    ensure!(
+        servers.get("strix").is_some_and(Value::is_object),
+        "Could not verify the Strix MCP server in the Codex Plan configuration"
+    );
+    ensure!(
+        servers
+            .iter()
+            .all(|(name, server)| name == "strix" || server["enabled"] == false),
+        "Codex Plan requires external MCP servers to be disabled"
+    );
+    Ok(())
 }
 
 struct ReviewThread {
@@ -150,7 +199,7 @@ pub(super) async fn review_turn(
                 method,
                 "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
             ) {
-                let allow = match summary {
+                let decision = match summary {
                     Some((tool, summary)) => {
                         hub.ask_provider_approval(
                             job.member_id,
@@ -158,15 +207,17 @@ pub(super) async fn review_turn(
                             &summary,
                             params["reason"].as_str(),
                         )
-                        .await?
+                        .await
                     }
-                    None => false,
+                    None => Ok(false),
                 };
+                let allow = matches!(&decision, Ok(true));
                 rpc.reply(
                     id,
                     json!({"decision": if allow { "accept" } else { "decline" }}),
                 )
                 .await?;
+                decision?;
             } else {
                 rpc.reject(id).await?;
             }
@@ -335,10 +386,13 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         .context("Missing Strix MCP token")?;
     let mut cmd = command(&prog);
     cmd.arg("exec");
+    let plan = job.permission_mode == Some(RoomPermissionMode::Plan);
+    if plan {
+        cmd.arg("--ignore-rules").args(PLAN_FEATURE_FLAGS);
+    }
     if job.permission_mode.is_some() {
         // Pass the sandbox before resume so it replaces the saved session policy.
-        let workspace_write = job.can_write
-            && job.permission_mode != Some(crate::permissions::RoomPermissionMode::Plan);
+        let workspace_write = job.can_write && !plan;
         cmd.args([
             "--sandbox",
             if workspace_write {
@@ -552,6 +606,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plan_requires_unmanaged_configuration_and_only_strix_mcp() {
+        let local = json!({"requirements":null});
+        let config = json!({"config":{"mcp_servers":{
+            "strix":{"enabled":true},
+            "disabled":{"enabled":false}
+        }}});
+        assert!(validate_plan_profile(&local, &config).is_ok());
+        assert!(
+            validate_plan_profile(
+                &json!({"requirements":{"featureRequirements":{"hooks":true}}}),
+                &config
+            )
+            .is_err()
+        );
+        assert!(validate_plan_profile(&json!({}), &config).is_err());
+        assert!(validate_plan_profile(&local, &json!({"config": {}})).is_err());
+        assert!(
+            validate_plan_profile(&local, &json!({"config": {"mcp_servers": {}}})).is_err()
+        );
+        assert!(
+            validate_plan_profile(
+                &local,
+                &json!({"config":{"mcp_servers":{
+                    "strix":{"enabled":true},
+                    "workspace-tools":{"command":"helper"}
+                }}})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn review_thread_rejects_a_policy_mismatch() {
         let manual = json!({
             "approvalPolicy":"untrusted",
@@ -650,8 +736,21 @@ mod tests {
         let cmd = build_command(&job, &eng).unwrap();
         let args: Vec<_> = cmd.as_std().get_args().collect();
         assert_eq!(
-            &args[..5],
-            ["exec", "--sandbox", "read-only", "resume", "thread-123"]
+            &args[..12],
+            [
+                "exec",
+                "--ignore-rules",
+                "--disable",
+                "hooks",
+                "--disable",
+                "plugins",
+                "--disable",
+                "apps",
+                "--sandbox",
+                "read-only",
+                "resume",
+                "thread-123",
+            ]
         );
     }
 

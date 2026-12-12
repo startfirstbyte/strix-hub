@@ -40,13 +40,18 @@ use providers::{antigravity, claude, codex};
 
 /// The Windows review adapter requires a separately provisioned AppContainer.
 pub fn antigravity_review_configured() -> bool {
+    antigravity_review_unavailable_reason().is_none()
+}
+
+pub(crate) fn antigravity_review_unavailable_reason() -> Option<&'static str> {
     #[cfg(windows)]
     {
-        providers::antigravity_review::configured()
+        let executable = antigravity::find_cli();
+        providers::antigravity_review::ReviewEnvironment::resolve(executable.as_deref()).err()
     }
     #[cfg(not(windows))]
     {
-        false
+        Some("Antigravity isolation requires Windows.")
     }
 }
 
@@ -798,9 +803,7 @@ impl Hub {
                AND i.wake = 1 AND i.delivered_at IS NULL
                AND (msg.member_id IS NULL OR msg.created_at <= unixepoch() - ?1)
                AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())
-               AND (r.permission_mode IS 'plan' OR NOT EXISTS (
-                   SELECT 1 FROM temp.plan_follow_up_members deferred WHERE deferred.member_id = m.id
-               ))",
+                AND r.plan_follow_up_required = 0",
         )?;
         let ids = stmt
             .query_map([batch_secs], |r| r.get(0))?
@@ -944,7 +947,13 @@ impl Hub {
         // Codex exec has no adapter for Strix's per-command approval rules yet.
         if job.provider == Provider::Codex { return; }
         match self.turn_rules(job.member_id) {
-            Ok(rules) => {
+            Ok(mut rules) => {
+                if job.provider == Provider::Claude {
+                    rules.retain(|rule| {
+                        rule.provider != Provider::Claude.app()
+                            || claude::uses_saved_rule(job, &rule.rule)
+                    });
+                }
                 job.claude_rules = rules
                     .iter()
                     .filter(|r| r.provider == Provider::Claude.app())
@@ -1048,6 +1057,21 @@ impl Hub {
         Ok(())
     }
 
+    #[cfg(any(windows, test))]
+    fn note_isolated_session_growth(
+        &self,
+        member_id: i64,
+        session: &str,
+        tokens: i64,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE members SET session_tokens = session_tokens + ?3
+             WHERE id = ?1 AND cli_session_id = ?2",
+            params![member_id, session, tokens],
+        )?;
+        Ok(())
+    }
+
     /// First turn: the session is bigger. `limit` So the token goes off the old one, opens the new one.
     /// new id; Antigravity: for agy to create a new conversation) and for `hub_read` to pay the full package
     /// Context: correct the `job.session` following, pay true if the shift has changed.
@@ -1060,26 +1084,15 @@ impl Hub {
         job: &mut AgentJob,
         limit_for: impl FnOnce(Option<i64>) -> i64,
     ) -> Result<bool> {
-        let (tokens, window): (i64, Option<i64>) = conn.query_row(
-            "SELECT session_tokens, session_context_window FROM members WHERE id = ?1",
-            [job.member_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        if tokens < limit_for(window) || job.session.is_none() {
+        // The isolated adapter opens the replacement before changing the stored session.
+        if job.session.is_none() || isolated_antigravity_session(job).is_some() {
             return Ok(false);
         }
+        let Some(tokens) = oversized_session(conn, job.member_id, limit_for)? else {
+            return Ok(false);
+        };
         let session = initial_cli_session(job.provider);
-        start_fresh_session(conn, job.member_id, session.as_deref())?;
-        let m = member_by_id(conn, job.member_id)?;
-        insert_event(
-            conn,
-            m.room_id,
-            &format!(
-                "{} started a new session because the previous one grew to about {}k tokens. Strix restored context from the room.",
-                job.label,
-                tokens / 1000
-            ),
-        )?;
+        replace_large_session(conn, job, session.as_deref(), tokens)?;
         job.session = session;
         Ok(true)
     }
@@ -1303,6 +1316,55 @@ fn start_fresh_session(
          WHERE id = ?1",
         params![member_id, session],
     )?;
+    Ok(())
+}
+
+fn isolated_antigravity_session(job: &AgentJob) -> Option<&str> {
+    job.session.as_deref()?.strip_prefix("isolated:")
+}
+
+fn oversized_session(
+    conn: &rusqlite::Connection,
+    member_id: i64,
+    limit_for: impl FnOnce(Option<i64>) -> i64,
+) -> Result<Option<i64>> {
+    let (tokens, window) = conn.query_row(
+        "SELECT session_tokens, session_context_window FROM members WHERE id = ?1",
+        [member_id],
+        |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)),
+    )?;
+    Ok((tokens >= limit_for(window)).then_some(tokens))
+}
+
+fn replace_large_session(
+    conn: &rusqlite::Connection,
+    job: &AgentJob,
+    session: Option<&str>,
+    tokens: i64,
+) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let current = tx.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM members WHERE id = ?1 AND status != 'removed' AND cli_session_id IS ?2
+         )",
+        params![job.member_id, job.session],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !current {
+        bail!("The agent session changed before rollover");
+    }
+    start_fresh_session(&tx, job.member_id, session)?;
+    let member = member_by_id(&tx, job.member_id)?;
+    insert_event(
+        &tx,
+        member.room_id,
+        &format!(
+            "{} started a new session because the previous one grew to about {}k tokens. Strix restored context from the room.",
+            job.label,
+            tokens / 1000
+        ),
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -1779,14 +1841,31 @@ pub async fn run_agent_turn(
     job: &AgentJob,
     cancel: CancellationToken,
 ) -> Result<Option<String>> {
-    if let Some(reason) = job
-        .permission_mode
-        .and_then(|mode| mode.unsupported_reason(job.provider))
-    {
-        bail!("{reason} Choose a supported permission mode for this room.");
-    }
     if !job.folder.is_dir() {
         bail!("Project folder {} does not exist", job.folder.display());
+    }
+    if job.permission_mode == Some(RoomPermissionMode::Plan) {
+        let verify = async {
+            match job.provider {
+                Provider::Claude => {
+                    claude::verify_plan_profile(
+                        eng.claude
+                            .as_deref()
+                            .context("Could not find Claude Code")?,
+                    )
+                    .await
+                }
+                Provider::Codex => codex::verify_plan_profile(job, eng).await,
+                Provider::Antigravity => Ok(()),
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("Cancelled"),
+            verified = tokio::time::timeout(Duration::from_secs(10), verify) => {
+                verified.context("Timed out checking the provider's Plan policy")??;
+            }
+        }
     }
     let review = matches!(
         job.permission_mode,
@@ -1794,7 +1873,13 @@ pub async fn run_agent_turn(
     );
     let isolated = job.provider == Provider::Antigravity
         && job.permission_mode.is_some()
-        && (review || job.session.as_deref().is_some_and(|id| id.starts_with("isolated:")));
+        && (review
+            || job.permission_mode == Some(RoomPermissionMode::Plan)
+            || isolated_antigravity_session(job).is_some());
+    #[cfg(not(windows))]
+    if isolated {
+        bail!("Antigravity isolation requires Windows.");
+    }
     if isolated || (review && job.provider == Provider::Codex) {
         return providers::review_rpc::run(hub, eng, job, cancel).await;
     }
@@ -1988,9 +2073,7 @@ async fn acquire_agent_turn<'a>(
         return Ok(None);
     };
     // A queued Plan turn may reach the slot after the room switches to execution mode.
-    if job.permission_mode != Some(RoomPermissionMode::Plan)
-        && crate::tasks::awaiting_plan_follow_up(&conn, member_id)?
-    {
+    if crate::tasks::awaiting_plan_follow_up(&conn, job.room_id)? {
         return Ok(None);
     }
     let mut guard = running.lock().expect("running");

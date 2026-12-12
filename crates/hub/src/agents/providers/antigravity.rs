@@ -63,17 +63,17 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
                 cmd.arg("--dangerously-skip-permissions");
             }
         }
-        Some(mode) => {
-            let plan = mode == RoomPermissionMode::Plan;
+        Some(RoomPermissionMode::Auto) => {
             let mut settings = json!({ "toolPermission": "proceed-in-sandbox" });
-            if plan || !job.can_write {
+            if !job.can_write {
                 settings["permissions"] = json!({
                     "deny": ["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"],
                 });
             }
-            cmd.args(["--mode", if plan { "plan" } else { "auto" }])
+            cmd.args(["--mode", "auto"])
                 .args(["--settings", &settings.to_string()]);
         }
+        Some(_) => anyhow::bail!("This Antigravity permission mode requires an isolated worker"),
     }
     if let Some(m) = &job.model {
         cmd.args(["--model", m]);
@@ -357,24 +357,14 @@ mod tests {
                 .any(|a| a == "--dangerously-skip-permissions")
         );
 
-        for (mode, cli_mode) in [
-            (RoomPermissionMode::Auto, "auto"),
-            (RoomPermissionMode::Plan, "plan"),
-        ] {
-            job.permission_mode = Some(mode);
-            let command = build_command(&job, &eng).unwrap();
-            let args: Vec<_> = command.as_std().get_args().collect();
-            assert!(args.windows(2).any(|pair| pair == ["--mode", cli_mode]));
-            assert!(!args.contains(&std::ffi::OsStr::new("--dangerously-skip-permissions")));
-            if mode == RoomPermissionMode::Plan {
-                let settings = args
-                    .windows(2)
-                    .find(|pair| pair[0] == "--settings")
-                    .unwrap()[1];
-                let settings: Value = serde_json::from_str(settings.to_str().unwrap()).unwrap();
-                assert_eq!(settings["permissions"]["deny"][0], "command(*)");
-                assert_eq!(settings["permissions"]["deny"][1], "write_file(*)");
-            }
-        }
+        job.permission_mode = Some(RoomPermissionMode::Auto);
+        let command = build_command(&job, &eng).unwrap();
+        let args: Vec<_> = command.as_std().get_args().collect();
+        assert!(args.windows(2).any(|pair| pair == ["--mode", "auto"]));
+        assert!(!args.contains(&std::ffi::OsStr::new("--dangerously-skip-permissions")));
+
+        job.permission_mode = Some(RoomPermissionMode::Plan);
+        let error = build_command(&job, &eng).unwrap_err();
+        assert!(error.to_string().contains("requires an isolated worker"));
     }
 }
