@@ -1272,6 +1272,11 @@ impl Hub {
                        AND NOT EXISTS(
                            SELECT 1 FROM inbox i WHERE i.member_id = m.id AND i.wake = 1 AND i.delivered_at IS NULL
                        )
+                       AND NOT EXISTS(
+                           SELECT 1 FROM inbox i JOIN messages msg ON msg.id = i.message_id
+                           WHERE i.member_id = t.member_id AND msg.task_id = t.id
+                             AND i.wake = 2 AND i.delivered_at IS NULL
+                       )
                      ORDER BY t.id ASC",
                 )?
                 .query_map([], |r| {
@@ -1809,7 +1814,10 @@ mod tests {
 
         h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
             .unwrap();
-        assert!(!h.has_wake(worker).unwrap());
+        for _ in 0..2 {
+            h.reset_interrupted_turns().unwrap();
+            assert!(!h.has_wake(worker).unwrap());
+        }
         h.post_user(&code, "Implement the proposed plan").unwrap();
         h.post_user(&code, "Use the current layout").unwrap();
         // A Plan process still running when the message arrives must leave the execution wake pending.

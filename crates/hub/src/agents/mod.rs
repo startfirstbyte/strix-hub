@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -793,6 +793,14 @@ impl Hub {
     }
 
     pub fn agent_job(&self, member_id: i64) -> Result<Option<AgentJob>> {
+        let Some(mut job) = self.snapshot_agent_job(member_id)? else {
+            return Ok(None);
+        };
+        self.load_turn_rules(&mut job);
+        Ok(Some(job))
+    }
+
+    fn snapshot_agent_job(&self, member_id: i64) -> Result<Option<AgentJob>> {
         let conn = self.conn();
         // The former Gemini CLI agent runs on an agy: the Gemini CLI session id and model
         // cannot be used with an agy, so it switches to antigravity and abandons those two values.
@@ -819,12 +827,14 @@ impl Hub {
             mode: String,
             status: String,
             role_can_write: bool,
+            permission_mode: Option<RoomPermissionMode>,
         }
         let found = conn
             .query_row(
                 "SELECT m.id, r.id, r.code, r.flow, r.master_member_id, m.session_key, m.label,
                         ro.name, ro.template_id, m.app, m.model, m.effort, m.cli_session_id,
-                        m.folder, r.mode, m.status, r.writer_member_id IS NULL OR r.writer_member_id = m.id
+                        m.folder, r.mode, m.status, r.writer_member_id IS NULL OR r.writer_member_id = m.id,
+                        r.permission_mode
                  FROM members m JOIN rooms r ON r.id = m.room_id LEFT JOIN roles ro ON ro.id = m.role_id
                  WHERE m.id = ?1",
                 [member_id],
@@ -847,6 +857,7 @@ impl Hub {
                         mode: r.get(14)?,
                         status: r.get(15)?,
                         role_can_write: r.get(16)?,
+                        permission_mode: r.get(17)?,
                     })
                 },
             )
@@ -880,7 +891,7 @@ impl Hub {
             let role = row.role_name.unwrap_or_else(|| "Observer".into());
             (Vec::new(), row.role_can_write, is_master, role)
         };
-        let mut job = AgentJob {
+        Ok(Some(AgentJob {
             member_id: row.member_id,
             room_id: row.room_id,
             room_code: row.room_code,
@@ -896,15 +907,11 @@ impl Hub {
             session: row.session,
             folder: PathBuf::from(row.folder),
             mode: row.mode,
-            permission_mode: None,
+            permission_mode: row.permission_mode,
             can_write,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
-        };
-        // `turn_rules` is self-connected.
-        drop(conn);
-        self.load_turn_rules(&mut job);
-        Ok(Some(job))
+        }))
     }
 
     /// Re-read the rule of thumb for the turn.
@@ -1944,6 +1951,36 @@ fn should_defer_code_turn(job: &AgentJob, running: &HashMap<i64, (i64, bool)>) -
             .any(|(&mid, &(rid, is_code))| mid != job.member_id && rid == job.room_id && is_code)
 }
 
+async fn acquire_agent_turn<'a>(
+    hub: &Hub,
+    sem: &'a Semaphore,
+    running: &std::sync::Mutex<HashMap<i64, (i64, bool)>>,
+    member_id: i64,
+    cancel: &CancellationToken,
+) -> Result<Option<(SemaphorePermit<'a>, AgentJob)>> {
+    let permit = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Ok(None),
+        permit = sem.acquire() => permit?,
+    };
+    if hub.memory_low() {
+        return Ok(None);
+    }
+    // The room mode and writer eligibility are read under the same database lock.
+    let Some(job) = hub.snapshot_agent_job(member_id)? else {
+        return Ok(None);
+    };
+    let mut guard = running.lock().expect("running");
+    if should_defer_code_turn(&job, &guard) {
+        return Ok(None);
+    }
+    guard.insert(
+        member_id,
+        (job.room_id, job.flow == "labels" && job.can_write),
+    );
+    Ok(Some((permit, job)))
+}
+
 fn handle_done_turn(
     hub: &Hub,
     running: &std::sync::Mutex<HashMap<i64, (i64, bool)>>,
@@ -1987,7 +2024,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 hub.note_memory_hold_for(id);
                 continue;
             }
-            let Ok(Some(mut job)) = hub.agent_job(id) else {
+            let Ok(Some(job)) = hub.snapshot_agent_job(id) else {
                 continue;
             };
             {
@@ -1995,7 +2032,8 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 if should_defer_code_turn(&job, &guard) {
                     continue;
                 }
-                guard.insert(id, (job.room_id, job.flow == "labels" && job.can_write));
+                // The writer is reserved only once this turn has a permit.
+                guard.insert(id, (job.room_id, false));
             }
             let cancel = CancellationToken::new();
             hub.agent_runs
@@ -2003,15 +2041,24 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 .expect("agent runs")
                 .insert(id, cancel.clone());
             let (hub, eng, sem, done) = (hub.clone(), eng.clone(), sem.clone(), done_tx.clone());
+            let running = running.clone();
             tokio::spawn(async move {
                 let started = Instant::now();
-                let _permit = sem.acquire().await;
-                // The RAM may have run out while waiting for the runway: return the agent to the waiting line.
-                if hub.memory_low() {
-                    hub.agent_runs.lock().expect("agent runs").remove(&id);
-                    let _ = done.send((id, None, started));
-                    return;
-                }
+                let (_permit, mut job) =
+                    match acquire_agent_turn(&hub, &sem, &running, id, &cancel).await {
+                        Ok(Some(turn)) => turn,
+                        Err(error) => {
+                            tracing::warn!("Agent #{id}: could not read turn settings: {error}");
+                            hub.agent_runs.lock().expect("agent runs").remove(&id);
+                            let _ = done.send((id, Some(false), started));
+                            return;
+                        }
+                        Ok(None) => {
+                            hub.agent_runs.lock().expect("agent runs").remove(&id);
+                            let _ = done.send((id, None, started));
+                            return;
+                        }
+                    };
                 // Snapshot the inbox before loading rules. The rules read while a turn was queued may be stale
                 // After waiting for the runway: permission to approve after the key mark, click "Authorized".
                 // It's not counted as having been delivered, the next turn is still called; the first turn of the mark, the rule is there.
@@ -2020,7 +2067,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 if let Err(e) = hub.roll_large_session_with_limit(&mut job, session_rollover_limit_for) {
                     tracing::warn!("{}: could not start a new session: {e}", job.label);
                 }
-                let turn = match hub.turn_start(id) {
+                let turn = match hub.turn_start_for_job(&job) {
                     Ok(turn) => turn,
                     Err(error) => {
                         tracing::warn!("{}: could not read turn settings: {error}", job.label);
@@ -2029,7 +2076,6 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                         return;
                     }
                 };
-                job.permission_mode = turn.permission_mode;
                 if let Err(e) = hub.begin_task_turn(id, &turn) {
                     tracing::warn!("{}: {e}", job.label);
                 }
@@ -2198,6 +2244,119 @@ pub fn cleanup_once_agy_rules(hub: &Hub) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let code_label = hub
+            .list_labels()
+            .unwrap()
+            .into_iter()
+            .find(|label| label.writes_code)
+            .unwrap()
+            .id;
+        let mcp = dir.path().join("mcp.json");
+        runner::write_mcp_config(&mcp, 7777, "test-token").unwrap();
+        let engine = AgentEngine {
+            claude: None,
+            antigravity: None,
+            codex: Some("codex".into()),
+            claude_mcp: mcp,
+            timeout: Duration::from_secs(10),
+        };
+        for labels in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().to_str().unwrap();
+            let (room, member, other) = if labels {
+                let room = hub
+                    .create_labels_room(
+                        path,
+                        &[crate::hub::NewRoomProvider {
+                            provider: "claude".into(),
+                            master: true,
+                            label_ids: vec![code_label],
+                            model: None,
+                            effort: None,
+                        }],
+                    )
+                    .unwrap();
+                let other = hub.members(&room.code).unwrap()[0].id;
+                let member = hub
+                    .launch_labels_agent(&room.code, Provider::Codex, &[code_label], None, None)
+                    .unwrap();
+                (room, member, other)
+            } else {
+                let room = hub
+                    .create_room("", "Writer test", Some(path), "review")
+                    .unwrap();
+                let member = hub
+                    .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
+                    .unwrap();
+                let other = hub
+                    .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+                    .unwrap();
+                (room, member, other)
+            };
+            hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
+                .unwrap();
+            assert!(hub.agent_job(member).unwrap().unwrap().can_write);
+            let sem = Semaphore::new(1);
+            let held = sem.acquire().await.unwrap();
+            let cancel = CancellationToken::new();
+            let running = std::sync::Mutex::new(HashMap::from([(member, (room.id, false))]));
+            if labels {
+                running.lock().unwrap().insert(other, (room.id, true));
+            }
+            let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
+            tokio::pin!(waiting);
+            tokio::select! {
+                biased;
+                _ = &mut waiting => panic!("The queued worker took an occupied slot"),
+                _ = std::future::ready(()) => {}
+            }
+            if labels {
+                hub.update_member_labels(member, &[], None, None).unwrap();
+            } else {
+                hub.set_writer(&room.code, Some(other)).unwrap();
+            }
+            hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
+                .unwrap();
+            drop(held);
+            let (permit, job) = waiting.await.unwrap().unwrap();
+            let turn = hub.turn_start_for_job(&job).unwrap();
+            assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Auto));
+            assert!(!job.can_write);
+            let command = build_command(&job, &engine, &engine.claude_mcp).unwrap();
+            let args: Vec<_> = command.as_std().get_args().collect();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--sandbox", "read-only"])
+            );
+            drop(permit);
+
+            if labels {
+                let held = sem.acquire().await.unwrap();
+                let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
+                tokio::pin!(waiting);
+                tokio::select! {
+                    biased;
+                    _ = &mut waiting => panic!("The queued worker took an occupied slot"),
+                    _ = std::future::ready(()) => {}
+                }
+                hub.update_member_labels(member, &[code_label], None, None)
+                    .unwrap();
+                drop(held);
+                assert!(
+                    waiting.await.unwrap().is_none(),
+                    "A new writer must wait for the active writer"
+                );
+            }
+        }
+    }
 
     #[test]
     fn large_session_rolls_over_with_full_context_pack() {
@@ -3552,6 +3711,8 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
                 .is_err()
         );
         let mut claude_job = hub.agent_job(claude_id).unwrap().unwrap();
+        // The provider flag assertions exercise the legacy room workflow.
+        claude_job.permission_mode = None;
         assert_eq!(claude_job.room_id, room.id);
         assert_eq!(claude_job.flow, "labels");
         assert_eq!(claude_job.label, "Claude");
@@ -3651,6 +3812,7 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             .unwrap();
         let mut c2_job = hub.agent_job(c2_id).unwrap().unwrap();
         assert!(c2_job.can_write);
+        c2_job.permission_mode = None;
         c2_job.claude_rules = vec![
             "Edit(src/main.rs)".into(),
             "Write".into(),
