@@ -2795,6 +2795,7 @@ fn briefing(conn: &Connection, m: &Member, inbox_through: Option<i64>) -> Result
 /// The start of an open turn for Agent Strix.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TurnStart {
+    pub(crate) manual_edit_denied: bool,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
     /// The latest messages in the agent's inbox: after the turn, this landmark is considered to be delivered.
     pub(crate) inbox_mark: i64,
@@ -2883,6 +2884,7 @@ impl Hub {
         };
         tx.commit()?;
         Ok(TurnStart {
+            manual_edit_denied: false,
             permission_mode,
             inbox_mark,
             message_mark,

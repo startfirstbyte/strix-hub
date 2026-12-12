@@ -101,6 +101,7 @@ pub(crate) struct TaskTurnInput<'a> {
     pub has_pending_permission: bool,
     /// In turn, the agent called `hub_task_update` for this very thing.
     pub mcp_updated_this_task: bool,
+    pub manual_edit_denied: bool,
     /// The final answer of the turn.
     pub reply: Option<&'a str>,
 }
@@ -141,7 +142,12 @@ pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
     if input.mcp_updated_this_task {
         return TaskTurnDecision::KeepMcpUpdate;
     }
-    decide_task_reply(input.reply)
+    match decide_task_reply(input.reply) {
+        TaskTurnDecision::Done { .. } if input.manual_edit_denied => TaskTurnDecision::Blocked {
+            note: Some("Claude Code Manual edit declined".into()),
+        },
+        decision => decision,
+    }
 }
 
 fn decide_task_reply(reply: Option<&str>) -> TaskTurnDecision {
@@ -241,13 +247,16 @@ pub(crate) fn prepare_task_state(conn: &Connection) -> Result<()> {
              task_id INTEGER NOT NULL UNIQUE,
              member_id INTEGER NOT NULL
           );
-          CREATE TEMP VIEW IF NOT EXISTS deferred_assignments AS
-              SELECT t.id AS task_id, i.member_id
+          CREATE TEMP VIEW IF NOT EXISTS pending_assignments AS
+              SELECT t.id AS task_id, i.member_id, i.wake
               FROM inbox i
               JOIN messages msg ON msg.id = i.message_id
               JOIN tasks t ON t.id = msg.task_id AND t.member_id = i.member_id
-              WHERE i.wake = {DEFERRED_ASSIGNMENT_WAKE}
-                 AND i.delivered_at IS NULL AND t.status = 'queued';",
+              WHERE i.wake IN (1, {DEFERRED_ASSIGNMENT_WAKE}) AND msg.kind = 'event'
+                 AND i.delivered_at IS NULL AND t.status = 'queued';
+          CREATE TEMP VIEW IF NOT EXISTS deferred_assignments AS
+              SELECT task_id, member_id FROM pending_assignments
+              WHERE wake = {DEFERRED_ASSIGNMENT_WAKE};",
     ))?;
     Ok(())
 }
@@ -1189,10 +1198,12 @@ impl Hub {
         reply: Option<(&str, Option<i64>)>,
         error: Option<&str>,
     ) -> Result<()> {
-        self.active_turns
+        let manual_edit_denied = self
+            .active_turns
             .lock()
             .expect("active_turns")
-            .remove(&member_id);
+            .remove(&member_id)
+            .is_some_and(|active| active.manual_edit_denied);
         // Read it. `resumed_at` Before you keep `conn` (Self-titled) resumed_at ->
         // conn, like `finish_turn_since` ). `agent_loop` I'm off the hook
         // `resumed_at` After you've finished writing it, just read it again.
@@ -1272,6 +1283,7 @@ impl Hub {
                     error,
                     has_pending_permission,
                     mcp_updated_this_task: updated_task == Some(task_id),
+                    manual_edit_denied,
                     reply,
                 });
                 match decision {
@@ -1281,8 +1293,8 @@ impl Hub {
                             [task_id],
                         )?;
                         let has_wake: bool = tx.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL)",
-                            [member_id],
+                            "SELECT EXISTS(SELECT 1 FROM temp.pending_assignments WHERE task_id = ?1)",
+                            [task_id],
                             |r| r.get(0),
                         )?;
                         if !has_wake {
@@ -1388,11 +1400,7 @@ impl Hub {
                        AND m.launched_by_hub = 1
                        AND m.status != 'removed'
                        AND NOT EXISTS(
-                           SELECT 1 FROM inbox i WHERE i.member_id = m.id AND i.wake = 1 AND i.delivered_at IS NULL
-                       )
-                       AND NOT EXISTS(
-                           SELECT 1 FROM temp.deferred_assignments deferred
-                           WHERE deferred.member_id = t.member_id AND deferred.task_id = t.id
+                           SELECT 1 FROM temp.pending_assignments WHERE task_id = t.id
                        )
                      ORDER BY t.id ASC",
                 )?
@@ -1721,6 +1729,7 @@ mod tests {
             error: None,
             has_pending_permission: false,
             mcp_updated_this_task: false,
+            manual_edit_denied: false,
             reply,
         }
     }
@@ -1896,6 +1905,99 @@ mod tests {
             title: title.to_string(),
             brief: Some(format!("Details for {title}")),
             after: after.map(|a| a.into_iter().map(str::to_string).collect()),
+        }
+    }
+
+    #[tokio::test]
+    async fn review_regression_manual_denial_keeps_dependents_waiting() {
+        use crate::permissions::{PromptOutcome, RoomPermissionMode};
+        let h = hub();
+        let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
+        h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+            .unwrap();
+        h.create_tasks(
+            &key,
+            &[
+                spec(Some("code"), "Code", "Implement", None),
+                spec(None, "Design", "Review", Some(vec!["code"])),
+            ],
+        )
+        .unwrap();
+        h.dispatch_for_test(&code);
+        let turn = h.turn_start(master).unwrap();
+        h.begin_task_turn(master, &turn).unwrap();
+        h.read(&key).unwrap();
+        let input = serde_json::json!({"file_path":"ui.txt","content":"change"});
+        let request =
+            h.ask_permission_in_turn(&key, "Write", &input, std::time::Duration::from_secs(2));
+        let deny = async {
+            loop {
+                if let Some(card) = h.permission_requests(&code).unwrap().first() {
+                    h.decide_permission(card.id, "deny", None, None).unwrap();
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let (answer, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(request, deny)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(answer.unwrap(), PromptOutcome::Deny(_)));
+        h.settle_task_turn(
+            master,
+            Instant::now(),
+            false,
+            &turn,
+            Some(("The edit was declined.", None)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(task_status(&h, turn.task_id.unwrap()), "blocked");
+        assert_eq!(task_status(&h, 2), "todo");
+    }
+
+    #[test]
+    fn review_regression_plan_chat_cannot_consume_interrupted_assignment() {
+        use crate::permissions::RoomPermissionMode;
+        for restart in [false, true] {
+            let h = hub();
+            let (code, _, key, worker, worker_key) = setup_room_with_worker(&h, "codex");
+            h.create_tasks(&key, &[spec(None, "Design", "Prepare UI", None)])
+                .unwrap();
+            h.dispatch_for_test(&code);
+            let turn = h.turn_start(worker).unwrap();
+            h.begin_task_turn(worker, &turn).unwrap();
+            h.read(&worker_key).unwrap();
+            h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+                .unwrap();
+            h.post_user(&code, "@Codex outline the design").unwrap();
+            assert!(h.has_wake(worker).unwrap());
+            if restart {
+                h.reset_interrupted_tasks().unwrap();
+            } else {
+                h.settle_task_turn(worker, Instant::now(), true, &turn, None, None)
+                    .unwrap();
+            }
+            let plan = h.turn_start(worker).unwrap();
+            h.begin_task_turn(worker, &plan).unwrap();
+            h.read(&worker_key).unwrap();
+            h.settle_task_turn(
+                worker,
+                Instant::now(),
+                false,
+                &plan,
+                Some(("Plan", None)),
+                None,
+            )
+            .unwrap();
+            assert!(!h.has_wake(worker).unwrap());
+            h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+                .unwrap();
+            h.post_user(&code, "@Claude proceed").unwrap();
+            assert!(h.has_wake(worker).unwrap(), "restart={restart}");
+            assert_eq!(h.turn_start(worker).unwrap().task_id, turn.task_id);
         }
     }
 

@@ -754,7 +754,8 @@ Respond with ONE JSON action now. Only Strix can access project files. Never ass
         job.role, briefing.text,
     );
     let mut first_briefing = Some(briefing);
-    for step in 0..24 {
+    const MAX_ACTIONS: usize = 24;
+    for step in 0..MAX_ACTIONS {
         let (request, tokens) = prompt(rpc, &session, &text).await?;
         hub.note_isolated_session_growth(job.member_id, &session_id, tokens)?;
         if let Some(briefing) = first_briefing.take() {
@@ -770,11 +771,19 @@ Respond with ONE JSON action now. Only Strix can access project files. Never ass
             ActionResult::Answer(text) => return Ok(Some(text)),
             ActionResult::NextPrompt(text) => text,
         };
-        text.push_str(
-            "\nReturn the next Strix JSON action or a JSON answer. Do not use native tools.",
-        );
+        text.push_str(if step + 1 == MAX_ACTIONS {
+            "\nAction limit reached. Return only a JSON answer summarizing results and unfinished work. Start the answer with BLOCKED: if incomplete."
+        } else {
+            "\nReturn the next Strix JSON action or a JSON answer. Do not use native tools."
+        });
     }
-    anyhow::bail!("Isolated action limit reached")
+    // Report the last action without giving the worker another opportunity to mutate state.
+    let (response, tokens) = prompt(rpc, &session, &text).await?;
+    hub.note_isolated_session_growth(job.member_id, &session_id, tokens)?;
+    match response {
+        Request::Answer { text } => Ok(Some(text)),
+        _ => Ok(Some("BLOCKED: Isolated action limit reached.".into())),
+    }
 }
 
 #[cfg(test)]

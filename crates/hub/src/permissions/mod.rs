@@ -1972,14 +1972,23 @@ impl Hub {
                 .get("reason")
                 .or_else(|| input.get("description"))
                 .and_then(Value::as_str);
-            let (outcome, _) = self
+            let (mut outcome, _) = self
                 .ask_live_approval(m.id, tool, &summary, reason, wait)
                 .await?;
             if outcome == PromptOutcome::Allow
                 && let WritePolicy::StrixOnly { reason } =
                     write_policy(&self.conn(), m.room_id, m.id)?
             {
-                return Ok(PromptOutcome::Deny(reason));
+                outcome = PromptOutcome::Deny(reason);
+            }
+            if matches!(outcome, PromptOutcome::Deny(_))
+                && let Some(turn) = self
+                    .active_turns
+                    .lock()
+                    .expect("active_turns")
+                    .get_mut(&m.id)
+            {
+                turn.manual_edit_denied = true;
             }
             return Ok(outcome);
         }
