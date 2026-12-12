@@ -136,7 +136,7 @@ Each provider adapter builds CLI commands and parses output.[^providers] See [Ag
 
 On Windows, the Job Object in `agents/proctree.rs` stops the process tree at the end of the turn and limits memory per process. Before dropping in-memory activity, the runner stores duration, tool calls, steps, and tool usage in `tasks`.
 
-After acquiring an execution slot, `agent_loop` reads the room permission mode with `turn_start`. The resulting snapshot drives the provider launch and the Hub approval callback. Codex passes the selected sandbox before the resume subcommand so a resumed thread receives the new sandbox. Antigravity's explicit Auto uses native Auto. Legacy rooms without a selection keep their previous adapter behavior. See [Permissions and Approval](../domain/permissions.md#room-permission-mode) for mode availability.
+After acquiring an execution slot, `agent_loop` reads the room permission mode with `turn_start`. The resulting snapshot drives the provider launch and Hub approval callbacks. Codex Manual and Accept edits use the App Server stdio session to start or resume a thread and deliver one-time approvals. Other Codex modes use `codex exec` and pass the sandbox before the resume subcommand. Antigravity's explicit Auto uses native Auto. See [Permissions and Approval](../domain/permissions.md#room-permission-mode) for mode availability.
 
 `agents/login.rs` opens sign-in sessions through a PTY for all three CLIs. Tauri sends `login-event` to the Connections screen. The Hub locates the CLI using `STRIX_CLAUDE_CMD`, `STRIX_AGY_CMD`, or `STRIX_CODEX_CMD`, PATH, and standard installation directories. Claude also accepts the legacy `STRIX_SECRETARY_CMD`.
 

@@ -60,11 +60,8 @@ impl RoomPermissionMode {
 
     pub(crate) fn unsupported_reason(self, provider: Provider) -> Option<&'static str> {
         match (self, provider) {
-            (Self::Manual | Self::AcceptEdits, Provider::Codex) => {
-                Some("Codex CLI approvals are unavailable in Strix.")
-            }
             (Self::Manual | Self::AcceptEdits, Provider::Antigravity) => {
-                Some("Antigravity CLI approvals are unavailable in Strix.")
+                Some("Antigravity ACP cannot enforce this permission mode.")
             }
             _ => None,
         }
@@ -83,6 +80,22 @@ impl rusqlite::types::FromSql for RoomPermissionMode {
                 )
             })
     }
+}
+
+pub(crate) fn validate_room_provider(
+    conn: &Connection,
+    room_id: i64,
+    provider: Provider,
+) -> Result<()> {
+    let mode: Option<RoomPermissionMode> = conn.query_row(
+        "SELECT permission_mode FROM rooms WHERE id = ?1",
+        [room_id],
+        |row| row.get(0),
+    )?;
+    if let Some(reason) = mode.and_then(|mode| mode.unsupported_reason(provider)) {
+        bail!("{reason} Choose Auto or Plan before adding this provider.");
+    }
+    Ok(())
 }
 /// The agent also asks for permission pending approval (`pending`, not too `REQUEST_TTL_SECS`).
 pub(crate) fn has_pending_for_member(conn: &Connection, member_id: i64) -> Result<bool> {
@@ -124,6 +137,7 @@ pub struct PermissionRequestView {
     pub dangerous: bool,
     /// The rule of thumb is that the syntax is not separable: just Allow once.
     pub once_only: bool,
+    pub provider_approval: bool,
     /// The pending card that the proposed rule has been covered by the project's Always rule: the order remains
     /// blocking means that the rule is invalid (like P5), the alert card to the user.
     pub already_allowed: Vec<String>,
@@ -1328,6 +1342,7 @@ struct RequestRow {
     role_id: Option<i64>,
     role: Option<String>,
     wake_after: Option<i64>,
+    provider_approval: bool,
 }
 
 /// Restore the card and wakeup calendar before approval, while still holding the connection key.
@@ -1527,6 +1542,68 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
 }
 
 impl Hub {
+    pub(crate) async fn ask_provider_approval(
+        &self,
+        member_id: i64,
+        tool: &str,
+        summary: &str,
+        reason: Option<&str>,
+    ) -> Result<bool> {
+        if summary.trim().is_empty() || summary.len() > MAX_INPUT_JSON_BYTES {
+            return Ok(false);
+        }
+        let (id, mut receiver, _pause) = {
+            let conn = self.conn();
+            if !matches!(
+                self.active_permission_mode(member_id),
+                Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
+            ) {
+                return Ok(false);
+            }
+            let member = member_by_id(&conn, member_id)?;
+            conn.execute(
+                "INSERT INTO permission_requests(room_id, member_id, provider, tool_name, input_json, command, dangerous)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![member.room_id, member_id, provider_of(&member.app), tool,
+                    json!({"provider_approval": true, "reason": reason}).to_string(), summary,
+                    is_dangerous(tool, summary)],
+            )?;
+            let id = conn.last_insert_rowid();
+            (
+                id,
+                self.prompt_waits.subscribe(id, member_id),
+                self.prompt_waits.pause_turn(member_id),
+            )
+        };
+        let received =
+            tokio::time::timeout(PERMISSION_PROMPT_WAIT, receiver.wait_for(Option::is_some))
+                .await
+                .map(|result| result.map(|answer| answer.clone()));
+        let outcome = match received {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => None,
+            Err(_) => match self.prompt_waits.expire(id, receiver) {
+                Expiry::Claimed(mut receiver) => receiver
+                    .wait_for(Option::is_some)
+                    .await
+                    .ok()
+                    .and_then(|answer| answer.clone()),
+                Expiry::Last | Expiry::Others => None,
+            },
+        };
+        self.expire_provider_approval(id)?;
+        Ok(outcome == Some(PromptOutcome::Allow))
+    }
+
+    fn expire_provider_approval(&self, id: i64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE permission_requests SET status = 'expired', decided_at = unixepoch()
+             WHERE id = ?1 AND status = 'pending'",
+            [id],
+        )?;
+        Ok(())
+    }
+
     /// Request permission for blocking times of an agent.
     /// Each new request has a short line of events.
     /// In the room, no agent wakes up, ID the newly created requests.
@@ -1626,6 +1703,16 @@ impl Hub {
     /// Deciding to come back and then go to phase one, wake up the agent.
     pub fn drop_prompt_waits(&self, member_id: i64) {
         self.prompt_waits.drop_member(member_id);
+    }
+
+    pub(crate) fn expire_provider_approvals(&self, member_id: Option<i64>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE permission_requests SET status = 'expired', decided_at = unixepoch()
+             WHERE (?1 IS NULL OR member_id = ?1) AND status = 'pending'
+               AND json_extract(input_json, '$.provider_approval') IS 1",
+            [member_id],
+        )?;
+        Ok(())
     }
 
     /// MCP tool `hub_permission`: Claude Code called between turns (`--permission-prompt-tool`)
@@ -1803,16 +1890,15 @@ impl Hub {
                 let provider: String = r.get(4)?;
                 let rule: String = r.get(7)?;
                 let input_json: String = r.get(14)?;
-                let reason = serde_json::from_str::<Value>(&input_json)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("reason")
-                            .or_else(|| v.get("description"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                    });
+                let input = serde_json::from_str::<Value>(&input_json).unwrap_or_default();
+                let provider_approval = input["provider_approval"].as_bool() == Some(true);
+                let reason = input
+                    .get("reason")
+                    .or_else(|| input.get("description"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
                 let agy = provider == "antigravity";
                 let rules: Vec<RuleOption> = rules_of(&rule)
                     .into_iter()
@@ -1865,6 +1951,7 @@ impl Hub {
                     rules,
                     dangerous: r.get::<_, i64>(8)? != 0,
                     once_only,
+                    provider_approval,
                     already_allowed,
                     status,
                     note: r.get(10)?,
@@ -1912,7 +1999,8 @@ impl Hub {
             let r = tx
                 .query_row(
                     "SELECT pr.room_id, pr.member_id, pr.provider, pr.command, pr.rule, pr.dangerous, pr.status,
-                            pr.created_at < unixepoch() - ?2, rm.project_id, m.role_id, ro.name, m.wake_after
+                            pr.created_at < unixepoch() - ?2, rm.project_id, m.role_id, ro.name, m.wake_after,
+                            json_extract(pr.input_json, '$.provider_approval') IS 1
                      FROM permission_requests pr JOIN rooms rm ON rm.id = pr.room_id
                      JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
                      WHERE pr.id = ?1",
@@ -1931,6 +2019,7 @@ impl Hub {
                             role_id: r.get(9)?,
                             role: r.get(10)?,
                             wake_after: r.get(11)?,
+                            provider_approval: r.get(12)?,
                         })
                     },
                 )
@@ -1955,6 +2044,11 @@ impl Hub {
             // The waiters can only register when they keep the connection (we're keeping it), so
             // seeing as what's left can only disappear (slip end), no new ones entering.
             let waiting = self.prompt_waits.has_live_waiter(id);
+            if r.provider_approval
+                && (!waiting || always || rule.is_some_and(|r| !r.trim().is_empty()))
+            {
+                bail!("Provider approvals only apply to the pending action in its current turn");
+            }
             if decision == "deny" {
                 tx.execute(
                     "UPDATE permission_requests SET status='denied', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
@@ -1990,7 +2084,11 @@ impl Hub {
                 let agy = r.provider == "antigravity";
                 // The multi-line command (no matching rules) that Claude Code is waiting for right now
                 // in turn: Allow once directly returns "allow" for that correct run, without saving the rule.
-                if rules.is_empty() && r.rule.trim().is_empty() && decision == "once" && !agy {
+                if rules.is_empty()
+                    && r.rule.trim().is_empty()
+                    && decision == "once"
+                    && (!agy || r.provider_approval)
+                {
                     if r.dangerous {
                         bail!("No permission rule can match this unsafe command. Run it yourself if necessary");
                     }

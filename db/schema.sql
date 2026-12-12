@@ -117,7 +117,7 @@ CREATE INDEX idx_messages_room ON messages(room_id, id);
 CREATE TABLE inbox (
   member_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
   message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  wake        INTEGER NOT NULL DEFAULT 1,   -- 0 = deliver on the next read without waking the member
+  wake        INTEGER NOT NULL DEFAULT 1,   -- 0 = deliver silently, 1 = wake, 2 = task deferred by Plan
   delivered_at INTEGER,
   PRIMARY KEY (member_id, message_id)
 );

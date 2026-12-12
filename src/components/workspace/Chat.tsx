@@ -230,7 +230,7 @@ function PermissionCard(props: {
   // The dangerous command with Antigravity was never entered into the configuration file: only Deny.
   const denyOnly = p.dangerous && agy;
   // There are no rules, but Claude is waiting in line for the Hub to run this time.
-  const onceNoRule = noRule && p.in_turn && !agy && !p.dangerous;
+  const onceNoRule = noRule && p.in_turn && (!agy || p.provider_approval) && !p.dangerous;
   const chosen = rules.filter((r) => r.on && r.rule.trim()).map((r) => r.rule.trim());
   const many = rules.length > 1;
 
@@ -255,7 +255,9 @@ function PermissionCard(props: {
       {p.reason && <p className="perm-reason">{p.reason}</p>}
       {denyOnly || noRule ? (
         <p className="small muted" style={{ margin: 0 }}>
-          {onceNoRule
+          {p.provider_approval && !p.dangerous
+            ? "Approval applies to this action during the current turn."
+            : onceNoRule
             ? "This command can't be saved as a rule (multi-line or comma), but you can allow this one run."
             : <>
                 {noRule && !denyOnly && "This command can't be matched by a rule safely (multi-line or comma). "}

@@ -26,11 +26,13 @@ The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New 
 | Choice | Behavior |
 | --- | --- |
 | Auto | Uses native Auto in Claude Code and Antigravity and Codex's non-interactive sandbox policy. Member write access determines whether the provider can edit project files. |
-| Manual | Claude Code routes eligible edits and shell requests through the existing approval cards. |
-| Accept edits | Claude Code automatically permits eligible edits for writers and asks for commands that need approval. |
+| Manual | Claude Code and Codex route eligible edits and shell requests through the existing approval cards. Codex checks the policy reported by App Server before starting the turn. |
+| Accept edits | Claude Code and Codex automatically permit eligible edits for writers and ask for commands that need approval. |
 | Plan | All three adapters use read-only tool restrictions. Strix publishes the proposal as a chat reply. Task updates, attachments, and permission requests are blocked during the Plan turn. |
 
-The headless Codex and Antigravity adapters cannot route native Manual or Accept edits approval prompts to Strix. The composer shows those limitations and the Hub rejects an unsupported room selection.
+Codex App Server approvals authorize one action in its active turn. Strix expires pending provider approvals when the turn ends. Antigravity ACP can edit workspace files without reporting an approval request, so the composer and Hub reject Manual and Accept edits for rooms with Antigravity.
+
+When a Plan turn receives a queued assignment, Strix defers its wake. The next user message in execution mode reactivates the assignment once. Plan activity stays separate from task metrics.
 
 ## Approval Delivery During a Turn
 
