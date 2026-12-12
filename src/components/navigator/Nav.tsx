@@ -26,7 +26,7 @@ export default function Nav(props: {
   onPin: (code: string, pinned: boolean) => Promise<void>;
 }) {
   const { rooms, view, onView } = props;
-  const [project, setProject] = useState("");
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [compact, setCompact] = useState(false);
   const [width, setWidth] = useState(() => {
     try {
@@ -36,10 +36,42 @@ export default function Nav(props: {
     return 272;
   });
   const [pinError, setPinError] = useState<string | null>(null);
-  const projects = new Map(rooms.filter(room => room.project_id != null)
-    .map(room => [String(room.project_id), room.project ?? room.folder ?? "Project"]));
-  const selected = projects.has(project) ? project : "";
-  const visible = rooms.filter(room => !selected || String(room.project_id) === selected);
+  const groups = new Map<string, { title: string; rooms: RoomInfo[] }>();
+  groups.set("pinned", { title: "Pinned", rooms: [] });
+  for (const room of rooms) {
+    const key = room.pinned ? "pinned" : room.project_id == null ? "unfiled" : String(room.project_id);
+    let group = groups.get(key);
+    if (!group) {
+      group = { title: room.project ?? room.folder ?? "No folder", rooms: [] };
+      groups.set(key, group);
+    }
+    group.rooms.push(room);
+  }
+  function toggleGroup(key: string) {
+    setCollapsed(previous => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+  function renderRoom(room: RoomInfo) {
+    const pinLabel = `${room.pinned ? "Unpin" : "Pin"} ${room.name}`;
+    return <div className="nav-row" key={room.code}>
+      <button className="nav-item" title={room.name} aria-label={room.pending_permissions
+        ? `${room.name}, ${room.pending_permissions} waiting for permission` : room.name}
+        aria-current={view.kind === "room" && view.code === room.code ? "page" : undefined}
+        onClick={() => onView({ kind: "room", code: room.code })}>
+        <span className="nav-title"><span>{compact ? Array.from(room.name)[0] : room.name}</span>
+          {room.pending_permissions > 0 && <span className="badge">{room.pending_permissions}</span>}</span>
+      </button>
+      <button className="nav-pin" aria-label={pinLabel} title={pinLabel} aria-pressed={room.pinned}
+        onClick={() => {
+          setPinError(null);
+          props.onPin(room.code, !room.pinned).catch(error => setPinError(String(error)));
+        }}>{Icon.pin(16)}</button>
+    </div>;
+  }
   return <>
     <nav className={compact ? "nav compact" : "nav"} aria-label="Rooms"
       style={{ flexBasis: compact ? 64 : `min(${width}px, max(180px, calc(100% - 327px)))` }}>
@@ -53,32 +85,16 @@ export default function Nav(props: {
         <button className="btn" aria-label="Connections" title="Connections" aria-current={view.kind === "connections" ? "page" : undefined}
           onClick={() => onView({ kind: "connections" })}>{Icon.plug()}<span>Connections</span></button>
       </div>
-      {!compact && projects.size > 0 && <select aria-label="Filter by project" value={selected} onChange={event => setProject(event.target.value)}>
-        <option value="">All projects</option>
-        {Array.from(projects).sort((left, right) => left[1].localeCompare(right[1])).map(([id, name]) =>
-          <option key={id} value={id}>{name}</option>)}
-      </select>}
       {props.error && <p className="small err">Hub not reachable: {props.error}</p>}
       {pinError && <p className="small err" role="alert">Could not pin: {pinError}</p>}
       {!rooms.length && !props.error && <p className="small muted">No rooms yet.</p>}
-      <div>{visible.map(room => {
-        const pinLabel = `${room.pinned ? "Unpin" : "Pin"} ${room.name}`;
-        return <div className="nav-row" key={room.code}>
-          <button className="nav-item" title={room.name} aria-label={room.pending_permissions
-            ? `${room.name}, ${room.pending_permissions} waiting for permission` : room.name}
-            aria-current={view.kind === "room" && view.code === room.code ? "page" : undefined}
-            onClick={() => onView({ kind: "room", code: room.code })}>
-            <span className="nav-title"><span>{compact ? Array.from(room.name)[0] : room.name}</span>
-              {room.pending_permissions > 0 && <span className="badge">{room.pending_permissions}</span>}</span>
-            {!compact && <span className="sub">{room.project ?? "No folder"}</span>}
-          </button>
-          <button className="nav-pin" aria-label={pinLabel} title={pinLabel} aria-pressed={room.pinned}
-            onClick={() => {
-              setPinError(null);
-              props.onPin(room.code, !room.pinned).catch(error => setPinError(String(error)));
-            }}>{Icon.pin(16)}</button>
-        </div>;
-      })}</div>
+      <div className="nav-groups">{Array.from(groups, ([key, group]) => group.rooms.length > 0 && (
+        <div key={key} className="nav-group">
+          {!compact && <button className="nav-project" aria-expanded={!collapsed.has(key)}
+            onClick={() => toggleGroup(key)}>{group.title}{Icon.chevronDown(14)}</button>}
+          {(compact || !collapsed.has(key)) && group.rooms.map(renderRoom)}
+        </div>
+      ))}</div>
     </nav>
     {!compact && <Splitter sidebar onResize={setWidth} />}
   </>;
