@@ -50,6 +50,8 @@ public sealed partial class AntigravityWorker : IDisposable
     [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
     private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
 
+    public string GeminiApiKey { private get; set; }
+
     public void Serve(string executable, string directory)
     {
         var exit = WithProcess(executable, "acp --stdio --include-default-customizations=false",
@@ -187,7 +189,7 @@ public sealed partial class AntigravityWorker : IDisposable
                 new UIntPtr((uint)size), IntPtr.Zero, IntPtr.Zero));
     }
 
-    private static string WorkerEnvironment(string directory)
+    private string WorkerEnvironment(string directory)
     {
         var systemRoot = Environment.GetEnvironmentVariable("SystemRoot");
         var environment = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
@@ -197,6 +199,7 @@ public sealed partial class AntigravityWorker : IDisposable
             ["Path"] = Path.Combine(systemRoot, "System32"),
             ["SystemRoot"] = systemRoot, ["WINDIR"] = systemRoot,
         };
+        if (!string.IsNullOrEmpty(GeminiApiKey)) environment["GEMINI_API_KEY"] = GeminiApiKey;
         return string.Join("\0", environment.Select(pair => $"{pair.Key}={pair.Value}")) + "\0";
     }
 

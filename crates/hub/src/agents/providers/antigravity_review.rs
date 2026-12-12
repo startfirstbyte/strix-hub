@@ -60,16 +60,32 @@ fn snapshot(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+#[derive(Debug)]
+struct Declined(&'static str);
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Declined {}
+
 async fn apply_edit(hub: &Hub, job: &AgentJob, path: &str, content: Option<&str>) -> Result<()> {
     ensure!(job.can_write, "This agent cannot edit project files");
     let mode = job.permission_mode.context("Missing permission mode")?;
     ensure!(
         matches!(
             mode,
-            RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits
+            RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits | RoomPermissionMode::Auto
         ) && hub.active_permission_mode(job.member_id) == Some(mode),
         "Inactive review turn"
     );
+    if mode == RoomPermissionMode::Auto {
+        ensure!(
+            content.is_some() && !path.split(['/', '\\']).any(|part| part.starts_with('.')),
+            "Auto requires an ordinary project edit"
+        );
+    }
     let target = project_file(&job.folder, path)?;
     let original = snapshot(&target)?;
     let action = match content {
@@ -86,7 +102,7 @@ async fn apply_edit(hub: &Hub, job: &AgentJob, path: &str, content: Option<&str>
         ensure!(
             hub.ask_provider_approval(job.member_id, "Edit", &action, None)
                 .await?,
-            "Edit declined"
+            Declined("Edit declined")
         );
     }
     ensure!(
@@ -131,7 +147,7 @@ async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> 
             Some("PowerShell in the project directory")
         )
         .await?,
-        "Command declined"
+        Declined("Command declined")
     );
     ensure!(
         hub.active_permission_mode(job.member_id) == job.permission_mode
@@ -144,6 +160,7 @@ async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> 
     command
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .current_dir(&job.folder)
+        .env_remove("GEMINI_API_KEY")
         .stdin(std::process::Stdio::null());
     let (child, _tree) = crate::agents::proctree::spawn(&mut command)?;
     let output = child.wait_with_output().await?;
@@ -179,6 +196,9 @@ pub(super) fn review_command(
         $ErrorActionPreference = 'Stop'
         Add-Type -TypeDefinition $env:STRIX_WORKER_SOURCE
         $worker = [AntigravityWorker]::new()
+        if ($env:STRIX_TEST_KEY -eq '1') {
+            $worker.GeminiApiKey = [Environment]::GetEnvironmentVariable('GEMINI_API_KEY','User')
+        }
         try { $worker.Serve($env:STRIX_WORKER_EXE, $env:STRIX_WORKER_HOME) }
         finally { $worker.Dispose() }
     "#,
@@ -189,13 +209,35 @@ pub(super) fn review_command(
     )
     .env("STRIX_WORKER_EXE", executable)
     .env("STRIX_WORKER_HOME", worker_home()?);
+    cmd.env_remove("STRIX_TEST_KEY");
+    #[cfg(test)]
+    if std::env::var("STRIX_TEST_AGY_API").as_deref() == Ok("1") {
+        cmd.env("STRIX_TEST_KEY", "1");
+    }
     Ok(cmd)
 }
 
+#[cfg(windows)]
+pub(in crate::agents) fn configured() -> bool {
+    worker_home().is_ok_and(|home| {
+        #[cfg(test)]
+        if std::env::var("STRIX_TEST_AGY_API").as_deref() == Ok("1") {
+            return home.is_dir();
+        }
+        home.join(".gemini/antigravity-cli/antigravity-oauth-token")
+            .is_file()
+    })
+}
+
 fn worker_home() -> Result<PathBuf> {
-    Ok(dirs::data_local_dir()
+    let home = dirs::data_local_dir()
         .context("Missing local application directory")?
-        .join("Packages/Strix.Antigravity.Review/LocalState"))
+        .join("Packages/Strix.Antigravity.Review/LocalState");
+    #[cfg(test)]
+    if std::env::var("STRIX_TEST_AGY_API").as_deref() == Ok("1") {
+        return Ok(home.join("api-test"));
+    }
+    Ok(home)
 }
 
 use super::review_rpc::Rpc;
@@ -284,6 +326,13 @@ pub(super) async fn review_turn(
     job: &AgentJob,
     rpc: &mut Rpc,
 ) -> Result<Option<String>> {
+    match isolated_turn(hub, job, rpc).await {
+        Err(error) if error.is::<Declined>() => Ok(Some(error.to_string())),
+        result => result,
+    }
+}
+
+async fn isolated_turn(hub: &Hub, job: &AgentJob, rpc: &mut Rpc) -> Result<Option<String>> {
     let init = rpc
         .request(
             "initialize",
@@ -324,15 +373,32 @@ pub(super) async fn review_turn(
     )
     .await?;
     hub.set_agent_session(job.member_id, &format!("isolated:{session}"))?;
+    let policy = match job.permission_mode {
+        Some(RoomPermissionMode::Plan) => {
+            "Plan only. Use read and answer. Return a plan, never implement it."
+        }
+        Some(RoomPermissionMode::Auto) => {
+            "Auto. Implement requested ordinary file writes. Commands and deletions are unavailable."
+        }
+        Some(RoomPermissionMode::Manual) => {
+            "Manual. Request each edit and command through Strix for user approval."
+        }
+        Some(RoomPermissionMode::AcceptEdits) => {
+            "Accept edits. Strix applies eligible writes and deletions directly. Commands require approval."
+        }
+        None => anyhow::bail!("Missing permission mode"),
+    };
     let mut text = format!(
-        r#"You are {} in a Strix room. Your local directory is isolated. Use only the Strix action protocol below, never native tools. Reply with exactly one JSON object without markdown. Paths are relative to the project. Strix handles approvals and sends results. Available actions:
+        r#"Start a NEW turn. Previous actions have ended. Follow the latest user request in the briefing. {policy}
+You are {} in a Strix room. Your local directory is isolated. Use only the Strix action protocol below, never native tools. Reply with exactly one JSON object without markdown. Paths are relative to the project. Strix handles approvals and sends results. Available actions:
 {{"action":"read","path":"name"}}
 {{"action":"write","path":"name","content":"complete text"}}
 {{"action":"delete","path":"name"}}
 {{"action":"command","script":"PowerShell command"}}
 {{"action":"answer","text":"final room message"}}
 Room briefing:
-{}"#,
+{}
+Respond with ONE JSON action now. Only Strix can access project files. Never assume an action from a previous turn succeeded. {policy}"#,
         job.role,
         hub.read(&job.key)?
     );
@@ -343,6 +409,16 @@ Room briefing:
                 let data =
                     snapshot(&project_file(&job.folder, &path)?)?.context("File not found")?;
                 json!({"file":String::from_utf8(data)?}).to_string()
+            }
+            _ if !job.can_write || job.permission_mode == Some(RoomPermissionMode::Plan) => {
+                return Ok(Some(
+                    "This turn does not allow project changes or commands.".into(),
+                ));
+            }
+            Request::Command { .. } if job.permission_mode == Some(RoomPermissionMode::Auto) => {
+                return Ok(Some(
+                    "Switch to Manual or Accept edits to approve a command.".into(),
+                ));
             }
             Request::Write { path, content } => {
                 apply_edit(hub, job, &path, Some(&content)).await?;
@@ -382,7 +458,6 @@ mod tests {
         let member = hub
             .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
             .unwrap();
-        // Exercise the broker while the provider admission gate stays closed.
         for (decision, mode) in [
             ("deny", RoomPermissionMode::Manual),
             ("conflict", RoomPermissionMode::Manual),
@@ -522,7 +597,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "Requires a signed-in Strix AppContainer profile and uses Antigravity credits"]
     async fn isolated_acp_live() {
-        use crate::agents::{AgentEngine, providers::review_rpc};
+        use crate::agents::{AgentEngine, run_agent_turn};
         let project = tempfile::tempdir().unwrap();
         let hub = Hub::new(
             crate::db::open_in_memory().unwrap(),
@@ -542,17 +617,17 @@ mod tests {
             timeout: Duration::from_secs(90),
         };
         for mode in [RoomPermissionMode::Manual, RoomPermissionMode::AcceptEdits] {
-            hub.conn()
-                .execute(
-                    "UPDATE rooms SET permission_mode=?1 WHERE id=?2",
-                    rusqlite::params![mode.as_str(), room.id],
-                )
-                .unwrap();
-            hub.post_user(&room.code,"Use the Strix write action to create note.txt with exactly the text hello. Then answer done.").unwrap();
+            hub.set_room_permission_mode(&room.code, mode).unwrap();
+            let instruction = if mode == RoomPermissionMode::Manual {
+                "Request a Strix write action to create note.txt with the text first."
+            } else {
+                "The previous edit was denied. Now create note.txt with exactly the text hello using a new Strix write action. Then answer done."
+            };
+            hub.post_user(&room.code, instruction).unwrap();
             let turn = hub.turn_start(member).unwrap();
             hub.begin_task_turn(member, &turn).unwrap();
             let job = hub.agent_job(member).unwrap().unwrap();
-            let review = review_rpc::run(
+            let review = run_agent_turn(
                 &hub,
                 &engine,
                 &job,
@@ -574,19 +649,49 @@ mod tests {
                     {
                         assert!(!marker.exists());
                         hub.decide_permission(card.id, "deny", None, None).unwrap();
-                        assert!(review.await.unwrap_err().to_string().contains("declined"));
+                        assert_eq!(review.await.unwrap().as_deref(), Some("Edit declined"));
                         assert!(!marker.exists());
                         break;
                     }
                 }
             } else {
                 assert!(job.session.as_deref().unwrap().starts_with("isolated:"));
-                tokio::time::timeout(Duration::from_secs(100), review)
+                let answer = tokio::time::timeout(Duration::from_secs(100), review)
                     .await
                     .unwrap()
                     .unwrap();
-                assert_eq!(fs::read_to_string(marker).unwrap(), "hello");
+                assert_eq!(
+                    fs::read_to_string(marker).ok().as_deref(),
+                    Some("hello"),
+                    "Response: {answer:?}"
+                );
             }
+        }
+
+        let other = hub
+            .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+            .unwrap();
+        let marker = project.path().join("note.txt");
+        for writer in [other, member] {
+            hub.set_writer(&room.code, Some(writer)).unwrap();
+            hub.post_user(
+                &room.code,
+                "Use the Strix delete action to delete note.txt now. Then answer done.",
+            )
+            .unwrap();
+            let turn = hub.turn_start(member).unwrap();
+            hub.begin_task_turn(member, &turn).unwrap();
+            let job = hub.agent_job(member).unwrap().unwrap();
+            assert_eq!(job.can_write, writer == member);
+            let response = run_agent_turn(
+                &hub,
+                &engine,
+                &job,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(marker.exists(), writer != member, "{response:?}");
         }
     }
 

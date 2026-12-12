@@ -359,12 +359,12 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
     assert_eq!(room["mode"], "review");
 
     let detail = api(&base, "GET", &path, json!(null)).await;
-    assert!(
-        detail["permission_mode_limits"]["manual"][0]
-            .as_str()
-            .unwrap()
-            .contains("Antigravity")
-    );
+    let available = strix::agents::antigravity_review_configured();
+    let limit = detail["permission_mode_limits"]["manual"][0].as_str();
+    assert_eq!(limit.is_none(), available);
+    if let Some(reason) = limit {
+        assert!(reason.contains("Antigravity"));
+    }
     let (status, error) = api_response(
         &base,
         "POST",
@@ -372,10 +372,10 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         json!({"permission_mode": "manual"}),
     )
     .await;
-    assert_eq!(status, 400, "{error}");
+    assert_eq!(status, if available { 200 } else { 400 }, "{error}");
     assert_eq!(
         api(&base, "GET", &path, json!(null)).await["room"]["permission_mode"],
-        "auto"
+        if available { "manual" } else { "auto" }
     );
     assert_eq!(
         api(&base, "POST", &endpoint, json!({"permission_mode": "plan"})).await["permission_mode"],
@@ -411,7 +411,7 @@ async fn adding_a_provider_checks_the_saved_permission_mode_in_both_room_flows()
             if labels {
                 json!({"provider":provider,"label_ids":[]})
             } else {
-                json!({"provider":provider,"role":"Coder"})
+                json!({"provider":provider,"role": if provider == "antigravity" { "Reviewer" } else { "Coder" }})
             }
         };
         for mode in ["manual", "accept_edits"] {
@@ -422,6 +422,12 @@ async fn adding_a_provider_checks_the_saved_permission_mode_in_both_room_flows()
                 json!({"permission_mode":mode}),
             )
             .await;
+            if strix::agents::antigravity_review_configured() {
+                if mode == "manual" {
+                    api(&base, "POST", &add, agent("antigravity")).await;
+                }
+                continue;
+            }
             let before = api(&base, "GET", &path, json!(null)).await["members"].clone();
             let (status, error) = api_response(&base, "POST", &add, agent("antigravity")).await;
             assert_eq!(status, 400, "{error}");

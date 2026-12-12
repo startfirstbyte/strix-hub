@@ -60,8 +60,10 @@ impl RoomPermissionMode {
 
     pub(crate) fn unsupported_reason(self, provider: Provider) -> Option<&'static str> {
         match (self, provider) {
-            (Self::Manual | Self::AcceptEdits, Provider::Antigravity) => {
-                Some("Antigravity ACP cannot enforce this permission mode.")
+            (Self::Manual | Self::AcceptEdits, Provider::Antigravity)
+                if !crate::agents::antigravity_review_configured() =>
+            {
+                Some("Antigravity requires a signed-in Strix isolation profile on Windows with PowerShell 7.")
             }
             _ => None,
         }
