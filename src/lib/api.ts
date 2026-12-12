@@ -3,7 +3,7 @@ import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
 export type Mode = "review" | "auto";
 export type RoomPermissionMode = "auto" | "manual" | "accept_edits" | "plan";
-export type PermissionModeLimits = Partial<Record<RoomPermissionMode, string[]>>;
+export type PermissionModeMessages = Partial<Record<RoomPermissionMode, string[]>>;
 
 export interface RoomInfo {
   id: number;
@@ -27,7 +27,8 @@ export interface RoomDetail {
   room: RoomInfo;
   members: Member[];
   handoffs: Handoff[];
-  permission_mode_limits: PermissionModeLimits;
+  permission_mode_limits: PermissionModeMessages;
+  permission_mode_notices?: PermissionModeMessages;
   memory_pause?: MemoryPause | null;
 }
 

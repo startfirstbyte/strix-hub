@@ -32,9 +32,11 @@ The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New 
 
 Codex App Server and isolated Antigravity approvals authorize one action in the active turn. Strix expires pending provider approvals when the turn ends or the provider disconnects before receiving a decision. An Antigravity refusal blocks the assigned task and keeps dependent tasks waiting.
 
-Antigravity requires Windows, PowerShell 7, and a dedicated AppContainer sign-in for Manual and Accept edits. From the repository root, run `pwsh -NoProfile -File scripts/antigravity-worker.ps1 -Login` and complete Google sign-in. Reopen the room to refresh the available modes. The first review turn starts a separate conversation. Later turns, including Plan and Auto, resume that isolated conversation. The Hub supplies the room briefing and handles individual file operations and PowerShell approval cards. If the profile is unavailable, the menu explains the restriction.
+The Auto option lists fallback behavior for the room's managed providers. When native Auto is unavailable, standard Antigravity sessions use Default and Claude Code uses Manual. The room's Auto selection remains available. [Antigravity execution modes](https://antigravity.google/docs/cli/modes/#requirements-and-limitations) · [Claude Code permission modes](https://code.claude.com/docs/en/permission-modes#eliminate-permission-prompts-with-auto-mode).
 
-Strix defers queued assignments at the start of a Plan turn and while the turn runs, including task retries. The deferred wake persists across Hub restarts. In execution mode the worker waits through agent mentions until the next user message reactivates the assignment once. Plan activity stays separate from task metrics.
+Antigravity requires Windows, PowerShell 7, and a dedicated AppContainer sign-in for Manual and Accept edits. From the repository root, run `pwsh -NoProfile -File scripts/antigravity-worker.ps1 -Login` and complete Google sign-in. Reopen the room to refresh the available modes. The first review turn starts a separate conversation and receives a fresh room briefing with recent discussion. Later turns, including Plan and Auto, resume that isolated conversation. The Hub handles individual file operations and PowerShell approval cards and records those actions in task activity. If the profile is unavailable, the menu explains the restriction.
+
+Strix defers queued assignments at the start of a Plan turn and while the turn runs, including task retries. When the user leaves Plan, Strix also defers pending chat wakes. Deferred wakes persist across Hub restarts and agent mentions. The first user message in an execution mode releases them. Plan activity stays separate from task metrics.
 
 ## Approval Delivery During a Turn
 

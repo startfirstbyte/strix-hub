@@ -157,7 +157,6 @@ pub(in crate::agents) async fn run(
         _ => bail!("No isolated approval adapter for this provider"),
     };
     let (mut child, mut tree) = proctree::spawn(&mut command)?;
-    let mut clock = hub.prompt_waits.track_turn(job.member_id);
     let _activity = hub.begin_activity(job.member_id);
     let _save = SaveTaskActivityGuard {
         hub,
@@ -165,6 +164,29 @@ pub(in crate::agents) async fn run(
     };
     hub.set_agent_status(job.member_id, "working", child.id())?;
     let mut rpc = Rpc::new(&mut child)?;
+    let turn = async {
+        #[cfg(windows)]
+        if job.provider == crate::agents::Provider::Antigravity {
+            return super::antigravity_review::review_turn(hub, job, &mut rpc).await;
+        }
+        codex::review_turn(hub, job, &mut rpc).await
+    };
+    let result = supervise_turn(hub, job.member_id, &mut child, turn, cancel, engine.timeout).await;
+    match (result, tree.memory_limit_note()) {
+        (Err(error), Some(memory)) => Err(error.context(memory)),
+        (result, _) => result,
+    }
+}
+
+async fn supervise_turn(
+    hub: &Hub,
+    member_id: i64,
+    child: &mut Child,
+    turn: impl Future<Output = Result<Option<String>>>,
+    cancel: CancellationToken,
+    timeout: std::time::Duration,
+) -> Result<Option<String>> {
+    let mut clock = hub.prompt_waits.track_turn(member_id);
     let mut stderr = child
         .stderr
         .take()
@@ -173,23 +195,29 @@ pub(in crate::agents) async fn run(
         let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
         std::future::pending::<()>().await;
     };
-    let turn = async {
-        #[cfg(windows)]
-        if job.provider == crate::agents::Provider::Antigravity {
-            return super::antigravity_review::review_turn(hub, job, &mut rpc).await;
-        }
-        codex::review_turn(hub, job, &mut rpc).await
+    let approval_pending = clock.wait_for_approval();
+    let exited_during_approval = async {
+        let status = child
+            .wait()
+            .await
+            .context("Could not wait for provider exit")?;
+        // The protocol loop can still receive buffered output after a normal exit.
+        approval_pending.await;
+        bail!("Provider exited ({status}) while waiting for approval")
     };
     let result = tokio::select! {
-        result = turn => result,
-        _ = drain => unreachable!(),
+        biased;
         _ = cancel.cancelled() => Err(anyhow::anyhow!("Cancelled")),
-        _ = clock.expire_after(engine.timeout) => Err(anyhow::anyhow!("Provider turn timed out")),
+        result = exited_during_approval => result,
+        _ = clock.expire_after(timeout) => Err(anyhow::anyhow!("Provider turn timed out")),
+        _ = drain => unreachable!(),
+        result = turn => result,
     };
-    match (result, tree.memory_limit_note()) {
-        (Err(error), Some(memory)) => Err(error.context(memory)),
-        (result, _) => result,
+    hub.drop_prompt_waits(member_id);
+    if let Err(error) = hub.expire_provider_approvals(Some(member_id)) {
+        tracing::warn!("Agent #{member_id}: could not expire provider approvals: {error}");
     }
+    result
 }
 
 #[cfg(test)]
@@ -197,6 +225,79 @@ mod tests {
     use super::*;
     use crate::{agents::Provider, hub::NewRoomProvider, permissions::RoomPermissionMode};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn provider_exit_expires_a_pending_approval() {
+        let project = tempfile::tempdir().unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Review", project.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
+            .unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
+            .unwrap();
+        hub.begin_task_turn(member, &hub.turn_start(member).unwrap())
+            .unwrap();
+
+        #[cfg(windows)]
+        let mut command = crate::agents::command(Path::new("cmd.exe"));
+        #[cfg(windows)]
+        command.args(["/D", "/C", "set /p strix_review_exit="]);
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = crate::agents::command(Path::new("sh"));
+            command.args(["-c", "read -r strix_review_exit"]);
+            command
+        };
+        command
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let (mut child, _tree) = proctree::spawn(&mut command).unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let turn = async {
+            hub.ask_provider_approval(member, "Bash", "echo ready", None)
+                .await?;
+            Ok(None)
+        };
+        let provider_exit = async {
+            loop {
+                if let Some(card) = hub.permission_requests(&room.code).unwrap().first() {
+                    assert!(card.in_turn);
+                    assert_eq!(card.status, "pending");
+                    stdin.write_all(b"exit\n").await.unwrap();
+                    return card.id;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let (result, card_id) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                supervise_turn(
+                    &hub,
+                    member,
+                    &mut child,
+                    turn,
+                    CancellationToken::new(),
+                    Duration::from_secs(60)
+                ),
+                provider_exit,
+            )
+        })
+        .await
+        .unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("while waiting for approval"), "{error}");
+        assert_eq!(
+            hub.permission_requests(&room.code).unwrap()[0].status,
+            "expired"
+        );
+        assert!(hub.decide_permission(card_id, "once", None, None).is_err());
+    }
 
     #[tokio::test]
     async fn isolated_requests_are_bound_to_the_active_session() {
@@ -211,13 +312,15 @@ mod tests {
         let member = hub
             .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
             .unwrap();
-        for (method, mode, change, refusal, file_exists) in [
+        std::fs::write(project.path().join("context.txt"), "Project context").unwrap();
+        for (method, mode, change, refusal, file_exists, tool) in [
             (
                 "session/new",
                 RoomPermissionMode::AcceptEdits,
                 json!({"action":"write","path":"note.txt","content":"ok"}),
                 None,
                 true,
+                "Write",
             ),
             (
                 "session/load",
@@ -225,6 +328,7 @@ mod tests {
                 json!({"action":"delete","path":"note.txt"}),
                 Some("BLOCKED: Edit declined"),
                 true,
+                "Delete",
             ),
             (
                 "session/load",
@@ -232,6 +336,7 @@ mod tests {
                 json!({"action":"command","script":"Set-Content marker.txt test"}),
                 Some("BLOCKED: Command declined"),
                 true,
+                "Shell",
             ),
             (
                 "session/load",
@@ -239,6 +344,7 @@ mod tests {
                 json!({"action":"delete","path":"note.txt"}),
                 None,
                 false,
+                "Delete",
             ),
         ] {
             hub.conn()
@@ -249,6 +355,7 @@ mod tests {
                 .unwrap();
             let turn = hub.turn_start(member).unwrap();
             hub.begin_task_turn(member, &turn).unwrap();
+            let _activity = hub.begin_activity(member);
             let job = hub.agent_job(member).unwrap().unwrap();
             let (client, fixture) = tokio::io::duplex(32 * 1024);
             let (read, write) = tokio::io::split(client);
@@ -277,7 +384,8 @@ mod tests {
                     let answer = refusal
                         .is_none()
                         .then(|| json!({"action":"answer","text":"done"}));
-                    for action in std::iter::once(change).chain(answer) {
+                    let read = json!({"action":"read","path":"context.txt"});
+                    for action in [read, change].into_iter().chain(answer) {
                         let request = fixture.recv().await.unwrap();
                         assert_eq!(request["method"], "session/prompt");
                         for session in ["unrelated", "worker"] {
@@ -322,6 +430,11 @@ mod tests {
             assert_eq!(result.unwrap().as_deref(), Some(refusal.unwrap_or("done")));
             assert_eq!(project.path().join("note.txt").exists(), file_exists);
             assert!(!project.path().join("marker.txt").exists());
+            let activity = hub.snapshot_activity(member).unwrap();
+            assert_eq!(activity.total_tools, 2);
+            assert_eq!(activity.recent[0].tool, "Read");
+            assert_eq!(activity.recent[0].detail, "context.txt");
+            assert_eq!(activity.recent[1].tool, tool);
         }
     }
 
@@ -338,13 +451,19 @@ mod tests {
         let member = hub
             .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
             .unwrap();
+        hub.set_agent_session(member, "native-session").unwrap();
+        let key = hub.agent_job(member).unwrap().unwrap().key;
+        hub.post_user(&room.code, "Describe the project").unwrap();
+        let native_briefing = hub.read(&key).unwrap();
+        assert!(native_briefing.contains("Describe the project"));
+        assert!(!hub.read(&key).unwrap().contains("Describe the project"));
         hub.conn()
             .execute(
                 "UPDATE rooms SET permission_mode='accept_edits' WHERE id=?1",
                 [room.id],
             )
             .unwrap();
-        hub.post_user(&room.code, "Describe the project").unwrap();
+        hub.post_user(&room.code, "Implement the plan").unwrap();
 
         for disconnect in [true, false] {
             let turn = hub.turn_start(member).unwrap();
@@ -379,6 +498,7 @@ mod tests {
                 assert_eq!(request["method"], "session/prompt");
                 let text = request["params"]["prompt"][0]["text"].as_str().unwrap();
                 assert!(text.contains("Describe the project"));
+                assert!(text.contains("Implement the plan"));
                 hub.post_user(&room.code, "Include the layout").unwrap();
                 fixture.write(json!({"method":"session/update","params":{
                     "sessionId":"worker","update":{"sessionUpdate":"agent_message_chunk",

@@ -350,6 +350,19 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
     Ok(ActionResult::NextPrompt(next))
 }
 
+impl Request {
+    fn activity(&self) -> Option<(&'static str, &str)> {
+        match self {
+            Self::List { path, .. } => Some(("List", path.as_deref().unwrap_or("."))),
+            Self::Read { path } => Some(("Read", path)),
+            Self::Write { path, .. } => Some(("Write", path)),
+            Self::Delete { path } => Some(("Delete", path)),
+            Self::Command { script } => Some(("Shell", script)),
+            Self::Answer { .. } => None,
+        }
+    }
+}
+
 fn parse_action(response: &str) -> Result<Request> {
     let text = response.trim();
     ensure!(!text.is_empty(), "Empty isolated response");
@@ -429,7 +442,11 @@ pub(super) async fn review_turn(
     }
 }
 
-async fn open_isolated_session(job: &AgentJob, rpc: &mut Rpc) -> Result<String> {
+async fn open_isolated_session(
+    job: &AgentJob,
+    rpc: &mut Rpc,
+    resume: Option<&str>,
+) -> Result<String> {
     let init = rpc
         .request(
             "initialize",
@@ -438,11 +455,7 @@ async fn open_isolated_session(job: &AgentJob, rpc: &mut Rpc) -> Result<String> 
         .await?;
     ensure!(init["protocolVersion"] == 1, "Unsupported ACP protocol");
     let mut params = json!({"cwd":worker_home()?,"mcpServers":[]});
-    let session = if let Some(id) = job
-        .session
-        .as_deref()
-        .and_then(|id| id.strip_prefix("isolated:"))
-    {
+    let session = if let Some(id) = resume {
         params["sessionId"] = json!(id);
         rpc.request("session/load", params).await?;
         id.to_owned()
@@ -473,9 +486,15 @@ async fn open_isolated_session(job: &AgentJob, rpc: &mut Rpc) -> Result<String> 
 }
 
 async fn isolated_turn(hub: &Hub, job: &AgentJob, rpc: &mut Rpc) -> Result<Option<String>> {
-    let session = open_isolated_session(job, rpc).await?;
+    let resume = job
+        .session
+        .as_deref()
+        .and_then(|id| id.strip_prefix("isolated:"));
+    let session = open_isolated_session(job, rpc, resume).await?;
     let session_id = format!("isolated:{session}");
-    hub.set_agent_session(job.member_id, &session_id)?;
+    if resume.is_none() {
+        crate::agents::start_fresh_session(&hub.conn(), job.member_id, Some(&session_id))?;
+    }
     let policy = match job.permission_mode {
         Some(RoomPermissionMode::Plan) => {
             "Plan only. Use list, read and answer. Return a plan, never implement it."
@@ -508,12 +527,18 @@ Respond with ONE JSON action now. Only Strix can access project files. Never ass
         job.role, briefing.text,
     );
     let mut first_briefing = Some(briefing);
-    for _ in 0..24 {
+    for step in 0..24 {
         let request = prompt(rpc, &session, &text).await?;
         if let Some(briefing) = first_briefing.take() {
             hub.acknowledge_isolated_briefing(job.member_id, &session_id, &briefing)?;
         }
-        text = match handle_action(hub, job, request).await? {
+        let action_id = step.to_string();
+        if let Some((tool, detail)) = request.activity() {
+            hub.start_tool_activity(job.member_id, &action_id, tool, detail);
+        }
+        let result = handle_action(hub, job, request).await;
+        hub.finish_tool_activity(job.member_id, &action_id);
+        text = match result? {
             ActionResult::Answer(text) => return Ok(Some(text)),
             ActionResult::NextPrompt(text) => text,
         };

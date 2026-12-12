@@ -379,8 +379,9 @@ impl Hub {
         Ok(())
     }
 
-    pub(crate) fn permission_mode_limits(
+    pub(crate) fn permission_mode_messages(
         members: &[MemberView],
+        message: impl Fn(RoomPermissionMode, Provider) -> Option<&'static str>,
     ) -> Vec<(RoomPermissionMode, Vec<&'static str>)> {
         let providers = members
             .iter()
@@ -391,7 +392,7 @@ impl Hub {
             .map(|mode| {
                 let mut reasons: Vec<_> = providers
                     .clone()
-                    .filter_map(|provider| mode.unsupported_reason(provider))
+                    .filter_map(|provider| message(mode, provider))
                     .collect();
                 reasons.sort_unstable();
                 reasons.dedup();
@@ -405,8 +406,28 @@ impl Hub {
         code: &str,
         mode: RoomPermissionMode,
     ) -> Result<()> {
-        let conn = self.conn();
-        let id = room_id(&conn, code)?;
+        let woken = {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let woken = Self::change_room_permission_mode(&tx, code, mode)?;
+            tx.commit()?;
+            woken
+        };
+        self.wake(&woken);
+        Ok(())
+    }
+
+    fn change_room_permission_mode(
+        conn: &Connection,
+        code: &str,
+        mode: RoomPermissionMode,
+    ) -> Result<Vec<i64>> {
+        let id = room_id(conn, code)?;
+        let previous: Option<RoomPermissionMode> = conn.query_row(
+            "SELECT permission_mode FROM rooms WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
         let mut stmt = conn.prepare(
             "SELECT DISTINCT app FROM members WHERE room_id = ?1 AND launched_by_hub = 1 AND status != 'removed'",
         )?;
@@ -425,7 +446,13 @@ impl Hub {
         if changed == 0 {
             bail!("Room {code} is not open");
         }
-        Ok(())
+        if mode == RoomPermissionMode::Plan {
+            return crate::tasks::resume_plan_chats(conn, id);
+        }
+        if previous == Some(RoomPermissionMode::Plan) {
+            crate::tasks::defer_plan_chats(conn, id)?;
+        }
+        Ok(Vec::new())
     }
 
     pub fn list_labels(&self) -> Result<Vec<LabelView>> {
@@ -1125,7 +1152,7 @@ impl Hub {
             let tx = conn.transaction()?;
             let rid = room_id(&tx, code)?;
             let (id, mut woken) = post_inner(&tx, rid, None, "chat", body, None)?;
-            woken.extend(crate::tasks::resume_plan_assignments(&tx, rid)?);
+            woken.extend(crate::tasks::resume_plan_work(&tx, rid)?);
             tx.commit()?;
             (id, woken)
         };
@@ -1173,7 +1200,7 @@ impl Hub {
                     params![msg_id, aid, rid],
                 )?;
             }
-            woken.extend(crate::tasks::resume_plan_assignments(&tx, rid)?);
+            woken.extend(crate::tasks::resume_plan_work(&tx, rid)?);
             tx.commit()?;
             (msg_id, woken)
         };

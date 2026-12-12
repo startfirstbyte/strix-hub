@@ -140,7 +140,9 @@ async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult 
     let members = h.members(&code)?;
     Ok(Json(json!({
         "room": h.room_info(&code)?,
-        "permission_mode_limits": Hub::permission_mode_limits(&members)
+        "permission_mode_limits": Hub::permission_mode_messages(&members, RoomPermissionMode::unsupported_reason)
+            .into_iter().collect::<std::collections::HashMap<_, _>>(),
+        "permission_mode_notices": Hub::permission_mode_messages(&members, RoomPermissionMode::availability_notice)
             .into_iter().collect::<std::collections::HashMap<_, _>>(),
         "members": members,
         "handoffs": h.handoffs(&code)?,

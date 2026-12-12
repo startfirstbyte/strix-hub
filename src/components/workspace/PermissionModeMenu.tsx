@@ -1,23 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import type { PermissionModeLimits, RoomPermissionMode } from "../../lib/api";
+import type { PermissionModeMessages, RoomPermissionMode } from "../../lib/api";
 
 const MODES = [
   { value: "auto", label: "Auto", description: "Runs eligible work automatically within provider rules." },
   { value: "manual", label: "Manual", description: "Asks before edits and most commands." },
   { value: "accept_edits", label: "Accept edits", description: "Allows ordinary project edits. Commands can still ask." },
-  { value: "plan", label: "Plan", description: "Explores and proposes a plan before editing." },
+  { value: "plan", label: "Plan", description: "Explores and proposes a plan. Change modes and send a follow-up to implement it." },
 ] as const;
 
 export interface PermissionModeMenuProps {
   value: RoomPermissionMode | null;
-  limits?: PermissionModeLimits;
+  limits?: PermissionModeMessages;
+  notices?: PermissionModeMessages;
   saving: boolean;
   working: boolean;
   error: string | null;
   onSelect: (mode: RoomPermissionMode) => void;
 }
 
-export default function PermissionModeMenu({ value, limits, saving, onSelect }: PermissionModeMenuProps) {
+export default function PermissionModeMenu({ value, limits, notices, saving, onSelect }: PermissionModeMenuProps) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const options = useRef<HTMLDivElement>(null);
@@ -84,6 +85,7 @@ export default function PermissionModeMenu({ value, limits, saving, onSelect }: 
                   {modeLabel}{value === mode && <span aria-hidden="true">✓</span>}
                 </span>
                 <span>{unavailable || description}</span>
+                {notices?.[mode]?.map((notice) => <span key={notice}>{notice}</span>)}
               </button>
             );
           })}

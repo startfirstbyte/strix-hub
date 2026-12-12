@@ -263,6 +263,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
           compact={canvasOpen} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
           permissionMode={info ? {
             value: selectedMode, limits: modeLimits, saving: permissionModeSaving,
+            notices: room.data?.permission_mode_notices,
             working: activeAgents.some((member) => member.status === "working"),
             error: permissionModeError ?? selectedModeError, onSelect: changePermissionMode,
           } : undefined}
