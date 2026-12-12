@@ -1778,7 +1778,7 @@ pub async fn run_agent_turn(
     if matches!(
         job.permission_mode,
         Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
-    ) && job.provider == Provider::Codex
+    ) && matches!(job.provider, Provider::Codex | Provider::Antigravity)
     {
         return providers::review_rpc::run(hub, eng, job, cancel).await;
     }

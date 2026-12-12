@@ -150,7 +150,12 @@ pub(in crate::agents) async fn run(
     job: &AgentJob,
     cancel: CancellationToken,
 ) -> Result<Option<String>> {
-    let mut command = codex::review_command(job, engine)?;
+    let mut command = match job.provider {
+        crate::agents::Provider::Codex => codex::review_command(job, engine)?,
+        #[cfg(windows)]
+        crate::agents::Provider::Antigravity => super::antigravity_review::review_command(engine)?,
+        _ => bail!("No isolated approval adapter for this provider"),
+    };
     let (mut child, mut tree) = proctree::spawn(&mut command)?;
     let mut clock = hub.prompt_waits.track_turn(job.member_id);
     let _activity = hub.begin_activity(job.member_id);
@@ -168,8 +173,15 @@ pub(in crate::agents) async fn run(
         let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
         std::future::pending::<()>().await;
     };
+    let turn = async {
+        #[cfg(windows)]
+        if job.provider == crate::agents::Provider::Antigravity {
+            return super::antigravity_review::review_turn(hub, job, &mut rpc).await;
+        }
+        codex::review_turn(hub, job, &mut rpc).await
+    };
     let result = tokio::select! {
-        result = codex::review_turn(hub, job, &mut rpc) => result,
+        result = turn => result,
         _ = drain => unreachable!(),
         _ = cancel.cancelled() => Err(anyhow::anyhow!("Cancelled")),
         _ = clock.expire_after(engine.timeout) => Err(anyhow::anyhow!("Provider turn timed out")),
@@ -185,6 +197,89 @@ mod tests {
     use super::*;
     use crate::{agents::Provider, hub::NewRoomProvider, permissions::RoomPermissionMode};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn isolated_requests_are_bound_to_the_active_session() {
+        let project = tempfile::tempdir().unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Review", project.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        hub.conn()
+            .execute(
+                "UPDATE rooms SET permission_mode='accept_edits' WHERE id=?1",
+                [room.id],
+            )
+            .unwrap();
+        let turn = hub.turn_start(member).unwrap();
+        hub.begin_task_turn(member, &turn).unwrap();
+        for method in ["session/new", "session/load"] {
+            let job = hub.agent_job(member).unwrap().unwrap();
+            let (client, fixture) = tokio::io::duplex(32 * 1024);
+            let (read, write) = tokio::io::split(client);
+            let mut client = Rpc::from_streams(write, read);
+            let (read, write) = tokio::io::split(fixture);
+            let mut fixture = Rpc::from_streams(write, read);
+            let provider =
+                async {
+                    let init = fixture.recv().await.unwrap();
+                    fixture
+                        .reply(&init["id"], json!({"protocolVersion":1}))
+                        .await
+                        .unwrap();
+                    let start = fixture.recv().await.unwrap();
+                    assert_eq!(start["method"], method);
+                    if method == "session/load" {
+                        assert_eq!(start["params"]["sessionId"], "worker");
+                    }
+                    fixture
+                        .reply(&start["id"], json!({"sessionId":"worker"}))
+                        .await
+                        .unwrap();
+                    let mode = fixture.recv().await.unwrap();
+                    assert_eq!(mode["method"], "session/set_mode");
+                    fixture.reply(&mode["id"], json!({})).await.unwrap();
+                    let change = if method == "session/new" {
+                        json!({"action":"write","path":"note.txt","content":"ok"})
+                    } else {
+                        json!({"action":"delete","path":"note.txt"})
+                    };
+                    for action in [change, json!({"action":"answer","text":"done"})] {
+                        let request = fixture.recv().await.unwrap();
+                        assert_eq!(request["method"], "session/prompt");
+                        for session in ["unrelated", "worker"] {
+                            fixture.write(json!({"method":"session/update","params":{
+                            "sessionId":session,"update":{"sessionUpdate":"agent_message_chunk",
+                            "content":{"type":"text","text":action.to_string()}}
+                        }})).await.unwrap();
+                        }
+                        fixture
+                            .reply(&request["id"], json!({"stopReason":"end_turn"}))
+                            .await
+                            .unwrap();
+                    }
+                };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    super::super::antigravity_review::review_turn(&hub, &job, &mut client),
+                    provider
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.unwrap().as_deref(), Some("done"));
+            assert_eq!(
+                project.path().join("note.txt").exists(),
+                method == "session/new"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {

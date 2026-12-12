@@ -81,7 +81,7 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     if let Some(e) = &job.effort {
         cmd.args(["--effort", e]);
     }
-    if let Some(c) = &job.session {
+    if let Some(c) = job.session.as_ref().filter(|id| !id.starts_with("isolated:")) {
         cmd.args(["--conversation", c]);
     }
     cmd.current_dir(&job.folder);
