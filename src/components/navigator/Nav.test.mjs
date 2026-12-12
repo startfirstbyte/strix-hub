@@ -32,7 +32,11 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     assert.deepEqual(Array.from(document.querySelectorAll(".nav-item"), row => row.title),
       ["Pinned room", "New activity", "Older room"]);
     assert.equal(document.querySelector('[aria-current="page"]').title, "Older room");
-    assert.equal(document.querySelectorAll("h2").length, 0);
+    assert.equal(document.querySelector("select"), null);
+    assert.deepEqual(Array.from(document.querySelectorAll(".nav-project"), group => group.textContent),
+      ["Pinned", "strix"]);
+    await act(() => document.querySelector(".nav-project").click());
+    assert.equal(document.querySelectorAll(".nav-item").length, 2);
     const width = document.querySelector("nav").style.flexBasis;
     assert.match(width, /350px/);
     await act(() => document.querySelector('[aria-label="Collapse sidebar"]').click());
@@ -40,6 +44,10 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     assert.equal(document.querySelector(".nav-item").getAttribute("aria-label"), "Pinned room");
     await act(() => document.querySelector('[aria-label="Expand sidebar"]').click());
     assert.equal(document.querySelector("nav").style.flexBasis, width);
+    assert.equal(document.querySelector(".nav-project").getAttribute("aria-expanded"), "false");
+    await render([{ ...rooms[0], pinned: false, project_id: null, project: null }, rooms[1]]);
+    assert.deepEqual(Array.from(document.querySelectorAll(".nav-project"), group => group.textContent),
+      ["No folder", "strix"]);
     assert.ok(document.querySelector('[aria-label="Resize sidebar"]'));
   } finally {
     await act(() => root.unmount());
