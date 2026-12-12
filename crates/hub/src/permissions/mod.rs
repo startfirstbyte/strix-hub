@@ -444,6 +444,41 @@ fn command_of(tool: &str, input: &Value) -> String {
     }
 }
 
+fn claude_edit_summary(tool: &str, input: &Value) -> Result<String> {
+    let path = edit_path(input);
+    let valid_edit = |edit: &Value| {
+        edit["old_string"].is_string()
+            && edit["new_string"].is_string()
+            && edit.get("replace_all").is_none_or(Value::is_boolean)
+    };
+    let complete = match tool {
+        "Edit" => valid_edit(input),
+        "Write" => input["content"].is_string(),
+        "MultiEdit" => input["edits"]
+            .as_array()
+            .is_some_and(|edits| !edits.is_empty() && edits.iter().all(valid_edit)),
+        "NotebookEdit" => {
+            let mode = input["edit_mode"].as_str().unwrap_or("replace");
+            (mode == "insert" || input["cell_id"].as_str().is_some_and(|s| !s.is_empty()))
+                && match mode {
+                    "delete" => true,
+                    "insert" | "replace" => input["new_source"].is_string(),
+                    _ => false,
+                }
+        }
+        _ => false,
+    };
+    if path.trim().is_empty() || !complete {
+        bail!("Provide the target path and complete {tool} changes for review.");
+    }
+    // Preserve whitespace, edit order and operation-specific flags in the review.
+    let summary = format!("{tool} {}\n{}", json!(path), serde_json::to_string_pretty(input)?);
+    if summary.len() > MAX_INPUT_JSON_BYTES {
+        bail!("The {tool} approval exceeds Strix's {MAX_INPUT_JSON_BYTES}-byte review limit. Split the edit and retry.");
+    }
+    Ok(summary)
+}
+
 /// Claude's rule suggests a one-time stop.
 ///
 /// The rule is never broader than the original command: Bash and PowerShell take the first two.
@@ -1383,7 +1418,13 @@ fn decide_provider_action(
     {
         bail!("Provider approvals only apply to the pending action in its current turn");
     }
-    let action = one_line(&request.command, EVENT_COMMAND_CHARS);
+    // Keep the edit body on the permission card and out of room messages.
+    let action = if request.provider == "claude_code" && is_edit_tool(&request.tool_name) {
+        request.command.lines().next().unwrap_or_default()
+    } else {
+        &request.command
+    };
+    let action = one_line(action, EVENT_COMMAND_CHARS);
     let (status, outcome, event) = if decision == "deny" {
         let reason = note.map_or_else(
             || "The user denied this permission.".into(),
@@ -1922,14 +1963,17 @@ impl Hub {
                 }
             }
         }
-        let command = command_of(tool, input);
         if mode == Some(RoomPermissionMode::Manual) && is_edit_tool(tool) {
+            let summary = match claude_edit_summary(tool, input) {
+                Ok(summary) => summary,
+                Err(error) => return Ok(PromptOutcome::Deny(error.to_string())),
+            };
             let reason = input
                 .get("reason")
                 .or_else(|| input.get("description"))
                 .and_then(Value::as_str);
             let (outcome, _) = self
-                .ask_live_approval(m.id, tool, &command, reason, wait)
+                .ask_live_approval(m.id, tool, &summary, reason, wait)
                 .await?;
             if outcome == PromptOutcome::Allow
                 && let WritePolicy::StrixOnly { reason } =
@@ -1939,6 +1983,7 @@ impl Hub {
             }
             return Ok(outcome);
         }
+        let command = command_of(tool, input);
         if !is_dangerous(tool, &command) {
             let allowed: Vec<String> = self
                 .conn()
@@ -4185,6 +4230,27 @@ mod tests {
         assert_eq!(n, n2);
     }
 
+    #[test]
+    fn claude_review_requires_complete_bounded_changes() {
+        for (tool, input) in [
+            ("Write", json!({"file_path":"x","content":"hello\nworld"})),
+            ("Edit", json!({"file_path":"x","old_string":"a","new_string":"","replace_all":true})),
+            ("MultiEdit", json!({"file_path":"x","edits":[
+                {"old_string":"a","new_string":"b"},{"old_string":"b","new_string":"c"}]})),
+            ("NotebookEdit", json!({"notebook_path":"x","cell_id":"abc","new_source":"print(1)"})),
+            ("NotebookEdit", json!({"notebook_path":"x","cell_id":"abc","edit_mode":"delete"})),
+        ] {
+            let summary = claude_edit_summary(tool, &input).unwrap();
+            let (header, body) = summary.split_once('\n').unwrap();
+            assert!(header.contains(tool) && header.contains('x'));
+            assert_eq!(serde_json::from_str::<Value>(body).unwrap(), input);
+        }
+        assert!(claude_edit_summary("Edit", &json!({"file_path":"x"})).is_err());
+        assert!(claude_edit_summary("MultiEdit", &json!({"file_path":"x","edits":[]})).is_err());
+        let large = json!({"file_path":"x","content":"é".repeat(10_000)});
+        assert!(claude_edit_summary("Write", &large).unwrap_err().to_string().contains("20000-byte"));
+    }
+
     #[tokio::test]
     async fn manual_edit_approval_expires_with_its_waiter() {
         let (h, code, member, other) = setup();
@@ -4195,7 +4261,7 @@ mod tests {
         h.begin_task_turn(member, &h.turn_start(member).unwrap())
             .unwrap();
         let key = key_of(&h, member);
-        let input = json!({"file_path": "C:/code/perm/ui.txt"});
+        let input = json!({"file_path": "C:/code/perm/ui.txt", "old_string":"before", "new_string":"after"});
         let wakes = wake_count(&h, member);
 
         let outcome = h
@@ -4205,6 +4271,7 @@ mod tests {
         assert!(matches!(outcome, PromptOutcome::Deny(message) if message.contains("expired")));
         let expired = h.permission_requests(&code).unwrap().pop().unwrap();
         assert!(expired.provider_approval && expired.rule.is_empty());
+        assert!(expired.command.contains("before") && expired.command.contains("after"));
         assert_eq!(expired.status, "expired");
         assert!(h.decide_permission(expired.id, "once", None, None).is_err());
         assert!(
@@ -4249,6 +4316,11 @@ mod tests {
                 h.decide_permission(id, "once", None, None).unwrap();
                 assert_eq!(request.await.unwrap(), PromptOutcome::Allow);
                 assert_eq!(status_of(&h, id), "approved_once");
+                let leaked: bool = h.conn().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM messages WHERE kind='event' AND body LIKE '%new_string%')",
+                    [], |row| row.get(0),
+                ).unwrap();
+                assert!(!leaked);
             }
         }
         assert_eq!(wake_count(&h, member), wakes);
@@ -4260,7 +4332,7 @@ mod tests {
         let (h, code, member, _) = setup();
         let h = std::sync::Arc::new(h);
         h.set_writer(&code, Some(member)).unwrap();
-        let input = json!({"file_path": "C:/code/perm/ui.txt"});
+        let input = json!({"file_path": "C:/code/perm/ui.txt", "old_string":"before", "new_string":"after"});
         let saved = h
             .add_permission_requests(
                 member,

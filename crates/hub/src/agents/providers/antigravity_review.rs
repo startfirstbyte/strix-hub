@@ -1,4 +1,5 @@
 //! Only the Hub applies changes requested by the isolated ACP worker.
+use crate::tasks::TaskSpec;
 use crate::{agents::AgentJob, hub::Hub, permissions::RoomPermissionMode};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -10,9 +11,14 @@ use std::{
 const MAX_FILE_BYTES: usize = 256 * 1024;
 
 fn project_file(root: &Path, relative: &str) -> Result<PathBuf> {
+    resolve_project_path(root, relative, false)
+}
+
+fn resolve_project_path(root: &Path, relative: &str, create_parents: bool) -> Result<PathBuf> {
     let mut target = root.canonicalize()?;
     ensure!(!relative.is_empty(), "Missing file path");
-    for part in Path::new(relative).components() {
+    let mut parts = Path::new(relative).components().peekable();
+    while let Some(part) = parts.next() {
         let Component::Normal(name) = part else {
             anyhow::bail!("Expected a relative project path");
         };
@@ -26,8 +32,19 @@ fn project_file(root: &Path, relative: &str) -> Result<PathBuf> {
             "Protected project path"
         );
         target.push(name);
+        if create_parents && parts.peek().is_some() {
+            match fs::create_dir(&target) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
         match target.symlink_metadata() {
             Ok(meta) => {
+                ensure!(
+                    parts.peek().is_none() || meta.is_dir(),
+                    "Expected a directory"
+                );
                 ensure!(!meta.is_symlink(), "Links are not supported");
                 #[cfg(windows)]
                 {
@@ -39,11 +56,17 @@ fn project_file(root: &Path, relative: &str) -> Result<PathBuf> {
                 }
                 ensure!(target.canonicalize()? == target, "Ambiguous project path");
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && !create_parents => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && parts.peek().is_none() => {}
             Err(err) => return Err(err.into()),
         }
     }
     Ok(target)
+}
+
+fn project_text(bytes: &[u8]) -> Result<&str> {
+    ensure!(!bytes.contains(&0), "Text files cannot contain NUL bytes");
+    std::str::from_utf8(bytes).context("Expected a UTF-8 text file")
 }
 
 fn snapshot(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -91,6 +114,10 @@ async fn apply_edit(hub: &Hub, job: &AgentJob, path: &str, content: Option<&str>
     let action = match content {
         Some(text) => {
             ensure!(text.len() <= MAX_FILE_BYTES, "Edit too large");
+            project_text(text.as_bytes())?;
+            if let Some(bytes) = &original {
+                project_text(bytes)?;
+            }
             format!("Write {path}\n{text}")
         }
         None => {
@@ -117,6 +144,14 @@ async fn apply_edit(hub: &Hub, job: &AgentJob, path: &str, content: Option<&str>
         "File changed during approval"
     );
     if let Some(text) = content {
+        if original.is_none() {
+            // Only an authorized creation may materialize missing directories.
+            ensure!(
+                resolve_project_path(&job.folder, path, true)? == target
+                    && snapshot(&target)?.is_none(),
+                "Destination changed"
+            );
+        }
         let mut pending =
             tempfile::NamedTempFile::new_in(target.parent().context("Missing directory")?)?;
         pending.write_all(text.as_bytes())?;
@@ -304,6 +339,15 @@ enum Request {
     Command {
         script: String,
     },
+    CreateTasks {
+        tasks: Vec<TaskSpec>,
+    },
+    UpdateTask {
+        task_id: i64,
+        state: String,
+        waiting_on: Option<String>,
+        note: Option<String>,
+    },
     Answer {
         text: String,
     },
@@ -350,13 +394,21 @@ fn list_project_files(root: &Path, path: Option<&str>, prefix: Option<&str>) -> 
 
 fn read_project_file(root: &Path, path: &str) -> Result<String> {
     let bytes = snapshot(&project_file(root, path)?)?.context("File not found")?;
-    let text = String::from_utf8(bytes).context("Expected a UTF-8 text file")?;
+    let text = project_text(&bytes)?;
     Ok(json!({"file":text}).to_string())
 }
 
 enum ActionResult {
     NextPrompt(String),
     Answer(String),
+}
+
+fn task_response(result: Result<String>) -> String {
+    match result {
+        Ok(message) => json!({"result":message}),
+        Err(error) => json!({"error":error.to_string()}),
+    }
+    .to_string()
 }
 
 async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<ActionResult> {
@@ -368,6 +420,27 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
         }
         Request::Read { path } => read_project_file(&job.folder, &path)
             .unwrap_or_else(|error| json!({"error":error.to_string()}).to_string()),
+        Request::CreateTasks { .. } | Request::UpdateTask { .. }
+            if job.permission_mode == Some(RoomPermissionMode::Plan)
+                || job.permission_mode.is_none()
+                || hub.active_permission_mode(job.member_id) != job.permission_mode =>
+        {
+            anyhow::bail!(Declined("Task changes require an active execution turn."));
+        }
+        // Task authority comes from room membership, independent of project write access.
+        Request::CreateTasks { tasks } => task_response(hub.create_tasks(&job.key, &tasks)),
+        Request::UpdateTask {
+            task_id,
+            state,
+            waiting_on,
+            note,
+        } => task_response(hub.update_task(
+            &job.key,
+            task_id,
+            &state,
+            waiting_on.as_deref(),
+            note.as_deref(),
+        )),
         _ if !job.can_write || job.permission_mode == Some(RoomPermissionMode::Plan) => {
             anyhow::bail!(Declined(
                 "This turn does not allow project changes or commands."
@@ -399,6 +472,8 @@ impl Request {
             Self::Write { path, .. } => Some(("Write", path)),
             Self::Delete { path } => Some(("Delete", path)),
             Self::Command { script } => Some(("Shell", script)),
+            Self::CreateTasks { .. } => Some(("hub_tasks", "Delegate tasks")),
+            Self::UpdateTask { state, .. } => Some(("hub_task_update", state)),
             Self::Answer { .. } => None,
         }
     }
@@ -563,6 +638,17 @@ async fn isolated_turn(hub: &Hub, job: &AgentJob, rpc: &mut Rpc) -> Result<Optio
         None => anyhow::bail!("Missing permission mode"),
     };
     let briefing = hub.preview_isolated_briefing(&job.key)?;
+    let task_actions = if job.flow == "labels"
+        && job.permission_mode != Some(RoomPermissionMode::Plan)
+    {
+        r#"Use these actions in place of the Hub tools named in the briefing:
+hub_tasks (Master only): {"action":"create_tasks","tasks":[{"ref":"a","label":"Code","title":"Implement","brief":"Details","after":[]}]}
+Use after to list prerequisite refs. Do not repeat successful assignments.
+hub_task_update: {"action":"update_task","task_id":1,"state":"waiting","waiting_on":"user","note":"Question"}
+States: done, waiting (waiting_on user or provider), blocked, cancelled (Master only). Correct errors before reporting success."#
+    } else {
+        ""
+    };
     let mut text = format!(
         r#"Start a NEW turn. Previous actions have ended. Follow the latest user request in the briefing. {policy}
 You are {} in a Strix room. Your local directory is isolated. Use only the Strix action protocol below, never native tools. Reply with exactly one JSON object without markdown. Paths are relative to the project. Strix handles approvals and sends results. Available actions:
@@ -572,6 +658,7 @@ You are {} in a Strix room. Your local directory is isolated. Use only the Strix
 {{"action":"delete","path":"name"}}
 {{"action":"command","script":"PowerShell command"}}
 {{"action":"answer","text":"final room message"}}
+{task_actions}
 Room briefing:
 {}
 Use list to find project files and directories. If a list is truncated, refine the name prefix. If a file is missing, list its parent directory and try another path.
@@ -702,6 +789,180 @@ mod tests {
             fs::read_to_string(root.join("src/ui.txt")).unwrap(),
             "original"
         );
+    }
+
+    #[tokio::test]
+    async fn task_actions_use_the_active_members_authority() {
+        use crate::hub::NewRoomProvider;
+        let project = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let labels = hub.list_labels().unwrap();
+        let provider = |name: &str, label: &str, master| NewRoomProvider {
+            provider: name.into(),
+            master,
+            model: None,
+            effort: None,
+            label_ids: vec![labels.iter().find(|l| l.name == label).unwrap().id],
+        };
+        let room = hub
+            .create_labels_room(
+                project.path().to_str().unwrap(),
+                &[
+                    provider("antigravity", "Planning", true),
+                    provider("codex", "Code", false),
+                ],
+            )
+            .unwrap();
+        let members = hub.members(&room.code).unwrap();
+        let master = members.iter().find(|m| m.master).unwrap().id;
+        let start = || {
+            let turn = hub.turn_start(master).unwrap();
+            hub.begin_task_turn(master, &turn).unwrap();
+            hub.agent_job(master).unwrap().unwrap()
+        };
+        let job = start();
+        assert!(!job.can_write);
+        let delegate = || {
+            parse_action(
+                r#"{"action":"create_tasks","tasks":[
+            {"label":"Code","ref":"a","title":"Implement"},
+            {"label":"Planning","title":"Review","after":["a"]}]}"#,
+            )
+            .unwrap()
+        };
+        let ActionResult::NextPrompt(response) =
+            handle_action(&hub, &job, delegate()).await.unwrap()
+        else {
+            panic!()
+        };
+        assert!(response.contains("result"), "{response}");
+        let tasks = &hub.room_tasks(&room.code).unwrap()[0].tasks;
+        assert_eq!(tasks.len(), 2);
+        let own = tasks.iter().find(|t| t.member_id == master).unwrap().id;
+        let other = tasks.iter().find(|t| t.member_id != master).unwrap().id;
+        let update = |id| {
+            parse_action(&json!({"action":"update_task","task_id":id,"state":"blocked","note":"Missing input"}).to_string()).unwrap()
+        };
+        let ActionResult::NextPrompt(response) =
+            handle_action(&hub, &job, update(other)).await.unwrap()
+        else {
+            panic!()
+        };
+        assert!(response.contains("error"));
+        assert!(
+            parse_action(r#"{"action":"create_tasks","tasks":[],"member_key":"other"}"#).is_err()
+        );
+        hub.conn()
+            .execute("UPDATE rooms SET permission_mode='plan'", [])
+            .unwrap();
+        let plan = start();
+        assert!(handle_action(&hub, &plan, delegate()).await.is_err());
+        assert!(handle_action(&hub, &plan, update(own)).await.is_err());
+        assert_eq!(hub.room_tasks(&room.code).unwrap().len(), 1);
+        hub.conn()
+            .execute("UPDATE rooms SET permission_mode='manual'", [])
+            .unwrap();
+        let manual = start();
+        let ActionResult::NextPrompt(response) =
+            handle_action(&hub, &manual, update(own)).await.unwrap()
+        else {
+            panic!()
+        };
+        assert!(response.contains("result"), "{response}");
+        assert!(
+            hub.room_tasks(&room.code).unwrap()[0]
+                .tasks
+                .iter()
+                .any(|t| t.id == own && t.state == "blocked")
+        );
+    }
+
+    #[tokio::test]
+    async fn isolated_writes_validate_text_and_create_parents_only_after_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let room = hub
+            .create_room("", "Files", dir.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        let nested = "src/features/profile/index.ts";
+        let binary = dir.path().join("asset");
+        for mode in ["auto", "accept_edits", "manual"] {
+            hub.conn()
+                .execute("UPDATE rooms SET permission_mode=?1", [mode])
+                .unwrap();
+            hub.begin_task_turn(member, &hub.turn_start(member).unwrap())
+                .unwrap();
+            let job = hub.agent_job(member).unwrap().unwrap();
+            for bytes in [b"\x89PNG".as_slice(), b"a\0b", b"\xff"] {
+                fs::write(&binary, bytes).unwrap();
+                assert!(read_project_file(dir.path(), "asset").is_err());
+                assert!(
+                    tokio::time::timeout(
+                        Duration::from_secs(1),
+                        apply_edit(&hub, &job, "asset", Some("text"))
+                    )
+                    .await
+                    .unwrap()
+                    .is_err()
+                );
+                assert_eq!(fs::read(&binary).unwrap(), bytes);
+            }
+            assert!(
+                apply_edit(&hub, &job, "asset/child", Some("x"))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                apply_edit(&hub, &job, "new/.git/x", Some("x"))
+                    .await
+                    .is_err()
+            );
+            assert!(!dir.path().join("new").exists());
+            if mode == "manual" {
+                for decision in ["deny", "once"] {
+                    let user = async {
+                        loop {
+                            if let Some(card) = hub
+                                .permission_requests(&room.code)
+                                .unwrap()
+                                .into_iter()
+                                .find(|c| c.status == "pending")
+                            {
+                                assert!(!dir.path().join("src").exists());
+                                hub.decide_permission(card.id, decision, None, None)
+                                    .unwrap();
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    };
+                    let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                        tokio::join!(apply_edit(&hub, &job, nested, Some("Xin chào")), user)
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(result.is_ok(), decision == "once");
+                    assert_eq!(dir.path().join("src").exists(), decision == "once");
+                }
+                assert_eq!(
+                    fs::read_to_string(dir.path().join(nested)).unwrap(),
+                    "Xin chào"
+                );
+            } else {
+                let path = format!("{mode}/deep/file");
+                apply_edit(&hub, &job, &path, Some("")).await.unwrap();
+                apply_edit(&hub, &job, &path, Some("Xin chào"))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    fs::read_to_string(dir.path().join(path)).unwrap(),
+                    "Xin chào"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -910,7 +1171,10 @@ mod tests {
                     {
                         assert!(!marker.exists());
                         hub.decide_permission(card.id, "deny", None, None).unwrap();
-                        assert_eq!(review.await.unwrap().as_deref(), Some("BLOCKED: Edit declined"));
+                        assert_eq!(
+                            review.await.unwrap().as_deref(),
+                            Some("BLOCKED: Edit declined")
+                        );
                         assert!(!marker.exists());
                         break;
                     }
