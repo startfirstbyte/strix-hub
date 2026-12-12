@@ -577,8 +577,8 @@ export default function Chat(props: {
   const visiblePlans = tasks.data ?? EMPTY_PLANS;
   const hideTaskMessages = tasks.data !== null && !tasks.error;
   const { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds } = useMemo(
-    () => buildChatTimeline(messages, perms, visiblePlans, hideTaskMessages),
-    [messages, perms, visiblePlans, hideTaskMessages],
+    () => buildChatTimeline(messages, perms, visiblePlans, hideTaskMessages, props.isLabels),
+    [messages, perms, visiblePlans, hideTaskMessages, props.isLabels],
   );
   const providers = props.isLabels ? props.members.filter((m) => m.status !== "removed") : [];
   const master = (props.isLabels ? providers : props.members).find((m) => m.master);
