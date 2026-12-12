@@ -49,7 +49,7 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 |---|---|
 | The Tauri app uses the `api` command for local HTTP because the Hub rejects `Origin`. The UI polls room data, while Connections receives `login-event`. See the [Hub and desktop flow](../architecture/technical-spec.md#1-overview). | Implemented |
 | Strix-launched agents run one process per turn to release resources between turns. See the [lifecycle and adapters](../architecture/technical-spec.md#6-agents-launched-by-strix-agents). | Implemented |
-| The chat composer saves one permission mode for a room. Agents read it when their next turn starts. | Implemented (#107) |
+| The chat composer saves one permission mode for a room and shows provider limitations. Agents read it when their next turn starts. Queued Plan work waits for a user follow-up in an execution mode. | Implemented (#107) |
 | Antigravity gets models from `agy models` and reloads the list on refresh. Effort levels are Low, Med, High, XHigh, and Max. | Implemented |
 | Strix adds the `strix` server with `"disabled": false` to `~/.gemini/config/mcp_config.json` and adds `mcp(strix/*)` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`. It saves a `.strix-bak` copy on first change. Files with comments are reported and left intact because they are not plain JSON. | Implemented |
 | Strix switched from Gemini CLI to Antigravity (`agy`). Existing data and the `gemini` / `gemini_cli` aliases still load. On the next turn the Hub changes the provider to `antigravity` and clears the old session ID and model. | Implemented |

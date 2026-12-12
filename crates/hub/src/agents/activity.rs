@@ -434,6 +434,18 @@ impl Hub {
             .map(TurnActivity::snapshot)
     }
 
+    pub(crate) fn start_tool_activity(&self, member_id: i64, id: &str, tool: &str, detail: &str) {
+        if let Some(turn) = self.activity.lock().expect("activity").get_mut(&member_id) {
+            turn.start(id, tool_name(tool), one_line(detail, MAX_DETAIL_CHARS));
+        }
+    }
+
+    pub(crate) fn finish_tool_activity(&self, member_id: i64, id: &str) {
+        if let Some(turn) = self.activity.lock().expect("activity").get_mut(&member_id) {
+            turn.finish(id, None);
+        }
+    }
+
     /// A stdout line of the turn is running.
     pub(crate) fn note_agent_output(&self, member_id: i64, line: &[u8]) {
         let line = line.trim_ascii();

@@ -232,6 +232,7 @@ fn cascade_cancel_dependents(conn: &Connection, room_id: i64, seeds: &[i64]) -> 
 }
 
 const DEFERRED_ASSIGNMENT_WAKE: i64 = 2;
+const DEFERRED_CHAT_WAKE: i64 = 3;
 
 /// Prepare per-connection task state. Deferred inbox entries persist across restarts.
 pub(crate) fn prepare_task_state(conn: &Connection) -> Result<()> {
@@ -247,7 +248,11 @@ pub(crate) fn prepare_task_state(conn: &Connection) -> Result<()> {
               JOIN messages msg ON msg.id = i.message_id
               JOIN tasks t ON t.id = msg.task_id AND t.member_id = i.member_id
               WHERE i.wake = {DEFERRED_ASSIGNMENT_WAKE}
-                AND i.delivered_at IS NULL AND t.status = 'queued';",
+                AND i.delivered_at IS NULL AND t.status = 'queued';
+          CREATE TEMP VIEW IF NOT EXISTS plan_follow_up_members AS
+              SELECT member_id FROM deferred_assignments
+              UNION ALL
+              SELECT member_id FROM inbox WHERE wake = {DEFERRED_CHAT_WAKE} AND delivered_at IS NULL;",
     ))?;
     Ok(())
 }
@@ -419,24 +424,59 @@ fn dispatch_ready_tasks_for(
     Ok(woken)
 }
 
-pub(crate) fn has_deferred_assignment(conn: &Connection, member_id: i64) -> Result<bool> {
+pub(crate) fn awaiting_plan_follow_up(conn: &Connection, member_id: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM temp.deferred_assignments WHERE member_id = ?1)",
+        "SELECT EXISTS (SELECT 1 FROM temp.plan_follow_up_members WHERE member_id = ?1)",
         [member_id],
         |row| row.get(0),
     )?)
 }
 
-pub(crate) fn resume_plan_assignments(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
+pub(crate) fn defer_plan_chats(conn: &Connection, room_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE inbox SET wake = ?2
+         WHERE wake = 1 AND delivered_at IS NULL
+           AND member_id IN (SELECT id FROM members WHERE room_id = ?1 AND launched_by_hub = 1)
+           AND message_id IN (SELECT id FROM messages WHERE room_id = ?1 AND kind = 'chat')",
+        params![room_id, DEFERRED_CHAT_WAKE],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn resume_plan_chats(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "UPDATE inbox SET wake = 1
+         WHERE wake = ?2 AND delivered_at IS NULL
+           AND member_id IN (SELECT id FROM members WHERE room_id = ?1 AND status != 'removed')
+         RETURNING member_id",
+    )?;
+    Ok(stmt
+        .query_map(params![room_id, DEFERRED_CHAT_WAKE], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+pub(crate) fn resume_plan_work(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
+    let mode: Option<crate::permissions::RoomPermissionMode> = conn.query_row(
+        "SELECT permission_mode FROM rooms WHERE id = ?1",
+        [room_id],
+        |row| row.get(0),
+    )?;
+    if mode == Some(crate::permissions::RoomPermissionMode::Plan) {
+        return Ok(Vec::new());
+    }
+    let mut woken = resume_plan_chats(conn, room_id)?;
+    woken.extend(resume_plan_assignments(conn, room_id)?);
+    Ok(woken)
+}
+
+fn resume_plan_assignments(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
     let assignments = conn
         .prepare(
             "SELECT DISTINCT t.id, t.member_id, m.label, t.title
          FROM temp.deferred_assignments deferred
          JOIN tasks t ON t.id = deferred.task_id
          JOIN members m ON m.id = deferred.member_id
-         JOIN rooms r ON r.id = m.room_id
-         WHERE r.id = ?1 AND r.permission_mode IS NOT 'plan'
-           AND m.status != 'removed'
+         WHERE m.room_id = ?1 AND m.status != 'removed'
          ORDER BY t.id",
         )?
         .query_map([room_id], |row| {

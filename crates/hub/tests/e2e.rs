@@ -348,7 +348,9 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         &base,
         "POST",
         "/rooms",
-        json!({"folder": folder.path(), "providers": [{"provider": "antigravity", "master": true}]}),
+        json!({"folder": folder.path(), "providers": [
+            {"provider": "antigravity", "master": true}, {"provider": "claude"}
+        ]}),
     )
     .await;
     let other = api(&base, "POST", "/rooms", json!({"name": "Other room"})).await;
@@ -359,6 +361,23 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
     assert_eq!(room["mode"], "review");
 
     let detail = api(&base, "GET", &path, json!(null)).await;
+    assert_eq!(detail["permission_mode_limits"]["auto"], json!([]));
+    let notices = detail["permission_mode_notices"]["auto"]
+        .as_array()
+        .unwrap();
+    assert_eq!(notices.len(), 2);
+    assert!(
+        notices[0]
+            .as_str()
+            .unwrap()
+            .contains("Claude Code uses Manual")
+    );
+    assert!(
+        notices[1]
+            .as_str()
+            .unwrap()
+            .contains("Antigravity sessions use Default")
+    );
     let available = strix::agents::antigravity_review_configured();
     let limit = detail["permission_mode_limits"]["manual"][0].as_str();
     assert_eq!(limit.is_none(), available);

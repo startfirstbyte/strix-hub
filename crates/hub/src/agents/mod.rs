@@ -799,7 +799,7 @@ impl Hub {
                AND (msg.member_id IS NULL OR msg.created_at <= unixepoch() - ?1)
                AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())
                AND (r.permission_mode IS 'plan' OR NOT EXISTS (
-                   SELECT 1 FROM temp.deferred_assignments deferred WHERE deferred.member_id = m.id
+                   SELECT 1 FROM temp.plan_follow_up_members deferred WHERE deferred.member_id = m.id
                ))",
         )?;
         let ids = stmt
@@ -1385,7 +1385,7 @@ const RESPONSE_GUIDANCE: &str = "How to respond to the user
 pub(crate) fn prompt(job: &AgentJob) -> String {
     if job.permission_mode == Some(RoomPermissionMode::Plan) {
         return format!(
-            "You are {} in Strix room {}. Your member_key is {}. Call hub_read for the user's request and room context. This turn is in Plan mode. Explore the project using read-only tools, then return a proposed implementation in your final reply. Leave files untouched, keep tasks and handoffs unchanged, and wait for the user to change permission mode before implementing.",
+            "You are {} in Strix room {}. Your member_key is {}. Call hub_read for the user's request and room context. This turn is in Plan mode. Explore the project using read-only tools, then return a proposed implementation in your final reply. Leave files untouched, keep tasks and handoffs unchanged, and wait for the user to change permission mode and send a follow-up before implementing.",
             job.role, job.room_code, job.key,
         );
     }
@@ -1989,7 +1989,7 @@ async fn acquire_agent_turn<'a>(
     };
     // A queued Plan turn may reach the slot after the room switches to execution mode.
     if job.permission_mode != Some(RoomPermissionMode::Plan)
-        && crate::tasks::has_deferred_assignment(&conn, member_id)?
+        && crate::tasks::awaiting_plan_follow_up(&conn, member_id)?
     {
         return Ok(None);
     }
@@ -2097,18 +2097,6 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 let result = run_agent_turn(&hub, &eng, &job, cancel).await;
                 // The process is over: no one gets the right answer in the middle of the turn.
                 hub.drop_prompt_waits(id);
-                if matches!(job.provider, Provider::Codex | Provider::Antigravity)
-                    && matches!(
-                        job.permission_mode,
-                        Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
-                    )
-                    && let Err(error) = hub.expire_provider_approvals(Some(id))
-                {
-                    tracing::warn!(
-                        "{}: could not expire provider approvals: {error}",
-                        job.label
-                    );
-                }
                 if result.is_ok() {
                     let _ = hub.settle_inbox(id, turn.inbox_mark);
                 }
@@ -2256,6 +2244,90 @@ pub fn cleanup_once_agy_rules(hub: &Hub) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_plan_chat_waits_for_an_execution_follow_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("hub.db");
+        let open = || Hub::new(crate::db::open(&db_path).unwrap(), "http://127.0.0.1:7777");
+        let hub = open();
+        let room = hub
+            .create_room("", "Plan chat", dir.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
+            .unwrap();
+        let reviewer = hub
+            .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+            .unwrap();
+        let reviewer_key = hub.agent_job(reviewer).unwrap().unwrap().key;
+        let sem = Semaphore::new(1);
+        let running = std::sync::Mutex::new(HashMap::new());
+        let cancel = CancellationToken::new();
+
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
+            .unwrap();
+        hub.post_user(&room.code, "@Coder Explore the project")
+            .unwrap();
+        assert!(hub.agents_with_work_after(0).unwrap().contains(&member));
+        let held = sem.acquire().await.unwrap();
+        let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("The queued worker took an occupied slot"),
+            _ = std::future::ready(()) => {}
+        }
+
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
+            .unwrap();
+        hub.post_agent(&reviewer_key, "@Coder I have more context", None)
+            .unwrap();
+        drop(held);
+        assert!(waiting.await.unwrap().is_none());
+
+        let reopened = open();
+        assert!(reopened.agents_with_work_after(0).unwrap().is_empty());
+        reopened
+            .set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
+            .unwrap();
+        assert!(
+            reopened
+                .agents_with_work_after(0)
+                .unwrap()
+                .contains(&member)
+        );
+        reopened
+            .post_user(&room.code, "@Coder Include the layout in the plan")
+            .unwrap();
+        reopened
+            .set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
+            .unwrap();
+        assert!(reopened.agents_with_work_after(0).unwrap().is_empty());
+
+        let follow_up = reopened.post_user(&room.code, "@Reviewer Proceed").unwrap();
+        assert!(
+            reopened
+                .agents_with_work_after(0)
+                .unwrap()
+                .contains(&member)
+        );
+        let (_, job, turn) = acquire_agent_turn(&reopened, &sem, &running, member, &cancel)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Manual));
+        assert_eq!(turn.inbox_mark, follow_up);
+        assert_eq!(turn.task_id, None);
+        let briefing = reopened.read(&job.key).unwrap();
+        for message in [
+            "Explore the project",
+            "Include the layout in the plan",
+            "Proceed",
+        ] {
+            assert!(briefing.contains(message), "{briefing}");
+        }
+    }
 
     #[tokio::test]
     async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {

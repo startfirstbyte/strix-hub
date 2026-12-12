@@ -26,6 +26,7 @@ test("permission menu displays the saved mode and prevents unsupported selection
   const selections = [];
   const props = {
     limits: { manual: ["Codex CLI approvals are unavailable in Strix."] },
+    notices: { auto: ["Claude Code uses Manual if Auto is unavailable."] },
     saving: false,
     onSelect: (mode) => selections.push(mode),
   };
@@ -36,6 +37,8 @@ test("permission menu displays the saved mode and prevents unsupported selection
     await act(async () => trigger().click());
     assert.equal(options().length, 4);
     assert.equal(options()[0].getAttribute("aria-checked"), "true");
+    assert.equal(options()[0].getAttribute("aria-disabled"), "false");
+    assert.match(options()[0].textContent, /Claude Code uses Manual/);
     assert.equal(options()[1].getAttribute("aria-disabled"), "true");
     assert.match(options()[1].textContent, /Codex CLI approvals/);
     await act(async () => options()[1].click());
@@ -48,6 +51,9 @@ test("permission menu displays the saved mode and prevents unsupported selection
 
     await act(async () => root.render(createElement(PermissionModeMenu, { ...props, value: "plan" })));
     assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Plan");
+    await act(async () => trigger().click());
+    await act(async () => options()[0].click());
+    assert.deepEqual(selections, ["plan", "auto"]);
   } finally {
     await act(async () => root.unmount());
   }
