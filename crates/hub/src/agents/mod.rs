@@ -2084,15 +2084,15 @@ pub(crate) async fn acquire_agent_turn<'a>(
     if should_defer_code_turn(&job, &guard) {
         return Ok(None);
     }
-    if let Err(error) =
-        Hub::roll_large_session_with_limit(&conn, &mut job, session_rollover_limit_for)
-    {
-        tracing::warn!("{}: could not start a new session: {error}", job.label);
-    }
     let turn = Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
     // Deferring assignments can remove the last wake while a Plan turn waits for a slot.
     if turn.permission_mode == Some(RoomPermissionMode::Plan) && !turn.has_wakes() {
         return Ok(None);
+    }
+    if let Err(error) =
+        Hub::roll_large_session_with_limit(&conn, &mut job, session_rollover_limit_for)
+    {
+        tracing::warn!("{}: could not start a new session: {error}", job.label);
     }
     hub.register_turn(&conn, member_id, &turn)?;
     guard.insert(
@@ -2970,8 +2970,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         let mut job = job;
         hub.note_session_size(job.member_id, SessionSize::Exact(178_000)).unwrap();
         assert!(
-            !hub.roll_large_session_with_limit(&mut job, |window| rollover_limit_from(None, window))
-                .unwrap()
+            !Hub::roll_large_session_with_limit(&hub.conn(), &mut job, |window| {
+                rollover_limit_from(None, window)
+            })
+            .unwrap()
         );
     }
 

@@ -1917,17 +1917,48 @@ mod tests {
         h.dispatch_for_test(&code);
         assert!(h.has_wake(worker).unwrap());
         h.set_room_permission_mode(&code, RoomPermissionMode::Plan).unwrap();
+        h.conn()
+            .execute(
+                "UPDATE members SET cli_session_id = 'old-thread', session_tokens = ?2,
+                 session_context_window = 128000 WHERE id = ?1",
+                rusqlite::params![worker, crate::agents::session_rollover_limit()],
+            )
+            .unwrap();
+        let session_state = || {
+            h.conn()
+                .query_row(
+                    "SELECT cli_session_id, session_tokens, session_context_window, read_upto_msg_id,
+                            summary_seen_version, (SELECT count(*) FROM messages WHERE kind = 'event')
+                     FROM members WHERE id = ?1",
+                    [worker],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, Option<i64>>(2)?,
+                            r.get::<_, Option<i64>>(3)?,
+                            r.get::<_, i64>(4)?,
+                            r.get::<_, i64>(5)?,
+                        ))
+                    },
+                )
+                .unwrap()
+        };
+        let before = session_state();
         let sem = tokio::sync::Semaphore::new(1);
         let running = Default::default();
         let cancel = tokio_util::sync::CancellationToken::new();
         let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &cancel);
         assert!(admit().await.unwrap().is_none());
+        assert_eq!(session_state(), before);
         assert!(!h.has_wake(worker).unwrap());
         assert_eq!(task_status(&h, 1), "queued");
         assert_eq!(sem.available_permits(), 1);
         h.post_user(&code, "@Codex outline the design").unwrap();
-        let (_, _, plan) = admit().await.unwrap().unwrap();
+        let (_, job, plan) = admit().await.unwrap().unwrap();
         assert!(plan.woken_by_user && plan.task_id.is_none());
+        assert!(job.session.is_none());
+        assert_eq!(session_state().1, 0);
     }
 
     #[test]

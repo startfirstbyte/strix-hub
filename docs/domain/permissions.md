@@ -52,7 +52,7 @@ Codex approval history records the user decision separately from delivery. A fai
 
 When Claude reports a Manual edit denial in its final result, a user denies a Claude Manual edit, the card expires, or Strix rejects an incomplete or oversized edit, an ordinary final reply leaves the assigned task blocked and its dependents waiting. An explicit task update still takes precedence.
 
-If a queued assignment is the only reason to start a turn, entering Plan defers it without launching the provider. A separate chat request can still start a Plan turn while the assignment waits.
+If a queued assignment is the only reason to start a turn, entering Plan defers it without launching the provider or resetting the session. A separate chat request can still start a Plan turn and trigger session rollover while the assignment waits.
 
 After 24 actions, isolated Antigravity receives the last result and one chance to answer. If it requests another action, Strix skips that action and reports the turn as blocked.
 
