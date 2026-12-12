@@ -75,6 +75,12 @@ async fn call(
 }
 
 async fn api(base: &str, method: &str, path: &str, body: Value) -> Value {
+    let (status, value) = api_response(base, method, path, body).await;
+    assert!((200..300).contains(&status), "{path}: {status}: {value}");
+    value
+}
+
+async fn api_response(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
     let url = format!("{base}/api{path}");
     let auth = format!("Bearer {TOKEN}");
     let is_get = method == "GET";
@@ -103,8 +109,10 @@ async fn api(base: &str, method: &str, path: &str, body: Value) -> Value {
                 .send_json(body)
                 .unwrap()
         };
-        assert!(resp.status().is_success(), "{url}: {}", resp.status());
-        resp.body_mut().read_json::<Value>().unwrap()
+        (
+            resp.status().as_u16(),
+            resp.body_mut().read_json::<Value>().unwrap(),
+        )
     })
     .await
     .unwrap()
@@ -329,6 +337,144 @@ async fn user_pins_a_room_through_the_api_only() {
     let a = agent(&base).await;
     let tools = a.list_all_tools().await.unwrap();
     assert!(tools.iter().all(|t| !t.name.contains("pin")), "{tools:?}");
+    ct.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn room_permission_mode_is_saved_and_checked_against_providers() {
+    let (base, ct, _hub) = start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let room = api(
+        &base,
+        "POST",
+        "/rooms",
+        json!({"folder": folder.path(), "providers": [
+            {"provider": "antigravity", "master": true}, {"provider": "claude"}
+        ]}),
+    )
+    .await;
+    let other = api(&base, "POST", "/rooms", json!({"name": "Other room"})).await;
+    let code = room["code"].as_str().unwrap();
+    let path = format!("/rooms/{code}");
+    let endpoint = format!("{path}/permission-mode");
+    assert_eq!(room["permission_mode"], "auto");
+    assert_eq!(room["mode"], "review");
+
+    let detail = api(&base, "GET", &path, json!(null)).await;
+    assert_eq!(detail["permission_mode_limits"]["auto"], json!([]));
+    let notices = detail["permission_mode_notices"]["auto"]
+        .as_array()
+        .unwrap();
+    assert_eq!(notices.len(), 2);
+    assert!(
+        notices[0]
+            .as_str()
+            .unwrap()
+            .contains("Claude Code uses Manual")
+    );
+    assert!(
+        notices[1]
+            .as_str()
+            .unwrap()
+            .contains("Antigravity sessions use Default")
+    );
+    let available = strix::agents::antigravity_review_configured();
+    let limit = detail["permission_mode_limits"]["manual"][0].as_str();
+    assert_eq!(limit.is_none(), available);
+    if let Some(reason) = limit {
+        assert!(reason.contains("Antigravity"));
+    }
+    let (status, error) = api_response(
+        &base,
+        "POST",
+        &endpoint,
+        json!({"permission_mode": "manual"}),
+    )
+    .await;
+    assert_eq!(status, if available { 200 } else { 400 }, "{error}");
+    assert_eq!(
+        api(&base, "GET", &path, json!(null)).await["room"]["permission_mode"],
+        if available { "manual" } else { "auto" }
+    );
+    assert_eq!(
+        detail["permission_mode_limits"]["plan"][0]
+            .as_str()
+            .is_none(),
+        available
+    );
+    let (status, body) =
+        api_response(&base, "POST", &endpoint, json!({"permission_mode": "plan"})).await;
+    assert_eq!(status, if available { 200 } else { 400 }, "{body}");
+
+    let reopened = api(&base, "GET", &path, json!(null)).await;
+    assert_eq!(
+        reopened["room"]["permission_mode"],
+        if available { "plan" } else { "auto" }
+    );
+    assert_eq!(reopened["room"]["mode"], "review");
+    let other_path = format!("/rooms/{}", other["code"].as_str().unwrap());
+    assert_eq!(
+        api(&base, "GET", &other_path, json!(null)).await["room"]["permission_mode"],
+        "auto"
+    );
+    ct.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adding_a_provider_checks_the_saved_permission_mode_in_both_room_flows() {
+    let (base, ct, _hub) = start().await;
+    for labels in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let payload = if labels {
+            json!({"folder": folder.path(), "providers": [{"provider": "claude", "master": true}]})
+        } else {
+            json!({"folder": folder.path(), "goal": "Review the project"})
+        };
+        let room = api(&base, "POST", "/rooms", payload).await;
+        let code = room["code"].as_str().unwrap();
+        let path = format!("/rooms/{code}");
+        let add = format!("{path}/agents");
+        let agent = |provider| {
+            if labels {
+                json!({"provider":provider,"label_ids":[]})
+            } else {
+                json!({"provider":provider,"role": if provider == "antigravity" { "Reviewer" } else { "Coder" }})
+            }
+        };
+        for mode in ["manual", "accept_edits"] {
+            api(
+                &base,
+                "POST",
+                &format!("{path}/permission-mode"),
+                json!({"permission_mode":mode}),
+            )
+            .await;
+            if strix::agents::antigravity_review_configured() {
+                if mode == "manual" {
+                    api(&base, "POST", &add, agent("antigravity")).await;
+                }
+                continue;
+            }
+            let before = api(&base, "GET", &path, json!(null)).await["members"].clone();
+            let (status, error) = api_response(&base, "POST", &add, agent("antigravity")).await;
+            assert_eq!(status, 400, "{error}");
+            assert!(error["error"].as_str().unwrap().contains("Choose Auto"));
+            assert_eq!(
+                api(&base, "GET", &path, json!(null)).await["members"],
+                before
+            );
+        }
+        api(&base, "POST", &add, agent("codex")).await;
+        let resulting = api(&base, "GET", &path, json!(null)).await;
+        assert_eq!(resulting["room"]["permission_mode"], "accept_edits");
+        assert!(
+            resulting["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|member| member["app"] == "codex")
+        );
+    }
     ct.cancel();
 }
 

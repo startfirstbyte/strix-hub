@@ -4,11 +4,12 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use anyhow::{Result, bail};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::agents::{
     AGY_TURN_TOKENS, AgentEngine, AgentJob, SessionSize, command, first_error_line, last_event, prompt,
 };
+use crate::permissions::RoomPermissionMode;
 
 /// Find the Antigravity CLI `agy`: `STRIX_AGY_CMD`, PATH, and then place the settings.
 /// (`%LOCALAPPDATA%\agy`, `%LOCALAPPDATA%\Antigravity`, `%LOCALAPPDATA%\Programs\Antigravity IDE\bin`
@@ -53,13 +54,26 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     // agy receives a prompt through -p; in text mode it does not read stdin.
     cmd.args(["-p", &prompt(job)])
         .args(["--output-format", "stream-json"])
-        // `--mode plan` is not used: agy in that mode only writes a plan
-        // and asks for confirmation, does not run a command or call the tool.
-        .args(["--mode", "accept-edits"])
         .args(["--print-timeout", &format!("{}s", eng.timeout.as_secs())])
         .stdin(Stdio::null());
-    if job.mode == "auto" {
-        cmd.arg("--dangerously-skip-permissions");
+    match job.permission_mode {
+        None => {
+            cmd.args(["--mode", "accept-edits"]);
+            if job.mode == "auto" {
+                cmd.arg("--dangerously-skip-permissions");
+            }
+        }
+        Some(RoomPermissionMode::Auto) => {
+            let mut settings = json!({ "toolPermission": "proceed-in-sandbox" });
+            if !job.can_write {
+                settings["permissions"] = json!({
+                    "deny": ["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"],
+                });
+            }
+            cmd.args(["--mode", "auto"])
+                .args(["--settings", &settings.to_string()]);
+        }
+        Some(_) => anyhow::bail!("This Antigravity permission mode requires an isolated worker"),
     }
     if let Some(m) = &job.model {
         cmd.args(["--model", m]);
@@ -67,7 +81,7 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     if let Some(e) = &job.effort {
         cmd.args(["--effort", e]);
     }
-    if let Some(c) = &job.session {
+    if let Some(c) = job.session.as_ref().filter(|id| !id.starts_with("isolated:")) {
         cmd.args(["--conversation", c]);
     }
     cmd.current_dir(&job.folder);
@@ -288,6 +302,7 @@ mod tests {
             session: Some("conv-1".into()),
             folder: dir.path().to_path_buf(),
             mode: "review".into(),
+            permission_mode: None,
             can_write: true,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
@@ -341,5 +356,15 @@ mod tests {
                 .iter()
                 .any(|a| a == "--dangerously-skip-permissions")
         );
+
+        job.permission_mode = Some(RoomPermissionMode::Auto);
+        let command = build_command(&job, &eng).unwrap();
+        let args: Vec<_> = command.as_std().get_args().collect();
+        assert!(args.windows(2).any(|pair| pair == ["--mode", "auto"]));
+        assert!(!args.contains(&std::ffi::OsStr::new("--dangerously-skip-permissions")));
+
+        job.permission_mode = Some(RoomPermissionMode::Plan);
+        let error = build_command(&job, &eng).unwrap_err();
+        assert!(error.to_string().contains("requires an isolated worker"));
     }
 }

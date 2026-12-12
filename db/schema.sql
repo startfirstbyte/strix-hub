@@ -42,6 +42,8 @@ CREATE TABLE rooms (
   goal        TEXT NOT NULL DEFAULT '',
   max_members INTEGER,                      -- NULL = no member limit
   mode        TEXT NOT NULL DEFAULT 'review' CHECK (mode IN ('review','auto')),
+  permission_mode TEXT CHECK (permission_mode IN ('auto','manual','accept_edits','plan')),
+  plan_follow_up_required INTEGER NOT NULL DEFAULT 0 CHECK (plan_follow_up_required IN (0,1)),
   writer_member_id INTEGER,                 -- Only this member can write files
   status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
   closed_at   INTEGER,                      -- Used by the closed-room retention setting
@@ -116,7 +118,7 @@ CREATE INDEX idx_messages_room ON messages(room_id, id);
 CREATE TABLE inbox (
   member_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
   message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-  wake        INTEGER NOT NULL DEFAULT 1,   -- 0 = deliver on the next read without waking the member
+  wake        INTEGER NOT NULL DEFAULT 1,   -- 0 = silent, 1 = wake, 2 = deferred Plan task, 3 = deferred Plan chat
   delivered_at INTEGER,
   PRIMARY KEY (member_id, message_id)
 );
@@ -302,6 +304,7 @@ CREATE TABLE permission_requests (
   dangerous   INTEGER NOT NULL DEFAULT 0,   -- 1 = matches the dangerous list and cannot be approved with Always Allow
   status      TEXT NOT NULL DEFAULT 'pending'
               CHECK (status IN ('pending','approved_once','approved_always','denied','expired')),
+  delivery TEXT CHECK (delivery IN ('sending','failed','unconfirmed','delivered')),
   decided_note TEXT,
   created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
   decided_at  INTEGER

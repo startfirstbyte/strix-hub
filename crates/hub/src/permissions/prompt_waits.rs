@@ -44,6 +44,13 @@ pub(crate) struct TurnClock<'a> {
 }
 
 impl TurnClock<'_> {
+    pub(crate) fn wait_for_approval(&self) -> impl Future<Output = ()> + use<> {
+        let mut pauses = self.pauses.clone();
+        async move {
+            let _ = pauses.wait_for(|state| state.waiters > 0).await;
+        }
+    }
+
     pub(crate) async fn expire_after(&mut self, timeout: Duration) {
         loop {
             let (paused, remaining) = {

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../scripts/antigravity-worker.ps1": "scripts/antigravity-worker.ps1",
+      "../scripts/AntigravityWorker.cs": "scripts/AntigravityWorker.cs"
+    }
+  }
+}

@@ -2,6 +2,8 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
 export type Mode = "review" | "auto";
+export type RoomPermissionMode = "auto" | "manual" | "accept_edits" | "plan";
+export type PermissionModeMessages = Partial<Record<RoomPermissionMode, string[]>>;
 
 export interface RoomInfo {
   id: number;
@@ -9,6 +11,7 @@ export interface RoomInfo {
   name: string;
   goal: string;
   mode: Mode;
+  permission_mode: RoomPermissionMode | null;
   flow: "roles" | "labels";
   project: string | null;
   folder: string | null;
@@ -18,6 +21,15 @@ export interface RoomInfo {
   project_id?: number | null;
   /** The user has the room in the top left of the menu. */
   pinned: boolean;
+}
+
+export interface RoomDetail {
+  room: RoomInfo;
+  members: Member[];
+  handoffs: Handoff[];
+  permission_mode_limits: PermissionModeMessages;
+  permission_mode_notices?: PermissionModeMessages;
+  memory_pause?: MemoryPause | null;
 }
 
 export interface MemberLabel {
@@ -250,6 +262,8 @@ export interface PermissionRequest {
   in_turn: boolean;
   /** The rule of thumb is not to separate: only Allow once. */
   once_only: boolean;
+  delivery?: "sending" | "failed" | "unconfirmed" | "delivered" | null;
+  provider_approval?: boolean;
   /** The rules of the waiting card that the project's Always rule covered: that rule doesn't apply. */
   already_allowed: string[];
   status: "pending" | "approved_once" | "approved_always" | "denied" | "expired";
@@ -376,7 +390,9 @@ export const hub = {
   setMaster: (code: string, memberId: number) =>
     call("POST", `/rooms/${enc(code)}/master`, { member_id: memberId }),
   room: (code: string) =>
-    call<{ room: RoomInfo; members: Member[]; handoffs: Handoff[]; memory_pause?: MemoryPause | null }>("GET", `/rooms/${enc(code)}`),
+    call<RoomDetail>("GET", `/rooms/${enc(code)}`),
+  setPermissionMode: (code: string, permissionMode: RoomPermissionMode) =>
+    call<{ permission_mode: RoomPermissionMode }>("POST", `/rooms/${enc(code)}/permission-mode`, { permission_mode: permissionMode }),
   setPinned: (code: string, pinned: boolean) => call("POST", `/rooms/${enc(code)}/pin`, { pinned }),
   messages: (code: string, after: number) =>
     call<Message[]>("GET", `/rooms/${enc(code)}/messages?after=${after}`),

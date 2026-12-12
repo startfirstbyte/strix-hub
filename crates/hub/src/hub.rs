@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::{
-    permissions::{PENDING_REQUEST_FILTER, REQUEST_TTL_SECS},
+    agents::Provider,
+    permissions::{PENDING_REQUEST_FILTER, REQUEST_TTL_SECS, RoomPermissionMode},
+    tasks::{defer_plan_assignments, open_task_for_member, settle_inbox_through},
     text,
 };
 
@@ -157,6 +159,7 @@ pub struct RoomInfo {
     pub name: String,
     pub goal: String,
     pub mode: String,
+    pub permission_mode: Option<RoomPermissionMode>,
     pub flow: String,
     pub project: Option<String>,
     /// Project number (to get the project permission rule); None if the room does not have a directory yet.
@@ -174,7 +177,7 @@ impl RoomInfo {
             "SELECT r.id, r.code, r.name, r.goal, r.mode, r.flow,
                     p.name, p.folder, r.project_id, r.pinned,
                     (SELECT count(*) FROM permission_requests
-                     WHERE room_id = r.id AND {PENDING_REQUEST_FILTER})
+                     WHERE room_id = r.id AND {PENDING_REQUEST_FILTER}), r.permission_mode
              FROM rooms r LEFT JOIN projects p ON p.id = r.project_id"
         )
     }
@@ -192,6 +195,7 @@ impl RoomInfo {
             project_id: row.get(8)?,
             pinned: row.get(9)?,
             pending_permissions: row.get(10)?,
+            permission_mode: row.get(11)?,
         })
     }
 }
@@ -212,6 +216,8 @@ pub struct MessageView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MemberView {
+    #[serde(skip)]
+    pub(crate) isolated: bool,
     pub id: i64,
     pub label: String,
     pub app: String,
@@ -323,7 +329,8 @@ impl Hub {
             }
         };
         conn.execute(
-            "INSERT INTO rooms(code, project_id, name, goal, mode, last_opened_at) VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())",
+            "INSERT INTO rooms(code, project_id, name, goal, mode, permission_mode, last_opened_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'auto', unixepoch())",
             params![code, project_id, name, goal, mode],
         )?;
         drop(conn);
@@ -372,6 +379,118 @@ impl Hub {
             bail!("Room {code} is not open");
         }
         Ok(())
+    }
+
+    pub(crate) fn permission_mode_messages(
+        members: &[MemberView],
+        message: impl Fn(RoomPermissionMode, Provider) -> Option<&'static str>,
+    ) -> Vec<(RoomPermissionMode, Vec<&'static str>)> {
+        let providers = members
+            .iter()
+            .filter(|member| member.launched && member.status != "removed")
+            .filter_map(|member| Provider::parse(&member.app).ok());
+        RoomPermissionMode::ALL
+            .into_iter()
+            .map(|mode| {
+                let mut reasons: Vec<_> = providers
+                    .clone()
+                    .filter_map(|provider| message(mode, provider))
+                    .collect();
+                reasons.sort_unstable();
+                reasons.dedup();
+                (mode, reasons)
+            })
+            .collect()
+    }
+
+    pub(crate) fn set_room_permission_mode(
+        &self,
+        code: &str,
+        mode: RoomPermissionMode,
+    ) -> Result<()> {
+        let woken = {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let woken = Self::change_room_permission_mode(&tx, code, mode)?;
+            let room = room_id(&tx, code)?;
+            let boundary: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM messages WHERE room_id = ?1",
+                [room],
+                |row| row.get(0),
+            )?;
+            if mode == RoomPermissionMode::Plan {
+                let mut turns = self.active_turns.lock().expect("active_turns");
+                let mut snapshots = Vec::new();
+                for (&id, turn) in turns.iter_mut() {
+                    if turn.room_id == Some(room) && turn.read_through.is_none() {
+                        snapshots.push((turn, snapshot_task_context(&tx, id)?));
+                    }
+                }
+                tx.commit()?;
+                // Publish only after commit and preserve the first boundary across switches.
+                for (turn, snapshot) in snapshots {
+                    turn.read_through = Some(boundary);
+                    turn.task_snapshot = Some(snapshot);
+                }
+            } else {
+                tx.commit()?;
+            }
+            woken
+        };
+        self.wake(&woken);
+        Ok(())
+    }
+
+    fn change_room_permission_mode(
+        conn: &Connection,
+        code: &str,
+        mode: RoomPermissionMode,
+    ) -> Result<Vec<i64>> {
+        let id = room_id(conn, code)?;
+        let previous: Option<RoomPermissionMode> = conn.query_row(
+            "SELECT permission_mode FROM rooms WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT app FROM members WHERE room_id = ?1 AND launched_by_hub = 1 AND status != 'removed'",
+        )?;
+        let apps = stmt
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for app in apps {
+            if let Some(reason) = mode.unsupported_reason(Provider::parse(&app)?) {
+                bail!("{reason}");
+            }
+        }
+        let changed = conn.execute(
+            "UPDATE rooms SET permission_mode = ?2,
+                 plan_follow_up_required = CASE
+                     WHEN ?2 = 'plan' THEN 0
+                     WHEN permission_mode = 'plan' THEN 1
+                     ELSE plan_follow_up_required
+                 END
+             WHERE id = ?1 AND status = 'open'",
+            params![id, mode.as_str()],
+        )?;
+        if changed == 0 {
+            bail!("Room {code} is not open");
+        }
+        if previous != Some(mode) {
+            conn.execute(
+                "UPDATE permission_rules SET used = 1
+                 WHERE scope = 'once' AND used = 0
+                   AND member_id IN (SELECT id FROM members WHERE room_id = ?1)",
+                [id],
+            )?;
+        }
+        if mode == RoomPermissionMode::Plan {
+            return crate::tasks::resume_plan_chats(conn, id);
+        }
+        if previous == Some(RoomPermissionMode::Plan) {
+            crate::tasks::defer_plan_work(conn, id)?;
+        }
+        Ok(Vec::new())
     }
 
     pub fn list_labels(&self) -> Result<Vec<LabelView>> {
@@ -595,8 +714,8 @@ impl Hub {
                 }
             };
             tx.execute(
-                "INSERT INTO rooms(code, project_id, name, goal, mode, flow, last_opened_at)
-                 VALUES (?1, ?2, 'New room', '', 'review', 'labels', unixepoch())",
+                "INSERT INTO rooms(code, project_id, name, goal, mode, flow, permission_mode, last_opened_at)
+                 VALUES (?1, ?2, 'New room', '', 'review', 'labels', 'auto', unixepoch())",
                 params![code, project_id],
             )?;
             let rid = tx.last_insert_rowid();
@@ -791,7 +910,7 @@ impl Hub {
             let conn = self.conn();
             let mut stmt = conn.prepare(
                 "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error,
-                        r.flow, r.master_member_id, r.writer_member_id, m.slept_at IS NOT NULL, ro.template_id
+                        r.flow, r.master_member_id, r.writer_member_id, m.slept_at IS NOT NULL, ro.template_id, m.cli_session_id
                  FROM members m JOIN rooms r ON r.id = m.room_id
                  LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
             )?;
@@ -799,6 +918,10 @@ impl Hub {
                 .query_map([code], |r| {
                     Ok((
                         MemberView {
+                            isolated: r
+                                .get::<_, Option<String>>(15)?
+                                .as_deref()
+                                .is_some_and(|session| session.starts_with("isolated:")),
                             id: r.get(0)?,
                             label: r.get(1)?,
                             app: r.get(2)?,
@@ -1067,9 +1190,13 @@ impl Hub {
 
     pub fn post_user(&self, code: &str, body: &str) -> Result<i64> {
         let (id, woken) = {
-            let conn = self.conn();
-            let rid = room_id(&conn, code)?;
-            post_inner(&conn, rid, None, "chat", body, None)?
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let rid = room_id(&tx, code)?;
+            let (id, mut woken) = post_inner(&tx, rid, None, "chat", body, None)?;
+            woken.extend(crate::tasks::resume_plan_work(&tx, rid)?);
+            tx.commit()?;
+            (id, woken)
         };
         self.wake(&woken);
         Ok(id)
@@ -1094,10 +1221,11 @@ impl Hub {
             }
         }
         let (id, woken) = {
-            let conn = self.conn();
-            let rid = room_id(&conn, code)?;
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let rid = room_id(&tx, code)?;
             for &aid in &unique_ids {
-                let valid: bool = conn
+                let valid: bool = tx
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM attachments WHERE id = ?1 AND room_id = ?2 AND member_id IS NULL AND message_id IS NULL)",
                         params![aid, rid],
@@ -1107,13 +1235,15 @@ impl Hub {
                     bail!("Attachment #{aid} is invalid or has already been sent");
                 }
             }
-            let (msg_id, woken) = post_inner(&conn, rid, None, "chat", body, None)?;
+            let (msg_id, mut woken) = post_inner(&tx, rid, None, "chat", body, None)?;
             for &aid in &unique_ids {
-                conn.execute(
+                tx.execute(
                     "UPDATE attachments SET message_id = ?1 WHERE id = ?2 AND room_id = ?3",
                     params![msg_id, aid, rid],
                 )?;
             }
+            woken.extend(crate::tasks::resume_plan_work(&tx, rid)?);
+            tx.commit()?;
             (msg_id, woken)
         };
         self.wake(&woken);
@@ -1122,6 +1252,7 @@ impl Hub {
 
     pub fn post_agent(&self, key: &str, body: &str, reply_to: Option<i64>) -> Result<String> {
         let m = self.member(key)?;
+        self.require_execution_mode(m.id)?;
         if m.observer {
             bail!("Observers cannot post to the room");
         }
@@ -1158,7 +1289,66 @@ impl Hub {
     pub fn read(&self, key: &str) -> Result<String> {
         let m = self.member(key)?;
         let conn = self.conn();
-        briefing(&conn, &m)
+        let inbox_through = self.read_through(m.id);
+        let tx = conn.unchecked_transaction()?;
+        let briefing = briefing(&tx, &m, inbox_through, self.task_snapshot(m.id).as_deref())?;
+        briefing.acknowledge(&tx, m.id, None)?;
+        tx.commit()?;
+        Ok(briefing.text)
+    }
+
+    fn task_snapshot(&self, member_id: i64) -> Option<Arc<str>> {
+        self.active_turns
+            .lock()
+            .expect("active_turns")
+            .get(&member_id)?
+            .task_snapshot
+            .clone()
+    }
+
+    fn read_through(&self, member_id: i64) -> Option<i64> {
+        self.active_turns
+            .lock()
+            .expect("active_turns")
+            .get(&member_id)
+            .and_then(|turn| turn.read_through)
+    }
+
+    pub(crate) fn preview_isolated_briefing(&self, key: &str) -> Result<RoomBriefing> {
+        let conn = self.conn();
+        let m = find_member(&conn, key)?.ok_or_else(|| anyhow!("Invalid member_key"))?;
+        let through = self.isolated_read_boundary(m.id);
+        let preview = briefing(&conn, &m, through, self.task_snapshot(m.id).as_deref())?;
+        // Negative values still require a full briefing on disconnect. A later
+        // invalidation writes -1 again, even if this preview was already full.
+        if m.needs_full {
+            conn.execute(
+                "UPDATE members SET summary_seen_version = -2 WHERE id = ?1",
+                [m.id],
+            )?;
+        }
+        Ok(preview)
+    }
+
+    pub(crate) fn isolated_read_boundary(&self, member_id: i64) -> Option<i64> {
+        self.active_turns
+            .lock()
+            .expect("active_turns")
+            .get(&member_id)
+            .map(|turn| turn.inbox_mark.min(turn.read_through.unwrap_or(i64::MAX)))
+    }
+
+    pub(crate) fn acknowledge_isolated_briefing(
+        &self,
+        member_id: i64,
+        session: &str,
+        briefing: &RoomBriefing,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        briefing.acknowledge(&tx, member_id, Some(session))?;
+        tx.commit()?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -1173,6 +1363,7 @@ impl Hub {
 
     pub fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
         let m = self.member(key)?;
+        self.require_execution_mode(m.id)?;
         if m.flow == "labels" {
             bail!("Mention @Claude, @Antigravity, or @Codex in this label-based room");
         }
@@ -1274,6 +1465,7 @@ impl Hub {
         if find_member(&conn, key)?.is_none() {
             bail!("Invalid member_key or the member has left the room.");
         }
+        let through = through.min(self.read_through(m.id).unwrap_or(i64::MAX));
         let mut msgs = load_messages(&conn, m.room_id, after, through, None, limit)?;
         localize_attachments(&mut msgs, &work_folders(&conn, m.id)?);
         if message_id.is_some() {
@@ -1319,13 +1511,15 @@ impl Hub {
         }
         let limit = limit.clamp(1, 20) as i64;
         let conn = self.conn();
+        let through = self.read_through(m.id).unwrap_or(i64::MAX);
         let mut hits: Vec<(i64, String, String, String)> = vec![];
         let mut stmt = conn.prepare(
             "SELECT m.id, COALESCE(m.role_name, CASE WHEN m.member_id IS NULL THEN 'You' ELSE 'agent' END), snippet(messages_fts, 0, '[', ']', '…', 16), m.body
              FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
-             WHERE messages_fts MATCH ?1 AND m.room_id = ?2 ORDER BY rank LIMIT ?3",
+             WHERE messages_fts MATCH ?1 AND m.room_id = ?2 AND m.id <= ?3
+             ORDER BY rank LIMIT ?4",
         )?;
-        let rows = stmt.query_map(params![q, m.room_id, limit], |r| {
+        let rows = stmt.query_map(params![q, m.room_id, through, limit], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -1349,10 +1543,10 @@ impl Hub {
             .map(fold)
             .collect();
         let mut stmt = conn.prepare(
-            "SELECT message_id, path FROM attachments WHERE room_id = ?1 AND message_id IS NOT NULL
+            "SELECT message_id, path FROM attachments WHERE room_id = ?1 AND message_id <= ?2
              ORDER BY message_id DESC, id",
         )?;
-        let rows = stmt.query_map([m.room_id], |r| {
+        let rows = stmt.query_map([m.room_id, through], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?;
         for row in rows {
@@ -1681,17 +1875,6 @@ pub(crate) fn starts_with_keyword(body: &str, kw: &str) -> bool {
     };
     rest.is_empty()
         || rest.starts_with(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '—' | '–'))
-}
-
-pub(crate) fn open_task_for_member(conn: &Connection, member_id: i64) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT id FROM tasks WHERE member_id = ?1 AND status IN ('queued','running','failed')
-             ORDER BY id LIMIT 1",
-            [member_id],
-            |r| r.get(0),
-        )
-        .optional()?)
 }
 
 #[derive(Debug, Clone)]
@@ -2235,9 +2418,155 @@ fn clear_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<()> {
 /// Pack the context for the member and mark it as read.
 ///
 /// Members need sufficient packages (just in, just in or just changing roles) to receive room information and
-/// The role instruction; just receiving messages.
+/// The rendered room context and the message boundary it covers.
+pub(crate) struct RoomBriefing {
+    pub(crate) text: String,
+    through: Option<i64>,
+}
+
+impl RoomBriefing {
+    fn acknowledge(&self, conn: &Connection, member_id: i64, session: Option<&str>) -> Result<()> {
+        let updated = conn.execute(
+            "UPDATE members
+             SET read_upto_msg_id = CASE
+                     WHEN ?2 IS NULL OR read_upto_msg_id > ?2 THEN read_upto_msg_id ELSE ?2 END,
+                 summary_seen_version = CASE
+                     WHEN ?3 IS NOT NULL AND summary_seen_version = -1 THEN -1 ELSE 0 END
+             WHERE id = ?1 AND status != 'removed' AND (?3 IS NULL OR cli_session_id = ?3)",
+            params![member_id, self.through, session],
+        )?;
+        if updated == 0 && session.is_some() {
+            bail!("The isolated Antigravity session changed before receiving its briefing");
+        }
+        if let Some(through) = self.through {
+            settle_inbox_through(conn, member_id, through)?;
+        }
+        Ok(())
+    }
+}
+
+// Task notes can change without a message. Freeze the rendered section alongside
+// the transcript boundary, including an empty section when no task is assigned.
+fn snapshot_task_context(conn: &Connection, member_id: i64) -> Result<Arc<str>> {
+    let member = member_by_id(conn, member_id)?;
+    let mut text = String::new();
+    if member.flow == "labels" {
+        let folders = work_folders(conn, member_id)?;
+        append_task_context(conn, &member, &folders, &HashSet::new(), &mut text)?;
+    }
+    Ok(text.into())
+}
+
+fn append_task_context(
+    conn: &Connection,
+    m: &Member,
+    folders: &Option<(PathBuf, PathBuf)>,
+    shown_whole: &HashSet<i64>,
+    out: &mut String,
+) -> Result<()> {
+    if m.flow == "labels" {
+        let open_task: Option<(i64, String, String, String)> = conn
+            .query_row(
+                "SELECT t.id, l.name, t.title, t.brief
+                 FROM tasks t JOIN labels l ON l.id = t.label_id
+                 WHERE t.member_id = ?1 AND t.status IN ('queued', 'running', 'failed')
+                 ORDER BY t.id LIMIT 1",
+                [m.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        if let Some((tid, tlabel, ttitle, tbrief)) = open_task {
+            out.push_str(&format!("\n## Your task\n#{tid} ({tlabel}): {ttitle}\n"));
+            if !tbrief.trim().is_empty() {
+                out.push_str(&format!("{}\n", tbrief.trim()));
+            }
+            let deps: Vec<(i64, String, String, Option<String>)> = conn
+                .prepare(
+                    "SELECT dep.id, l.name, dep.title, dep.note
+                     FROM task_deps d
+                     JOIN tasks dep ON dep.id = d.depends_on
+                     JOIN labels l ON l.id = dep.label_id
+                     WHERE d.task_id = ?1
+                     ORDER BY dep.id ASC",
+                )?
+                .query_map([tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<_, _>>()?;
+            if !deps.is_empty() {
+                let mut att_stmt = conn.prepare(
+                    "SELECT a.path FROM attachments a JOIN messages msg ON msg.id = a.message_id
+                     WHERE msg.task_id = ?1 ORDER BY a.id ASC",
+                )?;
+                // Criticism of stored messages is a result; no (click Mark done, error turn) is
+                // merely a transfer of notes, so that messages of ununderstood progress is a result.
+                let mut reply_stmt = conn.prepare(
+                    "SELECT msg.id, msg.body FROM tasks t JOIN messages msg ON msg.id = t.result_msg_id
+                     WHERE t.id = ?1 AND t.status = 'done' AND msg.member_id = t.member_id",
+                )?;
+                let mut quoted = 0usize;
+                for (dep_id, dep_label, dep_title, dep_note) in deps {
+                    let reply: Option<(i64, String)> = reply_stmt
+                        .query_row([dep_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .optional()?;
+                    let mut line = format!("- Depends on #{dep_id} ({dep_label}): {dep_title}");
+                    // The result line, and this package has either the result content or just the information.
+                    let mut result_line = String::new();
+                    let mut has_content = false;
+                    if let Some((msg_id, body)) = &reply {
+                        if shown_whole.contains(msg_id) {
+                            has_content = true;
+                            result_line = format!("  Result: see #{msg_id} above.\n");
+                        } else {
+                            let excerpt = clip_message(body.trim(), DEP_REPLY_TOKENS, *msg_id);
+                            let t = text::estimate_tokens(&excerpt);
+                            if quoted + t <= DEP_TOTAL_TOKENS {
+                                quoted += t;
+                                has_content = true;
+                                result_line = format!("  Result (#{msg_id}): {excerpt}\n");
+                            } else {
+                                result_line = format!("  Result: #{msg_id}\n");
+                            }
+                        }
+                    }
+                    // Remove notes that repeat only the beginning of the answer, unless the contents are abbreviated.
+                    if let Some(note) = dep_note
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .filter(|n| {
+                            !(has_content
+                                && reply.as_ref().is_some_and(|(_, body)| is_cut_of(n, body)))
+                        })
+                    {
+                        line.push_str(&format!(" — {note}"));
+                    }
+                    let mut paths = Vec::new();
+                    for raw_path in att_stmt.query_map([dep_id], |r| r.get::<_, String>(0))? {
+                        let p = local_path(folders, &raw_path?);
+                        if !paths.contains(&p) {
+                            paths.push(p);
+                        }
+                    }
+                    if !paths.is_empty() {
+                        line.push_str(&format!(" [Attachments: {}]", paths.join(", ")));
+                    }
+                    line.push('\n');
+                    line.push_str(&result_line);
+                    out.push_str(&line);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[allow(clippy::type_complexity)]
-fn briefing(conn: &Connection, m: &Member) -> Result<String> {
+fn briefing(
+    conn: &Connection,
+    m: &Member,
+    inbox_through: Option<i64>,
+    task_snapshot: Option<&str>,
+) -> Result<RoomBriefing> {
     let full = m.needs_full;
     let (code, name, goal, mode, writer, is_writer): (
         String,
@@ -2423,7 +2752,7 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
         conn,
         m.room_id,
         after,
-        i64::MAX,
+        inbox_through.unwrap_or(i64::MAX),
         m.read_upto.map(|_| m.id),
         -1,
     )?;
@@ -2496,113 +2825,21 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
         ));
     }
 
-    if m.flow == "labels" {
-        let open_task: Option<(i64, String, String, String)> = conn
-            .query_row(
-                "SELECT t.id, l.name, t.title, t.brief
-                 FROM tasks t JOIN labels l ON l.id = t.label_id
-                 WHERE t.member_id = ?1 AND t.status IN ('queued', 'running', 'failed')
-                 ORDER BY t.id LIMIT 1",
-                [m.id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        if let Some((tid, tlabel, ttitle, tbrief)) = open_task {
-            out.push_str(&format!("\n## Your task\n#{tid} ({tlabel}): {ttitle}\n"));
-            if !tbrief.trim().is_empty() {
-                out.push_str(&format!("{}\n", tbrief.trim()));
-            }
-            let deps: Vec<(i64, String, String, Option<String>)> = conn
-                .prepare(
-                    "SELECT dep.id, l.name, dep.title, dep.note
-                     FROM task_deps d
-                     JOIN tasks dep ON dep.id = d.depends_on
-                     JOIN labels l ON l.id = dep.label_id
-                     WHERE d.task_id = ?1
-                     ORDER BY dep.id ASC",
-                )?
-                .query_map([tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<Result<_, _>>()?;
-            if !deps.is_empty() {
-                let mut att_stmt = conn.prepare(
-                    "SELECT a.path FROM attachments a JOIN messages msg ON msg.id = a.message_id
-                     WHERE msg.task_id = ?1 ORDER BY a.id ASC",
-                )?;
-                // Criticism of stored messages is a result; no (click Mark done, error turn) is
-                // merely a transfer of notes, so that messages of ununderstood progress is a result.
-                let mut reply_stmt = conn.prepare(
-                    "SELECT msg.id, msg.body FROM tasks t JOIN messages msg ON msg.id = t.result_msg_id
-                     WHERE t.id = ?1 AND t.status = 'done' AND msg.member_id = t.member_id",
-                )?;
-                let mut quoted = 0usize;
-                for (dep_id, dep_label, dep_title, dep_note) in deps {
-                    let reply: Option<(i64, String)> = reply_stmt
-                        .query_row([dep_id], |r| Ok((r.get(0)?, r.get(1)?)))
-                        .optional()?;
-                    let mut line = format!("- Depends on #{dep_id} ({dep_label}): {dep_title}");
-                    // The result line, and this package has either the result content or just the information.
-                    let mut result_line = String::new();
-                    let mut has_content = false;
-                    if let Some((msg_id, body)) = &reply {
-                        if shown_whole.contains(msg_id) {
-                            has_content = true;
-                            result_line = format!("  Result: see #{msg_id} above.\n");
-                        } else {
-                            let excerpt = clip_message(body.trim(), DEP_REPLY_TOKENS, *msg_id);
-                            let t = text::estimate_tokens(&excerpt);
-                            if quoted + t <= DEP_TOTAL_TOKENS {
-                                quoted += t;
-                                has_content = true;
-                                result_line = format!("  Result (#{msg_id}): {excerpt}\n");
-                            } else {
-                                result_line = format!("  Result: #{msg_id}\n");
-                            }
-                        }
-                    }
-                    // Remove notes that repeat only the beginning of the answer, unless the contents are abbreviated.
-                    if let Some(note) = dep_note
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty())
-                        .filter(|n| {
-                            !(has_content
-                                && reply.as_ref().is_some_and(|(_, body)| is_cut_of(n, body)))
-                        })
-                    {
-                        line.push_str(&format!(" — {note}"));
-                    }
-                    let mut paths = Vec::new();
-                    for raw_path in att_stmt.query_map([dep_id], |r| r.get::<_, String>(0))? {
-                        let p = local_path(&folders, &raw_path?);
-                        if !paths.contains(&p) {
-                            paths.push(p);
-                        }
-                    }
-                    if !paths.is_empty() {
-                        line.push_str(&format!(" [Attachments: {}]", paths.join(", ")));
-                    }
-                    line.push('\n');
-                    line.push_str(&result_line);
-                    out.push_str(&line);
-                }
-            }
-        }
+    if let Some(snapshot) = task_snapshot {
+        out.push_str(snapshot);
+    } else {
+        append_task_context(conn, m, &folders, &shown_whole, &mut out)?;
     }
 
-    let max_id: Option<i64> = conn.query_row(
-        "SELECT max(id) FROM messages WHERE room_id=?1",
-        [m.room_id],
+    let through = conn.query_row(
+        "SELECT max(id) FROM messages WHERE room_id = ?1 AND id <= ?2",
+        params![m.room_id, inbox_through.unwrap_or(i64::MAX)],
         |r| r.get(0),
     )?;
-    conn.execute(
-        "UPDATE members SET read_upto_msg_id=?2, summary_seen_version=0 WHERE id=?1",
-        params![m.id, max_id],
-    )?;
-    conn.execute(
-        "UPDATE inbox SET delivered_at=unixepoch() WHERE member_id=?1 AND delivered_at IS NULL",
-        [m.id],
-    )?;
-    Ok(out.trim_end().to_string())
+    Ok(RoomBriefing {
+        text: out.trim_end().to_string(),
+        through,
+    })
 }
 
 // ---------------------------------------------------- the last answer of the turn
@@ -2610,10 +2847,15 @@ fn briefing(conn: &Connection, m: &Member) -> Result<String> {
 /// The start of an open turn for Agent Strix.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TurnStart {
+    pub(crate) manual_edit_denied: bool,
+    pub(crate) permission_mode: Option<RoomPermissionMode>,
     /// The latest messages in the agent's inbox: after the turn, this landmark is considered to be delivered.
     pub(crate) inbox_mark: i64,
     /// Hub's latest messages ID: the messages agent sent himself in the turn after this landmark.
     message_mark: i64,
+    room_id: Option<i64>,
+    read_through: Option<i64>,
+    task_snapshot: Option<Arc<str>>,
     /// The wake-up call is waiting, which is why it's opening.
     wakes: Vec<i64>,
     pub(crate) plan_mark: i64,
@@ -2624,22 +2866,48 @@ pub(crate) struct TurnStart {
     pub(crate) ask_asker_member_id: Option<i64>,
 }
 
+impl TurnStart {
+    pub(crate) fn has_wakes(&self) -> bool {
+        !self.wakes.is_empty()
+    }
+}
+
 impl Hub {
+    #[cfg(test)]
     pub(crate) fn turn_start(&self, member_id: i64) -> Result<TurnStart> {
         let conn = self.conn();
+        let room: Option<(i64, Option<RoomPermissionMode>)> = conn
+            .query_row(
+                "SELECT r.id, r.permission_mode FROM rooms r JOIN members m ON m.room_id = r.id
+             WHERE m.id = ?1",
+                [member_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (room_id, permission_mode) = room.map_or((None, None), |(id, mode)| (Some(id), mode));
+        Self::capture_turn_start(&conn, member_id, room_id, permission_mode)
+    }
+
+    pub(crate) fn capture_turn_start(
+        conn: &Connection,
+        member_id: i64,
+        room_id: Option<i64>,
+        permission_mode: Option<RoomPermissionMode>,
+    ) -> Result<TurnStart> {
+        let tx = conn.unchecked_transaction()?;
+        let conn = &tx;
         let inbox_mark = conn.query_row(
             "SELECT COALESCE(max(message_id), 0) FROM inbox WHERE member_id = ?1",
             [member_id],
             |r| r.get(0),
         )?;
-        let message_mark = conn.query_row("SELECT COALESCE(max(id), 0) FROM messages", [], |r| {
-            r.get(0)
-        })?;
-        let room_id: Option<i64> = conn
-            .query_row("SELECT room_id FROM members WHERE id = ?1", [member_id], |r| {
+        let message_mark =
+            conn.query_row("SELECT COALESCE(max(id), 0) FROM messages", [], |r| {
                 r.get(0)
-            })
-            .optional()?;
+            })?;
+        if permission_mode == Some(RoomPermissionMode::Plan) {
+            defer_plan_assignments(conn, member_id)?;
+        }
         let plan_mark: i64 = match room_id {
             Some(rid) => conn.query_row(
                 "SELECT COALESCE(max(id), 0) FROM plans WHERE room_id = ?1",
@@ -2667,15 +2935,25 @@ impl Hub {
             .collect::<Result<_, _>>()?;
         let wakes: Vec<i64> = wake_rows.iter().map(|w| w.id).collect();
         let (woken_by_user, is_plan_report_only, inherited_task_id, ask_asker_member_id) =
-            summarize_wakes(&conn, member_id, &wake_rows)?;
-        let task_id = if is_plan_report_only {
+            summarize_wakes(conn, member_id, &wake_rows)?;
+        let task_id = if is_plan_report_only || permission_mode == Some(RoomPermissionMode::Plan) {
             None
         } else {
-            open_task_for_member(&conn, member_id)?
+            open_task_for_member(conn, member_id)?
         };
+        let task_snapshot = (permission_mode == Some(RoomPermissionMode::Plan))
+            .then(|| snapshot_task_context(conn, member_id))
+            .transpose()?;
+        tx.commit()?;
         Ok(TurnStart {
+            task_snapshot,
+            manual_edit_denied: false,
+            permission_mode,
             inbox_mark,
             message_mark,
+            room_id,
+            read_through: (permission_mode == Some(RoomPermissionMode::Plan))
+                .then_some(message_mark),
             wakes,
             plan_mark,
             woken_by_user,
@@ -2684,6 +2962,21 @@ impl Hub {
             inherited_task_id,
             ask_asker_member_id,
         })
+    }
+
+    pub(crate) fn active_permission_mode(&self, member_id: i64) -> Option<RoomPermissionMode> {
+        self.active_turns
+            .lock()
+            .expect("active_turns")
+            .get(&member_id)
+            .and_then(|turn| turn.permission_mode)
+    }
+
+    pub(crate) fn require_execution_mode(&self, member_id: i64) -> Result<()> {
+        if self.active_permission_mode(member_id) == Some(RoomPermissionMode::Plan) {
+            bail!("This turn is in Plan mode. Present the proposal in your final reply.");
+        }
+        Ok(())
     }
 
     /// Post the last answer of a successful turn into the agent's chat messages.
@@ -2726,6 +3019,12 @@ impl Hub {
                 return Ok(Some(id));
             }
             let body = cap_reply(reply);
+            if start.permission_mode == Some(RoomPermissionMode::Plan) {
+                let tx = conn.unchecked_transaction()?;
+                let (id, ()) = post_inner_silent(&tx, m.room_id, Some(&m), "chat", &body)?;
+                tx.commit()?;
+                return Ok(Some(id));
+            }
             // Use one transaction for the message, the plan link, inbox entries, and the notice for blocked recipients.
             let tx = conn.unchecked_transaction()?;
             let members = room_members(&tx, m.room_id)?;
@@ -4157,6 +4456,28 @@ mod tests {
         );
         let full = h.history(&ck, Some(id), None, None).unwrap();
         assert_eq!(full, format!("#{id} User: {body}"));
+    }
+
+    #[test]
+    fn isolated_ack_preserves_writer_refresh() {
+        let h = hub();
+        let code = h.create_room("", "Review", None, "review").unwrap().code;
+        let (key, member) = seat(&h, &code, "Coder");
+        h.conn()
+            .execute(
+                "UPDATE members SET cli_session_id='isolated:test' WHERE id=?1",
+                [member],
+            )
+            .unwrap();
+        let first = h.preview_isolated_briefing(&key).unwrap();
+        h.set_writer(&code, Some(member)).unwrap();
+        h.acknowledge_isolated_briefing(member, "isolated:test", &first)
+            .unwrap();
+        let next = h.preview_isolated_briefing(&key).unwrap();
+        assert!(next.text.contains("Designated writer: you"));
+        h.acknowledge_isolated_briefing(member, "isolated:test", &next)
+            .unwrap();
+        assert!(!h.member(&key).unwrap().needs_full);
     }
 
     #[test]

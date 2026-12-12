@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// v5 to v6: attachments, Git branches, and pull requests.
 const MIGRATE_6: &str = include_str!("../../../../db/migrations/006_git_files.sql");
@@ -39,6 +39,9 @@ const MIGRATE_17: &str = include_str!("../../../../db/migrations/017_drop_window
 const MIGRATE_18: &str = include_str!("../../../../db/migrations/018_task_result.sql");
 /// v18 to v19: persist the measured context window across Hub restarts.
 const MIGRATE_19: &str = include_str!("../../../../db/migrations/019_session_context_window.sql");
+const MIGRATE_20: &str = include_str!("../../../../db/migrations/020_room_permission_mode.sql");
+const MIGRATE_22: &str = include_str!("../../../../db/migrations/022_permission_delivery.sql");
+const MIGRATE_21: &str = include_str!("../../../../db/migrations/021_plan_follow_up.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
@@ -62,7 +65,7 @@ fn prepare(conn: Connection) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
     // Record whether the task assignment upgrade needs to run.
-    crate::tasks::create_pending_results_table(&conn)?;
+    crate::tasks::prepare_task_state(&conn)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version == 0 {
         conn.execute_batch(SCHEMA)
@@ -131,6 +134,18 @@ fn prepare(conn: Connection) -> Result<Connection> {
         if !has_column(&conn, "members", "session_context_window")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_19};COMMIT;"))
                 .context("Could not upgrade the schema to v19")?;
+        }
+        if !has_column(&conn, "rooms", "permission_mode")? {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_20};COMMIT;"))
+                .context("Could not upgrade the schema to v20")?;
+        }
+        if !has_column(&conn, "rooms", "plan_follow_up_required")? {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_21};COMMIT;"))
+                .context("Could not upgrade the schema to v21")?;
+        }
+        if !has_column(&conn, "permission_requests", "delivery")? {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_22};COMMIT;"))
+                .context("Could not upgrade the schema to v22")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
@@ -398,6 +413,75 @@ mod tests {
             )
             .unwrap();
         assert_eq!(custom, "custom");
+    }
+
+    #[test]
+    fn migrates_v21_permission_delivery() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE permission_requests DROP COLUMN delivery; PRAGMA user_version=21;",
+        )
+        .unwrap();
+        let conn = prepare(conn).unwrap();
+        assert!(has_column(&conn, "permission_requests", "delivery").unwrap());
+    }
+
+    #[test]
+    fn migrates_v19_rooms_without_selecting_a_new_permission_mode() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE rooms DROP COLUMN plan_follow_up_required;
+             ALTER TABLE rooms DROP COLUMN permission_mode;
+             INSERT INTO rooms(code, name, mode) VALUES ('one', 'Review room', 'review'),
+                 ('two', 'Auto room', 'auto');
+             PRAGMA user_version = 19;",
+        )
+        .unwrap();
+        let conn = prepare(conn).unwrap();
+        let rooms = conn
+            .prepare("SELECT mode, permission_mode FROM rooms ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(rooms, [("review".into(), None), ("auto".into(), None)]);
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+    }
+
+    #[test]
+    fn migrates_v20_rooms_with_an_unread_plan_wake() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE rooms DROP COLUMN plan_follow_up_required;
+             INSERT INTO rooms(id, code, name, permission_mode) VALUES
+                 (1, 'awaiting', 'Awaiting follow-up', 'auto'),
+                 (2, 'planning', 'Still planning', 'plan'),
+                 (3, 'done', 'Wake already delivered', 'accept_edits');
+             INSERT INTO members(id, room_id, app, label, session_key, launched_by_hub, status)
+                 SELECT id, id, 'codex', 'Coder', code, 1, 'waiting' FROM rooms;
+             INSERT INTO messages(id, room_id, body)
+                 SELECT id, id, 'Plan prompt' FROM rooms;
+             INSERT INTO inbox(member_id, message_id, wake, delivered_at) VALUES
+                 (1, 1, 3, NULL), (2, 2, 3, NULL), (3, 3, 3, 1);
+             PRAGMA user_version = 20;",
+        )
+        .unwrap();
+        let hub = crate::hub::Hub::new(prepare(conn).unwrap(), "http://127.0.0.1:7777");
+        assert!(crate::tasks::awaiting_plan_follow_up(&hub.conn(), 1).unwrap());
+        assert!(!crate::tasks::awaiting_plan_follow_up(&hub.conn(), 2).unwrap());
+        assert!(!crate::tasks::awaiting_plan_follow_up(&hub.conn(), 3).unwrap());
+        hub.post_user("awaiting", "Implement the plan").unwrap();
+        assert!(!crate::tasks::awaiting_plan_follow_up(&hub.conn(), 1).unwrap());
     }
 
     #[test]

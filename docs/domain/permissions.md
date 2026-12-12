@@ -19,6 +19,45 @@ The write policy determines which members may write files. A permission request 
 
 `write_policy` checks the `writes_code` label in `labels` rooms and `writer_member_id` in `roles` rooms. Agent Execution uses `WritePolicy` to prepare the turn. Enforcement depends on the CLI adapter.[^permission-policy] [Agent Execution](agent-execution.md).
 
+## Room Permission Mode
+
+The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New rooms start in Auto. A room upgraded from schema v19 uses its existing provider rules until the user selects a mode. Each turn takes a snapshot after acquiring an execution slot, including on a resumed session. Room handoffs use the workflow mode.
+
+| Choice | Behavior |
+| --- | --- |
+| Auto | Uses native Auto in Claude Code and standard Antigravity sessions and Codex's non-interactive sandbox policy. Isolated Antigravity sessions allow ordinary writes and block commands and deletions. Member write access determines whether the provider can edit project files. |
+| Manual | Claude Code, Codex, and isolated Antigravity route eligible edits and shell requests through approval cards. Claude project edits require a one-time decision while the edit is pending, even if a saved rule covers the file. Codex checks the policy reported by App Server before starting the turn. |
+| Accept edits | Claude Code, Codex, and isolated Antigravity automatically permit eligible edits for writers and ask for commands that need approval. |
+| Plan | Claude Code uses restricted mode with read-only tools and hooks disabled. Codex uses a read-only sandbox with local execution rules, hooks, plugins, and app connectors disabled. Isolated Antigravity reads through the Hub. Strix publishes the proposal as a chat reply and blocks task updates, attachments, and permission requests during the turn. |
+
+Changing the room's permission mode retires unused one-time rules for that room. Saving the same mode preserves them. Permanent rules and decisions already delivered to a running turn remain in effect under their existing policies.
+
+Claude Manual edits, Codex App Server approvals, and isolated Antigravity approvals authorize one action in the active turn. Strix expires the card if the turn ends, the approval times out, or the provider disconnects before receiving a decision. Claude Manual edit cards show the target path and complete proposed tool input. Strix declines incomplete edits and rejects approval summaries over 20,000 bytes. Split large changes into smaller requests and retry. An Antigravity refusal, including a deletion in isolated Auto, blocks the assigned task and keeps dependent tasks waiting.
+
+Codex edit cards label each change as Add, Delete, Update, or Move. Command cards show the working directory relative to the project root (`.`). Room decision events summarize the first edit header and omit proposed file contents.
+
+Isolated Antigravity reads and writes UTF-8 text files up to 256 KiB without NUL bytes. The worker can retrieve omitted messages through history and read text uploads shared in the room by turn admission. The upload directory remains unavailable for listing, edits, and deletions. A permitted write can create missing parent directories. In Manual mode, directories are created only after approval. In label rooms, an isolated Master can delegate tasks without the Code label. Assignees can report progress and the Master can cancel tasks. Plan blocks these task changes.
+
+Claude Code Plan requires a CLI with restricted mode and an unmanaged personal sign-in. Codex Plan checks App Server for managed requirements and enabled external MCP servers before launching. When the Hub cannot verify the provider's Plan policy, the turn ends with an explanation. [Claude Code hooks](https://code.claude.com/docs/en/hooks#disable-or-remove-hooks) · [Codex App Server](https://learn.chatgpt.com/docs/app-server#read-admin-requirements-configrequirementsread).
+
+The Auto option lists fallback behavior for the room's managed providers. When native Auto is unavailable, standard Antigravity sessions use Default and Claude Code uses Manual. The room's Auto selection remains available. [Antigravity execution modes](https://antigravity.google/docs/cli/modes/#requirements-and-limitations) · [Claude Code permission modes](https://code.claude.com/docs/en/permission-modes#eliminate-permission-prompts-with-auto-mode).
+
+Antigravity requires Windows, PowerShell 7, and a dedicated AppContainer sign-in for Manual, Accept edits, and Plan. From the Strix desktop installation folder or the repository root, run `pwsh -NoProfile -File scripts/antigravity-worker.ps1 -Login`. From the extracted Windows CLI bundle, run `pwsh -NoProfile -File antigravity-worker.ps1 -Login`. Add `-Executable` with the path to the native `agy.exe` if it is outside PATH. Complete Google sign-in and reopen the room to refresh the available modes. The first isolated turn starts a separate conversation with a fresh room briefing. Later turns, including Auto, resume that conversation. The Hub handles file operations and PowerShell approval cards and records execution actions in task activity.
+
+When a room enters Plan, running execution turns can still read messages posted before the switch. Later messages stay queued for the next turn. `hub_read`, `hub_history`, and `hub_search` use the first boundary across repeated switches, including attachment name searches. Plan turns read through their admission snapshot. The Hub freezes the task briefing at the same cutoff, including the assignment, dependency replies, notes, and attachment paths. Later changes appear on a subsequent turn.
+
+If an isolated Antigravity session loses its worker environment, restore the environment to resume the same session. To start a standard session, select Auto and use Restart. Resume retains the isolated session.
+
+Codex approval history records the user decision separately from delivery. A failed RPC write marks delivery failed. A disconnect or Hub restart before confirmation leaves delivery unconfirmed. Strix never retries that decision. A confirmed delivery can still lead to a failed command. If a Codex task turn includes a declined edit or command, Strix marks the final reply as blocked and preserves the provider’s explanation. Explicit task updates retain precedence.
+
+When Claude reports a Manual edit denial in its final result, a user denies a Claude Manual edit, the card expires, or Strix rejects an incomplete or oversized edit, an ordinary final reply leaves the assigned task blocked and its dependents waiting. An explicit task update still takes precedence.
+
+If a queued assignment is the only reason to start a turn, entering Plan defers it without launching the provider or resetting the session. A separate chat request can still start a Plan turn and trigger session rollover while the assignment waits.
+
+After 24 actions, isolated Antigravity receives the last result and one chance to answer. If it requests another action, Strix skips that action and reports the turn as blocked.
+
+Leaving Plan records a follow-up requirement for the room and defers pending chat and assignment wakes, including work still waiting for a slot. The requirement persists across Hub restarts. The first user message in an execution mode releases deferred work. A retry after that message can start when the preceding turn settles. Plan activity stays separate from task metrics.
+
 ## Approval Delivery During a Turn
 
 An in-turn waiter is a pending call that can resume the same turn after the user decides. For a Claude turn that is waiting, the Hub registers the waiter before releasing the database lock. It delivers the answer after the transaction commits. Preserve the lock order by acquiring `conn` before `prompt_waits`. For a card without a rule, the final waiter to time out closes the card.[^permission-policy]
