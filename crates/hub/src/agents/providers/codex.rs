@@ -144,6 +144,13 @@ fn validate_review_policy(started: &Value, approval: &str, writable: bool) -> Re
     Ok(())
 }
 
+struct Delivery {
+    request: Value,
+    item: Value,
+    card: i64,
+    resolved: bool,
+}
+
 pub(super) async fn review_turn(
     hub: &Hub,
     job: &AgentJob,
@@ -171,6 +178,7 @@ pub(super) async fn review_turn(
     }
     let request = rpc.send("turn/start", turn).await?;
     let mut turn_id = None;
+    let mut deliveries = Vec::<Delivery>::new();
     let mut changes = std::collections::HashMap::new();
     let mut reply = None;
     loop {
@@ -201,7 +209,7 @@ pub(super) async fn review_turn(
             ) {
                 let decision = match summary {
                     Some((tool, summary)) => {
-                        hub.ask_provider_approval(
+                        hub.provider_approval_id(
                             job.member_id,
                             tool,
                             &summary,
@@ -209,14 +217,26 @@ pub(super) async fn review_turn(
                         )
                         .await
                     }
-                    None => Ok(false),
+                    None => Ok(None),
                 };
-                let allow = matches!(&decision, Ok(true));
-                rpc.reply(
+                let card = decision.as_ref().ok().copied().flatten();
+                let sent = rpc.reply(
                     id,
-                    json!({"decision": if allow { "accept" } else { "decline" }}),
-                )
-                .await?;
+                    json!({"decision": if card.is_some() { "accept" } else { "decline" }}),
+                ).await;
+                if let Some(card) = card {
+                    if sent.is_err() {
+                        hub.finish_delivery(card, "failed")?;
+                    } else {
+                        deliveries.push(Delivery {
+                            request: id.clone(),
+                            item: params["itemId"].clone(),
+                            card,
+                            resolved: false,
+                        });
+                    }
+                }
+                sent?;
                 decision?;
             } else {
                 rpc.reject(id).await?;
@@ -225,6 +245,27 @@ pub(super) async fn review_turn(
         }
         if params["threadId"] != thread {
             continue;
+        }
+        if method == "serverRequest/resolved" {
+            for delivery in &mut deliveries {
+                if delivery.request == params["requestId"] {
+                    delivery.resolved = true;
+                }
+            }
+        }
+        // Resolution alone can also mean the server cleared an interrupted request.
+        if method == "item/completed"
+            && turn_id.as_deref().is_some_and(|id| params["turnId"] == id)
+            && matches!(
+                params["item"]["status"].as_str(),
+                Some("completed" | "failed")
+            )
+        {
+            for delivery in &deliveries {
+                if delivery.resolved && delivery.item == params["item"]["id"] {
+                    hub.finish_delivery(delivery.card, "delivered")?;
+                }
+            }
         }
         if matches!(method, "item/started" | "item/completed") {
             hub.note_agent_output(job.member_id, &serde_json::to_vec(&message)?);

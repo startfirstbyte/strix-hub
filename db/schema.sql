@@ -304,6 +304,7 @@ CREATE TABLE permission_requests (
   dangerous   INTEGER NOT NULL DEFAULT 0,   -- 1 = matches the dangerous list and cannot be approved with Always Allow
   status      TEXT NOT NULL DEFAULT 'pending'
               CHECK (status IN ('pending','approved_once','approved_always','denied','expired')),
+  delivery TEXT CHECK (delivery IN ('sending','failed','unconfirmed','delivered')),
   decided_note TEXT,
   created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
   decided_at  INTEGER

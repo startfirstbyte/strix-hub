@@ -38,6 +38,12 @@ The Auto option lists fallback behavior for the room's managed providers. When n
 
 Antigravity requires Windows, PowerShell 7, and a dedicated AppContainer sign-in for Manual, Accept edits, and Plan. From the Strix desktop installation folder or the repository root, run `pwsh -NoProfile -File scripts/antigravity-worker.ps1 -Login`. From the extracted Windows CLI bundle, run `pwsh -NoProfile -File antigravity-worker.ps1 -Login`. Add `-Executable` with the path to the native `agy.exe` if it is outside PATH. Complete Google sign-in and reopen the room to refresh the available modes. The first isolated turn starts a separate conversation with a fresh room briefing. Later turns, including Auto, resume that conversation. The Hub handles file operations and PowerShell approval cards and records execution actions in task activity.
 
+When a room enters Plan, running execution turns can still read messages posted before the switch. Later messages stay queued for the next turn. Both `hub_read` and `hub_history` use the first boundary across repeated switches. Plan turns read through their admission snapshot.
+
+If an isolated Antigravity session loses its worker environment, restore the environment to resume the same session. To start a standard session, select Auto and use Restart. Resume retains the isolated session.
+
+Codex approval history records the user decision separately from delivery. A failed RPC write marks delivery failed. A disconnect or Hub restart before confirmation leaves delivery unconfirmed. Strix never retries that decision. A confirmed delivery can still lead to a failed command.
+
 Leaving Plan records a follow-up requirement for the room and defers pending chat and assignment wakes, including work still waiting for a slot. The requirement persists across Hub restarts. The first user message in an execution mode releases deferred work. A retry after that message can start when the preceding turn settles. Plan activity stays separate from task metrics.
 
 ## Approval Delivery During a Turn
