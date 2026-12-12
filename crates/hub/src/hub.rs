@@ -216,6 +216,8 @@ pub struct MessageView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MemberView {
+    #[serde(skip)]
+    pub(crate) isolated: bool,
     pub id: i64,
     pub label: String,
     pub app: String,
@@ -890,7 +892,7 @@ impl Hub {
             let conn = self.conn();
             let mut stmt = conn.prepare(
                 "SELECT m.id, m.label, m.app, ro.name, m.status, m.observer, m.launched_by_hub, m.model, m.effort, m.wake_error,
-                        r.flow, r.master_member_id, r.writer_member_id, m.slept_at IS NOT NULL, ro.template_id
+                        r.flow, r.master_member_id, r.writer_member_id, m.slept_at IS NOT NULL, ro.template_id, m.cli_session_id
                  FROM members m JOIN rooms r ON r.id = m.room_id
                  LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
             )?;
@@ -898,6 +900,10 @@ impl Hub {
                 .query_map([code], |r| {
                     Ok((
                         MemberView {
+                            isolated: r
+                                .get::<_, Option<String>>(15)?
+                                .as_deref()
+                                .is_some_and(|session| session.starts_with("isolated:")),
                             id: r.get(0)?,
                             label: r.get(1)?,
                             app: r.get(2)?,
