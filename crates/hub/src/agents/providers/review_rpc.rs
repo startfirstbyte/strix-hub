@@ -594,6 +594,16 @@ mod tests {
             .launch_labels_agent(&room.code, Provider::Codex, &[code], None, None)
             .unwrap();
 
+        let master = hub.members(&room.code).unwrap().into_iter()
+            .find(|m| m.master).unwrap();
+        let key = hub.agent_job(master.id).unwrap().unwrap().key;
+        let specs: Vec<crate::tasks::TaskSpec> = serde_json::from_value(json!([
+            {"ref":"edit","label":"Code","title":"Edit note"},
+            {"label":"Code","title":"Verify note","after":["edit"]}
+        ])).unwrap();
+        hub.create_tasks(&key, &specs).unwrap();
+        hub.dispatch_for_test(&room.code);
+
         for (mode, approval, expected, sandbox, oversized_edit, disconnect) in [
             (
                 RoomPermissionMode::Manual,
@@ -719,7 +729,12 @@ mod tests {
                     drop(fixture);
                     return;
                 }
-                if !manual {
+                if manual {
+                    fixture.write(json!({"method":"item/completed","params":{
+                        "threadId":"thread-1","turnId":"turn-1",
+                        "item":{"type":"agentMessage","text":"The edit was denied."}
+                    }})).await.unwrap();
+                } else {
                     fixture
                         .write(json!({"method":"serverRequest/resolved","params":{
                             "threadId":"thread-1","requestId":"approval"
@@ -805,7 +820,19 @@ mod tests {
                 assert!(error.to_string().contains("20000-byte review limit"), "{error}");
                 assert_eq!(hub.permission_requests(&room.code).unwrap().len(), card_count);
             } else {
-                result.unwrap();
+                let reply = result.unwrap();
+                if manual {
+                    let text = reply.as_deref().unwrap();
+                    assert!(text.contains("The edit was denied."));
+                    hub.settle_task_turn(
+                        member, std::time::Instant::now(), false, &turn, Some((text, None)), None,
+                    ).unwrap();
+                    let plans = hub.room_tasks(&room.code).unwrap();
+                    assert_eq!(plans[0].tasks[0].state, "blocked");
+                    assert_eq!(plans[0].tasks[1].state, "waiting_dep");
+                } else {
+                    assert!(reply.is_none());
+                }
                 let cards = hub.permission_requests(&room.code).unwrap();
                 let card = cards.last().unwrap();
                 assert!(hub.decide_permission(card.id, "once", None, None).is_err());
