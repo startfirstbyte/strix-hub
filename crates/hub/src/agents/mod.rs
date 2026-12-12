@@ -33,9 +33,22 @@ pub mod login;
 pub mod memguard;
 pub mod proctree;
 mod providers;
+
 pub mod runner;
 
 use providers::{antigravity, claude, codex};
+
+/// The Windows review adapter requires a separately provisioned AppContainer.
+pub fn antigravity_review_configured() -> bool {
+    #[cfg(windows)]
+    {
+        providers::antigravity_review::configured()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
 
 /// The Claude Code was denied access (keeping the old route to the outside calling point).
 pub use claude::parse_denials;
@@ -1775,11 +1788,14 @@ pub async fn run_agent_turn(
     if !job.folder.is_dir() {
         bail!("Project folder {} does not exist", job.folder.display());
     }
-    if matches!(
+    let review = matches!(
         job.permission_mode,
         Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
-    ) && matches!(job.provider, Provider::Codex | Provider::Antigravity)
-    {
+    );
+    let isolated = job.provider == Provider::Antigravity
+        && job.permission_mode.is_some()
+        && (review || job.session.as_deref().is_some_and(|id| id.starts_with("isolated:")));
+    if isolated || (review && job.provider == Provider::Codex) {
         return providers::review_rpc::run(hub, eng, job, cancel).await;
     }
     // Pre-create the command (only paths are required); create the error so there are no files on the disk yet.

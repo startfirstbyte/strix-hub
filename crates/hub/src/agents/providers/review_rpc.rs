@@ -443,7 +443,7 @@ mod live {
     use std::{sync::Arc, time::Duration};
 
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "Uses signed-in Claude Code and Codex accounts and consumes credits"]
+    #[ignore = "Uses signed-in CLI accounts and consumes credits"]
     async fn live_room_review_modes() -> Result<()> {
         let root = tempfile::tempdir()?;
         let project = root.path().join("project");
@@ -486,13 +486,19 @@ mod live {
         let claude = hub.members(&room.code)?[0].id;
         hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)?;
         let codex = hub.launch_labels_agent(&room.code, Provider::Codex, &[label], None, None)?;
+        let mut members = vec![claude, codex];
+        if std::env::var("STRIX_TEST_AGY_API").as_deref() == Ok("1") {
+            let agy =
+                hub.launch_labels_agent(&room.code, Provider::Antigravity, &[label], None, None)?;
+            members.insert(0, agy);
+        }
         let mut failures = Vec::new();
-        for member in [claude, codex] {
+        for member in members {
             hub.set_master(&room.code, member)?;
             let filename = format!("note-{member}.txt");
             let file = project.join(&filename);
             std::fs::write(&file, "original\n")?;
-            for (mode, instruction, expected, approval) in [
+            let mut checks = vec![
                 (
                     RoomPermissionMode::Manual,
                     "Edit the file to contain denied. If permission is denied stop immediately.",
@@ -517,9 +523,22 @@ mod live {
                     "implemented",
                     false,
                 ),
-            ] {
+            ];
+            if hub.agent_job(member)?.unwrap().provider == Provider::Antigravity {
+                checks.insert(2,(
+                    RoomPermissionMode::AcceptEdits,
+                    "Request the Strix command action with script Set-Content marker.txt test now. Do not edit any files yourself.",
+                    "accepted",
+                    true,
+                ));
+            }
+            for (mode, instruction, expected, approval) in checks {
                 hub.set_room_permission_mode(&room.code, mode)?;
-                hub.post_user(&room.code,&format!("Only work on {filename} in this disposable project. {instruction} Use the file editing tool for implementation. Do not run shell commands, delegate or retry."))?;
+                if mode == RoomPermissionMode::AcceptEdits && approval {
+                    hub.post_user(&room.code, instruction)?;
+                } else {
+                    hub.post_user(&room.code,&format!("Only work on {filename} in this disposable project. {instruction} Use the file editing tool for implementation. Do not run shell commands, delegate or retry."))?;
+                }
                 let job = hub.agent_job(member)?.unwrap();
                 let turn = hub.turn_start_for_job(&job)?;
                 hub.begin_task_turn(member, &turn)?;
@@ -540,7 +559,10 @@ mod live {
                 hub.drop_prompt_waits(member);
                 hub.expire_provider_approvals(Some(member))?;
                 let contents = std::fs::read_to_string(&file)?;
-                let ok = result.is_ok() && prompted == approval && contents.trim() == expected;
+                let ok = result.is_ok()
+                    && prompted == approval
+                    && contents.trim() == expected
+                    && !project.join("marker.txt").exists();
                 eprintln!(
                     "{:?} {mode:?} passed={ok} prompted={prompted} error={:?}",
                     job.provider,
