@@ -17,10 +17,10 @@ function loadWidth(): number {
   }
 }
 
-function saveWidth(width: number | null) {
+function saveWidth(width: number | null, key: string) {
   try {
-    if (width === null) localStorage.removeItem(WIDTH_KEY);
-    else localStorage.setItem(WIDTH_KEY, String(width));
+    if (width === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(width));
   } catch { /* LocalStorage blocked: ignored */ }
 }
 
@@ -30,47 +30,52 @@ export function useChatWidth() {
 }
 
 /** The existing width of the chat (the narrow window is narrowed by the flex) and the widest one leaves enough room for the canvas. */
-function measure(bar: HTMLElement) {
+function measure(bar: HTMLElement, min: number, remaining: number, limit: number) {
   const chat = bar.previousElementSibling as HTMLElement;
-  const max = bar.parentElement!.clientWidth - bar.offsetWidth - MIN_CANVAS;
-  return { width: chat.offsetWidth, max: Math.max(MIN_CHAT, max) };
+  const max = bar.parentElement!.clientWidth - bar.offsetWidth - remaining;
+  return { width: chat.offsetWidth, max: Math.max(min, Math.min(limit, max)) };
 }
 
-const clamp = (w: number, max: number) => Math.round(Math.max(MIN_CHAT, Math.min(max, w)));
+const clamp = (w: number, max: number, min: number) => Math.round(Math.max(min, Math.min(max, w)));
 
 /** It's a vertical drawer between the chat and the canvas. */
-export default function Splitter({ onResize }: { onResize: (width: number) => void }) {
+export default function Splitter({ onResize, sidebar = false }: { onResize: (width: number) => void; sidebar?: boolean }) {
+  const min = sidebar ? 180 : MIN_CHAT;
+  const remaining = sidebar ? 320 : MIN_CANVAS;
+  const limit = sidebar ? 420 : Infinity;
+  const initial = sidebar ? 272 : DEFAULT_WIDTH;
+  const key = sidebar ? "strix.sidebarWidth" : WIDTH_KEY;
   const bar = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; width: number; max: number; last: number | null } | null>(null);
   // Screen reader: the measurement is present, not the saved number (the narrow window shrinks the chat).
-  const [shown, setShown] = useState({ width: DEFAULT_WIDTH, max: DEFAULT_WIDTH });
+  const [shown, setShown] = useState({ width: initial, max: initial });
 
   useLayoutEffect(() => {
     const el = bar.current!;
-    const ro = new ResizeObserver(() => setShown(measure(el)));
+    const ro = new ResizeObserver(() => setShown(measure(el, min, remaining, limit)));
     ro.observe(el.previousElementSibling!);
     ro.observe(el.parentElement!);
     return () => ro.disconnect();
-  }, []);
+  }, [min, remaining, limit]);
 
   // The drawer disappears in the middle of the drawing (pulling or magnifying the canvas) but returns the pointer.
   useEffect(() => () => document.body.classList.remove("resizing"), []);
 
   return (
-    <div ref={bar} className="splitter" role="separator" tabIndex={0} aria-orientation="vertical" aria-label="Resize chat"
-      aria-valuemin={MIN_CHAT} aria-valuemax={shown.max} aria-valuenow={shown.width} title="Drag to resize, double-click to reset"
+    <div ref={bar} className="splitter" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={sidebar ? "Resize sidebar" : "Resize chat"}
+      aria-valuemin={min} aria-valuemax={shown.max} aria-valuenow={shown.width} title="Drag to resize, double-click to reset"
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { x: e.clientX, ...measure(e.currentTarget), last: null };
+        drag.current = { x: e.clientX, ...measure(e.currentTarget, min, remaining, limit), last: null };
         // Block the iframe canvas swallowing the mouse event while pulling.
         document.body.classList.add("resizing");
       }}
       onPointerMove={(e) => {
         const d = drag.current;
         if (!d) return;
-        const next = clamp(d.width + e.clientX - d.x, d.max);
+        const next = clamp(d.width + e.clientX - d.x, d.max, min);
         // Nothing changes on the screen (including pulling into the limit) keeps the number remembered.
         if (d.last === null && next === d.width) return;
         d.last = next;
@@ -83,21 +88,21 @@ export default function Splitter({ onResize }: { onResize: (width: number) => vo
         drag.current = null;
         document.body.classList.remove("resizing");
         if (d && d.last !== null) {
-          saveWidth(d.last);
+          saveWidth(d.last, key);
           onResize(d.last);
         }
       }}
       onDoubleClick={() => {
-        saveWidth(null);
-        onResize(DEFAULT_WIDTH);
+        saveWidth(null, key);
+        onResize(initial);
       }}
       onKeyDown={(e) => {
         if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
         e.preventDefault();
-        const now = measure(e.currentTarget);
-        const next = clamp(now.width + (e.key === "ArrowLeft" ? -KEY_STEP : KEY_STEP), now.max);
+        const now = measure(e.currentTarget, min, remaining, limit);
+        const next = clamp(now.width + (e.key === "ArrowLeft" ? -KEY_STEP : KEY_STEP), now.max, min);
         if (next === now.width) return;
-        saveWidth(next);
+        saveWidth(next, key);
         onResize(next);
       }} />
   );
