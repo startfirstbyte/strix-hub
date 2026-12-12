@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The Antigravity isolation probe requires Windows.' }
 
 $agy = (Get-Command agy.exe -CommandType Application).Source
-Add-Type -Path (Join-Path $PSScriptRoot 'AntigravityIsolationProbe.cs')
+Add-Type -Path @((Join-Path $PSScriptRoot 'AntigravityWorker.cs'), (Join-Path $PSScriptRoot 'AntigravityIsolationProbe.cs'))
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $root = Join-Path $temp ('strix-isolation-' + [guid]::NewGuid().ToString('N'))
 $project = Join-Path $root 'project'
@@ -25,7 +25,7 @@ try {
     New-Item -ItemType Directory -Path $project, $worker, $programs | Out-Null
     Set-Content -LiteralPath $projectFile -Value 'original'
     Set-Content -LiteralPath $workerFile -Value 'original'
-    $probe = [AntigravityIsolationProbe]::new([bool]$Authenticate)
+    $probe = [AntigravityWorker]::new([bool]$Authenticate)
     $sid = '*' + $probe.Sid
     Invoke-Icacls @($root, '/grant', ($sid + ':RX'))
     Invoke-Icacls @($project, '/grant', ($sid + ':(OI)(CI)RX'))

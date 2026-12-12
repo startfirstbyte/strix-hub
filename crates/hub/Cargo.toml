@@ -30,6 +30,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 tracing = "0.1"
@@ -52,4 +53,3 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 strix-hub = { path = ".", features = ["test-util"] }
 rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-reqwest"] }
-tempfile = "3"

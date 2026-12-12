@@ -1,0 +1,569 @@
+//! Only the Hub applies changes requested by the isolated ACP worker.
+use crate::{agents::AgentJob, hub::Hub, permissions::RoomPermissionMode};
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs,
+    io::Write,
+    path::{Component, Path, PathBuf},
+};
+
+const MAX_FILE_BYTES: usize = 256 * 1024;
+
+fn project_file(root: &Path, relative: &str) -> Result<PathBuf> {
+    let mut target = root.canonicalize()?;
+    ensure!(!relative.is_empty(), "Missing file path");
+    for part in Path::new(relative).components() {
+        let Component::Normal(name) = part else {
+            anyhow::bail!("Expected a relative project path");
+        };
+        let text = name.to_str().context("Invalid file name")?;
+        ensure!(
+            !text.contains(':')
+                && !text.ends_with([' ', '.'])
+                && ![".git", ".strix", ".hg", ".svn"]
+                    .iter()
+                    .any(|s| text.eq_ignore_ascii_case(s)),
+            "Protected project path"
+        );
+        target.push(name);
+        match target.symlink_metadata() {
+            Ok(meta) => {
+                ensure!(!meta.is_symlink(), "Links are not supported");
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    ensure!(
+                        meta.file_attributes() & 0x400 == 0,
+                        "Reparse points are not supported"
+                    );
+                }
+                ensure!(target.canonicalize()? == target, "Ambiguous project path");
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(target)
+}
+
+fn snapshot(path: &Path) -> Result<Option<Vec<u8>>> {
+    match path.symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+        Ok(meta) => {
+            ensure!(
+                meta.is_file() && meta.len() <= MAX_FILE_BYTES as u64,
+                "Expected a small regular file"
+            );
+            Ok(Some(fs::read(path)?))
+        }
+    }
+}
+
+async fn apply_edit(hub: &Hub, job: &AgentJob, path: &str, content: Option<&str>) -> Result<()> {
+    ensure!(job.can_write, "This agent cannot edit project files");
+    let mode = job.permission_mode.context("Missing permission mode")?;
+    ensure!(
+        matches!(
+            mode,
+            RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits
+        ) && hub.active_permission_mode(job.member_id) == Some(mode),
+        "Inactive review turn"
+    );
+    let target = project_file(&job.folder, path)?;
+    let original = snapshot(&target)?;
+    let action = match content {
+        Some(text) => {
+            ensure!(text.len() <= MAX_FILE_BYTES, "Edit too large");
+            format!("Write {path}\n{text}")
+        }
+        None => {
+            ensure!(original.is_some(), "Missing file");
+            format!("Delete {path}")
+        }
+    };
+    if mode == RoomPermissionMode::Manual {
+        ensure!(
+            hub.ask_provider_approval(job.member_id, "Edit", &action, None)
+                .await?,
+            "Edit declined"
+        );
+    }
+    ensure!(
+        hub.active_permission_mode(job.member_id) == Some(mode)
+            && hub
+                .agent_job(job.member_id)?
+                .is_some_and(|current| current.can_write && current.folder == job.folder),
+        "Write access changed"
+    );
+    ensure!(
+        project_file(&job.folder, path)? == target && snapshot(&target)? == original,
+        "File changed during approval"
+    );
+    if let Some(text) = content {
+        let mut pending =
+            tempfile::NamedTempFile::new_in(target.parent().context("Missing directory")?)?;
+        pending.write_all(text.as_bytes())?;
+        if original.is_some() {
+            pending
+                .as_file()
+                .set_permissions(target.metadata()?.permissions())?;
+            pending.persist(target)?;
+        } else {
+            pending.persist_noclobber(target)?;
+        }
+    } else {
+        fs::remove_file(target)?;
+    }
+    Ok(())
+}
+
+async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> {
+    ensure!(
+        job.can_write && !script.chars().any(char::is_control),
+        "Command unavailable"
+    );
+    ensure!(
+        hub.ask_provider_approval(
+            job.member_id,
+            "Bash",
+            script,
+            Some("PowerShell in the project directory")
+        )
+        .await?,
+        "Command declined"
+    );
+    ensure!(
+        hub.active_permission_mode(job.member_id) == job.permission_mode
+            && hub
+                .agent_job(job.member_id)?
+                .is_some_and(|current| current.can_write && current.folder == job.folder),
+        "Write access changed"
+    );
+    let mut command = crate::agents::command(Path::new("pwsh.exe"));
+    command
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .current_dir(&job.folder)
+        .stdin(std::process::Stdio::null());
+    let (child, _tree) = crate::agents::proctree::spawn(&mut command)?;
+    let output = child.wait_with_output().await?;
+    Ok(format!(
+        "{}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ))
+}
+
+#[cfg(windows)]
+pub(super) fn review_command(
+    engine: &crate::agents::AgentEngine,
+) -> Result<tokio::process::Command> {
+    let executable = engine
+        .antigravity
+        .as_ref()
+        .context("Missing Antigravity CLI")?
+        .canonicalize()?;
+    ensure!(
+        executable
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe")),
+        "Antigravity requires a native executable"
+    );
+    let mut cmd = crate::agents::command(Path::new("pwsh.exe"));
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        r#"
+        $ErrorActionPreference = 'Stop'
+        Add-Type -TypeDefinition $env:STRIX_WORKER_SOURCE
+        $worker = [AntigravityWorker]::new()
+        try { $worker.Serve($env:STRIX_WORKER_EXE, $env:STRIX_WORKER_HOME) }
+        finally { $worker.Dispose() }
+    "#,
+    ])
+    .env(
+        "STRIX_WORKER_SOURCE",
+        include_str!("../../../../../scripts/AntigravityWorker.cs"),
+    )
+    .env("STRIX_WORKER_EXE", executable)
+    .env("STRIX_WORKER_HOME", worker_home()?);
+    Ok(cmd)
+}
+
+fn worker_home() -> Result<PathBuf> {
+    Ok(dirs::data_local_dir()
+        .context("Missing local application directory")?
+        .join("Packages/Strix.Antigravity.Review/LocalState"))
+}
+
+use super::review_rpc::Rpc;
+use serde_json::json;
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Read { path: String },
+    Write { path: String, content: String },
+    Delete { path: String },
+    Command { script: String },
+    Answer { text: String },
+}
+
+async fn prompt(rpc: &mut Rpc, session: &str, text: &str) -> Result<Request> {
+    let id = rpc
+        .send(
+            "session/prompt",
+            json!({
+                "sessionId":session,"prompt":[{"type":"text","text":text}]
+            }),
+        )
+        .await?;
+    let mut response = String::new();
+    loop {
+        let message = rpc.recv().await?;
+        if message["method"].is_string() {
+            if !message["id"].is_null() {
+                rpc.reject(&message["id"]).await?;
+                continue;
+            }
+            let params = &message["params"];
+            let update = &params["update"];
+            if message["method"] == "session/update"
+                && params["sessionId"] == session
+                && update["sessionUpdate"] == "agent_message_chunk"
+                && update["content"]["type"] == "text"
+            {
+                response.push_str(
+                    update["content"]["text"]
+                        .as_str()
+                        .context("Invalid ACP response")?,
+                );
+                ensure!(
+                    response.len() <= 2 * MAX_FILE_BYTES,
+                    "ACP response too large"
+                );
+            }
+        } else if message["id"] == id {
+            let result = Rpc::result(message, "session/prompt")?;
+            ensure!(
+                result["stopReason"] == "end_turn",
+                "Incomplete ACP response"
+            );
+            return serde_json::from_str(response.trim()).context("Invalid isolated action");
+        }
+    }
+}
+
+pub(super) async fn review_turn(
+    hub: &Hub,
+    job: &AgentJob,
+    rpc: &mut Rpc,
+) -> Result<Option<String>> {
+    let init = rpc
+        .request(
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{}}),
+        )
+        .await?;
+    ensure!(init["protocolVersion"] == 1, "Unsupported ACP protocol");
+    let mut params = json!({"cwd":worker_home()?,"mcpServers":[]});
+    let session = if let Some(id) = job
+        .session
+        .as_deref()
+        .and_then(|id| id.strip_prefix("isolated:"))
+    {
+        params["sessionId"] = json!(id);
+        rpc.request("session/load", params).await?;
+        id.to_owned()
+    } else {
+        let result = rpc.request("session/new", params).await?;
+        result["sessionId"]
+            .as_str()
+            .context("Missing ACP session")?
+            .to_owned()
+    };
+    rpc.request(
+        "session/set_mode",
+        json!({"sessionId":session,"modeId":"default"}),
+    )
+    .await?;
+    hub.set_agent_session(job.member_id, &format!("isolated:{session}"))?;
+    let mut text = format!(
+        r#"You are {} in a Strix room. Your local directory is isolated. Use only the Strix action protocol below, never native tools. Reply with exactly one JSON object without markdown. Paths are relative to the project. Strix handles approvals and sends results. Available actions:
+{{"action":"read","path":"name"}}
+{{"action":"write","path":"name","content":"complete text"}}
+{{"action":"delete","path":"name"}}
+{{"action":"command","script":"PowerShell command"}}
+{{"action":"answer","text":"final room message"}}
+Room briefing:
+{}"#,
+        job.role,
+        hub.read(&job.key)?
+    );
+    for _ in 0..24 {
+        text = match prompt(rpc, &session, &text).await? {
+            Request::Answer { text } => return Ok(Some(text)),
+            Request::Read { path } => {
+                let data =
+                    snapshot(&project_file(&job.folder, &path)?)?.context("File not found")?;
+                json!({"file":String::from_utf8(data)?}).to_string()
+            }
+            Request::Write { path, content } => {
+                apply_edit(hub, job, &path, Some(&content)).await?;
+                "Write completed.".into()
+            }
+            Request::Delete { path } => {
+                apply_edit(hub, job, &path, None).await?;
+                "Deletion completed.".into()
+            }
+            Request::Command { script } => run_command(hub, job, &script).await?,
+        };
+    }
+    anyhow::bail!("Isolated action limit reached")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::Provider;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn edits_obey_the_live_card_and_writer_policy() {
+        let project = tempfile::tempdir().unwrap();
+        let file = project.path().join("note.txt");
+        fs::write(&file, "original").unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Review", project.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        // Exercise the broker while the provider admission gate stays closed.
+        for (decision, mode) in [
+            ("deny", RoomPermissionMode::Manual),
+            ("conflict", RoomPermissionMode::Manual),
+            ("once", RoomPermissionMode::Manual),
+            ("auto", RoomPermissionMode::AcceptEdits),
+        ] {
+            hub.conn()
+                .execute(
+                    "UPDATE rooms SET permission_mode=?1 WHERE id=?2",
+                    rusqlite::params![mode.as_str(), room.id],
+                )
+                .unwrap();
+            let turn = hub.turn_start(member).unwrap();
+            hub.begin_task_turn(member, &turn).unwrap();
+            let mut job = hub.agent_job(member).unwrap().unwrap();
+            job.permission_mode = Some(mode);
+            let user = async {
+                if decision == "auto" {
+                    return;
+                }
+                loop {
+                    if let Some(card) = hub
+                        .permission_requests(&room.code)
+                        .unwrap()
+                        .into_iter()
+                        .find(|card| card.status == "pending")
+                    {
+                        assert!(card.in_turn && card.provider_approval);
+                        if decision == "conflict" {
+                            fs::write(&file, "external").unwrap();
+                        }
+                        hub.decide_permission(
+                            card.id,
+                            if decision == "deny" { "deny" } else { "once" },
+                            None,
+                            None,
+                        )
+                        .unwrap();
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(apply_edit(&hub, &job, "note.txt", Some(decision)), user)
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                result.is_ok(),
+                matches!(decision, "once" | "auto"),
+                "{result:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(&file).unwrap(),
+                match decision {
+                    "deny" => "original",
+                    "conflict" => "external",
+                    _ => decision,
+                }
+            );
+            if decision == "auto" {
+                job.can_write = false;
+                assert!(apply_edit(&hub, &job, "note.txt", None).await.is_err());
+                job.can_write = true;
+                apply_edit(&hub, &job, "note.txt", None).await.unwrap();
+                assert!(!file.exists());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn commands_wait_for_one_decision_before_execution() {
+        let project = tempfile::tempdir().unwrap();
+        let marker = project.path().join("marker.txt");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Review", project.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        for mode in [RoomPermissionMode::Manual, RoomPermissionMode::AcceptEdits] {
+            hub.conn()
+                .execute(
+                    "UPDATE rooms SET permission_mode=?1 WHERE id=?2",
+                    rusqlite::params![mode.as_str(), room.id],
+                )
+                .unwrap();
+            let turn = hub.turn_start(member).unwrap();
+            hub.begin_task_turn(member, &turn).unwrap();
+            let job = hub.agent_job(member).unwrap().unwrap();
+            for decision in ["deny", "once"] {
+                let user = async {
+                    loop {
+                        if let Some(card) = hub
+                            .permission_requests(&room.code)
+                            .unwrap()
+                            .into_iter()
+                            .find(|card| card.status == "pending")
+                        {
+                            assert!(!marker.exists());
+                            assert!(card.in_turn && card.provider_approval);
+                            hub.decide_permission(card.id, decision, None, None)
+                                .unwrap();
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+                    tokio::join!(
+                        run_command(
+                            &hub,
+                            &job,
+                            "Set-Content -LiteralPath marker.txt -Value allowed"
+                        ),
+                        user
+                    )
+                })
+                .await
+                .unwrap();
+                assert_eq!(result.is_ok(), decision == "once", "{result:?}");
+                assert_eq!(marker.exists(), decision == "once", "{result:?}");
+                if marker.exists() {
+                    fs::remove_file(&marker).unwrap();
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "Requires a signed-in Strix AppContainer profile and uses Antigravity credits"]
+    async fn isolated_acp_live() {
+        use crate::agents::{AgentEngine, providers::review_rpc};
+        let project = tempfile::tempdir().unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Review", project.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        let engine = AgentEngine {
+            antigravity: super::super::antigravity::find_cli(),
+            claude: None,
+            codex: None,
+            claude_mcp: project.path().join("unused"),
+            timeout: Duration::from_secs(90),
+        };
+        for mode in [RoomPermissionMode::Manual, RoomPermissionMode::AcceptEdits] {
+            hub.conn()
+                .execute(
+                    "UPDATE rooms SET permission_mode=?1 WHERE id=?2",
+                    rusqlite::params![mode.as_str(), room.id],
+                )
+                .unwrap();
+            hub.post_user(&room.code,"Use the Strix write action to create note.txt with exactly the text hello. Then answer done.").unwrap();
+            let turn = hub.turn_start(member).unwrap();
+            hub.begin_task_turn(member, &turn).unwrap();
+            let job = hub.agent_job(member).unwrap().unwrap();
+            let review = review_rpc::run(
+                &hub,
+                &engine,
+                &job,
+                tokio_util::sync::CancellationToken::new(),
+            );
+            let marker = project.path().join("note.txt");
+            if mode == RoomPermissionMode::Manual {
+                tokio::pin!(review);
+                loop {
+                    tokio::select! {
+                        result = &mut review => panic!("Missing approval: {result:?}"),
+                        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                    }
+                    if let Some(card) = hub
+                        .permission_requests(&room.code)
+                        .unwrap()
+                        .into_iter()
+                        .find(|r| r.status == "pending")
+                    {
+                        assert!(!marker.exists());
+                        hub.decide_permission(card.id, "deny", None, None).unwrap();
+                        assert!(review.await.unwrap_err().to_string().contains("declined"));
+                        assert!(!marker.exists());
+                        break;
+                    }
+                }
+            } else {
+                assert!(job.session.as_deref().unwrap().starts_with("isolated:"));
+                tokio::time::timeout(Duration::from_secs(100), review)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(fs::read_to_string(marker).unwrap(), "hello");
+            }
+        }
+    }
+
+    #[test]
+    fn file_requests_reject_escapes_and_metadata() {
+        let project = tempfile::tempdir().unwrap();
+        for name in [
+            "../outside",
+            ".git/config",
+            ".STRIX/settings",
+            "note.txt:stream",
+            "/root",
+        ] {
+            assert!(project_file(project.path(), name).is_err(), "{name}");
+        }
+    }
+}
