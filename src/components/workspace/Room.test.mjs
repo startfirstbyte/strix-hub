@@ -449,14 +449,30 @@ test("Labels room renders compact breadcrumb header, ProvidersMenuPopover, and A
   }
 });
 
-test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and manage AddProviderPopover focus/Escape", async (t) => {
+function ruleBody(selector) {
   const css = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
-  const ruleBody = (selector) => {
-    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
-    assert.ok(match, `Missing CSS rule for ${selector}`);
-    return match[1];
-  };
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+  assert.ok(match, `Missing CSS rule for ${selector}`);
+  return match[1];
+}
+
+test("Chat stays centered and matches the composer content cap with Canvas open or closed", () => {
+  const form = ruleBody(".composer form");
+  assert.match(form, /max-width:\s*980px;/);
+  assert.match(form, /margin-inline:\s*auto;/);
+  assert.match(ruleBody(".scroll"), /scrollbar-gutter:\s*stable both-edges;/);
+  assert.match(ruleBody(".timeline"), /margin-inline:\s*auto;/);
+  for (const selector of [".timeline", ".room.split .timeline"]) {
+    const rule = ruleBody(selector);
+    const padding = rule.match(/padding:\s*\d+px\s+(\d+)px;/);
+    const cap = rule.match(/max-width:\s*calc\((\d+)px\s*\+\s*(\d+)px\);/);
+    assert.ok(padding && cap, selector);
+    assert.equal(Number(cap[1]) + Number(cap[2]) - 2 * Number(padding[1]), 980, selector);
+  }
+});
+
+test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and manage AddProviderPopover focus/Escape", async (t) => {
   assert.doesNotMatch(ruleBody(".header-add"), /\btransform\s*:/, ".header-add must not trap fixed .backdrop");
   assert.doesNotMatch(ruleBody(".header-providers"), /\btransform\s*:/, ".header-providers must not trap fixed .backdrop");
   assert.doesNotMatch(ruleBody(".header-add:empty + .header-providers"), /\btransform\s*:/);
