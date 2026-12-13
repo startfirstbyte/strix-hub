@@ -2920,6 +2920,8 @@ pub(crate) struct TurnStart {
     pub(crate) plan_mark: i64,
     pub(crate) woken_by_user: bool,
     pub(crate) is_plan_report_only: bool,
+    /// Open task seen at turn start; only `exec_task_id` drives state and write access.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) task_id: Option<i64>,
     pub(crate) exec_task_id: Option<i64>,
     pub(crate) inherited_task_id: Option<i64>,
@@ -3004,10 +3006,25 @@ impl Hub {
         // A side conversation can see an open task without executing it.
         let exec_task_id = match task_id {
             Some(id) if wake_rows.iter().any(|row| row.task_id == Some(id)) => Some(id),
-            Some(id) if woken_by_user && conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND status='running' AND waiting_on='user')",
-                [id], |row| row.get::<_,bool>(0))? => Some(id),
-            _ => None,
+            Some(id) => {
+                let woken_by_provider = wake_rows
+                    .iter()
+                    .any(|row| row.sender_id.is_some_and(|sender| sender != member_id));
+                let resumes = conn.query_row(
+                    "SELECT COALESCE(t.status = 'running' AND (
+                         (t.waiting_on = 'user' AND ?2)
+                      OR (t.waiting_on = 'provider' AND ?3)
+                      OR (t.waiting_on IS NULL AND ?2 AND NOT EXISTS(
+                             SELECT 1 FROM permission_requests q
+                             WHERE q.task_id = t.id AND q.status = 'pending'
+                               AND q.created_at >= unixepoch() - ?4))), 0)
+                     FROM tasks t WHERE t.id = ?1",
+                    params![id, woken_by_user, woken_by_provider, REQUEST_TTL_SECS],
+                    |row| row.get::<_, bool>(0),
+                )?;
+                resumes.then_some(id)
+            }
+            None => None,
         };
         let task_snapshot = (permission_mode == Some(RoomPermissionMode::Plan))
             .then(|| snapshot_task_context(conn, member_id))

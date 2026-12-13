@@ -311,7 +311,7 @@ pub(super) async fn review_turn(
                 }
                 // A completed RPC turn can still describe a declined action in ordinary prose.
                 if declined && hub.active_turns.lock().expect("active_turns")
-                    .get(&job.member_id).is_some_and(|turn| turn.task_id.is_some())
+                    .get(&job.member_id).is_some_and(|turn| turn.exec_task_id.is_some())
                 {
                     let mut blocked = String::from("BLOCKED: Codex action declined.");
                     if let Some(detail) = reply.as_deref().filter(|text| !text.trim().is_empty()) {
