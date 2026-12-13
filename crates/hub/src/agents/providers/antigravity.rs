@@ -156,12 +156,29 @@ pub(crate) fn parse_output(ok: bool, stdout: &[u8], stderr: &[u8]) -> (Option<St
                     first_error_line(stdout, stderr)
                 }
             });
-        return (Some(msg), session);
+        return (Some(command_error(msg)), session);
     }
     // The event sequence before `result`: keep the conversation id for the next turn to resume.
     let session = last_event(stdout, |v| v["event"] == "init")
         .and_then(|v| v["conversation_id"].as_str().map(String::from));
-    ((!ok).then(|| first_error_line(stdout, stderr)), session)
+    ((!ok).then(|| command_error(first_error_line(stdout, stderr))), session)
+}
+
+fn command_error(message: String) -> String {
+    let lower = message.to_ascii_lowercase();
+    if !lower.contains("denied permission to run command") {
+        return message;
+    }
+    // The CLI can echo a credential-bearing shell command alongside this error.
+    let operation = if lower.contains("gh issue create") {
+        "GitHub issue creation"
+    } else {
+        "command execution"
+    };
+    tracing::info!(operation, "Antigravity reported a command denial");
+    format!(
+        "Antigravity blocked {operation}. The provider error alone cannot establish a user decision. Check the Strix permission card if present. Stop after a denial and verify the outcome before any authorized retry."
+    )
 }
 
 /// The final answer of a successful turn: `response` in the result of agy.
@@ -234,6 +251,19 @@ mod tests {
             (Some("Unknown error".into()), Some("c-2".into()))
         );
         assert_eq!(final_reply(cut), None);
+    }
+
+    #[test]
+    fn command_denial_hides_credentials_and_preserves_session() {
+        let error = "user denied permission to run command: GH_TOKEN=secret gh issue create";
+        let result = json!({"conversation_id":"c-1", "status":"ERROR", "error":error});
+        let (message, session) = parse_output(false, result.to_string().as_bytes(), b"");
+        assert_eq!(session.as_deref(), Some("c-1"));
+        let message = message.unwrap();
+        assert!(message.contains("GitHub issue creation"));
+        assert!(!message.contains("secret"));
+        assert!(!message.contains("user denied"));
+        assert_eq!(parse_output(false, b"", error.as_bytes()).0, Some(message));
     }
 
     #[test]

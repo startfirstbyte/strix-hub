@@ -1378,8 +1378,15 @@ impl Hub {
             let reset_count = tx.execute(
                 "UPDATE tasks SET status = 'queued', waiting_on = NULL
                  WHERE status = 'running'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM permission_requests p
+                       WHERE p.task_id = tasks.id AND p.member_id = tasks.member_id
+                         AND p.provider = 'antigravity' AND p.status = 'pending'
+                         AND p.created_at >= unixepoch() - ?1
+                         AND json_extract(p.input_json, '$.provider_approval') IS NOT 1
+                   )
                    AND member_id IN (SELECT id FROM members WHERE launched_by_hub = 1 AND status != 'removed')",
-                [],
+                [REQUEST_TTL_SECS],
             )?;
             let need_wake: Vec<(i64, i64, i64, String, String, String)> = tx
                 .prepare(
@@ -3134,6 +3141,26 @@ mod tests {
         assert!(h.has_wake(claude).unwrap());
         // Marker is consumed even if the update is ignored.
         assert!(h.task_updated_in_turn.lock().unwrap().get(&agy).is_none());
+    }
+
+    #[test]
+    fn restart_waits_for_antigravity_card_decision() {
+        for decision in ["once", "deny"] {
+            let h = hub();
+            let (code, _, ck, agy, ak) = setup_room(&h);
+            h.create_tasks(&ck, &[spec(None, "Design", "Task 1", None)]).unwrap();
+            h.dispatch_for_test(&code);
+            let turn = h.turn_start(agy).unwrap();
+            h.begin_task_turn(agy, &turn).unwrap();
+            h.read(&ak).unwrap();
+            h.request_permission(&ak, "Bash", "gh issue create", None).unwrap();
+            let id = h.permission_requests(&code).unwrap()[0].id;
+            h.reset_interrupted_turns().unwrap();
+            assert_eq!(task_status(&h, 1), "running");
+            assert!(!h.has_wake(agy).unwrap());
+            h.decide_permission(id, decision, None, None).unwrap();
+            assert!(h.has_wake(agy).unwrap());
+        }
     }
 
     #[test]
