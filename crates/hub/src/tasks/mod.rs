@@ -793,9 +793,10 @@ fn prepare_tasks(
             .filter(|p| !p.is_empty());
         let member_id = if let Some(p_str) = provider_opt {
             let wanted = Provider::parse(p_str)?;
-            room.members
-                .iter()
-                .find(|c| c.provider == Some(wanted))
+            let of_provider = || room.members.iter().filter(|c| c.provider == Some(wanted));
+            of_provider()
+                .find(|c| c.label_ids.contains(&label_id))
+                .or_else(|| of_provider().next())
                 .map(|c| c.id)
                 .ok_or_else(|| anyhow!("{p_str} is not an active member of this room"))?
         } else {
@@ -1064,7 +1065,8 @@ impl Hub {
             }
             let woken = dispatch_and_report(&tx, m.room_id)?;
             tx.commit()?;
-            if matches!(state, "blocked" | "cancelled") {
+            // The assignee reporting on its own task keeps its turn to post the explanation.
+            if matches!(state, "blocked" | "cancelled") && owner_id != m.id {
                 self.cancel_task_turn(owner_id, task_id);
             }
             // Write the marker after commit but still hold the key `conn` : `settle_task_turn` read the marker
@@ -2026,6 +2028,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn assignee_blocking_its_own_task_keeps_its_turn() {
+        let h = hub();
+        let (_, _, worker, key) = assigned_worker(&h, "Code");
+        let turn = h.turn_start(worker).unwrap();
+        h.begin_task_turn(worker, &turn).unwrap();
+        let token = tokio_util::sync::CancellationToken::new();
+        h.agent_runs.lock().unwrap().insert(worker, token.clone());
+        h.update_task(&key, 1, "blocked", None, Some("need API key"))
+            .unwrap();
+        assert!(!token.is_cancelled());
+    }
+
+    #[test]
+    fn provider_reply_resumes_task_waiting_on_provider() {
+        let h = hub();
+        let (room, master, worker, key) = assigned_worker(&h, "Code");
+        let turn = h.turn_start(worker).unwrap();
+        h.begin_task_turn(worker, &turn).unwrap();
+        h.update_task(&key, 1, "waiting", Some("provider"), Some("which schema?"))
+            .unwrap();
+        h.read(&key).unwrap();
+        let reply = Some(("ASK @Claude which schema?", None));
+        h.settle_task_turn(worker, Instant::now(), false, &turn, reply, None)
+            .unwrap();
+        h.post_agent(&member_key(&h, master), "@Codex use v2", None)
+            .unwrap();
+        assert!(h.room_tasks(&room).is_ok());
+        assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+    }
+
+    #[test]
+    fn user_wake_resumes_task_after_its_permission_request_expires() {
+        let h = hub();
+        let (room, _, worker, key) = assigned_worker(&h, "Code");
+        let turn = h.turn_start(worker).unwrap();
+        h.begin_task_turn(worker, &turn).unwrap();
+        h.read(&key).unwrap();
+        h.add_permission_requests(
+            worker,
+            &[crate::permissions::Denial {
+                tool_name: "Bash".into(),
+                input: serde_json::json!({"command":"cargo test"}),
+            }],
+        )
+        .unwrap();
+        let reply = Some(("waiting", None));
+        h.settle_task_turn(worker, Instant::now(), false, &turn, reply, None)
+            .unwrap();
+        h.post_user(&room, "@Codex continue").unwrap();
+        assert_eq!(h.turn_start(worker).unwrap().exec_task_id, None);
+        h.conn()
+            .execute(
+                "UPDATE permission_requests SET created_at = created_at - ?1",
+                [REQUEST_TTL_SECS + 60],
+            )
+            .unwrap();
+        assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
     }
 
     #[test]
