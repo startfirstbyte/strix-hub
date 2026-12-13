@@ -71,7 +71,7 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}
 <body>
 <div class="app">
 <!-- strix-sidebar {"active": "Làm lại màn hình đăng nhập", "groups": {"shop-web": ["Làm lại màn hình đăng nhập"], "shop-api": ["Thêm Apple Pay", "Sửa webhook retry"]}} -->
-<nav class="nav chat-sidebar" aria-label="Rooms"><div class="brand"><svg width="28" height="28" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="224" fill="var(--accent)"></rect><path d="M300 300 L360 180 L420 300 Z M724 300 L664 180 L604 300 Z" fill="var(--surface)"></path><path d="M262 420 C262 300 380 250 512 250 C644 250 762 300 762 420 L762 640 C762 780 650 860 512 860 C374 860 262 780 262 640 Z" fill="var(--surface)"></path><circle cx="410" cy="470" r="62" fill="var(--ink)"></circle><circle cx="614" cy="470" r="62" fill="var(--ink)"></circle><path d="M512 520 L478 580 L512 640 L546 580 Z" fill="var(--owl-beak)"></path></svg><span>Strix</span><button class="btn" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div>
+<header class="app-header"><button class="btn icon-btn nav-toggle" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><rect x="2" y="3.5" width="20" height="17" rx="3"></rect><path d="M7 9v6"></path></svg></button><div class="header-content"></div></header><nav class="nav chat-sidebar" aria-label="Rooms">
 <div class="nav-actions"><button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
 <div class="nav-groups">
 <div class="nav-group"><button class="nav-project" aria-expanded="true">shop-web<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
@@ -203,7 +203,16 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}
 <script data-strix-sidebar>
 document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
   const divider = nav.nextElementSibling;
-  const toggle = nav.querySelector(".brand button");
+  const header = nav.previousElementSibling;
+  const toggle = header.querySelector(".nav-toggle");
+  const shell = nav.parentElement;
+  const body = document.createElement("div");
+  body.className = "app-body";
+  shell.classList.add("app-shell");
+  while (header.nextElementSibling) body.append(header.nextElementSibling);
+  shell.append(body);
+  const roomHeader = divider.nextElementSibling?.querySelector(":scope > header:first-child");
+  if (roomHeader) header.querySelector(".header-content").append(roomHeader);
   const projects = nav.querySelector(".nav-groups");
   const groups = [...projects.children];
   let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
@@ -237,14 +246,10 @@ document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
   }
 
   toggle.onclick = () => {
-    const compact = nav.classList.toggle("compact");
-    toggle.textContent = compact ? "›" : "‹";
-    toggle.ariaExpanded = String(!compact);
-    toggle.title = compact ? "Expand sidebar" : "Collapse sidebar";
+    nav.inert = !nav.inert;
+    toggle.setAttribute("aria-expanded", String(!nav.inert));
+    toggle.title = nav.inert ? "Expand sidebar" : "Collapse sidebar";
     toggle.setAttribute("aria-label", toggle.title);
-    for (const room of nav.querySelectorAll(".nav-item")) {
-      room.querySelector(".nav-title span").textContent = compact ? Array.from(room.title)[0] : room.title;
-    }
   };
 
   function resize(width) {
