@@ -8,7 +8,16 @@ import { createServer } from "vite";
 
 function bindSidebar(nav) {
   const divider = nav.nextElementSibling;
-  const toggle = nav.querySelector(".brand button");
+  const header = nav.previousElementSibling;
+  const toggle = header.querySelector(".nav-toggle");
+  const shell = nav.parentElement;
+  const body = document.createElement("div");
+  body.className = "app-body";
+  shell.classList.add("app-shell");
+  while (header.nextElementSibling) body.append(header.nextElementSibling);
+  shell.append(body);
+  const roomHeader = divider.nextElementSibling?.querySelector(":scope > header:first-child");
+  if (roomHeader) header.querySelector(".header-content").append(roomHeader);
   const projects = nav.querySelector(".nav-groups");
   const groups = [...projects.children];
   let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
@@ -42,14 +51,10 @@ function bindSidebar(nav) {
   }
 
   toggle.onclick = () => {
-    const compact = nav.classList.toggle("compact");
-    toggle.textContent = compact ? "›" : "‹";
-    toggle.ariaExpanded = String(!compact);
-    toggle.title = compact ? "Expand sidebar" : "Collapse sidebar";
+    nav.inert = !nav.inert;
+    toggle.setAttribute("aria-expanded", String(!nav.inert));
+    toggle.title = nav.inert ? "Expand sidebar" : "Collapse sidebar";
     toggle.setAttribute("aria-label", toggle.title);
-    for (const room of nav.querySelectorAll(".nav-item")) {
-      room.querySelector(".nav-title span").textContent = compact ? Array.from(room.title)[0] : room.title;
-    }
   };
 
   function resize(width) {
@@ -75,19 +80,19 @@ function bindSidebar(nav) {
   };
 }
 
-function renderSidebar(Nav, { active, groups, pending = {}, sticky }) {
+function renderSidebar(Nav, AppHeader, { active, groups, pending = {}, sticky }) {
   const rooms = Object.entries(groups).flatMap(([project, names], id) =>
     names.map(name => ({
       name, code: name, project_id: id, project, pinned: project === "Pinned",
       pending_permissions: pending[name] ?? 0,
     })));
   const view = ["connections", "lobby"].includes(active) ? { kind: active } : { kind: "room", code: active };
-  const markup = renderToStaticMarkup(createElement(Nav, { rooms, view }));
+  const markup = renderToStaticMarkup(createElement(AppHeader, { open: true })) +
+    renderToStaticMarkup(createElement(Nav, { rooms, view, open: true }));
   return markup
     .replace('class="nav"', 'class="nav chat-sidebar' + (sticky ? ' sticky' : '') + '"')
     .replace(/ style="flex-basis:[^"]*"/, "")
     .replace('class="splitter"', 'class="nav-divider"')
-    .replace('#C9A15A', 'var(--owl-beak)')
     .replaceAll(/(?=<div class="nav-(?:actions|groups|group|row|divider)")/g, "\n");
 }
 
@@ -96,7 +101,7 @@ const server = await createServer({
   server: { middlewareMode: true, watch: null, ws: false },
 });
 try {
-  const { default: Nav } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+  const { default: Nav, AppHeader } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
   const root = ".strix/canvas";
   const marker = /<!-- strix-sidebar (.+?) -->[\s\S]*?<!-- \/strix-sidebar -->/;
   const behavior = /<script data-strix-sidebar>[\s\S]*?<\/script>\s*/;
@@ -107,7 +112,7 @@ try {
     const source = await readFile(path, "utf8");
     const match = source.match(marker);
     if (!match) continue;
-    const sidebar = renderSidebar(Nav, JSON.parse(match[1]));
+    const sidebar = renderSidebar(Nav, AppHeader, JSON.parse(match[1]));
     const output = source.replace(marker, () => '<!-- strix-sidebar ' + match[1] + ' -->\n' + sidebar + '\n<!-- /strix-sidebar -->')
       .replace(behavior, "").replace("</body>", () => script + "</body>");
     if (output === source) continue;

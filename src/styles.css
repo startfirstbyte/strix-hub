@@ -68,25 +68,26 @@ button { font: inherit; color: inherit; }
 .dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); }
 
 /* Application code */
-.app { display: flex; height: 100%; }
+.app { display: flex; flex-direction: column; height: 100%; }
+.app-header { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.header-content { flex: 1; min-width: 0; }
+.app-body { --divider-width: 7px; display: flex; flex: 1; min-height: 0; }
+.main:has(> .canvas) { min-width: 360px; }
+/* Keep 320px for chat, 7px for the divider and 360px for Canvas. */
+.main:has(> .room + .splitter) { min-width: 687px; }
 .nav {
-  flex: 0 0 272px; background: var(--ground); padding: 20px 12px;
+  flex: 0 1 272px; background: var(--ground); padding: 20px 12px;
   display: flex; flex-direction: column; gap: 16px; overflow-y: auto;
 }
-.brand { display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 20px; font-weight: 600; }
-.brand .btn { margin-left: auto; }
+.nav[inert], .nav[inert] + .splitter { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .nav { transition: margin-left 220ms cubic-bezier(.2, .8, .2, 1), visibility 220ms; }
+}
+.nav-toggle { flex: none; color: var(--ink); }
 .nav-actions { display: grid; gap: 2px; }
 .nav-groups { flex: 1; min-height: 0; overflow-y: auto; }
 .nav-group + .nav-group { margin-top: 16px; }
-.compact .nav-group + .nav-group { margin-top: 0; }
 .nav { min-width: 0; overflow-x: hidden; overflow-wrap: anywhere; }
-.nav.compact { padding-inline: 4px; }
-.compact .brand { padding: 0; justify-content: center; }
-.compact .brand > svg, .compact .brand > span, .compact .nav-actions span { display: none; }
-.compact .brand .btn { margin: 0; }
-.compact .nav-row { flex-direction: column; gap: 0; }
-.compact .nav-item, .compact .nav-actions .btn { align-items: center; justify-content: center; padding-inline: 2px; }
-.compact .nav-pin { padding: 2px; }
 .nav-item {
   display: flex; flex-direction: column; width: 100%; text-align: left; border: 0; background: none;
   padding: 8px 12px; border-radius: 8px; cursor: pointer; color: var(--ink);
@@ -115,21 +116,19 @@ button { font: inherit; color: inherit; }
 .nav-project:hover { background: var(--sunk); }
 .nav-project[aria-expanded="false"] svg:first-child { transform: rotate(-90deg); }
 .nav-sub { padding-left: 24px; }
-.main { flex: 1; min-width: 0; display: flex; }
+.main { flex: 1; min-width: 320px; display: flex; }
 
 /* The room */
 .room { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; }
 /* The actual width is set by Splitter via flex-basis; narrow windows shrink, not less than 320px. */
 .room.split { flex: 0 1 420px; min-width: 320px; }
-.splitter { flex: 0 0 7px; padding: 0 3px; background: var(--line) content-box; cursor: col-resize; touch-action: none; }
+.splitter { flex: 0 0 var(--divider-width, 7px); padding: 0 3px; background: var(--line) content-box; cursor: col-resize; touch-action: none; }
 .splitter:hover, .splitter:focus-visible, body.resizing .splitter { padding: 0 2px; background-color: var(--accent); }
 body.resizing { cursor: col-resize; user-select: none; }
 body.resizing * { cursor: col-resize !important; }
 body.resizing iframe { pointer-events: none !important; }
-.room-head { padding: 16px 32px 8px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--line); }
-.room.split .room-head { padding: 12px 20px 6px; }
+.room-head { display: flex; align-items: center; gap: 16px; }
 .room-head h1 { font-size: 22px; font-weight: 600; }
-.room.split .room-head h1 { font-size: 18px; }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .timeline { padding: 20px 32px; display: flex; flex-direction: column; gap: 14px; max-width: 980px; }
 .room.split .timeline { padding: 16px 20px; }
@@ -484,7 +483,6 @@ body.resizing iframe { pointer-events: none !important; }
 .lobby-foot .pri { padding: 10px 28px; min-height: 44px; }
 
 /* Cotton provider in room & net when narrowing canvas side */
-.room-head:has(+ .members-strip), .room-head:has(+ .members-grid) { border-bottom: 0; }
 .members-strip {
   display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
   padding: 0 32px 12px; border-bottom: 1px solid var(--line);
