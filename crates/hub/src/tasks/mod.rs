@@ -2029,6 +2029,19 @@ mod tests {
     }
 
     #[test]
+    fn waiting_inside_the_turn_ends_the_write_grant() {
+        let h = hub();
+        let (_, _, worker, key) = assigned_worker(&h, "Code");
+        let turn = h.turn_start(worker).unwrap();
+        assert_eq!(turn.exec_task_id, Some(1));
+        h.begin_task_turn(worker, &turn).unwrap();
+        assert!(h.agent_job(worker).unwrap().unwrap().can_write);
+        h.update_task(&key, 1, "waiting", Some("user"), Some("which color?"))
+            .unwrap();
+        assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
+    }
+
+    #[test]
     fn permission_decision_resumes_same_task_but_side_mention_does_not() {
         let h = hub();
         let (room, _, worker, key) = assigned_worker(&h, "Code");
