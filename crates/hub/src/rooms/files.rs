@@ -93,6 +93,7 @@ pub fn board_kit(head: &[u8]) -> Option<String> {
                 .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
                 .next()?,
         };
+        let value = value.trim();
         (!value.is_empty()).then(|| value.to_string())
     })
 }
@@ -239,7 +240,8 @@ pub fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
         files.sort_by(|a, b| a.file.cmp(&b.file));
         pages.push((name, files));
     }
-    pages.sort_by(|a, b| a.0.cmp(&b.0));
+    // The shared kit page sorts last so the canvas never opens on it by default.
+    pages.sort_by(|a, b| (a.0 == KIT_DIR, &a.0).cmp(&(b.0 == KIT_DIR, &b.0)));
     pages
 }
 
@@ -256,7 +258,10 @@ pub fn kit_styles(folder: &Path) -> Vec<(String, u64, i64)> {
             if !safe_segment(&name) || !name.to_ascii_lowercase().ends_with(".css") {
                 return None;
             }
-            let meta = f.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            // Follow symlinks like `load_kit` does, so edits to a linked kit still refresh.
+            let meta = std::fs::metadata(f.path())
+                .ok()
+                .filter(std::fs::Metadata::is_file)?;
             Some((name, meta.len(), modified_secs(&meta)))
         })
         .collect();
@@ -276,6 +281,7 @@ pub fn read_canvas(folder: &Path, page: &str, file: &str) -> Result<Vec<u8>> {
     if meta.len() > MAX_CANVAS_BYTES {
         bail!("Artboard exceeds {} MB", MAX_CANVAS_BYTES / 1024 / 1024);
     }
+    // The limit covers the file on disk; an injected kit adds at most `MAX_KIT_BYTES`.
     let html = std::fs::read(path)?;
     Ok(with_kit(&folder.join(dir), html))
 }
@@ -363,27 +369,53 @@ fn head_insert_at(html: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
-/// End offset of the first opening tag `tag` outside HTML comments, matched case-insensitively.
-/// `<head` does not match `<header`.
+/// Tags that end the document prologue: a `<head>` or `<html>` after one of these is page
+/// content (for example text inside a script), not a place to insert the kit.
+const PROLOGUE_END: [&str; 5] = ["<body", "<script", "<style", "<template", "<svg"];
+
+/// End offset of the first opening tag `tag` in the document prologue, outside HTML comments,
+/// matched case-insensitively. `<head` does not match `<header`, and a `>` inside a quoted
+/// attribute value does not end the tag.
 fn tag_end(html: &[u8], tag: &str) -> Option<usize> {
-    let tag = tag.as_bytes();
     let mut i = 0;
-    while i + tag.len() <= html.len() {
+    while i < html.len() {
         if html[i..].starts_with(b"<!--") {
             let close = html[i + 4..].windows(3).position(|w| w == b"-->")?;
             i += 4 + close + 3;
             continue;
         }
-        if html[i..i + tag.len()].eq_ignore_ascii_case(tag) {
-            let next = html.get(i + tag.len()).copied();
-            if matches!(next, Some(b'>' | b'/') | None)
-                || next.is_some_and(|c| c.is_ascii_whitespace())
-            {
-                let close = html[i..].iter().position(|&c| c == b'>')?;
-                return Some(i + close + 1);
-            }
+        if opens_tag(html, i, tag) {
+            return close_of_tag(html, i);
+        }
+        if PROLOGUE_END.iter().any(|t| opens_tag(html, i, t)) {
+            return None;
         }
         i += 1;
+    }
+    None
+}
+
+/// Whether the opening tag `tag` (for example `<head`) starts at `i`, followed by a tag boundary.
+fn opens_tag(html: &[u8], i: usize, tag: &str) -> bool {
+    let tag = tag.as_bytes();
+    html.get(i..i + tag.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(tag))
+        && html
+            .get(i + tag.len())
+            .is_none_or(|&c| c == b'>' || c == b'/' || c.is_ascii_whitespace())
+}
+
+/// Offset just after the `>` closing the tag that starts at `start`, skipping quoted values.
+fn close_of_tag(html: &[u8], start: usize) -> Option<usize> {
+    let mut quote = None;
+    for (j, &c) in html.iter().enumerate().skip(start) {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(c),
+            (None, b'>') => return Some(j + 1),
+            _ => {}
+        }
     }
     None
 }
@@ -1145,6 +1177,34 @@ mod tests {
             "<html><!-- <head> --><meta name=\"strix:kit\" content=\"kit.css\">",
         );
         assert!(out.starts_with("<html><style data-strix-kit>"), "{out}");
+        // `<head>` inside a script is page content, so the kit goes after `<html>`.
+        let out = serve(
+            &dir,
+            "<html><meta name=\"strix:kit\" content=\"kit.css\"><body><script>x.innerHTML=\"<head>\"</script>",
+        );
+        assert!(out.starts_with("<html><style data-strix-kit>"), "{out}");
+        assert!(
+            out.ends_with("<script>x.innerHTML=\"<head>\"</script>"),
+            "{out}"
+        );
+        // A `>` inside a quoted attribute does not end the `<head>` tag.
+        let out = serve(
+            &dir,
+            "<head data-x=\"a>b\"><meta name=\"strix:kit\" content=\" kit.css \"></head>",
+        );
+        assert!(
+            out.starts_with("<head data-x=\"a>b\"><style data-strix-kit>"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn lists_kit_page_last() {
+        let dir = kit_project(KIT);
+        let c = dir.path().join(CANVAS_DIR);
+        std::fs::create_dir_all(c.join("Zeta")).unwrap();
+        let names: Vec<String> = canvas_pages(dir.path()).into_iter().map(|p| p.0).collect();
+        assert_eq!(names, ["Zeta", "home", KIT_DIR]);
     }
 
     #[test]
@@ -1205,6 +1265,21 @@ mod tests {
         let canvas = dir.path().join(CANVAS_DIR);
         std::os::unix::fs::symlink(&outside, canvas.join(KIT_DIR).join("link.css")).unwrap();
         assert_eq!(load_kit(&canvas, "link.css"), Err(KitError::OutsideCanvas));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lists_symlinked_kit_styles() {
+        let dir = kit_project(KIT);
+        let canvas = dir.path().join(CANVAS_DIR);
+        std::fs::write(canvas.join("tokens.css"), ".t{}").unwrap();
+        std::os::unix::fs::symlink(
+            canvas.join("tokens.css"),
+            canvas.join(KIT_DIR).join("tokens.css"),
+        )
+        .unwrap();
+        let names: Vec<String> = kit_styles(dir.path()).into_iter().map(|s| s.0).collect();
+        assert_eq!(names, ["kit.css", "tokens.css"]);
     }
 
     #[test]
