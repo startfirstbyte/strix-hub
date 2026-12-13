@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="800x640">
+<title>Strix — Chat sidebar</title>
+<style>
+  body { display: grid; grid-template-columns: 1fr 1fr; }
+  section { display: flex; height: 100vh; }
+</style>
+</head>
+<body>
+<template id="sidebar">
+<!-- strix-sidebar {"active":"Payment redesign","groups":{"Pinned":["Payment redesign","Fix webhook retry"],"shop-api":["Add Apple Pay","Clean up payment logs"],"strix":["Chat sidebar","Update Connections"]},"pending":{"Fix webhook retry":1}} -->
+<nav class="nav chat-sidebar" aria-label="Rooms"><div class="brand"><svg width="28" height="28" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="224" fill="var(--accent)"></rect><path d="M300 300 L360 180 L420 300 Z M724 300 L664 180 L604 300 Z" fill="var(--surface)"></path><path d="M262 420 C262 300 380 250 512 250 C644 250 762 300 762 420 L762 640 C762 780 650 860 512 860 C374 860 262 780 262 640 Z" fill="var(--surface)"></path><circle cx="410" cy="470" r="62" fill="var(--ink)"></circle><circle cx="614" cy="470" r="62" fill="var(--ink)"></circle><path d="M512 520 L478 580 L512 640 L546 580 Z" fill="var(--owl-beak)"></path></svg><span>Strix</span><button class="btn" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div>
+<div class="nav-actions"><button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
+<div class="nav-groups">
+<div class="nav-group"><button class="nav-project" aria-expanded="true">Pinned<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Payment redesign" aria-label="Payment redesign" aria-current="page"><span class="nav-title"><span>Payment redesign</span></span></button><button class="nav-pin" aria-label="Unpin Payment redesign" title="Unpin Payment redesign" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Fix webhook retry" aria-label="Fix webhook retry, 1 waiting for permission"><span class="nav-title"><span>Fix webhook retry</span><span class="badge">1</span></span></button><button class="nav-pin" aria-label="Unpin Fix webhook retry" title="Unpin Fix webhook retry" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">shop-api<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Add Apple Pay" aria-label="Add Apple Pay"><span class="nav-title"><span>Add Apple Pay</span></span></button><button class="nav-pin" aria-label="Pin Add Apple Pay" title="Pin Add Apple Pay" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Clean up payment logs" aria-label="Clean up payment logs"><span class="nav-title"><span>Clean up payment logs</span></span></button><button class="nav-pin" aria-label="Pin Clean up payment logs" title="Pin Clean up payment logs" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">strix<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Chat sidebar" aria-label="Chat sidebar"><span class="nav-title"><span>Chat sidebar</span></span></button><button class="nav-pin" aria-label="Pin Chat sidebar" title="Pin Chat sidebar" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Update Connections" aria-label="Update Connections"><span class="nav-title"><span>Update Connections</span></span></button><button class="nav-pin" aria-label="Pin Update Connections" title="Pin Update Connections" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
+<div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
+<!-- /strix-sidebar -->
+</template>
+<section data-sidebar-demo aria-label="Morning Mist"></section>
+<section data-sidebar-demo aria-label="Night Mist" data-theme="night"></section>
+<script>
+  for (const section of document.querySelectorAll("section")) {
+    section.append(document.getElementById("sidebar").content.cloneNode(true));
+  }
+</script>
+<script data-strix-sidebar>
+document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
+  const divider = nav.nextElementSibling;
+  const toggle = nav.querySelector(".brand button");
+  const projects = nav.querySelector(".nav-groups");
+  const groups = [...projects.children];
+  let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
+  if (!pinned) {
+    pinned = groups[0].cloneNode(false);
+    const title = groups[0].firstElementChild.cloneNode(true);
+    title.firstChild.textContent = "Pinned";
+    pinned.append(title);
+    projects.prepend(pinned);
+    groups.unshift(pinned);
+  }
+  const project = groups.find(group => group !== pinned);
+  for (const group of groups) {
+    const header = group.firstElementChild;
+    header.onclick = () => header.ariaExpanded = String(header.ariaExpanded !== "true");
+    for (const row of group.querySelectorAll(".nav-row")) {
+      const pin = row.querySelector(".nav-pin");
+      const name = row.querySelector(".nav-item").title;
+      const home = group === pinned ? project : group;
+      pin.onclick = () => {
+        const adding = pin.ariaPressed !== "true";
+        const target = adding ? pinned : home;
+        target.append(row);
+        target.firstElementChild.ariaExpanded = "true";
+        pin.ariaPressed = String(adding);
+        pin.title = (adding ? "Unpin " : "Pin ") + name;
+        pin.setAttribute("aria-label", pin.title);
+        pin.focus();
+      };
+    }
+  }
+
+  toggle.onclick = () => {
+    const compact = nav.classList.toggle("compact");
+    toggle.textContent = compact ? "›" : "‹";
+    toggle.ariaExpanded = String(!compact);
+    toggle.title = compact ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+    for (const room of nav.querySelectorAll(".nav-item")) {
+      room.querySelector(".nav-title span").textContent = compact ? Array.from(room.title)[0] : room.title;
+    }
+  };
+
+  function resize(width) {
+    const max = Math.max(180, Math.min(420, nav.parentElement.clientWidth - (nav.closest("[data-sidebar-demo]") ? 7 : 327)));
+    const size = Math.round(Math.max(180, Math.min(max, width)));
+    nav.style.setProperty("--sidebar-width", size + "px");
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", size);
+  }
+  if (nav.offsetWidth) resize(272);
+  let start;
+  divider.onpointerdown = event => {
+    start = event.clientX - nav.offsetWidth;
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = event => {
+    if (divider.hasPointerCapture(event.pointerId)) resize(event.clientX - start);
+  };
+  divider.ondblclick = () => resize(272);
+  divider.onkeydown = event => {
+    if (event.key === "ArrowLeft") resize(nav.offsetWidth - 16);
+    if (event.key === "ArrowRight") resize(nav.offsetWidth + 16);
+  };
+});
+</script>
+</body>
+</html>

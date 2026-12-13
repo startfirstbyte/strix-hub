@@ -11,14 +11,6 @@ html,body{margin:0;height:100%;overflow:hidden}
 svg{flex:none}
 
 .app{display:flex;height:100vh}
-.pg-nav{flex:0 0 272px;background:var(--ground);padding:20px 12px;display:flex;flex-direction:column;gap:20px}
-.brand{display:flex;align-items:center;gap:10px;padding:0 12px;font-size:20px;font-weight:600}
-.nav-group{display:flex;flex-direction:column;gap:2px}
-.pg-nav h2{font-size:13px;font-weight:500;color:var(--muted);padding:0 12px 4px}
-.pg-nav-item{display:flex;flex-direction:column;padding:8px 12px;border-radius:var(--r);min-width:0;flex:none;text-align:left;}
-.pg-nav-item.action{flex-direction:row;align-items:center;gap:8px;color:var(--ink-2)}
-.pg-nav-item[aria-current="page"]{background:var(--surface);color:var(--ink)}
-.pg-nav-item .sub{font-size:13px;color:var(--muted)}
 main{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;padding:32px}
 .form{width:100%;max-width:860px;display:flex;flex-direction:column;gap:24px}
 h1{font-size:28px;font-weight:600}
@@ -49,19 +41,15 @@ h1{font-size:28px;font-weight:600}
 </head>
 <body>
 <div class="app">
-<nav class="nav pg-nav" aria-label="Rooms">
-  <div class="brand"><svg width="28" height="28" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="224" fill="var(--accent)"/><path d="M300 300 L360 180 L420 300 Z M724 300 L664 180 L604 300 Z" fill="var(--surface)"/><path d="M262 420 C262 300 380 250 512 250 C644 250 762 300 762 420 L762 640 C762 780 650 860 512 860 C374 860 262 780 262 640 Z" fill="var(--surface)"/><circle cx="410" cy="470" r="62" fill="var(--ink)"/><circle cx="614" cy="470" r="62" fill="var(--ink)"/><path d="M512 520 L478 580 L512 640 L546 580 Z" fill="#C9A15A"/></svg>Strix</div>
-  <div class="nav-group">
-    <a class="nav-item action pg-nav-item" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New room</a>
-    <a class="nav-item action pg-nav-item"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></svg>Connections</a>
-  </div>
-  <div class="nav-group">
-    <h2>Recent</h2>
-    
-    <a class="nav-item pg-nav-item"><span>Thêm Apple Pay</span><span class="sub">shop-api</span></a>
-    <a class="nav-item pg-nav-item"><span>Sửa webhook retry</span><span class="sub">shop-api</span></a>
-  </div>
-</nav>
+<!-- strix-sidebar {"active": "lobby", "groups": {"shop-api": ["Thêm Apple Pay", "Sửa webhook retry"]}} -->
+<nav class="nav chat-sidebar" aria-label="Rooms"><div class="brand"><svg width="28" height="28" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="224" fill="var(--accent)"></rect><path d="M300 300 L360 180 L420 300 Z M724 300 L664 180 L604 300 Z" fill="var(--surface)"></path><path d="M262 420 C262 300 380 250 512 250 C644 250 762 300 762 420 L762 640 C762 780 650 860 512 860 C374 860 262 780 262 640 Z" fill="var(--surface)"></path><circle cx="410" cy="470" r="62" fill="var(--ink)"></circle><circle cx="614" cy="470" r="62" fill="var(--ink)"></circle><path d="M512 520 L478 580 L512 640 L546 580 Z" fill="var(--owl-beak)"></path></svg><span>Strix</span><button class="btn" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div>
+<div class="nav-actions"><button class="btn" aria-label="New room" title="New room" aria-current="page"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
+<div class="nav-groups">
+<div class="nav-group"><button class="nav-project" aria-expanded="true">shop-api<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Thêm Apple Pay" aria-label="Thêm Apple Pay"><span class="nav-title"><span>Thêm Apple Pay</span></span></button><button class="nav-pin" aria-label="Pin Thêm Apple Pay" title="Pin Thêm Apple Pay" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Sửa webhook retry" aria-label="Sửa webhook retry"><span class="nav-title"><span>Sửa webhook retry</span></span></button><button class="nav-pin" aria-label="Pin Sửa webhook retry" title="Pin Sửa webhook retry" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
+<div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
+<!-- /strix-sidebar -->
 <main>
   <div class="form">
     <h1>New room</h1>
@@ -134,7 +122,77 @@ h1{font-size:28px;font-weight:600}
 <script>
 document.addEventListener("click", function (e) {
   var b = e.target.closest("button");
-  if (b && b.hasAttribute("aria-pressed")) b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true"));
+  if (b && b.matches(".lab[aria-pressed]")) b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true"));
+});
+</script>
+<script data-strix-sidebar>
+document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
+  const divider = nav.nextElementSibling;
+  const toggle = nav.querySelector(".brand button");
+  const projects = nav.querySelector(".nav-groups");
+  const groups = [...projects.children];
+  let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
+  if (!pinned) {
+    pinned = groups[0].cloneNode(false);
+    const title = groups[0].firstElementChild.cloneNode(true);
+    title.firstChild.textContent = "Pinned";
+    pinned.append(title);
+    projects.prepend(pinned);
+    groups.unshift(pinned);
+  }
+  const project = groups.find(group => group !== pinned);
+  for (const group of groups) {
+    const header = group.firstElementChild;
+    header.onclick = () => header.ariaExpanded = String(header.ariaExpanded !== "true");
+    for (const row of group.querySelectorAll(".nav-row")) {
+      const pin = row.querySelector(".nav-pin");
+      const name = row.querySelector(".nav-item").title;
+      const home = group === pinned ? project : group;
+      pin.onclick = () => {
+        const adding = pin.ariaPressed !== "true";
+        const target = adding ? pinned : home;
+        target.append(row);
+        target.firstElementChild.ariaExpanded = "true";
+        pin.ariaPressed = String(adding);
+        pin.title = (adding ? "Unpin " : "Pin ") + name;
+        pin.setAttribute("aria-label", pin.title);
+        pin.focus();
+      };
+    }
+  }
+
+  toggle.onclick = () => {
+    const compact = nav.classList.toggle("compact");
+    toggle.textContent = compact ? "›" : "‹";
+    toggle.ariaExpanded = String(!compact);
+    toggle.title = compact ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+    for (const room of nav.querySelectorAll(".nav-item")) {
+      room.querySelector(".nav-title span").textContent = compact ? Array.from(room.title)[0] : room.title;
+    }
+  };
+
+  function resize(width) {
+    const max = Math.max(180, Math.min(420, nav.parentElement.clientWidth - (nav.closest("[data-sidebar-demo]") ? 7 : 327)));
+    const size = Math.round(Math.max(180, Math.min(max, width)));
+    nav.style.setProperty("--sidebar-width", size + "px");
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", size);
+  }
+  if (nav.offsetWidth) resize(272);
+  let start;
+  divider.onpointerdown = event => {
+    start = event.clientX - nav.offsetWidth;
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = event => {
+    if (divider.hasPointerCapture(event.pointerId)) resize(event.clientX - start);
+  };
+  divider.ondblclick = () => resize(272);
+  divider.onkeydown = event => {
+    if (event.key === "ArrowLeft") resize(nav.offsetWidth - 16);
+    if (event.key === "ArrowRight") resize(nav.offsetWidth + 16);
+  };
 });
 </script>
 </body>
