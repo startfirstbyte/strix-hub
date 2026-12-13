@@ -82,12 +82,13 @@ button { font: inherit; color: inherit; }
 .nav[inert], .nav[inert] + .splitter { visibility: hidden; }
 @media (prefers-reduced-motion: no-preference) {
   .nav { transition: margin-left 220ms cubic-bezier(.2, .8, .2, 1), visibility 220ms; }
+  .nav + .splitter { transition: visibility 220ms; }
 }
 .nav-toggle { flex: none; color: var(--ink); }
 .nav-actions { display: grid; gap: 2px; }
 .nav-groups { flex: 1; min-height: 0; overflow-y: auto; }
 .nav-group + .nav-group { margin-top: 16px; }
-.nav { min-width: 0; overflow-x: hidden; overflow-wrap: anywhere; }
+.nav { min-width: 180px; overflow-x: hidden; overflow-wrap: anywhere; }
 .nav-item {
   display: flex; flex-direction: column; width: 100%; text-align: left; border: 0; background: none;
   padding: 8px 12px; border-radius: 8px; cursor: pointer; color: var(--ink);
@@ -485,9 +486,9 @@ body.resizing iframe { pointer-events: none !important; }
 /* Cotton provider in room & net when narrowing canvas side */
 .members-strip {
   display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
-  padding: 0 32px 12px; border-bottom: 1px solid var(--line);
+  padding: 12px 32px; border-bottom: 1px solid var(--line);
 }
-.room.split .members-strip { padding: 0 20px 10px; gap: 8px; }
+.room.split .members-strip { padding: 10px 20px; gap: 8px; }
 .member-pill {
   display: inline-flex; align-items: center; gap: 10px;
   background: var(--ground); border: 0; border-radius: 999px;
@@ -503,7 +504,7 @@ body.resizing iframe { pointer-events: none !important; }
 @media (prefers-reduced-motion: reduce) { .st-run svg, .member-state.on svg { animation: none; } }
 .members-grid {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
-  padding: 0 20px 10px; border-bottom: 1px solid var(--line);
+  padding: 10px 20px; border-bottom: 1px solid var(--line);
 }
 .member-card { background: var(--ground); border-radius: 10px; padding: 6px 12px; line-height: 1.45; min-width: 0; }
 .member-card-top { display: flex; align-items: center; gap: 8px; font-size: 14px; white-space: nowrap; min-width: 0; }
