@@ -120,7 +120,7 @@ pub fn lint_artboard(html: &str, load_kit: &KitLoader) -> Vec<String> {
         }
     }
     for decls in &inline {
-        check(decls);
+        check(&strip_css_noise(decls));
     }
 
     if !colors.is_empty() {
@@ -211,9 +211,9 @@ fn css_rules(css: &str) -> Vec<(String, String)> {
                 boundary = i + 1;
             }
             '}' => {
-                if let Some(b) = stack.pop()
-                    && !(b.nested && b.prelude.starts_with('@'))
-                {
+                // Grouping at-rules are returned too: with CSS nesting they can hold their own
+                // declarations (`.a { @media (...) { color: red } }`).
+                if let Some(b) = stack.pop() {
                     rules.push((b.prelude, b.own));
                 }
                 if let Some(top) = stack.last_mut() {
@@ -388,23 +388,50 @@ fn style_sources(html: &str) -> (Vec<String>, Vec<String>) {
     (sheets, style_attributes(&rest))
 }
 
-/// `text` without `<name ...>...</name>` elements (case-insensitive). An unclosed element runs to the end.
+/// `text` without `<name ...>...</name>` elements (case-insensitive). A self-closing `<name/>`
+/// removes only its tag, nested elements of the same name are matched by depth, and an unclosed
+/// element runs to the end.
 fn remove_elements(text: &str, name: &str) -> String {
     let lower = text.to_ascii_lowercase();
-    let close = format!("</{name}");
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     while let Some(i) = find_open_tag(&lower, from, name) {
         out.push_str(&text[from..i]);
-        from = match lower[i..].find(&close) {
-            Some(j) => lower[i + j..]
-                .find('>')
-                .map_or(text.len(), |k| i + j + k + 1),
-            None => text.len(),
-        };
+        from = element_end(&lower, i, name);
     }
     out.push_str(&text[from.min(text.len())..]);
     out
+}
+
+/// Offset just after the element `<name` that opens at `start`, counting nested `<name` elements.
+fn element_end(lower: &str, start: usize, name: &str) -> usize {
+    let close = format!("</{name}");
+    let mut depth = 0usize;
+    let mut i = start;
+    while i < lower.len() {
+        if lower[i..].starts_with(&close) {
+            let end = lower[i..].find('>').map_or(lower.len(), |k| i + k + 1);
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return end;
+            }
+            i = end;
+        } else if find_open_tag(lower, i, name) == Some(i) {
+            let Some(k) = lower[i..].find('>') else {
+                return lower.len();
+            };
+            let end = i + k + 1;
+            if !lower[..end - 1].ends_with('/') {
+                depth += 1;
+            } else if depth == 0 {
+                return end;
+            }
+            i = end;
+        } else {
+            i += lower[i..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    lower.len()
 }
 
 /// Offset of the next `<name` opening tag in lowercase `lower` at or after `from`.
@@ -540,7 +567,31 @@ mod tests {
     }
 
     #[test]
+    fn svg_removal_handles_self_closing_and_nested_elements() {
+        let load = |_: &str| Ok(set(&[]));
+        let html = r#"<meta name="strix:kit" content="kit.css"><svg/><p style="color:#abc">x</p>"#;
+        assert_eq!(lint_artboard(html, &load), ["hard-coded colors (#abc)"]);
+        let nested = r#"<meta name="strix:kit" content="kit.css">
+            <svg><svg><path style="fill:#111"/></svg><path style="fill:#222"/></svg>
+            <p style="color:#333">x</p>"#;
+        assert_eq!(lint_artboard(nested, &load), ["hard-coded colors (#333)"]);
+    }
+
+    #[test]
+    fn ignores_comments_in_inline_styles() {
+        let html = r#"<meta name="strix:kit" content="kit.css"><p style="/*color:#abc*/ color:var(--ink)">x</p>"#;
+        assert!(lint_artboard(html, &|_| Ok(set(&[]))).is_empty());
+    }
+
+    #[test]
     fn handles_nested_css_rules() {
+        let html = r#"<meta name="strix:kit" content="kit.css"><style>
+            .a { @media (width > 1px) { color: #abc; & b { display: block } } }
+        </style>"#;
+        assert_eq!(
+            lint_artboard(html, &|_| Ok(set(&[]))),
+            ["hard-coded colors (#abc)"]
+        );
         assert_eq!(
             kit_classes(".btn { color: var(--ink); &:hover { opacity: .8 } .icon { x: y } }"),
             ["btn", "icon"]
