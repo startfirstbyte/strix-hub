@@ -13,7 +13,7 @@ mod transport;
 // Public routes for CLI, Tauri and integrated testing.
 pub use agents::{activity, cli_shim, login, memguard, proctree, runner};
 pub use projects::{git, watch};
-pub use rooms::{files, role_library};
+pub use rooms::{design_rules, files, role_library};
 pub use storage::db;
 pub use transport::{api, app, auth, mcp};
 

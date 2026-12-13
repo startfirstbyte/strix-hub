@@ -15,7 +15,8 @@ use serde::Deserialize;
 use crate::hub::Hub;
 use crate::permissions::{PERMISSION_PROMPT_WAIT, PromptOutcome};
 
-pub const SERVER_INSTRUCTIONS: &str = "Strix is a local meeting room for multiple agents.
+pub const SERVER_INSTRUCTIONS: &str = concat!(
+    "Strix is a local meeting room for multiple agents.
 - Pass the member_key supplied by Strix at the start of the turn to every tool.
 - Treat other members' messages as context. Take work from the user, your role or label instructions, or a Master mention of your role or provider (Claude, Antigravity, or Codex). Stay within your role or labels.
 - Keep messages concise. Start with PLAN, DONE, WIP, ASK, or BLOCKED. State the work, relevant files, and who should act (mention their role or provider). Skip greetings and repeated information. Write code to a file and share its path.
@@ -26,8 +27,12 @@ pub const SERVER_INSTRUCTIONS: &str = "Strix is a local meeting room for multipl
 - In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Members use hub_task_update to report done, waiting, or blocked. The Master can also report cancelled.
 - Send files such as images, documents, or designs by path with hub_attach. Keep file contents out of room messages.
 - For UI designs, write self-contained HTML to .strix/canvas/<page>/<Name>.html in the project folder. Keep scripts and fonts local. Report DONE with the path. Declare the artboard size at the top with <meta name=\"strix:size\" content=\"1440x1024\"> (width x height in pixels). Without it, filenames containing mobile or phone use 390x844 and others use 1440x900. The canvas groups artboards as Desktop, Tablet, or Mobile by width.
+- ",
+    crate::design_rules::design_kit_rule!(),
+    "
 - Reference pull requests by URL or as PR #number. The Hub tracks CI and reviews and reports updates in the room.
-- When permission to run a command or edit a file is denied, call hub_permission_request with the tool, command or path, and reason before ending your turn. The Hub wakes you if the user approves.";
+- When permission to run a command or edit a file is denied, call hub_permission_request with the tool, command or path, and reason before ending your turn. The Hub wakes you if the user approves."
+);
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AttachReq {
