@@ -6,6 +6,32 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
+function bindWindowPreview(controls) {
+  const header = controls.closest(".app-header") ?? controls;
+  const icon = header.querySelector("path[data-restore]");
+  const button = icon.closest("button");
+  const maximizeIcon = icon.getAttribute("d");
+  function setMaximized(maximized) {
+    button.title = maximized ? "Restore" : "Maximize";
+    button.setAttribute("aria-label", button.title);
+    icon.setAttribute("d", maximized ? icon.dataset.restore : maximizeIcon);
+    header.dispatchEvent(new CustomEvent("window-preview", { bubbles: true, detail: maximized }));
+  }
+  function toggle() {
+    setMaximized(button.title === "Maximize");
+  }
+  button.addEventListener("click", toggle);
+  header.addEventListener("dblclick", event => {
+    if (event.target.matches("[data-tauri-drag-region]") || event.target.closest(".room-crumb") &&
+        !event.target.closest("button, a, input, [role=button], .chip")) toggle();
+  });
+  if (!document.querySelector('[data-preview="win-normal"]')) return;
+  document.addEventListener("click", event => {
+    const choice = event.target.closest('[data-preview="win-normal"], [data-preview="win-max"]');
+    if (choice) setMaximized(choice.dataset.preview === "win-max");
+  });
+}
+
 function bindSidebar(nav) {
   const divider = nav.nextElementSibling;
   const header = nav.previousElementSibling;
@@ -87,7 +113,7 @@ function renderSidebar(Nav, AppHeader, { active, groups, pending = {}, sticky })
       pending_permissions: pending[name] ?? 0,
     })));
   const view = ["connections", "lobby"].includes(active) ? { kind: active } : { kind: "room", code: active };
-  const markup = renderToStaticMarkup(createElement(AppHeader, { open: true })) +
+  const markup = renderToStaticMarkup(createElement(AppHeader, { open: true, previewWindow: true })) +
     renderToStaticMarkup(createElement(Nav, { rooms, view, open: true }));
   return markup
     .replace('class="nav"', 'class="nav chat-sidebar' + (sticky ? ' sticky' : '') + '"')
@@ -105,7 +131,8 @@ try {
   const root = ".strix/canvas";
   const marker = /<!-- strix-sidebar (.+?) -->[\s\S]*?<!-- \/strix-sidebar -->/;
   const behavior = /<script data-strix-sidebar>[\s\S]*?<\/script>\s*/;
-  const script = '<script data-strix-sidebar>\ndocument.querySelectorAll(".chat-sidebar").forEach(' + bindSidebar.toString() + ');\n</script>\n';
+  const script = '<script data-strix-sidebar>\ndocument.querySelectorAll(".chat-sidebar").forEach(' + bindSidebar.toString() + ');\n' +
+    'document.querySelectorAll(".window-controls").forEach(' + bindWindowPreview.toString() + ');\n</script>\n';
   for (const file of await readdir(root, { recursive: true })) {
     if (!file.endsWith(".html")) continue;
     const path = root + "/" + file;
@@ -113,7 +140,9 @@ try {
     const match = source.match(marker);
     if (!match) continue;
     const sidebar = renderSidebar(Nav, AppHeader, JSON.parse(match[1]));
+    const controls = sidebar.match(/<div class="window-controls">.*?<\/div>/)[0];
     const output = source.replace(marker, () => '<!-- strix-sidebar ' + match[1] + ' -->\n' + sidebar + '\n<!-- /strix-sidebar -->')
+      .replace(/<!-- window-controls -->[\s\S]*?<!-- \/window-controls -->/g, () => "<!-- window-controls -->" + controls + "<!-- /window-controls -->")
       .replace(behavior, "").replace("</body>", () => script + "</body>");
     if (output === source) continue;
     if (process.argv.includes("--check")) {

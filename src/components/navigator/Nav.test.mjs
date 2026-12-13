@@ -66,6 +66,11 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     assert.deepEqual(Array.from(document.querySelectorAll(".nav-project"), group => group.textContent),
       ["No folder", "strix"]);
     assert.ok(document.querySelector('[aria-label="Resize sidebar"]'));
+    await act(() => root.render(createElement(AppHeader, { open: true, previewWindow: true })));
+    const preview = document.querySelector(".app-header > .window-controls:last-child");
+    assert.equal(preview.querySelectorAll("button").length, 3);
+    assert.ok(preview.querySelector('[aria-label="Maximize"] path[data-restore]'));
+    await act(() => preview.querySelectorAll("button").forEach(button => button.click()));
   } finally {
     await act(() => root.unmount());
   }
