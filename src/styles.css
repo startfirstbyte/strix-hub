@@ -154,14 +154,14 @@ body.resizing iframe { pointer-events: none !important; }
 .crumb-sep { flex: none; user-select: none; }
 .crumb-title { flex: 1 1 auto; min-width: 0; margin: 0; }
 .head-actions { display: flex; align-items: center; gap: 4px; flex: none; position: relative; }
-.scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; }
 * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-thumb:hover { background: var(--muted); border: 2px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-button { display: none; }
-.timeline { padding: 20px 32px; display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 980px; margin-inline: auto; }
+.timeline { padding: 20px 32px; display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: calc(980px + 64px); margin-inline: auto; }
 .room.split .timeline { padding: 16px 20px; }
 .chat-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .drop-overlay {
