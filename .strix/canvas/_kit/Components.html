@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="strix:size" content="1440x2200">
 <meta name="strix:kit" content="kit.css">
 <title>Strix kit — Components</title>
 <style>
   /* Layout for this showcase only. Every visual value comes from kit.css. */
-  .sheet { display: grid; grid-template-columns: 1fr 1fr; min-height: 100vh; }
+  /* No strix:size: the canvas measures the page height, so it stays right as components are added. */
+  .sheet { display: grid; grid-template-columns: 1fr 1fr; }
   .side { padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-8); }
   .side > header { display: flex; flex-direction: column; gap: var(--sp-1); }
   .sec { display: flex; flex-direction: column; gap: var(--sp-3); }
@@ -16,7 +16,7 @@
   .item { display: flex; flex-direction: column; gap: var(--sp-1); align-items: flex-start; }
   .item > code { color: var(--muted); font-size: var(--fs-xs); }
   .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--sp-3); }
-  .sw { height: 40px; border-radius: var(--r); border: 1px solid var(--line); }
+  .sw { width: 100%; height: 40px; border-radius: var(--r); border: 1px solid var(--line); }
   .stage { position: relative; height: 230px; border-radius: var(--r-lg); overflow: hidden; background: var(--ground); }
   .chat-demo { padding: 0; }
 </style>
@@ -50,6 +50,7 @@
       <div class="item"><div class="sw" style="background: var(--err)"></div><code>--err</code></div>
     </div>
     <div class="demo">
+      <code class="muted xs">.tag .pdot .c-*</code>
       <span class="tag c-claude"><i class="pdot"></i>Claude</span>
       <span class="tag c-agy"><i class="pdot"></i>Antigravity</span>
       <span class="tag c-codex"><i class="pdot"></i>Codex</span>
@@ -91,6 +92,10 @@
     <h2>Inputs</h2>
     <div class="demo">
       <div class="item grow"><span class="label">Room name</span><input class="field" placeholder="Checkout redesign"><code>.label .field</code></div>
+    </div>
+    <div class="demo">
+      <div class="item grow"><textarea class="field" placeholder="Describe the goal"></textarea><code>textarea.field</code></div>
+      <div class="item"><input class="field sm" placeholder="API key"><code>.field.sm</code></div>
     </div>
     <div class="demo">
       <div class="item"><div class="seg"><button aria-pressed="true">Review</button><button>Auto</button></div><code>.seg</code></div>
@@ -135,6 +140,7 @@
 
   <section class="sec">
     <h2>Chat</h2>
+    <code class="muted xs">.timeline .me .them .bubble .meta .event</code>
     <div class="panel chat-demo">
       <div class="timeline">
         <div class="me"><div class="bubble">Build the kit, then ask Codex to review. (.me .bubble)</div><span class="meta">10:42</span></div>
@@ -152,10 +158,27 @@
         <div class="dialog"><h2>.scrim .dialog</h2><p class="soft small">Dialogs sit on a scrim. In artboards they are absolute.</p><div class="row"><span class="grow"></span><button class="btn">Cancel</button><button class="pri">Confirm</button></div></div>
       </div>
     </div>
+    <div class="stage">
+      <div class="scrim">
+        <div class="dialog wide"><h2>.dialog.wide</h2><p class="soft small">Wider dialogs for lists, file viewers, and settings, up to 760 px.</p></div>
+      </div>
+    </div>
+    <div class="demo" style="align-items: flex-start">
+      <div class="popover col"><h3>.popover</h3><p class="soft small">Anchored panel for room details or environment status.</p><div class="hr"></div><span class="small">Branch <code>feat/canvas-kit</code></span></div>
+    </div>
     <div class="demo" style="align-items: flex-start">
       <div class="menu"><button class="btn">Rename <span class="muted xs">F2</span></button><button class="btn">Pin</button><div class="hr"></div><button class="btn danger">Leave room</button></div>
       <div class="col"><span class="toast">✓ .toast — Copied link</span><code class="muted xs">.menu .hr .toast</code></div>
     </div>
+  </section>
+  <section class="sec">
+    <h2>Utilities</h2>
+    <ul class="list small">
+      <li><code>.row</code> flex row, centered, 8 px gap · <code>.col</code> flex column, 8 px gap · <code>.grow</code> fills the remaining space</li>
+      <li><code>.soft</code> <code>.muted</code> <code>.err</code> text colors · <code>.small</code> 14 px · <code>.xs</code> 12 px · <code>.mono</code> code font</li>
+      <li><code>.cut</code> one line with ellipsis · <code>.hr</code> divider · <code>.sr</code> visually hidden, still read by screen readers <span class="sr">(hidden text)</span></li>
+      <li>Variables: <code>--font-sans</code> <code>--font-mono</code> · <code>--fs-xs … --fs-2xl</code> · <code>--r-sm … --r-pill</code> · <code>--sp-1 … --sp-8</code> · <code>--shadow</code></li>
+    </ul>
   </section>
 </template>
 
