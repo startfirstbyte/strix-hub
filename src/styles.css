@@ -74,6 +74,17 @@ button { font: inherit; color: inherit; }
 /* Application code */
 .app { display: flex; flex-direction: column; height: 100%; }
 .app-header { position: relative; display: flex; align-items: center; gap: 8px; min-height: 40px; height: 40px; padding: 4px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.app-header:has(.window-controls) { padding: 0 0 0 12px; border-bottom: 0; box-shadow: inset 0 -1px var(--line); }
+.app-header [data-tauri-drag-region] { user-select: none; }
+.window-controls { display: flex; flex: none; }
+.win-btn {
+  display: grid; place-items: center; width: 46px; height: 40px; padding: 0;
+  border: 0; border-radius: 0; color: var(--ink); background: transparent;
+  box-shadow: inset 0 -1px var(--line);
+}
+.win-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.35; }
+.win-btn:hover { background: var(--sunk); }
+.win-btn.is-close:hover { background: var(--err); color: var(--on-accent); }
 .header-content { flex: 1; min-width: 0; }
 .app-body { --divider-width: 7px; display: flex; flex: 1; min-height: 0; }
 .main:has(> .canvas) { min-width: 360px; overflow-x: clip; }

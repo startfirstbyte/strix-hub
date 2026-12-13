@@ -187,17 +187,17 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
   return (
     <>
       {header && createPortal(
-        <div className={isLabels ? "room-head is-labels" : "room-head"}>
-          <div className="room-crumb">
-            <span className="crumb-folder" title={info?.folder ?? info?.project ?? "No folder"}>
+        <div className={isLabels ? "room-head is-labels" : "room-head"} data-tauri-drag-region="">
+          <div className="room-crumb" data-tauri-drag-region="">
+            <span className="crumb-folder" data-tauri-drag-region="" title={info?.folder ?? info?.project ?? "No folder"}>
               {info?.project ?? "No folder"}
             </span>
-            <span className="crumb-sep" aria-hidden="true">/</span>
+            <span className="crumb-sep" data-tauri-drag-region="" aria-hidden="true">/</span>
             {isLabels ? (
-              <h1 className="crumb-title" title={info?.name ?? "…"}>{info?.name ?? "…"}</h1>
+              <h1 className="crumb-title" data-tauri-drag-region="" title={info?.name ?? "…"}>{info?.name ?? "…"}</h1>
             ) : (
-              <div className="row" style={{ gap: 8, minWidth: 0, flex: 1 }}>
-                <h1 className="crumb-title" style={{ flex: "0 1 auto" }} title={info?.name ?? "…"}>{info?.name ?? "…"}</h1>
+              <div className="row" data-tauri-drag-region="" style={{ gap: 8, minWidth: 0, flex: 1 }}>
+                <h1 className="crumb-title" data-tauri-drag-region="" style={{ flex: "0 1 auto" }} title={info?.name ?? "…"}>{info?.name ?? "…"}</h1>
                 <button className="btn-sm" onClick={() => setDialog("members")}>
                   {agents.length} {agents.length === 1 ? "agent" : "agents"}
                 </button>
