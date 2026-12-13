@@ -1005,10 +1005,33 @@ impl Hub {
     /// Put back waiting for it to be reopened and the interface is not currently working forever; at the same time put the
     /// Agent Strix's `running` is opening up on `queued` and making a call back if not.
     pub fn reset_interrupted_turns(&self) -> Result<usize> {
-        let count = self.conn().execute(
-            "UPDATE members SET status = 'waiting', pid = NULL WHERE launched_by_hub = 1 AND status = 'working'",
-            [],
-        )?;
+        let count = {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            // Publish once, even if startup is interrupted again. Never replay external writes.
+            tx.execute(
+                "INSERT INTO messages(room_id, kind, body)
+                 SELECT m.room_id, 'event', m.label || ' was interrupted by a Hub restart. ' ||
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM permission_requests p
+                        WHERE p.member_id=m.id AND p.status='pending'
+                          AND p.created_at >= unixepoch() - ?1
+                    ) THEN 'Check the permission card before continuing. '
+                    ELSE 'The operation outcome is unconfirmed. ' END ||
+                    'Verify external changes before any authorized retry.'
+                 FROM members m JOIN rooms r ON r.id=m.room_id
+                 WHERE m.launched_by_hub=1 AND m.status='working'
+                   AND m.app='antigravity' AND r.permission_mode='auto'",
+                [crate::permissions::REQUEST_TTL_SECS],
+            )?;
+            let count = tx.execute(
+                "UPDATE members SET status = 'waiting', pid = NULL
+                 WHERE launched_by_hub = 1 AND status = 'working'",
+                [],
+            )?;
+            tx.commit()?;
+            count
+        };
         self.reset_interrupted_tasks()?;
         self.expire_provider_approvals(None)?;
         Ok(count)
@@ -1567,6 +1590,9 @@ fn permission_hint(job: &AgentJob) -> &'static str {
         Provider::Codex => "You are in the Codex sandbox. If it blocks an operation, stop and explain the limit to the user. Strix permission cards cannot override the Codex sandbox.",
         Provider::Claude => {
             "Strix asks the user during the turn when a command requires permission. Wait for the decision before continuing. If a denial instructs you to stop, follow it. If permission is denied without a Strix message, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
+        }
+        Provider::Antigravity if job.permission_mode == Some(RoomPermissionMode::Auto) => {
+            "In Auto, a provider error saying 'user denied permission' alone does not identify who blocked the command. Report the operation and known restriction. An explicit user denial is final: stop, do not retry or request another card, and report the result. For a supported permission request call hub_permission_request(member_key, tool, command, reason) once, without credentials, then report the pending card and stop. Never request broader access or bypass provider policy. If approval is unavailable, report BLOCKED. For GitHub issue creation, use the authorized account and repository. Before any retry or resumed creation, check open and closed issues for an existing match. If uncertain, stop. Create only once and verify the issue URL before reporting success. On denial say no issue was created if confirmed, otherwise report the outcome as unverified."
         }
         Provider::Antigravity => {
             "If a command is denied permission, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
@@ -3146,6 +3172,23 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn interrupted_antigravity_auto_turn_reports_pending_card_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let room = hub.create_room("", "Work", Some(dir.path().to_str().unwrap()), "review").unwrap();
+        let id = hub.launch_agent(&room.code, Provider::Antigravity, "Coder", None, None).unwrap();
+        hub.conn().execute("UPDATE rooms SET permission_mode='auto'", []).unwrap();
+        let key: String = hub.conn().query_row("SELECT session_key FROM members WHERE id=?1", [id], |r| r.get(0)).unwrap();
+        hub.request_permission(&key, "Bash", "gh issue create --body-file draft.md", None).unwrap();
+        hub.set_agent_status(id, "working", Some(1)).unwrap();
+        assert_eq!(hub.reset_interrupted_turns().unwrap(), 1);
+        assert_eq!(hub.reset_interrupted_turns().unwrap(), 0);
+        let messages = hub.messages(&room.code, 0).unwrap();
+        assert_eq!(messages.iter().filter(|m| m.body.contains("Check the permission card")).count(), 1);
+        assert_eq!(hub.permission_requests(&room.code).unwrap()[0].status, "pending");
     }
 
     #[test]

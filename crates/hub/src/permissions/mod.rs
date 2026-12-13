@@ -1950,6 +1950,9 @@ impl Hub {
             input,
         };
         let ids = self.add_permission_requests(m.id, &[denial])?;
+        if m.app == "antigravity" {
+            tracing::info!(member_id = m.id, request_id = ?ids.first(), "Antigravity requested Hub approval");
+        }
         match ids.first() {
             Some(id) => Ok(format!(
                 "Created permission request #{id}. Call hub_status(done) or end this turn while waiting for approval. The Hub will wake you if approved."
@@ -2380,10 +2383,13 @@ impl Hub {
                 } else {
                     rules_text(&rules_of(&r.rule))
                 };
-                let body = match note {
+                let mut body = match note {
                     Some(n) => format!("User denied permission for `{what}`: {n}"),
                     None => format!("User denied permission for `{what}`."),
                 };
+                if r.provider == "antigravity" {
+                    body.push_str(" Stop this operation. Do not retry or request another approval. Report the outcome.");
+                }
                 if waiting {
                     let reason = match note {
                         Some(n) => format!("User denied permission: {n}"),
@@ -2524,8 +2530,13 @@ impl Hub {
                     "UPDATE permission_requests SET status=?2, rule=?3, decided_note=?4, decided_at=unixepoch() WHERE id=?1",
                     params![id, if once { "approved_once" } else { "approved_always" }, rules.join("\n"), note],
                 )?;
+                let retry = if agy {
+                    "verify the operation has not already completed before retrying. For GitHub issues, search open and closed issues first. If the outcome is uncertain, stop"
+                } else {
+                    "retry the blocked step"
+                };
                 let grant_body = format!(
-                    "Granted permission for `{}`{role_suffix}, retry the blocked step. This permission takes effect on a turn that starts after the grant. If you see this during an active turn, call hub_status(done) and stop before retrying. Strix will wake you again.",
+                    "Granted permission for `{}`{role_suffix}, {retry}. This permission takes effect on a turn that starts after the grant. If you see this during an active turn, call hub_status(done) and stop before retrying. Strix will wake you again.",
                     rules_text(&stored)
                 );
                 let comma = rules.iter().find(|x| x.contains(',')).cloned();
@@ -2581,6 +2592,9 @@ impl Hub {
                 )?;
             }
             tx.commit()?;
+            if r.provider == "antigravity" {
+                tracing::info!(request_id = id, decision, "Hub recorded Antigravity permission decision");
+            }
             // Committed to pick up the waiters, the mid-way finisher decided
             // to go without the waiters, so the agent wouldn't lose it.
             if let Some(a) = answer {
@@ -3546,6 +3560,23 @@ mod tests {
         let (_, d) = join(&h, &code, "claude_code", "Coder");
         let id = h.add_permission_requests(d, &[bash("rm -rf build")]).unwrap()[0];
         assert!(h.decide_permission(id, "always_role", None, None).is_err());
+    }
+
+    #[test]
+    fn antigravity_issue_decisions_distinguish_denial_from_authorized_retry() {
+        for decision in ["deny", "once"] {
+            let (h, code, _, _) = setup();
+            let (key, member) = join(&h, &code, "antigravity", "Coder");
+            let id = h.add_permission_requests(member, &[bash("gh issue create --body-file draft.md")]).unwrap()[0];
+            h.decide_permission(id, decision, None, None).unwrap();
+            let brief = h.read(&key).unwrap();
+            if decision == "deny" {
+                assert!(brief.contains("Do not retry"), "{brief}");
+                assert!(h.turn_rules(member).unwrap().is_empty());
+            } else {
+                assert!(brief.contains("search open and closed issues first"), "{brief}");
+            }
+        }
     }
 
     #[test]

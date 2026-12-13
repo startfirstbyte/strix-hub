@@ -58,6 +58,12 @@ After 24 actions, isolated Antigravity receives the last result and one chance t
 
 Leaving Plan records a follow-up requirement for the room and defers pending chat and assignment wakes, including work still waiting for a slot. The requirement persists across Hub restarts. The first user message in an execution mode releases deferred work. A retry after that message can start when the preceding turn settles. Plan activity stays separate from task metrics.
 
+## Antigravity Auto and interrupted commands
+
+An Antigravity command error alone cannot establish who denied access. A Strix denial ends the operation. A grant wakes the agent for a later turn and cannot override provider policy. Standard Antigravity rules apply by executable name in machine-wide settings. Never put credentials in a permission request.
+
+When the Hub restarts during an Antigravity Auto turn, it posts a room event pointing to a pending card or reporting an unconfirmed outcome. The event does not replay the command. Before retrying GitHub issue creation, the agent must check open and closed issues in the target repository and stop if the outcome remains uncertain. The agent verifies the issue URL before reporting success.
+
 ## Approval Delivery During a Turn
 
 An in-turn waiter is a pending call that can resume the same turn after the user decides. For a Claude turn that is waiting, the Hub registers the waiter before releasing the database lock. It delivers the answer after the transaction commits. Preserve the lock order by acquiring `conn` before `prompt_waits`. For a card without a rule, the final waiter to time out closes the card.[^permission-policy]
