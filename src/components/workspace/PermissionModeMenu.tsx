@@ -20,15 +20,26 @@ export interface PermissionModeMenuProps {
 
 export default function PermissionModeMenu({ value, limits, notices, saving, onSelect }: PermissionModeMenuProps) {
   const [open, setOpen] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const options = useRef<HTMLDivElement>(null);
   const label = MODES.find((mode) => mode.value === value)?.label ?? "Current settings";
 
   useEffect(() => {
-    if (open) {
-      const current = options.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]');
-      (current ?? options.current?.querySelector("button"))?.focus();
+    if (!open) return;
+    const current = options.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]');
+    (current ?? options.current?.querySelector("button"))?.focus();
+
+    // A button press can blur the previous option before the click reaches its target.
+    function dismissOutside(event: Event) {
+      if (!container.current?.contains(event.target as Node)) setOpen(false);
     }
+    document.addEventListener("pointerdown", dismissOutside, true);
+    document.addEventListener("focusin", dismissOutside, true);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside, true);
+      document.removeEventListener("focusin", dismissOutside, true);
+    };
   }, [open]);
 
   function close() {
@@ -37,9 +48,7 @@ export default function PermissionModeMenu({ value, limits, notices, saving, onS
   }
 
   return (
-    <div className="permission-mode" onBlur={(event) => {
-      if (!event.relatedTarget || !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-    }}>
+    <div className="permission-mode" ref={container}>
       <button ref={trigger} type="button" className="btn small permission-mode-trigger"
         aria-label={`Permission mode: ${label}`} aria-haspopup="menu" aria-expanded={open} aria-disabled={saving}
         onClick={() => { if (!saving) setOpen(!open); }}
