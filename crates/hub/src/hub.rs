@@ -57,7 +57,7 @@ pub struct Hub {
     /// Fingerprints and canvas version numbers of each room (kept in memory only).
     pub(crate) canvas: Mutex<HashMap<i64, (u64, i64)>>,
     /// Per room: size and modification time of each artboard (`page/file`), for the kit lint.
-    pub(crate) canvas_files: Mutex<HashMap<i64, crate::watch::ArtboardStates>>,
+    pub(crate) canvas_files: Mutex<HashMap<i64, crate::watch::ArtboardScan>>,
     /// Room needs to run git and PR right next round.
     pub(crate) git_kicked: Mutex<std::collections::HashSet<i64>>,
     pub(crate) git_kick: Notify,
@@ -2568,7 +2568,8 @@ const DESIGN_LABEL: &str = "Design";
 /// Role template whose members receive the design kit section in their context pack.
 const DESIGNER_TEMPLATE: &str = "designer";
 
-/// The design kit rule and the project's current kit classes, for design members (#64).
+/// The project's current kit classes for design members (#64). The rule itself is in their
+/// label or role instructions.
 fn design_kit_section(conn: &Connection, room_id: i64) -> Result<String> {
     let folder: Option<String> = conn
         .query_row(
@@ -2579,10 +2580,10 @@ fn design_kit_section(conn: &Connection, room_id: i64) -> Result<String> {
         .optional()?;
     Ok(match folder {
         Some(f) => crate::design_rules::briefing_section(Path::new(&f)),
-        None => format!(
-            "\n## Design kit\n{}\n",
-            crate::design_rules::DESIGN_KIT_RULE
-        ),
+        None => {
+            "\n## Design kit\nThis room has no project folder, so there is no kit class list.\n"
+                .to_string()
+        }
     })
 }
 

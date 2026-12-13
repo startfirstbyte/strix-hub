@@ -26,10 +26,11 @@ const MAX_LISTED_CLASSES: usize = 300;
 /// At most this many examples are quoted per lint problem.
 const MAX_SAMPLES: usize = 3;
 
-/// The kit section of a design member's context pack: the rule plus the current class list.
+/// The kit section of a design member's context pack: the current class list. The rule itself
+/// already reaches them through their label or role instructions and the MCP instructions.
 pub fn briefing_section(project: &Path) -> String {
     let canvas = project.join(files::canvas_dir_name(project));
-    let mut out = format!("\n## Design kit\n{DESIGN_KIT_RULE}\n");
+    let mut out = String::from("\n## Design kit\n");
     match files::load_kit(&canvas, DEFAULT_KIT) {
         Ok(css) => {
             let classes = kit_classes(&css);
@@ -70,14 +71,28 @@ pub fn kit_classes(css: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// Classes of a kit stylesheet by name, or why it cannot be injected.
+pub type KitLoader<'a> = dyn Fn(&str) -> Result<BTreeSet<String>, files::KitError> + 'a;
+
 /// Lint one artboard against the kit rules. Returns human-readable problems, empty when clean.
-/// `kit` holds the classes of the project kit, when it can be read.
-pub fn lint_artboard(html: &str, kit: Option<&BTreeSet<String>>) -> Vec<String> {
+/// `load_kit` resolves the kit the artboard declares, exactly as serving would.
+pub fn lint_artboard(html: &str, load_kit: &KitLoader) -> Vec<String> {
     let mut problems = vec![];
     let head = &html.as_bytes()[..html.len().min(16 * 1024)];
-    if files::board_kit(head).is_none() {
-        problems.push("missing <meta name=\"strix:kit\" content=\"kit.css\">".to_string());
-    }
+    let kit = match files::board_kit(head) {
+        None => {
+            problems.push("missing <meta name=\"strix:kit\" content=\"kit.css\">".to_string());
+            None
+        }
+        Some(name) => match load_kit(&name) {
+            Ok(classes) => Some(classes),
+            Err(e) => {
+                problems.push(format!("kit not applied: {}", e.message()));
+                None
+            }
+        },
+    };
+    let kit = kit.as_ref();
 
     let (sheets, inline) = style_sources(html);
     let mut colors = BTreeSet::new();
@@ -87,7 +102,7 @@ pub fn lint_artboard(html: &str, kit: Option<&BTreeSet<String>>) -> Vec<String> 
             let Some((prop, value)) = decl.split_once(':') else {
                 continue;
             };
-            if prop.trim().eq_ignore_ascii_case("font-family") {
+            if prop.trim().eq_ignore_ascii_case("font-family") && !uses_kit_value(value) {
                 fonts = true;
             }
             hard_coded_colors(value, &mut colors);
@@ -123,11 +138,25 @@ pub fn lint_artboard(html: &str, kit: Option<&BTreeSet<String>>) -> Vec<String> 
     problems
 }
 
-/// Kit classes of the project kit, or `None` when the kit cannot be read.
-pub fn project_kit_classes(project: &Path) -> Option<BTreeSet<String>> {
+/// Classes of the kit stylesheet `name` in the project's `_kit/`, validated like serving does.
+pub fn project_kit_classes(
+    project: &Path,
+    name: &str,
+) -> Result<BTreeSet<String>, files::KitError> {
     let canvas = project.join(files::canvas_dir_name(project));
-    let css = files::load_kit(&canvas, DEFAULT_KIT).ok()?;
-    Some(kit_classes(&css).into_iter().collect())
+    let css = files::load_kit(&canvas, name)?;
+    Ok(kit_classes(&css).into_iter().collect())
+}
+
+/// A value that only refers to the kit (`var(...)`) or is a CSS-wide keyword.
+fn uses_kit_value(value: &str) -> bool {
+    let v = value
+        .trim()
+        .trim_end_matches("!important")
+        .trim()
+        .to_ascii_lowercase();
+    v.starts_with("var(")
+        || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(&v.as_str())
 }
 
 /// Whether the project has a `_kit/` folder, which turns the lint on.
@@ -150,33 +179,60 @@ fn samples(set: &BTreeSet<String>, prefix: &str) -> String {
     out.join(", ")
 }
 
-/// Innermost CSS blocks as (prelude, declaration body): style rules, including those nested in
-/// `@media`, and at-rules with declarations such as `@font-face`. Comments and strings are removed first.
+/// CSS blocks as (prelude, own declarations): style rules at any depth, including those nested
+/// in `@media` or in another rule (CSS nesting), and at-rules with declarations such as
+/// `@font-face`. Grouping at-rules such as `@media` are not returned themselves. A rule's own
+/// declarations exclude its nested blocks. Comments and strings are removed first.
 fn css_rules(css: &str) -> Vec<(String, String)> {
+    struct Block {
+        prelude: String,
+        own: String,
+        /// Length of `own` at the last `;` or nested block, so a nested prelude can be cut off.
+        settled: usize,
+        nested: bool,
+    }
     let css = strip_css_noise(css);
     let mut rules = vec![];
-    // Each open block: its prelude, where its body starts, and whether it contains another block.
-    let mut stack: Vec<(String, usize, bool)> = vec![];
+    let mut stack: Vec<Block> = vec![];
     let mut boundary = 0;
     for (i, c) in css.char_indices() {
         match c {
             '{' => {
                 if let Some(top) = stack.last_mut() {
-                    top.2 = true;
+                    top.nested = true;
+                    top.own.truncate(top.settled);
                 }
-                stack.push((css[boundary..i].trim().to_string(), i + 1, false));
+                stack.push(Block {
+                    prelude: css[boundary..i].trim().to_string(),
+                    own: String::new(),
+                    settled: 0,
+                    nested: false,
+                });
                 boundary = i + 1;
             }
             '}' => {
-                if let Some((prelude, start, nested)) = stack.pop()
-                    && !nested
+                if let Some(b) = stack.pop()
+                    && !(b.nested && b.prelude.starts_with('@'))
                 {
-                    rules.push((prelude, css[start..i].to_string()));
+                    rules.push((b.prelude, b.own));
+                }
+                if let Some(top) = stack.last_mut() {
+                    top.own.push(';');
+                    top.settled = top.own.len();
                 }
                 boundary = i + 1;
             }
-            ';' => boundary = i + 1,
-            _ => {}
+            _ => {
+                if let Some(top) = stack.last_mut() {
+                    top.own.push(c);
+                    if c == ';' {
+                        top.settled = top.own.len();
+                    }
+                }
+                if c == ';' {
+                    boundary = i + 1;
+                }
+            }
         }
     }
     rules
@@ -251,6 +307,8 @@ fn is_ident_char(c: u8) -> bool {
 
 /// Add `#hex`, `rgb(`, `rgba(`, `hsl(`, and `hsla(` colors found in a declaration value.
 fn hard_coded_colors(value: &str, out: &mut BTreeSet<String>) {
+    // `url(#id)` references an SVG fragment, not a color.
+    let value = &strip_urls(value);
     let lower = value.to_ascii_lowercase();
     for f in ["rgba(", "rgb(", "hsla(", "hsl("] {
         let mut from = 0;
@@ -262,6 +320,10 @@ fn hard_coded_colors(value: &str, out: &mut BTreeSet<String>) {
                 continue;
             }
             let end = lower[at..].find(')').map_or(lower.len(), |j| at + j + 1);
+            // `rgb(var(--ink-rgb) / .5)` is built from kit variables.
+            if lower[at..end].contains("var(") {
+                continue;
+            }
             out.insert(value[at..end].trim().to_string());
         }
     }
@@ -283,6 +345,20 @@ fn hard_coded_colors(value: &str, out: &mut BTreeSet<String>) {
             i += 1;
         }
     }
+}
+
+/// `value` with the contents of every `url(...)` removed.
+fn strip_urls(value: &str) -> String {
+    let lower = value.to_ascii_lowercase();
+    let mut out = String::with_capacity(value.len());
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("url(") {
+        let open = from + i + "url(".len();
+        out.push_str(&value[from..open]);
+        from = lower[open..].find(')').map_or(value.len(), |j| open + j);
+    }
+    out.push_str(&value[from..]);
+    out
 }
 
 /// CSS sources of an artboard: `<style>` element contents and inline `style` attribute values.
@@ -409,7 +485,7 @@ mod tests {
         </style></head><body><div class="btn" style="margin: 4px">#123 is an issue</div>
         <svg><path fill="#ff0000" style="stroke: rgb(0,0,0)"/></svg></body>""##;
         assert_eq!(
-            lint_artboard(html, Some(&set(&["btn"]))),
+            lint_artboard(html, &|_| Ok(set(&["btn"]))),
             Vec::<String>::new()
         );
     }
@@ -417,7 +493,7 @@ mod tests {
     #[test]
     fn reports_missing_kit_meta() {
         assert_eq!(
-            lint_artboard("<p>x</p>", None),
+            lint_artboard("<p>x</p>", &|_| Ok(set(&[]))),
             ["missing <meta name=\"strix:kit\" content=\"kit.css\">"]
         );
     }
@@ -429,7 +505,7 @@ mod tests {
             .b { border-color: hsl(10 20% 30%); box-shadow: 0 0 0 1px #12345678 }
         </style><div style="color:#abcdef">x</div><div style='background: #zzz'>y</div>"##;
         assert_eq!(
-            lint_artboard(html, None),
+            lint_artboard(html, &|_| Ok(set(&[]))),
             ["hard-coded colors (#12345678, #FFF, #abcdef, +2 more)"]
         );
     }
@@ -442,7 +518,7 @@ mod tests {
             .mine .chip { margin: 0 }
         </style>"#;
         assert_eq!(
-            lint_artboard(html, Some(&set(&["btn", "chip", "card"]))),
+            lint_artboard(html, &|_| Ok(set(&["btn", "chip", "card"]))),
             ["custom font-family", "redeclares kit classes (.btn, .chip)"]
         );
     }
@@ -451,14 +527,59 @@ mod tests {
     fn ignores_comments_and_svg() {
         let html = r#"<meta name="strix:kit" content="kit.css"><!-- <style>.a{color:#fff}</style> -->
             <SVG viewBox="0 0 1 1"><style>.s { fill: #000; font-family: x }</style></SVG>"#;
-        assert!(lint_artboard(html, None).is_empty());
+        assert!(lint_artboard(html, &|_| Ok(set(&[]))).is_empty());
+    }
+
+    #[test]
+    fn accepts_kit_variables_and_svg_references() {
+        let html = r##"<meta name="strix:kit" content="kit.css"><style>
+            .a { font-family: var(--font-sans); background: rgb(var(--ink-rgb) / .5) }
+            .b { font-family: inherit !important; filter: url(#fade); mask: url("#cafe") }
+        </style>"##;
+        assert!(lint_artboard(html, &|_| Ok(set(&[]))).is_empty());
+    }
+
+    #[test]
+    fn handles_nested_css_rules() {
+        assert_eq!(
+            kit_classes(".btn { color: var(--ink); &:hover { opacity: .8 } .icon { x: y } }"),
+            ["btn", "icon"]
+        );
+        let html = r##"<meta name="strix:kit" content="kit.css"><style>
+            .card { color: #123456; &:hover { color: var(--x) } }
+        </style>"##;
+        assert_eq!(
+            lint_artboard(html, &|_| Ok(set(&[]))),
+            ["hard-coded colors (#123456)"]
+        );
+    }
+
+    #[test]
+    fn lints_against_the_declared_kit() {
+        let html = r#"<meta name="strix:kit" content="theme.css"><style>.btn { x: y }</style>"#;
+        let load = |name: &str| match name {
+            "theme.css" => Ok(set(&["btn"])),
+            _ => Err(files::KitError::Missing),
+        };
+        assert_eq!(
+            lint_artboard(html, &load),
+            ["redeclares kit classes (.btn)"]
+        );
+        let missing = r#"<meta name="strix:kit" content="missing.css">"#;
+        assert_eq!(
+            lint_artboard(missing, &load),
+            ["kit not applied: the kit file in _kit/ does not exist"]
+        );
     }
 
     #[test]
     fn briefing_lists_kit_classes() {
         let dir = tempfile::tempdir().unwrap();
         let section = briefing_section(dir.path());
-        assert!(section.contains(DESIGN_KIT_RULE));
+        assert!(
+            !section.contains(DESIGN_KIT_RULE),
+            "the rule comes from instructions"
+        );
         assert!(section.contains("no _kit/kit.css yet"), "{section}");
 
         let kit = dir.path().join(".strix/canvas/_kit");
@@ -467,6 +588,9 @@ mod tests {
         let section = briefing_section(dir.path());
         assert!(section.contains("Kit classes: .btn .chip\n"), "{section}");
         assert!(has_kit(dir.path()));
-        assert_eq!(project_kit_classes(dir.path()), Some(set(&["btn", "chip"])));
+        assert_eq!(
+            project_kit_classes(dir.path(), "kit.css"),
+            Ok(set(&["btn", "chip"]))
+        );
     }
 }
