@@ -1015,6 +1015,7 @@ impl Hub {
                     CASE WHEN EXISTS (
                         SELECT 1 FROM permission_requests p
                         WHERE p.member_id=m.id AND p.status='pending'
+                          AND json_extract(p.input_json, '$.provider_approval') IS NOT 1
                           AND p.created_at >= unixepoch() - ?1
                     ) THEN 'Check the permission card before continuing. '
                     ELSE 'The operation outcome is unconfirmed. ' END ||
@@ -2361,6 +2362,11 @@ pub fn cleanup_once_agy_rules(hub: &Hub) {
         }
     };
     for r in rules {
+        // The interrupted process may already have used its grant. Consume it
+        // before clearing the recovery marker, even for preexisting settings.
+        if let Err(e) = hub.mark_once_used(&[r.id]) {
+            tracing::warn!("Could not retire Antigravity grant {}: {e}", r.id);
+        }
         if !r.preexisting
             && let Err(e) = remove_agy_rule(&r.rule)
         {
