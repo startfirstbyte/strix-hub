@@ -407,7 +407,8 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Fingerprint of `.strix/canvas/`: name, size, time of editing of .html files.
+/// Fingerprint of `.strix/canvas/`: name, size, and modification time of the .html artboards
+/// and of the `_kit/*.css` stylesheets injected into them.
 pub fn canvas_fingerprint(folder: &Path) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for (page, files) in crate::files::canvas_pages(folder) {
@@ -418,6 +419,7 @@ pub fn canvas_fingerprint(folder: &Path) -> u64 {
             f.modified.hash(&mut h);
         }
     }
+    crate::files::kit_styles(folder).hash(&mut h);
     h.finish()
 }
 
@@ -553,6 +555,29 @@ pub async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_fingerprint_tracks_kit_stylesheets() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path().join(".strix/canvas");
+        std::fs::create_dir_all(c.join("home")).unwrap();
+        std::fs::create_dir_all(c.join("_kit")).unwrap();
+        std::fs::write(c.join("home/Main.html"), "<p>hi</p>").unwrap();
+        let before = canvas_fingerprint(dir.path());
+        std::fs::write(c.join("_kit/kit.css"), ":root{--ink:#111}").unwrap();
+        let with_kit = canvas_fingerprint(dir.path());
+        assert_ne!(before, with_kit, "adding kit.css changes the fingerprint");
+        std::fs::write(c.join("_kit/kit.css"), ":root{--ink:#111111}").unwrap();
+        assert_ne!(
+            with_kit,
+            canvas_fingerprint(dir.path()),
+            "editing kit.css changes it"
+        );
+        // Non-CSS files in _kit/ are ignored.
+        let stable = canvas_fingerprint(dir.path());
+        std::fs::write(c.join("_kit/notes.txt"), "x").unwrap();
+        assert_eq!(stable, canvas_fingerprint(dir.path()));
+    }
 
     #[test]
     fn context_estimate_sums_distinct_label_instructions() {
