@@ -400,6 +400,7 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
 /// Order: Codex Desktop bin, then the newest standalone release, then npm / PATH / `~/.local/bin`.
 /// The desktop bin is a junction chain that may not resolve from a `is_file` check, so the
 /// newest release is the fallback. Without it, an older npm shim (e.g. 0.175) would be used.
+/// An npm install on PATH still wins when its `package.json` version is newer than that release.
 fn find_installed_cli(
     local_data: Option<PathBuf>,
     releases: Option<PathBuf>,
@@ -428,10 +429,34 @@ fn find_installed_cli(
     if let Some(p) = desktop.as_ref().and_then(|d| first_file(d, names)) {
         return Some(p);
     }
-    if let Some(p) = releases.as_deref().and_then(newest_release_cli) {
-        return Some(p);
+    let standalone = releases.as_deref().and_then(newest_release_cli);
+    let on_path = paths.iter().find_map(|p| first_file(p, names));
+    match (standalone, on_path) {
+        // A PATH CLI wins only when its npm version is known and newer than the standalone one,
+        // so a leftover old standalone release cannot shadow a newer npm install.
+        (Some((sv, sp)), Some(pp)) => match npm_cli_version(&pp) {
+            Some(pv) if pv > sv => Some(pp),
+            _ => Some(sp),
+        },
+        (Some((_, sp)), None) => Some(sp),
+        (None, pp) => pp,
     }
-    paths.iter().find_map(|p| first_file(p, names))
+}
+
+/// Stable numeric version (`0.177.3`); pre-release text such as `0.180.0-alpha.1` yields `None`.
+fn parse_version(text: &str) -> Option<Vec<u64>> {
+    text.trim()
+        .split('.')
+        .map(|p| p.parse::<u64>().ok())
+        .collect()
+}
+
+/// Version of an npm-installed shim, read from `node_modules/@openai/codex/package.json`
+/// next to it. `None` when the CLI is not an npm install or the version is not stable.
+fn npm_cli_version(cli: &Path) -> Option<Vec<u64>> {
+    let manifest = cli.parent()?.join("node_modules/@openai/codex/package.json");
+    let v: Value = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
+    parse_version(v.get("version")?.as_str()?)
 }
 
 fn first_file(dir: &Path, names: &[&str]) -> Option<PathBuf> {
@@ -442,25 +467,22 @@ fn first_file(dir: &Path, names: &[&str]) -> Option<PathBuf> {
 }
 
 /// Release folders are named `<version>-<target>` (e.g. `0.177.3-x86_64-pc-windows-msvc`).
-/// Pick the highest version that has a binary under `bin/`.
-fn newest_release_cli(releases: &Path) -> Option<PathBuf> {
+/// Pick the highest version for this machine's architecture that has a binary under `bin/`.
+fn newest_release_cli(releases: &Path) -> Option<(Vec<u64>, PathBuf)> {
     let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+    let arch_prefix = format!("{}-", std::env::consts::ARCH);
     let mut best: Option<(Vec<u64>, PathBuf)> = None;
     for entry in std::fs::read_dir(releases).ok()?.flatten() {
         let dir_name = entry.file_name().to_string_lossy().into_owned();
-        // Only stable releases: the suffix after the version must be a known target triple
-        // (skips `0.178.0-alpha.1-<target>` and `0.180.0-rc1-<target>`).
+        // Only stable releases built for this architecture: the suffix after the version must be
+        // a target triple for `ARCH` (skips `0.180.0-rc1-<target>` and other architectures).
         let Some((version_text, rest)) = dir_name.split_once('-') else {
             continue;
         };
-        if !(rest.starts_with("x86_64-") || rest.starts_with("aarch64-")) {
+        if !rest.starts_with(&arch_prefix) {
             continue;
         }
-        let Some(version) = version_text
-            .split('.')
-            .map(|p| p.parse::<u64>().ok())
-            .collect::<Option<Vec<_>>>()
-        else {
+        let Some(version) = parse_version(version_text) else {
             continue;
         };
         let exe = entry.path().join("bin").join(name);
@@ -468,7 +490,7 @@ fn newest_release_cli(releases: &Path) -> Option<PathBuf> {
             best = Some((version, exe));
         }
     }
-    best.map(|(_, p)| p)
+    best
 }
 
 pub(crate) async fn auth(program: &Path) -> Option<AuthStatus> {
@@ -793,10 +815,22 @@ mod tests {
         std::fs::create_dir_all(npm.parent().unwrap()).unwrap();
         std::fs::write(&npm, b"").unwrap();
         assert_eq!(resolve().as_ref(), Some(&npm));
-        let standalone = releases.join("0.177.3-x86_64-pc-windows-msvc/bin/codex.exe");
+        let arch = std::env::consts::ARCH;
+        let standalone = releases.join(format!("0.177.3-{arch}-pc-windows-msvc/bin/codex.exe"));
         std::fs::create_dir_all(standalone.parent().unwrap()).unwrap();
         std::fs::write(&standalone, b"").unwrap();
+        // npm version unknown: the standalone release wins.
         assert_eq!(resolve().as_ref(), Some(&standalone));
+        let manifest = dir.path().join("npm/node_modules/@openai/codex/package.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        // An older, equal or pre-release npm install does not shadow the standalone release.
+        for version in ["0.175.0", "0.177.3", "0.180.0-alpha.1"] {
+            std::fs::write(&manifest, format!(r#"{{"version":"{version}"}}"#)).unwrap();
+            assert_eq!(resolve().as_ref(), Some(&standalone), "npm {version}");
+        }
+        // A newer npm install beats a leftover older standalone release.
+        std::fs::write(&manifest, br#"{"version":"0.180.0"}"#).unwrap();
+        assert_eq!(resolve().as_ref(), Some(&npm));
         std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
         std::fs::write(&desktop, b"").unwrap();
         assert_eq!(resolve(), Some(desktop));
@@ -807,7 +841,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let releases = dir.path().join("releases");
         let name = if cfg!(windows) { "codex.exe" } else { "codex" };
-        let target = "x86_64-pc-windows-msvc";
+        let arch = std::env::consts::ARCH;
+        let target = format!("{arch}-pc-windows-msvc");
+        let other_arch = if arch == "aarch64" { "x86_64" } else { "aarch64" };
         for version in ["0.9.0", "0.177.1", "0.177.3", "0.175.0"] {
             let bin = releases.join(format!("{version}-{target}")).join("bin");
             std::fs::create_dir_all(&bin).unwrap();
@@ -823,10 +859,17 @@ mod tests {
             std::fs::create_dir_all(&bin).unwrap();
             std::fs::write(bin.join(name), b"").unwrap();
         }
+        // A newer build for another architecture cannot run here, so it is skipped.
+        let foreign = releases.join(format!("0.190.0-{other_arch}-pc-windows-msvc/bin"));
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join(name), b"").unwrap();
         // Numeric comparison: 0.9.0 < 0.177.x; 0.999.0 has no binary, so 0.177.3 wins.
         assert_eq!(
             super::newest_release_cli(&releases),
-            Some(releases.join(format!("0.177.3-{target}/bin")).join(name))
+            Some((
+                vec![0, 177, 3],
+                releases.join(format!("0.177.3-{target}/bin")).join(name)
+            ))
         );
         assert_eq!(super::newest_release_cli(&dir.path().join("missing")), None);
     }
