@@ -67,3 +67,66 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     await act(() => root.unmount());
   }
 });
+
+test("sidebar splitter updates aria-valuemax when workspace min-width changes", async (t) => {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  let minWidth = "320px";
+  let onMutation = null;
+  let observedMain = null;
+  class ResizeObserver { observe() {} disconnect() {} }
+  class MutationObserver {
+    constructor(callback) { onMutation = callback; }
+    observe(target, options) {
+      observedMain = target;
+      assert.equal(options.childList, true);
+    }
+    disconnect() { onMutation = null; observedMain = null; }
+  }
+  const globals = {
+    window,
+    document,
+    ResizeObserver,
+    MutationObserver,
+    getComputedStyle: () => ({ minWidth }),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => descriptor ? Object.defineProperty(globalThis, name, descriptor) : delete globalThis[name]);
+  }
+  const rootEl = document.getElementById("root");
+  Object.defineProperty(rootEl, "clientWidth", { get: () => 960 });
+
+  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false } });
+  t.after(() => server.close());
+  const { default: Splitter } = await server.ssrLoadModule("/src/components/workspace/Splitter.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(rootEl);
+  try {
+    await act(() => root.render([
+      createElement("nav", { key: "nav" }),
+      createElement(Splitter, { key: "splitter", sidebar: true, onResize() {} }),
+      createElement("main", { key: "main" }),
+    ]));
+    const nav = rootEl.querySelector("nav");
+    const splitter = rootEl.querySelector('[role="separator"]');
+    Object.defineProperty(nav, "offsetWidth", { get: () => 272 });
+    Object.defineProperty(splitter, "offsetWidth", { get: () => 7 });
+    assert.equal(observedMain, rootEl.querySelector("main"));
+
+    await act(() => onMutation());
+    assert.equal(splitter.getAttribute("aria-valuemax"), "420");
+
+    minWidth = "687px";
+    await act(() => onMutation());
+    assert.equal(splitter.getAttribute("aria-valuemax"), "266");
+
+    minWidth = "360px";
+    await act(() => onMutation());
+    assert.equal(splitter.getAttribute("aria-valuemax"), "420");
+  } finally {
+    await act(() => root.unmount());
+  }
+});
