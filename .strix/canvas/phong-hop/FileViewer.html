@@ -213,7 +213,13 @@ function renderNodes(nodes, scope, parent) {
         if (typeof fn === "function") el.addEventListener(a.name.slice(2), (e) => fn(e));
       } else {
         const v = whole ? String(lookup(whole[1], scope) ?? "") : text(a.value, scope);
-        el.setAttribute(a.name, v);
+        // Bound boolean attributes: any value turns them on, so leave them off for "false" or "".
+        // Static ones (checked with no value) stay as written.
+        if (whole && /^(checked|disabled|selected|hidden|open)$/.test(a.name)) {
+          if (v !== "" && v !== "false") el.setAttribute(a.name, "");
+        } else {
+          el.setAttribute(a.name, v);
+        }
         if (a.name === "value") value = v;
       }
     }
