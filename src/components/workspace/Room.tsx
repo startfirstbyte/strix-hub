@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { hub, type Attachment, type Env, type Handoff, type Member, type PermissionRequest, type RoomDetail, type RoomPermissionMode } from "../../lib/api";
@@ -38,7 +39,7 @@ function ProviderState({ member, waitingPermission }: { member: Member; waitingP
   return <span className="member-state">Idle</span>;
 }
 
-export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles: () => void }) {
+export default function Room({ code, header, onOpenRoles }: { code: string; header: HTMLDivElement | null; onOpenRoles: () => void }) {
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [canvasFull, setCanvasFull] = useState(false);
   const [chatWidth, setChatWidth] = useChatWidth();
@@ -139,9 +140,8 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
 
   return (
     <>
-      <section className={canvasOpen ? "room split" : "room"} aria-label="Room"
-        style={canvasOpen ? (canvasFull ? { display: "none" } : { flexBasis: chatWidth }) : undefined}>
-        <header className="room-head">
+      {header && createPortal(
+        <div className="room-head">
           <div className="grow">
             <div className="small muted cut">{info?.project ?? "No folder"}</div>
             {isLabels ? (
@@ -167,7 +167,7 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
               {dot && <span className="dot" style={{ background: dot }} />}
             </button>
             <button className="btn icon-btn" aria-pressed={canvasOpen} aria-label={canvasOpen ? "Close canvas" : "Open canvas"}
-              title={canvasOpen ? "Close canvas" : "Open canvas"} onClick={() => setCanvasOpen(!canvasOpen)}>
+              title={canvasOpen ? "Close canvas" : "Open canvas"} onClick={() => { setCanvasOpen(!canvasOpen); setCanvasFull(false); }}>
               {Icon.canvas()}
             </button>
             {isLabels ? (
@@ -201,7 +201,10 @@ export default function Room({ code, onOpenRoles }: { code: string; onOpenRoles:
               />
             )}
           </div>
-        </header>
+        </div>, header
+      )}
+      <section className={canvasOpen ? "room split" : "room"} aria-label="Room"
+        style={canvasOpen ? (canvasFull ? { display: "none" } : { flexBasis: chatWidth }) : undefined}>
         {isLabels && !canvasOpen && (
           <div className="members-strip" aria-label="Providers in this room">
             {activeAgents.map((m) => (
