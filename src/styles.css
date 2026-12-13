@@ -406,6 +406,11 @@ body.resizing iframe { pointer-events: none !important; }
 @container (max-width: 880px) { .toolbar:has(form) ~ .zoom { bottom: 76px; } }
 .menu { position: absolute; top: 44px; left: 0; width: 220px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 6px; z-index: 12; }
 .menu button { width: 100%; justify-content: space-between; }
+.menu.room-actions { position: fixed; width: 150px; }
+.btn.room-delete { color: var(--err); }
+.dialog.room-action-dialog { margin: auto; color: var(--ink); border: 1px solid var(--line); overflow-wrap: anywhere; }
+.room-action-dialog .field { display: block; width: 100%; margin-top: 6px; }
+.room-action-dialog .row { justify-content: flex-end; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 100%; color: var(--muted); text-align: center; padding: 24px; }
 
 /* New room */

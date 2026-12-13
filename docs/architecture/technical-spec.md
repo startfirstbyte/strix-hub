@@ -116,6 +116,7 @@ See [Rooms and Chat](../domain/rooms-and-chat.md) for routing and inbox rules.
 The desktop UI uses the Tauri `api` command because the Hub rejects requests containing `Origin`. The CLI also uses the HTTP API. Management routes live in `transport/api.rs`.[^http-api]
 
 - **Rooms** use `GET` or `POST /api/rooms`, `GET /api/rooms/{code}`, `POST /api/rooms/{code}/writer`, and `POST /api/rooms/{code}/permission-mode`. Room details include provider limitations for each permission mode. Chat uses `GET` or `POST /api/rooms/{code}/messages`.
+- **Room actions** use `POST /api/rooms/{code}/name` with a `name` field and `DELETE /api/rooms/{code}`. Rename trims the name, accepts 1–100 Unicode scalar values and returns the updated `RoomInfo`. Delete stops the room’s agents, removes room records in one transaction, then checks for exclusive uploads in `.strix/files/`. Shared and modified files stay on disk. Both routes return HTTP 404 for unknown room codes.
 - **Environment** uses `GET /api/rooms/{code}/env`, `POST /api/rooms/{code}/env/refresh`, and `POST /api/rooms/{code}/prs`.
 - **Files** use `GET` or `POST /api/rooms/{code}/files`, `DELETE /api/rooms/{code}/files/{id}`, and `GET /api/files/{id}`.
 - **Canvas** uses `GET /api/rooms/{code}/canvas`, `POST /api/rooms/{code}/canvas/comments`, and `GET /api/rooms/{code}/canvas/{page}/{file}`.
