@@ -3,6 +3,7 @@
 ## 2026-12-13
 
 - Document shared canvas kit injection (`strix:kit`, `_kit/`) in the [design canvas decisions](design/decisions.md#design-canvas), [project resources](domain/project-resources.md#canvas-artboards-and-comments), and [technical specification](architecture/technical-spec.md#8-attachments-and-canvas-roomsfilesrs). [Issue #64](https://github.com/startfirstbyte/strix/issues/64).
+- Document the shared design kit rule, the Design kit section of the context pack, and the artboard kit lint in the [design canvas decisions](design/decisions.md#design-canvas). [Issue #64](https://github.com/startfirstbyte/strix/issues/64).
 
 ## 2026-12-11
 
