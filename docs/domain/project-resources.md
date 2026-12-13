@@ -29,7 +29,7 @@ Attaching a project file by reference from the UI is pending at the source revis
 
 ## Canvas Artboards and Comments
 
-An artboard is an HTML file in a canvas page, normally in `.strix/canvas/<page>/`. The Hub also reads `canvas/` for older projects. An artboard can declare `<meta name="strix:kit" content="kit.css">` to receive the shared stylesheet from `_kit/` in the canvas folder when the Hub serves it.[^room-files] Canvas changes, including edits to `_kit/*.css`, advance a version so the UI refreshes.[^project-watch] A canvas comment posts a chat message addressed to `@Designer` by default, with the artboard path and coordinates.[^room-files]
+An artboard is an HTML file in a canvas page, normally in `.strix/canvas/<page>/`. The Hub also reads `canvas/` for older projects. An artboard can declare `<meta name="strix:kit" content="kit.css">` to receive the shared stylesheet from `_kit/` in the canvas folder when the Hub serves it.[^room-files] Design members get the kit rule and class list in their context pack. In projects with `_kit/`, the Hub posts one event for each changed artboard that breaks the kit rules.[^project-watch] Canvas changes, including edits to `_kit/*.css`, advance a version so the UI refreshes.[^project-watch] A canvas comment posts a chat message addressed to `@Designer` by default, with the artboard path and coordinates.[^room-files]
 
 ## Git and Pull Request Monitoring
 

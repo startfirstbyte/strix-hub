@@ -312,6 +312,22 @@ impl Hub {
         }
     }
 
+    /// Record the room's artboards and return the ones added or changed since the previous scan.
+    /// The first scan after startup returns nothing, so unchanged artboards are never reported.
+    fn note_canvas_files(&self, room: i64, files: ArtboardStates) -> Vec<String> {
+        let mut map = self.canvas_files.lock().expect("canvas files");
+        let Some(old) = map.insert(room, files.clone()) else {
+            return vec![];
+        };
+        let mut changed: Vec<String> = files
+            .into_iter()
+            .filter(|(path, state)| old.get(path) != Some(state))
+            .map(|(path, _)| path)
+            .collect();
+        changed.sort();
+        changed
+    }
+
     /// Estimates of the fixed portion of the context pack (room target, role guide or label).
     fn context_estimate(&self, room: i64) -> Result<usize> {
         let conn = self.conn();
@@ -410,17 +426,55 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 /// Fingerprint of `.strix/canvas/`: name, size, and modification time of the .html artboards
 /// and of the `_kit/*.css` stylesheets injected into them.
 pub fn canvas_fingerprint(folder: &Path) -> u64 {
+    canvas_state(folder).0
+}
+
+/// Size and modification time of each artboard, keyed by `page/file`.
+pub(crate) type ArtboardStates = HashMap<String, (u64, i64)>;
+
+/// The canvas fingerprint and each artboard's (size, modification time) keyed by `page/file`.
+/// Artboards in the `_kit` page are left out of the map because the kit lint skips them.
+fn canvas_state(folder: &Path) -> (u64, ArtboardStates) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut files_by_path = HashMap::new();
     for (page, files) in crate::files::canvas_pages(folder) {
         page.hash(&mut h);
         for f in files {
             f.file.hash(&mut h);
             f.bytes.hash(&mut h);
             f.modified.hash(&mut h);
+            if page != crate::files::KIT_DIR {
+                files_by_path.insert(format!("{page}/{}", f.file), (f.bytes, f.modified));
+            }
         }
     }
     crate::files::kit_styles(folder).hash(&mut h);
-    h.finish()
+    (h.finish(), files_by_path)
+}
+
+/// Lint changed artboards against the design kit rules (#64), one event line per artboard with
+/// problems. Runs only for projects that already have `_kit/`.
+fn lint_changed_artboards(folder: &Path, changed: &[String]) -> Vec<String> {
+    use crate::design_rules;
+    if changed.is_empty() || !design_rules::has_kit(folder) {
+        return vec![];
+    }
+    let dir = crate::files::canvas_dir_name(folder);
+    let kit = design_rules::project_kit_classes(folder);
+    changed
+        .iter()
+        .filter_map(|rel| {
+            let path = folder.join(dir).join(rel);
+            let meta = std::fs::metadata(&path).ok()?;
+            if meta.len() > crate::files::MAX_CANVAS_BYTES {
+                return None;
+            }
+            let html = String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned();
+            let problems = design_rules::lint_artboard(&html, kit.as_ref());
+            (!problems.is_empty())
+                .then(|| format!("Design kit check: {dir}/{rel}: {}.", problems.join("; ")))
+        })
+        .collect()
 }
 
 /// Check a room: git of the project directory and of each agent, PR if it's deadline, canvas.
@@ -431,12 +485,23 @@ pub async fn check_room(
     force_prs: bool,
 ) -> Result<bool> {
     let folder = room.folder.clone();
-    let fp = tokio::task::spawn_blocking({
+    let (fp, files) = tokio::task::spawn_blocking({
         let f = folder.clone();
-        move || canvas_fingerprint(&f)
+        move || canvas_state(&f)
     })
     .await?;
     hub.note_canvas(room.id, fp);
+    let changed = hub.note_canvas_files(room.id, files);
+    if !changed.is_empty() {
+        let reports = tokio::task::spawn_blocking({
+            let f = folder.clone();
+            move || lint_changed_artboards(&f, &changed)
+        })
+        .await?;
+        for report in reports {
+            hub.event(room.id, &report)?;
+        }
+    }
 
     let Some(gitp) = &tools.git else {
         return Ok(false);
@@ -577,6 +642,65 @@ mod tests {
         let stable = canvas_fingerprint(dir.path());
         std::fs::write(c.join("_kit/notes.txt"), "x").unwrap();
         assert_eq!(stable, canvas_fingerprint(dir.path()));
+    }
+
+    #[test]
+    fn kit_lint_reports_only_changed_artboards_once() {
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path().join(".strix/canvas");
+        std::fs::create_dir_all(c.join("home")).unwrap();
+        std::fs::create_dir_all(c.join("_kit")).unwrap();
+        std::fs::write(c.join("_kit/kit.css"), ".btn{}").unwrap();
+        std::fs::write(
+            c.join("_kit/Components.html"),
+            "<style>.btn{color:#fff}</style>",
+        )
+        .unwrap();
+        std::fs::write(c.join("home/Old.html"), "<p>no kit</p>").unwrap();
+        let scan = || {
+            let (_, files) = canvas_state(dir.path());
+            let changed = hub.note_canvas_files(7, files);
+            (
+                changed.clone(),
+                lint_changed_artboards(dir.path(), &changed),
+            )
+        };
+
+        // The first scan after startup reports nothing, even for an artboard without the kit.
+        assert_eq!(scan(), (vec![], vec![]));
+        // A clean new artboard is seen as changed but has no problems.
+        std::fs::write(
+            c.join("home/Clean.html"),
+            r#"<meta name="strix:kit" content="kit.css"><div class="btn">x</div>"#,
+        )
+        .unwrap();
+        assert_eq!(scan(), (vec!["home/Clean.html".to_string()], vec![]));
+        // A changed artboard with problems yields exactly one event line; unchanged ones stay quiet.
+        std::fs::write(
+            c.join("home/Bad.html"),
+            r#"<style>.btn{color:#123456}</style>"#,
+        )
+        .unwrap();
+        let (changed, reports) = scan();
+        assert_eq!(changed, ["home/Bad.html"]);
+        assert_eq!(
+            reports,
+            [
+                "Design kit check: .strix/canvas/home/Bad.html: missing <meta name=\"strix:kit\" content=\"kit.css\">; hard-coded colors (#123456); redeclares kit classes (.btn)."
+            ]
+        );
+        assert_eq!(scan(), (vec![], vec![]));
+
+        // Without _kit/ the lint is off.
+        std::fs::remove_dir_all(c.join("_kit")).unwrap();
+        std::fs::write(c.join("home/Bad.html"), "<style>.a{color:#000}</style>").unwrap();
+        let (changed, reports) = scan();
+        assert_eq!(changed, ["home/Bad.html"]);
+        assert!(reports.is_empty(), "{reports:?}");
     }
 
     #[test]

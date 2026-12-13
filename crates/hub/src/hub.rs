@@ -5,7 +5,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -56,6 +56,8 @@ pub struct Hub {
     pub base_url: String,
     /// Fingerprints and canvas version numbers of each room (kept in memory only).
     pub(crate) canvas: Mutex<HashMap<i64, (u64, i64)>>,
+    /// Per room: size and modification time of each artboard (`page/file`), for the kit lint.
+    pub(crate) canvas_files: Mutex<HashMap<i64, crate::watch::ArtboardStates>>,
     /// Room needs to run git and PR right next round.
     pub(crate) git_kicked: Mutex<std::collections::HashSet<i64>>,
     pub(crate) git_kick: Notify,
@@ -258,6 +260,7 @@ impl Hub {
             wakers: Mutex::new(HashMap::new()),
             base_url: base_url.into(),
             canvas: Mutex::new(HashMap::new()),
+            canvas_files: Mutex::new(HashMap::new()),
             git_kicked: Mutex::new(Default::default()),
             git_kick: Notify::new(),
             agent_runs: Mutex::new(HashMap::new()),
@@ -2560,6 +2563,29 @@ fn append_task_context(
     Ok(())
 }
 
+/// Label whose members receive the design kit section in their context pack.
+const DESIGN_LABEL: &str = "Design";
+/// Role template whose members receive the design kit section in their context pack.
+const DESIGNER_TEMPLATE: &str = "designer";
+
+/// The design kit rule and the project's current kit classes, for design members (#64).
+fn design_kit_section(conn: &Connection, room_id: i64) -> Result<String> {
+    let folder: Option<String> = conn
+        .query_row(
+            "SELECT p.folder FROM rooms r JOIN projects p ON p.id = r.project_id WHERE r.id = ?1",
+            [room_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match folder {
+        Some(f) => crate::design_rules::briefing_section(Path::new(&f)),
+        None => format!(
+            "\n## Design kit\n{}\n",
+            crate::design_rules::DESIGN_KIT_RULE
+        ),
+    })
+}
+
 #[allow(clippy::type_complexity)]
 fn briefing(
     conn: &Connection,
@@ -2674,6 +2700,12 @@ fn briefing(
                         out.push_str(&format!("### {}\n{}\n", l.name, l.instructions.trim()));
                     }
                 }
+                if labels
+                    .iter()
+                    .any(|l| text::same_name(&l.name, DESIGN_LABEL))
+                {
+                    out.push_str(&design_kit_section(conn, m.room_id)?);
+                }
             }
             if m.is_master {
                 out.push_str(
@@ -2732,6 +2764,14 @@ fn briefing(
                     |r| r.get(0),
                 )?;
                 out.push_str(&format!("\n## Your role\n{instr}\n"));
+                let template: Option<String> = conn.query_row(
+                    "SELECT template_id FROM roles WHERE id=?1",
+                    [role_id],
+                    |r| r.get(0),
+                )?;
+                if template.as_deref() == Some(DESIGNER_TEMPLATE) {
+                    out.push_str(&design_kit_section(conn, m.room_id)?);
+                }
             } else if !m.observer {
                 out.push_str(
                     "\nYou have no role yet. The Hub will wake you when the user assigns one.\n",
@@ -4138,6 +4178,47 @@ mod tests {
         drain(&h, &[&ck, &ak]);
         h.post_turn_reply(agy_id, &turn, "DONE .strix/canvas/home/Main.html").unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
+    }
+
+    #[test]
+    fn briefing_adds_design_kit_only_for_design_members() {
+        let h = hub();
+        let dir = tempfile::tempdir().unwrap();
+        let kit = dir.path().join(".strix/canvas/_kit");
+        std::fs::create_dir_all(&kit).unwrap();
+        std::fs::write(kit.join("kit.css"), ".btn{} .chip{}").unwrap();
+        let provider = |name: &str, master: bool, label: &str| NewRoomProvider {
+            provider: name.into(),
+            master,
+            label_ids: vec![label_id(&h, label)],
+            model: None,
+            effort: None,
+        };
+        let room = h
+            .create_labels_room(
+                dir.path().to_str().unwrap(),
+                &[
+                    provider("claude", true, "Planning"),
+                    provider("antigravity", false, "Design"),
+                ],
+            )
+            .unwrap();
+        let members = h.members(&room.code).unwrap();
+        let key =
+            |label: &str| member_key_of(&h, members.iter().find(|m| m.label == label).unwrap().id);
+        let designer = h.read(&key("Antigravity")).unwrap();
+        assert!(designer.contains("## Design kit"), "{designer}");
+        assert!(designer.contains(crate::design_rules::DESIGN_KIT_RULE));
+        assert!(designer.contains("Kit classes: .btn .chip"), "{designer}");
+        let planner = h.read(&key("Claude")).unwrap();
+        assert!(!planner.contains("## Design kit"), "{planner}");
+
+        // Role rooms: the Designer template gets the rule; other roles do not.
+        let code = h.create_room("", "Work", None, "review").unwrap().code;
+        let (dk, _) = seat(&h, &code, "Designer");
+        let (ck, _) = seat(&h, &code, "Coder");
+        assert!(h.read(&dk).unwrap().contains("## Design kit"));
+        assert!(!h.read(&ck).unwrap().contains("## Design kit"));
     }
 
     #[test]
