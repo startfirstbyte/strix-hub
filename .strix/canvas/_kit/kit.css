@@ -68,7 +68,8 @@ p, li, h1, h2 { text-wrap: pretty; }
 a { color: var(--accent); }
 code, pre, .mono { font-family: var(--font-mono); font-size: var(--fs-sm); }
 pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
-button { font: inherit; color: inherit; }
+/* Inputs too: artboards mock bare inputs that the app styles with .field. */
+button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 
 /* --- Layout and text utilities --- */
@@ -103,7 +104,7 @@ button { font: inherit; color: inherit; }
 }
 .btn:hover { background: var(--sunk); color: var(--ink); }
 .btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); }
-.icon-btn { width: 40px; height: 40px; padding: 0; justify-content: center; position: relative; }
+.icon-btn { width: 40px; height: 40px; padding: 0; justify-content: center; position: relative; flex: none; }
 .pri {
   border: 0; background: var(--accent); color: var(--on-accent); border-radius: var(--r);
   padding: var(--sp-2) 18px; min-height: 40px; font-weight: 500; cursor: pointer;
