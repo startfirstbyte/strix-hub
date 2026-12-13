@@ -448,11 +448,12 @@ fn newest_release_cli(releases: &Path) -> Option<PathBuf> {
     let mut best: Option<(Vec<u64>, PathBuf)> = None;
     for entry in std::fs::read_dir(releases).ok()?.flatten() {
         let dir_name = entry.file_name().to_string_lossy().into_owned();
-        // Skip pre-releases (`0.178.0-alpha.1-<target>`): the suffix after the version must be a target.
+        // Only stable releases: the suffix after the version must be a known target triple
+        // (skips `0.178.0-alpha.1-<target>` and `0.180.0-rc1-<target>`).
         let Some((version_text, rest)) = dir_name.split_once('-') else {
             continue;
         };
-        if rest.split('-').next().is_some_and(|s| s.contains('.')) {
+        if !(rest.starts_with("x86_64-") || rest.starts_with("aarch64-")) {
             continue;
         }
         let Some(version) = version_text
@@ -806,23 +807,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let releases = dir.path().join("releases");
         let name = if cfg!(windows) { "codex.exe" } else { "codex" };
-        for version in ["0.9.0-x", "0.177.1-x", "0.177.3-x", "0.175.0-x"] {
-            let bin = releases.join(version).join("bin");
+        let target = "x86_64-pc-windows-msvc";
+        for version in ["0.9.0", "0.177.1", "0.177.3", "0.175.0"] {
+            let bin = releases.join(format!("{version}-{target}")).join("bin");
             std::fs::create_dir_all(&bin).unwrap();
             std::fs::write(bin.join(name), b"").unwrap();
         }
         // A folder without a binary and a non-version name are skipped.
-        std::fs::create_dir_all(releases.join("0.999.0-x/bin")).unwrap();
+        std::fs::create_dir_all(releases.join(format!("0.999.0-{target}/bin"))).unwrap();
         std::fs::create_dir_all(releases.join("junk-x/bin")).unwrap();
         std::fs::write(releases.join("junk-x/bin").join(name), b"").unwrap();
-        // A pre-release with a binary is not picked over the stable release.
-        let alpha = releases.join("0.180.0-alpha.1-x/bin");
-        std::fs::create_dir_all(&alpha).unwrap();
-        std::fs::write(alpha.join(name), b"").unwrap();
+        // Pre-releases with a binary are not picked over the stable release.
+        for pre in ["0.180.0-alpha.1", "0.180.0-rc1"] {
+            let bin = releases.join(format!("{pre}-{target}")).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join(name), b"").unwrap();
+        }
         // Numeric comparison: 0.9.0 < 0.177.x; 0.999.0 has no binary, so 0.177.3 wins.
         assert_eq!(
             super::newest_release_cli(&releases),
-            Some(releases.join("0.177.3-x/bin").join(name))
+            Some(releases.join(format!("0.177.3-{target}/bin")).join(name))
         );
         assert_eq!(super::newest_release_cli(&dir.path().join("missing")), None);
     }
