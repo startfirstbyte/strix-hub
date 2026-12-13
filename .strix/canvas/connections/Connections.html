@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x900">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strix — Connections</title>
+<style>
+  html, body, .app { height: 100%; }
+  .app, .main { display: flex; }
+  .main { flex: 1; min-width: 0; }
+  .page { padding: var(--sp-8); max-width: 860px; display: flex; flex-direction: column; gap: var(--sp-5); overflow-y: auto; }
+  .page p { margin-block: 1em; }
+  .page h2 { font-weight: bold; }
+  .cx-login { display: flex; flex-direction: column; gap: var(--sp-2); background: var(--sunk); border-radius: var(--r); }
+  .cx-login > div { justify-content: space-between; flex-wrap: wrap; }
+  .cx-login pre { padding: var(--sp-2); font-size: var(--fs-xs); }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- strix-sidebar {"active": "connections", "groups": {"Pinned": ["Shared component kit"], "strix": ["Chat sidebar", "Update Connections"]}} -->
+<nav class="nav chat-sidebar" aria-label="Rooms"><div class="brand"><svg width="28" height="28" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="224" fill="var(--accent)"></rect><path d="M300 300 L360 180 L420 300 Z M724 300 L664 180 L604 300 Z" fill="var(--surface)"></path><path d="M262 420 C262 300 380 250 512 250 C644 250 762 300 762 420 L762 640 C762 780 650 860 512 860 C374 860 262 780 262 640 Z" fill="var(--surface)"></path><circle cx="410" cy="470" r="62" fill="var(--ink)"></circle><circle cx="614" cy="470" r="62" fill="var(--ink)"></circle><path d="M512 520 L478 580 L512 640 L546 580 Z" fill="var(--owl-beak)"></path></svg><span>Strix</span><button class="btn" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div>
+<div class="nav-actions"><button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections" aria-current="page"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
+<div class="nav-groups">
+<div class="nav-group"><button class="nav-project" aria-expanded="true">Pinned<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Shared component kit" aria-label="Shared component kit"><span class="nav-title"><span>Shared component kit</span></span></button><button class="nav-pin" aria-label="Unpin Shared component kit" title="Unpin Shared component kit" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">strix<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Chat sidebar" aria-label="Chat sidebar"><span class="nav-title"><span>Chat sidebar</span></span></button><button class="nav-pin" aria-label="Pin Chat sidebar" title="Pin Chat sidebar" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Update Connections" aria-label="Update Connections"><span class="nav-title"><span>Update Connections</span></span></button><button class="nav-pin" aria-label="Pin Update Connections" title="Pin Update Connections" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
+<div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
+<!-- /strix-sidebar -->
+  <div class="main">
+    <section class="page">
+      <h1 style="font-size:24px;font-weight:600">Connections</h1>
+      <p class="muted">Sign in to each agent app Strix starts for you.</p>
+      <div>
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <h2 style="font-size:18px">Agents Strix can start</h2>
+          <button id="check" class="btn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M20 11a8 8 0 1 0-2.3 5.7"></path><path d="M20 4v7h-7"></path></svg>Check again</button>
+        </div>
+        <p class="small muted">Add agent runs these command-line tools in the project folder, signed in with your own accounts. Codex uses its CLI login and a sandbox: project writes require the Code label or writer role; Strix approval cards cannot expand its sandbox. For Antigravity, Strix adds the strix server to Antigravity&#x27;s MCP config and allows its tools in Antigravity CLI settings (a .strix-bak copy is kept).</p>
+        <ul class="list">
+          <li class="row">
+            <div class="grow" style="display:grid;gap:4px">
+              <b>Claude Code</b>
+              <span class="row small" style="color:var(--accent)"><span aria-hidden="true" style="flex:0 0 8px;height:8px;border-radius:var(--r-pill);background:currentColor"></span>Signed in</span>
+              <span class="small muted" style="overflow-wrap:anywhere">2.1.42 · /usr/local/bin/claude</span>
+            </div>
+            <button class="btn cx-action" aria-label="Reconnect Claude Code">Reconnect</button>
+          </li>
+          <li class="row">
+            <div class="grow" style="display:grid;gap:4px">
+              <b>Codex CLI</b>
+              <span class="row small" style="color:var(--err)"><span aria-hidden="true" style="flex:0 0 8px;height:8px;border-radius:var(--r-pill);background:currentColor"></span>Not signed in</span>
+              <span class="small muted" style="overflow-wrap:anywhere">0.104.0 · /usr/local/bin/codex</span>
+            </div>
+            <button class="btn cx-action" aria-label="Sign in to Codex CLI">Sign in</button>
+          </li>
+          <li class="row">
+            <div class="grow" style="display:grid;gap:4px">
+              <b>Antigravity CLI</b>
+              <span class="row small" style="color:var(--err)"><span aria-hidden="true" style="flex:0 0 8px;height:8px;border-radius:var(--r-pill);background:currentColor"></span>Session expired</span>
+              <span class="small muted" style="overflow-wrap:anywhere">1.0.3 · /usr/local/bin/agy</span>
+            </div>
+            <button class="btn cx-action" aria-label="Reconnect Antigravity CLI">Reconnect</button>
+          </li>
+        </ul>
+      </div>
+    </section>
+  </div>
+</div>
+<template id="pending">
+  <li class="cx-login">
+    <div class="row">
+      <span class="small" role="status"><b></b> <span></span></span>
+      <button class="btn">Show details</button>
+    </div>
+    <pre hidden>Waiting for CLI output…</pre>
+  </li>
+</template>
+<script>
+  const scheme = matchMedia("(prefers-color-scheme: dark)");
+  function setTheme() {
+    document.documentElement.dataset.theme = scheme.matches ? "night" : "mist";
+  }
+  setTheme();
+  scheme.addEventListener("change", setTheme);
+
+  // Simulate CLI feedback locally without starting a provider.
+  const check = document.getElementById("check");
+  check.onclick = () => {
+    check.disabled = true;
+    check.lastChild.textContent = "Checking…";
+    setTimeout(() => {
+      check.disabled = false;
+      check.lastChild.textContent = "Check again";
+    }, 900);
+  };
+  const buttons = document.querySelectorAll(".cx-action");
+  for (const button of buttons) {
+    const item = button.closest("li");
+    const provider = item.querySelector("b").textContent;
+    const status = item.querySelector(".row.small");
+    const original = status.cloneNode(true);
+    const label = button.textContent;
+    const accessibleName = button.getAttribute("aria-label");
+    button.onclick = () => {
+      const panel = document.querySelector(".cx-login");
+      for (const other of buttons) other.disabled = !panel && other !== button;
+      button.textContent = panel ? label : "Cancel";
+      button.setAttribute("aria-label", panel ? accessibleName : "Cancel sign-in for " + provider);
+      if (panel) {
+        panel.remove();
+        status.style.color = original.style.color;
+        status.lastChild.textContent = original.lastChild.textContent;
+        return;
+      }
+      const login = document.getElementById("pending").content.firstElementChild.cloneNode(true);
+      login.querySelector("b").textContent = provider + ":";
+      login.querySelector("[role=status] span").textContent = provider === "Codex CLI"
+        ? "Waiting for Codex to provide a sign-in link…" : "Starting sign-in session…";
+      const details = login.querySelector("button");
+      const log = login.querySelector("pre");
+      details.onclick = () => {
+        log.hidden = !log.hidden;
+        details.textContent = log.hidden ? "Show details" : "Hide details";
+      };
+      item.after(login);
+      status.style.color = "var(--muted)";
+      status.lastChild.textContent = label === "Reconnect" ? "Reconnecting…" : "Signing in…";
+    };
+  }
+</script>
+<script data-strix-sidebar>
+document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
+  const divider = nav.nextElementSibling;
+  const toggle = nav.querySelector(".brand button");
+  const projects = nav.querySelector(".nav-groups");
+  const groups = [...projects.children];
+  let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
+  if (!pinned) {
+    pinned = groups[0].cloneNode(false);
+    const title = groups[0].firstElementChild.cloneNode(true);
+    title.firstChild.textContent = "Pinned";
+    pinned.append(title);
+    projects.prepend(pinned);
+    groups.unshift(pinned);
+  }
+  const project = groups.find(group => group !== pinned);
+  for (const group of groups) {
+    const header = group.firstElementChild;
+    header.onclick = () => header.ariaExpanded = String(header.ariaExpanded !== "true");
+    for (const row of group.querySelectorAll(".nav-row")) {
+      const pin = row.querySelector(".nav-pin");
+      const name = row.querySelector(".nav-item").title;
+      const home = group === pinned ? project : group;
+      pin.onclick = () => {
+        const adding = pin.ariaPressed !== "true";
+        const target = adding ? pinned : home;
+        target.append(row);
+        target.firstElementChild.ariaExpanded = "true";
+        pin.ariaPressed = String(adding);
+        pin.title = (adding ? "Unpin " : "Pin ") + name;
+        pin.setAttribute("aria-label", pin.title);
+        pin.focus();
+      };
+    }
+  }
+
+  toggle.onclick = () => {
+    const compact = nav.classList.toggle("compact");
+    toggle.textContent = compact ? "›" : "‹";
+    toggle.ariaExpanded = String(!compact);
+    toggle.title = compact ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+    for (const room of nav.querySelectorAll(".nav-item")) {
+      room.querySelector(".nav-title span").textContent = compact ? Array.from(room.title)[0] : room.title;
+    }
+  };
+
+  function resize(width) {
+    const max = Math.max(180, Math.min(420, nav.parentElement.clientWidth - (nav.closest("[data-sidebar-demo]") ? 7 : 327)));
+    const size = Math.round(Math.max(180, Math.min(max, width)));
+    nav.style.setProperty("--sidebar-width", size + "px");
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", size);
+  }
+  if (nav.offsetWidth) resize(272);
+  let start;
+  divider.onpointerdown = event => {
+    start = event.clientX - nav.offsetWidth;
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = event => {
+    if (divider.hasPointerCapture(event.pointerId)) resize(event.clientX - start);
+  };
+  divider.ondblclick = () => resize(272);
+  divider.onkeydown = event => {
+    if (event.key === "ArrowLeft") resize(nav.offsetWidth - 16);
+    if (event.key === "ArrowRight") resize(nav.offsetWidth + 16);
+  };
+});
+</script>
+</body>
+</html>
