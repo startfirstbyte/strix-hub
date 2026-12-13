@@ -86,19 +86,13 @@ pub fn board_size(head: &[u8]) -> Option<(u32, u32)> {
 /// scanning rules as [`board_size`]. Returns the raw `content` value; [`load_kit`] validates it.
 pub fn board_kit(head: &[u8]) -> Option<String> {
     find_meta(head, KIT_META, |tag| {
-        let value = content_value(tag)?;
-        let value = match value.chars().next()? {
-            q @ ('"' | '\'') => value[1..].split(q).next()?,
-            _ => value
-                .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
-                .next()?,
-        };
-        let value = value.trim();
+        let value = unquote(attr_value(tag, "content")?).trim();
         (!value.is_empty()).then(|| value.to_string())
     })
 }
 
-/// The first tag mentioning `name` (outside HTML comments) that `parse` accepts.
+/// The first `<meta name="{name}">` tag (outside HTML comments) that `parse` accepts.
+/// Other tags or attributes that merely mention `name` are ignored.
 fn find_meta<T>(head: &[u8], name: &str, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
     let text = strip_html_comments(&String::from_utf8_lossy(head));
     let mut from = 0;
@@ -109,7 +103,11 @@ fn find_meta<T>(head: &[u8], name: &str, parse: impl Fn(&str) -> Option<T>) -> O
         let (Some(start), Some(len)) = (text[..at].rfind('<'), text[at..].find('>')) else {
             continue;
         };
-        if let Some(found) = parse(&text[start..at + len]) {
+        let tag = &text[start..at + len];
+        if !is_meta_named(tag, name) {
+            continue;
+        }
+        if let Some(found) = parse(tag) {
             return Some(found);
         }
     }
@@ -132,7 +130,7 @@ fn strip_html_comments(s: &str) -> String {
 
 /// Parse `WIDTHxHEIGHT` from the tag's `content` attribute, within the allowed board size.
 fn size_from_tag(tag: &str) -> Option<(u32, u32)> {
-    let value = content_value(tag)?.trim_start_matches(['"', '\'']);
+    let value = attr_value(tag, "content")?.trim_start_matches(['"', '\'']);
     let (w, h) = value.split_once(['x', 'X', '×'])?;
     let num = |s: &str| {
         let digits: String = s.trim().chars().take_while(char::is_ascii_digit).collect();
@@ -143,14 +141,34 @@ fn size_from_tag(tag: &str) -> Option<(u32, u32)> {
     (ok(w) && ok(h)).then_some((w, h))
 }
 
-/// The text after `content=` in a tag, starting at the value (opening quote included).
-/// Matches the real `content` attribute only, not `data-content`, ignoring case.
-fn content_value(tag: &str) -> Option<&str> {
+/// Whether `tag` is a `<meta>` tag whose `name` attribute equals `name`, ignoring case.
+fn is_meta_named(tag: &str, name: &str) -> bool {
+    let is_meta = tag
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("<meta"))
+        && tag[5..].starts_with(|c: char| c.is_whitespace() || c == '/');
+    is_meta && attr_value(tag, "name").is_some_and(|v| unquote(v).trim().eq_ignore_ascii_case(name))
+}
+
+/// An attribute value without its quotes. An unquoted value ends at whitespace, `>`, or `/`.
+fn unquote(raw: &str) -> &str {
+    match raw.chars().next() {
+        Some(q @ ('"' | '\'')) => raw[1..].split(q).next().unwrap_or(""),
+        _ => raw
+            .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+            .next()
+            .unwrap_or(""),
+    }
+}
+
+/// The text after `attr=` in a tag, starting at the value (opening quote included).
+/// Matches the real attribute only (`content`, not `data-content`), ignoring case.
+fn attr_value<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
     let lower = tag.to_ascii_lowercase();
     let mut from = 0;
     let after = loop {
-        let i = from + lower[from..].find("content")?;
-        from = i + "content".len();
+        let i = from + lower[from..].find(attr)?;
+        from = i + attr.len();
         let prev_ok = lower[..i]
             .chars()
             .next_back()
@@ -389,6 +407,15 @@ fn tag_end(html: &[u8], tag: &str) -> Option<usize> {
         }
         if PROLOGUE_END.iter().any(|t| opens_tag(html, i, t)) {
             return None;
+        }
+        // Skip any other tag whole, so `<head>` inside its attribute values is not matched.
+        if html[i] == b'<'
+            && html
+                .get(i + 1)
+                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'!' || *c == b'/')
+        {
+            i = close_of_tag(html, i)?;
+            continue;
         }
         i += 1;
     }
@@ -1120,6 +1147,19 @@ mod tests {
         );
         assert_eq!(board_kit(b"<meta name=\"strix:kit\" content=\"\">"), None);
         assert_eq!(board_kit(b"<html></html>"), None);
+        // Only `<meta name="strix:kit">` counts, not other tags or attributes mentioning it.
+        assert_eq!(
+            board_kit(b"<meta name=\"description\" content=\"Uses strix:kit for styles\">"),
+            None
+        );
+        assert_eq!(
+            board_kit(b"<link rel=\"strix:kit\" content=\"kit.css\">"),
+            None
+        );
+        assert_eq!(
+            board_kit(b"<META NAME=\"strix:kit\" CONTENT=\"kit.css\">").as_deref(),
+            Some("kit.css")
+        );
     }
 
     /// A project with `_kit/kit.css` and one artboard per case, returning the project folder.
@@ -1196,6 +1236,15 @@ mod tests {
             out.starts_with("<head data-x=\"a>b\"><style data-strix-kit>"),
             "{out}"
         );
+        // `<head>` inside another tag's attribute value is not the head.
+        let out = serve(
+            &dir,
+            "<html data-example=\"<head>\"><head><meta name=\"strix:kit\" content=\"kit.css\">",
+        );
+        assert!(
+            out.starts_with("<html data-example=\"<head>\"><head><style data-strix-kit>"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1212,6 +1261,9 @@ mod tests {
         let dir = kit_project(KIT);
         let html = "<html><head><style>.x{}</style></head><body>x</body></html>";
         assert_eq!(serve(&dir, html), html);
+        let described =
+            "<html><head><meta name=\"description\" content=\"Uses strix:kit\"></head></html>";
+        assert_eq!(serve(&dir, described), described);
     }
 
     #[test]
