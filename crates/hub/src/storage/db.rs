@@ -310,7 +310,7 @@ const LABELS: &[LabelSeed] = &[
     LabelSeed {
         name: "Planning",
         writes_code: 0,
-        instructions: "Break work into small steps, choose the technical approach, and explain decisions. Edit project code only if you also have the Code label.",
+        instructions: "Break work into small steps, choose the technical approach, and explain decisions. Edit project code only during a turn for a Code task assigned to you, or if you also have the Code label.",
     },
     LabelSeed {
         name: "Code",
@@ -328,12 +328,12 @@ const LABELS: &[LabelSeed] = &[
     LabelSeed {
         name: "Design review",
         writes_code: 0,
-        instructions: "Review the design for layout, usability, and consistency. Describe specific changes. Edit project code only if you also have the Code label.",
+        instructions: "Review the design for layout, usability, and consistency. Describe specific changes. Edit project code only during a turn for a Code task assigned to you, or if you also have the Code label.",
     },
     LabelSeed {
         name: "Code review",
         writes_code: 0,
-        instructions: "Review code changes and cite specific bugs and risks by file and line. Edit project code only if you also have the Code label. If you find no issues, say so briefly.",
+        instructions: "Review code changes and cite specific bugs and risks by file and line. Edit project code only during a turn for a Code task assigned to you, or if you also have the Code label. If you find no issues, say so briefly.",
     },
     LabelSeed {
         name: "Testing",

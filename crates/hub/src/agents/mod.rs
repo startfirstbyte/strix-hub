@@ -1525,7 +1525,7 @@ fn writer_hint(job: &AgentJob) -> &'static str {
     } else if job.provider == Provider::Codex {
         "You are in a read-only sandbox. Leave all files untouched, including .strix/. Send proposed changes to the Master or the designated writer.\n"
     } else if job.flow == "labels" {
-        "You do not have the Code label. Notify the Master when project files need changes. You may write only inside .strix/ for canvas files and attachments, including when using shell commands.\n"
+        "You may write project files during a turn for a Code task assigned to you, or if you hold the Code label. Otherwise, notify the Master when project files need changes. You may write only inside .strix/ for canvas files and attachments, including when using shell commands.\n"
     } else if job.provider == Provider::Claude && job.mode == "auto" {
         "You are not the designated writer. Leave all files untouched, including .strix/ and when using shell commands. Mention the writer's role and describe the changes needed.\n"
     } else {
@@ -4039,7 +4039,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         assert!(claude_prompt.contains("Planning"), "{claude_prompt}");
         assert!(claude_prompt.contains("@Claude"), "{claude_prompt}");
         assert!(claude_prompt.contains("@Antigravity"), "{claude_prompt}");
-        assert!(claude_prompt.contains("do not have the Code label"), "{claude_prompt}");
+        assert!(
+            claude_prompt.contains("during a turn for a Code task assigned to you"),
+            "{claude_prompt}"
+        );
         assert!(claude_prompt.contains("hub_tasks"), "{claude_prompt}");
         assert!(claude_prompt.contains("hub_task_update"), "{claude_prompt}");
         assert!(!claude_prompt.contains("hub_handoff"), "{claude_prompt}");
@@ -4088,7 +4091,7 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         assert!(!agy_prompt.contains("hub_tasks"), "{agy_prompt}");
         assert!(!agy_prompt.contains("(Master)"), "{agy_prompt}");
         assert!(
-            !agy_prompt.contains("do not have the Code label"),
+            !agy_prompt.contains("during a turn for a Code task assigned to you"),
             "{agy_prompt}"
         );
         assert!(!agy_prompt.contains("hub_handoff"), "{agy_prompt}");

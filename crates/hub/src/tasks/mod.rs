@@ -353,14 +353,12 @@ fn dispatch_ready_tasks_for(
         member_status: String,
         observer: bool,
         launched: bool,
-        has_label: bool,
     }
 
     let candidates: Vec<Candidate> = conn
         .prepare(
             "SELECT t.id, t.member_id, l.name, t.title,
-                    m.label, m.status, m.observer, m.launched_by_hub,
-                    EXISTS(SELECT 1 FROM member_labels ml WHERE ml.member_id = t.member_id AND ml.label_id = t.label_id)
+                    m.label, m.status, m.observer, m.launched_by_hub
              FROM tasks t
              JOIN plans p ON p.id = t.plan_id
              JOIN members m ON m.id = t.member_id
@@ -385,21 +383,12 @@ fn dispatch_ready_tasks_for(
                 member_status: r.get(5)?,
                 observer: r.get::<_, i64>(6)? != 0,
                 launched: r.get::<_, i64>(7)? != 0,
-                has_label: r.get::<_, i64>(8)? != 0,
             })
         })?
         .collect::<Result<_, _>>()?;
 
     let mut woken = Vec::new();
     for c in candidates {
-        if !c.has_label {
-            conn.execute(
-                "UPDATE tasks SET status = 'blocked', waiting_on = NULL, note = 'The member no longer has this label'
-                 WHERE id = ?1",
-                [c.id],
-            )?;
-            continue;
-        }
         if c.observer {
             continue;
         }
@@ -654,25 +643,9 @@ pub(crate) fn on_member_removed(
 pub(crate) fn on_member_labels_changed(
     conn: &Connection,
     room_id: i64,
-    member_id: i64,
-    label_ids: &[i64],
+    _member_id: i64,
+    _label_ids: &[i64],
 ) -> Result<Vec<i64>> {
-    let todos: Vec<(i64, i64)> = conn
-        .prepare(
-            "SELECT t.id, t.label_id FROM tasks t JOIN plans p ON p.id = t.plan_id
-             WHERE p.room_id = ?1 AND t.member_id = ?2 AND t.status = 'todo'",
-        )?
-        .query_map(params![room_id, member_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    for (tid, lid) in todos {
-        if !label_ids.contains(&lid) {
-            conn.execute(
-                "UPDATE tasks SET status = 'blocked', waiting_on = NULL, note = 'The member no longer has this label'
-                 WHERE id = ?1",
-                [tid],
-            )?;
-        }
-    }
     dispatch_and_report(conn, room_id)
 }
 
@@ -810,7 +783,7 @@ fn prepare_tasks(
             .find(|(_, name)| text::same_name(raw_label, name))
             .cloned()
         else {
-            bail!("No member has the {raw_label} label. Ask the user (ASK)");
+            bail!("Unknown label \"{raw_label}\"");
         };
 
         let provider_opt = spec
@@ -822,24 +795,28 @@ fn prepare_tasks(
             let wanted = Provider::parse(p_str)?;
             room.members
                 .iter()
-                .find(|c| c.provider == Some(wanted) && c.label_ids.contains(&label_id))
+                .find(|c| c.provider == Some(wanted))
                 .map(|c| c.id)
-                .ok_or_else(|| anyhow!("No member has the {raw_label} label. Ask the user (ASK)"))?
+                .ok_or_else(|| anyhow!("{p_str} is not an active member of this room"))?
         } else {
             let matches: Vec<&TaskCandidate> = room
                 .members
                 .iter()
                 .filter(|c| c.label_ids.contains(&label_id))
                 .collect();
-            match matches.len() {
-                0 => bail!("No member has the {raw_label} label. Ask the user (ASK)"),
-                1 => matches[0].id,
-                // Many have the same label: Priority is not Master.
-                _ => matches
+            if matches.is_empty() {
+                room.members
+                    .iter()
+                    .find(|c| !c.is_master)
+                    .or_else(|| room.members.first())
+                    .map(|c| c.id)
+                    .ok_or_else(|| anyhow!("No active member in this room"))?
+            } else {
+                matches
                     .iter()
                     .find(|c| !c.is_master)
                     .unwrap_or(&matches[0])
-                    .id,
+                    .id
             }
         };
 
@@ -2465,11 +2442,36 @@ mod tests {
         assert!(err_dup.contains("Duplicate"), "{err_dup}");
 
         let err_label = h
-            .create_tasks(&ck, &[spec(None, "Code review", "Review", None)])
+            .create_tasks(&ck, &[spec(None, "Nonexistent", "Review", None)])
             .unwrap_err()
             .to_string();
-        assert!(err_label.contains("ASK"), "{err_label}");
+        assert!(err_label.contains("Unknown label"), "{err_label}");
         assert!(h.room_tasks(&code).unwrap().is_empty());
+    }
+
+    #[test]
+    fn assigns_without_label_holder_to_active_member() {
+        let h = hub();
+        let (code, claude, ck, agy, _) = setup_room(&h);
+        // Neither member holds "Code review" -> falls back to non-Master active member (agy).
+        h.create_tasks(&ck, &[spec(None, "Code review", "Review", None)])
+            .unwrap();
+        // Explicit provider without the label -> assigns to that active member (claude).
+        h.create_tasks(
+            &ck,
+            &[TaskSpec {
+                ref_id: None,
+                label: "Design".into(),
+                provider: Some("claude".into()),
+                title: "Explicit provider".into(),
+                brief: None,
+                after: None,
+            }],
+        )
+        .unwrap();
+        let plans = h.room_tasks(&code).unwrap();
+        assert_eq!(plans[0].tasks[0].member_id, agy);
+        assert_eq!(plans[1].tasks[0].member_id, claude);
     }
 
     fn count_rows(h: &Hub, table: &str) -> i64 {
@@ -2680,7 +2682,7 @@ mod tests {
         assert_eq!(tasks[2].state, "cancelled");
         h.read(&ck).unwrap();
 
-        // Create Plan 2: Miss the Design label -> if todo is blocked, Master is notified.
+        // Create Plan 2: Miss the Design label -> todo task stays with its assignee.
         h.create_tasks(
             &ck,
             &[
@@ -2692,9 +2694,9 @@ mod tests {
         h.read(&ck).unwrap();
         h.update_member_labels(agy, &[label_id(&h, "Design review")], None, None).unwrap();
         let plan2 = &h.room_tasks(&code).unwrap()[1].tasks;
-        assert_eq!(plan2[1].state, "blocked");
-        assert_eq!(plan2[1].note.as_deref(), Some("The member no longer has this label"));
-        assert!(h.has_wake(claude).unwrap());
+        assert_eq!(plan2[1].state, "todo");
+        assert_eq!(plan2[1].note, None);
+        assert_eq!(plan2[1].member_id, agy);
 
         // Members are still open -> open are cancelled and dependencies are cancelled.
         h.update_member_labels(agy, &[label_id(&h, "Design")], None, None).unwrap();
@@ -3035,23 +3037,19 @@ mod tests {
         h.read(&ak).unwrap();
 
         // Both providers have Code labels: empty provider -> priority not
-        // Master (Antigravity); specify the wrong label provider -> ASK error.
-        assert!(
-            h.create_tasks(
-                &ck,
-                &[TaskSpec {
-                    ref_id: None,
-                    label: "Design".into(),
-                    provider: Some("claude".into()),
-                    title: "Sai provider".into(),
-                    brief: None,
-                    after: None,
-                }],
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("ASK")
-        );
+        // Master (Antigravity); specify an active provider without the label -> assigns to that provider.
+        h.create_tasks(
+            &ck,
+            &[TaskSpec {
+                ref_id: None,
+                label: "Design".into(),
+                provider: Some("claude".into()),
+                title: "Assigned without label".into(),
+                brief: None,
+                after: None,
+            }],
+        )
+        .unwrap();
 
         h.create_tasks(
             &ck,

@@ -353,7 +353,7 @@ fn not_writer_message(writer: &str) -> String {
 
 /// Refusal when the agent in the labeling room intends to edit a file other than `.strix/`.
 fn not_code_label_message() -> String {
-    "You do not have the Code label. Ask the Master for necessary code changes. You can still write canvas files and attachments in .strix/.".to_string()
+    "You may write project files during a turn for a Code task assigned to you, or if you hold the Code label. You can still write canvas files and attachments in .strix/.".to_string()
 }
 
 /// Shell tools use `Name(<command>)` rules and the same safety checks.

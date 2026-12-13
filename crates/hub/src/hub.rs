@@ -2717,7 +2717,7 @@ fn briefing(
                      You communicate directly with the user on behalf of the room.\n\
                      - Answer questions and handle small tasks within your labels.\n\
                      - For work with multiple parts or providers, plan with `hub_tasks` (specify `label`, `title`, `brief`, `after`), then summarize it to the user in your final response. Avoid extra `@` mentions for tasks already assigned through `hub_tasks`.\n\
-                     - If an unassigned label is required, ask the user (`ASK`).\n\
+                     - Labels are assignment priority; if no member holds a label, `hub_tasks` assigns another active member.\n\
                      - Briefly summarize the result to the user when the plan is complete.\n",
                 );
             }
