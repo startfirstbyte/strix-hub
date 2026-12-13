@@ -6,7 +6,7 @@ import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createServer } from "vite";
 
-test("a pending permission-mode save blocks Send across room navigation and preserves the draft on failure", async (t) => {
+test("permission mode preserves drafts on failure and confirms a successful retry only in the selected room", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   document.oninput = null;
   window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -32,19 +32,23 @@ test("a pending permission-mode save blocks Send across room navigation and pres
     });
   }
   const pendingSave = Promise.withResolvers();
+  let demoMode = "auto";
+  let attempts = 0;
   window.__TAURI_INTERNALS__ = {
     invoke(command, { method, path, body }) {
       assert.equal(command, "api");
       if (path === "/rooms/demo" || path === "/rooms/other") {
         return Promise.resolve({
-          room: { name: "Demo", folder: null, flow: "roles", permission_mode: "auto" },
+          room: { name: "Demo", folder: null, flow: "roles", permission_mode: path === "/rooms/demo" ? demoMode : "auto" },
           members: [], handoffs: [], permission_mode_limits: {},
         });
       }
       if (method === "POST") {
         assert.equal(path, "/rooms/demo/permission-mode", "The pending draft is never sent during the save");
         assert.deepEqual(body, { permission_mode: "manual" });
-        return pendingSave.promise;
+        if (++attempts === 1) return pendingSave.promise;
+        demoMode = body.permission_mode;
+        return Promise.resolve({ permission_mode: demoMode });
       }
       if (path.endsWith("/permissions")) {
         return Promise.resolve([{
@@ -99,6 +103,24 @@ test("a pending permission-mode save blocks Send across room navigation and pres
     assert.equal(document.querySelector("textarea").value, "Please keep this draft.");
     assert.equal(storage.get("strix.draft.demo"), "Please keep this draft.");
     assert.match(document.querySelector('[role="alert"]').textContent, /Permission mode could not be saved/);
+    assert.equal(send().disabled, false);
+
+    await act(async () => menu().click());
+    const options = document.querySelectorAll('[role="menuitemradio"]');
+    await act(async () => options[1].dispatchEvent(new window.Event("pointerdown", { bubbles: true })));
+    await act(async () => options[0].dispatchEvent(new window.Event("focusout", { bubbles: true })));
+    await act(async () => options[1].click());
+    assert.equal(attempts, 2);
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Manual");
+    assert.equal(document.querySelector('[role="alert"]'), null);
+    assert.equal(document.querySelector("#msg").value, "Please keep this draft.");
+    await openRoom("other");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Auto");
+    assert.equal(storage.get("strix.draft.other"), "A separate draft.");
+    assert.equal(send().disabled, false);
+    await openRoom("demo");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Manual");
+    assert.equal(storage.get("strix.draft.demo"), "Please keep this draft.");
     assert.equal(send().disabled, false);
   } finally {
     await act(async () => root.unmount());
