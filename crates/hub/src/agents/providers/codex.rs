@@ -88,13 +88,7 @@ struct ReviewThread {
     writable: bool,
 }
 
-async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThread> {
-    rpc.request(
-        "initialize",
-        json!({"clientInfo":{"name":"strix","title":"Strix","version":env!("CARGO_PKG_VERSION")}}),
-    )
-    .await?;
-    rpc.notify("initialized").await?;
+fn review_thread_params(job: &AgentJob) -> (&'static str, Value, &'static str, bool) {
     let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
     let approval = if manual { "untrusted" } else { "on-request" };
     let writable = job.can_write && !manual;
@@ -114,6 +108,17 @@ async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThrea
     } else {
         "thread/start"
     };
+    (method, params, approval, writable)
+}
+
+async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThread> {
+    rpc.request(
+        "initialize",
+        json!({"clientInfo":{"name":"strix","title":"Strix","version":env!("CARGO_PKG_VERSION")}}),
+    )
+    .await?;
+    rpc.notify("initialized").await?;
+    let (method, params, approval, writable) = review_thread_params(job);
     let started = rpc.request(method, params).await?;
     validate_review_policy(&started, approval, writable)?;
     let id = started["thread"]["id"]
@@ -999,6 +1004,28 @@ mod tests {
         ).unwrap();
         assert_eq!(command, "npm test");
         assert_eq!(reason.as_deref(), Some("Working directory: client\nCheck UI"));
+    }
+
+    #[test]
+    fn review_grants_are_recomputed_on_start_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_hub, mut job, _) = fixture(dir.path());
+        for mode in [RoomPermissionMode::Manual, RoomPermissionMode::AcceptEdits] {
+            job.permission_mode = Some(mode);
+            for session in [None, Some("thread-123".to_string())] {
+                job.session = session;
+                for grant in [false, true, false] {
+                    job.can_write = grant;
+                    let (method, params, _, writable) = review_thread_params(&job);
+                    assert_eq!(method == "thread/resume", job.session.is_some());
+                    assert_eq!(writable, grant && mode != RoomPermissionMode::Manual);
+                    assert_eq!(
+                        params["sandbox"],
+                        if writable { "workspace-write" } else { "read-only" }
+                    );
+                }
+            }
+        }
     }
 
     #[test]

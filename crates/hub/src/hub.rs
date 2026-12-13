@@ -971,6 +971,7 @@ impl Hub {
                 };
                 view.writer = if flow == "labels" {
                     labels.iter().any(|l| l.writes_code)
+                        || self.active_task_writer(&conn, view.id)?
                 } else {
                     writer_member_id == Some(view.id)
                 };
@@ -1294,7 +1295,13 @@ impl Hub {
         let conn = self.conn();
         let inbox_through = self.read_through(m.id);
         let tx = conn.unchecked_transaction()?;
-        let briefing = briefing(&tx, &m, inbox_through, self.task_snapshot(m.id).as_deref())?;
+        let briefing = briefing(
+            self,
+            &tx,
+            &m,
+            inbox_through,
+            self.task_snapshot(m.id).as_deref(),
+        )?;
         briefing.acknowledge(&tx, m.id, None)?;
         tx.commit()?;
         Ok(briefing.text)
@@ -1322,7 +1329,13 @@ impl Hub {
         let conn = self.conn();
         let m = find_member(&conn, key)?.ok_or_else(|| anyhow!("Invalid member_key"))?;
         let through = self.isolated_read_boundary(m.id);
-        let preview = briefing(&conn, &m, through, self.task_snapshot(m.id).as_deref())?;
+        let preview = briefing(
+            self,
+            &conn,
+            &m,
+            through,
+            self.task_snapshot(m.id).as_deref(),
+        )?;
         // Negative values still require a full briefing on disconnect. A later
         // invalidation writes -1 again, even if this preview was already full.
         if m.needs_full {
@@ -2592,6 +2605,7 @@ fn design_kit_section(conn: &Connection, room_id: i64) -> Result<String> {
 
 #[allow(clippy::type_complexity)]
 fn briefing(
+    hub: &Hub,
     conn: &Connection,
     m: &Member,
     inbox_through: Option<i64>,
@@ -2640,7 +2654,8 @@ fn briefing(
                     })
                 })?
                 .collect::<Result<_, _>>()?;
-            let has_code = labels.iter().any(|l| l.writes_code);
+            let has_code =
+                labels.iter().any(|l| l.writes_code) || hub.active_task_writer(conn, m.id)?;
             let role_tag = if m.is_master { "Master" } else { "Member" };
             let label_names = if labels.is_empty() {
                 "no labels assigned".to_string()
@@ -2656,7 +2671,7 @@ fn briefing(
                 m.label, m.key
             ));
             if has_code {
-                out.push_str("Code write access: enabled (Code label)\n");
+                out.push_str("Code write access: enabled for this turn\n");
             } else {
                 out.push_str("Code write access: disabled. Write only inside .strix/ and notify the Master if project files need changes.\n");
             }
@@ -2906,6 +2921,7 @@ pub(crate) struct TurnStart {
     pub(crate) woken_by_user: bool,
     pub(crate) is_plan_report_only: bool,
     pub(crate) task_id: Option<i64>,
+    pub(crate) exec_task_id: Option<i64>,
     pub(crate) inherited_task_id: Option<i64>,
     pub(crate) ask_asker_member_id: Option<i64>,
 }
@@ -2985,6 +3001,14 @@ impl Hub {
         } else {
             open_task_for_member(conn, member_id)?
         };
+        // A side conversation can see an open task without executing it.
+        let exec_task_id = match task_id {
+            Some(id) if wake_rows.iter().any(|row| row.task_id == Some(id)) => Some(id),
+            Some(id) if woken_by_user && conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND status='running' AND waiting_on='user')",
+                [id], |row| row.get::<_,bool>(0))? => Some(id),
+            _ => None,
+        };
         let task_snapshot = (permission_mode == Some(RoomPermissionMode::Plan))
             .then(|| snapshot_task_context(conn, member_id))
             .transpose()?;
@@ -3003,6 +3027,7 @@ impl Hub {
             woken_by_user,
             is_plan_report_only,
             task_id,
+            exec_task_id,
             inherited_task_id,
             ask_asker_member_id,
         })
