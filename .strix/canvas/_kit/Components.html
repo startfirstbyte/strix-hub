@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<title>Strix kit — Components</title>
+<style>
+  /* Layout for this showcase only. Every visual value comes from kit.css. */
+  /* No strix:size: the canvas measures the page height, so it stays right as components are added. */
+  .sheet { display: grid; grid-template-columns: 1fr 1fr; }
+  .side { padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-8); }
+  .side > header { display: flex; flex-direction: column; gap: var(--sp-1); }
+  .sec { display: flex; flex-direction: column; gap: var(--sp-3); }
+  .sec > h2 { padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
+  .demo { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); }
+  .item { display: flex; flex-direction: column; gap: var(--sp-1); align-items: flex-start; }
+  .item > code { color: var(--muted); font-size: var(--fs-xs); }
+  .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--sp-3); }
+  .sw { width: 100%; height: 40px; border-radius: var(--r); border: 1px solid var(--line); }
+  .stage { position: relative; height: 230px; border-radius: var(--r-lg); overflow: hidden; background: var(--ground); }
+  .chat-demo { padding: 0; }
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="side" data-side="mist"></div>
+  <div class="side" data-side="night" data-theme="night"></div>
+</div>
+
+<template id="kit">
+  <header>
+    <h1 data-title></h1>
+    <p class="soft small">Shared components for every artboard. Declare <code>&lt;meta name="strix:kit" content="kit.css"&gt;</code> and use these classes and variables. Add missing parts to <code>_kit/kit.css</code> and this page first.</p>
+  </header>
+
+  <section class="sec">
+    <h2>Colors</h2>
+    <div class="swatches">
+      <div class="item"><div class="sw" style="background: var(--ground)"></div><code>--ground</code></div>
+      <div class="item"><div class="sw" style="background: var(--surface)"></div><code>--surface</code></div>
+      <div class="item"><div class="sw" style="background: var(--sunk)"></div><code>--sunk</code></div>
+      <div class="item"><div class="sw" style="background: var(--line)"></div><code>--line</code></div>
+      <div class="item"><div class="sw" style="background: var(--ink)"></div><code>--ink</code></div>
+      <div class="item"><div class="sw" style="background: var(--ink-2)"></div><code>--ink-2</code></div>
+      <div class="item"><div class="sw" style="background: var(--muted)"></div><code>--muted</code></div>
+      <div class="item"><div class="sw" style="background: var(--accent)"></div><code>--accent</code></div>
+      <div class="item"><div class="sw" style="background: var(--accent-soft)"></div><code>--accent-soft</code></div>
+      <div class="item"><div class="sw" style="background: var(--warn)"></div><code>--warn</code></div>
+      <div class="item"><div class="sw" style="background: var(--warn-bg)"></div><code>--warn-bg</code></div>
+      <div class="item"><div class="sw" style="background: var(--err)"></div><code>--err</code></div>
+    </div>
+    <div class="demo">
+      <code class="muted xs">.tag .pdot .c-*</code>
+      <span class="tag c-claude"><i class="pdot"></i>Claude</span>
+      <span class="tag c-agy"><i class="pdot"></i>Antigravity</span>
+      <span class="tag c-codex"><i class="pdot"></i>Codex</span>
+      <span class="tag c-arch"><i class="pdot"></i>.c-arch</span>
+      <span class="tag c-coder"><i class="pdot"></i>.c-coder</span>
+      <span class="tag c-rev"><i class="pdot"></i>.c-rev</span>
+      <span class="tag c-test"><i class="pdot"></i>.c-test</span>
+    </div>
+  </section>
+
+  <section class="sec">
+    <h2>Type</h2>
+    <div class="col">
+      <h1>Heading 1 · --fs-xl 22</h1>
+      <h2>Heading 2 · --fs-lg 18</h2>
+      <h3>Heading 3 · --fs 16</h3>
+      <p>Body text in Be Vietnam Pro. Tiếng Việt có dấu hiển thị đúng.</p>
+      <p class="soft small">.soft .small — descriptions and labels</p>
+      <p class="muted xs">.muted .xs — times and counts</p>
+      <code>.mono — JetBrains Mono for code</code>
+    </div>
+  </section>
+
+  <section class="sec">
+    <h2>Buttons</h2>
+    <div class="demo">
+      <div class="item"><button class="pri">Create room</button><code>.pri</code></div>
+      <div class="item"><button class="pri" disabled>Disabled</button><code>.pri:disabled</code></div>
+      <div class="item"><button class="btn">Cancel</button><code>.btn</code></div>
+      <div class="item"><button class="btn" aria-pressed="true">Selected</button><code>.btn[aria-pressed]</code></div>
+      <div class="item"><button class="btn danger">Deny</button><code>.btn.danger</code></div>
+      <div class="item"><button class="btn icon-btn" aria-label="Settings">⚙<span class="dot"></span></button><code>.icon-btn .dot</code></div>
+      <div class="item"><button class="mini-act">Copy</button><code>.mini-act</code></div>
+      <div class="item"><button class="mini-act" aria-pressed="true">Pinned</button><code>.mini-act[aria-pressed]</code></div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <h2>Inputs</h2>
+    <div class="demo">
+      <div class="item grow"><span class="label">Room name</span><input class="field" placeholder="Checkout redesign"><code>.label .field</code></div>
+    </div>
+    <div class="demo">
+      <div class="item grow"><textarea class="field" placeholder="Describe the goal"></textarea><code>textarea.field</code></div>
+      <div class="item"><input class="field sm" placeholder="API key"><code>.field.sm</code></div>
+    </div>
+    <div class="demo">
+      <div class="item"><div class="seg"><button aria-pressed="true">Review</button><button>Auto</button></div><code>.seg</code></div>
+      <div class="item"><button class="switch" role="switch" aria-checked="true" aria-label="On"><i></i></button><code>.switch</code></div>
+      <div class="item"><button class="switch" role="switch" aria-checked="false" aria-label="Off"><i></i></button><code>.switch[aria-checked=false]</code></div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <h2>Chips, badges, status</h2>
+    <div class="demo">
+      <div class="item"><span class="chip">Needs approval</span><code>.chip</code></div>
+      <div class="item"><span class="chip ok">Merged</span><code>.chip.ok</code></div>
+      <div class="item"><span class="chip plain">Design</span><code>.chip.plain</code></div>
+      <div class="item"><span class="badge">3</span><code>.badge</code></div>
+      <div class="item"><span class="badge-status st-done">Done</span><code>.badge-status.st-done</code></div>
+      <div class="item"><span class="badge-status st-ask">Ask</span><code>.st-ask</code></div>
+      <div class="item"><span class="badge-status st-blocked">Blocked</span><code>.st-blocked</code></div>
+      <div class="item"><span class="badge-status st-plan">Plan</span><code>.st-plan</code></div>
+      <div class="item"><span class="badge-status st-wip">WIP</span><code>.st-wip</code></div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <h2>Surfaces</h2>
+    <div class="card col"><h3>.card</h3><p class="soft small">Bordered surface for grouped content.</p></div>
+    <div class="card-file"><span>📄</span><span class="grow cut">design-kit-proposal.md</span><span class="muted xs">12 KB</span></div>
+    <code class="muted xs">.card-file</code>
+    <div class="notice"><span>⚠</span><span>.notice — Codex needs approval to run <code>cargo test</code>.</span></div>
+    <div class="notice err"><span>✕</span><span>.notice.err — The file is larger than 25 MB.</span></div>
+    <div class="panel"><ul class="list"><li>.panel + .list item</li><li>Second item</li></ul></div>
+  </section>
+
+  <section class="sec">
+    <h2>Navigation</h2>
+    <div class="nav" style="width: 272px; border-radius: var(--r-lg)">
+      <div class="nav-project">STRIX · .nav-project</div>
+      <div class="nav-row on"><button class="nav-item"><span>Design kit</span><span class="muted xs">.nav-row.on</span></button></div>
+      <div class="nav-row"><button class="nav-item"><span class="row">Canvas lint <span class="badge">2</span></span><span class="muted xs">.nav-row .nav-item</span></button></div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <h2>Chat</h2>
+    <code class="muted xs">.timeline .me .them .bubble .meta .event</code>
+    <div class="panel chat-demo">
+      <div class="timeline">
+        <div class="me"><div class="bubble">Build the kit, then ask Codex to review. (.me .bubble)</div><span class="meta">10:42</span></div>
+        <div class="event">.event — PR #119 was merged.</div>
+        <div class="them"><span class="meta"><b class="c-claude">Claude</b> 10:43</span><div class="bubble"><span class="badge-status st-done">Done</span> Kit is ready. (.them .bubble .meta)</div></div>
+      </div>
+    </div>
+    <div class="composer-box"><textarea placeholder="Message the room (.composer-box)"></textarea><div class="row"><span class="grow"></span><button class="pri">Send</button></div></div>
+  </section>
+
+  <section class="sec">
+    <h2>Overlays</h2>
+    <div class="stage">
+      <div class="scrim">
+        <div class="dialog"><h2>.scrim .dialog</h2><p class="soft small">Dialogs sit on a scrim. In artboards they are absolute.</p><div class="row"><span class="grow"></span><button class="btn">Cancel</button><button class="pri">Confirm</button></div></div>
+      </div>
+    </div>
+    <div class="stage">
+      <div class="scrim">
+        <div class="dialog wide"><h2>.dialog.wide</h2><p class="soft small">Wider dialogs for lists, file viewers, and settings, up to 760 px.</p></div>
+      </div>
+    </div>
+    <div class="demo" style="align-items: flex-start">
+      <div class="popover col"><h3>.popover</h3><p class="soft small">Anchored panel for room details or environment status.</p><div class="hr"></div><span class="small">Branch <code>feat/canvas-kit</code></span></div>
+    </div>
+    <div class="demo" style="align-items: flex-start">
+      <div class="menu"><button class="btn">Rename <span class="muted xs">F2</span></button><button class="btn">Pin</button><div class="hr"></div><button class="btn danger">Leave room</button></div>
+      <div class="col"><span class="toast">✓ .toast — Copied link</span><code class="muted xs">.menu .hr .toast</code></div>
+    </div>
+  </section>
+  <section class="sec">
+    <h2>Utilities</h2>
+    <ul class="list small">
+      <li><code>.row</code> flex row, centered, 8 px gap · <code>.col</code> flex column, 8 px gap · <code>.grow</code> fills the remaining space</li>
+      <li><code>.soft</code> <code>.muted</code> <code>.err</code> text colors · <code>.small</code> 14 px · <code>.xs</code> 12 px · <code>.mono</code> code font</li>
+      <li><code>.cut</code> one line with ellipsis · <code>.hr</code> divider · <code>.sr</code> visually hidden, still read by screen readers <span class="sr">(hidden text)</span></li>
+      <li>Variables: <code>--font-sans</code> <code>--font-mono</code> · <code>--fs-xs … --fs-2xl</code> · <code>--r-sm … --r-pill</code> · <code>--sp-1 … --sp-8</code> · <code>--shadow</code></li>
+    </ul>
+  </section>
+</template>
+
+<script>
+  // Render the same showcase in Morning Mist and Night Mist.
+  const tpl = document.getElementById("kit");
+  for (const side of document.querySelectorAll("[data-side]")) {
+    side.append(tpl.content.cloneNode(true));
+    side.querySelector("[data-title]").textContent =
+      side.dataset.side === "night" ? "Night Mist" : "Morning Mist";
+  }
+</script>
+</body>
+</html>
