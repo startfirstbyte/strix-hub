@@ -4,81 +4,62 @@
 <meta charset="utf-8">
 <meta name="strix:size" content="1440x1140">
 <title>Strix — Composer with Attachments</title>
-<style>
-:root{
-  --ground:#E6EBE8;--surface:#EEF2EF;--sunk:#DFE5E1;--line:#C9D2CD;
-  --ink:#1F2B28;--ink-2:#46534F;--muted:#5A6763;
-  --accent:#2E6A63;--on-accent:#F1F5F2;--accent-soft:#D3E2DD;
-  --warn:#7A5418;--warn-bg:#ECE5D2;--err:#93392D;--err-bg:#F5E5E2;
-  --arch:#82522F;--coder:#4D6A2C;--rev:#5B4E86;--test:#2F5D85;
-  --scrim:rgba(31,43,40,.35);
-}
-@media (prefers-color-scheme:dark){
-  :root{
-    --ground:#1F2624;--surface:#252D2A;--sunk:#2C3532;--line:#3A4541;
-    --ink:#DDE6E1;--ink-2:#C2CDC8;--muted:#9FACA7;
-    --accent:#8CC7BC;--on-accent:#1F2624;--accent-soft:#2F4440;
-    --warn:#E2BE7E;--warn-bg:#363224;--err:#EBA092;--err-bg:#3E2724;
-    --arch:#DDAE88;--coder:#B3CF8C;--rev:#BDB0E6;--test:#9EC3E6;
-    --scrim:rgba(0,0,0,.45);
+<meta name="strix:kit" content="kit.css">
+<script>
+  const theme = matchMedia('(prefers-color-scheme: dark)');
+  function syncTheme() {
+    document.documentElement.dataset.theme = theme.matches ? 'night' : 'mist';
   }
-}
-*{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--surface);color:var(--ink);font:16px/1.6 'Be Vietnam Pro',system-ui,-apple-system,'Segoe UI',sans-serif}
-code,.mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:13px}
+  syncTheme();
+  theme.addEventListener('change', syncTheme);
+</script>
+<style>
+html,body{height:100%}
 .app{display:flex;height:1140px;width:1440px}
-.nav{flex:0 0 272px;background:var(--ground);padding:24px 12px;display:flex;flex-direction:column;gap:20px;border-right:1px solid var(--line)}
+.dk-nav{flex:0 0 272px;padding:var(--sp-6) var(--sp-3);gap:var(--sp-5);border-right:1px solid var(--line)}
 .brand{font-size:20px;font-weight:600;padding:0 12px}
-.nav h2{margin:0;padding:0 12px 4px;font-size:13px;font-weight:500;color:var(--muted);display:flex;align-items:center;gap:6px}
-.nav-link{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:8px;color:var(--ink-2);text-decoration:none}
+.dk-nav h2{margin:0;padding:0 12px 4px;font-size:13px;font-weight:500;color:var(--muted);display:flex;align-items:center;gap:6px}
+.nav-link{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:var(--r);color:var(--ink-2);text-decoration:none}
 .nav-link.active{background:var(--surface);color:var(--ink);font-weight:600}
 .nav-link.accent{color:var(--accent);font-weight:500}
 .nav-sub{padding-left:38px}
 .room{flex:1;min-width:0;display:flex;flex-direction:column;height:100%;position:relative}
 .room-head{padding:18px 36px 12px;display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--line)}
-.grow{flex:1;min-width:0}
-.small{font-size:14px}
-.muted{color:var(--muted)}
-.row{display:flex;align-items:center;gap:8px}
-h1{margin:0;font-size:22px;font-weight:600;line-height:1.3}
-.btn{border:0;background:none;color:var(--ink-2);border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;font:inherit}
-.btn:hover{background:var(--sunk);color:var(--ink)}
-.icon-btn{width:40px;height:40px;padding:0;flex:none}
-.pri{border:0;background:var(--accent);color:var(--on-accent);border-radius:8px;padding:8px 18px;min-height:40px;font:inherit;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+
 .scroll{flex:1;min-height:0;overflow-y:auto}
-.timeline{padding:24px 36px;display:flex;flex-direction:column;gap:16px;max-width:920px;margin:0 auto}
-.me{align-self:flex-end;max-width:72%;display:flex;flex-direction:column;align-items:flex-end;gap:4px}
-.me .bubble{background:var(--accent-soft);color:var(--ink);border-radius:16px 16px 4px 16px;padding:10px 14px}
-.them{align-self:flex-start;max-width:80%;display:flex;flex-direction:column;gap:4px}
-.them .bubble{background:var(--ground);color:var(--ink);border-radius:16px 16px 16px 4px;padding:10px 16px}
-.meta{font-size:13px;color:var(--muted);display:flex;gap:8px;align-items:baseline}
+.dk-timeline{padding:24px 36px;gap:16px;max-width:920px;margin:0 auto}
+
+.dk-me .dk-bubble{white-space:normal;padding:10px 14px}
+
+.dk-them .dk-bubble{white-space:normal;padding:10px 16px}
+
 .composer-wrap{padding:8px 36px 24px;border-top:1px solid var(--line);background:var(--surface)}
 .composer{max-width:920px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
 .tray{display:flex;flex-wrap:wrap;gap:10px;padding:10px 12px;background:var(--ground);border:1px solid var(--line);border-radius:12px;max-height:164px;overflow-y:auto}
-.thumb-chip{position:relative;width:132px;background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+.thumb-chip{position:relative;width:132px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden;display:flex;flex-direction:column}
 .thumb-media{height:68px;background:var(--sunk);display:flex;align-items:center;justify-content:center;overflow:hidden}
 .thumb-info{padding:6px 8px;display:flex;flex-direction:column;gap:1px}
 .thumb-name{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .thumb-size{font-size:12px;color:var(--muted)}
-.chip-x{position:absolute;top:5px;right:5px;width:22px;height:22px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;box-shadow:0 1px 3px rgba(0,0,0,.14)}
+.chip-x{position:absolute;top:5px;right:5px;width:22px;height:22px;border-radius:var(--r-pill);border:1px solid var(--line);background:var(--surface);color:var(--ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;box-shadow:0 1px 3px color-mix(in srgb,var(--ink) 14%,transparent)}
 .chip-x:hover{background:var(--sunk)}
-.file-chip{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 12px;background:var(--surface);border:1px solid var(--line);border-radius:10px;max-width:250px;min-width:170px}
+.file-chip{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 12px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);max-width:250px;min-width:170px}
 .file-chip-meta{flex:1;min-width:0}
 .file-chip-name{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .file-chip-size{font-size:12px;color:var(--muted);display:block}
-.file-chip-x{width:24px;height:24px;border-radius:6px;border:0;background:none;color:var(--muted);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;padding:0}
+.file-chip-x{width:24px;height:24px;border-radius:var(--r-sm);border:0;background:none;color:var(--muted);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;padding:0}
 .file-chip-x:hover{background:var(--sunk);color:var(--ink)}
 .form-row{display:flex;align-items:flex-end;gap:8px}
-.field{flex:1;min-width:0;font:inherit;color:var(--ink);background:var(--sunk);border:1px solid transparent;border-radius:10px;padding:10px 14px;min-height:44px;resize:none;line-height:1.5}
-.field:focus{outline:none;border-color:var(--accent)}
-.attach-btn{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink-2)}
+.dk-field{flex:1;min-width:0;border-radius:var(--r-md);min-height:44px;resize:none;line-height:1.5}
+
+.attach-btn{width:44px;height:44px;border-radius:var(--r-md);border:1px solid var(--line);background:var(--surface);color:var(--ink-2)}
 .attach-btn:hover{background:var(--sunk);color:var(--ink)}
 .hint-row{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--muted);padding:0 2px}
 </style>
 </head>
 <body>
 <div class="app">
-  <nav class="nav" aria-label="Rooms">
+  <nav class="nav dk-nav" aria-label="Rooms">
     <div style="display:flex;flex-direction:column;gap:8px">
       <div class="brand">Strix</div>
       <a href="#" class="nav-link accent">
@@ -131,14 +112,14 @@ h1{margin:0;font-size:22px;font-weight:600;line-height:1.3}
     </header>
 
     <div class="scroll">
-      <div class="timeline">
-        <div class="me">
-          <div class="bubble">Can we verify the toolbar alignment bug? I'll attach the screenshots and console log.</div>
+      <div class="timeline dk-timeline">
+        <div class="me dk-me">
+          <div class="bubble dk-bubble">Can we verify the toolbar alignment bug? I'll attach the screenshots and console log.</div>
           <div class="meta">14:18</div>
         </div>
-        <div class="them">
+        <div class="them dk-them">
           <div class="meta"><b style="color:var(--arch)">Master</b><span>Claude Code 3</span><span>14:18</span></div>
-          <div class="bubble">Sure — attach the screenshots and log here. Agents in this room will receive their paths in <span class="mono">.strix/uploads/</span>.</div>
+          <div class="bubble dk-bubble">Sure — attach the screenshots and log here. Agents in this room will receive their paths in <span class="mono">.strix/uploads/</span>.</div>
         </div>
       </div>
     </div>
@@ -217,7 +198,7 @@ h1{margin:0;font-size:22px;font-weight:600;line-height:1.3}
           <button type="button" class="btn icon-btn attach-btn" aria-label="Attach files" title="Attach files">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
           </button>
-          <textarea class="field" rows="1" placeholder="Message Master, or @role to reach another agent">Here are the screenshots and console trace @Coder</textarea>
+          <textarea class="field dk-field" rows="1" placeholder="Message Master, or @role to reach another agent">Here are the screenshots and console trace @Coder</textarea>
           <button type="submit" class="pri" style="height:44px">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-8-6 16-2-7z"/></svg>
             Send
