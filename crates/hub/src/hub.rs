@@ -1317,6 +1317,7 @@ impl Hub {
             .and_then(|turn| turn.read_through)
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn preview_isolated_briefing(&self, key: &str) -> Result<RoomBriefing> {
         let conn = self.conn();
         let m = find_member(&conn, key)?.ok_or_else(|| anyhow!("Invalid member_key"))?;
@@ -1333,6 +1334,7 @@ impl Hub {
         Ok(preview)
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn isolated_read_boundary(&self, member_id: i64) -> Option<i64> {
         self.active_turns
             .lock()
@@ -1341,6 +1343,7 @@ impl Hub {
             .map(|turn| turn.inbox_mark.min(turn.read_through.unwrap_or(i64::MAX)))
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn acknowledge_isolated_briefing(
         &self,
         member_id: i64,
