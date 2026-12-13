@@ -393,18 +393,29 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
     let paths: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
-    find_installed_cli(dirs::data_local_dir(), paths)
+    let releases = dirs::home_dir().map(|h| h.join(".codex/packages/standalone/releases"));
+    find_installed_cli(dirs::data_local_dir(), releases, paths)
 }
 
-fn find_installed_cli(local_data: Option<PathBuf>, mut paths: Vec<PathBuf>) -> Option<PathBuf> {
-    if let Some(root) = local_data {
-        let desktop = root.join("Programs/OpenAI/Codex/bin");
-        if cfg!(windows) {
-            // An older npm shim can precede Codex Desktop on PATH.
-            paths.insert(0, desktop);
-        } else {
-            paths.push(desktop);
-        }
+/// Order: Codex Desktop bin, then the newest standalone release, then npm / PATH / `~/.local/bin`.
+/// The desktop bin is a junction chain that may not resolve from a `is_file` check, so the
+/// newest release is the fallback. Without it, an older npm shim (e.g. 0.175) would be used.
+fn find_installed_cli(
+    local_data: Option<PathBuf>,
+    releases: Option<PathBuf>,
+    mut paths: Vec<PathBuf>,
+) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["codex.exe", "codex.cmd"]
+    } else {
+        &["codex"]
+    };
+    let desktop = local_data.map(|root| root.join("Programs/OpenAI/Codex/bin"));
+    if let Some(p) = desktop.as_ref().and_then(|d| first_file(d, names)) {
+        return Some(p);
+    }
+    if let Some(p) = releases.as_deref().and_then(newest_release_cli) {
+        return Some(p);
     }
     if let Some(p) = dirs::data_dir() {
         paths.push(p.join("npm"));
@@ -412,15 +423,36 @@ fn find_installed_cli(local_data: Option<PathBuf>, mut paths: Vec<PathBuf>) -> O
     if let Some(p) = dirs::home_dir() {
         paths.push(p.join(".local/bin"));
     }
-    let names: &[&str] = if cfg!(windows) {
-        &["codex.exe", "codex.cmd"]
-    } else {
-        &["codex"]
-    };
-    paths
+    paths.iter().find_map(|p| first_file(p, names))
+}
+
+fn first_file(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    names
         .iter()
-        .flat_map(|p| names.iter().map(move |n| p.join(n)))
+        .map(|n| dir.join(n))
         .find(|p| p.is_file())
+}
+
+/// Release folders are named `<version>-<target>` (e.g. `0.177.3-x86_64-pc-windows-msvc`).
+/// Pick the highest version that has a binary under `bin/`.
+fn newest_release_cli(releases: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+    let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    for entry in std::fs::read_dir(releases).ok()?.flatten() {
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = dir_name
+            .split('-')
+            .next()
+            .and_then(|v| v.split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<_>>>())
+        else {
+            continue;
+        };
+        let exe = entry.path().join("bin").join(name);
+        if exe.is_file() && best.as_ref().is_none_or(|(v, _)| version > *v) {
+            best = Some((version, exe));
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 pub(crate) async fn auth(program: &Path) -> Option<AuthStatus> {
@@ -483,10 +515,20 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     if let Some(session) = &job.session {
         cmd.args(["resume", session]);
     }
-    cmd.args(["--json", "--skip-git-repo-check"])
-        .args(["-c", "approval_policy=\"never\""]);
+    cmd.args(["--json", "--skip-git-repo-check"]);
     if job.permission_mode == Some(RoomPermissionMode::Auto) && job.can_write {
-        cmd.args(["-c", "sandbox_workspace_write.network_access=true"]);
+        // Auto: out-of-sandbox requests (git writes to .git, gh credentials) go to Codex's
+        // automatic reviewer instead of being rejected outright with `never`.
+        cmd.args([
+            "-c",
+            "approval_policy=\"on-request\"",
+            "-c",
+            "approvals_reviewer=\"auto_review\"",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+        ]);
+    } else {
+        cmd.args(["-c", "approval_policy=\"never\""]);
     }
     if job.permission_mode.is_none() {
         cmd.args([
@@ -723,18 +765,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let desktop = dir.path().join("Programs/OpenAI/Codex/bin/codex.exe");
         let npm = dir.path().join("npm/codex.cmd");
+        let releases = dir.path().join(".codex/packages/standalone/releases");
         let resolve = || {
             super::find_installed_cli(
                 Some(dir.path().to_owned()),
+                Some(releases.clone()),
                 vec![npm.parent().unwrap().to_owned()],
             )
         };
         std::fs::create_dir_all(npm.parent().unwrap()).unwrap();
         std::fs::write(&npm, b"").unwrap();
         assert_eq!(resolve().as_ref(), Some(&npm));
+        let standalone = releases.join("0.177.3-x86_64-pc-windows-msvc/bin/codex.exe");
+        std::fs::create_dir_all(standalone.parent().unwrap()).unwrap();
+        std::fs::write(&standalone, b"").unwrap();
+        assert_eq!(resolve().as_ref(), Some(&standalone));
         std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
         std::fs::write(&desktop, b"").unwrap();
         assert_eq!(resolve(), Some(desktop));
+    }
+
+    #[test]
+    fn standalone_release_picks_the_highest_version_with_a_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let releases = dir.path().join("releases");
+        let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+        for version in ["0.9.0-x", "0.177.1-x", "0.177.3-x", "0.175.0-x"] {
+            let bin = releases.join(version).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join(name), b"").unwrap();
+        }
+        // A folder without a binary and a non-version name are skipped.
+        std::fs::create_dir_all(releases.join("0.999.0-x/bin")).unwrap();
+        std::fs::create_dir_all(releases.join("junk-x/bin")).unwrap();
+        std::fs::write(releases.join("junk-x/bin").join(name), b"").unwrap();
+        // Numeric comparison: 0.9.0 < 0.177.x; 0.999.0 has no binary, so 0.177.3 wins.
+        assert_eq!(
+            super::newest_release_cli(&releases),
+            Some(releases.join("0.177.3-x/bin").join(name))
+        );
+        assert_eq!(super::newest_release_cli(&dir.path().join("missing")), None);
     }
 
     #[test]
@@ -928,6 +998,38 @@ mod tests {
                 "thread-123",
             ]
         );
+    }
+
+    #[test]
+    fn writable_auto_turns_route_escalations_to_auto_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_hub, mut job, eng) = fixture(dir.path());
+        let args_for = |job: &AgentJob| -> Vec<String> {
+            build_command(job, &eng)
+                .unwrap()
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        job.permission_mode = Some(RoomPermissionMode::Auto);
+        job.can_write = true;
+        let args = args_for(&job);
+        assert!(args.contains(&"approval_policy=\"on-request\"".into()));
+        assert!(args.contains(&"approvals_reviewer=\"auto_review\"".into()));
+        assert!(!args.contains(&"approval_policy=\"never\"".into()));
+        for (mode, can_write) in [
+            (Some(RoomPermissionMode::Auto), false),
+            (Some(RoomPermissionMode::Plan), true),
+            (Some(RoomPermissionMode::Manual), true),
+            (None, true),
+        ] {
+            job.permission_mode = mode;
+            job.can_write = can_write;
+            let args = args_for(&job);
+            assert!(args.contains(&"approval_policy=\"never\"".into()));
+            assert!(!args.iter().any(|a| a.starts_with("approvals_reviewer=")));
+        }
     }
 
     #[test]
