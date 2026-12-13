@@ -304,8 +304,18 @@ impl Hub {
             params![id,member], |row| row.get(0))?)
     }
 
+    /// Inside a turn the task is already `running`; waiting on someone ends the grant.
     pub(crate) fn active_task_writer(&self, conn: &Connection, member: i64) -> Result<bool> {
-        Self::task_writer(conn, member, self.exec_task(member))
+        let Some(id) = self.exec_task(member) else {
+            return Ok(false);
+        };
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks t JOIN labels l ON l.id=t.label_id
+             WHERE t.id=?1 AND t.member_id=?2 AND l.writes_code=1
+               AND t.status='running' AND t.waiting_on IS NULL)",
+            params![id, member],
+            |row| row.get(0),
+        )?)
     }
 
     fn label_writer(&self, conn: &Connection, member: i64) -> Result<bool> {

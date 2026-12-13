@@ -293,7 +293,6 @@ CREATE TABLE room_prs (
 
 -- Agent command or tool permission requests awaiting user approval
 CREATE TABLE permission_requests (
-  task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
   id          INTEGER PRIMARY KEY,
   room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
   member_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
@@ -308,7 +307,8 @@ CREATE TABLE permission_requests (
   delivery TEXT CHECK (delivery IN ('sending','failed','unconfirmed','delivered')),
   decided_note TEXT,
   created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
-  decided_at  INTEGER
+  decided_at  INTEGER,
+  task_id     INTEGER REFERENCES tasks(id) ON DELETE SET NULL  -- Task whose execution turn raised the request
 );
 CREATE INDEX idx_permreq_room ON permission_requests(room_id, status);
 
