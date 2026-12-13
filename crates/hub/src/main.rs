@@ -31,7 +31,7 @@ const HELP: &str = "strix: a local meeting room for agents
   strix files <code>                  List files shared in the room
   strix canvas <code>                 List pages and artboards in .strix/canvas/
 
-Environment: STRIX_HOME (data directory), STRIX_PORT (default 7777).";
+Environment: STRIX_HOME (data directory), STRIX_PORT (default 7777), STRIX_ISOLATED (skip shared Antigravity config).";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
