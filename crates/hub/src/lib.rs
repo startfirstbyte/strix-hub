@@ -112,7 +112,10 @@ fn start_background(
     remove_old_mcp_configs(data_dir);
     let claude_mcp = data_dir.join("claude-mcp.json");
     runner::write_mcp_config(&claude_mcp, port, token)?;
-    if agents::find_agy().is_some()
+    // An isolated instance (STRIX_ISOLATED set, e.g. a dev Hub on another port) must not rewrite
+    // the shared Antigravity MCP config, or it would disconnect the main Hub.
+    if std::env::var_os("STRIX_ISOLATED").is_none()
+        && agents::find_agy().is_some()
         && let Some(home) = dirs::home_dir()
         && let Err(e) = agents::ensure_agy_config(&home, port, token)
     {
