@@ -5,61 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="strix:size" content="1120x720">
   <title>Strix · Room mode</title>
+  <meta name="strix:kit" content="kit.css">
+  <script>
+    const theme = matchMedia('(prefers-color-scheme: dark)');
+    function syncTheme() {
+      document.documentElement.dataset.theme = theme.matches ? 'night' : 'mist';
+    }
+    syncTheme();
+    theme.addEventListener('change', syncTheme);
+  </script>
   <style>
-    :root {
-      color-scheme: light;
-      --ground: #e6ebe8;
-      --surface: #eef2ef;
-      --sunk: #dfe5e1;
-      --line: #c9d2cd;
-      --ink: #1f2b28;
-      --ink-2: #46534f;
-      --muted: #5a6763;
-      --accent: #2e6a63;
-      --on-accent: #f1f5f2;
-      --accent-soft: #d3e2dd;
-      --warn: #7a5418;
-      --warn-bg: #ece5d2;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        color-scheme: dark;
-        --ground: #1f2624;
-        --surface: #252d2a;
-        --sunk: #2c3532;
-        --line: #3a4541;
-        --ink: #dde6e1;
-        --ink-2: #c2cdc8;
-        --muted: #9faca7;
-        --accent: #8cc7bc;
-        --on-accent: #1f2624;
-        --accent-soft: #2f4440;
-        --warn: #e2be7e;
-        --warn-bg: #363224;
-      }
-    }
-    * { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    body {
-      margin: 0;
-      background: var(--surface);
-      color: var(--ink);
-      font: 15px/1.5 "Be Vietnam Pro", system-ui, sans-serif;
-    }
-    button, textarea { color: inherit; font: inherit; }
+    body { font-size: 15px; line-height: 1.5; }
     button { cursor: pointer; }
-    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     svg { display: block; width: 18px; height: 18px; flex: none; }
-    h1, p { margin: 0; }
-    .sr {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
     .app { display: grid; grid-template-columns: 224px minmax(0, 1fr); height: 100dvh; }
     .sidebar { background: var(--ground); border-right: 1px solid var(--line); padding: 19px 12px; }
     .brand { display: flex; align-items: center; gap: 9px; padding: 0 10px; font-size: 20px; font-weight: 650; }
@@ -77,11 +36,11 @@
     .room-item {
       padding: 9px 10px;
       border: 1px solid var(--line);
-      border-radius: 8px;
+      border-radius: var(--r);
       background: var(--surface);
       font-weight: 600;
     }
-    .room-code { display: block; color: var(--muted); font: 12px/1.5 ui-monospace, monospace; }
+    .room-code { display: block; color: var(--muted); font: 12px/1.5 var(--font-mono); }
     main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
     .header {
       display: flex;
@@ -93,31 +52,31 @@
       border-bottom: 1px solid var(--line);
     }
     h1 { font-size: 20px; line-height: 1.3; font-weight: 650; }
-    .project { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font: 13px/1.5 ui-monospace, monospace; }
+    .project { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font: 13px/1.5 var(--font-mono); }
     .project svg { width: 16px; height: 16px; }
     .scroll { flex: 1; min-height: 0; overflow: auto; }
-    .timeline, .composer { width: 100%; max-width: 980px; margin-inline: auto; padding-inline: 30px; }
-    .timeline { display: flex; flex-direction: column; justify-content: flex-end; gap: 18px; min-height: 100%; padding-block: 24px 18px; }
+    .am-timeline, .composer { width: 100%; max-width: 980px; margin-inline: auto; padding-inline: 30px; }
+    .am-timeline { justify-content: flex-end; gap: 18px; min-height: 100%; padding-block: 24px 18px; }
     .message { display: grid; justify-items: start; gap: 4px; max-width: 85%; }
     .message.mine { align-self: end; justify-items: end; }
-    .bubble { background: var(--ground); border-radius: 14px 14px 14px 4px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .mine .bubble { background: var(--accent-soft); border-radius: 14px 14px 4px 14px; }
-    .meta { color: var(--muted); font-size: 13px; }
-    .meta strong { color: var(--accent); font-weight: 650; margin-right: 6px; }
+    .am-bubble { background: var(--ground); border-radius: var(--r-lg) var(--r-lg) var(--r-lg) 4px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .mine .am-bubble { background: var(--accent-soft); border-radius: var(--r-lg) var(--r-lg) 4px var(--r-lg); }
+    .am-meta { display: block; }
+    .am-meta strong { color: var(--accent); font-weight: 650; margin-right: 6px; }
     .composer { position: relative; padding-block: 8px 20px; }
     .input-row, .composer-footer { display: flex; align-items: center; gap: 8px; }
     .input-row { align-items: flex-end; }
-    .field {
+    .am-field {
       flex: 1;
       min-width: 0;
       min-height: 48px;
       resize: none;
       border: 1px solid var(--line);
-      border-radius: 8px;
+      border-radius: var(--r);
       padding: 12px 13px;
       background: var(--sunk);
     }
-    .field::placeholder { color: var(--muted); }
+    .am-field::placeholder { color: var(--muted); }
     .icon-button {
       display: grid;
       place-items: center;
@@ -125,7 +84,7 @@
       height: 44px;
       flex: none;
       border: 1px solid var(--line);
-      border-radius: 8px;
+      border-radius: var(--r);
       background: transparent;
       color: var(--ink-2);
     }
@@ -139,7 +98,7 @@
       min-height: 36px;
       padding: 3px 8px;
       border: 1px solid var(--line);
-      border-radius: 8px;
+      border-radius: var(--r);
       background: var(--ground);
       color: var(--ink);
       font-size: 13px;
@@ -157,7 +116,7 @@
       border-radius: 4px;
       background: var(--surface);
       color: var(--muted);
-      font: 11px/1.5 ui-monospace, monospace;
+      font: 11px/1.5 var(--font-mono);
     }
     .helper, .routing { color: var(--muted); font-size: 13px; }
     .routing { margin-left: auto; }
@@ -169,7 +128,7 @@
       margin-bottom: 6px;
       padding: 4px;
       border: 1px solid var(--line);
-      border-radius: 8px;
+      border-radius: var(--r);
       background: var(--ground);
     }
     .suggestions button {
@@ -185,7 +144,7 @@
     @media (max-width: 760px) {
       .app { grid-template-columns: minmax(0, 1fr); }
       .sidebar, .routing { display: none; }
-      .timeline, .composer, .header { padding-inline: 16px; }
+      .am-timeline, .composer, .header { padding-inline: 16px; }
     }
     @media (max-width: 380px) {
       .project { display: none; }
@@ -211,14 +170,14 @@
         </span>
       </header>
       <div class="scroll">
-        <section class="timeline" id="timeline" aria-label="Room messages">
+        <section class="timeline am-timeline" id="timeline" aria-label="Room messages">
           <article class="message mine">
-            <p class="bubble">Update the composer so the active room mode is easy to see.</p>
-            <span class="meta">09:41</span>
+            <p class="bubble am-bubble">Update the composer so the active room mode is easy to see.</p>
+            <span class="meta am-meta">09:41</span>
           </article>
           <article class="message">
-            <div class="meta"><strong>Codex</strong> Master · 09:42</div>
-            <p class="bubble">The next pass can cover the compact chat pane.</p>
+            <div class="meta am-meta"><strong>Codex</strong> Master · 09:42</div>
+            <p class="bubble am-bubble">The next pass can cover the compact chat pane.</p>
           </article>
         </section>
       </div>
@@ -236,7 +195,7 @@
               </svg>
             </button>
             <label class="sr" for="message">Message</label>
-            <textarea class="field" id="message" rows="1" placeholder="Message Codex or use @ to mention a provider"
+            <textarea class="field am-field" id="message" rows="1" placeholder="Message Codex or use @ to mention a provider"
               aria-describedby="shortcut-help" aria-controls="suggestions"></textarea>
             <button class="icon-button send" id="send" type="submit" aria-label="Send" disabled>
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -368,7 +327,7 @@
       const row = document.createElement('article');
       row.className = 'message mine';
       const bubble = document.createElement('p');
-      bubble.className = 'bubble';
+      bubble.className = 'bubble am-bubble';
       bubble.textContent = [message.value.trim(), attachmentList.textContent].filter(Boolean).join('\n');
       row.append(bubble);
       timeline.append(row);
