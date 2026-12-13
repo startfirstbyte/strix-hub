@@ -37,6 +37,12 @@ pub fn canvas_dir_name(folder: &Path) -> &'static str {
         CANVAS_DIR
     }
 }
+/// Shared component kit folder inside the canvas directory (#64).
+pub const KIT_DIR: &str = "_kit";
+/// Maximum size of a kit stylesheet injected into an artboard.
+pub const MAX_KIT_BYTES: u64 = 1024 * 1024;
+/// Meta name an artboard uses to declare its kit stylesheet.
+const KIT_META: &str = "strix:kit";
 /// Roles receive comments on canvas when the user does not select roles.
 pub const DEFAULT_CANVAS_ROLE: &str = "Designer";
 
@@ -73,17 +79,37 @@ const MAX_BOARD_PX: u32 = 8000;
 /// Read `<meta name="strix:size" content="WIDTHxHEIGHT">` at the start of the HTML file. The `name` and `content` attributes
 /// It's in any order. Leave the HTML comment.
 pub fn board_size(head: &[u8]) -> Option<(u32, u32)> {
+    find_meta(head, "strix:size", size_from_tag)
+}
+
+/// Read `<meta name="strix:kit" content="kit.css">` at the start of the HTML file, with the same
+/// scanning rules as [`board_size`]. Returns the raw `content` value; [`load_kit`] validates it.
+pub fn board_kit(head: &[u8]) -> Option<String> {
+    find_meta(head, KIT_META, |tag| {
+        let value = content_value(tag)?;
+        let value = match value.chars().next()? {
+            q @ ('"' | '\'') => value[1..].split(q).next()?,
+            _ => value
+                .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .next()?,
+        };
+        (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
+/// The first tag mentioning `name` (outside HTML comments) that `parse` accepts.
+fn find_meta<T>(head: &[u8], name: &str, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
     let text = strip_html_comments(&String::from_utf8_lossy(head));
     let mut from = 0;
-    while let Some(i) = text[from..].find("strix:size") {
+    while let Some(i) = text[from..].find(name) {
         let at = from + i;
-        from = at + "strix:size".len();
-        // The card contains this location: from the nearest `<` in front to the nearest `>` in the back.
+        from = at + name.len();
+        // The tag containing this location: from the nearest `<` before to the nearest `>` after.
         let (Some(start), Some(len)) = (text[..at].rfind('<'), text[at..].find('>')) else {
             continue;
         };
-        if let Some(size) = size_from_tag(&text[start..at + len]) {
-            return Some(size);
+        if let Some(found) = parse(&text[start..at + len]) {
+            return Some(found);
         }
     }
     None
@@ -103,8 +129,22 @@ fn strip_html_comments(s: &str) -> String {
     out
 }
 
-/// The `content` attribute value (real name, not matching `data-content`), does not distinguish from ordinary flowers.
+/// Parse `WIDTHxHEIGHT` from the tag's `content` attribute, within the allowed board size.
 fn size_from_tag(tag: &str) -> Option<(u32, u32)> {
+    let value = content_value(tag)?.trim_start_matches(['"', '\'']);
+    let (w, h) = value.split_once(['x', 'X', '×'])?;
+    let num = |s: &str| {
+        let digits: String = s.trim().chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    };
+    let (w, h) = (num(w)?, num(h)?);
+    let ok = |n: u32| (MIN_BOARD_PX..=MAX_BOARD_PX).contains(&n);
+    (ok(w) && ok(h)).then_some((w, h))
+}
+
+/// The text after `content=` in a tag, starting at the value (opening quote included).
+/// Matches the real `content` attribute only, not `data-content`, ignoring case.
+fn content_value(tag: &str) -> Option<&str> {
     let lower = tag.to_ascii_lowercase();
     let mut from = 0;
     let after = loop {
@@ -118,16 +158,7 @@ fn size_from_tag(tag: &str) -> Option<(u32, u32)> {
             break &tag[from..];
         }
     };
-    let value = after.trim_start().strip_prefix('=')?.trim_start();
-    let value = value.trim_start_matches(['"', '\'']);
-    let (w, h) = value.split_once(['x', 'X', '×'])?;
-    let num = |s: &str| {
-        let digits: String = s.trim().chars().take_while(char::is_ascii_digit).collect();
-        digits.parse::<u32>().ok()
-    };
-    let (w, h) = (num(w)?, num(h)?);
-    let ok = |n: u32| (MIN_BOARD_PX..=MAX_BOARD_PX).contains(&n);
-    (ok(w) && ok(h)).then_some((w, h))
+    Some(after.trim_start().strip_prefix('=')?.trim_start())
 }
 
 fn read_head(path: &Path) -> Vec<u8> {
@@ -212,6 +243,27 @@ pub fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
     pages
 }
 
+/// Kit stylesheets in `<canvas>/_kit/` as (name, bytes, modified secs), sorted by name.
+/// The watcher hashes them so a kit edit refreshes every artboard that uses it.
+pub fn kit_styles(folder: &Path) -> Vec<(String, u64, i64)> {
+    let dir = folder.join(canvas_dir_name(folder)).join(KIT_DIR);
+    let mut styles: Vec<(String, u64, i64)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if !safe_segment(&name) || !name.to_ascii_lowercase().ends_with(".css") {
+                return None;
+            }
+            let meta = f.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            Some((name, meta.len(), modified_secs(&meta)))
+        })
+        .collect();
+    styles.sort();
+    styles
+}
+
 /// Read an artboard, deny strangers and file too big.
 pub fn read_canvas(folder: &Path, page: &str, file: &str) -> Result<Vec<u8>> {
     if !safe_segment(page) || !safe_segment(file) || !file.to_ascii_lowercase().ends_with(".html") {
@@ -224,7 +276,116 @@ pub fn read_canvas(folder: &Path, page: &str, file: &str) -> Result<Vec<u8>> {
     if meta.len() > MAX_CANVAS_BYTES {
         bail!("Artboard exceeds {} MB", MAX_CANVAS_BYTES / 1024 / 1024);
     }
-    Ok(std::fs::read(path)?)
+    let html = std::fs::read(path)?;
+    Ok(with_kit(&folder.join(dir), html))
+}
+
+/// Why a declared kit was not injected. Messages are fixed text so they are safe in CSS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KitError {
+    InvalidName,
+    Missing,
+    OutsideCanvas,
+    TooLarge,
+    ClosesStyle,
+    NotUtf8,
+}
+
+impl KitError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::InvalidName => "the strix:kit value must be a .css file name in _kit/",
+            Self::Missing => "the kit file in _kit/ does not exist",
+            Self::OutsideCanvas => "the kit file resolves outside the canvas folder",
+            Self::TooLarge => "the kit file exceeds 1 MB",
+            Self::ClosesStyle => "the kit file contains </style",
+            Self::NotUtf8 => "the kit file is not UTF-8 text",
+        }
+    }
+}
+
+/// Read and validate the kit stylesheet `name` from `<canvas>/_kit/`.
+pub fn load_kit(canvas: &Path, name: &str) -> Result<String, KitError> {
+    if !safe_segment(name) || !name.to_ascii_lowercase().ends_with(".css") {
+        return Err(KitError::InvalidName);
+    }
+    let path = canvas.join(KIT_DIR).join(name);
+    let resolved = path.canonicalize().map_err(|_| KitError::Missing)?;
+    let root = canvas.canonicalize().map_err(|_| KitError::Missing)?;
+    if !resolved.starts_with(&root) {
+        return Err(KitError::OutsideCanvas);
+    }
+    let meta = std::fs::metadata(&resolved).map_err(|_| KitError::Missing)?;
+    if !meta.is_file() {
+        return Err(KitError::Missing);
+    }
+    if meta.len() > MAX_KIT_BYTES {
+        return Err(KitError::TooLarge);
+    }
+    let bytes = std::fs::read(&resolved).map_err(|_| KitError::Missing)?;
+    let css = String::from_utf8(bytes).map_err(|_| KitError::NotUtf8)?;
+    if css.to_ascii_lowercase().contains("</style") {
+        return Err(KitError::ClosesStyle);
+    }
+    Ok(css)
+}
+
+/// Inject the kit declared by `strix:kit` into the artboard. Without the meta the bytes are unchanged.
+/// A kit that cannot be used yields a visible warning strip instead (CSS only, so the head stays valid).
+fn with_kit(canvas: &Path, html: Vec<u8>) -> Vec<u8> {
+    let Some(name) = board_kit(&html[..html.len().min(SIZE_SCAN_BYTES)]) else {
+        return html;
+    };
+    let block = match load_kit(canvas, &name) {
+        Ok(css) => format!("<style data-strix-kit>\n{css}\n</style>"),
+        Err(e) => format!(
+            "<style data-strix-kit-warning>body::before{{content:\"Strix: kit not applied: {}\";\
+             display:block;position:sticky;top:0;z-index:2147483647;padding:6px 12px;\
+             background:#fef3c7;color:#78350f;border-bottom:1px solid #f59e0b;\
+             font:12px/1.4 system-ui,sans-serif}}</style>",
+            e.message()
+        ),
+    };
+    let at = head_insert_at(&html);
+    let mut out = Vec::with_capacity(html.len() + block.len());
+    out.extend_from_slice(&html[..at]);
+    out.extend_from_slice(block.as_bytes());
+    out.extend_from_slice(&html[at..]);
+    out
+}
+
+/// Byte offset just after the opening `<head>` tag. Without one, after `<html>`, then after
+/// `<!DOCTYPE>` (inserting before it would switch the page to quirks mode), else 0.
+fn head_insert_at(html: &[u8]) -> usize {
+    ["<head", "<html", "<!doctype"]
+        .iter()
+        .find_map(|tag| tag_end(html, tag))
+        .unwrap_or(0)
+}
+
+/// End offset of the first opening tag `tag` outside HTML comments, matched case-insensitively.
+/// `<head` does not match `<header`.
+fn tag_end(html: &[u8], tag: &str) -> Option<usize> {
+    let tag = tag.as_bytes();
+    let mut i = 0;
+    while i + tag.len() <= html.len() {
+        if html[i..].starts_with(b"<!--") {
+            let close = html[i + 4..].windows(3).position(|w| w == b"-->")?;
+            i += 4 + close + 3;
+            continue;
+        }
+        if html[i..i + tag.len()].eq_ignore_ascii_case(tag) {
+            let next = html.get(i + tag.len()).copied();
+            if matches!(next, Some(b'>' | b'/') | None)
+                || next.is_some_and(|c| c.is_ascii_whitespace())
+            {
+                let close = html[i..].iter().position(|&c| c == b'>')?;
+                return Some(i + close + 1);
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 fn sha256_bytes(bytes: &[u8]) -> String {
@@ -903,6 +1064,157 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".strix/canvas/new")).unwrap();
         assert_eq!(canvas_dir_name(dir.path()), CANVAS_DIR);
         assert_eq!(canvas_pages(dir.path())[0].0, "new");
+    }
+
+    #[test]
+    fn reads_board_kit_meta() {
+        assert_eq!(
+            board_kit(br#"<head><meta name="strix:kit" content="kit.css"></head>"#).as_deref(),
+            Some("kit.css")
+        );
+        assert_eq!(
+            board_kit(b"<meta content='app kit.css' name='strix:kit'>").as_deref(),
+            Some("app kit.css")
+        );
+        assert_eq!(
+            board_kit(b"<meta name=strix:kit content=kit.css>").as_deref(),
+            Some("kit.css")
+        );
+        let commented = b"<!-- <meta name=\"strix:kit\" content=\"old.css\"> --><meta name=\"strix:kit\" content=\"kit.css\">";
+        assert_eq!(board_kit(commented).as_deref(), Some("kit.css"));
+        assert_eq!(
+            board_kit(b"<meta data-content=\"kit.css\" name=\"strix:kit\">"),
+            None
+        );
+        assert_eq!(board_kit(b"<meta name=\"strix:kit\" content=\"\">"), None);
+        assert_eq!(board_kit(b"<html></html>"), None);
+    }
+
+    /// A project with `_kit/kit.css` and one artboard per case, returning the project folder.
+    fn kit_project(kit: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path().join(CANVAS_DIR);
+        std::fs::create_dir_all(c.join(KIT_DIR)).unwrap();
+        std::fs::create_dir_all(c.join("home")).unwrap();
+        std::fs::write(c.join(KIT_DIR).join("kit.css"), kit).unwrap();
+        dir
+    }
+
+    fn serve(dir: &tempfile::TempDir, html: &str) -> String {
+        std::fs::write(dir.path().join(CANVAS_DIR).join("home/A.html"), html).unwrap();
+        String::from_utf8(read_canvas(dir.path(), "home", "A.html").unwrap()).unwrap()
+    }
+
+    const KIT: &str = ".btn{color:var(--ink)}";
+
+    #[test]
+    fn injects_kit_at_start_of_head() {
+        let dir = kit_project(KIT);
+        let out = serve(
+            &dir,
+            "<!DOCTYPE html><html><HEAD lang=\"vi\"><meta name=\"strix:kit\" content=\"kit.css\"><style>.x{}</style></HEAD><body><header>h</header></body></html>",
+        );
+        assert_eq!(
+            out,
+            "<!DOCTYPE html><html><HEAD lang=\"vi\"><style data-strix-kit>\n.btn{color:var(--ink)}\n</style><meta name=\"strix:kit\" content=\"kit.css\"><style>.x{}</style></HEAD><body><header>h</header></body></html>"
+        );
+        // The kit comes before the artboard's own CSS so the artboard can override it.
+        assert!(out.find("data-strix-kit").unwrap() < out.find(".x{}").unwrap());
+    }
+
+    #[test]
+    fn injects_kit_without_head() {
+        let dir = kit_project(KIT);
+        // `<header>` is not `<head>`; without `<head>` or `<html>` the kit goes after the doctype.
+        let out = serve(
+            &dir,
+            "<!doctype html><meta name=\"strix:kit\" content=\"kit.css\"><header>h</header>",
+        );
+        assert!(
+            out.starts_with("<!doctype html><style data-strix-kit>"),
+            "{out}"
+        );
+        let out = serve(
+            &dir,
+            "<meta name=\"strix:kit\" content=\"kit.css\"><p>x</p>",
+        );
+        assert!(out.starts_with("<style data-strix-kit>"), "{out}");
+        // A `<head>` inside a comment is skipped.
+        let out = serve(
+            &dir,
+            "<html><!-- <head> --><meta name=\"strix:kit\" content=\"kit.css\">",
+        );
+        assert!(out.starts_with("<html><style data-strix-kit>"), "{out}");
+    }
+
+    #[test]
+    fn leaves_artboards_without_kit_unchanged() {
+        let dir = kit_project(KIT);
+        let html = "<html><head><style>.x{}</style></head><body>x</body></html>";
+        assert_eq!(serve(&dir, html), html);
+    }
+
+    #[test]
+    fn rejects_unsafe_kits_with_a_warning() {
+        let dir = kit_project(KIT);
+        std::fs::write(dir.path().join(CANVAS_DIR).join("secret.css"), ".s{}").unwrap();
+        let canvas = dir.path().join(CANVAS_DIR);
+        for (value, err) in [
+            ("../secret.css", KitError::InvalidName),
+            ("/etc/kit.css", KitError::InvalidName),
+            ("C:kit.css", KitError::InvalidName),
+            (".kit.css", KitError::InvalidName),
+            ("kit.html", KitError::InvalidName),
+            ("other.css", KitError::Missing),
+        ] {
+            assert_eq!(load_kit(&canvas, value), Err(err), "{value}");
+            let out = serve(
+                &dir,
+                &format!("<head><meta name=\"strix:kit\" content=\"{value}\"></head>"),
+            );
+            assert!(!out.contains("data-strix-kit>"), "{value}: {out}");
+            assert!(out.contains("data-strix-kit-warning"), "{value}: {out}");
+            assert!(out.contains(err.message()), "{value}: {out}");
+        }
+    }
+
+    #[test]
+    fn rejects_kit_that_closes_style_or_is_too_large() {
+        let dir = kit_project(".a{}</STYLE><script>alert(1)</script>");
+        let canvas = dir.path().join(CANVAS_DIR);
+        assert_eq!(load_kit(&canvas, "kit.css"), Err(KitError::ClosesStyle));
+        let out = serve(
+            &dir,
+            "<head><meta name=\"strix:kit\" content=\"kit.css\"></head>",
+        );
+        assert!(!out.contains("<script>"), "{out}");
+
+        let big = "a".repeat(MAX_KIT_BYTES as usize + 1);
+        std::fs::write(canvas.join(KIT_DIR).join("kit.css"), big).unwrap();
+        assert_eq!(load_kit(&canvas, "kit.css"), Err(KitError::TooLarge));
+        std::fs::write(canvas.join(KIT_DIR).join("kit.css"), [0xff, 0xfe]).unwrap();
+        assert_eq!(load_kit(&canvas, "kit.css"), Err(KitError::NotUtf8));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_kit_symlink_outside_canvas() {
+        let dir = kit_project(KIT);
+        let outside = dir.path().join("outside.css");
+        std::fs::write(&outside, ".o{}").unwrap();
+        let canvas = dir.path().join(CANVAS_DIR);
+        std::os::unix::fs::symlink(&outside, canvas.join(KIT_DIR).join("link.css")).unwrap();
+        assert_eq!(load_kit(&canvas, "link.css"), Err(KitError::OutsideCanvas));
+    }
+
+    #[test]
+    fn lists_kit_styles() {
+        let dir = kit_project(KIT);
+        let kit = dir.path().join(CANVAS_DIR).join(KIT_DIR);
+        std::fs::write(kit.join("Components.html"), "<p>c</p>").unwrap();
+        std::fs::write(kit.join("dark.CSS"), ".d{}").unwrap();
+        let names: Vec<String> = kit_styles(dir.path()).into_iter().map(|s| s.0).collect();
+        assert_eq!(names, ["dark.CSS", "kit.css"]);
     }
 
     #[test]
