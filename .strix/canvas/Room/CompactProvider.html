@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x960">
+<title>Strix — Room · CompactProvider</title>
+</head>
+<body class="room-preview compact-room">
+<!-- strix-sidebar {"active":"Payment redesign","groups":{"Pinned":["Payment redesign","Fix webhook retry"],"api-server":["Add Apple Pay","Clean up payment logs"],"sample-app":["Security review"],"strix":["Chat sidebar","Update Connections"]},"pending":{"Fix webhook retry":1}} -->
+<header class="app-header"><button class="btn icon-btn-sm nav-toggle" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><rect x="2" y="3.5" width="20" height="17" rx="3"></rect><path d="M7 9v6"></path></svg></button><div class="header-content"></div></header><nav class="nav chat-sidebar" aria-label="Rooms">
+<div class="nav-actions"><button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
+<div class="nav-groups">
+<div class="nav-group"><button class="nav-project" aria-expanded="true">Pinned<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Payment redesign" aria-label="Payment redesign" aria-current="page"><span class="nav-title"><span>Payment redesign</span></span></button><button class="nav-pin" aria-label="Unpin Payment redesign" title="Unpin Payment redesign" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Fix webhook retry" aria-label="Fix webhook retry, 1 waiting for permission"><span class="nav-title"><span>Fix webhook retry</span><span class="badge">1</span></span></button><button class="nav-pin" aria-label="Unpin Fix webhook retry" title="Unpin Fix webhook retry" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">api-server<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Add Apple Pay" aria-label="Add Apple Pay"><span class="nav-title"><span>Add Apple Pay</span></span></button><button class="nav-pin" aria-label="Pin Add Apple Pay" title="Pin Add Apple Pay" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Clean up payment logs" aria-label="Clean up payment logs"><span class="nav-title"><span>Clean up payment logs</span></span></button><button class="nav-pin" aria-label="Pin Clean up payment logs" title="Pin Clean up payment logs" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">sample-app<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Security review" aria-label="Security review"><span class="nav-title"><span>Security review</span></span></button><button class="nav-pin" aria-label="Pin Security review" title="Pin Security review" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">strix<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Chat sidebar" aria-label="Chat sidebar"><span class="nav-title"><span>Chat sidebar</span></span></button><button class="nav-pin" aria-label="Pin Chat sidebar" title="Pin Chat sidebar" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Update Connections" aria-label="Update Connections"><span class="nav-title"><span>Update Connections</span></span></button><button class="nav-pin" aria-label="Pin Update Connections" title="Pin Update Connections" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
+<div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
+<!-- /strix-sidebar -->
+<main>
+<header class="room-head">
+  <div class="room-crumb">
+    <span class="crumb-folder" id="crumb-folder" title="api-server">api-server</span>
+    <span class="crumb-sep" aria-hidden="true">/</span>
+    <h1 class="crumb-title" id="crumb-title" title="Payment redesign">Payment redesign</h1>
+  </div>
+  <div class="header-add" id="header-add"></div>
+  <div id="providers-host" class="header-providers" role="group" aria-label="Providers in this room"></div>
+  <div class="head-actions">
+    <button type="button" class="btn icon-btn-sm" aria-haspopup="dialog" aria-expanded="false" aria-label="Environment and changes: feat/mobile-checkout" title="feat/mobile-checkout">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 5-6 4-12 8"></path></svg>
+    </button>
+    <button type="button" id="canvas-toggle" class="btn icon-btn-sm" aria-pressed="false" aria-label="Open canvas" title="Open canvas">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M14 4v16"></path><path d="M17 8h1M17 11h1"></path></svg>
+    </button>
+  </div>
+</header>
+<section aria-label="Room" class="room">
+  <div class="chat-shell">
+    <div class="scroll">
+      <div class="timeline">
+        <div class="me"><div class="bubble"><div class="msg-body">Let's assign Antigravity to Design and promote Antigravity to Master while keeping Codex on Code.</div></div><div class="meta">10:12 AM</div></div>
+        <div class="them"><div class="meta"><b class="c-codex">Codex</b><span>10:13 AM</span><span class="msg-actions"><button aria-pressed="false" class="mini-act" title="Show raw text">Raw</button><button class="mini-act" title="Copy to clipboard">Copy</button></span></div><div class="bubble reply-card"><div class="status-row"><span class="badge-status st-done">Done</span><div class="lead">Open Providers and select a name to toggle or create labels, transfer Master, expand model &amp; effort, or manage session state without leaving the chat.</div></div></div></div>
+        <div class="them"><div class="meta"><b class="c-agy">Antigravity</b><span>10:14 AM</span><span class="msg-actions"><button aria-pressed="false" class="mini-act" title="Show raw text">Raw</button><button class="mini-act" title="Copy to clipboard">Copy</button></span></div><div class="bubble reply-card"><div class="status-row"><span class="badge-status st-wip">WIP</span><div class="lead">When all 3 providers are active, the dashed + Provider button hides automatically. Removing a provider restores + &lt;Name&gt;.</div></div></div></div>
+      </div>
+    </div>
+    <div class="composer">
+      <div aria-label="Mention a provider" class="suggest-bar" hidden><button class="sug-chip" type="button"><span class="pdot c-codex"></span>@Codex</button><button class="sug-chip" type="button"><span class="pdot c-agy"></span>@Antigravity</button><button class="sug-chip" type="button"><span class="pdot c-claude"></span>@Claude</button></div>
+      <form><input class="sr" multiple tabindex="-1" type="file"><button aria-label="Attach files" class="btn icon-btn" title="Attach files (or paste/drop)" type="button"><svg aria-hidden="true" fill="none" height="18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="18"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg></button><label class="sr" for="msg">Message</label><textarea class="field" id="msg" placeholder="Message Codex (Master), or @Antigravity / @Claude" rows="1"></textarea><div class="permission-mode"><button aria-disabled="false" aria-expanded="false" aria-haspopup="menu" aria-label="Permission mode: Manual" class="btn small permission-mode-trigger" type="button">Manual<span aria-hidden="true">⌄</span></button></div><button aria-label="Send" class="pri icon-btn" disabled style="padding: 0px; display: inline-flex; align-items: center; justify-content: center;"><svg aria-hidden="true" fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="20"><path d="M4 12l16-8-6 16-2-7z"></path></svg></button></form>
+      <div class="composer-hint">Without @, your message goes to Codex (Master).</div>
+    </div>
+  </div>
+  <div class="preview-bar" id="preview-bar"></div>
+</section>
+<div aria-label="Resize chat" aria-orientation="vertical" aria-valuemax="794" aria-valuemin="320" aria-valuenow="420" class="splitter" role="separator" tabindex="0" title="Drag to resize, double-click to reset" hidden></div>
+<section aria-label="Canvas" class="canvas" hidden>
+  <div class="canvas-bar"><div style="position: relative;"><button aria-expanded="false" aria-haspopup="menu" class="btn" style="font-weight: 500;">Room<svg aria-hidden="true" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="14"><path d="m6 9 6 6 6-6"></path></svg></button></div><div aria-label="View" class="seg" role="group"><button aria-pressed="true">All</button><button aria-pressed="false">One</button></div><span class="grow"></span><button aria-label="Expand canvas" aria-pressed="false" class="btn icon-btn" title="Expand canvas"><svg aria-hidden="true" fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="20"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"></path></svg></button><button aria-label="Close canvas" class="btn icon-btn" title="Close canvas"><svg aria-hidden="true" fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="20"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div>
+  <div class="canvas-area"><div class="boards"><div class="board-group"><div class="group-title">Desktop <span>1</span></div><div class="board-grid" style="grid-template-columns: repeat(1, max-content);"><div class="board-item"><div class="board-label" style="width: 360px; font-size: 16px;"><b>CompactProvider</b><span class="muted">1440×960</span><span class="grow"></span></div><div class="board-wrap"><svg aria-label="Provider popover preview" class="checkout board" height="320" role="img" viewBox="0 0 360 320" width="360"><rect fill="var(--surface)" height="320" width="360"></rect><rect fill="var(--ground)" height="36" width="360" x="0" y="0"></rect><rect fill="var(--accent-soft)" height="24" rx="var(--r-pill)" width="120" x="16" y="48"></rect><rect fill="var(--surface)" height="210" rx="var(--r-lg)" stroke="var(--line)" width="260" x="16" y="80"></rect></svg></div></div></div></div></div></div>
+</section>
+</main>
+<script>
+const STATE = {
+  theme: "mist",
+  longTitle: false,
+  split: false,
+  activePop: "antigravity",
+  modelExpanded: false,
+  addingLabel: false,
+  newLabelText: "",
+  allLabels: [
+    { id: 1, name: "Planning", writes_code: false },
+    { id: 2, name: "Code", writes_code: true },
+    { id: 3, name: "Design", writes_code: false },
+    { id: 4, name: "Design review", writes_code: false },
+    { id: 5, name: "Code review", writes_code: false },
+    { id: 6, name: "Testing", writes_code: false }
+  ],
+  providers: [
+    { id: "codex", name: "Codex", dot: "c-codex", active: true, master: true, status: "idle", labels: [1, 2], model: "gpt-5.4", effort: "High", models: ["gpt-5.4", "gpt-5.3-codex", "o4-mini"] },
+    { id: "antigravity", name: "Antigravity", dot: "c-agy", active: true, master: false, status: "working", labels: [3, 4], model: "gemini-4-neon", effort: "High", models: ["gemini-4-neon", "gemini-3-pro"] },
+    { id: "claude", name: "Claude", dot: "c-claude", active: true, master: false, status: "offline", labels: [5, 6], model: "sonnet", effort: "Med", models: ["sonnet", "opus", "haiku"] }
+  ],
+  addForm: { provider: "claude", labels: [5, 6], model: "sonnet", effort: "Med" }
+};
+const EFFORTS = ["Default", "Low", "Med", "High", "XHigh", "Max"];
+const STAR_SVG = (filled) => '<svg width="12" height="12" viewBox="0 0 24 24" fill="' + (filled ? "currentColor" : "none") + '" stroke="currentColor" stroke-width="1.75"><path d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z"/></svg>';
+const PLUS_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>';
+const CHECK_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+const EDIT_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>';
+
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c])); }
+function labelNames(ids) {
+  const names = ids.map(id => STATE.allLabels.find(l => l.id === id)?.name).filter(Boolean);
+  return names.length ? names.join(" · ") : "No labels";
+}
+function statusHtml(st) {
+  if (st === "working") return '<span class="member-state-sm is-on">Working</span>';
+  if (st === "offline") return '<span class="member-state-sm is-err">Offline</span>';
+  return '<span class="member-state-sm">Idle</span>';
+}
+function applyThemeAndTitle() {
+  if (STATE.theme === "night") document.documentElement.dataset.theme = "night";
+  else delete document.documentElement.dataset.theme;
+  const f = STATE.longTitle ? "very-long-project-folder-name" : "api-server";
+  const t = STATE.longTitle ? "Redesign compact workspace header, provider controls, and anchored popovers" : "Payment redesign";
+  const cf = document.getElementById("crumb-folder");
+  const ct = document.getElementById("crumb-title");
+  cf.textContent = f; cf.title = f;
+  ct.textContent = t; ct.title = t;
+}
+function renderProviderPop(p, active) {
+  const sum = esc(p.model) + " · " + esc(p.effort);
+  const showResume = p.status === "offline";
+  return '<div class="prov-pop" id="providers-menu" role="dialog" aria-label="Room providers">' +
+    '<div class="seg-sm provider-switch" role="group" aria-label="Select provider">' +
+    active.map(item => '<button type="button" data-action="select-provider" data-id="' + item.id + '" aria-pressed="' + (p.id === item.id) + '">' +
+      (item.master ? '<span aria-label="Master">★</span> ' : '') + esc(item.name) + '</button>').join("") + '</div>' +
+    '<div class="prov-pop-head">' +
+      '<span class="pdot-sm ' + p.dot + '"></span><span class="prov-pop-title">' + esc(p.name) + '</span>' +
+      '<button type="button" class="master-pill-sm" data-action="make-master" data-id="' + p.id + '" role="radio" aria-checked="' + p.master + '">' + STAR_SVG(p.master) + (p.master ? "Master" : "Make Master") + '</button>' +
+      '<span class="grow"></span>' + statusHtml(p.status) +
+    '</div>' +
+    '<div class="prov-pop-sec"><div class="prov-pop-label"><span>Labels</span></div><div class="prov-pop-labs">' +
+      STATE.allLabels.map(l => {
+        const on = p.labels.includes(l.id);
+        return '<button type="button" class="lab-sm" data-action="toggle-label" data-id="' + p.id + '" data-label="' + l.id + '" aria-pressed="' + on + '">' + (on ? CHECK_SVG : "") + esc(l.name) + (l.writes_code ? EDIT_SVG : "") + '</button>';
+      }).join("") +
+      '<button type="button" class="lab-sm is-add" data-action="open-add-label">' + PLUS_SVG + 'Add</button>' +
+    '</div>' +
+    (STATE.addingLabel ? '<div class="prov-pop-input-row"><input id="new-label-input" class="prov-pop-input" placeholder="New label name…" value="' + esc(STATE.newLabelText) + '"><button type="button" class="pri-sm" data-action="commit-label" data-id="' + p.id + '">Add</button></div>' : "") +
+    '</div>' +
+    '<div class="prov-pop-sec">' +
+      '<button type="button" class="prov-pop-toggle" data-action="toggle-model" aria-expanded="' + STATE.modelExpanded + '"><span>Model &amp; effort</span><span class="muted">' + sum + ' ' + (STATE.modelExpanded ? "⌃" : "⌄") + '</span></button>' +
+      (STATE.modelExpanded ? '<div class="prov-pop-grid">' +
+        '<span class="muted">Model</span><select class="field sm" data-action="set-model" data-id="' + p.id + '">' + p.models.map(m => '<option value="' + esc(m) + '"' + (p.model === m ? " selected" : "") + '>' + esc(m) + '</option>').join("") + '</select>' +
+        '<span class="muted">Effort</span><div class="seg-sm">' + EFFORTS.map(e => '<button type="button" data-action="set-effort" data-id="' + p.id + '" data-effort="' + e + '" aria-pressed="' + (p.effort === e) + '">' + e + '</button>').join("") + '</div>' +
+      '</div>' : "") +
+    '</div>' +
+    '<div class="prov-pop-foot">' +
+      (showResume ? '<button type="button" class="btn-sm" data-action="resume" data-id="' + p.id + '">Resume</button>' : "") +
+      '<button type="button" class="btn-sm" data-action="restart" data-id="' + p.id + '">Restart</button>' +
+      '<span class="grow"></span>' +
+      '<button type="button" class="btn-sm is-danger" data-action="remove" data-id="' + p.id + '">Remove</button>' +
+    '</div></div>';
+}
+function renderAddPop(missing) {
+  const chosen = missing.find(m => m.id === STATE.addForm.provider) || missing[0];
+  if (!chosen) return "";
+  STATE.addForm.provider = chosen.id;
+  return '<div class="prov-pop" role="dialog" aria-label="Add provider">' +
+    '<div class="prov-pop-head"><span class="pdot-sm ' + chosen.dot + '"></span><span class="prov-pop-title">' + (missing.length === 1 ? "Add " + esc(chosen.name) : "Add provider") + '</span></div>' +
+    (missing.length > 1 ? '<div class="prov-pop-sec"><div class="prov-pop-label"><span>Provider</span></div><div class="seg-sm">' +
+      missing.map(m => '<button type="button" data-action="pick-add-provider" data-id="' + m.id + '" aria-pressed="' + (m.id === chosen.id) + '">' + esc(m.name) + '</button>').join("") +
+    '</div></div>' : "") +
+    '<div class="prov-pop-sec"><div class="prov-pop-label"><span>Labels</span></div><div class="prov-pop-labs">' +
+      STATE.allLabels.map(l => {
+        const on = STATE.addForm.labels.includes(l.id);
+        return '<button type="button" class="lab-sm" data-action="toggle-add-label" data-label="' + l.id + '" aria-pressed="' + on + '">' + (on ? CHECK_SVG : "") + esc(l.name) + (l.writes_code ? EDIT_SVG : "") + '</button>';
+      }).join("") +
+    '</div></div>' +
+    '<div class="prov-pop-grid">' +
+      '<span class="muted">Model</span><select class="field sm" data-action="set-add-model">' + chosen.models.map(m => '<option value="' + esc(m) + '"' + (chosen.model === m ? " selected" : "") + '>' + esc(m) + '</option>').join("") + '</select>' +
+      '<span class="muted">Effort</span><div class="seg-sm">' + EFFORTS.slice(0, 5).map(e => '<button type="button" data-action="set-add-effort" data-effort="' + e + '" aria-pressed="' + (STATE.addForm.effort === e) + '">' + e + '</button>').join("") + '</div>' +
+    '</div>' +
+    '<div class="prov-pop-foot"><span class="grow"></span><button type="button" class="btn-sm" data-action="close-pop">Cancel</button><button type="button" class="pri-sm" data-action="confirm-add">Add ' + esc(chosen.name) + '</button></div></div>';
+}
+function render() {
+  applyThemeAndTitle();
+  const host = document.getElementById("providers-host");
+  const active = STATE.providers.filter(p => p.active);
+  const missing = STATE.providers.filter(p => !p.active);
+  const addText = missing.length === 1 ? "+ " + missing[0].name : "+ Provider";
+  const selected = active.find(p => p.id === STATE.activePop);
+  const summary = active.map(p => p.name + (p.master ? " ★" : "") + " · " + labelNames(p.labels)).join(" / ");
+  const html = active.length ? '<button type="button" class="compact-pill" data-action="providers" aria-haspopup="dialog" aria-expanded="' + !!selected +
+    '" title="' + esc(summary) + '">Providers <span class="provider-count">' + active.length + '</span>' +
+    '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button>' +
+    (selected ? renderProviderPop(selected, active) : "") : "";
+  const openAdd = STATE.activePop === "add";
+  document.getElementById("header-add").innerHTML = missing.length
+    ? '<button type="button" class="compact-add-pill" data-action="open-add" aria-haspopup="dialog" aria-expanded="' + openAdd + '">' + esc(addText) + '</button>' +
+      (openAdd ? renderAddPop(missing) : "")
+    : "";
+  host.innerHTML = html;
+  const bar = document.getElementById("preview-bar");
+  bar.innerHTML = '<span>Preview:</span>' +
+    '<div class="seg-sm"><button type="button" data-preview="mist" aria-pressed="' + (STATE.theme === "mist") + '">Morning Mist</button><button type="button" data-preview="night" aria-pressed="' + (STATE.theme === "night") + '">Night Mist</button></div>' +
+    '<div class="seg-sm"><button type="button" data-preview="normal" aria-pressed="' + (!STATE.longTitle) + '">Short title</button><button type="button" data-preview="long" aria-pressed="' + (STATE.longTitle) + '">Long title</button></div>' +
+    '<div class="seg-sm"><button type="button" data-preview="full" aria-pressed="' + (!STATE.split) + '">Full chat</button><button type="button" data-preview="split" aria-pressed="' + (STATE.split) + '">Split Canvas</button></div>';
+}
+
+const room = document.querySelector(".room");
+const canvas = document.querySelector(".canvas");
+const divider = document.querySelector(".splitter");
+const toggleBtn = document.getElementById("canvas-toggle");
+function setSplit(open) {
+  STATE.split = open;
+  canvas.hidden = !open;
+  divider.hidden = !open;
+  room.classList.toggle("split", open);
+  toggleBtn.setAttribute("aria-pressed", String(open));
+  toggleBtn.title = open ? "Close canvas" : "Open canvas";
+  document.querySelector(".suggest-bar").hidden = !open;
+  document.querySelector(".composer-hint").hidden = open;
+  render();
+}
+toggleBtn.onclick = () => setSplit(!STATE.split);
+document.querySelector('.canvas-bar [aria-label="Close canvas"]').onclick = () => setSplit(false);
+
+function commitNewLabel(id) {
+  const val = (document.getElementById("new-label-input")?.value || "").trim();
+  if (val) {
+    const nid = Math.max(0, ...STATE.allLabels.map(l => l.id)) + 1;
+    STATE.allLabels.push({ id: nid, name: val, writes_code: false });
+    const p = STATE.providers.find(x => x.id === id);
+    if (p) p.labels.push(nid);
+  }
+  STATE.addingLabel = false; STATE.newLabelText = "";
+}
+
+document.addEventListener("click", (e) => {
+  const pb = e.target.closest("[data-preview]");
+  if (pb) {
+    const k = pb.dataset.preview;
+    if (k === "mist" || k === "night") STATE.theme = k;
+    if (k === "long" || k === "normal") STATE.longTitle = k === "long";
+    if (k === "split" || k === "full") return setSplit(k === "split");
+    return render();
+  }
+  const act = e.target.closest("[data-action]");
+  if (!act) {
+    if (STATE.activePop && !e.target.closest(".prov-pop")) { STATE.activePop = null; STATE.addingLabel = false; render(); }
+    return;
+  }
+  const a = act.dataset.action, id = act.dataset.id;
+  if (a === "providers" || a === "select-provider") {
+    const first = STATE.providers.find(p => p.active && p.master) || STATE.providers.find(p => p.active);
+    STATE.activePop = id || (act.getAttribute("aria-expanded") === "true" ? null : first.id);
+    STATE.addingLabel = false;
+    STATE.modelExpanded = false;
+  }
+  else if (a === "open-add") { STATE.activePop = STATE.activePop === "add" ? null : "add"; STATE.addingLabel = false; }
+  else if (a === "close-pop") { STATE.activePop = null; }
+  else if (a === "make-master") { STATE.providers.forEach(p => { p.master = p.id === id; }); }
+  else if (a === "toggle-label") {
+    const p = STATE.providers.find(x => x.id === id), lid = Number(act.dataset.label);
+    if (p) p.labels = p.labels.includes(lid) ? p.labels.filter(x => x !== lid) : [...p.labels, lid];
+  } else if (a === "open-add-label") { STATE.addingLabel = !STATE.addingLabel; STATE.newLabelText = ""; }
+  else if (a === "commit-label") { commitNewLabel(id); }
+  else if (a === "toggle-model") { STATE.modelExpanded = !STATE.modelExpanded; }
+  else if (a === "set-effort") { const p = STATE.providers.find(x => x.id === id); if (p) p.effort = act.dataset.effort; }
+  else if (a === "resume" || a === "restart") { const p = STATE.providers.find(x => x.id === id); if (p) p.status = "idle"; }
+  else if (a === "remove") {
+    const p = STATE.providers.find(x => x.id === id);
+    if (p) { p.active = false; p.master = false; }
+    STATE.activePop = null;
+  } else if (a === "pick-add-provider") { STATE.addForm.provider = id; }
+  else if (a === "toggle-add-label") {
+    const lid = Number(act.dataset.label);
+    STATE.addForm.labels = STATE.addForm.labels.includes(lid) ? STATE.addForm.labels.filter(x => x !== lid) : [...STATE.addForm.labels, lid];
+  } else if (a === "set-add-effort") { STATE.addForm.effort = act.dataset.effort; }
+  else if (a === "confirm-add") {
+    const p = STATE.providers.find(x => x.id === STATE.addForm.provider);
+    if (p) { p.active = true; p.labels = [...STATE.addForm.labels]; p.effort = STATE.addForm.effort; }
+    STATE.activePop = null;
+  }
+  render();
+  if (a === "providers" || a === "select-provider") {
+    (document.querySelector('.provider-switch [aria-pressed="true"]') || document.querySelector('[data-action="providers"]'))?.focus();
+  }
+});
+document.addEventListener("change", (e) => {
+  const el = e.target.closest("[data-action]");
+  if (!el) return;
+  if (el.dataset.action === "set-model") { const p = STATE.providers.find(x => x.id === el.dataset.id); if (p) p.model = el.value; render(); }
+  if (el.dataset.action === "set-add-model") { const p = STATE.providers.find(x => x.id === STATE.addForm.provider); if (p) p.model = el.value; render(); }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.id === "new-label-input" && STATE.activePop) {
+    e.preventDefault(); commitNewLabel(STATE.activePop); render(); return;
+  }
+  if (e.key === "Escape") {
+    if (STATE.addingLabel) { STATE.addingLabel = false; render(); return; }
+    if (STATE.activePop) {
+      const trigger = STATE.activePop === "add" ? "open-add" : "providers";
+      STATE.activePop = null;
+      render();
+      document.querySelector('[data-action="' + trigger + '"]')?.focus();
+    }
+  }
+});
+setSplit(STATE.split);
+</script>
+<script data-strix-sidebar>
+document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
+  const divider = nav.nextElementSibling;
+  const header = nav.previousElementSibling;
+  const toggle = header.querySelector(".nav-toggle");
+  const shell = nav.parentElement;
+  const body = document.createElement("div");
+  body.className = "app-body";
+  shell.classList.add("app-shell");
+  while (header.nextElementSibling) body.append(header.nextElementSibling);
+  shell.append(body);
+  const roomHeader = divider.nextElementSibling?.querySelector(":scope > header:first-child");
+  if (roomHeader) header.querySelector(".header-content").append(roomHeader);
+  const projects = nav.querySelector(".nav-groups");
+  const groups = [...projects.children];
+  let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
+  const project = groups.find(group => group !== pinned);
+  for (const group of groups) {
+    const header = group.firstElementChild;
+    header.onclick = () => header.ariaExpanded = String(header.ariaExpanded !== "true");
+    for (const row of group.querySelectorAll(".nav-row")) {
+      const pin = row.querySelector(".nav-pin");
+      const name = row.querySelector(".nav-item").title;
+      const home = group === pinned ? project : group;
+      pin.onclick = () => {
+        const adding = pin.ariaPressed !== "true";
+        const target = adding ? pinned : home;
+        target.append(row);
+        target.firstElementChild.ariaExpanded = "true";
+        pin.ariaPressed = String(adding);
+        pin.title = (adding ? "Unpin " : "Pin ") + name;
+        pin.setAttribute("aria-label", pin.title);
+        pin.focus();
+      };
+    }
+  }
+  toggle.onclick = () => {
+    nav.inert = !nav.inert;
+    toggle.setAttribute("aria-expanded", String(!nav.inert));
+    toggle.title = nav.inert ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+  };
+  function resize(width) {
+    const max = Math.max(180, Math.min(420, nav.parentElement.clientWidth - 327));
+    const size = Math.round(Math.max(180, Math.min(max, width)));
+    nav.style.setProperty("--sidebar-width", size + "px");
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", size);
+  }
+  if (nav.offsetWidth) resize(272);
+  let start;
+  divider.onpointerdown = event => { start = event.clientX - nav.offsetWidth; divider.setPointerCapture(event.pointerId); };
+  divider.onpointermove = event => { if (divider.hasPointerCapture(event.pointerId)) resize(event.clientX - start); };
+  divider.ondblclick = () => resize(272);
+  divider.onkeydown = event => {
+    if (event.key === "ArrowLeft") resize(nav.offsetWidth - 16);
+    if (event.key === "ArrowRight") resize(nav.offsetWidth + 16);
+  };
+});
+</script>
+</body>
+</html>
