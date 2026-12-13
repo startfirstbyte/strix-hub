@@ -160,7 +160,7 @@ See [Project Resources](../domain/project-resources.md) for Git, pull request, a
 
 ## 8. Attachments and Canvas (`rooms/files.rs`)
 
-See [Project Resources](../domain/project-resources.md) for selecting and storing files. The Hub serves `.html` artboards and rejects page names containing `..`. The `strixcanvas://` protocol returns a sandbox CSP through `SANDBOX_CSP` in `transport/api.rs`. Artboards run in an iframe with `sandbox="allow-scripts"`, without `allow-same-origin` or external network access. Because the CSP blocks external stylesheets, `read_canvas` inlines the kit declared by `<meta name="strix:kit">` from `_kit/` (see `load_kit` for the path, size, and `</style` checks), so the API and `strixcanvas://` serve the same bytes. Attachments use `Content-Security-Policy: sandbox` and `nosniff`.
+See [Project Resources](../domain/project-resources.md) for selecting and storing files. The Hub serves `.html` artboards and rejects page names containing `..`. The `strixcanvas://` protocol returns a sandbox CSP through `SANDBOX_CSP` in `transport/api.rs`. Artboards run in an iframe with `sandbox="allow-scripts"`, without `allow-same-origin` or external network access. Because the CSP blocks external stylesheets, `read_canvas` inlines the kit declared by `<meta name="strix:kit">` from `_kit/` (see `load_kit` for the path, size, and `</style` checks), so the API and `strixcanvas://` serve the same bytes. `rooms/design_rules.rs` holds the shared kit rule, the kit class extractor, and the artboard lint that `projects/watch.rs` runs on changed artboards. Attachments use `Content-Security-Policy: sandbox` and `nosniff`.
 
 <a name="9-bảo-mật"></a>
 ## 9. Security

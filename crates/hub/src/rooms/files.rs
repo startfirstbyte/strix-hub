@@ -114,7 +114,7 @@ fn find_meta<T>(head: &[u8], name: &str, parse: impl Fn(&str) -> Option<T>) -> O
     None
 }
 
-fn strip_html_comments(s: &str) -> String {
+pub(crate) fn strip_html_comments(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find("<!--") {
@@ -316,7 +316,7 @@ pub enum KitError {
 }
 
 impl KitError {
-    fn message(self) -> &'static str {
+    pub fn message(self) -> &'static str {
         match self {
             Self::InvalidName => "the strix:kit value must be a .css file name in _kit/",
             Self::Missing => "the kit file in _kit/ does not exist",

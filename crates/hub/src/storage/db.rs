@@ -203,7 +203,10 @@ const ROLES: &[RoleSeed] = &[
         icon: "pen",
         color: "rev",
         template: "designer",
-        instructions: "You are the Designer. Create self-contained HTML in .strix/canvas/<page>/<Name>.html in the project folder. Each subfolder is a page and each file is an artboard. Keep scripts and fonts local. Report DONE with the file path. Canvas comments arrive with the file and selector.",
+        instructions: concat!(
+            "You are the Designer. Create self-contained HTML in .strix/canvas/<page>/<Name>.html in the project folder. Each subfolder is a page and each file is an artboard. Keep scripts and fonts local. Report DONE with the file path. Canvas comments arrive with the file and selector. ",
+            crate::design_rules::design_kit_rule!()
+        ),
     },
     RoleSeed {
         name: "Master",
@@ -276,6 +279,11 @@ const OLD_INSTRUCTIONS: &[(&str, &str)] = &[
         "designer",
         "Bạn là Designer. Thiết kế giao diện bằng file HTML tự chứa trong canvas/<page>/<Tên>.html của thư mục dự án (mỗi thư mục con là một page, mỗi file là một artboard). Không tải script hay font từ mạng ngoài. Báo DONE kèm đường dẫn file. Comment của người dùng trên canvas đến dưới dạng tin có vị trí file và selector.",
     ),
+    // Designer instructions before the shared design kit rule (#64).
+    (
+        "designer",
+        "You are the Designer. Create self-contained HTML in .strix/canvas/<page>/<Name>.html in the project folder. Each subfolder is a page and each file is an artboard. Keep scripts and fonts local. Report DONE with the file path. Canvas comments arrive with the file and selector.",
+    ),
     ("architect", OLD_ARCHITECT),
     ("architect", ARCHITECT_WITH_HANDOFF),
     (
@@ -312,7 +320,10 @@ const LABELS: &[LabelSeed] = &[
     LabelSeed {
         name: "Design",
         writes_code: 0,
-        instructions: "Create self-contained HTML in .strix/canvas/<page>/<Name>.html in the project folder. Each subfolder is a page and each file is an artboard. Keep scripts and fonts local. Report the file paths.",
+        instructions: concat!(
+            "Create self-contained HTML in .strix/canvas/<page>/<Name>.html in the project folder. Each subfolder is a page and each file is an artboard. Keep scripts and fonts local. Report the file paths. ",
+            crate::design_rules::design_kit_rule!()
+        ),
     },
     LabelSeed {
         name: "Design review",
@@ -741,6 +752,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept, *old);
+    }
+
+    #[test]
+    fn adds_design_kit_rule_to_stock_designer_and_design_label() {
+        let conn = open_in_memory().unwrap();
+        let designer = |conn: &Connection| -> String {
+            conn.query_row(
+                "SELECT instructions FROM roles WHERE template_id='designer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(designer(&conn).ends_with(crate::design_rules::DESIGN_KIT_RULE));
+        let label: String = conn
+            .query_row(
+                "SELECT instructions FROM labels WHERE name='Design'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(label.ends_with(crate::design_rules::DESIGN_KIT_RULE));
+
+        // The instructions shipped before the kit rule upgrade unless the user edited them.
+        let (_, pre_kit) = OLD_INSTRUCTIONS
+            .iter()
+            .find(|(id, text)| *id == "designer" && text.starts_with("You are the Designer."))
+            .unwrap();
+        let set = |edited: i64| {
+            conn.execute(
+                "UPDATE roles SET instructions=?1, edited=?2 WHERE template_id='designer'",
+                params![pre_kit, edited],
+            )
+            .unwrap();
+            seed_roles(&conn).unwrap();
+        };
+        set(0);
+        assert!(designer(&conn).ends_with(crate::design_rules::DESIGN_KIT_RULE));
+        set(1);
+        assert_eq!(designer(&conn), *pre_kit);
     }
 
     #[test]
