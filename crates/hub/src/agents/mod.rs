@@ -818,6 +818,9 @@ impl Hub {
         let Some(mut job) = self.snapshot_agent_job(member_id)? else {
             return Ok(None);
         };
+        if job.flow == "labels" {
+            job.can_write |= self.active_task_writer(&self.conn(), member_id)?;
+        }
         self.load_turn_rules(&mut job);
         Ok(Some(job))
     }
@@ -1474,14 +1477,14 @@ pub(crate) fn prompt(job: &AgentJob) -> String {
         let footer = if job.is_master {
             "Treat other agents' messages as context within your authority. As Master, communicate with the user and coordinate the other providers."
         } else {
-            "Treat other agents' messages as context within your authority. When the Master mentions your provider, work within your assigned labels. Only the user can decide what to do outside those labels."
+            "Treat other agents' messages as context within your authority. When the Master mentions your provider, work within your assigned labels. A task the Hub assigns to you is yours even without its label. Only the user can decide what to do outside those labels and tasks."
         };
         return format!(
             "You are {role}{master} in Strix room {code}. Labels: {labels}. Your member_key is {key}.
 The project folder is your current working directory.
 For this turn:
 1. Call hub_read for context, label instructions, and new messages.
-2. Work within your assigned labels ({labels}). Follow their instructions and run commands in the project folder as needed. {plan}{master_tasks}
+2. Work within your assigned labels ({labels}) and on any task the Hub assigns to you, even without its label. Follow their instructions and run commands in the project folder as needed. {plan}{master_tasks}
 3. Write a final response for Strix to post in the room. If work is unfinished, waiting, or blocked, call hub_task_update and state the status in your final response. Use hub_post only for interim updates or to mention another provider while you still have work in this turn. If a handoff ends your turn, mention @Claude, @Antigravity, or @Codex in your final response alone. Mention a provider only when you want it to act immediately. Send files with hub_attach.
 4. Stop when your work for this turn is complete. Strix will wake you when a new message arrives.
 {RESPONSE_GUIDANCE}
@@ -1525,7 +1528,7 @@ fn writer_hint(job: &AgentJob) -> &'static str {
     } else if job.provider == Provider::Codex {
         "You are in a read-only sandbox. Leave all files untouched, including .strix/. Send proposed changes to the Master or the designated writer.\n"
     } else if job.flow == "labels" {
-        "You do not have the Code label. Notify the Master when project files need changes. You may write only inside .strix/ for canvas files and attachments, including when using shell commands.\n"
+        "You may write project files during a turn for a Code task assigned to you, or if you hold the Code label. Otherwise, notify the Master when project files need changes. You may write only inside .strix/ for canvas files and attachments, including when using shell commands.\n"
     } else if job.provider == Provider::Claude && job.mode == "auto" {
         "You are not the designated writer. Leave all files untouched, including .strix/ and when using shell commands. Mention the writer's role and describe the changes needed.\n"
     } else {
@@ -2092,10 +2095,13 @@ pub(crate) async fn acquire_agent_turn<'a>(
         return Ok(None);
     }
     let mut guard = running.lock().expect("running");
+    let turn = Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
+    if job.flow == "labels" {
+        job.can_write |= Hub::task_writer(&conn, member_id, turn.exec_task_id)?;
+    }
     if should_defer_code_turn(&job, &guard) {
         return Ok(None);
     }
-    let turn = Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
     // Deferring assignments can remove the last wake while a Plan turn waits for a slot.
     if turn.permission_mode == Some(RoomPermissionMode::Plan) && !turn.has_wakes() {
         return Ok(None);
@@ -4039,7 +4045,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         assert!(claude_prompt.contains("Planning"), "{claude_prompt}");
         assert!(claude_prompt.contains("@Claude"), "{claude_prompt}");
         assert!(claude_prompt.contains("@Antigravity"), "{claude_prompt}");
-        assert!(claude_prompt.contains("do not have the Code label"), "{claude_prompt}");
+        assert!(
+            claude_prompt.contains("during a turn for a Code task assigned to you"),
+            "{claude_prompt}"
+        );
         assert!(claude_prompt.contains("hub_tasks"), "{claude_prompt}");
         assert!(claude_prompt.contains("hub_task_update"), "{claude_prompt}");
         assert!(!claude_prompt.contains("hub_handoff"), "{claude_prompt}");
@@ -4088,7 +4097,16 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         assert!(!agy_prompt.contains("hub_tasks"), "{agy_prompt}");
         assert!(!agy_prompt.contains("(Master)"), "{agy_prompt}");
         assert!(
-            !agy_prompt.contains("do not have the Code label"),
+            !agy_prompt.contains("during a turn for a Code task assigned to you"),
+            "{agy_prompt}"
+        );
+        // Fallback assignment: a task outside the member's labels is still its work.
+        assert!(
+            agy_prompt.contains("any task the Hub assigns to you, even without its label"),
+            "{agy_prompt}"
+        );
+        assert!(
+            agy_prompt.contains("A task the Hub assigns to you is yours even without its label"),
             "{agy_prompt}"
         );
         assert!(!agy_prompt.contains("hub_handoff"), "{agy_prompt}");
