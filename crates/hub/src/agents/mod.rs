@@ -818,6 +818,9 @@ impl Hub {
         let Some(mut job) = self.snapshot_agent_job(member_id)? else {
             return Ok(None);
         };
+        if job.flow == "labels" {
+            job.can_write |= self.active_task_writer(&self.conn(), member_id)?;
+        }
         self.load_turn_rules(&mut job);
         Ok(Some(job))
     }
@@ -2092,10 +2095,13 @@ pub(crate) async fn acquire_agent_turn<'a>(
         return Ok(None);
     }
     let mut guard = running.lock().expect("running");
+    let turn = Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
+    if job.flow == "labels" {
+        job.can_write |= Hub::task_writer(&conn, member_id, turn.exec_task_id)?;
+    }
     if should_defer_code_turn(&job, &guard) {
         return Ok(None);
     }
-    let turn = Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
     // Deferring assignments can remove the last wake while a Plan turn waits for a slot.
     if turn.permission_mode == Some(RoomPermissionMode::Plan) && !turn.has_wakes() {
         return Ok(None);

@@ -85,10 +85,12 @@ These paths describe `main` at the reviewed revision. A local checkout with `pro
 
 SQLite (rusqlite) stores data in `%LOCALAPPDATA%\Strix\strix.db`. Set `STRIX_HOME` to change the directory. The old `AgentHub` directory moves on first startup. The `Hub` owns a `Mutex<rusqlite::Connection>` and writes to the database.
 
-For a fresh database, `storage/db.rs` uses the embedded `db/schema.sql`. For an existing database, it reads `PRAGMA user_version` and upgrades supported databases from version 5 onward to version 19.[^storage]
+For a fresh database, `storage/db.rs` uses the embedded `db/schema.sql`. For an existing database, it reads `PRAGMA user_version` and upgrades supported databases from version 5 onward to version 23.[^storage]
 
 - Migration `018` adds `tasks.result_msg_id` for the task result. [Task result migration](../../db/migrations/018_task_result.sql).
 - Migration `019` adds `members.session_context_window` for the measured context window. [Session context window migration](../../db/migrations/019_session_context_window.sql).
+
+- Migration `023` links a permission decision to its originating task through [permission_requests.task_id](../../db/migrations/023_permission_task.sql). The Hub copies that ID to the decision message so the next turn can resume the same task.
 
 The main tables are `projects`, `rooms`, `members`, `roles`, `labels`, `member_labels`, `messages`, `inbox`, `plans`, `tasks`, `task_deps`, `permission_requests`, `permission_rules`, and `attachments`. `messages_fts` uses FTS5 with diacritic removal for Vietnamese search. `room_notes`, `digests`, and `project_memory` retain data from older features.
 

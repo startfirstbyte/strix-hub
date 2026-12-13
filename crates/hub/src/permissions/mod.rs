@@ -121,14 +121,14 @@ pub(crate) fn validate_room_provider(
     }
     Ok(())
 }
-/// The agent also asks for permission pending approval (`pending`, not too `REQUEST_TTL_SECS`).
-pub(crate) fn has_pending_for_member(conn: &Connection, member_id: i64) -> Result<bool> {
+/// Only a pending request from this task can delay its automatic completion.
+pub(crate) fn has_pending_for_task(conn: &Connection, task_id: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(
             SELECT 1 FROM permission_requests
-            WHERE member_id = ?1 AND status = 'pending' AND created_at >= unixepoch() - ?2
+            WHERE task_id = ?1 AND status = 'pending' AND created_at >= unixepoch() - ?2
          )",
-        params![member_id, REQUEST_TTL_SECS],
+        params![task_id, REQUEST_TTL_SECS],
         |r| r.get(0),
     )?)
 }
@@ -288,32 +288,59 @@ fn has_writes_code_label(conn: &Connection, member_id: i64) -> Result<bool> {
     )?)
 }
 
-/// `member_id` file recording rights in `room_id` room: room by label
-/// `writes_code = 1`; the room follows the rules of a writer (`writer_member_id`).
-pub(crate) fn write_policy(conn: &Connection, room_id: i64, member_id: i64) -> Result<WritePolicy> {
-    let flow: String = conn.query_row(
-        "SELECT flow FROM rooms WHERE id = ?1",
-        [room_id],
-        |r| r.get(0),
-    )?;
-    if flow == "labels" {
-        Ok(if has_writes_code_label(conn, member_id)? {
-            WritePolicy::Full
+impl Hub {
+    pub(crate) fn exec_task(&self, member: i64) -> Option<i64> {
+        self.active_turns
+            .lock()
+            .expect("active_turns")
+            .get(&member)
+            .and_then(|turn| turn.exec_task_id)
+    }
+
+    pub(crate) fn task_writer(conn: &Connection, member: i64, task: Option<i64>) -> Result<bool> {
+        let Some(id) = task else { return Ok(false) };
+        Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM tasks t JOIN labels l ON l.id=t.label_id
+            WHERE t.id=?1 AND t.member_id=?2 AND l.writes_code=1 AND t.status IN ('queued','running','failed'))",
+            params![id,member], |row| row.get(0))?)
+    }
+
+    pub(crate) fn active_task_writer(&self, conn: &Connection, member: i64) -> Result<bool> {
+        Self::task_writer(conn, member, self.exec_task(member))
+    }
+
+    fn label_writer(&self, conn: &Connection, member: i64) -> Result<bool> {
+        Ok(has_writes_code_label(conn, member)? || self.active_task_writer(conn, member)?)
+    }
+
+    /// Label rooms include temporary grants. Role rooms use the selected writer.
+    pub(crate) fn write_policy(
+        &self,
+        conn: &Connection,
+        room_id: i64,
+        member_id: i64,
+    ) -> Result<WritePolicy> {
+        let flow: String =
+            conn.query_row("SELECT flow FROM rooms WHERE id = ?1", [room_id], |r| {
+                r.get(0)
+            })?;
+        if flow == "labels" {
+            Ok(if self.label_writer(conn, member_id)? {
+                WritePolicy::Full
+            } else {
+                WritePolicy::StrixOnly {
+                    reason: not_code_label_message(),
+                }
+            })
         } else {
-            WritePolicy::StrixOnly {
-                reason: not_code_label_message(),
-            }
-        })
-    } else {
-        Ok(match other_writer(conn, room_id, member_id)? {
-            Some(w) => WritePolicy::StrixOnly {
-                reason: not_writer_message(&w),
-            },
-            None => WritePolicy::Full,
-        })
+            Ok(match other_writer(conn, room_id, member_id)? {
+                Some(w) => WritePolicy::StrixOnly {
+                    reason: not_writer_message(&w),
+                },
+                None => WritePolicy::Full,
+            })
+        }
     }
 }
-
 /// The writer of the room when selected and not `member_id`: pay the writer label.
 fn other_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<Option<String>> {
     Ok(conn
@@ -326,24 +353,23 @@ fn other_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<Optio
         .optional()?)
 }
 
-/// Agent `member_id` is the selected writer of the room (or has a code record label on the room)
-/// I'm using the label), and the room is in the extreme mode.
-fn is_review_writer(conn: &Connection, room_id: i64, member_id: i64) -> Result<bool> {
-    let (flow, mode, writer_id): (String, String, Option<i64>) = conn.query_row(
-        "SELECT flow, mode, writer_member_id FROM rooms WHERE id = ?1",
-        [room_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    if mode == "auto" {
-        return Ok(false);
-    }
-    if flow == "labels" {
-        has_writes_code_label(conn, member_id)
-    } else {
-        Ok(writer_id == Some(member_id))
+impl Hub {
+    fn is_review_writer(&self, conn: &Connection, room_id: i64, member_id: i64) -> Result<bool> {
+        let (flow, mode, writer_id): (String, String, Option<i64>) = conn.query_row(
+            "SELECT flow, mode, writer_member_id FROM rooms WHERE id = ?1",
+            [room_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if mode == "auto" {
+            return Ok(false);
+        }
+        if flow == "labels" {
+            self.label_writer(conn, member_id)
+        } else {
+            Ok(writer_id == Some(member_id))
+        }
     }
 }
-
 /// Refusal when the non-writer agent intends to edit a file other than `.strix/`.
 fn not_writer_message(writer: &str) -> String {
     format!(
@@ -1341,8 +1367,27 @@ pub(crate) fn is_permission_notice(body: &str) -> bool {
 }
 
 /// Write a line of events into the room and let it wake up a member alone.
-fn notify_member(conn: &Connection, room_id: i64, member_id: i64, body: &str) -> Result<()> {
-    let msg = insert_event(conn, room_id, body)?;
+fn notify_decision(conn: &Connection, id: i64, room: i64, member: i64, body: &str) -> Result<()> {
+    let task = conn.query_row(
+        "SELECT task_id FROM permission_requests WHERE id=?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    notify_member(conn, room, member, task, body)
+}
+
+fn notify_member(
+    conn: &Connection,
+    room_id: i64,
+    member_id: i64,
+    task_id: Option<i64>,
+    body: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO messages(room_id,kind,body,task_id) VALUES (?1,'event',?2,?3)",
+        params![room_id, body, task_id],
+    )?;
+    let msg = conn.last_insert_rowid();
     conn.execute(
         "INSERT INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
         params![member_id, msg],
@@ -1407,15 +1452,15 @@ struct RequestRow {
 }
 
 fn decide_provider_action(
+    hub: &Hub,
     conn: &Connection,
     id: i64,
     request: &RequestRow,
     decision: &str,
     rule: Option<&str>,
     note: Option<&str>,
-    waiting: bool,
 ) -> Result<InTurnAnswer> {
-    if !waiting
+    if !hub.prompt_waits.has_live_waiter(id)
         || !matches!(decision, "once" | "deny")
         || rule.is_some_and(|r| !r.trim().is_empty())
     {
@@ -1443,7 +1488,7 @@ fn decide_provider_action(
             bail!("Strix cannot approve this unsafe provider action");
         }
         if let WritePolicy::StrixOnly { reason } =
-            write_policy(conn, request.room_id, request.member_id)?
+            hub.write_policy(conn, request.room_id, request.member_id)?
         {
             bail!("{reason}");
         }
@@ -1501,7 +1546,7 @@ impl InTurnFallback {
                             [id],
                         )?;
                     }
-                    notify_member(&tx, r.room_id, r.member_id, &body)?;
+                    notify_decision(&tx, id, r.room_id, r.member_id, &body)?;
                     tx.commit()?;
                     Ok(())
                 })();
@@ -1544,12 +1589,18 @@ impl InTurnFallback {
 
 /// The recording part of `Hub::add_requests`, running on a connection due to the call place holding: `ask_permission_in_turn`
 /// keep connected through the waiting list registration step (see `PromptWaits`).
-fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Result<Vec<(i64, bool)>> {
+fn add_requests_in(
+    hub: &Hub,
+    conn: &Connection,
+    member_id: i64,
+    denials: &[Denial],
+) -> Result<Vec<(i64, bool)>> {
     if denials.is_empty() {
         return Ok(vec![]);
     }
     let tx = conn.unchecked_transaction()?;
     let m = member_by_id(&tx, member_id)?;
+    let task_id = hub.exec_task(member_id);
     let provider = provider_of(&m.app).to_string();
     // Always rule of the project (both the project or the
     // agent's role): the authorized portion of the order is not recommended.
@@ -1564,7 +1615,7 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
     // No project file editing permission: the blocked file editing is not a
     // tag (browser is also useless); the agent has been notified of the reason.
     let strix_only = matches!(
-        write_policy(&tx, m.room_id, member_id)?,
+        hub.write_policy(&tx, m.room_id, member_id)?,
         WritePolicy::StrixOnly { .. }
     );
     let folder = member_folder(&tx, member_id)?;
@@ -1623,10 +1674,10 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
             let same_rule: Option<(i64, bool)> = tx
                 .query_row(
                     "SELECT id, dangerous FROM permission_requests
-                     WHERE member_id=?1 AND tool_name=?2 AND rule=?3 AND status='pending'
+                     WHERE member_id=?1 AND tool_name=?2 AND rule=?3 AND status='pending' AND task_id IS ?5
                        AND created_at >= unixepoch() - ?4
                      ORDER BY id LIMIT 1",
-                    params![member_id, tool, rule, REQUEST_TTL_SECS],
+                    params![member_id, tool, rule, REQUEST_TTL_SECS,task_id],
                     |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
                 )
                 .optional()?;
@@ -1645,9 +1696,9 @@ fn add_requests_in(conn: &Connection, member_id: i64, denials: &[Denial]) -> Res
             }
         }
         tx.execute(
-            "INSERT INTO permission_requests(room_id, member_id, provider, tool_name, input_json, command, rule, dangerous)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![m.room_id, member_id, provider, tool, input_json, command, rule, dangerous as i64],
+            "INSERT INTO permission_requests(room_id, member_id, provider, tool_name, input_json, command, rule, dangerous, task_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![m.room_id, member_id, provider, tool, input_json, command, rule, dangerous as i64,task_id],
         )?;
         ids.push((tx.last_insert_rowid(), true));
         insert_event(
@@ -1738,11 +1789,11 @@ impl Hub {
             }
             let member = member_by_id(&conn, member_id)?;
             conn.execute(
-                "INSERT INTO permission_requests(room_id, member_id, provider, tool_name, input_json, command, dangerous)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO permission_requests(room_id, member_id, provider, tool_name, input_json, command, dangerous, task_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![member.room_id, member_id, provider_of(&member.app), tool,
                     json!({"provider_approval": true, "reason": reason}).to_string(), summary,
-                    is_dangerous(tool, summary)],
+                    is_dangerous(tool, summary),self.exec_task(member_id)],
             )?;
             let id = conn.last_insert_rowid();
             (
@@ -1839,7 +1890,7 @@ impl Hub {
     /// Like `add_permission_requests`, but pay as the card is waiting to collect this blocked time
     /// For each matching command or rule, return `(card ID, is new)` in `denials` order.
     fn add_requests(&self, member_id: i64, denials: &[Denial]) -> Result<Vec<(i64, bool)>> {
-        add_requests_in(&self.conn(), member_id, denials)
+        add_requests_in(self, &self.conn(), member_id, denials)
     }
 
     /// MCP tool `hub_permission_request`: agent automatically requests permission for an order or file.
@@ -1877,7 +1928,7 @@ impl Hub {
         }
         if is_edit_tool(&tool) {
             let conn = self.conn();
-            if let WritePolicy::StrixOnly { reason } = write_policy(&conn, m.room_id, m.id)? {
+            if let WritePolicy::StrixOnly { reason } = self.write_policy(&conn, m.room_id, m.id)? {
                 let folder = member_folder(&conn, m.id)?;
                 if !in_strix_dir(folder.as_deref(), command) {
                     bail!("{reason}");
@@ -1958,7 +2009,7 @@ impl Hub {
         // Not allowed to edit the project file: agents are only edited in `.strix/`, Hub decides.
         if is_edit_tool(tool) {
             let conn = self.conn();
-            match write_policy(&conn, m.room_id, m.id)? {
+            match self.write_policy(&conn, m.room_id, m.id)? {
                 WritePolicy::StrixOnly { reason } => {
                     let folder = member_folder(&conn, m.id)?;
                     return Ok(if in_strix_dir(folder.as_deref(), edit_path(input)) {
@@ -1974,7 +2025,7 @@ impl Hub {
                     // Just selected as a writer (or code label) when the turn is running
                     // (open while not authorized should be asked to edit every time): edit
                     // in the project directory is always given, as `acceptEdits` in the next turn.
-                    if mode.is_none() && is_review_writer(&conn, m.room_id, m.id)? {
+                    if mode.is_none() && self.is_review_writer(&conn, m.room_id, m.id)? {
                         let folder = member_folder(&conn, m.id)?;
                         if rel_to_folder(folder.as_deref(), edit_path(input)).is_some() {
                             return Ok(PromptOutcome::Allow);
@@ -1998,7 +2049,7 @@ impl Hub {
             };
             if outcome == PromptOutcome::Allow
                 && let WritePolicy::StrixOnly { reason } =
-                    write_policy(&self.conn(), m.room_id, m.id)?
+                    self.write_policy(&self.conn(), m.room_id, m.id)?
             {
                 outcome = PromptOutcome::Deny(reason);
             }
@@ -2031,7 +2082,7 @@ impl Hub {
         // shows the card when the waiters already have it (no deciding between the two steps).
         let (id, mut rx, _pause) = {
             let conn = self.conn();
-            let Some(&(id, _)) = add_requests_in(&conn, m.id, &[denial])?.first() else {
+            let Some(&(id, _)) = add_requests_in(self, &conn, m.id, &[denial])?.first() else {
                 bail!("Could not save the permission request");
             };
             (
@@ -2307,7 +2358,7 @@ impl Hub {
             }
             if r.provider_approval {
                 answer = Some(decide_provider_action(
-                    &tx, id, &r, decision, rule, note, waiting,
+                    self, &tx, id, &r, decision, rule, note,
                 )?);
             } else if decision == "deny" {
                 tx.execute(
@@ -2335,7 +2386,7 @@ impl Hub {
                         fallback: InTurnFallback::Notify { body, reset_once: false },
                     });
                 } else {
-                    notify_member(&tx, r.room_id, r.member_id, &body)?;
+                    notify_decision(&tx, id, r.room_id, r.member_id, &body)?;
                 }
             } else {
                 // Many rules (split-in commands) lie on multiple lines;
@@ -2496,7 +2547,7 @@ impl Hub {
                     if let Some(bad) = comma {
                         bail!("Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules");
                     }
-                    notify_member(&tx, r.room_id, r.member_id, &grant_body)?;
+                    notify_decision(&tx, id, r.room_id, r.member_id, &grant_body)?;
                 }
                 }
             }
@@ -2677,6 +2728,10 @@ impl Hub {
                 .filter(|q| answered.remove(q))
                 .collect()
         };
+        let missed_task = rows
+            .iter()
+            .find(|(id, _, q)| !loaded.contains(id) && !in_turn.contains(q))
+            .map(|row| row.2);
         let missed: Vec<String> = rows
             .into_iter()
             .filter(|(id, _, q)| !loaded.contains(id) && !in_turn.contains(q))
@@ -2694,8 +2749,9 @@ impl Hub {
             return Ok(false);
         }
         let m = member_by_id(&conn, member_id)?;
-        notify_member(
+        notify_decision(
             &conn,
+            missed_task.expect("nonempty missed grants"),
             m.room_id,
             member_id,
             &format!(
@@ -3329,7 +3385,7 @@ mod tests {
         h.decide_permission(id, "once", None, None).unwrap();
         let legacy_notice = "Đã cấp quyền `Bash(ls:*)` ngay trong lượt đang chạy.";
         let room = h.room_info(&code).unwrap();
-        notify_member(&h.conn(), room.id, a, legacy_notice).unwrap();
+        notify_member(&h.conn(), room.id, a, None, legacy_notice).unwrap();
         let other = h.read(&key_of(&h, b)).unwrap();
         assert!(!other.contains("requested permission:"), "{other}");
         assert!(!other.contains("Granted permission for"), "{other}");
@@ -3742,7 +3798,7 @@ mod tests {
         h.decide_permission(old, "always", None, None).unwrap();
         // messages recently delivered (from other members) must remain.
         let rid = rid_of(&h, &code);
-        notify_member(&h.conn(), rid, b, "newly delivered message").unwrap();
+        notify_member(&h.conn(), rid, b, None, "newly delivered message").unwrap();
         h.read(&key_of(&h, b)).unwrap();
         let recent = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
         h.conn()
@@ -3760,7 +3816,7 @@ mod tests {
                 params![a, DELIVERED_INBOX_RETENTION_SECS + 60],
             )
             .unwrap();
-        notify_member(&h.conn(), rid, a, "undelivered message").unwrap();
+        notify_member(&h.conn(), rid, a, None, "undelivered message").unwrap();
         let (requests, inbox) = h.sweep_old_data().unwrap();
         assert_eq!(requests, 1);
         assert!(inbox >= 1, "{inbox}");
@@ -5003,33 +5059,33 @@ mod tests {
         // The room behind the role, not picking a writer: both are fully recorded, not a review writer.
         {
             let conn = h.conn();
-            assert_eq!(write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
-            assert_eq!(write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
-            assert!(!is_review_writer(&conn, rid, a).unwrap());
-            assert!(!is_review_writer(&conn, rid, b).unwrap());
+            assert_eq!(h.write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
+            assert_eq!(h.write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
+            assert!(!h.is_review_writer(&conn, rid, a).unwrap());
+            assert!(!h.is_review_writer(&conn, rid, b).unwrap());
         }
 
         // In a role-based room, only b can write. Agent a should mention the writer's role.
         h.set_writer(&code, Some(b)).unwrap();
         {
             let conn = h.conn();
-            assert_eq!(write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
-            assert!(is_review_writer(&conn, rid, b).unwrap());
-            match write_policy(&conn, rid, a).unwrap() {
+            assert_eq!(h.write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
+            assert!(h.is_review_writer(&conn, rid, b).unwrap());
+            match h.write_policy(&conn, rid, a).unwrap() {
                 WritePolicy::StrixOnly { reason } => {
                     assert!(reason.contains("Only ") && reason.contains("@role"), "{reason}");
                 }
                 other => panic!("Expected StrixOnly for agent a, got {other:?}"),
             }
-            assert!(!is_review_writer(&conn, rid, a).unwrap());
+            assert!(!h.is_review_writer(&conn, rid, a).unwrap());
         }
 
         // Leave the notebook: return Full for both.
         h.set_writer(&code, None).unwrap();
         {
             let conn = h.conn();
-            assert_eq!(write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
-            assert_eq!(write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
+            assert_eq!(h.write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
+            assert_eq!(h.write_policy(&conn, rid, b).unwrap(), WritePolicy::Full);
         }
 
         // Room labeled: not yet labeled Code -> StrixOnly, notice not to mention `hub_handoff`.
@@ -5037,15 +5093,15 @@ mod tests {
             let conn = h.conn();
             conn.execute("UPDATE rooms SET flow = 'labels' WHERE id = ?1", [rid])
                 .unwrap();
-            match write_policy(&conn, rid, a).unwrap() {
+            match h.write_policy(&conn, rid, a).unwrap() {
                 WritePolicy::StrixOnly { reason } => {
                     assert_eq!(reason, not_code_label_message());
                     assert!(!reason.contains("hub_handoff"), "{reason}");
-                    assert!(reason.contains("Code label") && reason.contains("Master"), "{reason}");
+                    assert!(reason.contains("Code label") && reason.contains("Code task"), "{reason}");
                 }
                 other => panic!("Expected StrixOnly without the Code label, got {other:?}"),
             }
-            assert!(!is_review_writer(&conn, rid, a).unwrap());
+            assert!(!h.is_review_writer(&conn, rid, a).unwrap());
 
             // Label with no code authorization (`writes_code = 0`): still StrixOnly.
             let non_code_id = ensure_label(&conn, rid, "NonCodeTest", 0);
@@ -5055,10 +5111,10 @@ mod tests {
             )
             .unwrap();
             assert!(matches!(
-                write_policy(&conn, rid, b).unwrap(),
+                h.write_policy(&conn, rid, b).unwrap(),
                 WritePolicy::StrixOnly { .. }
             ));
-            assert!(!is_review_writer(&conn, rid, b).unwrap());
+            assert!(!h.is_review_writer(&conn, rid, b).unwrap());
 
             // Label Code (`writes_code = 1`) for `a`: Full and `is_review_writer` = true in review mode.
             let code_id = ensure_label(&conn, rid, "Code", 1);
@@ -5067,13 +5123,13 @@ mod tests {
                 params![a, code_id],
             )
             .unwrap();
-            assert_eq!(write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
-            assert!(is_review_writer(&conn, rid, a).unwrap());
+            assert_eq!(h.write_policy(&conn, rid, a).unwrap(), WritePolicy::Full);
+            assert!(h.is_review_writer(&conn, rid, a).unwrap());
 
             // Auto mode is not a review writer.
             conn.execute("UPDATE rooms SET mode = 'auto' WHERE id = ?1", [rid])
                 .unwrap();
-            assert!(!is_review_writer(&conn, rid, a).unwrap());
+            assert!(!h.is_review_writer(&conn, rid, a).unwrap());
         }
     }
 

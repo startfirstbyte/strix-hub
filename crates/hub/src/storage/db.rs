@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// v5 to v6: attachments, Git branches, and pull requests.
 const MIGRATE_6: &str = include_str!("../../../../db/migrations/006_git_files.sql");
@@ -40,8 +40,9 @@ const MIGRATE_18: &str = include_str!("../../../../db/migrations/018_task_result
 /// v18 to v19: persist the measured context window across Hub restarts.
 const MIGRATE_19: &str = include_str!("../../../../db/migrations/019_session_context_window.sql");
 const MIGRATE_20: &str = include_str!("../../../../db/migrations/020_room_permission_mode.sql");
-const MIGRATE_22: &str = include_str!("../../../../db/migrations/022_permission_delivery.sql");
 const MIGRATE_21: &str = include_str!("../../../../db/migrations/021_plan_follow_up.sql");
+const MIGRATE_22: &str = include_str!("../../../../db/migrations/022_permission_delivery.sql");
+const MIGRATE_23: &str = include_str!("../../../../db/migrations/023_permission_task.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
@@ -146,6 +147,10 @@ fn prepare(conn: Connection) -> Result<Connection> {
         if !has_column(&conn, "permission_requests", "delivery")? {
             conn.execute_batch(&format!("BEGIN;{MIGRATE_22};COMMIT;"))
                 .context("Could not upgrade the schema to v22")?;
+        }
+        if !has_column(&conn, "permission_requests", "task_id")? {
+            conn.execute_batch(MIGRATE_23)
+                .context("Could not upgrade the schema to v23")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
@@ -424,6 +429,18 @@ mod tests {
             )
             .unwrap();
         assert_eq!(custom, "custom");
+    }
+
+    #[test]
+    fn migrates_v22_permission_task() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE permission_requests DROP COLUMN task_id; PRAGMA user_version=22;",
+        )
+        .unwrap();
+        let conn = prepare(conn).unwrap();
+        assert!(has_column(&conn, "permission_requests", "task_id").unwrap());
     }
 
     #[test]

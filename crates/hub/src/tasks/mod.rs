@@ -20,7 +20,7 @@ use crate::{
         Hub, TurnStart, deliver, insert_message, mentioned, room_id,
         room_members, starts_with_keyword,
     },
-    permissions::{REQUEST_TTL_SECS, has_pending_for_member},
+    permissions::{REQUEST_TTL_SECS, has_pending_for_task},
     text,
 };
 
@@ -1064,6 +1064,9 @@ impl Hub {
             }
             let woken = dispatch_and_report(&tx, m.room_id)?;
             tx.commit()?;
+            if matches!(state, "blocked" | "cancelled") {
+                self.cancel_task_turn(owner_id, task_id);
+            }
             // Write the marker after commit but still hold the key `conn` : `settle_task_turn` read the marker
             // also under `conn` (self-keyed conn -> marker) so as not to go about between the two steps.
             self.task_updated_in_turn
@@ -1085,13 +1088,22 @@ impl Hub {
         self.register_turn(&self.conn(), member_id, turn)
     }
 
+    // Call while holding the connection so admission cannot replace the matched turn.
+    fn cancel_task_turn(&self, member: i64, task: i64) {
+        if self.exec_task(member) == Some(task)
+            && let Some(token) = self.agent_runs.lock().expect("agent runs").get(&member)
+        {
+            token.cancel();
+        }
+    }
+
     pub(crate) fn register_turn(
         &self,
         conn: &Connection,
         member_id: i64,
         turn: &TurnStart,
     ) -> Result<()> {
-        if let Some(task_id) = turn.task_id {
+        if let Some(task_id) = turn.exec_task_id {
             conn.execute(
                 "UPDATE tasks SET status = 'running', waiting_on = NULL
                  WHERE id = ?1 AND member_id = ?2 AND status IN ('queued','running','failed')",
@@ -1111,7 +1123,8 @@ impl Hub {
 
     /// Record the running time, number of calls to the tool, the steps, and the last 20 tools of the turn on the opening.
     pub(crate) fn record_turn_activity(&self, member_id: i64, turn: &TurnStart) {
-        if turn.is_plan_report_only
+        if turn.exec_task_id.is_none()
+            || turn.is_plan_report_only
             || turn.permission_mode == Some(crate::permissions::RoomPermissionMode::Plan)
         {
             return;
@@ -1241,7 +1254,7 @@ impl Hub {
                 [member_id],
             )?;
             if member_status != "removed"
-                && let Some(turn_task_id) = turn.task_id
+                && let Some(turn_task_id) = turn.exec_task_id
                 && let Some((task_id, label_name, title)) = tx
                     .query_row(
                         "SELECT t.id, l.name, t.title
@@ -1254,7 +1267,7 @@ impl Hub {
             {
                 // The right to question is only necessary if the decision has not been determined by the stop/error.
                 let has_pending_permission =
-                    !stopped && error.is_none() && has_pending_for_member(&tx, member_id)?;
+                    !stopped && error.is_none() && has_pending_for_task(&tx, task_id)?;
                 let decision = decide_task_turn(&TaskTurnInput {
                     stopped,
                     error,
@@ -1455,10 +1468,10 @@ impl Hub {
             incomplete_deps.entry(tid).or_default().push(label);
         }
 
-        let pending_perm_members: HashSet<i64> = conn
+        let pending_perm_tasks: HashSet<i64> = conn
             .prepare(
-                "SELECT DISTINCT member_id FROM permission_requests
-                 WHERE room_id = ?1 AND status = 'pending' AND created_at >= unixepoch() - ?2",
+                "SELECT DISTINCT task_id FROM permission_requests
+                 WHERE room_id = ?1 AND task_id IS NOT NULL AND status = 'pending' AND created_at >= unixepoch() - ?2",
             )?
             .query_map(params![rid, REQUEST_TTL_SECS], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
@@ -1521,7 +1534,7 @@ impl Hub {
                     _ => ("todo".to_string(), None),
                 },
                 "running" => {
-                    if pending_perm_members.contains(&rt.member_id)
+                    if pending_perm_tasks.contains(&rt.id)
                         || rt.waiting_on.as_deref() == Some("user")
                     {
                         ("needs_user".to_string(), None)
@@ -1667,6 +1680,9 @@ impl Hub {
                 _ => unreachable!(),
             };
             tx.commit()?;
+            if action == "cancel" {
+                self.cancel_task_turn(member_id, task_id);
+            }
             woken
         };
         if !woken.is_empty() {
@@ -1883,6 +1899,180 @@ mod tests {
             brief: Some(format!("Details for {title}")),
             after: after.map(|a| a.into_iter().map(str::to_string).collect()),
         }
+    }
+
+    fn assigned_worker(h: &Hub, label: &str) -> (String, i64, i64, String) {
+        let (room, master, key, worker, wk) = setup_room_with_worker(h, "codex");
+        let mut task = spec(None, label, "Work", None);
+        task.provider = Some("codex".into());
+        h.create_tasks(&key, &[task]).unwrap();
+        h.dispatch_for_test(&room);
+        (room, master, worker, wk)
+    }
+
+    #[tokio::test]
+    async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cancel() {
+        let h = hub();
+        let (room, master, worker, _) = assigned_worker(&h, "Code");
+        let sem = tokio::sync::Semaphore::new(2);
+        let running = std::sync::Mutex::new(std::collections::HashMap::new());
+        let token = tokio_util::sync::CancellationToken::new();
+        let other = tokio_util::sync::CancellationToken::new();
+        let rid = h.agent_job(worker).unwrap().unwrap().room_id;
+        running.lock().unwrap().insert(master, (rid, true));
+        let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &token);
+        assert!(admit().await.unwrap().is_none());
+        assert_eq!(task_status(&h, 1), "queued");
+        running.lock().unwrap().clear();
+        let (_permit, job, turn) = admit().await.unwrap().unwrap();
+        assert_eq!(turn.exec_task_id, Some(1));
+        assert!(job.can_write);
+        let policy = || h.write_policy(&h.conn(), rid, worker).unwrap();
+        assert_eq!(policy(), crate::permissions::WritePolicy::Full);
+        assert!(
+            h.members(&room)
+                .unwrap()
+                .iter()
+                .any(|m| m.id == worker && m.writer)
+        );
+        assert!(
+            crate::agents::acquire_agent_turn(&h, &sem, &running, master, &other)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        h.agent_runs
+            .lock()
+            .unwrap()
+            .extend([(worker, token.clone()), (master, other.clone())]);
+        h.task_action(1, "cancel").unwrap();
+        assert!(token.is_cancelled());
+        assert!(!other.is_cancelled());
+        assert!(matches!(
+            policy(),
+            crate::permissions::WritePolicy::StrixOnly { .. }
+        ));
+        assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
+    }
+
+    #[test]
+    fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
+        for label in ["Code", "Testing"] {
+            for (reply, resumes) in [
+                ("ASK @Claude help", false),
+                ("ASK which color?", true),
+                ("", false),
+            ] {
+                let h = hub();
+                let (room, _, worker, key) = assigned_worker(&h, label);
+                let turn = h.turn_start(worker).unwrap();
+                h.begin_task_turn(worker, &turn).unwrap();
+                assert_eq!(
+                    h.agent_job(worker).unwrap().unwrap().can_write,
+                    label == "Code"
+                );
+                h.read(&key).unwrap();
+                h.settle_task_turn(
+                    worker,
+                    Instant::now(),
+                    false,
+                    &turn,
+                    Some((reply, None)),
+                    None,
+                )
+                .unwrap();
+                let state = || {
+                    h.conn()
+                        .query_row(
+                            "SELECT status,waiting_on,note FROM tasks WHERE id=1",
+                            [],
+                            |r| {
+                                Ok((
+                                    r.get::<_, String>(0)?,
+                                    r.get::<_, Option<String>>(1)?,
+                                    r.get::<_, Option<String>>(2)?,
+                                ))
+                            },
+                        )
+                        .unwrap()
+                };
+                let before = state();
+                h.post_user(&room, "@Codex blue").unwrap();
+                let next = h.turn_start(worker).unwrap();
+                assert_eq!(next.exec_task_id, resumes.then_some(1));
+                h.begin_task_turn(worker, &next).unwrap();
+                assert_eq!(
+                    h.agent_job(worker).unwrap().unwrap().can_write,
+                    resumes && label == "Code"
+                );
+                h.read(&key).unwrap();
+                h.settle_task_turn(
+                    worker,
+                    Instant::now(),
+                    false,
+                    &next,
+                    Some(("DONE answered", None)),
+                    None,
+                )
+                .unwrap();
+                if resumes {
+                    assert_eq!(state().0, "done");
+                } else {
+                    assert_eq!(state(), before);
+                }
+                if reply.is_empty() {
+                    h.task_action(1, "retry").unwrap();
+                    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn permission_decision_resumes_same_task_but_side_mention_does_not() {
+        let h = hub();
+        let (room, _, worker, key) = assigned_worker(&h, "Code");
+        let turn = h.turn_start(worker).unwrap();
+        h.begin_task_turn(worker, &turn).unwrap();
+        h.read(&key).unwrap();
+        let req = h
+            .add_permission_requests(
+                worker,
+                &[crate::permissions::Denial {
+                    tool_name: "Bash".into(),
+                    input: serde_json::json!({"command":"cargo test"}),
+                }],
+            )
+            .unwrap()[0];
+        h.settle_task_turn(
+            worker,
+            Instant::now(),
+            false,
+            &turn,
+            Some(("waiting", None)),
+            None,
+        )
+        .unwrap();
+        h.post_user(&room, "@Codex status?").unwrap();
+        let side = h.turn_start(worker).unwrap();
+        assert_eq!(side.exec_task_id, None);
+        h.begin_task_turn(worker, &side).unwrap();
+        assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
+        h.read(&key).unwrap();
+        h.settle_task_turn(
+            worker,
+            Instant::now(),
+            false,
+            &side,
+            Some(("waiting", None)),
+            None,
+        )
+        .unwrap();
+        h.decide_permission(req, "once", None, None).unwrap();
+        let resumed = h.turn_start(worker).unwrap();
+        assert_eq!(resumed.exec_task_id, Some(1));
+        h.begin_task_turn(worker, &resumed).unwrap();
+        assert!(h.agent_job(worker).unwrap().unwrap().can_write);
     }
 
     #[tokio::test]
@@ -2694,7 +2884,7 @@ mod tests {
         h.read(&ck).unwrap();
         h.update_member_labels(agy, &[label_id(&h, "Design review")], None, None).unwrap();
         let plan2 = &h.room_tasks(&code).unwrap()[1].tasks;
-        assert_eq!(plan2[1].state, "todo");
+        assert_eq!(plan2[1].state, "waiting_dep");
         assert_eq!(plan2[1].note, None);
         assert_eq!(plan2[1].member_id, agy);
 
@@ -2754,6 +2944,7 @@ mod tests {
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
         h.read(&ak).unwrap();
 
+        h.reset_interrupted_tasks().unwrap();
         // 2. stopped (cancelled) -> return to queued and have a wake message.
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
@@ -2780,7 +2971,7 @@ mod tests {
         h.settle_task_turn(agy, Instant::now(), false, &t, Some(("waiting for approval", None)), None).unwrap();
         let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
         assert_eq!(view.state, "needs_user");
-        h.conn().execute("UPDATE permission_requests SET status = 'denied'", []).unwrap();
+        h.decide_permission(1, "deny", None, None).unwrap();
 
         // 5. ASK no @ -> running + needs_user (waiting_on = user).
         let t = h.turn_start(agy).unwrap();
@@ -2788,6 +2979,8 @@ mod tests {
         h.settle_task_turn(agy, Instant::now(), false, &t, Some(("ASK which color should I use?", None)), None).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "needs_user");
 
+        h.read(&ak).unwrap();
+        h.post_user(&code, "@Antigravity blue").unwrap();
         // 6. ASK @Claude -> running + waiting_provider (waiting_for = Claude).
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
@@ -2823,7 +3016,8 @@ mod tests {
         assert_eq!(view.state, "failed");
         assert_eq!(view.note.as_deref(), Some("Empty response"));
 
-        // 10. Normal response -> done.
+        // 10. Normal response after an explicit retry -> done.
+        h.task_action(1, "retry").unwrap();
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
         h.settle_task_turn(agy, Instant::now(), false, &t, Some(("DONE finished", None)), None).unwrap();
@@ -2846,9 +3040,9 @@ mod tests {
         // Claude's B was not delivered (todo) until the next delivery.
         h.create_tasks(&ck, &[spec(None, "Code", "Task B", None)])
             .unwrap();
-        h.read(&ak).unwrap();
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
+        h.read(&ak).unwrap();
         assert_eq!(task_status(&h, 1), "running");
         assert_eq!(task_status(&h, 2), "todo");
 
@@ -2878,7 +3072,7 @@ mod tests {
         h.begin_task_turn(agy, &t).unwrap();
         h.read(&ak).unwrap();
         h.request_permission(&ak, "Bash", "npm test", None).unwrap();
-        assert!(has_pending_for_member(&h.conn(), agy).unwrap());
+        assert!(has_pending_for_task(&h.conn(), 1).unwrap());
         // 24 hour deadline: no more waiting, treatment as usual.
         h.conn()
             .execute(
@@ -2886,7 +3080,7 @@ mod tests {
                 [REQUEST_TTL_SECS + 10],
             )
             .unwrap();
-        assert!(!has_pending_for_member(&h.conn(), agy).unwrap());
+        assert!(!has_pending_for_task(&h.conn(), 1).unwrap());
         h.settle_task_turn(agy, Instant::now(), false, &t, Some(("DONE finished", None)), None)
             .unwrap();
         assert_eq!(task_status(&h, 1), "done");
@@ -3036,21 +3230,6 @@ mod tests {
         h.read(&ck).unwrap();
         h.read(&ak).unwrap();
 
-        // Both providers have Code labels: empty provider -> priority not
-        // Master (Antigravity); specify an active provider without the label -> assigns to that provider.
-        h.create_tasks(
-            &ck,
-            &[TaskSpec {
-                ref_id: None,
-                label: "Design".into(),
-                provider: Some("claude".into()),
-                title: "Assigned without label".into(),
-                brief: None,
-                after: None,
-            }],
-        )
-        .unwrap();
-
         h.create_tasks(
             &ck,
             &[
@@ -3098,6 +3277,21 @@ mod tests {
         let brief2 = h.read(&ak).unwrap();
         assert!(brief2.contains("- Depends on #1 (Design): Design the UI"), "{brief2}");
         assert!(brief2.contains("[Attachments: ui.html]"), "{brief2}");
+
+        h.create_tasks(
+            &ck,
+            &[TaskSpec {
+                ref_id: None,
+                label: "Design".into(),
+                provider: Some("claude".into()),
+                title: "Assigned without label".into(),
+                brief: None,
+                after: None,
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(h.room_tasks(&room.code).unwrap()[1].tasks[0].member_id, claude);
 
         // Over MAX_OPEN_TASKS was rejected.
         let many: Vec<TaskSpec> = (0..MAX_OPEN_TASKS)

@@ -293,6 +293,7 @@ CREATE TABLE room_prs (
 
 -- Agent command or tool permission requests awaiting user approval
 CREATE TABLE permission_requests (
+  task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
   id          INTEGER PRIMARY KEY,
   room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
   member_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
