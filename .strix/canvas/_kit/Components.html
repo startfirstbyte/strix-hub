@@ -172,6 +172,67 @@
     <div class="canvas"><div class="canvas-bar"><b class="grow">Checkout</b><div class="seg"><button aria-pressed="true">All</button><button>One</button></div></div></div>
   </section>
 
+  <section class="sec compact-room">
+    <h2>Compact room header &amp; provider popovers (#137)</h2>
+    <div class="app-header">
+      <button type="button" class="btn icon-btn-sm" aria-label="Collapse sidebar">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="2" y="3.5" width="20" height="17" rx="3"/><path d="M7 9v6"/></svg>
+      </button>
+      <div class="room-head grow">
+        <div class="room-crumb">
+          <span class="crumb-folder">shop-api</span>
+          <span class="crumb-sep">/</span>
+          <h3 class="crumb-title">Payment redesign</h3>
+        </div>
+        <div class="header-add"><button type="button" class="compact-add-pill">+ Provider</button></div>
+        <div class="header-providers">
+          <button type="button" class="compact-pill" aria-expanded="true">Providers <span class="provider-count">2</span> ⌄</button>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn icon-btn-sm" aria-label="Environment">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-12 8"/></svg>
+            <span class="dot-sm"></span>
+          </button>
+          <button type="button" class="btn icon-btn-sm" aria-label="Canvas">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="prov-pop is-static">
+      <div class="seg-sm provider-switch">
+        <button type="button" aria-pressed="true">★ Codex</button>
+        <button type="button" aria-pressed="false">Antigravity</button>
+      </div>
+      <div class="prov-pop-head">
+        <span class="pdot-sm c-codex"></span><span class="prov-pop-title">Codex</span>
+        <button type="button" class="master-pill-sm" aria-checked="true">★ Master</button>
+        <span class="grow"></span><span class="member-state-sm">Idle</span>
+      </div>
+      <div class="prov-pop-sec">
+        <div class="prov-pop-label"><span>Labels</span></div>
+        <div class="prov-pop-labs">
+          <button type="button" class="lab-sm" aria-pressed="true">✓ Planning</button>
+          <button type="button" class="lab-sm" aria-pressed="true">✓ Code</button>
+          <button type="button" class="lab-sm" aria-pressed="false">Testing</button>
+          <button type="button" class="lab-sm is-add">+ Add</button>
+        </div>
+      </div>
+      <button type="button" class="prov-pop-toggle"><span>Model &amp; effort</span><span class="muted">gpt-5.4 · High ⌄</span></button>
+      <div class="prov-pop-foot">
+        <button type="button" class="btn-sm">Restart</button><span class="grow"></span>
+        <button type="button" class="btn-sm is-danger">Remove</button>
+      </div>
+    </div>
+    <div class="demo">
+      <div class="seg-sm"><button type="button" aria-pressed="true">Claude</button><button type="button">Antigravity</button></div>
+      <button type="button" class="pri-sm">Add Claude</button>
+      <button type="button" class="btn-sm">Cancel</button>
+      <div class="prov-pop-input-row" style="width:180px"><input class="prov-pop-input" placeholder="New label…"></div>
+    </div>
+    <code class="muted xs">.compact-room .icon-btn-sm .room-crumb .header-providers .compact-pill .compact-add-pill .prov-pop .lab-sm .master-pill-sm .seg-sm .pri-sm .btn-sm</code>
+  </section>
+
   <section class="sec">
     <h2>Overlays</h2>
     <div class="stage">
