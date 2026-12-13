@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="strix:size" content="1120x720">
+  <title>Strix · Room mode</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ground: #e6ebe8;
+      --surface: #eef2ef;
+      --sunk: #dfe5e1;
+      --line: #c9d2cd;
+      --ink: #1f2b28;
+      --ink-2: #46534f;
+      --muted: #5a6763;
+      --accent: #2e6a63;
+      --on-accent: #f1f5f2;
+      --accent-soft: #d3e2dd;
+      --warn: #7a5418;
+      --warn-bg: #ece5d2;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --ground: #1f2624;
+        --surface: #252d2a;
+        --sunk: #2c3532;
+        --line: #3a4541;
+        --ink: #dde6e1;
+        --ink-2: #c2cdc8;
+        --muted: #9faca7;
+        --accent: #8cc7bc;
+        --on-accent: #1f2624;
+        --accent-soft: #2f4440;
+        --warn: #e2be7e;
+        --warn-bg: #363224;
+      }
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      background: var(--surface);
+      color: var(--ink);
+      font: 15px/1.5 "Be Vietnam Pro", system-ui, sans-serif;
+    }
+    button, textarea { color: inherit; font: inherit; }
+    button { cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    svg { display: block; width: 18px; height: 18px; flex: none; }
+    h1, p { margin: 0; }
+    .sr {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .app { display: grid; grid-template-columns: 224px minmax(0, 1fr); height: 100dvh; }
+    .sidebar { background: var(--ground); border-right: 1px solid var(--line); padding: 19px 12px; }
+    .brand { display: flex; align-items: center; gap: 9px; padding: 0 10px; font-size: 20px; font-weight: 650; }
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 27px;
+      height: 27px;
+      border-radius: 7px;
+      background: var(--accent);
+      color: var(--on-accent);
+      font-size: 15px;
+    }
+    .sidebar-title { margin: 32px 10px 6px; color: var(--muted); font-size: 13px; }
+    .room-item {
+      padding: 9px 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+      font-weight: 600;
+    }
+    .room-code { display: block; color: var(--muted); font: 12px/1.5 ui-monospace, monospace; }
+    main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      min-height: 65px;
+      padding: 10px 30px;
+      border-bottom: 1px solid var(--line);
+    }
+    h1 { font-size: 20px; line-height: 1.3; font-weight: 650; }
+    .project { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font: 13px/1.5 ui-monospace, monospace; }
+    .project svg { width: 16px; height: 16px; }
+    .scroll { flex: 1; min-height: 0; overflow: auto; }
+    .timeline, .composer { width: 100%; max-width: 980px; margin-inline: auto; padding-inline: 30px; }
+    .timeline { display: flex; flex-direction: column; justify-content: flex-end; gap: 18px; min-height: 100%; padding-block: 24px 18px; }
+    .message { display: grid; justify-items: start; gap: 4px; max-width: 85%; }
+    .message.mine { align-self: end; justify-items: end; }
+    .bubble { background: var(--ground); border-radius: 14px 14px 14px 4px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .mine .bubble { background: var(--accent-soft); border-radius: 14px 14px 4px 14px; }
+    .meta { color: var(--muted); font-size: 13px; }
+    .meta strong { color: var(--accent); font-weight: 650; margin-right: 6px; }
+    .composer { position: relative; padding-block: 8px 20px; }
+    .input-row, .composer-footer { display: flex; align-items: center; gap: 8px; }
+    .input-row { align-items: flex-end; }
+    .field {
+      flex: 1;
+      min-width: 0;
+      min-height: 48px;
+      resize: none;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px 13px;
+      background: var(--sunk);
+    }
+    .field::placeholder { color: var(--muted); }
+    .icon-button {
+      display: grid;
+      place-items: center;
+      width: 44px;
+      height: 44px;
+      flex: none;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: transparent;
+      color: var(--ink-2);
+    }
+    .send { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+    .send:disabled { opacity: .55; cursor: default; }
+    .composer-footer { flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; }
+    .mode {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 36px;
+      padding: 3px 8px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--ground);
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .mode:hover, .icon-button:not(.send):hover { border-color: var(--accent); }
+    .mode svg { width: 16px; height: 16px; color: var(--accent); }
+    .mode[data-mode="auto"] { background: var(--warn-bg); border-color: var(--warn); color: var(--warn); }
+    .mode[data-mode="auto"] svg { color: var(--warn); }
+    kbd {
+      margin-left: 3px;
+      padding: 1px 5px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--muted);
+      font: 11px/1.5 ui-monospace, monospace;
+    }
+    .helper, .routing { color: var(--muted); font-size: 13px; }
+    .routing { margin-left: auto; }
+    .suggestions {
+      width: max-content;
+      max-width: 100%;
+      display: flex;
+      gap: 4px;
+      margin-bottom: 6px;
+      padding: 4px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--ground);
+    }
+    .suggestions button {
+      min-height: 32px;
+      border: 0;
+      border-radius: 5px;
+      padding-inline: 9px;
+      background: transparent;
+      color: var(--ink);
+      font-size: 13px;
+    }
+    .suggestions [aria-selected="true"], .suggestions button:hover { background: var(--accent-soft); }
+    @media (max-width: 760px) {
+      .app { grid-template-columns: minmax(0, 1fr); }
+      .sidebar, .routing { display: none; }
+      .timeline, .composer, .header { padding-inline: 16px; }
+    }
+    @media (max-width: 380px) {
+      .project { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">S</span>Strix</div>
+      <p class="sidebar-title">Rooms</p>
+      <div class="room-item">Room mode <span class="room-code">xach</span></div>
+    </aside>
+
+    <main>
+      <header class="header">
+        <h1>Room mode</h1>
+        <span class="project">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M3 6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+          </svg>
+          strix
+        </span>
+      </header>
+      <div class="scroll">
+        <section class="timeline" id="timeline" aria-label="Room messages">
+          <article class="message mine">
+            <p class="bubble">Update the composer so the active room mode is easy to see.</p>
+            <span class="meta">09:41</span>
+          </article>
+          <article class="message">
+            <div class="meta"><strong>Codex</strong> Master · 09:42</div>
+            <p class="bubble">The next pass can cover the compact chat pane.</p>
+          </article>
+        </section>
+      </div>
+      <section class="composer" aria-label="Message composer">
+        <div class="suggestions" id="suggestions" role="listbox" aria-label="Mention a provider" hidden>
+          <button id="mention-codex" type="button" role="option" tabindex="-1" aria-selected="true">@Codex</button>
+          <button id="mention-claude" type="button" role="option" tabindex="-1" aria-selected="false">@Claude</button>
+        </div>
+        <form id="message-form">
+          <div class="input-row">
+            <input id="files" type="file" multiple hidden>
+            <button class="icon-button" id="attach" type="button" aria-label="Attach files">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="m20 11-8.2 8.2a4.5 4.5 0 0 1-6.4-6.4l8.7-8.7a3 3 0 0 1 4.2 4.2l-8.7 8.7a1.5 1.5 0 0 1-2.1-2.1l8-8"/>
+              </svg>
+            </button>
+            <label class="sr" for="message">Message</label>
+            <textarea class="field" id="message" rows="1" placeholder="Message Codex or use @ to mention a provider"
+              aria-describedby="shortcut-help" aria-controls="suggestions"></textarea>
+            <button class="icon-button send" id="send" type="submit" aria-label="Send" disabled>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m22 2-7 20-4-9-9-4 20-7ZM11 13 22 2"/>
+              </svg>
+            </button>
+          </div>
+          <p class="sr" id="shortcut-help">Press Shift and Tab while typing to switch room mode. Close mention suggestions to use the shortcut.</p>
+          <div class="composer-footer">
+            <button class="mode" id="mode" type="button" data-mode="review" aria-keyshortcuts="Shift+Tab"
+              aria-describedby="mode-scope" aria-label="Review mode. Switch to Auto mode">
+              <svg id="review-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Z"/><path d="m9 12 2 2 4-4"/>
+              </svg>
+              <svg id="auto-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden>
+                <path d="m13 2-9 12h7l-1 8 10-12h-7l1-8Z"/>
+              </svg>
+              <span id="mode-label">Review mode</span>
+              <kbd aria-hidden="true">Shift + Tab</kbd>
+            </button>
+            <span class="helper" id="mode-scope">Applies to new agent turns</span>
+            <span class="routing">Without @, send to Codex (Master)</span>
+            <span class="sr" id="mode-announcement" role="status"></span>
+          </div>
+          <p class="helper" id="attachment-list" hidden></p>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const mode = document.querySelector('#mode');
+    const modeLabel = document.querySelector('#mode-label');
+    const reviewIcon = document.querySelector('#review-icon');
+    const autoIcon = document.querySelector('#auto-icon');
+    const modeAnnouncement = document.querySelector('#mode-announcement');
+    const message = document.querySelector('#message');
+    const form = document.querySelector('#message-form');
+    const send = document.querySelector('#send');
+    const suggestions = document.querySelector('#suggestions');
+    const options = Array.from(suggestions.querySelectorAll('[role="option"]'));
+    const files = document.querySelector('#files');
+    const attachmentList = document.querySelector('#attachment-list');
+    const timeline = document.querySelector('#timeline');
+    let activeOption = 0;
+
+    function toggleMode() {
+      const auto = mode.dataset.mode === 'review';
+      const current = auto ? 'Auto mode' : 'Review mode';
+      const next = auto ? 'Review mode' : 'Auto mode';
+      mode.dataset.mode = auto ? 'auto' : 'review';
+      modeLabel.textContent = current;
+      mode.setAttribute('aria-label', `${current}. Switch to ${next}`);
+      autoIcon.toggleAttribute('hidden', !auto);
+      reviewIcon.toggleAttribute('hidden', auto);
+      modeAnnouncement.textContent = `${current} applies to new agent turns.`;
+    }
+
+    function selectOption(index) {
+      activeOption = index;
+      options.forEach((option, i) => option.setAttribute('aria-selected', String(i === index)));
+    }
+
+    function refreshDraftControls() {
+      send.disabled = !message.value.trim() && files.files.length === 0;
+      suggestions.hidden = !/(^|\s)@$/.test(message.value.slice(0, message.selectionStart));
+      selectOption(0);
+    }
+
+    function insertMention(option) {
+      const start = message.selectionStart - 1;
+      message.setRangeText(`${option.textContent} `, start, message.selectionEnd, 'end');
+      refreshDraftControls();
+      message.focus();
+    }
+
+    mode.addEventListener('click', toggleMode);
+    message.addEventListener('input', refreshDraftControls);
+    message.addEventListener('blur', () => { suggestions.hidden = true; });
+    options.forEach(option => {
+      option.addEventListener('pointerdown', event => event.preventDefault());
+      option.addEventListener('click', () => insertMention(option));
+    });
+
+    message.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+
+      if (event.key === 'Tab' && event.shiftKey && suggestions.hidden) {
+        event.preventDefault();
+        if (!event.repeat) toggleMode();
+        return;
+      }
+
+      if (!suggestions.hidden) {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const offset = event.key === 'ArrowDown' ? 1 : -1;
+          selectOption((activeOption + offset + options.length) % options.length);
+          return;
+        }
+        if ((event.key === 'Tab' || event.key === 'Enter') && !event.shiftKey) {
+          event.preventDefault();
+          insertMention(options[activeOption]);
+          return;
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          suggestions.hidden = true;
+          return;
+        }
+      }
+
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        if (!send.disabled) form.requestSubmit();
+      }
+    });
+
+    document.querySelector('#attach').addEventListener('click', () => files.click());
+    function refreshAttachments() {
+      attachmentList.textContent = Array.from(files.files, file => file.name).join(', ');
+      attachmentList.hidden = files.files.length === 0;
+      refreshDraftControls();
+    }
+    files.addEventListener('change', refreshAttachments);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (send.disabled) return;
+      const row = document.createElement('article');
+      row.className = 'message mine';
+      const bubble = document.createElement('p');
+      bubble.className = 'bubble';
+      bubble.textContent = [message.value.trim(), attachmentList.textContent].filter(Boolean).join('\n');
+      row.append(bubble);
+      timeline.append(row);
+      form.reset();
+      refreshAttachments();
+      message.focus();
+      row.scrollIntoView({ block: 'nearest' });
+    });
+  </script>
+</body>
+</html>
