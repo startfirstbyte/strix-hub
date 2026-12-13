@@ -1679,6 +1679,7 @@ impl Drop for LiveApproval<'_> {
 }
 
 impl Hub {
+    #[cfg(any(windows, test))]
     pub(crate) async fn ask_provider_approval(
         &self,
         member_id: i64,
