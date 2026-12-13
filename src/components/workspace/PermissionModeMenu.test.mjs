@@ -44,6 +44,10 @@ test("permission menu displays the saved mode and prevents unsupported selection
     await act(async () => options()[1].click());
     assert.deepEqual(selections, []);
 
+    // WebKit can blur the focused option without focusing the pressed button.
+    await act(async () => options()[3].dispatchEvent(new window.Event("pointerdown", { bubbles: true })));
+    await act(async () => options()[0].dispatchEvent(new window.Event("focusout", { bubbles: true })));
+    assert.equal(options().length, 4, "The menu must survive until the click");
     await act(async () => options()[3].click());
     assert.deepEqual(selections, ["plan"]);
     assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Auto");
@@ -54,6 +58,11 @@ test("permission menu displays the saved mode and prevents unsupported selection
     await act(async () => trigger().click());
     await act(async () => options()[0].click());
     assert.deepEqual(selections, ["plan", "auto"]);
+    for (const type of ["pointerdown", "focusin"]) {
+      await act(async () => trigger().click());
+      await act(async () => document.body.dispatchEvent(new window.Event(type, { bubbles: true })));
+      assert.equal(options().length, 0, `Outside ${type} dismisses the menu`);
+    }
   } finally {
     await act(async () => root.unmount());
   }
