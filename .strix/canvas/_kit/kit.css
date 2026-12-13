@@ -20,6 +20,10 @@
   --claude: #82522F; --agy: #2F5D85; --codex: #08795E;
   --scrim: rgba(31, 43, 40, .35);
   --shadow: 0 12px 32px rgba(31, 43, 40, .18);
+  --shadow-sm: 0 8px 24px rgba(31, 43, 40, .15);
+  /* Image and file viewers stay dark in both themes. */
+  --viewer-bg: rgba(20, 26, 24, .92); --viewer-ink: #DDE6E1; --viewer-muted: #9FACA7;
+  --viewer-line: rgba(255, 255, 255, .08);
 
   --font-sans: "Be Vietnam Pro", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
@@ -41,6 +45,7 @@
   --claude: #DDAE88; --agy: #9EC3E6; --codex: #35BD97;
   --scrim: rgba(0, 0, 0, .45);
   --shadow: 0 12px 32px rgba(0, 0, 0, .4);
+  --shadow-sm: 0 8px 24px rgba(0, 0, 0, .35);
   color-scheme: dark;
 }
 
