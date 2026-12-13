@@ -4200,8 +4200,11 @@ mod tests {
         let left = h.written_once_agy_rules().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].rule, "command(npx)");
-        h.set_rule_written(r.id, false, None).unwrap();
+        // Simulate an existing user rule so cleanup never touches real settings.
+        h.set_rule_written(r.id, true, Some(true)).unwrap();
+        crate::agents::cleanup_once_agy_rules(&h);
         assert!(h.written_once_agy_rules().unwrap().is_empty());
+        assert!(h.turn_rules(agy).unwrap().is_empty());
     }
 
     #[test]

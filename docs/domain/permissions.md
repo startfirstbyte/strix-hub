@@ -64,6 +64,8 @@ An Antigravity command error alone cannot establish who denied access. A Strix d
 
 When the Hub restarts during an Antigravity Auto turn, it posts a room event pointing to a pending card or reporting an unconfirmed outcome. The event does not replay the command. Before retrying GitHub issue creation, the agent must check open and closed issues in the target repository and stop if the outcome remains uncertain. The agent verifies the issue URL before reporting success.
 
+An Antigravity task with a pending, unexpired Strix card stays on hold across a restart. The decision wakes the task. Provider-native requests expire when the process ends. Startup retires any one-time Antigravity grant already written to settings, even if the command outcome is unknown. An unused grant that never reached settings remains available.
+
 ## Approval Delivery During a Turn
 
 An in-turn waiter is a pending call that can resume the same turn after the user decides. For a Claude turn that is waiting, the Hub registers the waiter before releasing the database lock. It delivers the answer after the transaction commits. Preserve the lock order by acquiring `conn` before `prompt_waits`. For a card without a rule, the final waiter to time out closes the card.[^permission-policy]
