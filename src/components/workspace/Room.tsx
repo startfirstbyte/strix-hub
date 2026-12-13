@@ -1,8 +1,9 @@
 import { createPortal } from "react-dom";
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hub, type Attachment, type Env, type Handoff, type Member, type PermissionRequest, type RoomDetail, type RoomPermissionMode } from "../../lib/api";
 import { Icon } from "../../lib/icons";
+import { PROVIDERS } from "../../lib/providers";
 import { useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
 import CanvasPanel from "./Canvas";
@@ -10,7 +11,8 @@ import Splitter, { useChatWidth } from "./Splitter";
 import EnvPopover from "../inspector/EnvPopover";
 import Members, { type MemberEvent } from "../inspector/Members";
 import AddAgent from "../inspector/AddAgent";
-import ProvidersDialog from "../inspector/ProvidersDialog";
+import ProvidersMenuPopover from "../inspector/ProvidersMenuPopover";
+import AddProviderPopover from "../inspector/AddProviderPopover";
 import { useProviderChanges } from "../inspector/useProviderChanges";
 import FileViewer from "../inspector/FileViewer";
 import type { FileRef } from "../../lib/reply";
@@ -28,25 +30,57 @@ function prDot(env: Env | null): string | null {
   return null;
 }
 
-/** The current status of a provider in the labeling room. */
-function ProviderState({ member, waitingPermission }: { member: Member; waitingPermission: boolean }) {
-  if (waitingPermission) return <span className="member-state ask">Needs you</span>;
-  if (member.status === "working") return <span className="member-state on">{Icon.spinner(14)}Working</span>;
-  if (member.wake_error && member.status !== "working") {
-    return <span className="member-state err" title={member.wake_error}>Wake failed</span>;
-  }
-  if (member.status === "offline") return <span className="member-state err">Offline</span>;
-  return <span className="member-state">Idle</span>;
-}
-
 export default function Room({ code, header, onOpenRoles }: { code: string; header: HTMLDivElement | null; onOpenRoles: () => void }) {
-  const [canvasOpen, setCanvasOpen] = useState(false);
+  const [canvasState, setCanvasState] = useState<"closed" | "open" | "closing">("closed");
+  const canvasOpen = canvasState === "open";
+  const canvasMounted = canvasState !== "closed";
+  const slideOffset = useRef<number | null>(null);
+  const wasFull = useRef(false);
   const [canvasFull, setCanvasFull] = useState(false);
   const [chatWidth, setChatWidth] = useChatWidth();
   const [envOpen, setEnvOpen] = useState(false);
-  const [dialog, setDialog] = useState<null | "members" | "invite" | "providers">(null);
+  const [headerPopover, setHeaderPopover] = useState<null | "providers" | "add">(null);
+  const [dialog, setDialog] = useState<null | "members" | "invite">(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
+  const providersBtnRef = useRef<HTMLButtonElement>(null);
+  const addBtnRef = useRef<HTMLButtonElement>(null);
+  const chatPane = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const first = chatPane.current?.nextElementSibling;
+    const canvas = canvasFull ? first : first?.nextElementSibling;
+    const finishClose = () => {
+      setCanvasState("closed");
+      setCanvasFull(false);
+    };
+    const previous = slideOffset.current;
+    slideOffset.current = null;
+    const resized = wasFull.current !== canvasFull;
+    wasFull.current = canvasFull;
+    if (canvasState === "closed" || resized) return;
+    if (!first || !canvas?.animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      if (!canvasOpen) finishClose();
+      return;
+    }
+
+    // Keep pane widths fixed and resume interrupted slides from the visible position.
+    const distance = canvas.getBoundingClientRect().right - first.getBoundingClientRect().left;
+    const from = previous ?? (canvasOpen ? distance : 0);
+    const to = canvasOpen ? 0 : distance;
+    const frames = [from, to].map(x => ({ transform: x ? `translateX(${x}px)` : "translateX(0)" }));
+    const timing: KeyframeAnimationOptions = { duration: 220, easing: "cubic-bezier(.2, .8, .2, 1)", fill: canvasOpen ? "none" : "forwards" };
+    const slides = (canvasFull ? [canvas] : [first, canvas]).map(el => el.animate(frames, timing));
+    if (!canvasOpen) slides[0].onfinish = finishClose;
+    return () => {
+      const progress = slides[0].effect?.getComputedTiming().progress;
+      if (progress != null && progress < 1 && first.isConnected) {
+        slideOffset.current = from + (to - from) * progress;
+      }
+      slides[0].onfinish = null;
+      slides.forEach(slide => slide.cancel());
+    };
+  }, [canvasState, canvasFull, canvasOpen]);
 
   const client = useQueryClient();
   const roomKey = ["room", code, "detail"];
@@ -123,16 +157,28 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
     if (event === "memberRemoved" || event === "sessionRestarted") void permissions.reload();
   }
 
-  const hasClaude = activeAgents.some((m) => m.app === "claude_code");
-  const hasAgy = activeAgents.some((m) => m.app === "antigravity");
-  const hasCodex = activeAgents.some((m) => m.app === "codex");
-  const missingProviderLabel = !hasClaude && !hasAgy
-    ? "Add provider"
-    : !hasClaude
-      ? "Add Claude"
-      : !hasAgy
-        ? "Add Antigravity"
-        : !hasCodex ? "Add Codex" : null;
+  const missingProviders = PROVIDERS.filter((meta) => !activeAgents.some((m) => m.app === meta.app));
+  const addProviderLabel = missingProviders.length === 1 ? `+ ${missingProviders[0].title}` : "+ Provider";
+  const providersSummary = activeAgents
+    .map((m) => `${m.label}${m.master ? " ★" : ""} · ${m.labels?.length ? m.labels.map((l) => l.name).join(" · ") : "No labels"}`)
+    .join(" / ");
+
+  function closeHeaderPopover(which: "providers" | "add", returnFocus: boolean | "providers" | "add" = false) {
+    setHeaderPopover(null);
+    if (!returnFocus) return;
+    const preferred = returnFocus === "providers"
+      ? providersBtnRef.current
+      : returnFocus === "add"
+        ? addBtnRef.current
+        : which === "providers"
+          ? providersBtnRef.current
+          : addBtnRef.current;
+    const fallback = which === "providers" ? addBtnRef.current : providersBtnRef.current;
+    queueMicrotask(() => {
+      const target = preferred?.isConnected ? preferred : fallback;
+      target?.focus();
+    });
+  }
 
   if (room.error && !info) {
     return <div className="empty"><p className="err">{room.error}</p></div>;
@@ -141,15 +187,18 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
   return (
     <>
       {header && createPortal(
-        <div className="room-head">
-          <div className="grow">
-            <div className="small muted cut">{info?.project ?? "No folder"}</div>
+        <div className={isLabels ? "room-head is-labels" : "room-head"}>
+          <div className="room-crumb">
+            <span className="crumb-folder" title={info?.folder ?? info?.project ?? "No folder"}>
+              {info?.project ?? "No folder"}
+            </span>
+            <span className="crumb-sep" aria-hidden="true">/</span>
             {isLabels ? (
-              <h1 className="cut">{info?.name ?? "…"}</h1>
+              <h1 className="crumb-title" title={info?.name ?? "…"}>{info?.name ?? "…"}</h1>
             ) : (
-              <div className="row" style={{ gap: 12, alignItems: "baseline", flexWrap: "wrap" }}>
-                <h1>{info?.name ?? "…"}</h1>
-                <button className="btn small" style={{ minHeight: 0, padding: "2px 6px" }} onClick={() => setDialog("members")}>
+              <div className="row" style={{ gap: 8, minWidth: 0, flex: 1 }}>
+                <h1 className="crumb-title" style={{ flex: "0 1 auto" }} title={info?.name ?? "…"}>{info?.name ?? "…"}</h1>
+                <button className="btn-sm" onClick={() => setDialog("members")}>
                   {agents.length} {agents.length === 1 ? "agent" : "agents"}
                 </button>
                 {(info?.pending_permissions ?? 0) > 0 && (
@@ -158,34 +207,82 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
               </div>
             )}
           </div>
-          <div className="row" style={{ gap: 2, position: "relative" }}>
-            <button className="btn icon-btn" aria-haspopup="dialog" aria-expanded={envOpen}
+          {isLabels && (
+            <>
+              <div className="header-add">
+                {missingProviders.length > 0 && (
+                  <button
+                    ref={addBtnRef}
+                    type="button"
+                    className="compact-add-pill"
+                    aria-haspopup="dialog"
+                    aria-expanded={headerPopover === "add"}
+                    onClick={() => {
+                      setEnvOpen(false);
+                      setHeaderPopover((cur) => (cur === "add" ? null : "add"));
+                    }}
+                  >
+                    {addProviderLabel}
+                  </button>
+                )}
+                {headerPopover === "add" && info && missingProviders.length > 0 && (
+                  <AddProviderPopover
+                    room={info}
+                    missingProviders={missingProviders}
+                    changes={providerChanges}
+                    onClose={(rf) => closeHeaderPopover("add", rf)}
+                  />
+                )}
+              </div>
+              <div className="header-providers" role="group" aria-label="Providers in this room">
+                {activeAgents.length > 0 && (
+                  <button
+                    ref={providersBtnRef}
+                    type="button"
+                    className="compact-pill"
+                    aria-haspopup="dialog"
+                    aria-expanded={headerPopover === "providers"}
+                    title={providersSummary}
+                    onClick={() => {
+                      setEnvOpen(false);
+                      setHeaderPopover((cur) => (cur === "providers" ? null : "providers"));
+                    }}
+                  >
+                    Providers <span className="provider-count">{activeAgents.length}</span>
+                    {Icon.chevronDown(14)}
+                  </button>
+                )}
+                {headerPopover === "providers" && info && activeAgents.length > 0 && (
+                  <ProvidersMenuPopover
+                    room={info}
+                    members={activeAgents}
+                    waitingPermissionIds={waitingPermissionIds}
+                    changes={providerChanges}
+                    onClose={(rf) => closeHeaderPopover("providers", rf)}
+                  />
+                )}
+              </div>
+            </>
+          )}
+          <div className="head-actions">
+            <button className="btn icon-btn-sm" aria-haspopup="dialog" aria-expanded={envOpen}
               aria-label={`Environment and changes${branch ? `: ${branch}` : ""}`}
               title={branch ? `${branch}${dot === "var(--err)" ? ", a PR needs attention" : ""}` : "Environment and changes"}
-              onClick={() => setEnvOpen(!envOpen)}>
-              {Icon.branch()}
-              {dot && <span className="dot" style={{ background: dot }} />}
+              onClick={() => {
+                setHeaderPopover(null);
+                setEnvOpen(!envOpen);
+              }}>
+              {Icon.branch(16)}
+              {dot && <span className="dot-sm" style={{ background: dot }} />}
             </button>
-            <button className="btn icon-btn" aria-pressed={canvasOpen} aria-label={canvasOpen ? "Close canvas" : "Open canvas"}
-              title={canvasOpen ? "Close canvas" : "Open canvas"} onClick={() => { setCanvasOpen(!canvasOpen); setCanvasFull(false); }}>
-              {Icon.canvas()}
+            <button className="btn icon-btn-sm" aria-pressed={canvasOpen} aria-label={canvasOpen ? "Close canvas" : "Open canvas"}
+              title={canvasOpen ? "Close canvas" : "Open canvas"} onClick={() => { setCanvasState(canvasOpen ? "closing" : "open"); }}>
+              {Icon.canvas(16)}
             </button>
-            {isLabels ? (
-              missingProviderLabel && (
-                <button
-                  type="button"
-                  className={activeAgents.length === 0 ? "pri small" : "btn small"}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 36, padding: "6px 12px", whiteSpace: "nowrap", marginLeft: 4 }}
-                  onClick={() => setDialog("providers")}
-                >
-                  {Icon.plus(15)}
-                  {missingProviderLabel}
-                </button>
-              )
-            ) : (
-              <button className="pri icon-btn" style={{ padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            {!isLabels && (
+              <button className="pri icon-btn-sm"
                 aria-label="Add agent" title="Add agent" onClick={() => setDialog("invite")}>
-                {Icon.addAgent()}
+                {Icon.addAgent(16)}
               </button>
             )}
             {envOpen && (
@@ -196,76 +293,26 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
                 isLabels={isLabels}
                 onReload={async () => { await env.reload(); }}
                 onClose={() => setEnvOpen(false)}
-                onMembers={() => { setEnvOpen(false); setDialog(isLabels ? "providers" : "members"); }}
+                onMembers={() => {
+                  setEnvOpen(false);
+                  if (isLabels) setHeaderPopover(activeAgents.length > 0 ? "providers" : "add");
+                  else setDialog("members");
+                }}
                 onRoles={() => { setEnvOpen(false); onOpenRoles(); }}
               />
             )}
           </div>
         </div>, header
       )}
-      <section className={canvasOpen ? "room split" : "room"} aria-label="Room"
-        style={canvasOpen ? (canvasFull ? { display: "none" } : { flexBasis: chatWidth }) : undefined}>
-        {isLabels && !canvasOpen && (
-          <div className="members-strip" aria-label="Providers in this room">
-            {activeAgents.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className="member-pill"
-                style={{ cursor: "pointer" }}
-                onClick={() => setDialog("providers")}
-              >
-                <span className={`pdot ${m.app === "codex" ? "c-codex" : m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
-                <b>{m.label}</b>
-                {m.master && (
-                  <span role="img" title="Master" aria-label="Master" style={{ color: "var(--accent)", display: "inline-flex" }}>
-                    {Icon.star(14, true)}
-                  </span>
-                )}
-                <span className="muted">{m.labels?.length ? m.labels.map((l) => l.name).join(" · ") : "No labels"}</span>
-                <span className="member-sep" />
-                <ProviderState member={m} waitingPermission={waitingPermissionIds.has(m.id)} />
-              </button>
-            ))}
-            <button type="button" className="btn small" style={{ minHeight: 32, padding: "2px 10px" }} onClick={() => setDialog("providers")}>
-              {Icon.edit(14)}Edit labels
-            </button>
-          </div>
-        )}
-        {isLabels && canvasOpen && activeAgents.length > 0 && (
-          <div className="members-grid" aria-label="Providers in this room">
-            {activeAgents.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className="member-card"
-                style={{ border: 0, textAlign: "left", cursor: "pointer" }}
-                onClick={() => setDialog("providers")}
-              >
-                <span className="member-card-top">
-                  <span className={`pdot ${m.app === "codex" ? "c-codex" : m.app === "claude_code" ? "c-claude" : "c-agy"}`} />
-                  <b className="cut">{m.label}</b>
-                  {m.master && (
-                    <span role="img" title="Master" aria-label="Master" style={{ color: "var(--accent)", display: "inline-flex" }}>
-                      {Icon.star(13, true)}
-                    </span>
-                  )}
-                  <ProviderState member={m} waitingPermission={waitingPermissionIds.has(m.id)} />
-                </span>
-                <span className="member-card-labs" style={{ display: "block" }}>
-                  {m.labels?.length ? m.labels.map((l) => l.name).join(" · ") : "No labels"}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
+      <section ref={chatPane} className={canvasMounted ? "room split" : "room"} aria-label="Room"
+        style={canvasMounted ? (canvasFull ? { display: "none" } : { flexBasis: chatWidth }) : undefined}>
         {lowMemory && (
           <div className="strip small" role="status" style={{ margin: "0 32px 8px" }}>
             Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
           </div>
         )}
         <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
-          compact={canvasOpen} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
+          compact={canvasMounted} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
           permissionMode={info ? {
             value: selectedMode, limits: modeLimits, saving: permissionModeSaving,
             notices: room.data?.permission_mode_notices,
@@ -275,28 +322,19 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
           } : undefined}
           permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
           onChatEvent={handleChatEvent}
-          onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={() => setCanvasOpen(true)} />
+          onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={() => setCanvasState("open")} />
       </section>
-      {canvasOpen && !canvasFull && <Splitter onResize={setChatWidth} />}
-      {canvasOpen && (
+      {canvasMounted && !canvasFull && <Splitter onResize={setChatWidth} />}
+      {canvasMounted && (
         <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={canvasFull}
           isLabels={isLabels} members={activeAgents} folder={info?.folder ?? null}
-          onExpand={() => setCanvasFull(!canvasFull)} onClose={() => { setCanvasOpen(false); setCanvasFull(false); }} />
+          onExpand={() => { if (canvasOpen) setCanvasFull(!canvasFull); }} onClose={() => { setCanvasState("closing"); }} />
       )}
       {!isLabels && dialog === "members" && (
         <Members code={code} members={agents} env={env.data} waitingPermissionIds={waitingPermissionIds}
           onClose={() => setDialog(null)} onMemberEvent={handleMemberEvent} />
       )}
       {!isLabels && dialog === "invite" && info && <AddAgent room={info} hasMaster={hasMaster} onClose={() => setDialog(null)} onAdded={() => void room.reload()} />}
-      {isLabels && dialog === "providers" && info && (
-        <ProvidersDialog
-          room={info}
-          members={activeAgents}
-          waitingPermissionIds={waitingPermissionIds}
-          onClose={() => setDialog(null)}
-          changes={providerChanges}
-        />
-      )}
       {file && <FileViewer file={file} onClose={() => setFile(null)} />}
       {localFile && <FileViewer local={localFile} onClose={() => setLocalFile(null)} />}
     </>
