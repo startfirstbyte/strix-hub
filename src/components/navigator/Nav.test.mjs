@@ -3,6 +3,8 @@ import test from "node:test";
 import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createServer } from "vite";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { emit, TauriEvent } from "@tauri-apps/api/event";
 
 test("sidebar preserves Hub order, renders each room once and restores expanded width", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
@@ -34,6 +36,7 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     await act(() => render(rooms));
     const nav = document.querySelector("nav");
     const toggle = document.querySelector("header .nav-toggle");
+    assert.equal(document.querySelector(".window-controls"), null);
     assert.equal(toggle.getAttribute("aria-expanded"), "true");
     assert.equal(nav.hasAttribute("inert"), false);
     await act(() => render([rooms[0], rooms[2], rooms[1]]));
@@ -65,6 +68,44 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     assert.ok(document.querySelector('[aria-label="Resize sidebar"]'));
   } finally {
     await act(() => root.unmount());
+  }
+});
+
+test("desktop header dispatches window actions and reflects native resize events", async (t) => {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  for (const [name, value] of Object.entries({ window, document, IS_REACT_ACT_ENVIRONMENT: true })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
+  }
+  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false } });
+  t.after(() => server.close());
+  const { AppHeader } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const actions = [];
+  let maximized = false;
+  mockWindows("main");
+  mockIPC(command => {
+    if (command === "plugin:window|is_maximized") return maximized;
+    actions.push(command);
+  }, { shouldMockEvents: true });
+  try {
+    await act(() => root.render(createElement(AppHeader, { open: true, onToggle() {} })));
+    const buttons = [...document.querySelectorAll(".app-header > .window-controls:last-child button")];
+    assert.deepEqual(buttons.map(b => b.getAttribute("aria-label")), ["Minimize", "Maximize", "Close"]);
+    const icon = () => buttons[1].querySelector("path").getAttribute("d");
+    const initial = icon();
+    await act(() => buttons.forEach(button => button.click()));
+    assert.deepEqual(actions, ["plugin:window|minimize", "plugin:window|toggle_maximize", "plugin:window|close"]);
+    maximized = true;
+    await act(() => emit(TauriEvent.WINDOW_RESIZED, { width: 1440, height: 900 }));
+    assert.equal(buttons[1].getAttribute("aria-label"), "Restore");
+    assert.notEqual(icon(), initial);
+  } finally {
+    await act(() => root.unmount());
+    clearMocks();
   }
 });
 

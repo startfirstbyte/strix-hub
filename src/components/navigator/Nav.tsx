@@ -1,9 +1,43 @@
-import { useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useState } from "react";
 import type { View } from "../../App";
 import type { RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 import Splitter from "../workspace/Splitter";
+
+function WindowControls() {
+  const [appWindow] = useState(getCurrentWindow);
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    let active = true;
+    async function refresh() {
+      const next = await appWindow.isMaximized();
+      if (active) setMaximized(next);
+    }
+    const unlisten = appWindow.onResized(refresh);
+    void refresh();
+    return () => {
+      active = false;
+      void unlisten.then(stop => stop());
+    };
+  }, [appWindow]);
+
+  const toggle = maximized ? "Restore" : "Maximize";
+  return <div className="window-controls">
+    <button className="win-btn" aria-label="Minimize" title="Minimize" onClick={() => appWindow.minimize()}>
+      <svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10" /></svg>
+    </button>
+    <button className="win-btn" aria-label={toggle} title={toggle} onClick={() => appWindow.toggleMaximize()}>
+      <svg aria-hidden="true" viewBox="0 0 12 12">
+        <path d={maximized ? "M3 3V1h8v8H9 M1 3h8v8H1Z" : "M1 1h10v10H1Z"} />
+      </svg>
+    </button>
+    <button className="win-btn is-close" aria-label="Close" title="Close" onClick={() => appWindow.close()}>
+      <svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11" /></svg>
+    </button>
+  </div>;
+}
 
 export function AppHeader({ open, onToggle, roomHeader }: {
   open: boolean;
@@ -11,10 +45,11 @@ export function AppHeader({ open, onToggle, roomHeader }: {
   roomHeader?: (element: HTMLDivElement | null) => void;
 }) {
   const label = open ? "Collapse sidebar" : "Expand sidebar";
-  return <header className="app-header">
+  return <header className="app-header" data-tauri-drag-region="">
     <button className="btn icon-btn-sm nav-toggle" aria-expanded={open} aria-label={label}
       title={label} onClick={onToggle}>{Icon.sidebar(16)}</button>
-    <div className="header-content" ref={roomHeader} />
+    <div className="header-content" ref={roomHeader} data-tauri-drag-region="" />
+    {typeof window !== "undefined" && "__TAURI_INTERNALS__" in window && <WindowControls />}
   </header>;
 }
 
