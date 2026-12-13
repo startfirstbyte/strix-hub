@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-13
+
+- Document shared canvas kit injection (`strix:kit`, `_kit/`) in the [design canvas decisions](design/decisions.md#design-canvas), [project resources](domain/project-resources.md#canvas-artboards-and-comments), and [technical specification](architecture/technical-spec.md#8-attachments-and-canvas-roomsfilesrs). [Issue #64](https://github.com/startfirstbyte/strix/issues/64).
+
 ## 2026-12-11
 
 - Improve navigation in the [knowledge index](index.md) and use task-focused headings and plain-text flows in the [domain references](domain/index.md), [architecture](architecture/index.md), and [playbooks](playbooks/index.md). Name the [skill management proposal](design/skill-management-proposal.md) by its subject and status.

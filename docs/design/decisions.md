@@ -196,6 +196,7 @@ For background launches on Windows, `cli_shim::resolve()` can bypass npm/pnpm `.
 | The default Designer writes designs under `.strix/canvas/` and reports DONE with the file path. | Implemented |
 | A canvas comment becomes a normally routed `@vai` message, addressed to Designer by default. It contains the artboard path and coordinates. Cross-origin separation prevents selector capture. | Partial |
 | The Hub checks active rooms for canvas changes every 10 seconds and increments the room's canvas version so the UI reloads. Canvas changes do not add chat messages. | Implemented |
+| A project can keep a shared component kit in `<canvas>/_kit/`. An artboard that declares `<meta name="strix:kit" content="kit.css">` gets the stylesheet injected by `read_canvas` as `<style data-strix-kit>` at the start of `<head>`, so its own CSS can still override the kit and `SANDBOX_CSP` stays unchanged. The value must be a `.css` file name in `_kit/` that resolves inside the canvas folder, is at most 1 MB, is UTF-8, and has no `</style`. Otherwise the artboard is served with a visible warning strip instead. Artboards without the meta are served unchanged. Editing `_kit/*.css` advances the canvas version. Rules for agents and lint are pending. | Partial (#64) |
 | A Canvas comment or **Ask Designer** form sends once per submission. A pending send preserves a draft created or edited afterward. Escape hides the Ask form and preserves its draft. Moving a comment pin within its page keeps the comment text. | Implemented |
 
 ## Git Branches and Pull Requests
