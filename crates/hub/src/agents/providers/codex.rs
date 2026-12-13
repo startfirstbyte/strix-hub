@@ -411,17 +411,25 @@ fn find_installed_cli(
         &["codex"]
     };
     let desktop = local_data.map(|root| root.join("Programs/OpenAI/Codex/bin"));
-    if let Some(p) = desktop.as_ref().and_then(|d| first_file(d, names)) {
-        return Some(p);
-    }
-    if let Some(p) = releases.as_deref().and_then(newest_release_cli) {
-        return Some(p);
-    }
     if let Some(p) = dirs::data_dir() {
         paths.push(p.join("npm"));
     }
     if let Some(p) = dirs::home_dir() {
         paths.push(p.join(".local/bin"));
+    }
+    if !cfg!(windows) {
+        // Off Windows keep the previous order: PATH first, then the desktop bin.
+        return paths
+            .iter()
+            .find_map(|p| first_file(p, names))
+            .or_else(|| desktop.as_ref().and_then(|d| first_file(d, names)));
+    }
+    // Windows: an npm shim can precede the Desktop install on PATH, so Desktop comes first.
+    if let Some(p) = desktop.as_ref().and_then(|d| first_file(d, names)) {
+        return Some(p);
+    }
+    if let Some(p) = releases.as_deref().and_then(newest_release_cli) {
+        return Some(p);
     }
     paths.iter().find_map(|p| first_file(p, names))
 }
@@ -440,10 +448,17 @@ fn newest_release_cli(releases: &Path) -> Option<PathBuf> {
     let mut best: Option<(Vec<u64>, PathBuf)> = None;
     for entry in std::fs::read_dir(releases).ok()?.flatten() {
         let dir_name = entry.file_name().to_string_lossy().into_owned();
-        let Some(version) = dir_name
-            .split('-')
-            .next()
-            .and_then(|v| v.split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<_>>>())
+        // Skip pre-releases (`0.178.0-alpha.1-<target>`): the suffix after the version must be a target.
+        let Some((version_text, rest)) = dir_name.split_once('-') else {
+            continue;
+        };
+        if rest.split('-').next().is_some_and(|s| s.contains('.')) {
+            continue;
+        }
+        let Some(version) = version_text
+            .split('.')
+            .map(|p| p.parse::<u64>().ok())
+            .collect::<Option<Vec<_>>>()
         else {
             continue;
         };
@@ -542,7 +557,8 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     }
     cmd
         // Override the whole Strix entry so a stale user entry cannot change its transport.
-        // Tool Strix must self-check: with `approval_policy="never"`, the requested tool will be rejected.
+        // Tool Strix must self-check: with `approval_policy="never"` (every turn except writable Auto,
+        // which uses `on-request` with the auto reviewer), the requested tool will be rejected.
         .arg("-c")
         .arg(format!(
             "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\"}}",
@@ -799,6 +815,10 @@ mod tests {
         std::fs::create_dir_all(releases.join("0.999.0-x/bin")).unwrap();
         std::fs::create_dir_all(releases.join("junk-x/bin")).unwrap();
         std::fs::write(releases.join("junk-x/bin").join(name), b"").unwrap();
+        // A pre-release with a binary is not picked over the stable release.
+        let alpha = releases.join("0.180.0-alpha.1-x/bin");
+        std::fs::create_dir_all(&alpha).unwrap();
+        std::fs::write(alpha.join(name), b"").unwrap();
         // Numeric comparison: 0.9.0 < 0.177.x; 0.999.0 has no binary, so 0.177.3 wins.
         assert_eq!(
             super::newest_release_cli(&releases),
