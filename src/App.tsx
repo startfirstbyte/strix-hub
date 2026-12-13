@@ -5,12 +5,14 @@ import Lobby from "./components/workspace/Lobby";
 import Room from "./components/workspace/Room";
 import Connections from "./components/workspace/Connections";
 import Roles from "./components/workspace/Roles";
-import { hub } from "./lib/api";
+import { useQueryClient } from "@tanstack/react-query";
+import { hub, type RoomDetail, type RoomInfo } from "./lib/api";
 import { useHubQuery } from "./stores/hubQueries";
 
 export type View = { kind: "lobby" } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
 
 export default function App() {
+  const client = useQueryClient();
   const [view, setView] = useState<View>({ kind: "lobby" });
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [roomHeader, setRoomHeader] = useState<HTMLDivElement | null>(null);
@@ -25,6 +27,21 @@ export default function App() {
       <AppHeader open={sidebarOpen} onToggle={() => setSidebarOpen(open => !open)} roomHeader={setRoomHeader} />
       <div className="app-body">
         <Nav open={sidebarOpen} rooms={rooms.data ?? []} error={rooms.error} view={view} onView={setView}
+          onRename={async (code, name) => {
+            const updated = await hub.renameRoom(code, name);
+            const detail = ["room", code, "detail"];
+            void client.cancelQueries({ queryKey: detail });
+            void client.cancelQueries({ queryKey: ["rooms"] });
+            client.setQueryData<RoomInfo[]>(["rooms"], list => list?.map(r => r.code === code ? updated : r));
+            client.setQueryData<RoomDetail>(detail, data => data && { ...data, room: updated });
+          }}
+          onDelete={async code => {
+            await hub.deleteRoom(code);
+            setView(current => current.kind === "room" && current.code === code ? { kind: "lobby" } : current);
+            void client.cancelQueries({ queryKey: ["rooms"] });
+            client.setQueryData<RoomInfo[]>(["rooms"], list => list?.filter(r => r.code !== code));
+            client.removeQueries({ queryKey: ["room", code] });
+          }}
           onPin={async (code, pinned) => {
             await hub.setPinned(code, pinned);
             await rooms.reload();

@@ -481,6 +481,62 @@ mod tests {
         ct.cancel();
     }
 
+    #[tokio::test]
+    async fn deleting_a_room_stops_its_running_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::new(
+            db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let room = hub
+            .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        hub.post_user(&room.code, "@Coder start").unwrap();
+        hub.conn()
+            .execute("UPDATE members SET cli_session_id = NULL", [])
+            .unwrap();
+        let claude_mcp = dir.path().join("mcp.json");
+        write_mcp_config(&claude_mcp, 7777, "tok").unwrap();
+        let ct = CancellationToken::new();
+        tokio::spawn(agent_loop(
+            hub.clone(),
+            AgentEngine {
+                claude: Some(gated_cli(dir.path())),
+                antigravity: None,
+                codex: None,
+                claude_mcp,
+                timeout: Duration::from_secs(300),
+            },
+            ct.clone(),
+        ));
+        wait_for("the turn to start", || runs(dir.path()).len() == 1).await;
+        let exited = hub.turn_exits.lock().unwrap()[&member].clone();
+        assert!(!exited.is_cancelled(), "the turn is running");
+
+        hub.delete_room(&room.code).await.unwrap();
+
+        // The CLI never got its `go` file: only cancellation can have ended the turn.
+        assert!(exited.is_cancelled());
+        assert!(hub.agent_runs.lock().unwrap().is_empty());
+        assert!(hub.activity.lock().unwrap().is_empty());
+        tokio::time::sleep(TICK + Duration::from_millis(500)).await;
+        assert_eq!(runs(dir.path()).len(), 1);
+        let rows: i64 = hub
+            .conn()
+            .query_row(
+                "SELECT (SELECT count(*) FROM rooms) + (SELECT count(*) FROM members)
+                      + (SELECT count(*) FROM messages)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+        ct.cancel();
+    }
+
     #[cfg(windows)]
     #[test]
     fn reads_physical_memory_on_windows() {

@@ -47,6 +47,7 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 
 | Decision | Status |
 |---|---|
+| The sidebar room menu offers Rename and Delete. Renaming keeps the room code and updates the sidebar and breadcrumb. Deletion requires confirmation because it stops agents and permanently removes room history. Deleting the open room returns the user to the lobby. Project files and canvas designs stay in place. Only unchanged user uploads exclusive to the deleted room are eligible for cleanup. | Approved (#144) |
 | The Tauri app uses the `api` command for local HTTP because the Hub rejects `Origin`. The UI polls room data, while Connections receives `login-event`. See the [Hub and desktop flow](../architecture/technical-spec.md#1-overview). | Implemented |
 | Strix-launched agents run one process per turn to release resources between turns. See the [lifecycle and adapters](../architecture/technical-spec.md#6-agents-launched-by-strix-agents). | Implemented |
 | The chat composer saves one permission mode for a room and shows provider limitations. The room's pending save survives navigation. Agents read the confirmed mode at turn admission. Leaving Plan persists a follow-up requirement independently of pending inbox rows and running Plan turns. | Implemented (#107) |
