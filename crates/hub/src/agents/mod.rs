@@ -1558,6 +1558,9 @@ fn permission_hint(job: &AgentJob) -> &'static str {
         Provider::Codex if job.can_write && uses_codex_review(job) => {
             "For project edits or commands that require permission, use Codex's native approval flow. Strix will show the user a card. Wait for the decision. If denied or unavailable, stop that operation and explain the limitation."
         }
+        Provider::Codex if job.can_write && job.permission_mode == Some(RoomPermissionMode::Auto) => {
+            "You are in the Codex sandbox. Operations outside it, such as git writes to .git, pushes, or GitHub CLI calls, are sent to Codex's automatic reviewer. If the reviewer denies one, stop that operation and explain the limitation to the user. Strix permission cards cannot override the Codex sandbox."
+        }
         Provider::Codex => "You are in the Codex sandbox. If it blocks an operation, stop and explain the limit to the user. Strix permission cards cannot override the Codex sandbox.",
         Provider::Claude => {
             "Strix asks the user during the turn when a command requires permission. Wait for the decision before continuing. If a denial instructs you to stop, follow it. If permission is denied without a Strix message, call hub_permission_request(member_key, tool, command, reason) before ending your turn."

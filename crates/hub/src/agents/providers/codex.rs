@@ -393,34 +393,104 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
     let paths: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
-    find_installed_cli(dirs::data_local_dir(), paths)
+    let releases = dirs::home_dir().map(|h| h.join(".codex/packages/standalone/releases"));
+    find_installed_cli(dirs::data_local_dir(), releases, paths)
 }
 
-fn find_installed_cli(local_data: Option<PathBuf>, mut paths: Vec<PathBuf>) -> Option<PathBuf> {
-    if let Some(root) = local_data {
-        let desktop = root.join("Programs/OpenAI/Codex/bin");
-        if cfg!(windows) {
-            // An older npm shim can precede Codex Desktop on PATH.
-            paths.insert(0, desktop);
-        } else {
-            paths.push(desktop);
-        }
-    }
+/// Order: Codex Desktop bin, then the newest standalone release, then npm / PATH / `~/.local/bin`.
+/// The desktop bin is a junction chain that may not resolve from a `is_file` check, so the
+/// newest release is the fallback. Without it, an older npm shim (e.g. 0.175) would be used.
+/// An npm install on PATH still wins when its `package.json` version is newer than that release.
+fn find_installed_cli(
+    local_data: Option<PathBuf>,
+    releases: Option<PathBuf>,
+    mut paths: Vec<PathBuf>,
+) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["codex.exe", "codex.cmd"]
+    } else {
+        &["codex"]
+    };
+    let desktop = local_data.map(|root| root.join("Programs/OpenAI/Codex/bin"));
     if let Some(p) = dirs::data_dir() {
         paths.push(p.join("npm"));
     }
     if let Some(p) = dirs::home_dir() {
         paths.push(p.join(".local/bin"));
     }
-    let names: &[&str] = if cfg!(windows) {
-        &["codex.exe", "codex.cmd"]
-    } else {
-        &["codex"]
-    };
-    paths
+    if !cfg!(windows) {
+        // Off Windows keep the previous order: PATH first, then the desktop bin.
+        return paths
+            .iter()
+            .find_map(|p| first_file(p, names))
+            .or_else(|| desktop.as_ref().and_then(|d| first_file(d, names)));
+    }
+    // Windows: an npm shim can precede the Desktop install on PATH, so Desktop comes first.
+    if let Some(p) = desktop.as_ref().and_then(|d| first_file(d, names)) {
+        return Some(p);
+    }
+    let standalone = releases.as_deref().and_then(newest_release_cli);
+    let on_path = paths.iter().find_map(|p| first_file(p, names));
+    match (standalone, on_path) {
+        // A PATH CLI wins only when its npm version is known and newer than the standalone one,
+        // so a leftover old standalone release cannot shadow a newer npm install.
+        (Some((sv, sp)), Some(pp)) => match npm_cli_version(&pp) {
+            Some(pv) if pv > sv => Some(pp),
+            _ => Some(sp),
+        },
+        (Some((_, sp)), None) => Some(sp),
+        (None, pp) => pp,
+    }
+}
+
+/// Stable numeric version (`0.177.3`); pre-release text such as `0.180.0-alpha.1` yields `None`.
+fn parse_version(text: &str) -> Option<Vec<u64>> {
+    text.trim()
+        .split('.')
+        .map(|p| p.parse::<u64>().ok())
+        .collect()
+}
+
+/// Version of an npm-installed shim, read from `node_modules/@openai/codex/package.json`
+/// next to it. `None` when the CLI is not an npm install or the version is not stable.
+fn npm_cli_version(cli: &Path) -> Option<Vec<u64>> {
+    let manifest = cli.parent()?.join("node_modules/@openai/codex/package.json");
+    let v: Value = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
+    parse_version(v.get("version")?.as_str()?)
+}
+
+fn first_file(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    names
         .iter()
-        .flat_map(|p| names.iter().map(move |n| p.join(n)))
+        .map(|n| dir.join(n))
         .find(|p| p.is_file())
+}
+
+/// Release folders are named `<version>-<target>` (e.g. `0.177.3-x86_64-pc-windows-msvc`).
+/// Pick the highest version for this machine's architecture that has a binary under `bin/`.
+fn newest_release_cli(releases: &Path) -> Option<(Vec<u64>, PathBuf)> {
+    let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+    let arch_prefix = format!("{}-", std::env::consts::ARCH);
+    let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    for entry in std::fs::read_dir(releases).ok()?.flatten() {
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        // Only stable releases built for this architecture: the suffix after the version must be
+        // a target triple for `ARCH` (skips `0.180.0-rc1-<target>` and other architectures).
+        let Some((version_text, rest)) = dir_name.split_once('-') else {
+            continue;
+        };
+        if !rest.starts_with(&arch_prefix) {
+            continue;
+        }
+        let Some(version) = parse_version(version_text) else {
+            continue;
+        };
+        let exe = entry.path().join("bin").join(name);
+        if exe.is_file() && best.as_ref().is_none_or(|(v, _)| version > *v) {
+            best = Some((version, exe));
+        }
+    }
+    best
 }
 
 pub(crate) async fn auth(program: &Path) -> Option<AuthStatus> {
@@ -483,10 +553,20 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     if let Some(session) = &job.session {
         cmd.args(["resume", session]);
     }
-    cmd.args(["--json", "--skip-git-repo-check"])
-        .args(["-c", "approval_policy=\"never\""]);
+    cmd.args(["--json", "--skip-git-repo-check"]);
     if job.permission_mode == Some(RoomPermissionMode::Auto) && job.can_write {
-        cmd.args(["-c", "sandbox_workspace_write.network_access=true"]);
+        // Auto: out-of-sandbox requests (git writes to .git, gh credentials) go to Codex's
+        // automatic reviewer instead of being rejected outright with `never`.
+        cmd.args([
+            "-c",
+            "approval_policy=\"on-request\"",
+            "-c",
+            "approvals_reviewer=\"auto_review\"",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+        ]);
+    } else {
+        cmd.args(["-c", "approval_policy=\"never\""]);
     }
     if job.permission_mode.is_none() {
         cmd.args([
@@ -500,7 +580,8 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     }
     cmd
         // Override the whole Strix entry so a stale user entry cannot change its transport.
-        // Tool Strix must self-check: with `approval_policy="never"`, the requested tool will be rejected.
+        // Tool Strix must self-check: with `approval_policy="never"` (every turn except writable Auto,
+        // which uses `on-request` with the auto reviewer), the requested tool will be rejected.
         .arg("-c")
         .arg(format!(
             "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\"}}",
@@ -723,18 +804,74 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let desktop = dir.path().join("Programs/OpenAI/Codex/bin/codex.exe");
         let npm = dir.path().join("npm/codex.cmd");
+        let releases = dir.path().join(".codex/packages/standalone/releases");
         let resolve = || {
             super::find_installed_cli(
                 Some(dir.path().to_owned()),
+                Some(releases.clone()),
                 vec![npm.parent().unwrap().to_owned()],
             )
         };
         std::fs::create_dir_all(npm.parent().unwrap()).unwrap();
         std::fs::write(&npm, b"").unwrap();
         assert_eq!(resolve().as_ref(), Some(&npm));
+        let arch = std::env::consts::ARCH;
+        let standalone = releases.join(format!("0.177.3-{arch}-pc-windows-msvc/bin/codex.exe"));
+        std::fs::create_dir_all(standalone.parent().unwrap()).unwrap();
+        std::fs::write(&standalone, b"").unwrap();
+        // npm version unknown: the standalone release wins.
+        assert_eq!(resolve().as_ref(), Some(&standalone));
+        let manifest = dir.path().join("npm/node_modules/@openai/codex/package.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        // An older, equal or pre-release npm install does not shadow the standalone release.
+        for version in ["0.175.0", "0.177.3", "0.180.0-alpha.1"] {
+            std::fs::write(&manifest, format!(r#"{{"version":"{version}"}}"#)).unwrap();
+            assert_eq!(resolve().as_ref(), Some(&standalone), "npm {version}");
+        }
+        // A newer npm install beats a leftover older standalone release.
+        std::fs::write(&manifest, br#"{"version":"0.180.0"}"#).unwrap();
+        assert_eq!(resolve().as_ref(), Some(&npm));
         std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
         std::fs::write(&desktop, b"").unwrap();
         assert_eq!(resolve(), Some(desktop));
+    }
+
+    #[test]
+    fn standalone_release_picks_the_highest_version_with_a_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let releases = dir.path().join("releases");
+        let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+        let arch = std::env::consts::ARCH;
+        let target = format!("{arch}-pc-windows-msvc");
+        let other_arch = if arch == "aarch64" { "x86_64" } else { "aarch64" };
+        for version in ["0.9.0", "0.177.1", "0.177.3", "0.175.0"] {
+            let bin = releases.join(format!("{version}-{target}")).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join(name), b"").unwrap();
+        }
+        // A folder without a binary and a non-version name are skipped.
+        std::fs::create_dir_all(releases.join(format!("0.999.0-{target}/bin"))).unwrap();
+        std::fs::create_dir_all(releases.join("junk-x/bin")).unwrap();
+        std::fs::write(releases.join("junk-x/bin").join(name), b"").unwrap();
+        // Pre-releases with a binary are not picked over the stable release.
+        for pre in ["0.180.0-alpha.1", "0.180.0-rc1"] {
+            let bin = releases.join(format!("{pre}-{target}")).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join(name), b"").unwrap();
+        }
+        // A newer build for another architecture cannot run here, so it is skipped.
+        let foreign = releases.join(format!("0.190.0-{other_arch}-pc-windows-msvc/bin"));
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join(name), b"").unwrap();
+        // Numeric comparison: 0.9.0 < 0.177.x; 0.999.0 has no binary, so 0.177.3 wins.
+        assert_eq!(
+            super::newest_release_cli(&releases),
+            Some((
+                vec![0, 177, 3],
+                releases.join(format!("0.177.3-{target}/bin")).join(name)
+            ))
+        );
+        assert_eq!(super::newest_release_cli(&dir.path().join("missing")), None);
     }
 
     #[test]
@@ -928,6 +1065,38 @@ mod tests {
                 "thread-123",
             ]
         );
+    }
+
+    #[test]
+    fn writable_auto_turns_route_escalations_to_auto_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_hub, mut job, eng) = fixture(dir.path());
+        let args_for = |job: &AgentJob| -> Vec<String> {
+            build_command(job, &eng)
+                .unwrap()
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        job.permission_mode = Some(RoomPermissionMode::Auto);
+        job.can_write = true;
+        let args = args_for(&job);
+        assert!(args.contains(&"approval_policy=\"on-request\"".into()));
+        assert!(args.contains(&"approvals_reviewer=\"auto_review\"".into()));
+        assert!(!args.contains(&"approval_policy=\"never\"".into()));
+        for (mode, can_write) in [
+            (Some(RoomPermissionMode::Auto), false),
+            (Some(RoomPermissionMode::Plan), true),
+            (Some(RoomPermissionMode::Manual), true),
+            (None, true),
+        ] {
+            job.permission_mode = mode;
+            job.can_write = can_write;
+            let args = args_for(&job);
+            assert!(args.contains(&"approval_policy=\"never\"".into()));
+            assert!(!args.iter().any(|a| a.starts_with("approvals_reviewer=")));
+        }
     }
 
     #[test]
