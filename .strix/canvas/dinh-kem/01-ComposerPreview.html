@@ -16,13 +16,6 @@
 <style>
 html,body{height:100%}
 .app{display:flex;height:1140px;width:1440px}
-.dk-nav{flex:0 0 272px;padding:var(--sp-6) var(--sp-3);gap:var(--sp-5);border-right:1px solid var(--line)}
-.brand{font-size:20px;font-weight:600;padding:0 12px}
-.dk-nav h2{margin:0;padding:0 12px 4px;font-size:13px;font-weight:500;color:var(--muted);display:flex;align-items:center;gap:6px}
-.nav-link{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:var(--r);color:var(--ink-2);text-decoration:none}
-.nav-link.active{background:var(--surface);color:var(--ink);font-weight:600}
-.nav-link.accent{color:var(--accent);font-weight:500}
-.nav-sub{padding-left:38px}
 .room{flex:1;min-width:0;display:flex;flex-direction:column;height:100%;position:relative}
 .room-head{padding:18px 36px 12px;display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--line)}
 
@@ -59,35 +52,20 @@ html,body{height:100%}
 </head>
 <body>
 <div class="app">
-  <nav class="nav dk-nav" aria-label="Rooms">
-    <div style="display:flex;flex-direction:column;gap:8px">
-      <div class="brand">Strix</div>
-      <a href="#" class="nav-link accent">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M12 8.5v7M8.5 12h7"/></svg>
-        New room
-      </a>
-    </div>
-    <section style="display:flex;flex-direction:column;gap:2px">
-      <h2><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"/></svg>Pinned</h2>
-      <a href="#" class="nav-link active">Chat file attachments</a>
-      <a href="#" class="nav-link">Payment redesign</a>
-    </section>
-    <section style="display:flex;flex-direction:column;gap:2px">
-      <h2><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Recent</h2>
-      <a href="#" class="nav-link"><span class="grow">Security review</span><span class="small muted">5m</span></a>
-      <a href="#" class="nav-link"><span class="grow">Resize chat &amp; canvas</span><span class="small muted">1h</span></a>
-    </section>
-    <section style="display:flex;flex-direction:column;gap:2px">
-      <h2><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Projects</h2>
-      <a href="#" class="nav-link" style="font-weight:500;color:var(--ink)">strix</a>
-      <a href="#" class="nav-link nav-sub">Chat file attachments</a>
-      <a href="#" class="nav-link nav-sub">Permissions phase 1</a>
-    </section>
-    <div style="margin-top:auto;display:flex;flex-direction:column;gap:2px">
-      <a href="#" class="nav-link">Roles</a>
-      <a href="#" class="nav-link">Connections</a>
-    </div>
-  </nav>
+  <!-- strix-sidebar {"active": "Chat file attachments", "groups": {"Pinned": ["Chat file attachments", "Payment redesign"], "strix": ["Permissions phase 1", "Resize chat & canvas"], "sample-app": ["Security review"]}} -->
+<nav class="nav chat-sidebar" aria-label="Rooms"><div class="brand"><svg width="28" height="28" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="224" fill="var(--accent)"></rect><path d="M300 300 L360 180 L420 300 Z M724 300 L664 180 L604 300 Z" fill="var(--surface)"></path><path d="M262 420 C262 300 380 250 512 250 C644 250 762 300 762 420 L762 640 C762 780 650 860 512 860 C374 860 262 780 262 640 Z" fill="var(--surface)"></path><circle cx="410" cy="470" r="62" fill="var(--ink)"></circle><circle cx="614" cy="470" r="62" fill="var(--ink)"></circle><path d="M512 520 L478 580 L512 640 L546 580 Z" fill="var(--owl-beak)"></path></svg><span>Strix</span><button class="btn" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div>
+<div class="nav-actions"><button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
+<div class="nav-groups">
+<div class="nav-group"><button class="nav-project" aria-expanded="true">Pinned<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Chat file attachments" aria-label="Chat file attachments" aria-current="page"><span class="nav-title"><span>Chat file attachments</span></span></button><button class="nav-pin" aria-label="Unpin Chat file attachments" title="Unpin Chat file attachments" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Payment redesign" aria-label="Payment redesign"><span class="nav-title"><span>Payment redesign</span></span></button><button class="nav-pin" aria-label="Unpin Payment redesign" title="Unpin Payment redesign" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">strix<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Permissions phase 1" aria-label="Permissions phase 1"><span class="nav-title"><span>Permissions phase 1</span></span></button><button class="nav-pin" aria-label="Pin Permissions phase 1" title="Pin Permissions phase 1" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Resize chat &amp; canvas" aria-label="Resize chat &amp; canvas"><span class="nav-title"><span>Resize chat &amp; canvas</span></span></button><button class="nav-pin" aria-label="Pin Resize chat &amp; canvas" title="Pin Resize chat &amp; canvas" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">sample-app<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Security review" aria-label="Security review"><span class="nav-title"><span>Security review</span></span></button><button class="nav-pin" aria-label="Pin Security review" title="Pin Security review" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
+<div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
+<!-- /strix-sidebar -->
 
   <main class="room">
     <header class="room-head">
@@ -213,5 +191,75 @@ html,body{height:100%}
     </div>
   </main>
 </div>
+<script data-strix-sidebar>
+document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
+  const divider = nav.nextElementSibling;
+  const toggle = nav.querySelector(".brand button");
+  const projects = nav.querySelector(".nav-groups");
+  const groups = [...projects.children];
+  let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
+  if (!pinned) {
+    pinned = groups[0].cloneNode(false);
+    const title = groups[0].firstElementChild.cloneNode(true);
+    title.firstChild.textContent = "Pinned";
+    pinned.append(title);
+    projects.prepend(pinned);
+    groups.unshift(pinned);
+  }
+  const project = groups.find(group => group !== pinned);
+  for (const group of groups) {
+    const header = group.firstElementChild;
+    header.onclick = () => header.ariaExpanded = String(header.ariaExpanded !== "true");
+    for (const row of group.querySelectorAll(".nav-row")) {
+      const pin = row.querySelector(".nav-pin");
+      const name = row.querySelector(".nav-item").title;
+      const home = group === pinned ? project : group;
+      pin.onclick = () => {
+        const adding = pin.ariaPressed !== "true";
+        const target = adding ? pinned : home;
+        target.append(row);
+        target.firstElementChild.ariaExpanded = "true";
+        pin.ariaPressed = String(adding);
+        pin.title = (adding ? "Unpin " : "Pin ") + name;
+        pin.setAttribute("aria-label", pin.title);
+        pin.focus();
+      };
+    }
+  }
+
+  toggle.onclick = () => {
+    const compact = nav.classList.toggle("compact");
+    toggle.textContent = compact ? "›" : "‹";
+    toggle.ariaExpanded = String(!compact);
+    toggle.title = compact ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+    for (const room of nav.querySelectorAll(".nav-item")) {
+      room.querySelector(".nav-title span").textContent = compact ? Array.from(room.title)[0] : room.title;
+    }
+  };
+
+  function resize(width) {
+    const max = Math.max(180, Math.min(420, nav.parentElement.clientWidth - (nav.closest("[data-sidebar-demo]") ? 7 : 327)));
+    const size = Math.round(Math.max(180, Math.min(max, width)));
+    nav.style.setProperty("--sidebar-width", size + "px");
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", size);
+  }
+  if (nav.offsetWidth) resize(272);
+  let start;
+  divider.onpointerdown = event => {
+    start = event.clientX - nav.offsetWidth;
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = event => {
+    if (divider.hasPointerCapture(event.pointerId)) resize(event.clientX - start);
+  };
+  divider.ondblclick = () => resize(272);
+  divider.onkeydown = event => {
+    if (event.key === "ArrowLeft") resize(nav.offsetWidth - 16);
+    if (event.key === "ArrowRight") resize(nav.offsetWidth + 16);
+  };
+});
+</script>
 </body>
 </html>
