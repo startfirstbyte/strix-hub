@@ -4,86 +4,71 @@
 <meta charset="utf-8">
 <meta name="strix:size" content="1440x1140">
 <title>Strix — Timeline Attachments &amp; Viewers</title>
-<style>
-:root{
-  --ground:#E6EBE8;--surface:#EEF2EF;--sunk:#DFE5E1;--line:#C9D2CD;
-  --ink:#1F2B28;--ink-2:#46534F;--muted:#5A6763;
-  --accent:#2E6A63;--on-accent:#F1F5F2;--accent-soft:#D3E2DD;
-  --arch:#82522F;--coder:#4D6A2C;--rev:#5B4E86;
-}
-@media (prefers-color-scheme:dark){
-  :root{
-    --ground:#1F2624;--surface:#252D2A;--sunk:#2C3532;--line:#3A4541;
-    --ink:#DDE6E1;--ink-2:#C2CDC8;--muted:#9FACA7;
-    --accent:#8CC7BC;--on-accent:#1F2624;--accent-soft:#2F4440;
-    --arch:#DDAE88;--coder:#B3CF8C;--rev:#BDB0E6;
+<meta name="strix:kit" content="kit.css">
+<script>
+  const theme = matchMedia('(prefers-color-scheme: dark)');
+  function syncTheme() {
+    document.documentElement.dataset.theme = theme.matches ? 'night' : 'mist';
   }
-}
-*{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--surface);color:var(--ink);font:16px/1.6 'Be Vietnam Pro',system-ui,-apple-system,'Segoe UI',sans-serif}
-code,.mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:13px}
+  syncTheme();
+  theme.addEventListener('change', syncTheme);
+</script>
+<style>
+html,body{height:100%}
 .app{display:flex;height:1140px;width:1440px;position:relative;overflow:hidden}
-.nav{flex:0 0 272px;background:var(--ground);padding:24px 12px;display:flex;flex-direction:column;gap:20px;border-right:1px solid var(--line)}
+.dk-nav{flex:0 0 272px;padding:var(--sp-6) var(--sp-3);gap:var(--sp-5);border-right:1px solid var(--line)}
 .brand{font-size:20px;font-weight:600;padding:0 12px}
-.nav h2{margin:0;padding:0 12px 4px;font-size:13px;font-weight:500;color:var(--muted)}
-.nav-link{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:8px;color:var(--ink-2);text-decoration:none}
+.dk-nav h2{margin:0;padding:0 12px 4px;font-size:13px;font-weight:500;color:var(--muted)}
+.nav-link{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:var(--r);color:var(--ink-2);text-decoration:none}
 .nav-link.active{background:var(--surface);color:var(--ink);font-weight:600}
 .nav-link.accent{color:var(--accent);font-weight:500}
 .room{flex:1;min-width:0;display:flex;flex-direction:column;height:100%}
 .room-head{padding:18px 36px 12px;display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--line)}
-.grow{flex:1;min-width:0}
-.small{font-size:14px}
-.muted{color:var(--muted)}
-.row{display:flex;align-items:center;gap:8px}
-h1{margin:0;font-size:22px;font-weight:600;line-height:1.3}
-.btn{border:0;background:none;color:var(--ink-2);border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font:inherit}
-.btn:hover{background:var(--sunk);color:var(--ink)}
-.icon-btn{width:40px;height:40px;padding:0;flex:none}
-.pri{border:0;background:var(--accent);color:var(--on-accent);border-radius:8px;padding:8px 18px;min-height:40px;font:inherit;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+
 .scroll{flex:1;min-height:0;overflow-y:auto}
-.timeline{padding:24px 36px;display:flex;flex-direction:column;gap:16px;max-width:920px;margin:0 auto}
-.me{align-self:flex-end;max-width:74%;display:flex;flex-direction:column;align-items:flex-end;gap:4px}
-.me .bubble{background:var(--accent-soft);color:var(--ink);border-radius:16px 16px 4px 16px;padding:10px 14px;display:flex;flex-direction:column;gap:8px}
-.them{align-self:flex-start;max-width:80%;display:flex;flex-direction:column;gap:4px}
-.them .bubble{background:var(--ground);border-radius:16px 16px 16px 4px;padding:10px 16px}
-.meta{font-size:13px;color:var(--muted);display:flex;gap:8px;align-items:baseline}
+.dk-timeline{padding:24px 36px;gap:16px;max-width:920px;margin:0 auto}
+
+.dk-me .dk-bubble{white-space:normal;padding:10px 14px;display:flex;flex-direction:column;gap:8px}
+
+.dk-them .dk-bubble{white-space:normal;padding:10px 16px}
+
 .att-grid{display:flex;flex-wrap:wrap;gap:8px}
 .img-card{
   display:block;width:248px;text-align:left;padding:0;cursor:pointer;font:inherit;color:var(--ink);
-  background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden;
 }
 .img-card:hover{border-color:var(--accent)}
 .img-preview{height:152px;overflow:hidden;background:var(--sunk)}
 .img-foot{display:flex;align-items:center;gap:8px;padding:8px 10px;border-top:1px solid var(--line)}
 .file-card{
-  display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;
+  display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:var(--r-md);
   background:var(--surface);border:1px solid var(--line);cursor:pointer;text-align:left;
   font:inherit;color:var(--ink);min-width:248px;max-width:340px;
 }
 .file-card:hover{border-color:var(--accent)}
 .composer-wrap{padding:8px 36px 24px;border-top:1px solid var(--line)}
 .composer{max-width:920px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
-.field{flex:1;min-width:0;font:inherit;color:var(--ink);background:var(--sunk);border:1px solid transparent;border-radius:10px;padding:10px 14px;min-height:44px}
-.attach-btn{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink-2)}
+.dk-field{flex:1;min-width:0;border-radius:var(--r-md);min-height:44px}
+.attach-btn{width:44px;height:44px;border-radius:var(--r-md);border:1px solid var(--line);background:var(--surface);color:var(--ink-2)}
 /* Interactive viewer overlays matching ImageViewer.html and FileViewer.html */
 .viewer-hidden{display:none !important}
-.img-viewer{position:absolute;inset:0;background:rgba(20,26,24,.92);color:#DDE6E1;display:flex;flex-direction:column;z-index:20}
+.img-viewer{position:absolute;inset:0;background:color-mix(in srgb,var(--ground) 94%,transparent);color:var(--ink);display:flex;flex-direction:column;z-index:20}
 .iv-bar{display:flex;align-items:center;gap:6px;padding:12px 16px 12px 24px}
-.iv-btn{width:44px;height:44px;border:0;border-radius:8px;background:none;color:#DDE6E1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
-.iv-btn:hover{background:rgba(255,255,255,.1)}
+.iv-btn{width:44px;height:44px;border:0;border-radius:var(--r);background:none;color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.iv-btn:hover{background:color-mix(in srgb,var(--ink) 10%,transparent)}
 .iv-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:24px}
-.iv-frame{width:760px;height:480px;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px rgba(255,255,255,.12);background:#EEF2EF}
-.file-drawer{position:absolute;top:0;right:0;bottom:0;width:100%;max-width:720px;background:var(--surface);border-left:1px solid var(--line);display:flex;flex-direction:column;z-index:20;box-shadow:-12px 0 32px rgba(0,0,0,.16)}
+.iv-frame{width:760px;height:480px;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px color-mix(in srgb,var(--ink) 12%,transparent);background:var(--surface)}
+.file-drawer{position:absolute;top:0;right:0;bottom:0;width:100%;max-width:720px;background:var(--surface);border-left:1px solid var(--line);display:flex;flex-direction:column;z-index:20;box-shadow:-12px 0 32px color-mix(in srgb,var(--ink) 16%,transparent)}
 .fv-head{padding:16px 16px 0 24px;display:flex;flex-direction:column;gap:8px}
 .fv-tabs{display:flex;gap:24px;border-bottom:1px solid var(--line)}
 .fv-tab{font:inherit;border:0;background:none;padding:10px 2px;min-height:44px;cursor:pointer;color:var(--ink);font-weight:500;border-bottom:2px solid var(--accent)}
 .fv-body{flex:1;min-height:0;overflow:auto;padding:24px}
-.fv-pre{margin:0;padding:14px 16px;background:var(--sunk);border-radius:10px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:13.5px;line-height:1.65;white-space:pre-wrap}
+.fv-pre{margin:0;padding:14px 16px;background:var(--sunk);border-radius:var(--r-md);font-family:var(--font-mono);font-size:13.5px;line-height:1.65;white-space:pre-wrap}
 </style>
 </head>
 <body>
 <div class="app">
-  <nav class="nav" aria-label="Rooms">
+  <nav class="nav dk-nav" aria-label="Rooms">
     <div style="display:flex;flex-direction:column;gap:8px">
       <div class="brand">Strix</div>
       <a href="#" class="nav-link accent">
@@ -119,9 +104,9 @@ h1{margin:0;font-size:22px;font-weight:600;line-height:1.3}
     </header>
 
     <div class="scroll">
-      <div class="timeline">
-        <div class="me">
-          <div class="bubble">
+      <div class="timeline dk-timeline">
+        <div class="me dk-me">
+          <div class="bubble dk-bubble">
             <div>Here is the screenshot of the clipped Send button, plus the console output. @Coder</div>
             <div class="att-grid">
               <button type="button" class="img-card" onclick="openImg('toolbar-clip.png', '418 KB · 1280 × 720', 'You at 14:22')">
@@ -157,8 +142,8 @@ h1{margin:0;font-size:22px;font-weight:600;line-height:1.3}
           <div class="meta">14:22</div>
         </div>
 
-        <div class="me">
-          <div class="bubble">
+        <div class="me dk-me">
+          <div class="bubble dk-bubble">
             <button type="button" class="img-card" onclick="openImg('paste-20261208-214512.png', '312 KB · 1180 × 740', 'You at 14:23')">
               <div class="img-preview">
                 <svg viewBox="0 0 248 152" width="100%" height="100%" aria-hidden="true">
@@ -179,9 +164,9 @@ h1{margin:0;font-size:22px;font-weight:600;line-height:1.3}
           <div class="meta">14:23 · Image only</div>
         </div>
 
-        <div class="them">
+        <div class="them dk-them">
           <div class="meta"><b style="color:var(--coder)">Coder</b><span>Claude Code 4</span><span>14:24</span></div>
-          <div class="bubble">Received both screenshots and <span class="mono">.strix/uploads/webview-console.log</span>. Looking at the toolbar overflow now.</div>
+          <div class="bubble dk-bubble">Received both screenshots and <span class="mono">.strix/uploads/webview-console.log</span>. Looking at the toolbar overflow now.</div>
         </div>
       </div>
     </div>
@@ -189,17 +174,17 @@ h1{margin:0;font-size:22px;font-weight:600;line-height:1.3}
     <div class="composer-wrap">
       <div class="composer">
         <button type="button" class="btn icon-btn attach-btn" aria-label="Attach files"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
-        <input class="field" placeholder="Message Master, or @role to reach another agent" aria-label="Message">
+        <input class="field dk-field" placeholder="Message Master, or @role to reach another agent" aria-label="Message">
         <button type="button" class="pri" style="height:44px">Send</button>
       </div>
     </div>
   </main>
 
-  <div id="imgViewer" class="img-viewer viewer-hidden" role="dialog" aria-modal="true" aria-labelledby="iv-title">
+  <div id="imgViewer" data-theme="night" class="img-viewer viewer-hidden" role="dialog" aria-modal="true" aria-labelledby="iv-title">
     <div class="iv-bar">
       <div class="grow">
         <div id="iv-title" style="font-size:18px;font-weight:600">toolbar-clip.png</div>
-        <div id="iv-sub" style="font-size:14px;color:#9FACA7">From You at 14:22, 418 KB · 1280 × 720</div>
+        <div id="iv-sub" style="font-size:14px;color:var(--muted)">From You at 14:22, 418 KB · 1280 × 720</div>
       </div>
       <button type="button" class="iv-btn" aria-label="Close" onclick="closeViewers()">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M6 6l12 12M18 6L6 18"/></svg>
