@@ -114,7 +114,8 @@ fn start_background(
     runner::write_mcp_config(&claude_mcp, port, token)?;
     // An isolated instance (STRIX_ISOLATED set, e.g. a dev Hub on another port) must not rewrite
     // the shared Antigravity MCP config, or it would disconnect the main Hub.
-    if std::env::var_os("STRIX_ISOLATED").is_none()
+    let isolated = std::env::var("STRIX_ISOLATED").is_ok_and(|v| !matches!(v.trim(), "" | "0"));
+    if !isolated
         && agents::find_agy().is_some()
         && let Some(home) = dirs::home_dir()
         && let Err(e) = agents::ensure_agy_config(&home, port, token)
