@@ -12,6 +12,7 @@
 
 /* --- Tokens: Morning Mist (light, default) --- */
 :root {
+  --owl-beak: #C9A15A;
   --ground: #E6EBE8; --surface: #EEF2EF; --sunk: #DFE5E1; --line: #C9D2CD;
   --ink: #1F2B28; --ink-2: #46534F; --muted: #5A6763;
   --accent: #2E6A63; --on-accent: #F1F5F2; --accent-soft: #D3E2DD;
@@ -173,16 +174,51 @@ textarea.field { resize: none; min-height: 44px; }
 .list { list-style: none; margin: 0; padding: 0; }
 .list li { padding: 10px 0; border-bottom: 1px solid var(--line); }
 
-/* --- Navigation --- */
+/* --- Navigation (Nav.tsx) --- */
 .nav { background: var(--ground); padding: var(--sp-5) var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-4); }
+.chat-sidebar {
+  flex: 0 0 min(var(--sidebar-width, 272px), max(180px, 100% - var(--sidebar-reserve, 327px)));
+  min-width: 0; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere;
+  font-size: var(--fs); line-height: var(--lh); color: var(--ink);
+}
+.chat-sidebar.sticky, .chat-sidebar.sticky + .nav-divider { position: sticky; top: 0; height: 100vh; align-self: flex-start; }
+.chat-sidebar .brand { display: flex; align-items: center; gap: 10px; padding: 0 var(--sp-3); font-size: 20px; font-weight: 600; }
+.brand .btn { margin-left: auto; }
+.nav-actions { display: grid; gap: 2px; }
+.nav-groups { flex: 1; min-height: 0; overflow-y: auto; }
+[data-sidebar-demo] { --sidebar-reserve: 7px; }
+.nav-group:not(:has(.nav-row)) { display: none; }
+.nav-group:has(.nav-row) ~ .nav-group { margin-top: var(--sp-4); }
+.nav-project {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 36px;
+  padding: 6px var(--sp-3); text-align: left; border: 0; border-radius: var(--r); background: none;
+  font-size: var(--fs-xs); font-weight: 600; color: var(--muted); cursor: pointer; overflow-wrap: anywhere;
+}
+.nav-project:hover, .nav-row:hover { background: var(--sunk); }
+.nav-project[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.chat-sidebar:not(.compact) .nav-project[aria-expanded="false"] ~ .nav-row { display: none; }
 .nav-row { display: flex; align-items: center; gap: 2px; border-radius: var(--r); min-height: 37px; }
-.nav-row:hover { background: var(--sunk); }
-.nav-row.on { background: var(--accent-soft); }
+.nav-row:has(.nav-item[aria-current="page"]) { background: var(--accent-soft); }
 .nav-item {
-  flex: 1; min-width: 0; display: flex; flex-direction: column; text-align: left; border: 0; background: none;
+  flex: 1; min-width: 0; width: 100%; display: flex; flex-direction: column; text-align: left; border: 0; background: none;
   padding: var(--sp-2) var(--sp-3); border-radius: var(--r); cursor: pointer; color: var(--ink);
 }
-.nav-project { display: flex; align-items: center; gap: var(--sp-2); padding: 6px var(--sp-3); font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+.nav-title { display: flex; align-items: center; width: 100%; justify-content: space-between; }
+.nav-title > :first-child { min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nav-title .badge { flex: none; margin-left: var(--sp-2); }
+.nav-pin { flex: none; display: inline-flex; border: 0; background: none; padding: 6px; border-radius: var(--r); cursor: pointer; color: var(--muted); opacity: 0; }
+.nav-pin:hover { background: var(--sunk); color: var(--ink); }
+.nav-row:hover .nav-pin, .nav-row:focus-within .nav-pin { opacity: 1; }
+.nav-pin[aria-pressed="true"] { color: var(--accent); }
+.nav-divider { flex: 0 0 7px; padding: 0 3px; background: var(--line) content-box; cursor: col-resize; touch-action: none; }
+.nav-divider:hover, .nav-divider:focus-visible { padding: 0 2px; background-color: var(--accent); }
+.chat-sidebar.compact { flex-basis: 64px; padding-inline: var(--sp-1); }
+.chat-sidebar.compact .brand { padding: 0; justify-content: center; }
+.compact .brand > svg, .compact .brand > span, .compact .nav-actions span, .compact .nav-project, .compact + .nav-divider { display: none; }
+.compact .brand .btn, .compact .nav-group:has(.nav-row) ~ .nav-group { margin: 0; }
+.compact .nav-row { flex-direction: column; gap: 0; }
+.compact .nav-item, .compact .nav-actions .btn { align-items: center; justify-content: center; padding-inline: 2px; }
+.compact .nav-pin { padding: 2px; }
 
 /* --- Chat --- */
 .timeline { display: flex; flex-direction: column; gap: 14px; padding: var(--sp-5) var(--sp-8); }

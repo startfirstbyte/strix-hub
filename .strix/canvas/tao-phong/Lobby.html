@@ -22,45 +22,22 @@
 
 <div data-theme="{{ theme }}" style="min-height: 1140px; background: var(--surface); color: var(--ink); font-family: var(--font-sans); font-size: 16px; line-height: 1.6">
 <div style="display: flex; flex-wrap: wrap; min-height: 1140px">
-<nav aria-label="Rooms" style="flex: 1 1 272px; max-width: 296px; background: var(--ground); padding: 24px 12px; position: sticky; top: 0; height: 100vh; box-sizing: border-box; align-self: flex-start; display: flex; flex-direction: column; gap: 20px; overflow-y: auto">
-<div style="display: flex; flex-direction: column; gap: 12px"><span style="font-size: 20px; font-weight: 600; padding: 0 12px">Strix</span><a href="#" class="btn" aria-current="page" style="background: var(--surface); text-decoration: none; color: var(--accent); font-weight: 500; display: flex; align-items: center; gap: 10px; padding: 8px 12px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path><path d="M12 8.5v7M8.5 12h7"></path></svg>New room</a></div>
-<section aria-labelledby="pinned" style="display: flex; flex-direction: column; gap: 2px">
-<h2 id="pinned" class="row" style="margin: 0; padding: 0 12px 4px; font-size: 14px; font-weight: 500; color: var(--muted); gap: 6px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M12 17v5"></path><path d="M9 3h6l-1 6 4 4H6l4-4z"></path></svg>Pinned</h2>
-<a href="#" aria-current="page" style="text-decoration: none; color: var(--ink); font-weight: 600; background: var(--surface); padding: 8px 12px 8px 12px; border-radius: 8px; display: block">Payment redesign</a>
-<a href="#"  style="text-decoration: none; color: var(--ink-2);  padding: 8px 12px 8px 12px; border-radius: 8px; display: flex; align-items: center; gap: 8px">Fix webhook retry<span role="img" aria-label="Waiting for your approval" title="Waiting for your approval" style="margin-left: auto; color: var(--warn); display: inline-flex; flex: none"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7.5v5"></path><path d="M12 16v.5"></path></svg></span></a>
-</section>
-<section aria-labelledby="recent" style="display: flex; flex-direction: column; gap: 2px">
-<h2 id="recent" class="row" style="margin: 0; padding: 0 12px 4px; font-size: 14px; font-weight: 500; color: var(--muted); gap: 6px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>Recent</h2>
-<a href="#" class="row" style="text-decoration: none; color: var(--ink-2); padding: 8px 12px; border-radius: 8px; gap: 12px"><span style="flex: 1; min-width: 0"><span style="display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Security review</span><span style="display: block; font-size: 14px; color: var(--muted)">callDB</span></span><span style="font-size: 14px; color: var(--muted); white-space: nowrap">5 min</span></a>
-<a href="#" class="row" style="text-decoration: none; color: var(--ink-2); padding: 8px 12px; border-radius: 8px; gap: 12px"><span style="flex: 1; min-width: 0"><span style="display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Add Apple Pay</span><span style="display: block; font-size: 14px; color: var(--muted)">shop-api</span></span><span style="font-size: 14px; color: var(--muted); white-space: nowrap">1 hr</span></a>
-<a href="#" class="row" style="text-decoration: none; color: var(--ink-2); padding: 8px 12px; border-radius: 8px; gap: 12px"><span style="flex: 1; min-width: 0"><span style="display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Fix video download</span><span style="display: block; font-size: 14px; color: var(--muted)">strix</span></span><span style="font-size: 14px; color: var(--muted); white-space: nowrap">Yesterday</span></a>
-</section>
-<section aria-labelledby="projects" style="display: flex; flex-direction: column; gap: 4px">
-<h2 id="projects" class="row" style="margin: 0; padding: 0 12px 4px; font-size: 14px; font-weight: 500; color: var(--muted); gap: 6px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>Projects</h2>
-<div>
-<div class="row" style="gap: 0">
-<button class="btn row" aria-expanded="true" style="flex: 1; min-width: 0; gap: 10px; white-space: nowrap; justify-content: flex-start; color: var(--ink); font-weight: 500; padding: 8px 12px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1"></path><path d="M3 7v10a2 2 0 0 0 2 2h12.5a2 2 0 0 0 1.9-1.4L21.5 12a1 1 0 0 0-1-1.3H7.4a2 2 0 0 0-1.9 1.4L3 19"></path></svg>shop-api<span style="margin-left: auto; font-size: 14px; color: var(--muted); font-weight: 400" aria-label="3 rooms">3</span></button>
-<button class="btn" aria-label="New room in shop-api" style="display: inline-flex; align-items: center; padding: 8px 10px; color: var(--muted)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M12 5v14M5 12h14"></path></svg></button>
-</div>
-<a href="#"  style="text-decoration: none; color: var(--ink-2);  padding: 8px 12px 8px 40px; border-radius: 8px; display: block">Add Apple Pay</a><a href="#"  style="text-decoration: none; color: var(--ink-2);  padding: 8px 12px 8px 40px; border-radius: 8px; display: flex; align-items: center; gap: 8px">Clean up payment logs<span role="img" aria-label="Done" title="Done" style="margin-left: auto; color: var(--muted); display: inline-flex; flex: none"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg></span></a></div>
-<div>
-<div class="row" style="gap: 0">
-<button class="btn row" aria-expanded="true" style="flex: 1; min-width: 0; gap: 10px; white-space: nowrap; justify-content: flex-start; color: var(--ink); font-weight: 500; padding: 8px 12px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1"></path><path d="M3 7v10a2 2 0 0 0 2 2h12.5a2 2 0 0 0 1.9-1.4L21.5 12a1 1 0 0 0-1-1.3H7.4a2 2 0 0 0-1.9 1.4L3 19"></path></svg>callDB<span style="margin-left: auto; font-size: 14px; color: var(--muted); font-weight: 400" aria-label="1 room">1</span></button>
-<button class="btn" aria-label="New room in callDB" style="display: inline-flex; align-items: center; padding: 8px 10px; color: var(--muted)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M12 5v14M5 12h14"></path></svg></button>
-</div>
-<a href="#"  style="text-decoration: none; color: var(--ink-2);  padding: 8px 12px 8px 40px; border-radius: 8px; display: block">Security review</a></div>
-<div>
-<div class="row" style="gap: 0">
-<button class="btn row" aria-expanded="false" style="flex: 1; min-width: 0; gap: 10px; white-space: nowrap; justify-content: flex-start; color: var(--ink); font-weight: 500; padding: 8px 12px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>strix<span style="margin-left: auto; font-size: 14px; color: var(--muted); font-weight: 400" aria-label="2 rooms">2</span></button>
-<button class="btn" aria-label="New room in strix" style="display: inline-flex; align-items: center; padding: 8px 10px; color: var(--muted)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M12 5v14M5 12h14"></path></svg></button>
-</div>
-</div>
-</section>
-<div style="margin-top: auto; display: flex; flex-direction: column; gap: 2px">
-<a href="#" class="row" style="text-decoration: none; color: var(--ink-2); padding: 10px 12px; gap: 10px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="9" cy="8" r="3.5"></circle><path d="M2.5 20a6.5 6.5 0 0 1 13 0"></path><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18.5 20a6.5 6.5 0 0 0-2.5-5.1"></path></svg>Roles</a>
-<a href="#" class="row" style="text-decoration: none; color: var(--ink-2); padding: 10px 12px; gap: 10px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M9 3v5M15 3v5"></path><path d="M6 8h12v3a6 6 0 0 1-12 0z"></path><path d="M12 17v4"></path></svg>Connections</a>
-</div>
-</nav>
+<!-- strix-sidebar {"active": "lobby", "groups": {"Pinned": ["Payment redesign", "Fix webhook retry"], "shop-api": ["Add Apple Pay", "Clean up payment logs"], "callDB": ["Security review"], "strix": ["Fix video download"]}, "sticky": true, "pending": {"Fix webhook retry": 1}} -->
+<nav class="nav chat-sidebar sticky" aria-label="Rooms"><div class="brand"><svg width="28" height="28" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="224" fill="var(--accent)"></rect><path d="M300 300 L360 180 L420 300 Z M724 300 L664 180 L604 300 Z" fill="var(--surface)"></path><path d="M262 420 C262 300 380 250 512 250 C644 250 762 300 762 420 L762 640 C762 780 650 860 512 860 C374 860 262 780 262 640 Z" fill="var(--surface)"></path><circle cx="410" cy="470" r="62" fill="var(--ink)"></circle><circle cx="614" cy="470" r="62" fill="var(--ink)"></circle><path d="M512 520 L478 580 L512 640 L546 580 Z" fill="var(--owl-beak)"></path></svg><span>Strix</span><button class="btn" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div>
+<div class="nav-actions"><button class="btn" aria-label="New room" title="New room" aria-current="page"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
+<div class="nav-groups">
+<div class="nav-group"><button class="nav-project" aria-expanded="true">Pinned<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Payment redesign" aria-label="Payment redesign"><span class="nav-title"><span>Payment redesign</span></span></button><button class="nav-pin" aria-label="Unpin Payment redesign" title="Unpin Payment redesign" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Fix webhook retry" aria-label="Fix webhook retry, 1 waiting for permission"><span class="nav-title"><span>Fix webhook retry</span><span class="badge">1</span></span></button><button class="nav-pin" aria-label="Unpin Fix webhook retry" title="Unpin Fix webhook retry" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">shop-api<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Add Apple Pay" aria-label="Add Apple Pay"><span class="nav-title"><span>Add Apple Pay</span></span></button><button class="nav-pin" aria-label="Pin Add Apple Pay" title="Pin Add Apple Pay" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Clean up payment logs" aria-label="Clean up payment logs"><span class="nav-title"><span>Clean up payment logs</span></span></button><button class="nav-pin" aria-label="Pin Clean up payment logs" title="Pin Clean up payment logs" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">callDB<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Security review" aria-label="Security review"><span class="nav-title"><span>Security review</span></span></button><button class="nav-pin" aria-label="Pin Security review" title="Pin Security review" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">strix<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Fix video download" aria-label="Fix video download"><span class="nav-title"><span>Fix video download</span></span></button><button class="nav-pin" aria-label="Pin Fix video download" title="Pin Fix video download" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
+<div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
+<!-- /strix-sidebar -->
 <main style="flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 40px; box-sizing: border-box; min-height: 1140px">
 <div style="width: 100%; max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px">
 <h1 style="margin: 0 0 8px; font-size: 24px; font-weight: 600; text-align: center">What should the agents work on?</h1>
@@ -211,7 +188,77 @@ return { theme: this.props.theme ?? 'mist',
 
 return Component;
 })();
-boot(Component, {"theme":"mist"});
+boot(Component, { theme: matchMedia("(prefers-color-scheme: dark)").matches ? "night" : "mist" });
+</script>
+<script data-strix-sidebar>
+document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
+  const divider = nav.nextElementSibling;
+  const toggle = nav.querySelector(".brand button");
+  const projects = nav.querySelector(".nav-groups");
+  const groups = [...projects.children];
+  let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
+  if (!pinned) {
+    pinned = groups[0].cloneNode(false);
+    const title = groups[0].firstElementChild.cloneNode(true);
+    title.firstChild.textContent = "Pinned";
+    pinned.append(title);
+    projects.prepend(pinned);
+    groups.unshift(pinned);
+  }
+  const project = groups.find(group => group !== pinned);
+  for (const group of groups) {
+    const header = group.firstElementChild;
+    header.onclick = () => header.ariaExpanded = String(header.ariaExpanded !== "true");
+    for (const row of group.querySelectorAll(".nav-row")) {
+      const pin = row.querySelector(".nav-pin");
+      const name = row.querySelector(".nav-item").title;
+      const home = group === pinned ? project : group;
+      pin.onclick = () => {
+        const adding = pin.ariaPressed !== "true";
+        const target = adding ? pinned : home;
+        target.append(row);
+        target.firstElementChild.ariaExpanded = "true";
+        pin.ariaPressed = String(adding);
+        pin.title = (adding ? "Unpin " : "Pin ") + name;
+        pin.setAttribute("aria-label", pin.title);
+        pin.focus();
+      };
+    }
+  }
+
+  toggle.onclick = () => {
+    const compact = nav.classList.toggle("compact");
+    toggle.textContent = compact ? "›" : "‹";
+    toggle.ariaExpanded = String(!compact);
+    toggle.title = compact ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+    for (const room of nav.querySelectorAll(".nav-item")) {
+      room.querySelector(".nav-title span").textContent = compact ? Array.from(room.title)[0] : room.title;
+    }
+  };
+
+  function resize(width) {
+    const max = Math.max(180, Math.min(420, nav.parentElement.clientWidth - (nav.closest("[data-sidebar-demo]") ? 7 : 327)));
+    const size = Math.round(Math.max(180, Math.min(max, width)));
+    nav.style.setProperty("--sidebar-width", size + "px");
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", size);
+  }
+  if (nav.offsetWidth) resize(272);
+  let start;
+  divider.onpointerdown = event => {
+    start = event.clientX - nav.offsetWidth;
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = event => {
+    if (divider.hasPointerCapture(event.pointerId)) resize(event.clientX - start);
+  };
+  divider.ondblclick = () => resize(272);
+  divider.onkeydown = event => {
+    if (event.key === "ArrowLeft") resize(nav.offsetWidth - 16);
+    if (event.key === "ArrowRight") resize(nav.offsetWidth + 16);
+  };
+});
 </script>
 </body>
 </html>
