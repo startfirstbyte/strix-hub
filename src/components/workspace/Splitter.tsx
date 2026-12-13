@@ -32,7 +32,9 @@ export function useChatWidth() {
 /** The existing width of the chat (the narrow window is narrowed by the flex) and the widest one leaves enough room for the canvas. */
 function measure(bar: HTMLElement, min: number, remaining: number, limit: number) {
   const chat = bar.previousElementSibling as HTMLElement;
-  const max = bar.parentElement!.clientWidth - bar.offsetWidth - remaining;
+  const next = bar.nextElementSibling;
+  const reserved = next ? parseFloat(getComputedStyle(next).minWidth) || remaining : remaining;
+  const max = bar.parentElement!.clientWidth - bar.offsetWidth - reserved;
   return { width: chat.offsetWidth, max: Math.max(min, Math.min(limit, max)) };
 }
 
@@ -52,11 +54,15 @@ export default function Splitter({ onResize, sidebar = false }: { onResize: (wid
 
   useLayoutEffect(() => {
     const el = bar.current!;
-    const ro = new ResizeObserver(() => setShown(measure(el, min, remaining, limit)));
+    const update = () => setShown(measure(el, min, remaining, limit));
+    const ro = new ResizeObserver(update);
     ro.observe(el.previousElementSibling!);
     ro.observe(el.parentElement!);
-    return () => ro.disconnect();
-  }, [min, remaining, limit]);
+    // Opening Canvas changes the minimum workspace width even when the sidebar stays the same size.
+    const observer = sidebar && el.nextElementSibling ? new MutationObserver(update) : null;
+    if (observer) observer.observe(el.nextElementSibling!, { childList: true });
+    return () => { ro.disconnect(); observer?.disconnect(); };
+  }, [min, remaining, limit, sidebar]);
 
   // The drawer disappears in the middle of the drawing (pulling or magnifying the canvas) but returns the pointer.
   useEffect(() => () => document.body.classList.remove("resizing"), []);
