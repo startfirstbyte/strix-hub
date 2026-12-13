@@ -124,9 +124,14 @@ button { font: inherit; color: inherit; }
   border: 1px solid transparent; border-radius: var(--r); padding: 10px 14px; width: 100%;
 }
 .field:focus { outline: none; border-color: var(--accent); }
+.field:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 textarea.field { resize: none; min-height: 44px; }
 /* Compact field used by the Connections screen (src/styles.css, last .field rule). */
 .field.sm { padding: 6px 8px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
+/* Native select with a custom chevron: <span class="select-wrap"><select class="field">…</select><svg>…</svg></span> */
+.select-wrap { position: relative; display: inline-flex; }
+.select-wrap select { appearance: none; -webkit-appearance: none; padding-right: 44px; width: 100%; }
+.select-wrap svg { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--ink-2); }
 .label { font-size: var(--fs-sm); font-weight: 500; color: var(--ink-2); }
 .seg { display: inline-flex; background: var(--sunk); border-radius: var(--r); padding: 2px; }
 .seg button { border: 0; background: none; padding: 4px 12px; border-radius: var(--r-sm); cursor: pointer; color: var(--ink-2); }
