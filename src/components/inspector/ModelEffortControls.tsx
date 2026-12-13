@@ -42,6 +42,7 @@ export default function ModelEffortControls(props: {
   /** Over the width of the label column (px), so that the popup's grid joints contain it. */
   labelWidth?: number;
   commitModelOnBlur?: boolean;
+  compact?: boolean;
 }) {
   const selectId = useId();
   const [modelDraft, setModelDraft] = useState<string | null>(null);
@@ -70,9 +71,12 @@ export default function ModelEffortControls(props: {
     props.onChange(`${next}-${level}`, null);
   }
 
+  const compact = Boolean(props.compact);
+
   return (
     <div
-      style={{
+      className={compact ? "prov-pop-grid" : undefined}
+      style={compact ? undefined : {
         display: "grid",
         gridTemplateColumns: `${props.labelWidth ?? 64}px minmax(0, 1fr)`,
         alignItems: "center",
@@ -80,15 +84,15 @@ export default function ModelEffortControls(props: {
         columnGap: 12,
       }}
     >
-      <label className="small muted" htmlFor={selectId}>
+      <label className={compact ? "muted" : "small muted"} htmlFor={selectId}>
         Model
       </label>
       <div className="row" style={{ gap: 6 }}>
         {showInput ? (
           <input
             id={selectId}
-            className="field grow"
-            style={{ padding: "6px 10px" }}
+            className={compact ? "field field-sm grow" : "field grow"}
+            style={compact ? undefined : { padding: "6px 10px" }}
             placeholder="Default (Codex CLI)"
             value={modelDraft ?? props.model ?? ""}
             disabled={props.disabled}
@@ -115,8 +119,8 @@ export default function ModelEffortControls(props: {
           />
         ) : <select
           id={selectId}
-          className="field grow"
-          style={{ padding: "6px 10px" }}
+          className={compact ? "field field-sm grow" : "field grow"}
+          style={compact ? undefined : { padding: "6px 10px" }}
           value={family}
           disabled={props.disabled}
           onChange={(e) => {
@@ -137,26 +141,26 @@ export default function ModelEffortControls(props: {
           {isCodex && <option data-custom="true">Custom…</option>}
         </select>}
         {showInput && cliModels.length > 0 && (
-          <button type="button" className="btn" disabled={props.disabled} onClick={() => setCustomCodex(false)}>
+          <button type="button" className={compact ? "btn-sm" : "btn"} disabled={props.disabled} onClick={() => setCustomCodex(false)}>
             List
           </button>
         )}
         <button
           type="button"
-          className="btn icon-btn"
+          className={compact ? "btn icon-btn-sm" : "btn icon-btn"}
           aria-label="Refresh models"
           title={props.cli?.version ? `${props.cli.version}` : "Refresh models"}
           disabled={props.refreshing || props.disabled}
           onClick={props.onRefresh}
         >
-          {Icon.refresh(18)}
+          {Icon.refresh(compact ? 14 : 18)}
         </button>
       </div>
 
-      <span className="small muted">Effort</span>
+      <span className={compact ? "muted" : "small muted"}>Effort</span>
       {familyEfforts.length > 0 ? (
         // Effort lies in the model name: each knot is a real variation of this line.
-        <div className="seg" role="group" aria-label="Effort" style={{ flexWrap: "wrap" }}>
+        <div className={compact ? "seg-sm" : "seg"} role="group" aria-label="Effort" style={compact ? undefined : { flexWrap: "wrap" }}>
           {familyEfforts.map((e) => (
             <button
               key={e}
@@ -171,7 +175,7 @@ export default function ModelEffortControls(props: {
         </div>
       ) : (
         // Model not carrying level in name (including Default of agy): select separate effort, Hub transmitting `--effort`.
-        <div className="seg" role="group" aria-label="Effort" style={{ flexWrap: "wrap" }}>
+        <div className={compact ? "seg-sm" : "seg"} role="group" aria-label="Effort" style={compact ? undefined : { flexWrap: "wrap" }}>
           <button
             type="button"
             aria-pressed={!props.effort}

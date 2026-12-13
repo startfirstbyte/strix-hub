@@ -18,6 +18,7 @@ export interface LabelPickerProps {
   selectedIds: number[];
   providerName: string;
   disabled?: boolean;
+  compact?: boolean;
   onToggle: (id: number) => void;
   onLabelCreated: (label: Label) => void;
 }
@@ -58,6 +59,7 @@ export default function LabelPicker({
   selectedIds,
   providerName,
   disabled = false,
+  compact = false,
   onToggle,
   onLabelCreated,
 }: LabelPickerProps) {
@@ -70,7 +72,7 @@ export default function LabelPicker({
   const [alignLeft, setAlignLeft] = useState(false);
 
   const listboxId = useId();
-  const wrapRef = useRef<HTMLSpanElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const optRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -123,6 +125,7 @@ export default function LabelPicker({
   useLayoutEffect(() => {
     if (!open) return;
     inputRef.current?.focus();
+    if (compact) return;
     const wrap = wrapRef.current;
     if (!wrap) return;
     const bounds = (wrap.closest(".dialog, .prov-row, .main") ?? document.documentElement).getBoundingClientRect();
@@ -130,7 +133,7 @@ export default function LabelPicker({
     const fitsRightEdge = rect.right - bounds.left >= 288;
     const fitsLeftEdge = bounds.right - rect.left >= 288;
     setAlignLeft(!fitsRightEdge && fitsLeftEdge);
-  }, [open]);
+  }, [open, compact]);
 
   useEffect(() => {
     if (!open || clampedIndex < 0) return;
@@ -195,128 +198,139 @@ export default function LabelPicker({
     }
   }
 
-  return (
-    <div className="labels-row">
-      {chips.map((l) => {
-        const selected = selectedSet.has(l.id);
-        return (
+  const popover = open && (
+    <div
+      className={compact ? "label-inline" : alignLeft ? "label-pop align-left" : "label-pop"}
+      role="dialog"
+      aria-label={`Add label to ${providerName}`}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          closePopover(true);
+        }
+      }}
+    >
+      <input
+        ref={inputRef}
+        type="text"
+        role="combobox"
+        aria-expanded={true}
+        aria-controls={listboxId}
+        aria-activedescendant={activeOptId}
+        aria-label="Label name"
+        placeholder="Search or create label…"
+        value={query}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setError(null);
+          setActiveIndex(0);
+        }}
+        onKeyDown={handleInputKeyDown}
+      />
+      <div id={listboxId} role="listbox" aria-label="Labels">
+        {suggestions.length > 0 && <h2>Saved labels</h2>}
+        {suggestions.map((l, i) => (
           <button
             key={l.id}
-            type="button"
-            className="lab"
-            aria-pressed={selected}
-            disabled={disabled}
-            title={l.instructions || undefined}
-            onClick={() => onToggle(l.id)}
-          >
-            {selected && <span className="tick">{Icon.check(14)}</span>}
-            {l.name}
-            {l.writes_code && Icon.edit(14)}
-          </button>
-        );
-      })}
-      <span className="add-wrap" ref={wrapRef}>
-        <button
-          ref={addBtnRef}
-          type="button"
-          className={open ? "lab add open" : "lab add"}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          disabled={disabled}
-          onClick={() => {
-            if (open) closePopover(false);
-            else openPopover();
-          }}
-        >
-          {Icon.plus(14)}
-          Add label
-        </button>
-        {open && (
-          <div
-            className={alignLeft ? "label-pop align-left" : "label-pop"}
-            role="dialog"
-            aria-label={`Add label to ${providerName}`}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                closePopover(true);
-              }
+            id={`${listboxId}-opt-${i}`}
+            ref={(el) => {
+              optRefs.current[i] = el;
             }}
+            type="button"
+            className="label-opt"
+            role="option"
+            aria-selected={clampedIndex === i}
+            onMouseEnter={() => setActiveIndex(i)}
+            onClick={() => chooseSaved(l)}
           >
-            <input
-              ref={inputRef}
-              type="text"
-              role="combobox"
-              aria-expanded={true}
-              aria-controls={listboxId}
-              aria-activedescendant={activeOptId}
-              aria-label="Label name"
-              placeholder="Search or create label…"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setError(null);
-                setActiveIndex(0);
-              }}
-              onKeyDown={handleInputKeyDown}
-            />
-            <div id={listboxId} role="listbox" aria-label="Labels">
-              {suggestions.length > 0 && <h2>Saved labels</h2>}
-              {suggestions.map((l, i) => (
-                <button
-                  key={l.id}
-                  id={`${listboxId}-opt-${i}`}
-                  ref={(el) => {
-                    optRefs.current[i] = el;
-                  }}
-                  type="button"
-                  className="label-opt"
-                  role="option"
-                  aria-selected={clampedIndex === i}
-                  onMouseEnter={() => setActiveIndex(i)}
-                  onClick={() => chooseSaved(l)}
-                >
-                  <span>{renderHighlighted(l.name, foldedQuery)}</span>
-                </button>
-              ))}
-              {suggestions.length > 0 && canCreate && <hr />}
-              {canCreate && (
-                <button
-                  id={`${listboxId}-opt-${suggestions.length}`}
-                  ref={(el) => {
-                    optRefs.current[suggestions.length] = el;
-                  }}
-                  type="button"
-                  className="label-opt"
-                  role="option"
-                  aria-selected={clampedIndex === suggestions.length}
-                  disabled={creating}
-                  onMouseEnter={() => setActiveIndex(suggestions.length)}
-                  onClick={() => void handleCreate()}
-                >
-                  {Icon.plus(14)}
-                  <span>{creating ? `Creating "${trimmed}"…` : `Create "${trimmed}"`}</span>
-                </button>
-              )}
-              {optionCount === 0 && (
-                <p className="small muted" style={{ margin: 0, padding: "6px 10px" }}>
-                  {!trimmed
-                    ? "Type a name to create a new label."
-                    : trimmed.length > 30
-                      ? "Label name must be 30 characters or less."
-                      : "Label already exists."}
-                </p>
-              )}
-            </div>
-            {error && (
-              <p className="err" role="alert">
-                {error}
-              </p>
-            )}
-          </div>
+            <span>{renderHighlighted(l.name, foldedQuery)}</span>
+          </button>
+        ))}
+        {suggestions.length > 0 && canCreate && <hr />}
+        {canCreate && (
+          <button
+            id={`${listboxId}-opt-${suggestions.length}`}
+            ref={(el) => {
+              optRefs.current[suggestions.length] = el;
+            }}
+            type="button"
+            className="label-opt"
+            role="option"
+            aria-selected={clampedIndex === suggestions.length}
+            disabled={creating}
+            onMouseEnter={() => setActiveIndex(suggestions.length)}
+            onClick={() => void handleCreate()}
+          >
+            {Icon.plus(14)}
+            <span>{creating ? `Creating "${trimmed}"…` : `Create "${trimmed}"`}</span>
+          </button>
         )}
-      </span>
+        {optionCount === 0 && (
+          <p className="small muted" style={{ margin: 0, padding: "6px 10px" }}>
+            {!trimmed
+              ? "Type a name to create a new label."
+              : trimmed.length > 30
+                ? "Label name must be 30 characters or less."
+                : "Label already exists."}
+          </p>
+        )}
+      </div>
+      {error && (
+        <p className="err" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+
+  const addButton = (
+    <button
+      ref={addBtnRef}
+      type="button"
+      className={compact ? (open ? "lab-sm is-add open" : "lab-sm is-add") : open ? "lab add open" : "lab add"}
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      disabled={disabled}
+      onClick={() => {
+        if (open) closePopover(false);
+        else openPopover();
+      }}
+    >
+      {Icon.plus(compact ? 12 : 14)}
+      {compact ? "Add" : "Add label"}
+    </button>
+  );
+
+  return (
+    <div ref={compact ? wrapRef : undefined} className={compact ? "prov-pop-sec" : undefined}>
+      <div className={compact ? "prov-pop-labs" : "labels-row"}>
+        {chips.map((l) => {
+          const selected = selectedSet.has(l.id);
+          return (
+            <button
+              key={l.id}
+              type="button"
+              className={compact ? "lab-sm" : "lab"}
+              aria-pressed={selected}
+              disabled={disabled}
+              title={l.instructions || undefined}
+              onClick={() => onToggle(l.id)}
+            >
+              {selected && <span className="tick">{Icon.check(compact ? 12 : 14)}</span>}
+              {l.name}
+              {l.writes_code && Icon.edit(compact ? 11 : 14)}
+            </button>
+          );
+        })}
+        {compact ? addButton : (
+          <span className="add-wrap" ref={wrapRef}>
+            {addButton}
+            {popover}
+          </span>
+        )}
+      </div>
+      {compact && popover}
     </div>
   );
 }

@@ -12,8 +12,8 @@ export function AppHeader({ open, onToggle, roomHeader }: {
 }) {
   const label = open ? "Collapse sidebar" : "Expand sidebar";
   return <header className="app-header">
-    <button className="btn icon-btn nav-toggle" aria-expanded={open} aria-label={label}
-      title={label} onClick={onToggle}>{Icon.sidebar(28)}</button>
+    <button className="btn icon-btn-sm nav-toggle" aria-expanded={open} aria-label={label}
+      title={label} onClick={onToggle}>{Icon.sidebar(16)}</button>
     <div className="header-content" ref={roomHeader} />
   </header>;
 }
