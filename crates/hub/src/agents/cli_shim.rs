@@ -277,7 +277,10 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%dp0%\node_modules\@an
     #[test]
     fn node_exe_is_not_the_target() {
         // `node.exe` is just a runner; not misidentified as a target.
-        assert_eq!(parse_shim(r#"IF EXIST "%dp0%\node.exe" (SET "_prog=1")"#), None);
+        assert_eq!(
+            parse_shim(r#"IF EXIST "%dp0%\node.exe" (SET "_prog=1")"#),
+            None
+        );
     }
 
     #[test]
@@ -344,8 +347,11 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%dp0%\node_modules\@an
         let entry_dir = dir.path().join("node_modules").join("demo");
         std::fs::create_dir_all(&entry_dir).unwrap();
         let entry = entry_dir.join("echo.js");
-        std::fs::write(&entry, "process.stdout.write(JSON.stringify(process.argv.slice(2)));")
-            .unwrap();
+        std::fs::write(
+            &entry,
+            "process.stdout.write(JSON.stringify(process.argv.slice(2)));",
+        )
+        .unwrap();
         let shim = dir.path().join("demo.cmd");
         std::fs::write(
             &shim,

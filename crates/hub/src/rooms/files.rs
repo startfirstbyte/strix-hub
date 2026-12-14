@@ -475,12 +475,24 @@ const MAX_NAME_BYTES: usize = 180;
 
 /// Windows device names (`CON`, `NUL`, `COM1`...), including those with tails (`nul.txt`).
 fn is_windows_device(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || stem
-            .strip_prefix("COM")
-            .or_else(|| stem.strip_prefix("LPT"))
-            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
 }
 
 /// Cut the name too long, keep the file tail.
@@ -529,7 +541,14 @@ fn normalize_upload_name(name: &str, mime: Option<&str>) -> String {
         .rsplit_once('.')
         .is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty());
     if !has_ext && let Some(m) = mime {
-        let ext = match m.split(';').next().unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        let ext = match m
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "image/png" => Some("png"),
             "image/jpeg" => Some("jpg"),
             "image/gif" => Some("gif"),
@@ -674,7 +693,8 @@ fn attachment_references(conn: &Connection) -> Result<Vec<(String, String)>> {
 
 fn referenced_paths(references: Vec<(String, String)>) -> std::collections::HashSet<PathBuf> {
     // A symlink can refer to an upload under a different filename.
-    references.into_iter()
+    references
+        .into_iter()
         .filter_map(|(folder, path)| Path::new(&folder).join(path).canonicalize().ok())
         .collect()
 }
@@ -706,7 +726,9 @@ fn remove_unreferenced_upload(
     if full != expected || !sha256_file(&full).is_ok_and(|now| now == sha) {
         return;
     }
-    if !references.contains(&full) && let Err(e) = std::fs::remove_file(&full) {
+    if !references.contains(&full)
+        && let Err(e) = std::fs::remove_file(&full)
+    {
         tracing::warn!("Could not delete {}: {e}", full.display());
     }
 }
@@ -1081,26 +1103,47 @@ mod tests {
     fn agents_can_find_attachments_by_name_and_from_another_folder() {
         let proj = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
-        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let h = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let folder = proj.path().to_str().unwrap();
-        let room = h.create_room("", "worktree", Some(folder), "review").unwrap();
-        let a = h.upload_user_file(&room.code, "báo cáo.txt", None, b"x").unwrap();
-        h.post_user_with_attachments(&room.code, "", &[a.id]).unwrap();
+        let room = h
+            .create_room("", "worktree", Some(folder), "review")
+            .unwrap();
+        let a = h
+            .upload_user_file(&room.code, "báo cáo.txt", None, b"x")
+            .unwrap();
+        h.post_user_with_attachments(&room.code, "", &[a.id])
+            .unwrap();
         let join = |folder: &str| {
             let (id, key) = h.add_test_member(&room.code, "claude_code", None).unwrap();
             h.conn()
-                .execute("UPDATE members SET folder = ?2 WHERE id = ?1", params![id, folder])
+                .execute(
+                    "UPDATE members SET folder = ?2 WHERE id = ?1",
+                    params![id, folder],
+                )
                 .unwrap();
             let out = h.read(&key).unwrap();
             (key, out)
         };
-        let full = proj.path().join(&a.path).to_string_lossy().replace('\\', "/");
+        let full = proj
+            .path()
+            .join(&a.path)
+            .to_string_lossy()
+            .replace('\\', "/");
 
         // The same project directory: relatively the same path as before.
         let (key, brief) = join(folder);
-        assert!(brief.contains(&format!("[Attachments: {}]", a.path)), "{brief}");
+        assert!(
+            brief.contains(&format!("[Attachments: {}]", a.path)),
+            "{brief}"
+        );
         let found = h.search(&key, "Báo cáo", 10).unwrap();
-        assert!(found.contains(&format!("[Attachments: {}]", a.path)), "{found}");
+        assert!(
+            found.contains(&format!("[Attachments: {}]", a.path)),
+            "{found}"
+        );
 
         // The other folder has no files: full path.
         let (key, brief) = join(elsewhere.path().to_str().unwrap());
@@ -1114,7 +1157,10 @@ mod tests {
     #[test]
     fn attach_is_atomic_with_its_message() {
         let proj = tempfile::tempdir().unwrap();
-        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let h = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = h
             .create_room("", "file", Some(proj.path().to_str().unwrap()), "review")
             .unwrap();
@@ -1460,7 +1506,10 @@ mod tests {
     #[test]
     fn user_uploads_and_attaches_multiple_files_to_message() {
         let proj = tempfile::tempdir().unwrap();
-        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let h = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = h
             .create_room("", "chat", Some(proj.path().to_str().unwrap()), "review")
             .unwrap();
@@ -1483,21 +1532,29 @@ mod tests {
         assert_eq!(m.attachments[1].id, b.id);
         assert_eq!(h.attachment_content(a.id).unwrap().2, b"png-bytes");
         // The messages is only files, no text; the files sent or of the other room cannot be attached.
-        let c = h
-            .upload_user_file(&room.code, "c.txt", None, b"c")
-            .unwrap();
+        let c = h.upload_user_file(&room.code, "c.txt", None, b"c").unwrap();
         let other = h
             .create_room("", "Other", Some(proj.path().to_str().unwrap()), "review")
             .unwrap();
-        assert!(h.post_user_with_attachments(&other.code, "", &[c.id]).is_err());
-        assert!(h.post_user_with_attachments(&room.code, "", &[a.id]).is_err());
-        h.post_user_with_attachments(&room.code, "", &[c.id]).unwrap();
+        assert!(
+            h.post_user_with_attachments(&other.code, "", &[c.id])
+                .is_err()
+        );
+        assert!(
+            h.post_user_with_attachments(&room.code, "", &[a.id])
+                .is_err()
+        );
+        h.post_user_with_attachments(&room.code, "", &[c.id])
+            .unwrap();
     }
 
     #[test]
     fn removing_an_unsent_upload_only_deletes_the_file_it_created() {
         let proj = tempfile::tempdir().unwrap();
-        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let h = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let folder = proj.path().to_str().unwrap();
         let room = h.create_room("", "Delete", Some(folder), "review").unwrap();
         let other = h.create_room("", "Other", Some(folder), "review").unwrap();
@@ -1522,12 +1579,15 @@ mod tests {
 
         // The file was sent unerased.
         let sent = up(&room.code, "sent.txt", b"sent");
-        h.post_user_with_attachments(&room.code, "", &[sent.id]).unwrap();
+        h.post_user_with_attachments(&room.code, "", &[sent.id])
+            .unwrap();
         assert!(h.delete_unsent_file(&room.code, sent.id).is_err());
 
         // The same directory writes a separator at the end: another project in the DB.
         let slashed = format!("{folder}{}", std::path::MAIN_SEPARATOR);
-        let twin = h.create_room("", "song sinh", Some(&slashed), "review").unwrap();
+        let twin = h
+            .create_room("", "song sinh", Some(&slashed), "review")
+            .unwrap();
         let again = up(&twin.code, "sent.txt", b"sent");
         assert_ne!(again.path, sent.path);
         h.delete_unsent_file(&twin.code, again.id).unwrap();
@@ -1537,7 +1597,8 @@ mod tests {
         let shared = up(&room.code, "shared.txt", b"shared");
         let (_, key) = h.add_test_member(&twin.code, "claude_code", None).unwrap();
         let key = key.as_str();
-        h.assign_role(h.member(key).unwrap().id, Some("Coder")).unwrap();
+        h.assign_role(h.member(key).unwrap().id, Some("Coder"))
+            .unwrap();
         h.attach(key, &shared.path, None).unwrap();
         h.delete_unsent_file(&room.code, shared.id).unwrap();
         assert!(proj.path().join(&shared.path).is_file());
@@ -1697,16 +1758,27 @@ mod tests {
         }
         assert_eq!(n("console.log"), "console.log");
         let long = n(&format!("{}.docx", "ả".repeat(200)));
-        assert!(long.len() <= MAX_NAME_BYTES && long.ends_with("ả.docx"), "{long}");
+        assert!(
+            long.len() <= MAX_NAME_BYTES && long.ends_with("ả.docx"),
+            "{long}"
+        );
         assert!(safe_segment(&long));
     }
 
     #[test]
     fn concurrent_uploads_with_one_name_keep_every_content() {
         let proj = tempfile::tempdir().unwrap();
-        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let h = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = h
-            .create_room("", "song song", Some(proj.path().to_str().unwrap()), "review")
+            .create_room(
+                "",
+                "song song",
+                Some(proj.path().to_str().unwrap()),
+                "review",
+            )
             .unwrap();
         let start = std::sync::Barrier::new(8);
         let saved: Vec<(i64, Vec<u8>)> = std::thread::scope(|s| {
@@ -1724,14 +1796,20 @@ mod tests {
             tasks.into_iter().map(|t| t.join().unwrap()).collect()
         });
         for (id, data) in saved {
-            assert!(h.attachment_content(id).unwrap().2 == data, "File #{id} was overwritten");
+            assert!(
+                h.attachment_content(id).unwrap().2 == data,
+                "File #{id} was overwritten"
+            );
         }
     }
 
     #[test]
     fn canvas_comment_and_attach_work_in_labels_rooms() {
         let proj = tempfile::tempdir().unwrap();
-        let h = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let h = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let labels = h.list_labels().unwrap();
         let id_of = |name: &str| labels.iter().find(|l| l.name == name).unwrap().id;
         let folder = proj.path().to_str().unwrap();
@@ -1773,7 +1851,11 @@ mod tests {
 
         // There is no design label -> back to Master (@Claude).
         let members = h.members(&r1.code).unwrap();
-        let agy_id = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        let agy_id = members
+            .iter()
+            .find(|m| m.label == "Antigravity")
+            .unwrap()
+            .id;
         h.update_member_labels(agy_id, &[], None, None).unwrap();
         let msg_id2 = h
             .canvas_comment(
@@ -1793,7 +1875,11 @@ mod tests {
         let claude_id = members.iter().find(|m| m.label == "Claude").unwrap().id;
         let claude_key: String = h
             .conn()
-            .query_row("SELECT session_key FROM members WHERE id = ?1", [claude_id], |r| r.get(0))
+            .query_row(
+                "SELECT session_key FROM members WHERE id = ?1",
+                [claude_id],
+                |r| r.get(0),
+            )
             .unwrap();
         let out = h
             .attach(&claude_key, "spec.md", Some("specification"))
@@ -1814,7 +1900,10 @@ mod tests {
             )
             .unwrap();
         h.conn()
-            .execute("UPDATE rooms SET master_member_id = NULL WHERE id = ?1", [r2.id])
+            .execute(
+                "UPDATE rooms SET master_member_id = NULL WHERE id = ?1",
+                [r2.id],
+            )
             .unwrap();
         let msg_id3 = h
             .canvas_comment(&r2.code, "home", "Main.html", None, "center it", None)

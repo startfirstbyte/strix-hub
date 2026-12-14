@@ -12,7 +12,12 @@ use std::{
 };
 
 const PLAN_FEATURE_FLAGS: [&str; 6] = [
-    "--disable", "hooks", "--disable", "plugins", "--disable", "apps",
+    "--disable",
+    "hooks",
+    "--disable",
+    "plugins",
+    "--disable",
+    "apps",
 ];
 
 pub(super) fn review_command(
@@ -215,22 +220,19 @@ pub(super) async fn review_turn(
             ) {
                 let decision = match summary {
                     Some((tool, summary, reason)) => {
-                        hub.provider_approval_id(
-                            job.member_id,
-                            tool,
-                            &summary,
-                            reason.as_deref(),
-                        )
-                        .await
+                        hub.provider_approval_id(job.member_id, tool, &summary, reason.as_deref())
+                            .await
                     }
                     None => Ok(None),
                 };
                 let card = decision.as_ref().ok().copied().flatten();
                 declined |= matching && card.is_none();
-                let sent = rpc.reply(
-                    id,
-                    json!({"decision": if card.is_some() { "accept" } else { "decline" }}),
-                ).await;
+                let sent = rpc
+                    .reply(
+                        id,
+                        json!({"decision": if card.is_some() { "accept" } else { "decline" }}),
+                    )
+                    .await;
                 if let Some(card) = card {
                     if sent.is_err() {
                         hub.finish_delivery(card, "failed")?;
@@ -310,8 +312,13 @@ pub(super) async fn review_turn(
                     hub.note_session_size(job.member_id, size)?;
                 }
                 // A completed RPC turn can still describe a declined action in ordinary prose.
-                if declined && hub.active_turns.lock().expect("active_turns")
-                    .get(&job.member_id).is_some_and(|turn| turn.exec_task_id.is_some())
+                if declined
+                    && hub
+                        .active_turns
+                        .lock()
+                        .expect("active_turns")
+                        .get(&job.member_id)
+                        .is_some_and(|turn| turn.exec_task_id.is_some())
                 {
                     let mut blocked = String::from("BLOCKED: Codex action declined.");
                     if let Some(detail) = reply.as_deref().filter(|text| !text.trim().is_empty()) {
@@ -459,16 +466,15 @@ fn parse_version(text: &str) -> Option<Vec<u64>> {
 /// Version of an npm-installed shim, read from `node_modules/@openai/codex/package.json`
 /// next to it. `None` when the CLI is not an npm install or the version is not stable.
 fn npm_cli_version(cli: &Path) -> Option<Vec<u64>> {
-    let manifest = cli.parent()?.join("node_modules/@openai/codex/package.json");
+    let manifest = cli
+        .parent()?
+        .join("node_modules/@openai/codex/package.json");
     let v: Value = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
     parse_version(v.get("version")?.as_str()?)
 }
 
 fn first_file(dir: &Path, names: &[&str]) -> Option<PathBuf> {
-    names
-        .iter()
-        .map(|n| dir.join(n))
-        .find(|p| p.is_file())
+    names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
 }
 
 /// Release folders are named `<version>-<target>` (e.g. `0.177.3-x86_64-pc-windows-msvc`).
@@ -672,7 +678,12 @@ pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
 /// `turn.completed` adds up the session so it's not the context size.
 /// Plus a fixed rate for each run; no breakdown.
 pub(crate) fn session_size(hub: &Hub, job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
-    let mut path = hub.codex_rollouts.lock().expect("codex rollouts").get(&job.member_id).cloned();
+    let mut path = hub
+        .codex_rollouts
+        .lock()
+        .expect("codex rollouts")
+        .get(&job.member_id)
+        .cloned();
     let size = session_size_in(sessions_dir().as_deref(), job, stdout, &mut path);
     let mut cache = hub.codex_rollouts.lock().expect("codex rollouts");
     if let Some(path) = path {
@@ -826,7 +837,9 @@ mod tests {
         std::fs::write(&standalone, b"").unwrap();
         // npm version unknown: the standalone release wins.
         assert_eq!(resolve().as_ref(), Some(&standalone));
-        let manifest = dir.path().join("npm/node_modules/@openai/codex/package.json");
+        let manifest = dir
+            .path()
+            .join("npm/node_modules/@openai/codex/package.json");
         std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
         // An older, equal or pre-release npm install does not shadow the standalone release.
         for version in ["0.175.0", "0.177.3", "0.180.0-alpha.1"] {
@@ -848,7 +861,11 @@ mod tests {
         let name = if cfg!(windows) { "codex.exe" } else { "codex" };
         let arch = std::env::consts::ARCH;
         let target = format!("{arch}-pc-windows-msvc");
-        let other_arch = if arch == "aarch64" { "x86_64" } else { "aarch64" };
+        let other_arch = if arch == "aarch64" {
+            "x86_64"
+        } else {
+            "aarch64"
+        };
         for version in ["0.9.0", "0.177.1", "0.177.3", "0.175.0"] {
             let bin = releases.join(format!("{version}-{target}")).join("bin");
             std::fs::create_dir_all(&bin).unwrap();
@@ -909,9 +926,7 @@ mod tests {
         );
         assert!(validate_plan_profile(&json!({}), &config).is_err());
         assert!(validate_plan_profile(&local, &json!({"config": {}})).is_err());
-        assert!(
-            validate_plan_profile(&local, &json!({"config": {"mcp_servers": {}}})).is_err()
-        );
+        assert!(validate_plan_profile(&local, &json!({"config": {"mcp_servers": {}}})).is_err());
         assert!(
             validate_plan_profile(
                 &local,
@@ -994,16 +1009,24 @@ mod tests {
             &json!({"itemId":"edit"}),
             &changes,
             &job,
-        ).unwrap();
-        assert_eq!(summary, "Add a\nnew\n\nDelete b\nold\n\nUpdate c\npatch\n\nMove d → e\n");
+        )
+        .unwrap();
+        assert_eq!(
+            summary,
+            "Add a\nnew\n\nDelete b\nold\n\nUpdate c\npatch\n\nMove d → e\n"
+        );
         let (_, command, reason) = codex_approval(
             "item/commandExecution/requestApproval",
             &json!({"cwd":"client","command":"npm test","reason":"Check UI"}),
             &changes,
             &job,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(command, "npm test");
-        assert_eq!(reason.as_deref(), Some("Working directory: client\nCheck UI"));
+        assert_eq!(
+            reason.as_deref(),
+            Some("Working directory: client\nCheck UI")
+        );
     }
 
     #[test]
@@ -1021,7 +1044,11 @@ mod tests {
                     assert_eq!(writable, grant && mode != RoomPermissionMode::Manual);
                     assert_eq!(
                         params["sandbox"],
-                        if writable { "workspace-write" } else { "read-only" }
+                        if writable {
+                            "workspace-write"
+                        } else {
+                            "read-only"
+                        }
                     );
                 }
             }
@@ -1130,7 +1157,11 @@ mod tests {
     fn only_writable_auto_turns_enable_network_on_start_and_resume() {
         let dir = tempfile::tempdir().unwrap();
         let (_hub, mut job, eng) = fixture(dir.path());
-        for mode in [Some(RoomPermissionMode::Auto), Some(RoomPermissionMode::Plan), None] {
+        for mode in [
+            Some(RoomPermissionMode::Auto),
+            Some(RoomPermissionMode::Plan),
+            None,
+        ] {
             job.permission_mode = mode;
             for writable in [false, true] {
                 job.can_write = writable;
@@ -1146,7 +1177,11 @@ mod tests {
                         network
                     );
                     if mode.is_some() {
-                        let sandbox = if network { "workspace-write" } else { "read-only" };
+                        let sandbox = if network {
+                            "workspace-write"
+                        } else {
+                            "read-only"
+                        };
                         assert!(args.windows(2).any(|pair| pair == ["--sandbox", sandbox]));
                     }
                 }
@@ -1298,12 +1333,22 @@ mod tests {
         assert_eq!(cached.as_deref(), Some(later.as_path()));
         job.session = Some("missing".into());
         assert_eq!(
-            session_size_in(Some(&sessions), &job, b"{\"type\":\"turn.completed\"}", &mut cached),
+            session_size_in(
+                Some(&sessions),
+                &job,
+                b"{\"type\":\"turn.completed\"}",
+                &mut cached
+            ),
             Some(SessionSize::Grew(AGY_TURN_TOKENS))
         );
         // Failure (e.g. exhaustion of quota) does not make the session bigger.
         assert_eq!(
-            session_size_in(Some(&sessions), &job, b"{\"type\":\"turn.failed\"}", &mut cached),
+            session_size_in(
+                Some(&sessions),
+                &job,
+                b"{\"type\":\"turn.failed\"}",
+                &mut cached
+            ),
             None
         );
     }
