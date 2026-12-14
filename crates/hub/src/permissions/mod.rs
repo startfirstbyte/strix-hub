@@ -431,12 +431,21 @@ fn is_specific_mcp_tool(name: &str) -> bool {
 /// - Bash's `$'...'` sequence (in which `\'` escapes blinking) is coupled;
 /// - the unlocked flash is a blink.
 fn is_compound(cmd: &str) -> bool {
+    scan_compound(cmd, false)
+}
+
+fn scan_compound(cmd: &str, allow_escaped_backticks: bool) -> bool {
     let mut quote: Option<char> = None;
     let mut chars = cmd.chars().peekable();
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some('\''), '\'') | (Some('"'), '"') => quote = None,
             (Some('\''), _) => {}
+            // Unix Bash treats a backslash before a double-quoted backtick as literal text.
+            // Keep shared rule suggestions and Always checks conservative across shells.
+            (Some('"'), '\\') if allow_escaped_backticks && chars.peek() == Some(&'`') => {
+                chars.next();
+            }
             (_, '`') => return true,
             (_, '$') if chars.peek() == Some(&'(') => return true,
             // In binary flicks, `\"` (and `\\` ) Bash is considered to be a slip and PowerShell considers `\`
@@ -1147,7 +1156,7 @@ fn shell_inner(rule: &str) -> Option<&str> {
 /// The single command; the other rule (Edit, Write, merge command...) returns `None`.
 pub fn to_agy_rule(claude_rule: &str) -> Option<String> {
     let inner = bash_inner(claude_rule)?;
-    if inner.is_empty() || is_compound(inner) {
+    if inner.is_empty() || scan_compound(inner, cfg!(unix)) {
         return None;
     }
     let first = inner.split_whitespace().next()?;
@@ -4401,6 +4410,46 @@ mod tests {
         // Allow once with Claude.
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(status_of(&h, id), "approved_once");
+    }
+
+    #[test]
+    fn antigravity_rejects_substitutions_and_ambiguous_backticks() {
+        for rule in [
+            r#"Bash(gh api -f body="`whoami`")"#,
+            r#"Bash(gh api -f body="\`text\` $(whoami)")"#,
+            r#"Bash(gh api -f body="\`text\` `whoami`")"#,
+            r#"Bash(gh api -f body="\\`whoami\\`")"#,
+            r#"Bash(gh api -f body="\`text\`" && echo other)"#,
+            r#"Bash(gh api -f body="\`text\`)"#,
+            r#"PowerShell(gh api -f body="\`text\`")"#,
+        ] {
+            assert_eq!(to_agy_rule(rule), None, "{rule}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn antigravity_approves_literal_markdown_in_github_reply_once() {
+        let h = hub();
+        let room = h
+            .create_room("Agy", "Reply", Some("/tmp/agy"), "review")
+            .unwrap();
+        let (_, agy) = join(&h, &room.code, "antigravity", "Coder");
+        let cmd = r#"/opt/homebrew/bin/gh api -X POST repos/example/demo/pulls/1/comments/2/replies -f body="Updated \`日本語\` in commit abc123""#;
+        let id = h.add_permission_requests(agy, &[bash(cmd)]).unwrap()[0];
+        let requests = h.permission_requests(&room.code).unwrap();
+        let request = requests.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(
+            request.agy_rule.as_deref(),
+            Some("command(/opt/homebrew/bin/gh)")
+        );
+        assert!(request.once_only);
+        assert!(h.decide_permission(id, "always", None, None).is_err());
+        h.decide_permission(id, "once", None, None).unwrap();
+        let grants = h.turn_rules(agy).unwrap();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].scope, "once");
+        assert_eq!(grants[0].rule, "command(/opt/homebrew/bin/gh)");
     }
 
     #[test]
