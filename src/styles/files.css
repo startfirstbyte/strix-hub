@@ -1,0 +1,17 @@
+/* File */
+.md { line-height: 1.7; }
+.md h1, .md h2, .md h3 { margin: 16px 0 8px; }
+.viewer-img { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto; border-radius: 8px; }
+.snippet { background: var(--sunk); border-radius: 8px; padding: 10px 12px; position: relative; }
+.page { padding: 32px; max-width: 860px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }
+/* See file from file chip: line number, highlight the agent line mentioned (#67). */
+.fv-lines { font-size: 13px; line-height: 1.55; }
+.fv-line { display: block; padding-right: 8px; }
+.fv-line.hit { background: var(--accent-soft); }
+.fv-no { display: inline-block; min-width: 4ch; margin-right: 12px; text-align: right; color: var(--muted); user-select: none; }
+
+.c-codex { color: #10a37f; }
+
+/* Enter text in the Connections screen. */
+.field { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-size: 13px; }
+.field.field-sm { padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--sunk); font-size: 12px; }
