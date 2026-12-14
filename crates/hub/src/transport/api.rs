@@ -219,7 +219,7 @@ async fn set_permission_mode(
     Json(request): Json<SetPermissionMode>,
 ) -> ApiResult {
     match request.permission_mode {
-        RoomPermissionMode::Auto | RoomPermissionMode::Plan => {
+        RoomPermissionMode::Auto => {
             h.set_room_permission_mode(&code, request.permission_mode)?;
         }
         RoomPermissionMode::FullAccess => {
@@ -240,7 +240,7 @@ async fn set_permission_mode(
             h.grant_full_access(&code, member_id)?;
         }
         RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits => {
-            return Err(anyhow::anyhow!("Choose Plan, Auto, or Full access").into());
+            return Err(anyhow::anyhow!("Choose Auto or Full access").into());
         }
     }
     Ok(Json(json!({"permission_mode": request.permission_mode})))

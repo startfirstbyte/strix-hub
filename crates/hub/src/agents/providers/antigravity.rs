@@ -580,7 +580,7 @@ mod tests {
         job.can_write = false;
         assert!(build_command(&job, &eng).is_err());
 
-        job.permission_mode = Some(RoomPermissionMode::Plan);
+        job.permission_mode = Some(RoomPermissionMode::Manual);
         let error = build_command(&job, &eng).unwrap_err();
         assert!(error.to_string().contains("requires an isolated worker"));
     }

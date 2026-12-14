@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { Member, PermissionModeMessages, RoomPermissionMode } from "../../lib/api";
 
 const MODES = [
-  { value: "plan", label: "Plan", description: "Explores and proposes a plan. Switch to Auto and send a follow-up to implement it." },
   { value: "auto", label: "Auto", description: "Writers edit and run in the sandbox. Actions outside the sandbox ask in chat." },
   { value: "full_access", label: "Full access", description: "Skips Strix command approvals for one writer session." },
 ] as const;
@@ -11,8 +10,6 @@ type MenuMode = (typeof MODES)[number]["value"];
 
 function formatModeLabel(mode: RoomPermissionMode | null | undefined, fullAccessMember?: Member | null): string {
   switch (mode) {
-    case "plan":
-      return "Plan";
     case "auto":
       return "Auto";
     case "full_access":
@@ -37,7 +34,7 @@ export interface PermissionModeMenuProps {
   saving: boolean;
   working: boolean;
   error: string | null;
-  onSelect: (mode: "plan" | "auto") => void;
+  onSelect: (mode: "auto") => void;
   onGrantFullAccess?: (memberId: number) => void;
   onRevokeFullAccess?: () => void;
 }
@@ -109,9 +106,6 @@ export default function PermissionModeMenu({
     const limitMessage = limits?.[mode]?.join(" ");
     if (limitMessage) return limitMessage;
     if (mode === "full_access") {
-      if (effectiveBase === "plan" || value === "plan") {
-        return "Switch to Auto before enabling Full access.";
-      }
       if (!fullAccessActive && fullAccessWriters.length === 0) {
         return "No eligible writer session is available for Full access.";
       }
@@ -221,7 +215,7 @@ export default function PermissionModeMenu({
               <div className="permission-mode-title">Permission mode</div>
               {isLegacy && (
                 <div className="permission-mode-status" role="note">
-                  {label} stays active until you choose Plan or Auto.
+                  {label} stays active until you choose Auto.
                 </div>
               )}
               {fullAccessActive && (

@@ -45,19 +45,17 @@ pub enum RoomPermissionMode {
     Auto,
     Manual,
     AcceptEdits,
-    Plan,
     FullAccess,
 }
 
 impl RoomPermissionMode {
-    pub(crate) const STORED: [Self; 4] = [Self::Auto, Self::Manual, Self::AcceptEdits, Self::Plan];
+    pub(crate) const STORED: [Self; 3] = [Self::Auto, Self::Manual, Self::AcceptEdits];
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Manual => "manual",
             Self::AcceptEdits => "accept_edits",
-            Self::Plan => "plan",
             Self::FullAccess => "full_access",
         }
     }
@@ -92,12 +90,6 @@ impl RoomPermissionMode {
             } else {
                 "Claude Code Auto approvals have only been verified on native Windows."
             }),
-            (Self::Plan, Provider::Claude) => Some(
-                "Claude Code Plan requires a CLI with restricted mode and an unmanaged personal sign-in.",
-            ),
-            (Self::Plan, Provider::Codex) => Some(
-                "Codex Plan requires read-only sandbox support and a configuration without managed requirements or enabled external MCP servers.",
-            ),
             _ => None,
         }
     }
@@ -2003,7 +1995,6 @@ impl Hub {
         reason: Option<&str>,
     ) -> Result<String> {
         let m = self.member(key)?;
-        self.require_execution_mode(m.id)?;
         let command = command.trim();
         if m.app == "codex" {
             bail!(
@@ -2105,11 +2096,6 @@ impl Hub {
     ) -> Result<PromptOutcome> {
         let m = self.member(key)?;
         let mode = self.active_permission_mode(m.id);
-        if mode == Some(RoomPermissionMode::Plan) {
-            return Ok(PromptOutcome::Deny(
-                "Plan mode allows exploration and a final proposal.".into(),
-            ));
-        }
         if provider_of(&m.app) != "claude_code" {
             bail!("Only Claude Code agents launched by Strix can use hub_permission");
         }
@@ -4610,7 +4596,7 @@ mod tests {
         h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
             .unwrap();
         assert!(has_once(a) && has_once(b));
-        h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+        h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
             .unwrap();
         assert!(!has_once(a) && !has_once(b));
         h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
@@ -5029,7 +5015,7 @@ mod tests {
         let manual = h.turn_start(member).unwrap();
         h.begin_task_turn(member, &manual).unwrap();
 
-        h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+        h.set_room_permission_mode(&code, RoomPermissionMode::AcceptEdits)
             .unwrap();
         assert_eq!(
             h.active_permission_mode(member),
@@ -5050,31 +5036,12 @@ mod tests {
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(request.await.unwrap(), PromptOutcome::Allow);
 
-        let plan = h.turn_start(member).unwrap();
-        h.begin_task_turn(member, &plan).unwrap();
+        let accept_edits = h.turn_start(member).unwrap();
+        h.begin_task_turn(member, &accept_edits).unwrap();
         assert_eq!(
             h.active_permission_mode(member),
-            Some(RoomPermissionMode::Plan)
+            Some(RoomPermissionMode::AcceptEdits)
         );
-        let result = h
-            .ask_permission_in_turn(&key, "Edit", &input, std::time::Duration::ZERO)
-            .await
-            .unwrap();
-        assert!(matches!(result, PromptOutcome::Deny(message) if message.contains("Plan mode")));
-        assert!(h.post_agent(&key, "@Reviewer implement it", None).is_err());
-        let id = h
-            .post_turn_reply(member, &plan, "Proposed change for @Reviewer")
-            .unwrap()
-            .unwrap();
-        let wakes = h
-            .conn()
-            .query_row(
-                "SELECT count(*) FROM inbox WHERE message_id = ?1 AND wake = 1",
-                [id],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap();
-        assert_eq!(wakes, 0);
     }
 
     #[tokio::test]

@@ -20,10 +20,6 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
 }
 
 /// Managed policy can keep lifecycle hooks active even in restricted mode.
-pub(crate) async fn verify_plan_profile(program: &Path) -> Result<()> {
-    verify_restricted_profile(program, "Plan", None).await
-}
-
 pub(crate) async fn verify_auto_profile(program: &Path, folder: &Path) -> Result<()> {
     ensure!(
         cfg!(windows),
@@ -287,7 +283,6 @@ fn build_command_in(
     // Not the writer in Extreme mode: every time the edit asks
     // the Hub, the Hub directs the edit in `.strix/` (canvas, attachment).
     let mode = match job.permission_mode {
-        Some(RoomPermissionMode::Plan) => "plan",
         Some(RoomPermissionMode::FullAccess) => "bypassPermissions",
         Some(RoomPermissionMode::Auto) if job.can_write => "acceptEdits",
         Some(RoomPermissionMode::AcceptEdits) if job.can_write => "acceptEdits",
@@ -302,17 +297,9 @@ fn build_command_in(
         .arg(mcp_config)
         // Right in the middle of the turn, ask the Hub, the Hub holds until the user clicks.
         .args(["--permission-prompt-tool", "mcp__strix__hub_permission"]);
-    let plan = job.permission_mode == Some(RoomPermissionMode::Plan);
     let auto = job.permission_mode == Some(RoomPermissionMode::Auto);
-    let strix_only = job.permission_mode.is_some() && !job.can_write && !plan;
-    if plan {
-        cmd.arg("--restricted")
-            .args(["--tools", "Read,Grep,Glob"])
-            .args([
-                "--settings",
-                r#"{"disableAllHooks":true,"autoMemoryEnabled":false}"#,
-            ]);
-    } else if auto {
+    let strix_only = job.permission_mode.is_some() && !job.can_write;
+    if auto {
         let config = projects
             .and_then(Path::parent)
             .context("Could not locate Claude Code's settings directory")?;
@@ -346,7 +333,7 @@ fn build_command_in(
         .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", &wait_ms);
     // The Strix tool, plus the user's browsed rule; each rule has its own argument.
     let mut allowed: Vec<&str> = vec!["mcp__strix"];
-    for r in job.claude_rules.iter().filter(|_| !plan) {
+    for r in &job.claude_rules {
         let r = r.trim();
         // Project edit rules would let Claude skip the Hub callback.
         if !uses_saved_rule(job, r) {
@@ -682,7 +669,6 @@ mod tests {
             (RoomPermissionMode::Auto, "acceptEdits"),
             (RoomPermissionMode::Manual, "default"),
             (RoomPermissionMode::AcceptEdits, "acceptEdits"),
-            (RoomPermissionMode::Plan, "plan"),
             (RoomPermissionMode::FullAccess, "bypassPermissions"),
         ] {
             job.permission_mode = Some(mode);
@@ -692,20 +678,6 @@ mod tests {
                 args.windows(2)
                     .any(|pair| pair == ["--permission-mode", cli_mode])
             );
-            if mode == RoomPermissionMode::Plan {
-                assert!(args.iter().any(|arg| arg == "--restricted"));
-                let settings = args
-                    .windows(2)
-                    .find(|pair| pair[0] == "--settings")
-                    .unwrap();
-                let settings: Value = serde_json::from_str(&settings[1]).unwrap();
-                assert_eq!(settings["disableAllHooks"], true);
-                assert_eq!(settings["autoMemoryEnabled"], false);
-                assert!(
-                    args.windows(2)
-                        .any(|pair| pair == ["--tools", "Read,Grep,Glob"])
-                );
-            }
         }
         job.permission_mode = Some(RoomPermissionMode::Auto);
         job.can_write = false;

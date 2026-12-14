@@ -42,8 +42,8 @@ CREATE TABLE rooms (
   goal        TEXT NOT NULL DEFAULT '',
   max_members INTEGER,                      -- NULL = no member limit
   mode        TEXT NOT NULL DEFAULT 'review' CHECK (mode IN ('review','auto')),
-  permission_mode TEXT CHECK (permission_mode IN ('auto','manual','accept_edits','plan')),
-  plan_follow_up_required INTEGER NOT NULL DEFAULT 0 CHECK (plan_follow_up_required IN (0,1)),
+  permission_mode TEXT CHECK (permission_mode IN ('auto','manual','accept_edits')),
+  plan_follow_up_required INTEGER NOT NULL DEFAULT 0 CHECK (plan_follow_up_required IN (0,1)), -- Legacy Plan mode field
   writer_member_id INTEGER,                 -- Only this member can write files
   status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
   closed_at   INTEGER,                      -- Used by the closed-room retention setting

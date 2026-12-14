@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// v5 to v6: attachments, Git branches, and pull requests.
 const MIGRATE_6: &str = include_str!("../../../../db/migrations/006_git_files.sql");
@@ -44,6 +44,7 @@ const MIGRATE_20: &str = include_str!("../../../../db/migrations/020_room_permis
 const MIGRATE_21: &str = include_str!("../../../../db/migrations/021_plan_follow_up.sql");
 const MIGRATE_22: &str = include_str!("../../../../db/migrations/022_permission_delivery.sql");
 const MIGRATE_23: &str = include_str!("../../../../db/migrations/023_permission_task.sql");
+const MIGRATE_24: &str = include_str!("../../../../db/migrations/024_remove_plan_mode.sql");
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
@@ -152,6 +153,10 @@ fn prepare(conn: Connection) -> Result<Connection> {
         if !has_column(&conn, "permission_requests", "task_id")? {
             conn.execute_batch(MIGRATE_23)
                 .context("Could not upgrade the schema to v23")?;
+        }
+        if version <= 23 {
+            conn.execute_batch(&format!("BEGIN;{MIGRATE_24};COMMIT;"))
+                .context("Could not upgrade the schema to v24")?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
@@ -487,7 +492,11 @@ mod tests {
     #[test]
     fn migrates_v20_rooms_with_an_unread_plan_wake() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA).unwrap();
+        let legacy_schema = SCHEMA.replace(
+            "CHECK (permission_mode IN ('auto','manual','accept_edits'))",
+            "CHECK (permission_mode IN ('auto','manual','accept_edits','plan'))",
+        );
+        conn.execute_batch(&legacy_schema).unwrap();
         conn.execute_batch(
             "ALTER TABLE rooms DROP COLUMN plan_follow_up_required;
              INSERT INTO rooms(id, code, name, permission_mode) VALUES
@@ -499,16 +508,92 @@ mod tests {
              INSERT INTO messages(id, room_id, body)
                  SELECT id, id, 'Plan prompt' FROM rooms;
              INSERT INTO inbox(member_id, message_id, wake, delivered_at) VALUES
-                 (1, 1, 3, NULL), (2, 2, 3, NULL), (3, 3, 3, 1);
+                 (1, 1, 3, NULL), (2, 2, 2, NULL), (3, 3, 3, 1);
              PRAGMA user_version = 20;",
         )
         .unwrap();
-        let hub = crate::hub::Hub::new(prepare(conn).unwrap(), "http://127.0.0.1:7777");
-        assert!(crate::tasks::awaiting_plan_follow_up(&hub.conn(), 1).unwrap());
-        assert!(!crate::tasks::awaiting_plan_follow_up(&hub.conn(), 2).unwrap());
-        assert!(!crate::tasks::awaiting_plan_follow_up(&hub.conn(), 3).unwrap());
-        hub.post_user("awaiting", "Implement the plan").unwrap();
-        assert!(!crate::tasks::awaiting_plan_follow_up(&hub.conn(), 1).unwrap());
+        let conn = prepare(conn).unwrap();
+        let rooms: Vec<(String, i64)> = conn
+            .prepare("SELECT permission_mode, plan_follow_up_required FROM rooms ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rooms,
+            [
+                ("auto".into(), 0),
+                ("auto".into(), 0),
+                ("accept_edits".into(), 0),
+            ]
+        );
+        let wakes: Vec<i64> = conn
+            .prepare("SELECT wake FROM inbox ORDER BY member_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(wakes, [1, 1, 3]);
+    }
+
+    #[test]
+    fn migrates_v23_removes_plan_mode() {
+        let conn = Connection::open_in_memory().unwrap();
+        let legacy_schema = SCHEMA.replace(
+            "CHECK (permission_mode IN ('auto','manual','accept_edits'))",
+            "CHECK (permission_mode IN ('auto','manual','accept_edits','plan'))",
+        );
+        conn.execute_batch(&legacy_schema).unwrap();
+        conn.execute_batch(
+            "INSERT INTO rooms(id, code, name, permission_mode, plan_follow_up_required) VALUES
+                 (1, 'p1', 'Plan room', 'plan', 0),
+                 (2, 'p2', 'Follow-up room', 'auto', 1);
+             INSERT INTO members(id, room_id, app, label, session_key, launched_by_hub, status)
+                 SELECT id, id, 'codex', 'Coder', code, 1, 'waiting' FROM rooms;
+             INSERT INTO messages(id, room_id, body)
+                 SELECT id, id, 'Hello' FROM rooms;
+             INSERT INTO inbox(member_id, message_id, wake, delivered_at) VALUES
+                 (1, 1, 2, NULL), (2, 2, 3, NULL);
+             PRAGMA user_version = 23;",
+        )
+        .unwrap();
+        let conn = prepare(conn).unwrap();
+        let rooms: Vec<(String, i64)> = conn
+            .prepare("SELECT permission_mode, plan_follow_up_required FROM rooms ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rooms, [("auto".into(), 0), ("auto".into(), 0)]);
+        let wakes: Vec<i64> = conn
+            .prepare("SELECT wake FROM inbox ORDER BY member_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(wakes, [1, 1]);
+        assert!(
+            conn.execute(
+                "INSERT INTO rooms(code, name, permission_mode) VALUES ('bad', 'Bad', 'plan')",
+                [],
+            )
+            .is_ok(),
+            "legacy v23 table keeps its original CHECK constraint while new rows use auto"
+        );
+        let fresh = open_in_memory().unwrap();
+        assert!(
+            fresh
+                .execute(
+                    "INSERT INTO rooms(code, name, permission_mode) VALUES ('bad', 'Bad', 'plan')",
+                    [],
+                )
+                .is_err(),
+            "fresh v24 schema rejects plan permission_mode"
+        );
     }
 
     #[test]

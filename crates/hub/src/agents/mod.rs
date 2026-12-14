@@ -819,8 +819,7 @@ impl Hub {
                AND m.status IN ('waiting','offline') AND r.status = 'open'
                AND i.wake = 1 AND i.delivered_at IS NULL
                AND (msg.member_id IS NULL OR msg.created_at <= unixepoch() - ?1)
-               AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())
-                AND r.plan_follow_up_required = 0",
+               AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())",
         )?;
         let ids = stmt
             .query_map([batch_secs], |r| r.get(0))?
@@ -959,11 +958,6 @@ impl Hub {
     /// Re-read the rule of thumb for the turn.
     /// Wait for the runway (`MAX_PARALLEL`), and the user navigation rule at that time must be present.
     pub fn load_turn_rules(&self, job: &mut AgentJob) {
-        if job.permission_mode == Some(RoomPermissionMode::Plan) {
-            job.turn_rules.clear();
-            job.claude_rules.clear();
-            return;
-        }
         // Codex exec has no adapter for Strix's per-command approval rules yet.
         if job.provider == Provider::Codex {
             return;
@@ -1526,12 +1520,6 @@ const RESPONSE_GUIDANCE: &str = "How to respond to the user
 - Ask questions at the end when the answer affects the next step. When there are multiple options, use an Option | Impact | Recommendation table and explain your recommendation. Wait for the user's decision when the next step requires approval.";
 
 pub(crate) fn prompt(job: &AgentJob) -> String {
-    if job.permission_mode == Some(RoomPermissionMode::Plan) {
-        return format!(
-            "You are {} in Strix room {}. Your member_key is {}. Call hub_read for the user's request and room context. This turn is in Plan mode. Explore the project using read-only tools, then return a proposed implementation in your final reply. Leave files untouched, keep tasks and handoffs unchanged, and wait for the user to change permission mode and send a follow-up before implementing.",
-            job.role, job.room_code, job.key,
-        );
-    }
     if job.flow == "labels" {
         let labels = if job.labels.is_empty() {
             "no labels assigned".to_string()
@@ -1983,31 +1971,15 @@ pub async fn run_agent_turn(
             bail!("Restart the isolated Antigravity session before enabling Full access");
         }
     }
-    let claude_auto =
-        job.permission_mode == Some(RoomPermissionMode::Auto) && job.provider == Provider::Claude;
-    if job.permission_mode == Some(RoomPermissionMode::Plan) || claude_auto {
+    if job.permission_mode == Some(RoomPermissionMode::Auto) && job.provider == Provider::Claude {
         let verify = async {
-            match job.provider {
-                Provider::Claude if claude_auto => {
-                    claude::verify_auto_profile(
-                        eng.claude
-                            .as_deref()
-                            .context("Could not find Claude Code")?,
-                        &job.folder,
-                    )
-                    .await
-                }
-                Provider::Claude => {
-                    claude::verify_plan_profile(
-                        eng.claude
-                            .as_deref()
-                            .context("Could not find Claude Code")?,
-                    )
-                    .await
-                }
-                Provider::Codex => codex::verify_plan_profile(job, eng).await,
-                Provider::Antigravity => Ok(()),
-            }
+            claude::verify_auto_profile(
+                eng.claude
+                    .as_deref()
+                    .context("Could not find Claude Code")?,
+                &job.folder,
+            )
+            .await
         };
         tokio::select! {
             biased;
@@ -2123,7 +2095,7 @@ async fn run_spawned(
         }
     };
     // The command is denied permission to become a request for the user to approve, even when the turn is successful.
-    if job.provider == Provider::Claude && job.permission_mode != Some(RoomPermissionMode::Plan) {
+    if job.provider == Provider::Claude {
         let denials = parse_denials(&out.stdout);
         if !denials.is_empty()
             && let Err(e) = hub.add_turn_denials(job.member_id, &denials, turn_started)
@@ -2228,10 +2200,6 @@ pub(crate) async fn acquire_agent_turn<'a>(
     let Some(mut job) = Hub::agent_job_from_db(&conn, member_id)? else {
         return Ok(None);
     };
-    // A queued Plan turn may reach the slot after the room switches to execution mode.
-    if crate::tasks::awaiting_plan_follow_up(&conn, job.room_id)? {
-        return Ok(None);
-    }
     let mut guard = running.lock().expect("running");
     let mut turn =
         Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
@@ -2240,10 +2208,6 @@ pub(crate) async fn acquire_agent_turn<'a>(
         job.can_write |= Hub::task_writer(&conn, member_id, turn.exec_task_id)?;
     }
     if should_defer_code_turn(&job, &guard) {
-        return Ok(None);
-    }
-    // Deferring assignments can remove the last wake while a Plan turn waits for a slot.
-    if turn.permission_mode == Some(RoomPermissionMode::Plan) && !turn.has_wakes() {
         return Ok(None);
     }
     if let Err(error) =
@@ -2694,147 +2658,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn running_execution_cannot_consume_plan_messages() {
-        let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
-        let room = hub
-            .create_room("", "Boundary", dir.path().to_str(), "review")
-            .unwrap();
-        let id = hub
-            .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
-            .unwrap();
-        hub.post_user(&room.code, "Start").unwrap();
-        let sem = Semaphore::new(1);
-        let running = std::sync::Mutex::new(HashMap::new());
-        let (_, job, _) = acquire_agent_turn(&hub, &sem, &running, id, &CancellationToken::new())
-            .await
-            .unwrap()
-            .unwrap();
-        hub.post_user(&room.code, "Extra context").unwrap();
-        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
-            .unwrap();
-        let plan = hub.post_user(&room.code, "Plan only").unwrap();
-        let file = hub
-            .upload_user_file(&room.code, "proposal.txt", None, b"draft")
-            .unwrap();
-        hub.post_user_with_attachments(&room.code, "", &[file.id])
-            .unwrap();
-        let search = |query| hub.search(&job.key, query, 5).unwrap();
-        assert!(search("context").contains("Extra"));
-        assert_eq!(search("only"), "No matches found.");
-        assert_eq!(search("proposal"), "No matches found.");
-        let read = hub.read(&job.key).unwrap();
-        assert!(read.contains("Extra context") && !read.contains("Plan only"));
-        assert!(hub.history(&job.key, Some(plan), None, None).is_err());
-        assert!(hub.has_wake(id).unwrap());
-        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
-            .unwrap();
-        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
-            .unwrap();
-        assert!(
-            !hub.history(&job.key, None, Some(0), None)
-                .unwrap()
-                .contains("Plan only")
-        );
-        hub.begin_task_turn(id, &hub.turn_start(id).unwrap())
-            .unwrap();
-        assert!(search("only").contains("Plan"));
-        assert!(search("proposal").contains("proposal.txt"));
-        hub.post_user(&room.code, "Later request").unwrap();
-        assert_eq!(search("Later"), "No matches found.");
-        assert!(hub.read(&job.key).unwrap().contains("Plan only"));
-        assert!(hub.has_wake(id).unwrap());
-        hub.begin_task_turn(id, &hub.turn_start(id).unwrap())
-            .unwrap();
-        assert!(hub.read(&job.key).unwrap().contains("Later request"));
-        assert!(!hub.has_wake(id).unwrap());
-    }
-
-    #[tokio::test]
-    async fn queued_plan_chat_waits_for_an_execution_follow_up() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("hub.db");
-        let open = || Hub::new(crate::db::open(&db_path).unwrap(), "http://127.0.0.1:7777");
-        let hub = open();
-        let room = hub
-            .create_room("", "Plan chat", dir.path().to_str(), "review")
-            .unwrap();
-        let member = hub
-            .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
-            .unwrap();
-        let reviewer = hub
-            .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
-            .unwrap();
-        let reviewer_key = hub.agent_job(reviewer).unwrap().unwrap().key;
-        let sem = Semaphore::new(1);
-        let running = std::sync::Mutex::new(HashMap::new());
-        let cancel = CancellationToken::new();
-
-        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
-            .unwrap();
-        hub.post_user(&room.code, "@Coder Explore the project")
-            .unwrap();
-        assert!(hub.agents_with_work_after(0).unwrap().contains(&member));
-        let held = sem.acquire().await.unwrap();
-        let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
-        tokio::pin!(waiting);
-        tokio::select! {
-            biased;
-            _ = &mut waiting => panic!("The queued worker took an occupied slot"),
-            _ = std::future::ready(()) => {}
-        }
-
-        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
-            .unwrap();
-        hub.post_agent(&reviewer_key, "@Coder I have more context", None)
-            .unwrap();
-        drop(held);
-        assert!(waiting.await.unwrap().is_none());
-
-        let reopened = open();
-        assert!(reopened.agents_with_work_after(0).unwrap().is_empty());
-        reopened
-            .set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
-            .unwrap();
-        assert!(
-            reopened
-                .agents_with_work_after(0)
-                .unwrap()
-                .contains(&member)
-        );
-        reopened
-            .post_user(&room.code, "@Coder Include the layout in the plan")
-            .unwrap();
-        reopened
-            .set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
-            .unwrap();
-        assert!(reopened.agents_with_work_after(0).unwrap().is_empty());
-
-        let follow_up = reopened.post_user(&room.code, "@Reviewer Proceed").unwrap();
-        assert!(
-            reopened
-                .agents_with_work_after(0)
-                .unwrap()
-                .contains(&member)
-        );
-        let (_, job, turn) = acquire_agent_turn(&reopened, &sem, &running, member, &cancel)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Manual));
-        assert_eq!(turn.inbox_mark, follow_up);
-        assert_eq!(turn.task_id, None);
-        let briefing = reopened.read(&job.key).unwrap();
-        for message in [
-            "Explore the project",
-            "Include the layout in the plan",
-            "Proceed",
-        ] {
-            assert!(briefing.contains(message), "{briefing}");
-        }
-    }
-
-    #[tokio::test]
     async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
         let dir = tempfile::tempdir().unwrap();
         let hub = Hub::new(
@@ -2890,7 +2713,7 @@ mod tests {
                     .unwrap();
                 (room, member, other)
             };
-            hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
+            hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
                 .unwrap();
             let original_job = hub.agent_job(member).unwrap().unwrap();
             assert!(original_job.can_write);
@@ -4110,23 +3933,14 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         job.provider = Provider::Codex;
         for flow in ["roles", "labels"] {
             job.flow = flow.into();
-            for mode in [
-                None,
-                Some(Auto),
-                Some(Manual),
-                Some(AcceptEdits),
-                Some(Plan),
-            ] {
+            for mode in [None, Some(Auto), Some(Manual), Some(AcceptEdits)] {
                 job.permission_mode = mode;
                 for writer in [true, false] {
                     job.can_write = writer;
                     let text = prompt(&job);
                     let interactive = writer && matches!(mode, Some(Auto | Manual | AcceptEdits));
                     assert_eq!(text.contains("native approval"), interactive);
-                    assert_eq!(
-                        text.contains("cannot override"),
-                        !interactive && mode != Some(Plan)
-                    );
+                    assert_eq!(text.contains("cannot override"), !interactive);
                     assert!(!text.contains("hub_permission_request"));
                 }
             }

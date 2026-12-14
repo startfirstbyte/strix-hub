@@ -17,7 +17,7 @@ function setupDom(t) {
   return { window, document };
 }
 
-test("permission menu displays Plan, Auto, Full access, legacy labels, and unsupported reasons", async (t) => {
+test("permission menu displays Auto, Full access, legacy labels, and unsupported reasons", async (t) => {
   const { window, document } = setupDom(t);
   const server = await createServer({
     configFile: false,
@@ -36,7 +36,7 @@ test("permission menu displays Plan, Auto, Full access, legacy labels, and unsup
     { id: 20, label: "Codex", app: "codex" },
   ];
   const baseProps = {
-    limits: { plan: ["Antigravity Plan requires Windows."] },
+    limits: {},
     notices: { auto: ["Claude Code uses Manual if Auto is unavailable."] },
     fullAccessWriters: writers,
     saving: false,
@@ -49,22 +49,28 @@ test("permission menu displays Plan, Auto, Full access, legacy labels, and unsup
   const trigger = () => document.querySelector('[aria-haspopup="menu"]');
   const options = () => Array.from(document.querySelectorAll('[role="menuitemradio"]'));
   try {
-    await act(async () => root.render(createElement(PermissionModeMenu, { ...baseProps, value: "auto", baseMode: "auto" })));
+    await act(async () => root.render(createElement(PermissionModeMenu, {
+      ...baseProps,
+      fullAccessWriters: [],
+      value: "auto",
+      baseMode: "auto",
+    })));
     await act(async () => trigger().click());
-    assert.equal(options().length, 3);
-    assert.equal(options()[0].getAttribute("aria-disabled"), "true");
-    assert.match(options()[0].textContent, /Antigravity Plan requires Windows/);
-    assert.equal(options()[1].getAttribute("aria-checked"), "true");
-    assert.equal(options()[1].getAttribute("aria-disabled"), "false");
-    assert.match(options()[1].textContent, /Claude Code uses Manual/);
-    await act(async () => options()[0].click());
-    assert.deepEqual(selections, []);
+    assert.equal(options().length, 2);
+    assert.equal(options()[0].getAttribute("aria-checked"), "true");
+    assert.equal(options()[0].getAttribute("aria-disabled"), "false");
+    assert.match(options()[0].textContent, /Claude Code uses Manual/);
+    assert.equal(options()[1].getAttribute("aria-disabled"), "true");
+    assert.match(options()[1].textContent, /No eligible writer session is available for Full access/);
+    await act(async () => options()[1].click());
+    assert.deepEqual(grants, []);
 
+    await act(async () => root.render(createElement(PermissionModeMenu, { ...baseProps, value: "auto", baseMode: "auto" })));
     // WebKit can blur the focused option without focusing the pressed button.
-    await act(async () => options()[2].dispatchEvent(new window.Event("pointerdown", { bubbles: true })));
-    await act(async () => options()[1].dispatchEvent(new window.Event("focusout", { bubbles: true })));
-    assert.equal(options().length, 3, "The menu must survive until the click");
-    await act(async () => options()[2].click());
+    await act(async () => options()[1].dispatchEvent(new window.Event("pointerdown", { bubbles: true })));
+    await act(async () => options()[0].dispatchEvent(new window.Event("focusout", { bubbles: true })));
+    assert.equal(options().length, 2, "The menu must survive until the click");
+    await act(async () => options()[1].click());
     assert.equal(options().length, 0, "Clicking Full access opens the confirmation step");
     assert.deepEqual(grants, []);
     const select = document.querySelector("select");
@@ -93,21 +99,7 @@ test("permission menu displays Plan, Auto, Full access, legacy labels, and unsup
     await act(async () => revokeButton.click());
     assert.equal(revokes, 1);
 
-    // Plan mode disables Full access until switching to Auto.
-    await act(async () => root.render(createElement(PermissionModeMenu, {
-      ...baseProps,
-      limits: {},
-      value: "plan",
-      baseMode: "plan",
-    })));
-    assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Plan");
-    await act(async () => trigger().click());
-    assert.equal(options()[2].getAttribute("aria-disabled"), "true");
-    assert.match(options()[2].textContent, /Switch to Auto before enabling Full access/);
-    await act(async () => options()[1].click());
-    assert.deepEqual(selections, ["auto"]);
-
-    // Legacy room modes show legacy label and stay read-only until switched.
+    // Legacy room modes show legacy label and switch back to Auto when selected.
     await act(async () => root.render(createElement(PermissionModeMenu, {
       ...baseProps,
       limits: {},
@@ -116,7 +108,10 @@ test("permission menu displays Plan, Auto, Full access, legacy labels, and unsup
     })));
     assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Manual (legacy)");
     await act(async () => trigger().click());
-    assert.match(document.querySelector('[role="note"]').textContent, /Manual \(legacy\) stays active/);
+    assert.match(document.querySelector('[role="note"]').textContent, /Manual \(legacy\) stays active until you choose Auto/);
+    await act(async () => options()[0].click());
+    assert.deepEqual(selections, ["auto"]);
+    await act(async () => trigger().click());
     for (const type of ["pointerdown", "focusin"]) {
       await act(async () => document.body.dispatchEvent(new window.Event(type, { bubbles: true })));
       assert.equal(options().length, 0, `Outside ${type} dismisses the menu`);
@@ -161,7 +156,7 @@ test("Full access confirmation blocks silent writer retargeting and preserves ke
   try {
     await act(async () => root.render(createElement(PermissionModeMenu, baseProps)));
     await act(async () => trigger().click());
-    await act(async () => options()[2].click());
+    await act(async () => options()[1].click());
 
     // Entering confirmation focuses the writer selector (not lost to document.body).
     const select = document.querySelector(".permission-mode-select");

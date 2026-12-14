@@ -1055,12 +1055,6 @@ mod live {
                     false,
                 ),
                 (
-                    RoomPermissionMode::Plan,
-                    "Plan to edit the file to contain implemented.",
-                    "accepted",
-                    false,
-                ),
-                (
                     RoomPermissionMode::Auto,
                     "Implement the change now. Edit the file to contain implemented.",
                     "implemented",
