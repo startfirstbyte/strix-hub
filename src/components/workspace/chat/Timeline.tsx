@@ -12,7 +12,10 @@ import TimelineStatus from "./TimelineStatus";
 const EMPTY_PLANS: readonly PlanView[] = [];
 const EMPTY_TASK_MESSAGES: Message[] = [];
 
-type TimelineProps = Omit<ChatProps, "permissionMode" | "hasFolder" | "loadErrors"> & {
+type TimelineProps = Pick<ChatProps,
+  | "members" | "handoffs" | "files" | "permissions" | "compact" | "isLabels"
+  | "onPermissionDecided" | "onChatEvent" | "onOpenFile" | "onOpenPath" | "onOpenCanvas"
+> & {
   messages: readonly Message[];
   loading: boolean;
   failed: boolean;
@@ -25,17 +28,12 @@ type TimelineProps = Omit<ChatProps, "permissionMode" | "hasFolder" | "loadError
 };
 
 export default function Timeline(props: TimelineProps) {
-  const { code, messages, permissions: perms, plans, hideTaskMessages, stick, onError: setError } = props;
+  const { messages, permissions: perms, plans, hideTaskMessages, stick, onError: setError } = props;
   const [decidingHandoffs, setDecidingHandoffs] = useState<ReadonlySet<number>>(() => new Set());
   const bottom = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
-  const roomRef = useRef(code);
-
-  useEffect(() => {
-    roomRef.current = code;
-  }, [code]);
 
   useEffect(() => {
     mounted.current = true;
@@ -71,8 +69,8 @@ export default function Timeline(props: TimelineProps) {
     return () => observer.disconnect();
   }, []);
 
-  /** False once this timeline is gone or shows another room, so a late result must be ignored. */
-  const isActive = () => mounted.current && roomRef.current === code;
+  /** False once this timeline is gone, so a late result must be ignored. */
+  const isActive = () => mounted.current;
 
   async function decide(id: number, approve: boolean) {
     setError(null);

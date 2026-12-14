@@ -65,7 +65,6 @@ export default function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const mounted = useRef(true);
-  const roomRef = useRef(code);
 
   function edit(value: string) {
     setText(value);
@@ -87,13 +86,6 @@ export default function Composer({
     };
   }, []);
 
-  useEffect(() => {
-    if (roomRef.current === code) return;
-    roomRef.current = code;
-    setText(loadDraft(code));
-    mentions.resetMentions();
-  }, [code]);
-
   const { pending, readyFiles, hasUploading, addFiles, removePending, retryPending, handlePaste, markSending, clearSent, restoreUnsent } =
     attachments;
 
@@ -104,14 +96,13 @@ export default function Composer({
     onError(null);
     const room = code;
     const clearDraft = clearSentDraft(room);
-    const composerIsActive = () => mounted.current && roomRef.current === room;
     const sentIds = readyFiles.map((file) => file.attachment.id);
     const sentLocalIds = new Set(readyFiles.map((p) => p.localId));
     markSending(sentLocalIds);
     try {
       await hub.say(room, t, sentIds);
       const cleared = clearDraft();
-      if (!composerIsActive()) return;
+      if (!mounted.current) return;
       if (cleared) {
         setText("");
         mentions.resetMentions();
@@ -119,10 +110,10 @@ export default function Composer({
       clearSent(readyFiles, sentLocalIds);
       onSent(sentIds.length > 0);
     } catch (e) {
-      restoreUnsent(room, readyFiles, composerIsActive());
-      if (composerIsActive()) onError(String(e));
+      restoreUnsent(readyFiles, mounted.current);
+      if (mounted.current) onError(String(e));
     } finally {
-      if (composerIsActive()) setSending(false);
+      if (mounted.current) setSending(false);
     }
   }
 

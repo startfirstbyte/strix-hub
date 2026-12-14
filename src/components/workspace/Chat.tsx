@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { hub, type Attachment, type Handoff, type Member, type PermissionRequest } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { useHubQuery } from "../../stores/hubQueries";
@@ -35,13 +35,13 @@ export type ChatProps = {
   onOpenCanvas?: () => void;
 };
 
+/** State here and below belongs to one room: the caller must remount it (`key={code}`) when `code` changes. */
 export default function Chat(props: ChatProps) {
   const { code } = props;
   const { messages, error: messagesError, loading } = useRoomMessages(code);
   const tasks = useHubQuery(["room", code, "tasks"], () => hub.tasks(code), 2000, !!props.isLabels);
   const [error, setError] = useState<string | null>(null);
   const stick = useRef(true);
-  const roomRef = useRef(code);
 
   const attachments = useAttachments({
     code,
@@ -49,12 +49,6 @@ export default function Chat(props: ChatProps) {
     onUploadDiscarded: () => props.onChatEvent({ kind: "uploadDiscarded" }),
     onError: setError,
   });
-
-  useEffect(() => {
-    if (roomRef.current === code) return;
-    roomRef.current = code;
-    setError(null);
-  }, [code]);
 
   const providers = props.isLabels ? props.members.filter((m) => m.status !== "removed") : [];
   const master = (props.isLabels ? providers : props.members).find((m) => m.master);
@@ -75,7 +69,6 @@ export default function Chat(props: ChatProps) {
         </div>
       )}
       <Timeline
-        code={code}
         members={props.members}
         handoffs={props.handoffs}
         files={props.files}
