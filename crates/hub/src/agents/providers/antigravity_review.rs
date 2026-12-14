@@ -733,6 +733,9 @@ async fn isolated_turn(
         Some(RoomPermissionMode::AcceptEdits) => {
             "Accept edits. Strix applies eligible writes and deletions directly. Commands require approval."
         }
+        Some(RoomPermissionMode::FullAccess) => {
+            anyhow::bail!("Full access requires a standard Antigravity session")
+        }
         None => anyhow::bail!("Missing permission mode"),
     };
     let briefing = hub.preview_isolated_briefing(&job.key)?;

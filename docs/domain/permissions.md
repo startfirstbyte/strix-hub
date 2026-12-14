@@ -23,6 +23,8 @@ The write policy determines which members may write files. A permission request 
 
 The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New rooms start in Auto. A room upgraded from schema v19 uses its existing provider rules until the user selects a mode. Each turn takes a snapshot after acquiring an execution slot, including on a resumed session. Room handoffs use the workflow mode.
 
+A Full access confirmation is stored in Hub memory for one eligible writer and one provider session. The room's stored mode remains the fallback. A fresh session is bound to the identity reported by its first turn. Replacing or restarting the session, revoking the grant, or removing writer eligibility cancels a running Full access turn. Switch out of Plan before confirming a grant. The Hub currently rejects Full access launches until the provider adapters support this mode.
+
 | Choice | Behavior |
 | --- | --- |
 | Auto | Claude Code and standard Antigravity sessions use native Auto. Codex members with write access can use the network without approval inside the workspace-write sandbox. This includes destinations beyond GitHub. Operations outside that sandbox, such as git writes to `.git`, pushes, and GitHub CLI credentials, route to Codex's automatic reviewer (`approval_policy="on-request"` with `approvals_reviewer="auto_review"`) instead of being rejected. Read-only Codex members keep the read-only sandbox. Isolated Antigravity sessions allow ordinary writes and block commands and deletions. Member write access determines whether the provider can edit project files. |

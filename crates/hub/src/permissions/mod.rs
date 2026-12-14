@@ -16,7 +16,9 @@ use crate::{
     hub::{Hub, insert_event, member_by_id, next_id, room_id},
 };
 
+mod full_access;
 mod prompt_waits;
+pub(crate) use full_access::FullAccessGrant;
 use prompt_waits::Expiry;
 pub(crate) use prompt_waits::PromptWaits;
 
@@ -44,10 +46,11 @@ pub enum RoomPermissionMode {
     Manual,
     AcceptEdits,
     Plan,
+    FullAccess,
 }
 
 impl RoomPermissionMode {
-    pub(crate) const ALL: [Self; 4] = [Self::Auto, Self::Manual, Self::AcceptEdits, Self::Plan];
+    pub(crate) const STORED: [Self; 4] = [Self::Auto, Self::Manual, Self::AcceptEdits, Self::Plan];
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -55,11 +58,13 @@ impl RoomPermissionMode {
             Self::Manual => "manual",
             Self::AcceptEdits => "accept_edits",
             Self::Plan => "plan",
+            Self::FullAccess => "full_access",
         }
     }
 
     pub(crate) fn uses_isolation(self, provider: Provider, isolated_session: bool) -> bool {
-        provider == Provider::Antigravity && (self != Self::Auto || isolated_session)
+        provider == Provider::Antigravity
+            && (!matches!(self, Self::Auto | Self::FullAccess) || isolated_session)
     }
 
     pub(crate) fn unsupported_reason(self, provider: Provider) -> Option<&'static str> {
@@ -95,7 +100,7 @@ impl RoomPermissionMode {
 impl rusqlite::types::FromSql for RoomPermissionMode {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
         let value = value.as_str()?;
-        Self::ALL
+        Self::STORED
             .into_iter()
             .find(|mode| mode.as_str() == value)
             .ok_or_else(|| {

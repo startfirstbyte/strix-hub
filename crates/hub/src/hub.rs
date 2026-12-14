@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 
 use crate::{
     agents::Provider,
-    permissions::{PENDING_REQUEST_FILTER, REQUEST_TTL_SECS, RoomPermissionMode},
+    permissions::{FullAccessGrant, PENDING_REQUEST_FILTER, REQUEST_TTL_SECS, RoomPermissionMode},
     tasks::{defer_plan_assignments, open_task_for_member, settle_inbox_through},
     text,
 };
@@ -81,6 +81,7 @@ pub struct Hub {
     pub(crate) activity: Mutex<HashMap<i64, crate::activity::TurnActivity>>,
     /// Initial information of the open Strix agent turns is running (`member_id` → `TurnStart`).
     pub(crate) active_turns: Mutex<HashMap<i64, TurnStart>>,
+    pub(crate) full_access_grants: Mutex<HashMap<i64, FullAccessGrant>>,
     /// `hub_task_update` is updated in the running order (`member_id` → `task_id`).
     pub(crate) task_updated_in_turn: Mutex<HashMap<i64, i64>>,
     /// Keep from recording (or receiving) the attachment file until the recording is in the DB, and during deletion:
@@ -302,6 +303,7 @@ impl Hub {
             memory: Mutex::new(crate::memguard::MemoryGuard::off()),
             activity: Mutex::new(HashMap::new()),
             active_turns: Mutex::new(HashMap::new()),
+            full_access_grants: Mutex::new(HashMap::new()),
             task_updated_in_turn: Mutex::new(HashMap::new()),
             files: Mutex::new(()),
             turn_exits: Mutex::new(HashMap::new()),
@@ -372,15 +374,18 @@ impl Hub {
     }
 
     pub fn room_info(&self, code: &str) -> Result<RoomInfo> {
+        Self::room_info_in(&self.conn(), code)
+    }
+
+    pub(crate) fn room_info_in(conn: &Connection, code: &str) -> Result<RoomInfo> {
         let sql = RoomInfo::select_sql() + " WHERE r.code = :code";
-        self.conn()
-            .query_row(
-                &sql,
-                named_params! {":code": code, ":request_ttl": REQUEST_TTL_SECS},
-                RoomInfo::from_row,
-            )
-            .optional()?
-            .ok_or_else(|| anyhow!("Room {code} does not exist"))
+        conn.query_row(
+            &sql,
+            named_params! {":code": code, ":request_ttl": REQUEST_TTL_SECS},
+            RoomInfo::from_row,
+        )
+        .optional()?
+        .ok_or_else(|| anyhow!("Room {code} does not exist"))
     }
 
     /// The user renames a room. The code, and so every link to the room, stays the same.
@@ -575,7 +580,7 @@ impl Hub {
             .iter()
             .filter(|member| member.launched && member.status != "removed")
             .filter_map(|member| Provider::parse(&member.app).ok());
-        RoomPermissionMode::ALL
+        RoomPermissionMode::STORED
             .into_iter()
             .map(|mode| {
                 let mut reasons: Vec<_> = providers
@@ -594,6 +599,9 @@ impl Hub {
         code: &str,
         mode: RoomPermissionMode,
     ) -> Result<()> {
+        if mode == RoomPermissionMode::FullAccess {
+            bail!("Full access requires confirmation for a specific writer session");
+        }
         let woken = {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
@@ -621,6 +629,7 @@ impl Hub {
             } else {
                 tx.commit()?;
             }
+            self.revoke_room_full_access(room);
             woken
         };
         self.wake(&woken);
@@ -1111,6 +1120,7 @@ impl Hub {
         insert_event(&tx, m.room_id, &event)?;
         let woken = crate::tasks::on_member_labels_changed(&tx, m.room_id, member_id, &unique_ids)?;
         tx.commit()?;
+        self.revoke_ineligible_full_access(&conn, m.room_id)?;
         drop(conn);
         self.wake(&woken);
         Ok(())
@@ -1317,6 +1327,7 @@ impl Hub {
         match role {
             None => {
                 conn.execute("UPDATE members SET role_id=NULL, observer=1, status='waiting', summary_seen_version=-1 WHERE id=?1", [member_id])?;
+                self.revoke_member_full_access(member_id);
                 // The observer just doesn't record the file: drop the writer if it's them.
                 clear_writer(&conn, m.room_id, member_id)?;
                 insert_event(&conn, m.room_id, &format!("{} is now observing.", m.label))?;
@@ -1384,6 +1395,7 @@ impl Hub {
             "UPDATE rooms SET writer_member_id=?2 WHERE id=?1",
             params![rid, member_id],
         )?;
+        self.revoke_ineligible_full_access(&conn, rid)?;
         insert_event(&conn, rid, &text)?;
         // Everyone needs to know the new rule next: send back the first part of the context pack.
         conn.execute(
