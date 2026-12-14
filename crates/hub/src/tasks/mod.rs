@@ -1182,8 +1182,8 @@ impl Hub {
             tools.drain(..drop_count);
         }
         let tools_json = serde_json::to_string(&tools).unwrap_or_else(|_| "[]".into());
-        let elapsed = (snap.elapsed_secs as i64).max(0);
-        let tool_count = (snap.total_tools as i64).max(0);
+        let elapsed = snap.elapsed_secs.max(0);
+        let tool_count = snap.total_tools.max(0);
         if !snap.steps.is_empty() {
             let steps_json = serde_json::to_string(&snap.steps).unwrap_or_else(|_| "[]".into());
             let _ = conn.execute(

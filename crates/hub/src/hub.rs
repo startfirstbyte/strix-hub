@@ -280,6 +280,9 @@ pub struct HandoffView {
     pub status: String,
 }
 
+/// A member row before its labels and provider state are filled in.
+type MemberRow = (MemberView, String, Option<i64>, Option<i64>, Option<String>);
+
 impl Hub {
     pub fn new(conn: Connection, base_url: impl Into<String>) -> Self {
         Self {
@@ -920,12 +923,12 @@ impl Hub {
             let mut label_names: HashMap<i64, String> = HashMap::new();
             for item in &parsed {
                 for &lid in &item.label_ids {
-                    if !label_names.contains_key(&lid) {
+                    if let std::collections::hash_map::Entry::Vacant(e) = label_names.entry(lid) {
                         let name: String = tx
                             .query_row("SELECT name FROM labels WHERE id = ?1", [lid], |r| r.get(0))
                             .optional()?
                             .ok_or_else(|| anyhow!("Label #{lid} does not exist"))?;
-                        label_names.insert(lid, name);
+                        e.insert(name);
                     }
                 }
             }
@@ -1120,7 +1123,7 @@ impl Hub {
                  FROM members m JOIN rooms r ON r.id = m.room_id
                  LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
             )?;
-            let raw: Vec<(MemberView, String, Option<i64>, Option<i64>, Option<String>)> = stmt
+            let raw: Vec<MemberRow> = stmt
                 .query_map([code], |r| {
                     Ok((
                         MemberView {
@@ -2402,6 +2405,7 @@ fn write_routed_message(
     Ok((msg_id, woken))
 }
 
+#[allow(clippy::too_many_arguments)] // One parameter per `messages` column.
 pub(crate) fn insert_message(
     conn: &Connection,
     room_id: i64,
