@@ -1,0 +1,64 @@
+/* Application code */
+/* The window itself never scrolls: only the panels inside do. `position` makes the clip cover absolute children too. */
+.app { display: flex; flex-direction: column; height: 100%; position: relative; overflow: clip; }
+.app-header { position: relative; display: flex; align-items: center; gap: 8px; min-height: 40px; height: 40px; padding: 4px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.app-header:has(.window-controls) { padding: 0 0 0 12px; border-bottom: 0; box-shadow: inset 0 -1px var(--line); }
+.app-header [data-tauri-drag-region] { user-select: none; }
+.window-controls { display: flex; flex: none; }
+.win-btn {
+  display: grid; place-items: center; width: 46px; height: 40px; padding: 0;
+  border: 0; border-radius: 0; color: var(--ink); background: transparent;
+  box-shadow: inset 0 -1px var(--line);
+}
+.win-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.35; }
+.win-btn:hover { background: var(--sunk); }
+.win-btn.is-close:hover { background: var(--err); color: var(--on-accent); }
+.header-content { flex: 1; min-width: 0; }
+.app-body { --divider-width: 7px; display: flex; flex: 1; min-height: 0; }
+.main:has(> .canvas) { min-width: 360px; overflow-x: clip; }
+/* Keep 320px for chat, 7px for the divider and 360px for Canvas. */
+.main:has(> .room + .splitter) { min-width: 687px; }
+.nav {
+  flex: 0 1 272px; background: var(--ground); padding: 20px 12px;
+  display: flex; flex-direction: column; gap: 16px; overflow-y: auto;
+}
+.nav[inert], .nav[inert] + .splitter { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .nav { transition: margin-left 220ms cubic-bezier(.2, .8, .2, 1), visibility 220ms; }
+  .nav + .splitter { transition: visibility 220ms; }
+}
+.nav-toggle { flex: none; color: var(--ink); }
+.nav-actions { display: grid; gap: 2px; }
+.nav-groups { flex: 1; min-height: 0; overflow-y: auto; }
+.nav-group + .nav-group { margin-top: 16px; }
+.nav { min-width: 180px; overflow-x: hidden; overflow-wrap: anywhere; }
+.nav-item {
+  display: flex; flex-direction: column; width: 100%; text-align: left; border: 0; background: none;
+  padding: 8px 12px; border-radius: 8px; cursor: pointer; color: var(--ink);
+}
+.nav-row { border-radius: 8px; min-height: 37px; }
+.nav-row:hover { background: var(--sunk); }
+.nav-row:has(.nav-item[aria-current="page"]) { background: var(--accent-soft); }
+.nav-row { display: flex; align-items: center; gap: 2px; }
+.nav-row .nav-item { flex: 1; min-width: 0; }
+.nav-title { display: flex; align-items: center; width: 100%; justify-content: space-between; }
+.nav-title > :first-child { min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nav-title .badge { flex: none; }
+.nav-pin {
+  flex: none; display: inline-flex; border: 0; background: none; padding: 6px; border-radius: 8px;
+  cursor: pointer; color: var(--muted); opacity: 0;
+}
+.nav-pin:hover { background: var(--sunk); color: var(--ink); }
+/* The opacity is equal to the button still receiving the Tab. */
+.nav-row:hover .nav-pin, .nav-row:focus-within .nav-pin { opacity: 1; }
+.nav-pin[aria-pressed="true"] { color: var(--accent); }
+.nav-project {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; text-align: left; border: 0;
+  background: none; padding: 6px 12px; border-radius: 8px; cursor: pointer; color: var(--ink); overflow-wrap: anywhere;
+}
+.nav-project { font-size: 12px; font-weight: 600; color: var(--muted); }
+.nav-project:hover { background: var(--sunk); }
+.nav-project[aria-expanded="false"] svg:first-child { transform: rotate(-90deg); }
+.nav-sub { padding-left: 24px; }
+.main { flex: 1; min-width: 320px; display: flex; }
+

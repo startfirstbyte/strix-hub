@@ -471,8 +471,15 @@ test("Labels room renders compact breadcrumb header, ProvidersMenuPopover, and A
   }
 });
 
+function readStylesCss() {
+  const entry = new URL("../../styles.css", import.meta.url);
+  const root = readFileSync(entry, "utf8");
+  // Expand each import in place so rules written in the entry file are still checked.
+  return root.replace(/@import\s+["']([^"']+)["'];/g, (_, rel) => readFileSync(new URL(rel, entry), "utf8"));
+}
+
 function ruleBody(selector) {
-  const css = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+  const css = readStylesCss();
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
   assert.ok(match, `Missing CSS rule for ${selector}`);
@@ -694,7 +701,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ma
 });
 
 test("popups outside a scroller scroll by themselves because the window is clipped", () => {
-  const css = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+  const css = readStylesCss();
   // Strip comments, then read every "selectors { body }" pair, including selector lists over several lines.
   const pairs = Array.from(css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g));
   const rules = (selector) => pairs

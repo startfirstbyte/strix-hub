@@ -1,7 +1,7 @@
 import type { CliInfo, Label, Provider } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { PROVIDERS } from "../../../lib/providers";
-import LabelPicker from "../LabelPicker";
+import LabelPicker from "../../providers/LabelPicker";
 
 export interface ProviderState {
   provider: Provider;

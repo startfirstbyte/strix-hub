@@ -176,7 +176,7 @@ test("sidebar splitter updates aria-valuemax when workspace min-width changes", 
   const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, watch: null, ws: false } });
   t.after(() => server.close());
-  const { default: Splitter } = await server.ssrLoadModule("/src/components/workspace/Splitter.tsx");
+  const { default: Splitter } = await server.ssrLoadModule("/src/components/shared/Splitter.tsx");
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(rootEl);
   try {

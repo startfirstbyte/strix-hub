@@ -23,7 +23,7 @@ const MAX_SCALE = 4;
 export const ZOOM_STEP = 1.25;
 /** Leave room for the floating toolbar at the bottom when fit. */
 const FIT_BOTTOM = 64;
-/** The canvas area is so narrow that the zoom cluster is on the toolbar (see styles.css), leaving both. */
+/** The canvas area is so narrow that the zoom cluster is on the toolbar (see styles/canvas.css), leaving both. */
 const ZOOM_STACK_WIDTH = 680;
 const FIT_BOTTOM_STACKED = 128;
 

@@ -48,12 +48,12 @@ npm test
 
 ### Example for a Provider Sign-in Change
 
-`App` opens `Connections`. The screen filters Tauri `login-event` payloads by session before dispatching actions to `loginReducer`. [App](../../../src/App.tsx) · [Connections](../../../src/components/workspace/Connections.tsx) · [Hub API](../../../src/lib/api.ts).
+[`Connections`](../../../src/components/workspace/Connections.tsx) passes [`defaultLoginTransport`](../../../src/lib/login.ts) to [`useProviderLogin`](../../../src/components/workspace/connections/useProviderLogin.ts). The hook filters Tauri `login-event` payloads by provider and session before dispatching actions to `loginReducer`. The default transport delegates commands to the [Hub API](../../../src/lib/api.ts).
 
-1. When the user selects **Sign in**, `Connections` dispatches `start`. It calls `hub.startLogin(provider, session)`, which invokes Tauri's `start_login`.
-2. When the active session receives `needs_code`, the screen dispatches that action and shows code entry. Submitting the code dispatches `submit` and calls `hub.sendLoginInput(provider, input)`, which invokes `send_login_input`.
+1. When the user selects **Sign in**, the hook dispatches `start`. It calls `transport.startLogin(provider, session)`, which invokes Tauri's `start_login`.
+2. When the active session receives `needs_code`, the hook dispatches that action and the screen shows code entry. Submitting the code dispatches `submit` and calls `transport.sendLoginInput(provider, input)`, which invokes `send_login_input`.
 3. If the provider asks again, another `needs_code` event for the active session re-enables code entry.
-4. If the user selects **Cancel**, the screen clears the active session and dispatches `cancel`. It calls `hub.cancelLogin(provider)`, which invokes `cancel_login`. The screen ignores a later `done` event from the cleared session.
+4. If the user selects **Cancel**, the hook clears the active session and dispatches `cancel`. It calls `transport.cancelLogin(provider)`, which invokes `cancel_login`. The hook ignores a later `done` event from the cleared session.
 
 | Check | Setup and action | Expected result |
 | --- | --- | --- |

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const WIDTH_KEY = "strix.chatWidth";
 const DEFAULT_WIDTH = 420;
-// Compatible with the min-width of .room.split and .canvas in styles.css.
+// Compatible with the min-width of .room.split and .canvas in styles/chat.css and styles/canvas.css.
 const MIN_CHAT = 320;
 const MIN_CANVAS = 360;
 /** Every time you press an arrow key, that's how many pixels you change. */
