@@ -43,8 +43,9 @@ pub(super) fn review_command(
     if job.permission_mode == Some(RoomPermissionMode::Auto) {
         cmd.args(RESTRICTED_FEATURE_FLAGS)
             .args(["-c", "sandbox_workspace_write.network_access=false"])
-            // Web search leaves the machine without going through the sandbox or a card.
-            .args(["-c", r#"web_search="disabled""#]);
+            // Search OpenAI's index without fetching arbitrary pages, which would leave
+            // the machine with no card. This also overrides a configured `live`.
+            .args(["-c", r#"web_search="cached""#]);
     }
     Ok(cmd)
 }
