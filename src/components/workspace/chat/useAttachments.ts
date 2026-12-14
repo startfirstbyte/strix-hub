@@ -84,33 +84,20 @@ export function useAttachments({
   // Chips removed while still uploading; each entry is dropped when that upload settles.
   const removedIds = useRef(new Set<string>());
   const mounted = useRef(true);
-  const roomRef = useRef(code);
 
   useEffect(() => {
     pendingRef.current = pending;
   }, [pending]);
 
   /** Delete the uploaded copy of a removed chip; if that fails, the file stays in `.strix/files/`. */
-  function discardUpload(roomCode: string, id: number) {
-    hub.deleteFile(roomCode, id).then(onUploadDiscarded).catch(() => {});
+  function discardUpload(id: number) {
+    hub.deleteFile(code, id).then(onUploadDiscarded).catch(() => {});
   }
 
-  function discardAll(roomCode: string) {
-    uploadedIds.current.forEach((id) => discardUpload(roomCode, id));
+  function discardAll() {
+    uploadedIds.current.forEach(discardUpload);
     uploadedIds.current.clear();
   }
-
-  useEffect(() => {
-    if (roomRef.current === code) return;
-    discardAll(roomRef.current);
-    roomRef.current = code;
-    pendingRef.current.forEach((file) => {
-      if (file.previewUrl) URL.revokeObjectURL(file.previewUrl);
-    });
-    setPending([]);
-    setDragging(false);
-    dragDepth.current = 0;
-  }, [code]);
 
   useEffect(() => {
     mounted.current = true;
@@ -122,19 +109,19 @@ export function useAttachments({
         pendingRef.current.forEach((p) => {
           if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
         });
-        discardAll(roomRef.current);
+        discardAll();
       });
     };
   }, []);
 
-  async function uploadItem(item: UploadingFile, roomCode: string) {
+  async function uploadItem(item: UploadingFile) {
     try {
       const b64 = await fileToBase64(item.file);
-      const uploaded = await hub.uploadFile(roomCode, item.name, item.mime, b64);
-      // The chip was abandoned, or left the room, while loading: always delete the saved copy.
+      const uploaded = await hub.uploadFile(code, item.name, item.mime, b64);
+      // The chip was abandoned, or the chat closed, while loading: always delete the saved copy.
       const removed = removedIds.current.delete(item.localId);
-      if (removed || !mounted.current || roomRef.current !== roomCode) {
-        discardUpload(roomCode, uploaded.id);
+      if (removed || !mounted.current) {
+        discardUpload(uploaded.id);
         return;
       }
       uploadedIds.current.set(item.localId, uploaded.id);
@@ -143,7 +130,7 @@ export function useAttachments({
       );
     } catch (e) {
       removedIds.current.delete(item.localId);
-      if (!mounted.current || roomRef.current !== roomCode) return;
+      if (!mounted.current) return;
       setPending((list) =>
         list.map((file) => (file.localId === item.localId ? { ...item, status: "error", error: String(e) } : file)),
       );
@@ -157,7 +144,6 @@ export function useAttachments({
       return;
     }
     onError(null);
-    const roomCode = code;
     const next: PendingFile[] = files.map((file, idx) => {
       const name = fromPaste ? normalizePastedName(file, idx) : file.name || "file";
       const mime = file.type || "application/octet-stream";
@@ -176,14 +162,14 @@ export function useAttachments({
     });
     setPending((old) => [...old, ...next]);
     for (const item of next) {
-      if (item.status === "uploading") void uploadItem(item, roomCode);
+      if (item.status === "uploading") void uploadItem(item);
     }
   }
 
   function removePending(localId: string) {
     const victim = pending.find((file) => file.localId === localId);
     const id = uploadedIds.current.get(localId);
-    if (id !== undefined) discardUpload(code, id);
+    if (id !== undefined) discardUpload(id);
     else if (victim?.status === "uploading") removedIds.current.add(localId);
     // The Hub can reuse a deleted attachment ID for a later upload.
     uploadedIds.current.delete(localId);
@@ -197,7 +183,7 @@ export function useAttachments({
     const { error: _previousError, ...details } = item;
     const retry: UploadingFile = { ...details, status: "uploading" };
     setPending((files) => files.map((file) => (file.localId === localId ? retry : file)));
-    void uploadItem(retry, code);
+    void uploadItem(retry);
   }
 
   function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
@@ -237,10 +223,10 @@ export function useAttachments({
   }
 
   /** After a failed send, track the files again if the composer is still open; otherwise delete them. */
-  function restoreUnsent(roomCode: string, readyFiles: ReadyFile[], isActive: boolean) {
+  function restoreUnsent(readyFiles: ReadyFile[], isActive: boolean) {
     readyFiles.forEach((file) => {
       if (isActive) uploadedIds.current.set(file.localId, file.attachment.id);
-      else discardUpload(roomCode, file.attachment.id);
+      else discardUpload(file.attachment.id);
     });
   }
 

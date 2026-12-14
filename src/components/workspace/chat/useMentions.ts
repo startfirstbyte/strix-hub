@@ -95,7 +95,7 @@ export function useMentions({
   }
 
   function handleMentionKeyDown(e: KeyboardEvent<HTMLTextAreaElement>): boolean {
-    if (!suggestOpen || e.nativeEvent.isComposing) return false;
+    if (!suggestOpen || !mention || e.nativeEvent.isComposing) return false;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setSuggestIdx((activeSuggestIdx + 1) % suggestMatches.length);
@@ -113,7 +113,7 @@ export function useMentions({
     }
     if (e.key === "Escape") {
       e.preventDefault();
-      setDismissedStart(mention!.start);
+      setDismissedStart(mention.start);
       return true;
     }
     return false;
