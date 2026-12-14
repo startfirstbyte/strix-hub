@@ -1,0 +1,26 @@
+/* The list */
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { padding: 10px 0; border-bottom: 1px solid var(--line); }
+
+/* Popover, the dial. */
+.scrim { position: fixed; inset: 0; background: var(--scrim); display: flex; align-items: center; justify-content: center; z-index: 20; padding: 24px; }
+.dialog { background: var(--surface); border-radius: 14px; padding: 16px 20px 20px; width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 12px; max-height: 90vh; overflow: auto; }
+.dialog.wide { max-width: 760px; }
+.dialog h2 { font-size: 18px; font-weight: 600; flex: 1; }
+.backdrop { position: fixed; inset: 0; z-index: 10; }
+.popover {
+  position: absolute; right: 0; top: 38px; width: 380px; z-index: 16; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 14px; padding: 14px 20px 16px; box-shadow: 0 12px 32px rgba(31,43,40,.18);
+  /* The window cannot scroll, so a popup opened outside a scroller has to scroll by itself. */
+  max-height: calc(100vh - 56px); overflow-y: auto;
+}
+.popover h3 { font-size: 16px; font-weight: 600; }
+.env-row { display: flex; align-items: center; gap: 14px; min-height: 40px; color: var(--ink); text-decoration: none; }
+.env-row .ic { color: var(--ink-2); display: inline-flex; }
+.hr { height: 1px; background: var(--line); margin: 8px 0; }
+.bar { width: 48px; height: 6px; border-radius: 3px; background: var(--sunk); overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--accent); }
+.pr-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) 12px; column-gap: 12px; align-items: start; padding: 6px 0; }
+.pr-row .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.add { color: var(--accent); } .del { color: var(--err); }
+
