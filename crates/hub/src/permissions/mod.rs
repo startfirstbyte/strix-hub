@@ -272,7 +272,11 @@ pub(crate) enum WritePolicy {
 
 /// Member's work directory.
 fn member_folder(conn: &Connection, member_id: i64) -> Result<Option<String>> {
-    Ok(conn.query_row("SELECT folder FROM members WHERE id=?1", [member_id], |r| r.get(0))?)
+    Ok(
+        conn.query_row("SELECT folder FROM members WHERE id=?1", [member_id], |r| {
+            r.get(0)
+        })?,
+    )
 }
 
 /// Whether a label member is allowed to modify the project code (`writes_code = 1`).
@@ -511,9 +515,15 @@ fn claude_edit_summary(tool: &str, input: &Value) -> Result<String> {
         bail!("Provide the target path and complete {tool} changes for review.");
     }
     // Preserve whitespace, edit order and operation-specific flags in the review.
-    let summary = format!("{tool} {}\n{}", json!(path), serde_json::to_string_pretty(input)?);
+    let summary = format!(
+        "{tool} {}\n{}",
+        json!(path),
+        serde_json::to_string_pretty(input)?
+    );
     if summary.len() > MAX_INPUT_JSON_BYTES {
-        bail!("The {tool} approval exceeds Strix's {MAX_INPUT_JSON_BYTES}-byte review limit. Split the edit and retry.");
+        bail!(
+            "The {tool} approval exceeds Strix's {MAX_INPUT_JSON_BYTES}-byte review limit. Split the edit and retry."
+        );
     }
     Ok(summary)
 }
@@ -703,7 +713,10 @@ pub(crate) fn revoke_risky_prefix_rules(conn: &Connection) -> Result<()> {
 
 fn is_eval_command(cmd: &str) -> bool {
     let base = cmd.rsplit(['/', '\\']).next().unwrap_or(cmd);
-    let name = base.strip_suffix(".exe").unwrap_or(base).to_ascii_lowercase();
+    let name = base
+        .strip_suffix(".exe")
+        .unwrap_or(base)
+        .to_ascii_lowercase();
     SHELL_SINKS.contains(&name.as_str())
         || matches!(
             name.as_str(),
@@ -732,7 +745,9 @@ fn shell_rule(tool: &str, cmd: &str) -> String {
             // Claude splits `--allowedTools` on commas, so `check_rule` rejects rules containing them.
             // For a command argument such as `-Context 0,2`, fall back to a command prefix
             // that the user can approve.
-            [a, b, ..] if cmd.contains(',') && !is_eval_command(a) && !has_meta(a) && !has_meta(b) => {
+            [a, b, ..]
+                if cmd.contains(',') && !is_eval_command(a) && !has_meta(a) && !has_meta(b) =>
+            {
                 format!("{tool}({a} {b}:*)")
             }
             [a, ..] if cmd.contains(',') && !is_eval_command(a) && !has_meta(a) => {
@@ -760,7 +775,8 @@ const SHELL_KEYWORDS: &[&str] = &[
 /// I need the next token to go.`>` I got it. `out.txt`), `Some(false)` When it's enough. `*>` (all flow)
 /// It's only redirected with PowerShell; with Bash `*` it's glob.
 fn redirect_token(tok: &str, powershell: bool) -> Option<bool> {
-    let t = tok.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&' || (powershell && c == '*'));
+    let t = tok
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '&' || (powershell && c == '*'));
     if !t.starts_with(['>', '<']) {
         return None;
     }
@@ -802,7 +818,10 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
                 continue;
             }
             Some(_) => {
-                if c == '`' || (c == '$' && next == Some('(')) || (c == '\\' && matches!(next, Some('"' | '\\'))) {
+                if c == '`'
+                    || (c == '$' && next == Some('('))
+                    || (c == '\\' && matches!(next, Some('"' | '\\')))
+                {
                     return None;
                 }
                 word.push(c);
@@ -823,7 +842,10 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
             }
             '`' | '(' | ')' | '{' | '}' => return None,
             '$' if matches!(next, Some('(' | '\'')) => return None,
-            '\\' if next.is_some_and(|n| matches!(n, '\n' | '\r' | ';' | '|' | '&' | '>' | '<' | '\'' | '"')) => {
+            '\\' if next.is_some_and(|n| {
+                matches!(n, '\n' | '\r' | ';' | '|' | '&' | '>' | '<' | '\'' | '"')
+            }) =>
+            {
                 return None;
             }
             '\n' | '\r' | ';' => {
@@ -863,10 +885,9 @@ fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>> {
             '>' | '<' => {
                 // `echo hi>out` : `>` opens a new token, unless it stands after the number fd (`2>`), `&`
                 // , or `*` of the PowerShell (`*>`); with Bash `echo *>out` the `*` is an argument.
-                if !word
-                    .chars()
-                    .all(|d| d.is_ascii_digit() || matches!(d, '&' | '>' | '<') || (powershell && d == '*'))
-                {
+                if !word.chars().all(|d| {
+                    d.is_ascii_digit() || matches!(d, '&' | '>' | '<') || (powershell && d == '*')
+                }) {
                     push_word(seg, &mut word);
                 }
                 word.push(c);
@@ -1019,7 +1040,9 @@ fn check_rule_opts(rule: &str, allow_comma: bool) -> Result<()> {
         bail!("Permission rules cannot contain control characters or line breaks");
     }
     if !allow_comma && rule.contains(',') {
-        bail!("Permission rules cannot contain commas because the Hub uses commas to separate rules");
+        bail!(
+            "Permission rules cannot contain commas because the Hub uses commas to separate rules"
+        );
     }
     if rule.contains('(') && !rule.trim_end().ends_with(')') {
         bail!("Permission rule \"{rule}\" is missing the closing parenthesis `)`");
@@ -1048,7 +1071,9 @@ pub(crate) fn well_formed_rule(rule: &str) -> bool {
         None => (r, None),
     };
     if name.is_empty()
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*'))
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*'))
     {
         return false;
     }
@@ -1078,7 +1103,8 @@ fn has_glued_rule(inner: &str) -> bool {
             None if c == '"' || c == '\'' => quote = Some(c),
             None if c == ')' => {
                 let mut j = i + 1;
-                while j < chars.len() && (chars[j].is_whitespace() || matches!(chars[j], '/' | ',')) {
+                while j < chars.len() && (chars[j].is_whitespace() || matches!(chars[j], '/' | ','))
+                {
                     j += 1;
                 }
                 let start = j;
@@ -1133,7 +1159,11 @@ pub fn to_agy_rule(claude_rule: &str) -> Option<String> {
 
 /// Users may enter a `command(<name>)` rule directly for Antigravity.
 fn agy_native(rule: &str) -> Option<&str> {
-    let name = rule.trim().strip_prefix("command(")?.strip_suffix(')')?.trim();
+    let name = rule
+        .trim()
+        .strip_prefix("command(")?
+        .strip_suffix(')')?
+        .trim();
     (!name.is_empty() && !name.contains(char::is_whitespace) && !has_meta(name)).then_some(name)
 }
 
@@ -1247,7 +1277,9 @@ fn segment_dangerous(seg: &str) -> bool {
                     break;
                 }
             }
-            let Some(&sub) = args.get(i) else { return false };
+            let Some(&sub) = args.get(i) else {
+                return false;
+            };
             let rest = &args[i + 1..];
             match sub {
                 "push" => rest.iter().any(|a| {
@@ -1411,7 +1443,14 @@ fn normalize_tool(tool: &str, provider: &str) -> String {
     let low = t.to_ascii_lowercase();
     let shell = matches!(
         low.as_str(),
-        "bash" | "shell" | "sh" | "command" | "run_command" | "run_shell_command" | "terminal" | "exec"
+        "bash"
+            | "shell"
+            | "sh"
+            | "command"
+            | "run_command"
+            | "run_shell_command"
+            | "terminal"
+            | "exec"
     ) || (provider == "antigravity" && matches!(low.as_str(), "powershell" | "cmd"));
     if t.is_empty() || shell {
         "Bash".into()
@@ -1635,7 +1674,8 @@ fn add_requests_in(
         if tool.is_empty() {
             continue;
         }
-        if strix_only && is_edit_tool(tool) && !in_strix_dir(folder.as_deref(), edit_path(&d.input)) {
+        if strix_only && is_edit_tool(tool) && !in_strix_dir(folder.as_deref(), edit_path(&d.input))
+        {
             continue;
         }
         let command: String = command_of(tool, &d.input)
@@ -1662,7 +1702,11 @@ fn add_requests_in(
             let fresh: Vec<String> = rules
                 .iter()
                 .filter(|r| {
-                    let have = if agy { to_agy_rule(r) } else { Some(r.to_string()) };
+                    let have = if agy {
+                        to_agy_rule(r)
+                    } else {
+                        Some(r.to_string())
+                    };
                     !have.is_some_and(|h| rule_covered(&allowed, &h))
                 })
                 .cloned()
@@ -1827,11 +1871,14 @@ impl Hub {
                 Expiry::Last | Expiry::Others => None,
             },
         };
-        Ok((outcome.unwrap_or_else(|| {
-            PromptOutcome::Deny(
-                "The approval expired. Request the action again if it is still needed.".into(),
-            )
-        }), Some(approval.id)))
+        Ok((
+            outcome.unwrap_or_else(|| {
+                PromptOutcome::Deny(
+                    "The approval expired. Request the action again if it is still needed.".into(),
+                )
+            }),
+            Some(approval.id),
+        ))
     }
 
     fn expire_provider_approval(&self, id: i64) -> Result<()> {
@@ -1869,7 +1916,12 @@ impl Hub {
     /// Time blocked from reading from turn result (`permission_denials`).
     /// In this turn (decline immediately when Claude Code asks, or click after the question has expired)
     /// Claude Code still writes that it's blocked: don't reopen the card for it.
-    pub fn add_turn_denials(&self, member_id: i64, denials: &[Denial], turn_started: i64) -> Result<Vec<i64>> {
+    pub fn add_turn_denials(
+        &self,
+        member_id: i64,
+        denials: &[Denial],
+        turn_started: i64,
+    ) -> Result<Vec<i64>> {
         let manual = self.active_permission_mode(member_id) == Some(RoomPermissionMode::Manual);
         let fresh: Vec<Denial> = {
             let conn = self.conn();
@@ -1886,8 +1938,14 @@ impl Hub {
                     self.record_manual_edit_denial(member_id);
                     continue;
                 }
-                let command: String = command_of(tool, &d.input).chars().take(MAX_COMMAND_CHARS).collect();
-                let decided: bool = stmt.query_row(params![member_id, tool, command, turn_started], |r| r.get(0))?;
+                let command: String = command_of(tool, &d.input)
+                    .chars()
+                    .take(MAX_COMMAND_CHARS)
+                    .collect();
+                let decided: bool = stmt
+                    .query_row(params![member_id, tool, command, turn_started], |r| {
+                        r.get(0)
+                    })?;
                 if !decided {
                     out.push(d.clone());
                 }
@@ -1915,7 +1973,9 @@ impl Hub {
         self.require_execution_mode(m.id)?;
         let command = command.trim();
         if m.app == "codex" {
-            bail!("Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn.");
+            bail!(
+                "Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn."
+            );
         }
         if command.is_empty() {
             bail!("Specify the command or path that requires permission in the command parameter");
@@ -2146,7 +2206,13 @@ impl Hub {
                 [id],
             )?;
             if n > 0 {
-                insert_event(&conn, m.room_id, &format!("Permission request #{id} expired because the command could not be saved as a rule and the user did not approve it in time."))?;
+                insert_event(
+                    &conn,
+                    m.room_id,
+                    &format!(
+                        "Permission request #{id} expired because the command could not be saved as a rule and the user did not approve it in time."
+                    ),
+                )?;
             }
             n > 0
         };
@@ -2212,7 +2278,8 @@ impl Hub {
                         rule: x,
                     })
                     .collect();
-                let agy_list: Vec<&str> = rules.iter().filter_map(|o| o.agy_rule.as_deref()).collect();
+                let agy_list: Vec<&str> =
+                    rules.iter().filter_map(|o| o.agy_rule.as_deref()).collect();
                 let agy_rule = (!agy_list.is_empty()).then(|| agy_list.join(", "));
                 let once_only = rules.iter().any(|o| literal_compound(&o.rule));
                 let status: String = r.get(9)?;
@@ -2220,17 +2287,22 @@ impl Hub {
                 let role_id: Option<i64> = r.get(13)?;
                 let before = |list: &Allowed| -> Vec<String> {
                     list.iter()
-                        .filter(|(_, at, role)| *at < created_at && (role.is_none() || *role == role_id))
+                        .filter(|(_, at, role)| {
+                            *at < created_at && (role.is_none() || *role == role_id)
+                        })
                         .map(|(x, _, _)| x.clone())
                         .collect()
                 };
                 let already_allowed: Vec<String> = if status == "pending" {
-                    let (allowed_claude, allowed_agy) = (before(&allowed_claude), before(&allowed_agy));
+                    let (allowed_claude, allowed_agy) =
+                        (before(&allowed_claude), before(&allowed_agy));
                     rules
                         .iter()
                         .filter(|o| {
                             if agy {
-                                o.agy_rule.as_deref().is_some_and(|a| rule_covered(&allowed_agy, a))
+                                o.agy_rule
+                                    .as_deref()
+                                    .is_some_and(|a| rule_covered(&allowed_agy, a))
                             } else {
                                 rule_covered(&allowed_claude, &o.rule)
                             }
@@ -2399,7 +2471,10 @@ impl Hub {
                         outcome: PromptOutcome::Deny(reason),
                         mark_answered: false,
                         event: body.clone(),
-                        fallback: InTurnFallback::Notify { body, reset_once: false },
+                        fallback: InTurnFallback::Notify {
+                            body,
+                            reset_once: false,
+                        },
                     });
                 } else {
                     notify_decision(&tx, id, r.room_id, r.member_id, &body)?;
@@ -2413,7 +2488,9 @@ impl Hub {
                 // in turn: Allow once directly returns "allow" for that correct run, without saving the rule.
                 if rules.is_empty() && r.rule.trim().is_empty() && decision == "once" && !agy {
                     if r.dangerous {
-                        bail!("No permission rule can match this unsafe command. Run it yourself if necessary");
+                        bail!(
+                            "No permission rule can match this unsafe command. Run it yourself if necessary"
+                        );
                     }
                     const ENDED: &str = "The turn that requested permission has ended. Multiline commands can only be approved while the agent is waiting";
                     if !waiting {
@@ -2427,149 +2504,159 @@ impl Hub {
                     answer = Some(InTurnAnswer {
                         outcome: PromptOutcome::Allow,
                         mark_answered: false,
-                        event: format!("Allowed once `{}` during the active turn.", one_line(&r.command, EVENT_COMMAND_CHARS)),
-                        fallback: InTurnFallback::Expire { error: ENDED.into() },
+                        event: format!(
+                            "Allowed once `{}` during the active turn.",
+                            one_line(&r.command, EVENT_COMMAND_CHARS)
+                        ),
+                        fallback: InTurnFallback::Expire {
+                            error: ENDED.into(),
+                        },
                     });
                 } else {
-                if rules.is_empty() {
-                    bail!("Select a permission rule");
-                }
-                let once = decision == "once";
-                let in_turn_once = once && !agy && waiting;
-                let mut dangerous = r.dangerous;
-                for rule in &rules {
-                    check_rule_opts(rule, in_turn_once)?;
-                    if let Some(inner) = shell_inner(rule).or_else(|| agy_native(rule))
-                        && is_dangerous("Bash", inner)
-                    {
-                        dangerous = true;
+                    if rules.is_empty() {
+                        bail!("Select a permission rule");
                     }
-                }
-                if dangerous && always {
-                    bail!(
-                        "Unsafe commands can only be approved with Allow once"
-                    );
-                }
-                if always {
-                    if let Some(rule) = rules.iter().find(|x| wildcard_covers_risky(x)) {
+                    let once = decision == "once";
+                    let in_turn_once = once && !agy && waiting;
+                    let mut dangerous = r.dangerous;
+                    for rule in &rules {
+                        check_rule_opts(rule, in_turn_once)?;
+                        if let Some(inner) = shell_inner(rule).or_else(|| agy_native(rule))
+                            && is_dangerous("Bash", inner)
+                        {
+                            dangerous = true;
+                        }
+                    }
+                    if dangerous && always {
+                        bail!("Unsafe commands can only be approved with Allow once");
+                    }
+                    if always {
+                        if let Some(rule) = rules.iter().find(|x| wildcard_covers_risky(x)) {
+                            bail!(
+                                "Permission rule \"{rule}\" uses a wildcard (`*` or `:*`) on a command with unsafe variants. Use Allow once. Always requires the exact command without `*`"
+                            );
+                        }
+                        if let Some(rule) = rules.iter().find(|x| literal_compound(x)) {
+                            bail!(
+                                "Permission rule \"{rule}\" matches an inseparable compound command, such as a loop or command substitution. Use Allow once"
+                            );
+                        }
+                    }
+                    if for_role && agy {
                         bail!(
-                            "Permission rule \"{rule}\" uses a wildcard (`*` or `:*`) on a command with unsafe variants. Use Allow once. Always requires the exact command without `*`"
+                            "Antigravity stores rules in a machine-wide configuration and cannot scope rules to a role. Choose Always for the project or Allow once"
                         );
                     }
-                    if let Some(rule) = rules.iter().find(|x| literal_compound(x)) {
-                        bail!(
-                            "Permission rule \"{rule}\" matches an inseparable compound command, such as a loop or command substitution. Use Allow once"
-                        );
-                    }
-                }
-                if for_role && agy {
-                    bail!(
-                        "Antigravity stores rules in a machine-wide configuration and cannot scope rules to a role. Choose Always for the project or Allow once"
-                    );
-                }
-                let role_id = if for_role {
-                    Some(r.role_id.ok_or_else(|| {
+                    let role_id = if for_role {
+                        Some(r.role_id.ok_or_else(|| {
                         anyhow!("The agent has no role assigned. Assign a role before granting Always for a role or choose Always for the project")
                     })?)
-                } else {
-                    None
-                };
-                if dangerous && agy {
-                    bail!(
-                        "Unsafe commands cannot be saved in Antigravity's machine-wide configuration. Choose Deny and run the command yourself if necessary"
-                    );
-                }
-                let mut stored: Vec<String> = vec![];
-                for rule in &rules {
-                    let s = if agy {
-                        match agy_native(rule) {
+                    } else {
+                        None
+                    };
+                    if dangerous && agy {
+                        bail!(
+                            "Unsafe commands cannot be saved in Antigravity's machine-wide configuration. Choose Deny and run the command yourself if necessary"
+                        );
+                    }
+                    let mut stored: Vec<String> = vec![];
+                    for rule in &rules {
+                        let s = if agy {
+                            match agy_native(rule) {
                             Some(name) => format!("command({name})"),
                             None => to_agy_rule(rule).ok_or_else(|| {
                                 anyhow!("Antigravity does not support the rule \"{rule}\". Deselect the rule or choose Deny")
                             })?,
                         }
-                    } else {
-                        rule.clone()
-                    };
-                    if !stored.contains(&s) {
-                        stored.push(s);
+                        } else {
+                            rule.clone()
+                        };
+                        if !stored.contains(&s) {
+                            stored.push(s);
+                        }
                     }
-                }
-                let project = r.project_id.ok_or_else(|| {
-                    anyhow!("Select a project folder before saving a permission rule")
-                })?;
-                let once = decision == "once";
-                let scope = if once { "once" } else { "always" };
-                let role_suffix = match (&r.role, for_role) {
-                    (Some(name), true) => format!(" (always allowed for role {name})"),
-                    _ => String::new(),
-                };
-                for s in &stored {
-                    // There's the same rule for the whole project, or for this role: no more lines.
-                    // The rule of thumb doesn't change the whole project.
-                    let existing: Option<i64> = if once {
-                        None
-                    } else {
-                        tx.query_row(
+                    let project = r.project_id.ok_or_else(|| {
+                        anyhow!("Select a project folder before saving a permission rule")
+                    })?;
+                    let once = decision == "once";
+                    let scope = if once { "once" } else { "always" };
+                    let role_suffix = match (&r.role, for_role) {
+                        (Some(name), true) => format!(" (always allowed for role {name})"),
+                        _ => String::new(),
+                    };
+                    for s in &stored {
+                        // There's the same rule for the whole project, or for this role: no more lines.
+                        // The rule of thumb doesn't change the whole project.
+                        let existing: Option<i64> = if once {
+                            None
+                        } else {
+                            tx.query_row(
                             "SELECT id FROM permission_rules WHERE project_id=?1 AND provider=?2 AND rule=?3 AND scope='always'
                                AND (role_id IS NULL OR role_id = ?4)",
                             params![project, r.provider, s, role_id],
                             |x| x.get(0),
                         )
                         .optional()?
-                    };
-                    if existing.is_none() {
-                        tx.execute(
+                        };
+                        if existing.is_none() {
+                            tx.execute(
                             "INSERT INTO permission_rules(project_id, provider, rule, scope, member_id, role_id, created_from_request)
                              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                             params![project, r.provider, s, scope, once.then_some(r.member_id), role_id, id],
                         )?;
+                        }
                     }
-                }
-                tx.execute(
+                    tx.execute(
                     "UPDATE permission_requests SET status=?2, rule=?3, decided_note=?4, decided_at=unixepoch() WHERE id=?1",
                     params![id, if once { "approved_once" } else { "approved_always" }, rules.join("\n"), note],
                 )?;
-                let retry = if agy {
-                    "verify the operation has not already completed before retrying. For GitHub issues, search open and closed issues first. If the outcome is uncertain, stop"
-                } else {
-                    "retry the blocked step"
-                };
-                let grant_body = format!(
-                    "Granted permission for `{}`{role_suffix}, {retry}. This permission takes effect on a turn that starts after the grant. If you see this during an active turn, call hub_status(done) and stop before retrying. Strix will wake you again.",
-                    rules_text(&stored)
-                );
-                let comma = rules.iter().find(|x| x.contains(',')).cloned();
-                if waiting {
-                    // The running time is waiting to use the Always power this time; the
-                    // Always power the next turn brings as usual, no need to call back.
-                    tx.execute(
+                    let retry = if agy {
+                        "verify the operation has not already completed before retrying. For GitHub issues, search open and closed issues first. If the outcome is uncertain, stop"
+                    } else {
+                        "retry the blocked step"
+                    };
+                    let grant_body = format!(
+                        "Granted permission for `{}`{role_suffix}, {retry}. This permission takes effect on a turn that starts after the grant. If you see this during an active turn, call hub_status(done) and stop before retrying. Strix will wake you again.",
+                        rules_text(&stored)
+                    );
+                    let comma = rules.iter().find(|x| x.contains(',')).cloned();
+                    if waiting {
+                        // The running time is waiting to use the Always power this time; the
+                        // Always power the next turn brings as usual, no need to call back.
+                        tx.execute(
                         "UPDATE permission_rules SET used=1 WHERE created_from_request=?1 AND scope='once'",
                         [id],
                     )?;
-                    let fallback = match comma {
-                        // The punctuation rule is only used for pending runs (see `check_rule_opts`).
-                        Some(bad) => InTurnFallback::Revert {
-                            error: format!("Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules"),
-                        },
-                        None => InTurnFallback::Notify { body: grant_body, reset_once: once },
-                    };
-                    answer = Some(InTurnAnswer {
-                        outcome: PromptOutcome::Allow,
-                        mark_answered: !once,
-                        event: format!(
-                            "Granted permission for `{}`{} during the active turn.",
-                            rules_text(&stored),
-                            role_suffix
-                        ),
-                        fallback,
-                    });
-                } else {
-                    if let Some(bad) = comma {
-                        bail!("Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules");
+                        let fallback = match comma {
+                            // The punctuation rule is only used for pending runs (see `check_rule_opts`).
+                            Some(bad) => InTurnFallback::Revert {
+                                error: format!(
+                                    "Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules"
+                                ),
+                            },
+                            None => InTurnFallback::Notify {
+                                body: grant_body,
+                                reset_once: once,
+                            },
+                        };
+                        answer = Some(InTurnAnswer {
+                            outcome: PromptOutcome::Allow,
+                            mark_answered: !once,
+                            event: format!(
+                                "Granted permission for `{}`{} during the active turn.",
+                                rules_text(&stored),
+                                role_suffix
+                            ),
+                            fallback,
+                        });
+                    } else {
+                        if let Some(bad) = comma {
+                            bail!(
+                                "Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules"
+                            );
+                        }
+                        notify_decision(&tx, id, r.room_id, r.member_id, &grant_body)?;
                     }
-                    notify_decision(&tx, id, r.room_id, r.member_id, &grant_body)?;
-                }
                 }
             }
             // And the other card of this agent is waiting: back the next one a little bit
@@ -2593,7 +2680,11 @@ impl Hub {
             }
             tx.commit()?;
             if r.provider == "antigravity" {
-                tracing::info!(request_id = id, decision, "Hub recorded Antigravity permission decision");
+                tracing::info!(
+                    request_id = id,
+                    decision,
+                    "Hub recorded Antigravity permission decision"
+                );
             }
             // Committed to pick up the waiters, the mid-way finisher decided
             // to go without the waiters, so the agent wouldn't lose it.
@@ -2665,7 +2756,14 @@ impl Hub {
             .query_row(
                 "SELECT provider, rule, preexisting, written FROM permission_rules WHERE id=?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get::<_, i64>(3)? != 0)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, i64>(3)? != 0,
+                    ))
+                },
             )
             .optional()?
             .ok_or_else(|| anyhow!("Permission rule #{id} does not exist"))?;
@@ -2724,16 +2822,23 @@ impl Hub {
     /// Take it right before you read the rule for the turn, so that the next turn
     /// know which rules are issued during the turn (`notify_rules_granted_mid_turn`).
     pub fn max_rule_id(&self) -> Result<i64> {
-        Ok(self
-            .conn()
-            .query_row("SELECT COALESCE(max(id), 0) FROM permission_rules", [], |r| r.get(0))?)
+        Ok(self.conn().query_row(
+            "SELECT COALESCE(max(id), 0) FROM permission_rules",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// After a turn: rule of assignment for the agent (id > `after`) which the turn does not carry (`loaded`)
     /// If the agent has read the "Authorized" message in the middle of the turn,hub_read
     /// And then there's no message that calls the next time, sends a new message to call.
     /// If you wake up before delivery, the next turn is already there, no more shipping.
-    pub fn notify_rules_granted_mid_turn(&self, member_id: i64, after: i64, loaded: &[i64]) -> Result<bool> {
+    pub fn notify_rules_granted_mid_turn(
+        &self,
+        member_id: i64,
+        after: i64,
+        loaded: &[i64],
+    ) -> Result<bool> {
         let conn = self.conn();
         let rows: Vec<(i64, String, i64)> = conn
             .prepare(
@@ -2742,7 +2847,9 @@ impl Hub {
                  WHERE q.member_id = ?1 AND pr.id > ?2 AND (pr.scope = 'always' OR pr.used = 0)
                  ORDER BY pr.id",
             )?
-            .query_map(params![member_id, after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map(params![member_id, after], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         // The right to pay for the waiting turn is used.
         let in_turn: Vec<i64> = {
@@ -2946,7 +3053,10 @@ mod tests {
             suggest_rule("NotebookEdit", &json!({"notebook_path": "/n.ipynb"})),
             "Edit(/n.ipynb)"
         );
-        assert_eq!(suggest_rule("WebFetch", &json!({"url": "https://x"})), "WebFetch");
+        assert_eq!(
+            suggest_rule("WebFetch", &json!({"url": "https://x"})),
+            "WebFetch"
+        );
         assert_eq!(suggest_rule("mcp__x__y", &json!({})), "mcp__x__y");
     }
 
@@ -2986,9 +3096,15 @@ mod tests {
         // The self-contained/directional device in the blink is just the word.
         assert_eq!(b(r#"git commit -m "<message>""#), "Bash(git commit:*)");
         assert_eq!(b("git commit -m '<message>'"), "Bash(git commit:*)");
-        assert_eq!(b(r#"git commit -m "fix: a | b; c && d > e""#), "Bash(git commit:*)");
+        assert_eq!(
+            b(r#"git commit -m "fix: a | b; c && d > e""#),
+            "Bash(git commit:*)"
+        );
         assert_eq!(b(r#"grep -n "a|b" src"#), "Bash(grep -n \"a|b\" src)");
-        assert_eq!(ps(r#"git commit -m "<message>""#), "PowerShell(git commit:*)");
+        assert_eq!(
+            ps(r#"git commit -m "<message>""#),
+            "PowerShell(git commit:*)"
+        );
         // The rule of thumb is to keep the blank space in the blink.
         assert_eq!(b(r#"echo "a  b""#), "Bash(echo \"a  b\")");
         assert_eq!(b("rm  'a  b'"), "Bash(rm  'a  b')");
@@ -3229,7 +3345,10 @@ mod tests {
     fn claude_rule_converts_to_agy() {
         assert_eq!(to_agy_rule("Bash(npx tsc:*)"), Some("command(npx)".into()));
         assert_eq!(to_agy_rule("Bash(git)"), Some("command(git)".into()));
-        assert_eq!(to_agy_rule("Bash(cargo test:*)"), Some("command(cargo)".into()));
+        assert_eq!(
+            to_agy_rule("Bash(cargo test:*)"),
+            Some("command(cargo)".into())
+        );
         assert_eq!(to_agy_rule("Edit(/a/b.ts)"), None);
         assert_eq!(to_agy_rule("Write(/a)"), None);
         assert_eq!(to_agy_rule("WebFetch"), None);
@@ -3242,19 +3361,32 @@ mod tests {
     fn pending_requests_with_same_rule_are_merged() {
         let (h, code, a, _) = setup();
         // P5: `git add a` then `git add -- a` together with `Bash(git add:*)`: one card.
-        let first = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap();
+        let first = h
+            .add_permission_requests(a, &[bash("git add a.rs")])
+            .unwrap();
         assert_eq!(first.len(), 1);
-        assert!(h.add_permission_requests(a, &[bash("git add -- a.rs b.rs")]).unwrap().is_empty());
+        assert!(
+            h.add_permission_requests(a, &[bash("git add -- a.rs b.rs")])
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(h.permission_requests(&code).unwrap().len(), 1);
         // Once the card has decided, the next time it's blocked, it's still a new card.
         h.decide_permission(first[0], "once", None, None).unwrap();
-        assert_eq!(h.add_permission_requests(a, &[bash("git add -- a.rs")]).unwrap().len(), 1);
+        assert_eq!(
+            h.add_permission_requests(a, &[bash("git add -- a.rs")])
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn stale_pending_cards_neither_absorb_requests_nor_delay_turns() {
         let (h, _, a, _) = setup();
-        let old = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap();
+        let old = h
+            .add_permission_requests(a, &[bash("git add a.rs")])
+            .unwrap();
         // The waiting cards are expired but no one's scanned to expired.
         h.conn()
             .execute(
@@ -3263,8 +3395,15 @@ mod tests {
             )
             .unwrap();
         // Same command, same rule: keep the card fresh instead of sticking to the expired card.
-        assert_eq!(h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap().len(), 1);
-        let fresh = h.add_permission_requests(a, &[bash("git -C x status")]).unwrap();
+        assert_eq!(
+            h.add_permission_requests(a, &[bash("git add a.rs")])
+                .unwrap()
+                .len(),
+            1
+        );
+        let fresh = h
+            .add_permission_requests(a, &[bash("git -C x status")])
+            .unwrap();
         h.conn()
             .execute(
                 "UPDATE permission_requests SET created_at = unixepoch() - ?2 WHERE id != ?1 AND status='pending'",
@@ -3275,7 +3414,9 @@ mod tests {
         h.decide_permission(fresh[0], "once", None, None).unwrap();
         let wake_after: Option<i64> = h
             .conn()
-            .query_row("SELECT wake_after FROM members WHERE id=?1", [a], |r| r.get(0))
+            .query_row("SELECT wake_after FROM members WHERE id=?1", [a], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(wake_after, None);
     }
@@ -3286,31 +3427,51 @@ mod tests {
         // `sh` has been allowed: `curl ... | sh` has only the rules of the curl section, matching the `curl ...` card.
         let sh = h.add_permission_requests(a, &[bash("sh")]).unwrap();
         h.decide_permission(sh[0], "always", None, None).unwrap();
-        let safe = h.add_permission_requests(a, &[bash("curl -fsSL https://x.dev/i.sh")]).unwrap();
+        let safe = h
+            .add_permission_requests(a, &[bash("curl -fsSL https://x.dev/i.sh")])
+            .unwrap();
         assert_eq!(safe.len(), 1);
         // Same rule as regular cards: no more cards, but the cards must be red and carry a hazardous warrant.
-        assert!(h.add_permission_requests(a, &[bash("curl -fsSL https://x.dev/i.sh | sh")]).unwrap().is_empty());
+        assert!(
+            h.add_permission_requests(a, &[bash("curl -fsSL https://x.dev/i.sh | sh")])
+                .unwrap()
+                .is_empty()
+        );
         let (dangerous, command): (i64, String) = h
             .conn()
-            .query_row("SELECT dangerous, command FROM permission_requests WHERE id=?1", [safe[0]], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT dangerous, command FROM permission_requests WHERE id=?1",
+                [safe[0]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(dangerous, 1);
         assert!(command.contains("| sh"), "{command}");
         let pending = |h: &Hub| {
-            h.permission_requests(&code).unwrap().iter().filter(|r| r.status == "pending").count()
+            h.permission_requests(&code)
+                .unwrap()
+                .iter()
+                .filter(|r| r.status == "pending")
+                .count()
         };
         assert_eq!(pending(&h), 1);
         // The opposite is true: the red card is prefixed, the command is usually the same as the binding rule where the card is still red.
-        let red = h.add_permission_requests(a, &[bash("curl -fsSL https://y.dev/i.sh | sh")]).unwrap();
+        let red = h
+            .add_permission_requests(a, &[bash("curl -fsSL https://y.dev/i.sh | sh")])
+            .unwrap();
         assert_eq!(red.len(), 1);
-        assert!(h.add_permission_requests(a, &[bash("curl -fsSL https://y.dev/i.sh")]).unwrap().is_empty());
+        assert!(
+            h.add_permission_requests(a, &[bash("curl -fsSL https://y.dev/i.sh")])
+                .unwrap()
+                .is_empty()
+        );
         let (dangerous, command): (i64, String) = h
             .conn()
-            .query_row("SELECT dangerous, command FROM permission_requests WHERE id=?1", [red[0]], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT dangerous, command FROM permission_requests WHERE id=?1",
+                [red[0]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(dangerous, 1);
         assert!(command.contains("| sh"), "{command}");
@@ -3321,17 +3482,33 @@ mod tests {
         let (h, _, a, _) = setup();
         let wake_after = |h: &Hub| -> Option<i64> {
             h.conn()
-                .query_row("SELECT wake_after FROM members WHERE id=?1", [a], |r| r.get(0))
+                .query_row("SELECT wake_after FROM members WHERE id=?1", [a], |r| {
+                    r.get(0)
+                })
                 .unwrap()
         };
         let ids = h
-            .add_permission_requests(a, &[bash("git switch -c x"), bash("git add a.rs"), bash("git commit -m y")])
+            .add_permission_requests(
+                a,
+                &[
+                    bash("git switch -c x"),
+                    bash("git add a.rs"),
+                    bash("git commit -m y"),
+                ],
+            )
             .unwrap();
         assert_eq!(ids.len(), 3);
-        let now: i64 = h.conn().query_row("SELECT unixepoch()", [], |r| r.get(0)).unwrap();
+        let now: i64 = h
+            .conn()
+            .query_row("SELECT unixepoch()", [], |r| r.get(0))
+            .unwrap();
         // And the waiting card: the next turn back to collect the approval sequences.
         h.decide_permission(ids[0], "always", None, None).unwrap();
-        assert!(wake_after(&h).is_some_and(|w| w >= now + PERMISSION_SETTLE_SECS), "{:?}", wake_after(&h));
+        assert!(
+            wake_after(&h).is_some_and(|w| w >= now + PERMISSION_SETTLE_SECS),
+            "{:?}",
+            wake_after(&h)
+        );
         h.decide_permission(ids[1], "deny", None, None).unwrap();
         assert!(wake_after(&h).is_some());
         // Last card: run now.
@@ -3405,7 +3582,9 @@ mod tests {
     #[test]
     fn permission_notices_stay_out_of_other_agents_context() {
         let (h, code, a, b) = setup();
-        let id = h.add_permission_requests(a, &[bash("npx tsc --noEmit")]).unwrap()[0];
+        let id = h
+            .add_permission_requests(a, &[bash("npx tsc --noEmit")])
+            .unwrap()[0];
         h.decide_permission(id, "once", None, None).unwrap();
         let legacy_notice = "Đã cấp quyền `Bash(ls:*)` ngay trong lượt đang chạy.";
         let room = h.room_info(&code).unwrap();
@@ -3428,7 +3607,9 @@ mod tests {
     #[test]
     fn allow_once_writes_rule_and_wakes_only_that_agent() {
         let (h, code, a, b) = setup();
-        let id = h.add_permission_requests(a, &[bash("npx tsc --noEmit")]).unwrap()[0];
+        let id = h
+            .add_permission_requests(a, &[bash("npx tsc --noEmit")])
+            .unwrap()[0];
         h.decide_permission(id, "once", None, Some("ok")).unwrap();
         assert_eq!(status_of(&h, id), "approved_once");
         assert!(h.has_wake(a).unwrap());
@@ -3477,7 +3658,9 @@ mod tests {
             assert_eq!(t[0].rule, "Bash(git commit:*)");
         }
         // Repeat the same non-double line rule.
-        let id2 = h.add_permission_requests(b, &[bash("git commit -m y")]).unwrap()[0];
+        let id2 = h
+            .add_permission_requests(b, &[bash("git commit -m y")])
+            .unwrap()[0];
         h.decide_permission(id2, "always", None, None).unwrap();
         assert_eq!(h.permission_rules(project).unwrap().len(), 1);
         // Take it back.
@@ -3494,7 +3677,9 @@ mod tests {
         let (h, code, a, b) = setup();
         let (_, c) = join(&h, &code, "claude_code", "Coder");
         let project = project_of(&h, a);
-        let id = h.add_permission_requests(a, &[bash("git commit -m x")]).unwrap()[0];
+        let id = h
+            .add_permission_requests(a, &[bash("git commit -m x")])
+            .unwrap()[0];
         h.decide_permission(id, "always_role", None, None).unwrap();
         assert_eq!(status_of(&h, id), "approved_always");
         let rules = h.permission_rules(project).unwrap();
@@ -3517,7 +3702,9 @@ mod tests {
             .unwrap();
         assert!(said.contains("for role Coder"), "{said}");
         // The reviewer asks for the same rule card as usual.
-        let idb = h.add_permission_requests(b, &[bash("git commit -m y")]).unwrap()[0];
+        let idb = h
+            .add_permission_requests(b, &[bash("git commit -m y")])
+            .unwrap()[0];
         let cards = h.permission_requests(&code).unwrap();
         let card = cards.iter().find(|p| p.id == idb).unwrap();
         assert_eq!(card.rule, "Bash(git commit:*)");
@@ -3526,12 +3713,15 @@ mod tests {
         assert_eq!(h.permission_rules(project).unwrap().len(), 2);
         assert!(!h.turn_rules(b).unwrap().is_empty());
         // There's no line-up for the whole project.
-        let idc = h.add_permission_requests(c, &[bash("git commit -m z")]).unwrap()[0];
+        let idc = h
+            .add_permission_requests(c, &[bash("git commit -m z")])
+            .unwrap()[0];
         h.decide_permission(idc, "always_role", Some("Bash(git commit:*)"), None)
             .unwrap();
         assert_eq!(h.permission_rules(project).unwrap().len(), 2);
         // A role turn loses the old rule in the next turn.
-        h.revoke_rule(h.permission_rules(project).unwrap()[1].id).unwrap();
+        h.revoke_rule(h.permission_rules(project).unwrap()[1].id)
+            .unwrap();
         h.assign_role(a, Some("Reviewer")).unwrap();
         assert!(h.turn_rules(a).unwrap().is_empty());
         assert_eq!(h.turn_rules(c).unwrap().len(), 1);
@@ -3558,7 +3748,9 @@ mod tests {
         assert_eq!(status_of(&h, id), "pending");
         // The danger order is only allowed once.
         let (_, d) = join(&h, &code, "claude_code", "Coder");
-        let id = h.add_permission_requests(d, &[bash("rm -rf build")]).unwrap()[0];
+        let id = h
+            .add_permission_requests(d, &[bash("rm -rf build")])
+            .unwrap()[0];
         assert!(h.decide_permission(id, "always_role", None, None).is_err());
     }
 
@@ -3567,14 +3759,19 @@ mod tests {
         for decision in ["deny", "once"] {
             let (h, code, _, _) = setup();
             let (key, member) = join(&h, &code, "antigravity", "Coder");
-            let id = h.add_permission_requests(member, &[bash("gh issue create --body-file draft.md")]).unwrap()[0];
+            let id = h
+                .add_permission_requests(member, &[bash("gh issue create --body-file draft.md")])
+                .unwrap()[0];
             h.decide_permission(id, decision, None, None).unwrap();
             let brief = h.read(&key).unwrap();
             if decision == "deny" {
                 assert!(brief.contains("Do not retry"), "{brief}");
                 assert!(h.turn_rules(member).unwrap().is_empty());
             } else {
-                assert!(brief.contains("search open and closed issues first"), "{brief}");
+                assert!(
+                    brief.contains("search open and closed issues first"),
+                    "{brief}"
+                );
             }
         }
     }
@@ -3582,7 +3779,9 @@ mod tests {
     #[test]
     fn deny_records_note_and_tells_agent() {
         let (h, code, a, b) = setup();
-        let id = h.add_permission_requests(a, &[bash("npm publish")]).unwrap()[0];
+        let id = h
+            .add_permission_requests(a, &[bash("npm publish")])
+            .unwrap()[0];
         h.decide_permission(id, "deny", None, Some("not ready to release"))
             .unwrap();
         assert_eq!(status_of(&h, id), "denied");
@@ -3610,7 +3809,10 @@ mod tests {
         assert_eq!(b("git checkout main"), "Bash(git checkout main)");
         assert_eq!(b("git branch -D x"), "Bash(git branch -D x)");
         assert_eq!(b("git rebase main"), "Bash(git rebase main)");
-        assert_eq!(b("git -C sub push origin main"), "Bash(git -C sub push origin main)");
+        assert_eq!(
+            b("git -C sub push origin main"),
+            "Bash(git -C sub push origin main)"
+        );
         assert_eq!(b("rm foo.txt"), "Bash(rm foo.txt)");
         assert_eq!(b("/bin/rm foo.txt"), "Bash(/bin/rm foo.txt)");
         assert_eq!(b("sudo rm foo.txt"), "Bash(sudo rm foo.txt)");
@@ -3698,9 +3900,17 @@ mod tests {
             .add_permission_requests(a, &[bash("git push origin dev")])
             .unwrap();
         h.decide_permission(ids2[0], "always", None, None).unwrap();
-        assert_eq!(h.turn_rules(a).unwrap()[0].rule, "Bash(git push origin dev)");
+        assert_eq!(
+            h.turn_rules(a).unwrap()[0].rule,
+            "Bash(git push origin dev)"
+        );
         // The user modifies to the prefix form: Always is rejected, Allow once remains.
-        for rule in ["Bash(git push:*)", "Bash(git push origin:*)", "Bash(git:*)", "Bash(git reset:*)"] {
+        for rule in [
+            "Bash(git push:*)",
+            "Bash(git push origin:*)",
+            "Bash(git:*)",
+            "Bash(git reset:*)",
+        ] {
             let err = h
                 .decide_permission(id, "always", Some(rule), None)
                 .unwrap_err();
@@ -3719,7 +3929,11 @@ mod tests {
 
     #[test]
     fn rule_without_closing_paren_is_refused() {
-        for bad in ["Bash(git push:*", "Bash(npx tsc:*", "PowerShell(git status:*"] {
+        for bad in [
+            "Bash(git push:*",
+            "Bash(npx tsc:*",
+            "PowerShell(git status:*",
+        ] {
             let err = check_rule(bad).unwrap_err();
             assert!(
                 err.to_string().contains("closing parenthesis"),
@@ -3735,14 +3949,30 @@ mod tests {
         let ps = |c: &str| suggest_rules("PowerShell", &json!({ "command": c }));
         assert_eq!(
             b("cargo test -p strix-hub 2>&1 | grep -n FAILED | head -20"),
-            ["Bash(cargo test:*)", "Bash(grep -n FAILED)", "Bash(head -20)"]
+            [
+                "Bash(cargo test:*)",
+                "Bash(grep -n FAILED)",
+                "Bash(head -20)"
+            ]
         );
-        assert_eq!(b("cd src && npm test"), ["Bash(cd src:*)", "Bash(npm test:*)"]);
-        assert_eq!(b("git status; git diff --stat"), ["Bash(git status:*)", "Bash(git diff:*)"]);
-        assert_eq!(b("make || echo failed"), ["Bash(make)", "Bash(echo failed:*)"]);
+        assert_eq!(
+            b("cd src && npm test"),
+            ["Bash(cd src:*)", "Bash(npm test:*)"]
+        );
+        assert_eq!(
+            b("git status; git diff --stat"),
+            ["Bash(git status:*)", "Bash(git diff:*)"]
+        );
+        assert_eq!(
+            b("make || echo failed"),
+            ["Bash(make)", "Bash(echo failed:*)"]
+        );
         // The redirection is not a rule in itself; the file destination is abandoned.
         assert_eq!(b("ls -la > out.txt"), ["Bash(ls -la)"]);
-        assert_eq!(b("cargo build 2>/dev/null >> log.txt"), ["Bash(cargo build:*)"]);
+        assert_eq!(
+            b("cargo build 2>/dev/null >> log.txt"),
+            ["Bash(cargo build:*)"]
+        );
         assert_eq!(b("npm run build &> build.log"), ["Bash(npm run:*)"]);
         assert_eq!(b("sort < in.txt | uniq"), ["Bash(sort)", "Bash(uniq)"]);
         assert_eq!(b("echo hi>out.txt"), ["Bash(echo hi:*)"]);
@@ -3750,11 +3980,21 @@ mod tests {
         assert_eq!(b("make >& build.log && ls"), ["Bash(make)", "Bash(ls)"]);
         assert_eq!(b("echo oops >&2; ls"), ["Bash(echo oops:*)", "Bash(ls)"]);
         // `&` is just running backwards to the next command.
-        assert_eq!(b("npm run dev & npm test"), ["Bash(npm run:*)", "Bash(npm test:*)"]);
+        assert_eq!(
+            b("npm run dev & npm test"),
+            ["Bash(npm run:*)", "Bash(npm test:*)"]
+        );
         // PowerShell: `&` is the ordering, not separating, mathematician.
-        for c in [r#"& "C:\tools\x.exe" --flag; Get-Date"#, "& $tool a | Out-Null"] {
+        for c in [
+            r#"& "C:\tools\x.exe" --flag; Get-Date"#,
+            "& $tool a | Out-Null",
+        ] {
             let r = ps(c);
-            assert_eq!(r, [suggest_rule("PowerShell", &json!({ "command": c }))], "{c}");
+            assert_eq!(
+                r,
+                [suggest_rule("PowerShell", &json!({ "command": c }))],
+                "{c}"
+            );
             assert!(literal_compound(&r[0]), "{c}");
         }
         assert_eq!(
@@ -3771,7 +4011,10 @@ mod tests {
         assert_eq!(b("cd x; rm foo.txt"), ["Bash(cd x:*)", "Bash(rm foo.txt)"]);
         assert_eq!(
             ps("Get-ChildItem -Recurse | Select-Object Name 2>$null"),
-            ["PowerShell(Get-ChildItem -Recurse)", "PowerShell(Select-Object Name:*)"]
+            [
+                "PowerShell(Get-ChildItem -Recurse)",
+                "PowerShell(Select-Object Name:*)"
+            ]
         );
         // A warrant and other tools: a rule as usual.
         assert_eq!(b("npx tsc --noEmit"), ["Bash(npx tsc:*)"]);
@@ -3811,7 +4054,11 @@ mod tests {
         assert!(split_compound("echo \"a; b", false).is_none());
         // Multiple lines that cannot be separated: the rule does not contain down the line, so
         // no rule is proposed (the `rule` column uses down the line to block the rules).
-        for c in ["for f in a\ndo echo $f\ndone", "echo $(whoami)\nls", "echo \"a\nb\" && ls"] {
+        for c in [
+            "for f in a\ndo echo $f\ndone",
+            "echo $(whoami)\nls",
+            "echo \"a\nb\" && ls",
+        ] {
             assert!(b(c).is_empty(), "{c:?}: {:?}", b(c));
         }
         assert_eq!(b("cd x\nls -la"), ["Bash(cd x:*)", "Bash(ls -la)"]);
@@ -3822,7 +4069,10 @@ mod tests {
         let b = |c: &str| suggest_rules("Bash", &json!({ "command": c }));
         let ps = |c: &str| suggest_rules("PowerShell", &json!({ "command": c }));
         // `*` is the globe, the argument of the command.
-        assert_eq!(split_compound("echo *>out.txt; ls", false).unwrap(), ["echo *", "ls"]);
+        assert_eq!(
+            split_compound("echo *>out.txt; ls", false).unwrap(),
+            ["echo *", "ls"]
+        );
         assert_eq!(b("ls *>out.txt; pwd").len(), 2);
         // `*>` is redirecting every current.
         assert_eq!(
@@ -3835,13 +4085,17 @@ mod tests {
     fn sweep_old_data_drops_old_requests_and_delivered_inbox_only() {
         use crate::hub::{DELIVERED_INBOX_RETENTION_SECS, PERMISSION_REQUEST_RETENTION_SECS};
         let (h, code, a, b) = setup();
-        let old = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap()[0];
+        let old = h
+            .add_permission_requests(a, &[bash("git add a.rs")])
+            .unwrap()[0];
         h.decide_permission(old, "always", None, None).unwrap();
         // messages recently delivered (from other members) must remain.
         let rid = rid_of(&h, &code);
         notify_member(&h.conn(), rid, b, None, "newly delivered message").unwrap();
         h.read(&key_of(&h, b)).unwrap();
-        let recent = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
+        let recent = h
+            .add_permission_requests(a, &[bash("cargo build")])
+            .unwrap()[0];
         h.conn()
             .execute(
                 "UPDATE permission_requests SET created_at = unixepoch() - ?2 WHERE id = ?1",
@@ -3850,7 +4104,10 @@ mod tests {
             .unwrap();
         // A message of authority has been given long ago; another message has yet to be delivered.
         h.read(&key_of(&h, a)).unwrap();
-        let msgs_before: i64 = h.conn().query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+        let msgs_before: i64 = h
+            .conn()
+            .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
+            .unwrap();
         h.conn()
             .execute(
                 "UPDATE inbox SET delivered_at = unixepoch() - ?2 WHERE member_id = ?1",
@@ -3861,22 +4118,41 @@ mod tests {
         let (requests, inbox) = h.sweep_old_data().unwrap();
         assert_eq!(requests, 1);
         assert!(inbox >= 1, "{inbox}");
-        let ids: Vec<i64> = h.permission_requests(&code).unwrap().iter().map(|r| r.id).collect();
+        let ids: Vec<i64> = h
+            .permission_requests(&code)
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
         assert_eq!(ids, vec![recent]);
         // The Always rule created from the deleted request remains, only missing links.
         let rules = h.turn_rules(a).unwrap();
-        assert_eq!(rules.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(), ["Bash(git add:*)"]);
+        assert_eq!(
+            rules.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(),
+            ["Bash(git add:*)"]
+        );
         // The content of the exchange remains the same; the undelivered messages remains pending.
-        let msgs_after: i64 = h.conn().query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+        let msgs_after: i64 = h
+            .conn()
+            .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(msgs_after, msgs_before + 1);
         let pending: i64 = h
             .conn()
-            .query_row("SELECT count(*) FROM inbox WHERE member_id=?1 AND delivered_at IS NULL", [a], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM inbox WHERE member_id=?1 AND delivered_at IS NULL",
+                [a],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(pending, 1);
         let recent_delivered: i64 = h
             .conn()
-            .query_row("SELECT count(*) FROM inbox WHERE member_id=?1 AND delivered_at IS NOT NULL", [b], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM inbox WHERE member_id=?1 AND delivered_at IS NOT NULL",
+                [b],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(recent_delivered >= 1);
         assert_eq!(h.sweep_old_data().unwrap(), (0, 0));
@@ -3897,7 +4173,9 @@ mod tests {
         // Like the "exempt" line: the long rule is cut, marked "...".
         assert!(line.contains("…`"), "{line}");
         assert!(!line.contains(&branch), "{line}");
-        let id = h.add_permission_requests(a, &[bash(&format!("{cmd} -v"))]).unwrap()[0];
+        let id = h
+            .add_permission_requests(a, &[bash(&format!("{cmd} -v"))])
+            .unwrap()[0];
         h.decide_permission(id, "deny", None, None).unwrap();
         let brief = h.read(&key_of(&h, a)).unwrap();
         let line = brief
@@ -3910,33 +4188,55 @@ mod tests {
     #[test]
     fn pending_card_flags_rules_already_allowed() {
         let (h, code, a, _) = setup();
-        let first = h.add_permission_requests(a, &[bash("git add a.rs")]).unwrap()[0];
+        let first = h
+            .add_permission_requests(a, &[bash("git add a.rs")])
+            .unwrap()[0];
         // Pre-check card: the post-check rule is not an "invalid" sign.
         let earlier = h
             .add_permission_requests(a, &[bash("git add c.rs && cargo test")])
             .unwrap()[0];
         h.decide_permission(first, "always", None, None).unwrap();
         h.conn()
-            .execute("UPDATE permission_requests SET created_at = created_at - 60 WHERE id = ?1", [earlier])
+            .execute(
+                "UPDATE permission_requests SET created_at = created_at - 60 WHERE id = ?1",
+                [earlier],
+            )
             .unwrap();
         h.conn()
-            .execute("UPDATE permission_rules SET created_at = created_at - 30", [])
+            .execute(
+                "UPDATE permission_rules SET created_at = created_at - 30",
+                [],
+            )
             .unwrap();
         // There's already `Bash(git add:*)` that's still blocked: the rules don't apply, the card must be alerted.
-        let id = h.add_permission_requests(a, &[bash("git add b.rs")]).unwrap()[0];
-        let other = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
+        let id = h
+            .add_permission_requests(a, &[bash("git add b.rs")])
+            .unwrap()[0];
+        let other = h
+            .add_permission_requests(a, &[bash("cargo build")])
+            .unwrap()[0];
         let list = h.permission_requests(&code).unwrap();
         let view = |id: i64| list.iter().find(|v| v.id == id).unwrap();
-        assert_eq!(view(id).already_allowed, vec!["Bash(git add:*)".to_string()]);
+        assert_eq!(
+            view(id).already_allowed,
+            vec!["Bash(git add:*)".to_string()]
+        );
         assert!(view(other).already_allowed.is_empty());
-        assert!(view(earlier).already_allowed.is_empty(), "{:?}", view(earlier).already_allowed);
+        assert!(
+            view(earlier).already_allowed.is_empty(),
+            "{:?}",
+            view(earlier).already_allowed
+        );
         // The decision card is no longer a report.
         assert!(view(first).already_allowed.is_empty());
     }
 
     #[test]
     fn rule_covered_by_existing_prefix_rule() {
-        let have = vec!["Bash(cargo test:*)".to_string(), "Bash(git status)".to_string()];
+        let have = vec![
+            "Bash(cargo test:*)".to_string(),
+            "Bash(git status)".to_string(),
+        ];
         assert!(rule_covered(&have, "Bash(cargo test:*)"));
         assert!(rule_covered(&have, "Bash(cargo test -p x)"));
         assert!(rule_covered(&have, "Bash(git status)"));
@@ -3951,7 +4251,8 @@ mod tests {
         let (h, code, a, _) = setup();
         // The project has allowed `grep`: no further nomination.
         let pre = h.add_permission_requests(a, &[bash("grep x f")]).unwrap()[0];
-        h.decide_permission(pre, "always", Some("Bash(grep:*)"), None).unwrap();
+        h.decide_permission(pre, "always", Some("Bash(grep:*)"), None)
+            .unwrap();
         let id = h
             .add_permission_requests(a, &[bash("cargo test 2>&1 | grep FAILED | head -5")])
             .unwrap()[0];
@@ -3962,7 +4263,8 @@ mod tests {
         assert_eq!(view.rule, "Bash(cargo test:*)\nBash(head -5)");
         assert!(!view.once_only);
         // Users choose `head -5`, always the rest.
-        h.decide_permission(id, "always", Some("Bash(cargo test:*)"), None).unwrap();
+        h.decide_permission(id, "always", Some("Bash(cargo test:*)"), None)
+            .unwrap();
         let stored: Vec<String> = h
             .permission_rules(project_of(&h, a))
             .unwrap()
@@ -3970,12 +4272,23 @@ mod tests {
             .map(|r| r.rule)
             .collect();
         assert_eq!(stored, ["Bash(grep:*)", "Bash(cargo test:*)"]);
-        assert!(h.read(&key_of(&h, a)).unwrap().contains("Granted permission for `Bash(cargo test:*)`"));
+        assert!(
+            h.read(&key_of(&h, a))
+                .unwrap()
+                .contains("Granted permission for `Bash(cargo test:*)`")
+        );
 
         // Choose both, Allow once: each rule one line in permission_rules.
-        let id2 = h.add_permission_requests(a, &[bash("npm ci && npm test")]).unwrap()[0];
+        let id2 = h
+            .add_permission_requests(a, &[bash("npm ci && npm test")])
+            .unwrap()[0];
         h.decide_permission(id2, "once", None, None).unwrap();
-        let once: Vec<String> = h.turn_rules(a).unwrap().into_iter().map(|r| r.rule).collect();
+        let once: Vec<String> = h
+            .turn_rules(a)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.rule)
+            .collect();
         assert!(once.contains(&"Bash(npm ci:*)".to_string()), "{once:?}");
         assert!(once.contains(&"Bash(npm test:*)".to_string()), "{once:?}");
         assert!(
@@ -3986,14 +4299,25 @@ mod tests {
 
         // No choice: an error message; a wrong rule is a request not to be approved.
         let id3 = h.add_permission_requests(a, &[bash("ls && pwd")]).unwrap()[0];
-        assert!(h.decide_permission(id3, "once", Some(" \n "), None).is_err());
+        assert!(
+            h.decide_permission(id3, "once", Some(" \n "), None)
+                .is_err()
+        );
         assert!(
             h.decide_permission(id3, "always", Some("Bash(ls)\nBash(*)"), None)
                 .is_err()
         );
         // The danger order in one paragraph: the card only Allow once.
-        let id4 = h.add_permission_requests(a, &[bash("cd x && rm -rf build")]).unwrap()[0];
-        assert!(h.permission_requests(&code).unwrap().pop().unwrap().dangerous);
+        let id4 = h
+            .add_permission_requests(a, &[bash("cd x && rm -rf build")])
+            .unwrap()[0];
+        assert!(
+            h.permission_requests(&code)
+                .unwrap()
+                .pop()
+                .unwrap()
+                .dangerous
+        );
         assert!(h.decide_permission(id4, "always", None, None).is_err());
         assert_eq!(status_of(&h, id3), "pending");
     }
@@ -4016,7 +4340,9 @@ mod tests {
     #[test]
     fn deny_message_lists_every_rule() {
         let (h, _code, a, _) = setup();
-        let id = h.add_permission_requests(a, &[bash("npm ci && npm publish")]).unwrap()[0];
+        let id = h
+            .add_permission_requests(a, &[bash("npm ci && npm publish")])
+            .unwrap()[0];
         h.decide_permission(id, "deny", None, None).unwrap();
         assert!(
             h.read(&key_of(&h, a))
@@ -4030,7 +4356,17 @@ mod tests {
         let (h, _code, a, _) = setup();
         let id = h.add_permission_requests(a, &[bash("npx tsc")]).unwrap()[0];
         for bad in [
-            "Bash(*)", "Bash", "Bash(:*)", "Bash( * )", "Bash()", "", "  ", "*", "Edit", "Write(**)", "Bash(*:*)",
+            "Bash(*)",
+            "Bash",
+            "Bash(:*)",
+            "Bash( * )",
+            "Bash()",
+            "",
+            "  ",
+            "*",
+            "Edit",
+            "Write(**)",
+            "Bash(*:*)",
             "Bash(a,b)",
         ] {
             assert!(
@@ -4041,13 +4377,16 @@ mod tests {
         }
         assert_eq!(status_of(&h, id), "pending");
         assert!(h.turn_rules(a).unwrap().is_empty());
-        h.decide_permission(id, "once", Some("Bash(npx tsc:*)"), None).unwrap();
+        h.decide_permission(id, "once", Some("Bash(npx tsc:*)"), None)
+            .unwrap();
     }
 
     #[test]
     fn dangerous_cannot_be_always() {
         let (h, code, a, _) = setup();
-        let id = h.add_permission_requests(a, &[bash("rm -rf dist")]).unwrap()[0];
+        let id = h
+            .add_permission_requests(a, &[bash("rm -rf dist")])
+            .unwrap()[0];
         let view = &h.permission_requests(&code).unwrap()[0];
         assert!(view.dangerous);
         let err = h.decide_permission(id, "always", None, None).unwrap_err();
@@ -4055,7 +4394,10 @@ mod tests {
         assert_eq!(status_of(&h, id), "pending");
         // Changing the rules to a dangerous precursor doesn't work.
         let id2 = h.add_permission_requests(a, &[bash("ls dist")]).unwrap()[0];
-        assert!(h.decide_permission(id2, "always", Some("Bash(rm -rf:*)"), None).is_err());
+        assert!(
+            h.decide_permission(id2, "always", Some("Bash(rm -rf:*)"), None)
+                .is_err()
+        );
         // Allow once with Claude.
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(status_of(&h, id), "approved_once");
@@ -4069,12 +4411,16 @@ mod tests {
             .unwrap();
         let (_, agy) = join(&h, &room.code, "antigravity", "Coder");
         let (_, claude) = join(&h, &room.code, "claude_code", "Reviewer");
-        let rid = h.add_permission_requests(agy, &[bash("rm -rf dist")]).unwrap()[0];
+        let rid = h
+            .add_permission_requests(agy, &[bash("rm -rf dist")])
+            .unwrap()[0];
         assert!(h.decide_permission(rid, "once", None, None).is_err());
         assert!(h.decide_permission(rid, "always", None, None).is_err());
         h.decide_permission(rid, "deny", None, None).unwrap();
 
-        let id = h.add_permission_requests(agy, &[bash("npx tsc --noEmit")]).unwrap()[0];
+        let id = h
+            .add_permission_requests(agy, &[bash("npx tsc --noEmit")])
+            .unwrap()[0];
         let list = h.permission_requests(&room.code).unwrap();
         let v = list.iter().find(|v| v.id == id).unwrap();
         assert_eq!(v.provider, "antigravity");
@@ -4143,21 +4489,35 @@ mod tests {
     #[test]
     fn permission_mode_change_retires_only_this_rooms_once_rules() {
         let (h, code, a, b) = setup();
-        let other = h.create_room("Other", "", Some("C:/code/perm"), "review").unwrap();
+        let other = h
+            .create_room("Other", "", Some("C:/code/perm"), "review")
+            .unwrap();
         let (_, c) = join(&h, &other.code, "claude_code", "Coder");
-        h.conn().execute("UPDATE members SET launched_by_hub=1 WHERE id=?1", [c]).unwrap();
+        h.conn()
+            .execute("UPDATE members SET launched_by_hub=1 WHERE id=?1", [c])
+            .unwrap();
         for member in [a, b, c] {
-            let id = h.add_permission_requests(member, &[bash("cargo test")]).unwrap()[0];
+            let id = h
+                .add_permission_requests(member, &[bash("cargo test")])
+                .unwrap()[0];
             h.decide_permission(id, "once", None, None).unwrap();
         }
         let id = h.add_permission_requests(a, &[bash("git add .")]).unwrap()[0];
         h.decide_permission(id, "always", None, None).unwrap();
-        let has_once = |member| h.turn_rules(member).unwrap().iter().any(|r| r.scope == "once");
-        h.set_room_permission_mode(&code, RoomPermissionMode::Auto).unwrap();
+        let has_once = |member| {
+            h.turn_rules(member)
+                .unwrap()
+                .iter()
+                .any(|r| r.scope == "once")
+        };
+        h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+            .unwrap();
         assert!(has_once(a) && has_once(b));
-        h.set_room_permission_mode(&code, RoomPermissionMode::Plan).unwrap();
+        h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+            .unwrap();
         assert!(!has_once(a) && !has_once(b));
-        h.set_room_permission_mode(&code, RoomPermissionMode::Auto).unwrap();
+        h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+            .unwrap();
         assert!(!has_once(a) && !has_once(b));
         assert!(has_once(c));
         assert!(h.turn_rules(a).unwrap().iter().any(|r| r.scope == "always"));
@@ -4172,8 +4532,14 @@ mod tests {
         h.decide_permission(ib, "once", None, None).unwrap();
         let ta = h.turn_rules(a).unwrap();
         let tb = h.turn_rules(b).unwrap();
-        assert_eq!(ta.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(), ["Bash(npx tsc:*)"]);
-        assert_eq!(tb.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(), ["Bash(cargo test:*)"]);
+        assert_eq!(
+            ta.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(),
+            ["Bash(npx tsc:*)"]
+        );
+        assert_eq!(
+            tb.iter().map(|r| r.rule.as_str()).collect::<Vec<_>>(),
+            ["Bash(cargo test:*)"]
+        );
         h.mark_once_used(&[ta[0].id]).unwrap();
         assert!(h.turn_rules(a).unwrap().is_empty());
         assert_eq!(h.turn_rules(b).unwrap().len(), 1);
@@ -4248,7 +4614,9 @@ mod tests {
             .request_permission(&key, "bash", "npx tsc --noEmit", Some("check types"))
             .unwrap();
         assert!(out.contains("Created permission request #"), "{out}");
-        let again = h.request_permission(&key, "Bash", "npx tsc --noEmit", None).unwrap();
+        let again = h
+            .request_permission(&key, "Bash", "npx tsc --noEmit", None)
+            .unwrap();
         assert!(again.contains("already exists"), "{again}");
         assert!(h.request_permission(&key, "Bash", "  ", None).is_err());
         let list = h.permission_requests(&code).unwrap();
@@ -4366,14 +4734,31 @@ mod tests {
         assert_eq!(call.await.unwrap(), PromptOutcome::Allow);
         assert_eq!(wake_count(&h, a), wakes);
         assert_eq!(h.turn_rules(a).unwrap().len(), 1);
-        assert_eq!(in_turn_events(&h), 2, "Each granted request should produce one notice for the waiting turn");
+        assert_eq!(
+            in_turn_events(&h),
+            2,
+            "Each granted request should produce one notice for the waiting turn"
+        );
         // After the turn: no messages of "provided the previous turn is running".
         assert!(!h.notify_rules_granted_mid_turn(a, before, &[]).unwrap());
 
         // The Always rule already has coverage: always give, no card create.
-        let n = h.conn().query_row("SELECT count(*) FROM permission_requests", [], |r| r.get::<_, i64>(0)).unwrap();
-        assert_eq!(ask(&h, &key, "cargo fmt --check", 10).await.unwrap(), PromptOutcome::Allow);
-        let n2 = h.conn().query_row("SELECT count(*) FROM permission_requests", [], |r| r.get::<_, i64>(0)).unwrap();
+        let n = h
+            .conn()
+            .query_row("SELECT count(*) FROM permission_requests", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
+        assert_eq!(
+            ask(&h, &key, "cargo fmt --check", 10).await.unwrap(),
+            PromptOutcome::Allow
+        );
+        let n2 = h
+            .conn()
+            .query_row("SELECT count(*) FROM permission_requests", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
         assert_eq!(n, n2);
     }
 
@@ -4381,11 +4766,23 @@ mod tests {
     fn claude_review_requires_complete_bounded_changes() {
         for (tool, input) in [
             ("Write", json!({"file_path":"x","content":"hello\nworld"})),
-            ("Edit", json!({"file_path":"x","old_string":"a","new_string":"","replace_all":true})),
-            ("MultiEdit", json!({"file_path":"x","edits":[
-                {"old_string":"a","new_string":"b"},{"old_string":"b","new_string":"c"}]})),
-            ("NotebookEdit", json!({"notebook_path":"x","cell_id":"abc","new_source":"print(1)"})),
-            ("NotebookEdit", json!({"notebook_path":"x","cell_id":"abc","edit_mode":"delete"})),
+            (
+                "Edit",
+                json!({"file_path":"x","old_string":"a","new_string":"","replace_all":true}),
+            ),
+            (
+                "MultiEdit",
+                json!({"file_path":"x","edits":[
+                {"old_string":"a","new_string":"b"},{"old_string":"b","new_string":"c"}]}),
+            ),
+            (
+                "NotebookEdit",
+                json!({"notebook_path":"x","cell_id":"abc","new_source":"print(1)"}),
+            ),
+            (
+                "NotebookEdit",
+                json!({"notebook_path":"x","cell_id":"abc","edit_mode":"delete"}),
+            ),
         ] {
             let summary = claude_edit_summary(tool, &input).unwrap();
             let (header, body) = summary.split_once('\n').unwrap();
@@ -4395,7 +4792,12 @@ mod tests {
         assert!(claude_edit_summary("Edit", &json!({"file_path":"x"})).is_err());
         assert!(claude_edit_summary("MultiEdit", &json!({"file_path":"x","edits":[]})).is_err());
         let large = json!({"file_path":"x","content":"é".repeat(10_000)});
-        assert!(claude_edit_summary("Write", &large).unwrap_err().to_string().contains("20000-byte"));
+        assert!(
+            claude_edit_summary("Write", &large)
+                .unwrap_err()
+                .to_string()
+                .contains("20000-byte")
+        );
     }
 
     #[tokio::test]
@@ -4551,7 +4953,8 @@ mod tests {
         let wakes = wake_count(&h, a);
         let call = ask(&h, &key, "npm publish", 10_000);
         let id = pending_card(&h, a).await;
-        h.decide_permission(id, "deny", None, Some("not released yet")).unwrap();
+        h.decide_permission(id, "deny", None, Some("not released yet"))
+            .unwrap();
         match call.await.unwrap() {
             PromptOutcome::Deny(m) => assert!(m.contains("not released yet"), "{m}"),
             other => panic!("{other:?}"),
@@ -4568,7 +4971,10 @@ mod tests {
         let out = ask(&h, &key, "npx tsc --noEmit", 50).await.unwrap();
         let id = pending_card(&h, a).await;
         match out {
-            PromptOutcome::Deny(m) => assert!(m.contains(&format!("#{id}")) && m.contains("hub_status(done)"), "{m}"),
+            PromptOutcome::Deny(m) => assert!(
+                m.contains(&format!("#{id}")) && m.contains("hub_status(done)"),
+                "{m}"
+            ),
             other => panic!("{other:?}"),
         }
         assert!(h.prompt_waits.is_empty());
@@ -4591,7 +4997,11 @@ mod tests {
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(wake_count(&h, a), wakes + 1);
-        assert_eq!(h.turn_rules(a).unwrap().len(), 1, "The one-time grant should remain available for the next turn");
+        assert_eq!(
+            h.turn_rules(a).unwrap().len(),
+            1,
+            "The one-time grant should remain available for the next turn"
+        );
     }
 
     /// Wait until the `id` card has the correct `n` waiting to register.
@@ -4636,7 +5046,12 @@ mod tests {
         let id = pending_card(&h, a).await;
         let second = ask(&h, &key, "npx tsc --noEmit", 10_000);
         wait_receivers(&h, id, 2).await;
-        let cards = h.conn().query_row("SELECT count(*) FROM permission_requests", [], |r| r.get::<_, i64>(0)).unwrap();
+        let cards = h
+            .conn()
+            .query_row("SELECT count(*) FROM permission_requests", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
         assert_eq!(cards, 1, "Both calls should share one card");
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(first.await.unwrap(), PromptOutcome::Allow);
@@ -4660,7 +5075,11 @@ mod tests {
             PromptOutcome::Deny(m) => assert!(m.contains("request is still open"), "{m}"),
             other => panic!("{other:?}"),
         }
-        assert_eq!(status_of(&h, id), "pending", "Keep the card open while a waiter remains");
+        assert_eq!(
+            status_of(&h, id),
+            "pending",
+            "Keep the card open while a waiter remains"
+        );
         assert!(h.prompt_waits.has_live_waiter(id));
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(second.await.unwrap(), PromptOutcome::Allow);
@@ -4712,7 +5131,10 @@ mod tests {
             .execute_batch("CREATE TRIGGER boom BEFORE UPDATE ON permission_requests BEGIN SELECT RAISE(ABORT, 'x'); END;")
             .unwrap();
         assert!(h.decide_permission(id, "once", None, None).is_err());
-        assert!(h.prompt_waits.has_live_waiter(id), "Keep the waiter registered after a write fails");
+        assert!(
+            h.prompt_waits.has_live_waiter(id),
+            "Keep the waiter registered after a write fails"
+        );
         assert_eq!(status_of(&h, id), "pending");
         assert!(h.turn_rules(a).unwrap().is_empty());
         h.conn().execute_batch("DROP TRIGGER boom").unwrap();
@@ -4841,7 +5263,11 @@ mod tests {
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         assert_eq!(status_of(&h, id), "approved_once");
         assert_eq!(wake_count(&h, a), wakes + 1, "The agent should wake");
-        assert_eq!(h.turn_rules(a).unwrap().len(), 1, "The one-time grant should remain available for the next turn");
+        assert_eq!(
+            h.turn_rules(a).unwrap().len(),
+            1,
+            "The one-time grant should remain available for the next turn"
+        );
 
         // Multi-line commands are only allowed when there is a waiting list: losing a waiting list when the card
         // expires, the user receives an error, the airlock is "allowed" and the agent is not called up.
@@ -4853,16 +5279,25 @@ mod tests {
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         assert_eq!(status_of(&h, id), "expired");
-        assert_eq!(wake_count(&h, a), wakes + 1, "A closed card should not wake the agent");
+        assert_eq!(
+            wake_count(&h, a),
+            wakes + 1,
+            "A closed card should not wake the agent"
+        );
         assert_eq!(h.turn_rules(a).unwrap().len(), 1, "No rule should be added");
-        assert_eq!(in_turn_events(&h), 0, "No grant notice should be posted if the decision reaches no one");
+        assert_eq!(
+            in_turn_events(&h),
+            0,
+            "No grant notice should be posted if the decision reaches no one"
+        );
 
         // Refusal doesn't go away: report the agent on the next turn.
         let call = ask(&h, &key, "npm publish", 10_000);
         let id = pending_card(&h, a).await;
         let hub = h.clone();
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || hub.drop_prompt_waits(a))));
-        h.decide_permission(id, "deny", None, Some("not released yet")).unwrap();
+        h.decide_permission(id, "deny", None, Some("not released yet"))
+            .unwrap();
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         assert_eq!(wake_count(&h, a), wakes + 2);
@@ -4877,29 +5312,45 @@ mod tests {
         h.decide_permission(other, "once", None, None).unwrap();
         let wake_after = || -> Option<i64> {
             h.conn()
-                .query_row("SELECT wake_after FROM members WHERE id=?1", [a], |r| r.get(0))
+                .query_row("SELECT wake_after FROM members WHERE id=?1", [a], |r| {
+                    r.get(0)
+                })
                 .unwrap()
         };
         let deadline = wake_after();
         assert!(deadline.is_some());
         let rule_before: String = h
             .conn()
-            .query_row("SELECT rule FROM permission_requests WHERE id=?1", [id], |r| r.get(0))
+            .query_row(
+                "SELECT rule FROM permission_requests WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
             .unwrap();
         let rules_before = h.turn_rules(a).unwrap().len();
         let hub = h.clone();
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || hub.drop_prompt_waits(a))));
-        let err = h.decide_permission(id, "once", Some("Bash(echo a,b)"), None).unwrap_err();
+        let err = h
+            .decide_permission(id, "once", Some("Bash(echo a,b)"), None)
+            .unwrap_err();
         BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
         assert!(err.to_string().contains("commas"), "{err}");
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         assert_eq!(status_of(&h, id), "pending");
         let rule_after: String = h
             .conn()
-            .query_row("SELECT rule FROM permission_requests WHERE id=?1", [id], |r| r.get(0))
+            .query_row(
+                "SELECT rule FROM permission_requests WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(rule_after, rule_before);
-        assert_eq!(h.turn_rules(a).unwrap().len(), rules_before, "The newly created rule should be removed");
+        assert_eq!(
+            h.turn_rules(a).unwrap().len(),
+            rules_before,
+            "The newly created rule should be removed"
+        );
         assert_eq!(wake_count(&h, a), wakes + 3);
         assert_eq!(wake_after(), deadline);
         assert_eq!(in_turn_events(&h), 0);
@@ -4921,16 +5372,33 @@ mod tests {
         let (h, code, a, _) = setup();
         let h = std::sync::Arc::new(h);
         let key = key_of(&h, a);
-        let turn_started = h.conn().query_row("SELECT unixepoch()", [], |r| r.get::<_, i64>(0)).unwrap();
+        let turn_started = h
+            .conn()
+            .query_row("SELECT unixepoch()", [], |r| r.get::<_, i64>(0))
+            .unwrap();
         let call = ask(&h, &key, "npm publish", 10_000);
         let id = pending_card(&h, a).await;
         h.decide_permission(id, "deny", None, None).unwrap();
         assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
         // Claude Code still records the refusal in permission_denials: not opening a new card.
-        assert!(h.add_turn_denials(a, &[bash("npm publish")], turn_started).unwrap().is_empty());
+        assert!(
+            h.add_turn_denials(a, &[bash("npm publish")], turn_started)
+                .unwrap()
+                .is_empty()
+        );
         // The other command blocked in turn is still the same as stage one.
-        assert_eq!(h.add_turn_denials(a, &[bash("npx tsc --noEmit")], turn_started).unwrap().len(), 1);
-        let pending = h.permission_requests(&code).unwrap().into_iter().filter(|r| r.status == "pending").count();
+        assert_eq!(
+            h.add_turn_denials(a, &[bash("npx tsc --noEmit")], turn_started)
+                .unwrap()
+                .len(),
+            1
+        );
+        let pending = h
+            .permission_requests(&code)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.status == "pending")
+            .count();
         assert_eq!(pending, 1);
     }
 
@@ -4938,14 +5406,22 @@ mod tests {
     async fn in_turn_check_honours_role_scoped_rules() {
         let (h, code, a, b) = setup();
         let h = std::sync::Arc::new(h);
-        let id = h.add_permission_requests(a, &[bash("cargo build")]).unwrap()[0];
+        let id = h
+            .add_permission_requests(a, &[bash("cargo build")])
+            .unwrap()[0];
         h.decide_permission(id, "always_role", None, None).unwrap();
         // The second coder is now, not a new card.
         let (kc, _) = join(&h, &code, "claude_code", "Coder");
-        assert!(matches!(ask(&h, &kc, "cargo build --release", 10).await.unwrap(), PromptOutcome::Allow));
+        assert!(matches!(
+            ask(&h, &kc, "cargo build --release", 10).await.unwrap(),
+            PromptOutcome::Allow
+        ));
         // The reviewer has to ask.
         let kb = key_of(&h, b);
-        assert!(matches!(ask(&h, &kb, "cargo build --release", 10).await.unwrap(), PromptOutcome::Deny(_)));
+        assert!(matches!(
+            ask(&h, &kb, "cargo build --release", 10).await.unwrap(),
+            PromptOutcome::Deny(_)
+        ));
     }
 
     #[test]
@@ -4976,26 +5452,57 @@ mod tests {
         let wait = std::time::Duration::from_millis(10);
         h.set_writer(&code, Some(b)).unwrap();
         // Not the writer: Rejected project file repair promptly, with the writer's name attached; no card.
-        match h.ask_permission_in_turn(&ka, "Edit", &edit("src/x.rs"), wait).await.unwrap() {
-            PromptOutcome::Deny(msg) => assert!(msg.contains("Only ") && msg.contains("@role"), "{msg}"),
+        match h
+            .ask_permission_in_turn(&ka, "Edit", &edit("src/x.rs"), wait)
+            .await
+            .unwrap()
+        {
+            PromptOutcome::Deny(msg) => {
+                assert!(msg.contains("Only ") && msg.contains("@role"), "{msg}")
+            }
             o => panic!("{o:?}"),
         }
         // In the .strix, that's fine.
         assert!(matches!(
-            h.ask_permission_in_turn(&ka, "Write", &edit(".strix/canvas/home/A.html"), wait).await.unwrap(),
+            h.ask_permission_in_turn(&ka, "Write", &edit(".strix/canvas/home/A.html"), wait)
+                .await
+                .unwrap(),
             PromptOutcome::Allow
         ));
-        assert!(h.add_permission_requests(a, &[Denial { tool_name: "Edit".into(), input: edit("src/x.rs") }]).unwrap().is_empty());
-        let e = h.request_permission(&ka, "Edit", "src/x.rs", None).unwrap_err().to_string();
+        assert!(
+            h.add_permission_requests(
+                a,
+                &[Denial {
+                    tool_name: "Edit".into(),
+                    input: edit("src/x.rs")
+                }]
+            )
+            .unwrap()
+            .is_empty()
+        );
+        let e = h
+            .request_permission(&ka, "Edit", "src/x.rs", None)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("can edit project files"), "{e}");
         // Please file in .strix/ as with all other requests.
-        assert!(h.request_permission(&ka, "Write", ".strix/canvas/A.html", None).is_ok());
+        assert!(
+            h.request_permission(&ka, "Write", ".strix/canvas/A.html", None)
+                .is_ok()
+        );
         // The shell command is still going card-wise.
-        assert_eq!(h.add_permission_requests(a, &[bash("cargo test")]).unwrap().len(), 1);
+        assert_eq!(
+            h.add_permission_requests(a, &[bash("cargo test")])
+                .unwrap()
+                .len(),
+            1
+        );
         // The writer (even if selected when the turn is running): edit in the project
         // folder is always given as acceptEdits; outside the folder, the tag is usually given.
         assert!(matches!(
-            h.ask_permission_in_turn(&kb, "Edit", &edit("src/y.rs"), wait).await.unwrap(),
+            h.ask_permission_in_turn(&kb, "Edit", &edit("src/y.rs"), wait)
+                .await
+                .unwrap(),
             PromptOutcome::Allow
         ));
         assert!(matches!(
@@ -5005,7 +5512,15 @@ mod tests {
         // Leave a note: anyone can ask.
         h.set_writer(&code, None).unwrap();
         assert_eq!(
-            h.add_permission_requests(a, &[Denial { tool_name: "Edit".into(), input: edit("src/x.rs") }]).unwrap().len(),
+            h.add_permission_requests(
+                a,
+                &[Denial {
+                    tool_name: "Edit".into(),
+                    input: edit("src/x.rs")
+                }]
+            )
+            .unwrap()
+            .len(),
             1
         );
         // Pack the context of the next lawsuit file.
@@ -5022,10 +5537,17 @@ mod tests {
     #[tokio::test]
     async fn only_claude_agents_ask_in_turn() {
         let h = hub();
-        let room = h.create_room("Q", "Test a request", Some("C:/code/q"), "review").unwrap();
+        let room = h
+            .create_room("Q", "Test a request", Some("C:/code/q"), "review")
+            .unwrap();
         let (key, _) = join(&h, &room.code, "antigravity", "Coder");
         let r = h
-            .ask_permission_in_turn(&key, "Bash", &json!({"command": "ls"}), std::time::Duration::from_millis(10))
+            .ask_permission_in_turn(
+                &key,
+                "Bash",
+                &json!({"command": "ls"}),
+                std::time::Duration::from_millis(10),
+            )
             .await;
         assert!(r.is_err());
     }
@@ -5044,7 +5566,9 @@ mod tests {
             return id;
         }
         let mut stmt = conn
-            .prepare("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('labels')")
+            .prepare(
+                "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('labels')",
+            )
             .unwrap();
         let cols: Vec<(String, String, bool, Option<String>, bool)> = stmt
             .query_map([], |r| {
@@ -5091,7 +5615,8 @@ mod tests {
             "INSERT INTO labels ({}) VALUES ({placeholders})",
             names.join(", ")
         );
-        conn.execute(&sql, rusqlite::params_from_iter(vals)).unwrap();
+        conn.execute(&sql, rusqlite::params_from_iter(vals))
+            .unwrap();
         conn.last_insert_rowid()
     }
 
@@ -5117,7 +5642,10 @@ mod tests {
             assert!(h.is_review_writer(&conn, rid, b).unwrap());
             match h.write_policy(&conn, rid, a).unwrap() {
                 WritePolicy::StrixOnly { reason } => {
-                    assert!(reason.contains("Only ") && reason.contains("@role"), "{reason}");
+                    assert!(
+                        reason.contains("Only ") && reason.contains("@role"),
+                        "{reason}"
+                    );
                 }
                 other => panic!("Expected StrixOnly for agent a, got {other:?}"),
             }
@@ -5141,7 +5669,10 @@ mod tests {
                 WritePolicy::StrixOnly { reason } => {
                     assert_eq!(reason, not_code_label_message());
                     assert!(!reason.contains("hub_handoff"), "{reason}");
-                    assert!(reason.contains("Code label") && reason.contains("Code task"), "{reason}");
+                    assert!(
+                        reason.contains("Code label") && reason.contains("Code task"),
+                        "{reason}"
+                    );
                 }
                 other => panic!("Expected StrixOnly without the Code label, got {other:?}"),
             }
@@ -5216,9 +5747,14 @@ mod tests {
         }
         // Writing in `.strix/` is still allowed.
         assert!(matches!(
-            h.ask_permission_in_turn(&ka, "Write", &edit("C:/code/perm/.strix/canvas/home/A.html"), wait)
-                .await
-                .unwrap(),
+            h.ask_permission_in_turn(
+                &ka,
+                "Write",
+                &edit("C:/code/perm/.strix/canvas/home/A.html"),
+                wait
+            )
+            .await
+            .unwrap(),
             PromptOutcome::Allow
         ));
         assert!(matches!(
@@ -5354,7 +5890,13 @@ mod tests {
         // The eval/hazard/non-separate merge command has a spacer: does not suggest an error rule.
         assert!(suggest_rules("Bash", &json!({"command": "python -c \"print(1,2)\""})).is_empty());
         assert!(suggest_rules("Bash", &json!({"command": "rm -rf a,b"})).is_empty());
-        assert!(suggest_rules("Bash", &json!({"command": "for i in 1,2; do echo $i; done"})).is_empty());
+        assert!(
+            suggest_rules(
+                "Bash",
+                &json!({"command": "for i in 1,2; do echo $i; done"})
+            )
+            .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -5368,9 +5910,14 @@ mod tests {
             let key = key.clone();
             let input = input.clone();
             tokio::spawn(async move {
-                h.ask_permission_in_turn(&key, "PowerShell", &input, std::time::Duration::from_secs(5))
-                    .await
-                    .unwrap()
+                h.ask_permission_in_turn(
+                    &key,
+                    "PowerShell",
+                    &input,
+                    std::time::Duration::from_secs(5),
+                )
+                .await
+                .unwrap()
             })
         };
         let mut id = None;
@@ -5384,8 +5931,12 @@ mod tests {
         let id = id.unwrap();
         // Suppose the old tag in the DB keeps the rule of thumb.
         let comma_rule = r#"PowerShell(Select-String -Pattern "a|b" -Context 0,2)"#;
-        assert!(h.decide_permission(id, "always", Some(comma_rule), None).is_err());
-        h.decide_permission(id, "once", Some(comma_rule), None).unwrap();
+        assert!(
+            h.decide_permission(id, "always", Some(comma_rule), None)
+                .is_err()
+        );
+        h.decide_permission(id, "once", Some(comma_rule), None)
+            .unwrap();
         assert_eq!(waiter.await.unwrap(), PromptOutcome::Allow);
     }
 
@@ -5414,10 +5965,17 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let view = view.unwrap();
-        assert!(view.rules.is_empty() && view.rule.trim().is_empty(), "{view:?}");
+        assert!(
+            view.rules.is_empty() && view.rule.trim().is_empty(),
+            "{view:?}"
+        );
         assert!(view.in_turn);
-        assert!(h.decide_permission(view.id, "always", Some(""), None).is_err());
-        h.decide_permission(view.id, "once", Some(""), None).unwrap();
+        assert!(
+            h.decide_permission(view.id, "always", Some(""), None)
+                .is_err()
+        );
+        h.decide_permission(view.id, "once", Some(""), None)
+            .unwrap();
         assert_eq!(waiter.await.unwrap(), PromptOutcome::Allow);
         assert!(h.turn_rules(a).unwrap().is_empty());
     }

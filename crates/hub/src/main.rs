@@ -147,8 +147,16 @@ fn main() -> Result<()> {
                 .cloned()
                 .unwrap_or_default()
             {
-                let code_tag = if l["writes_code"] == true { " [Code]" } else { "" };
-                let custom_tag = if l["builtin"] == false { " (custom)" } else { "" };
+                let code_tag = if l["writes_code"] == true {
+                    " [Code]"
+                } else {
+                    ""
+                };
+                let custom_tag = if l["builtin"] == false {
+                    " (custom)"
+                } else {
+                    ""
+                };
                 println!(
                     "#{} {}{}{}",
                     l["id"],
@@ -380,10 +388,7 @@ fn print_env(e: &Value) {
     }
     println!(
         "Agents: {} online / {}   Context: {} / {} tokens",
-        e["agents_connected"],
-        e["agents"],
-        e["context"]["used"],
-        e["context"]["budget"]
+        e["agents_connected"], e["agents"], e["context"]["used"], e["context"]["budget"]
     );
     for m in e["members"].as_array().into_iter().flatten() {
         if let Some(b) = m["branch"].as_str() {
@@ -729,7 +734,9 @@ mod tests {
         let rendered = format_tasks(&plans);
         assert!(rendered.contains("Plan #1\n"), "{rendered}");
         assert!(
-            rendered.contains("  #3 [done] Antigravity · Design: Design login  (12s, 4 tool)\n    DONE ok\n"),
+            rendered.contains(
+                "  #3 [done] Antigravity · Design: Design login  (12s, 4 tool)\n    DONE ok\n"
+            ),
             "{rendered}"
         );
         assert!(

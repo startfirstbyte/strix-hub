@@ -1,14 +1,13 @@
 //! Attachments, canvas, git branches and PR: run with real git repo in the folder
 //! Temporary and a fake `gh` command.
 
-use std::{path::Path, process::Command, sync::Arc};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::{path::Path, process::Command};
 
-use strix::{
-    db,
-    git::PrState,
-    hub::Hub,
-    watch::{self, ActiveRoom, Tools},
-};
+#[cfg(unix)]
+use strix::watch::{self, ActiveRoom, Tools};
+use strix::{db, git::PrState, hub::Hub};
 
 fn hub() -> Arc<Hub> {
     Arc::new(Hub::new(
@@ -24,6 +23,7 @@ fn join_as(hub: &Hub, code: &str, role: &str) -> String {
     key
 }
 
+#[cfg(unix)]
 fn git(dir: &Path, args: &[&str]) {
     let ok = Command::new("git")
         .args(args)

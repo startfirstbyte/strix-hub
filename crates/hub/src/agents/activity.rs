@@ -152,7 +152,10 @@ fn one_line(s: &str, max: usize) -> String {
 }
 
 fn tool_name(name: &str) -> String {
-    one_line(name.strip_prefix("mcp__strix__").unwrap_or(name), MAX_TOOL_CHARS)
+    one_line(
+        name.strip_prefix("mcp__strix__").unwrap_or(name),
+        MAX_TOOL_CHARS,
+    )
 }
 
 /// Plan update call: current at `steps`, not available as a tool.
@@ -270,12 +273,22 @@ impl TurnActivity {
                 | "item/completed",
             ) => {
                 let item = v.get("item").unwrap_or(&v["params"]["item"]);
-                let Some(id) = item["id"].as_str() else { return };
+                let Some(id) = item["id"].as_str() else {
+                    return;
+                };
                 let kind = item["type"].as_str().unwrap_or("");
                 if kind == "todo_list" {
                     if let Some(items) = item["items"].as_array() {
-                        self.set_steps(items.iter().map(|s| (s["text"].as_str().unwrap_or(""),
-                            if s["completed"] == true { "done" } else { "pending" })));
+                        self.set_steps(items.iter().map(|s| {
+                            (
+                                s["text"].as_str().unwrap_or(""),
+                                if s["completed"] == true {
+                                    "done"
+                                } else {
+                                    "pending"
+                                },
+                            )
+                        }));
                     }
                     return;
                 }
@@ -300,7 +313,9 @@ impl TurnActivity {
                     "web_search" | "webSearch" => ("Web search".to_string(), detail(item)),
                     _ => return,
                 };
-                if is_plan_tool(&tool) { return; }
+                if is_plan_tool(&tool) {
+                    return;
+                }
                 self.start(id, tool, one_line(&description, MAX_DETAIL_CHARS));
                 if matches!(event, Some("item.completed" | "item/completed")) {
                     self.finish(id, None);
@@ -514,11 +529,22 @@ mod tests {
     #[test]
     fn claude_parallel_tools_show_latest_running() {
         let mut a = TurnActivity::new();
-        a.apply(&tool_use("1", "Bash", json!({"command":"cargo test\n  --all","description":"run tests"})));
-        a.apply(&tool_use("2", "Grep", json!({"pattern":"fn main","path":"src"})));
+        a.apply(&tool_use(
+            "1",
+            "Bash",
+            json!({"command":"cargo test\n  --all","description":"run tests"}),
+        ));
+        a.apply(&tool_use(
+            "2",
+            "Grep",
+            json!({"pattern":"fn main","path":"src"}),
+        ));
         let v = a.view();
         let cur = v.current.unwrap();
-        assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("Grep", "fn main"));
+        assert_eq!(
+            (cur.tool.as_str(), cur.detail.as_str()),
+            ("Grep", "fn main")
+        );
         // The newer tool is done first: go back to the tool still running.
         a.apply(&tool_result("2"));
         let v = a.view();
@@ -528,7 +554,10 @@ mod tests {
         a.apply(&tool_result("1"));
         let v = a.view();
         assert!(v.current.is_none());
-        assert_eq!(v.recent.iter().map(|r| r.tool.as_str()).collect::<Vec<_>>(), ["Grep", "Bash"]);
+        assert_eq!(
+            v.recent.iter().map(|r| r.tool.as_str()).collect::<Vec<_>>(),
+            ["Grep", "Bash"]
+        );
     }
 
     #[test]
@@ -537,7 +566,11 @@ mod tests {
         a.apply(&tool_use("1", "mcp__strix__hub_plan", json!({"steps":[]})));
         a.apply(&tool_result("1"));
         assert!(a.view().current.is_none() && a.view().recent.is_empty());
-        a.apply(&tool_use("2", "mcp__strix__hub_read", json!({"member_key":"mk_x"})));
+        a.apply(&tool_use(
+            "2",
+            "mcp__strix__hub_read",
+            json!({"member_key":"mk_x"}),
+        ));
         let cur = a.view().current.unwrap();
         assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("hub_read", ""));
         // Strange events and chain-shaped content don't damage anything.
@@ -554,7 +587,10 @@ mod tests {
         assert!(d.starts_with("echo đđ") && d.ends_with('…'), "{d}");
         assert_eq!(one_line("a  b\nc", 5), "a b c");
         assert_eq!(one_line("abcdef", 5), "abcd…");
-        assert_eq!(detail(&json!({"command":"  ","url":"http://x"})), "http://x");
+        assert_eq!(
+            detail(&json!({"command":"  ","url":"http://x"})),
+            "http://x"
+        );
         assert_eq!(detail(&json!(null)), "");
     }
 
@@ -569,21 +605,36 @@ mod tests {
         assert_eq!(v.steps[0].status, StepStatus::InProgress);
         assert!(v.current.is_none() && v.recent.is_empty());
 
-        a.apply(&agy_tool(4, "ACTIVE", "read_file", json!({"Path":"C:\\a.txt"})));
+        a.apply(&agy_tool(
+            4,
+            "ACTIVE",
+            "read_file",
+            json!({"Path":"C:\\a.txt"}),
+        ));
         assert_eq!(a.view().current.unwrap().detail, "C:\\a.txt");
         let mut done = agy_tool(4, "DONE", "read_file", json!({"Path":"C:\\a.txt"}));
         done["step_update"]["duration_seconds"] = json!(2.6);
         a.apply(&done);
         let v = a.view();
         assert!(v.current.is_none());
-        assert_eq!((v.recent[0].tool.as_str(), v.recent[0].seconds), ("read_file", 3));
+        assert_eq!(
+            (v.recent[0].tool.as_str(), v.recent[0].seconds),
+            ("read_file", 3)
+        );
 
         a.apply(&agy_tool(5, "ACTIVE", "call_mcp_tool",
             json!({"ServerName":"strix","ToolName":"hub_search","Arguments":"{\"query\":\"error\"}"})));
         let cur = a.view().current.unwrap();
-        assert_eq!((cur.tool.as_str(), cur.detail.as_str()), ("hub_search", "error"));
-        a.apply(&agy_tool(6, "ACTIVE", "call_mcp_tool",
-            json!({"ServerName":"strix","ToolName":"hub_plan","Arguments":{}})));
+        assert_eq!(
+            (cur.tool.as_str(), cur.detail.as_str()),
+            ("hub_search", "error")
+        );
+        a.apply(&agy_tool(
+            6,
+            "ACTIVE",
+            "call_mcp_tool",
+            json!({"ServerName":"strix","ToolName":"hub_plan","Arguments":{}}),
+        ));
         assert_eq!(a.view().current.unwrap().tool, "hub_search");
         // Steps are not tools.
         a.apply(&json!({"event":"step_update","step_update":{"step_index":7,"state":"ACTIVE","step_type":"agent_response"}}));
@@ -599,8 +650,13 @@ mod tests {
         }
         let v = a.view();
         assert_eq!(v.recent.len(), MAX_RECENT);
-        assert_eq!((v.recent[0].tool.as_str(), v.recent[19].tool.as_str()), ("T5", "T24"));
-        let many: Vec<(String, String)> = (0..50).map(|i| (format!("Step {i}"), "completed".into())).collect();
+        assert_eq!(
+            (v.recent[0].tool.as_str(), v.recent[19].tool.as_str()),
+            ("T5", "T24")
+        );
+        let many: Vec<(String, String)> = (0..50)
+            .map(|i| (format!("Step {i}"), "completed".into()))
+            .collect();
         a.set_steps(many.iter().map(|(t, s)| (t.as_str(), s.as_str())));
         assert_eq!(a.view().steps.len(), MAX_STEPS);
         assert_eq!(a.view().steps[0].status, StepStatus::Done);
@@ -609,7 +665,10 @@ mod tests {
     #[test]
     fn member_activity_follows_the_turn_not_the_status() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -628,7 +687,12 @@ mod tests {
 
         let turn = hub.begin_activity(id);
         assert_eq!(hub.plan(&key, &plan).unwrap(), "ok");
-        hub.note_agent_output(id, tool_use("1", "Bash", json!({"command":"ls"})).to_string().as_bytes());
+        hub.note_agent_output(
+            id,
+            tool_use("1", "Bash", json!({"command":"ls"}))
+                .to_string()
+                .as_bytes(),
+        );
         hub.note_agent_output(id, b"khong phai json");
         set_status("working");
         let json = serde_json::to_value(view()).unwrap();
@@ -664,7 +728,10 @@ mod tests {
     #[test]
     fn snapshot_activity_counts_all_tools_and_clears_on_drop() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();

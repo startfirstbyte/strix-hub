@@ -75,7 +75,9 @@ pub fn format_message(m: &MessageView) -> String {
     // unless the path is switched to the reader in another folder.
     // No one sends, even if they type a message that starts with "FILE".
     let from_hub_attach = m.body.starts_with("FILE ")
-        && m.attachments.iter().all(|a| a.from.is_some() && m.body.contains(&a.path));
+        && m.attachments
+            .iter()
+            .all(|a| a.from.is_some() && m.body.contains(&a.path));
     let files = if !m.attachments.is_empty() && !from_hub_attach {
         let paths: Vec<&str> = m.attachments.iter().map(|a| a.path.as_str()).collect();
         if m.body.trim().is_empty() {
@@ -260,6 +262,9 @@ mod tests {
             }],
             ..with_text
         };
-        assert_eq!(format_message(&from_agent), "#7 Coder: FILE .strix/files/shot.png");
+        assert_eq!(
+            format_message(&from_agent),
+            "#7 Coder: FILE .strix/files/shot.png"
+        );
     }
 }

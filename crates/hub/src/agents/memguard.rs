@@ -368,7 +368,9 @@ mod tests {
         (1..)
             .map(|n| dir.join(format!("run{n}")))
             .take_while(|p| p.is_dir())
-            .map(|p| String::from_utf8_lossy(&std::fs::read(p.join("prompt")).unwrap_or_default()).into())
+            .map(|p| {
+                String::from_utf8_lossy(&std::fs::read(p.join("prompt")).unwrap_or_default()).into()
+            })
             .collect()
     }
 
@@ -394,7 +396,10 @@ mod tests {
     async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
         while !f() {
-            assert!(tokio::time::Instant::now() < deadline, "Timed out waiting for {what}");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "Timed out waiting for {what}"
+            );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -440,8 +445,15 @@ mod tests {
             },
             ct.clone(),
         ));
-        wait_for("all slots to fill", || runs(dir.path()).len() == MAX_PARALLEL).await;
-        assert_eq!(hub.agent_runs.lock().unwrap().len(), total, "some turns are waiting for a slot");
+        wait_for("all slots to fill", || {
+            runs(dir.path()).len() == MAX_PARALLEL
+        })
+        .await;
+        assert_eq!(
+            hub.agent_runs.lock().unwrap().len(),
+            total,
+            "some turns are waiting for a slot"
+        );
 
         free.store(5, Ordering::SeqCst);
         std::fs::write(dir.path().join("go"), "").unwrap();
@@ -452,9 +464,12 @@ mod tests {
                 .count()
         };
         let idle = || {
-            codes
-                .iter()
-                .all(|c| hub.members(c).unwrap().iter().all(|m| m.status == "waiting"))
+            codes.iter().all(|c| {
+                hub.members(c)
+                    .unwrap()
+                    .iter()
+                    .all(|m| m.status == "waiting")
+            })
         };
         // Indicates when a missed turn has left the agent's running list.
         wait_for("waiting turns to return to the queue", || {
@@ -476,7 +491,12 @@ mod tests {
         assert!(hub.agents_with_work().unwrap().is_empty());
         for code in &codes {
             assert_eq!(lines(&hub, code, "could not run"), 0);
-            assert!(hub.members(code).unwrap().iter().all(|m| m.wake_error.is_none()));
+            assert!(
+                hub.members(code)
+                    .unwrap()
+                    .iter()
+                    .all(|m| m.wake_error.is_none())
+            );
         }
         ct.cancel();
     }

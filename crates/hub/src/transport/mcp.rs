@@ -7,8 +7,9 @@ use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{ServerCapabilities, ServerConfig},
+    schemars,
     service::{RequestContext, RoleServer},
-    schemars, tool, tool_handler, tool_router,
+    tool, tool_handler, tool_router,
 };
 use serde::Deserialize;
 
@@ -280,7 +281,6 @@ impl HubMcp {
         };
         Ok(prompt_answer(&outcome, &r.input))
     }
-
 }
 
 /// The answer to Claude Code is in the `--permission-prompt-tool` format.

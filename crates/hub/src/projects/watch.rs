@@ -737,7 +737,10 @@ mod tests {
 
     #[test]
     fn context_estimate_sums_distinct_label_instructions() {
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let goal = "Add label-based assignments";
         let room = hub.create_room("", goal, None, "review").unwrap();
         let (plan_instr, code_instr): (String, String) = {
@@ -798,8 +801,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        let want_after_remove =
-            text::estimate_tokens(goal) + text::estimate_tokens(&code_instr);
+        let want_after_remove = text::estimate_tokens(goal) + text::estimate_tokens(&code_instr);
         assert_eq!(hub.context_estimate(room.id).unwrap(), want_after_remove);
     }
 }

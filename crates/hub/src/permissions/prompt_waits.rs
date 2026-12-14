@@ -55,7 +55,8 @@ impl TurnClock<'_> {
         loop {
             let (paused, remaining) = {
                 let state = self.pauses.borrow_and_update();
-                let active = state.since
+                let active = state
+                    .since
                     .unwrap_or_else(Instant::now)
                     .saturating_duration_since(self.started)
                     .saturating_sub(state.elapsed);
@@ -153,7 +154,8 @@ impl PromptWaits {
 
     /// Keep a guard throughout the wait, even when the call is cancelled.
     pub(crate) fn pause_turn(&self, member_id: i64) -> PermissionPause {
-        let clock = self.clocks
+        let clock = self
+            .clocks
             .lock()
             .expect("turn clocks")
             .get(&member_id)

@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use crate::{
     agents::{
-        AgentEngine, AgentJob, SessionSize, WRITE_TOOLS, command, first_error_line, last_event, uuid_v4,
+        AgentEngine, AgentJob, SessionSize, WRITE_TOOLS, command, first_error_line, last_event,
+        uuid_v4,
     },
     permissions::{Denial, RoomPermissionMode},
     runner,
@@ -140,7 +141,10 @@ fn is_write_rule_outside_strix(rule: &str) -> bool {
     else {
         return false;
     };
-    let inner = rule[tool.len()..].trim_start_matches('(').trim_end_matches(')').trim();
+    let inner = rule[tool.len()..]
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .trim();
     let inner = inner.trim_start_matches("./");
     !(inner.starts_with(".strix/") && !inner.contains(".."))
 }
@@ -236,7 +240,9 @@ fn build_command_in(
     }
     // Claude Code is not exempt from the user waiting permission request: it defaulted to push the
     // MCP call to the background for more than two minutes and in -p mode it lost results.
-    let wait_ms = (crate::permissions::PERMISSION_PROMPT_WAIT + Duration::from_secs(60)).as_millis().to_string();
+    let wait_ms = (crate::permissions::PERMISSION_PROMPT_WAIT + Duration::from_secs(60))
+        .as_millis()
+        .to_string();
     cmd.env("MCP_TOOL_TIMEOUT", &wait_ms)
         .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", &wait_ms);
     // The Strix tool, plus the user's browsed rule; each rule has its own argument.
@@ -293,7 +299,11 @@ fn usage_tokens(u: &Value, with_cache_read: bool) -> Option<i64> {
         return None;
     }
     let f = |k: &str| u[k].as_i64().unwrap_or(0);
-    let read = if with_cache_read { f("cache_read_input_tokens") } else { 0 };
+    let read = if with_cache_read {
+        f("cache_read_input_tokens")
+    } else {
+        0
+    };
     let n = f("input_tokens") + f("cache_creation_input_tokens") + read + f("output_tokens");
     (n > 0).then_some(n)
 }
@@ -349,7 +359,11 @@ fn claude_result(stdout: &[u8]) -> Option<Value> {
             let i = items
                 .iter()
                 .rposition(|e| e["type"] == "result")
-                .or_else(|| items.iter().rposition(|e| e.get("permission_denials").is_some()))?;
+                .or_else(|| {
+                    items
+                        .iter()
+                        .rposition(|e| e.get("permission_denials").is_some())
+                })?;
             Some(items.swap_remove(i))
         }
         // Only one other line of events `result` is not a result.
@@ -376,7 +390,9 @@ pub(crate) fn context_window(stdout: &[u8]) -> Option<i64> {
             .unwrap_or(model);
         return usage
             .iter()
-            .filter(|(id, entry)| id.as_str() == base || entry["canonicalModel"].as_str() == Some(base))
+            .filter(|(id, entry)| {
+                id.as_str() == base || entry["canonicalModel"].as_str() == Some(base)
+            })
             .filter_map(|(_, entry)| window(entry))
             .min();
     }
@@ -384,7 +400,11 @@ pub(crate) fn context_window(stdout: &[u8]) -> Option<i64> {
 }
 
 /// First turn result: error (if any); Claude did not return the new session id so the second part was None.
-pub(crate) fn parse_output(ok: bool, stdout: &[u8], stderr: &[u8]) -> (Option<String>, Option<String>) {
+pub(crate) fn parse_output(
+    ok: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> (Option<String>, Option<String>) {
     let v = claude_result(stdout);
     let is_error = v
         .as_ref()
@@ -499,18 +519,40 @@ mod tests {
         std::fs::create_dir_all(&projects).unwrap();
         let eng = engine_in(dir.path());
         // There is no session: new UUID is born for `--session-id`, not `--resume`.
-        let args = args_of(&build_command_in(&job_in(dir.path(), None), &eng, Some(&projects), test_mcp()).unwrap());
-        let i = args.iter().position(|a| a == "--session-id").expect("expected --session-id");
+        let args = args_of(
+            &build_command_in(&job_in(dir.path(), None), &eng, Some(&projects), test_mcp())
+                .unwrap(),
+        );
+        let i = args
+            .iter()
+            .position(|a| a == "--session-id")
+            .expect("expected --session-id");
         assert_eq!(args[i + 1].len(), 36, "{args:?}");
         assert!(!args.iter().any(|a| a == "--resume"), "{args:?}");
         // There is a session id but no transcript: still create a session with that id.
         let id = "22222222-2222-4222-8222-222222222222";
-        let args = args_of(&build_command_in(&job_in(dir.path(), Some(id)), &eng, Some(&projects), test_mcp()).unwrap());
-        assert!(args.windows(2).any(|w| w == ["--session-id", id]), "{args:?}");
+        let args = args_of(
+            &build_command_in(
+                &job_in(dir.path(), Some(id)),
+                &eng,
+                Some(&projects),
+                test_mcp(),
+            )
+            .unwrap(),
+        );
+        assert!(
+            args.windows(2).any(|w| w == ["--session-id", id]),
+            "{args:?}"
+        );
         assert!(!args.iter().any(|a| a == "--resume"), "{args:?}");
         // Couldn't find the transcript folder: it looks like it hasn't started.
-        let args = args_of(&build_command_in(&job_in(dir.path(), Some(id)), &eng, None, test_mcp()).unwrap());
-        assert!(args.windows(2).any(|w| w == ["--session-id", id]), "{args:?}");
+        let args = args_of(
+            &build_command_in(&job_in(dir.path(), Some(id)), &eng, None, test_mcp()).unwrap(),
+        );
+        assert!(
+            args.windows(2).any(|w| w == ["--session-id", id]),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -611,13 +653,19 @@ mod tests {
         let out = br#"{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":10,"cache_read_input_tokens":500,"output_tokens":5}}"#;
         let job = job_in(dir.path(), Some(id));
         // No transcript yet: new addition of the turn (excluding caching reads).
-        assert_eq!(session_size_in(Some(&projects), &job, out), Some(SessionSize::Grew(15)));
+        assert_eq!(
+            session_size_in(Some(&projects), &job, out),
+            Some(SessionSize::Grew(15))
+        );
         write_transcript(
             &projects,
             id,
             "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":900,\"output_tokens\":7}}}\n",
         );
-        assert_eq!(session_size_in(Some(&projects), &job, out), Some(SessionSize::Exact(910)));
+        assert_eq!(
+            session_size_in(Some(&projects), &job, out),
+            Some(SessionSize::Exact(910))
+        );
         // There's no transcript or results: not measurable.
         assert_eq!(session_size_in(None, &job, b"rac"), None);
     }
@@ -628,10 +676,14 @@ mod tests {
 {"type":"result","modelUsage":{"claude-haiku":{"contextWindow":200000},"claude-opus":{"contextWindow":1000000}}}"#;
         assert_eq!(context_window(out), Some(1_000_000));
         let out = String::from_utf8_lossy(out);
-        assert_eq!(context_window(out.lines().last().unwrap().as_bytes()), Some(200_000));
+        assert_eq!(
+            context_window(out.lines().last().unwrap().as_bytes()),
+            Some(200_000)
+        );
         let primary_small = out.replace("\"model\":\"claude-opus\"", "\"model\":\"claude-haiku\"");
         assert_eq!(context_window(primary_small.as_bytes()), Some(200_000));
-        let primary_extended = out.replace("\"model\":\"claude-opus\"", "\"model\":\"claude-opus[1m]\"");
+        let primary_extended =
+            out.replace("\"model\":\"claude-opus\"", "\"model\":\"claude-opus[1m]\"");
         assert_eq!(context_window(primary_extended.as_bytes()), Some(1_000_000));
         assert_eq!(context_window(br#"{"type":"result","result":"ok"}"#), None);
     }
@@ -654,7 +706,8 @@ mod tests {
     #[test]
     fn truncated_claude_output_is_an_error_without_reply() {
         // Crack between `result` lines: unreadable results, error from stderr or stranger lines.
-        let cut = b"{\"type\":\"system\",\"subtype\":\"init\"}\n{\"type\":\"result\",\"is_error\":fal";
+        let cut =
+            b"{\"type\":\"system\",\"subtype\":\"init\"}\n{\"type\":\"result\",\"is_error\":fal";
         assert_eq!(final_reply(cut), None);
         assert!(parse_denials(cut).is_empty());
         let (e, s) = parse_output(false, cut, b"claude: killed\n");
@@ -663,9 +716,15 @@ mod tests {
         assert!(e.is_some_and(|m| m.starts_with("{\"type\":\"result\"")));
         // The error is not `result` but `errors` array.
         let max_turns = br#"{"type":"result","is_error":true,"subtype":"error_max_turns","errors":["het luot"]}"#;
-        assert_eq!(parse_output(true, max_turns, b"").0.as_deref(), Some("het luot"));
+        assert_eq!(
+            parse_output(true, max_turns, b"").0.as_deref(),
+            Some("het luot")
+        );
         // Emptiness and failure: no fault known; empty and successful: no fault.
-        assert_eq!(parse_output(false, b"", b"").0.as_deref(), Some("Unknown error"));
+        assert_eq!(
+            parse_output(false, b"", b"").0.as_deref(),
+            Some("Unknown error")
+        );
         assert_eq!(parse_output(true, b"", b""), (None, None));
     }
 
@@ -714,7 +773,10 @@ invalid line
         assert_eq!(parse_denials(out).len(), 1);
         // Version without transcript: calculated according to `usage` of the resulting event.
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "ndjson", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -722,18 +784,29 @@ invalid line
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
             .unwrap();
         let job = hub.agent_job(id).unwrap().unwrap();
-        assert_eq!(session_size_in(None, &job, out), Some(SessionSize::Grew(15)));
+        assert_eq!(
+            session_size_in(None, &job, out),
+            Some(SessionSize::Grew(15))
+        );
 
         let bad = concat!(
-            r#"{"type":"system","subtype":"init"}"#, "\n",
-            r#"{"type":"result","is_error":true,"result":"Failed to authenticate"}"#, "\n",
+            r#"{"type":"system","subtype":"init"}"#,
+            "\n",
+            r#"{"type":"result","is_error":true,"result":"Failed to authenticate"}"#,
+            "\n",
         );
         let (e, _) = parse_output(false, bad.as_bytes(), b"");
         assert_eq!(e.as_deref(), Some("Failed to authenticate"));
         // Predict the outcome: don't put the event line as an error message.
         let cut = b"{\"type\":\"system\",\"subtype\":\"init\"}\n";
-        assert_eq!(parse_output(false, cut, b"").0.as_deref(), Some("Unknown error"));
-        assert_eq!(parse_output(false, cut, b"boom\n").0.as_deref(), Some("boom"));
+        assert_eq!(
+            parse_output(false, cut, b"").0.as_deref(),
+            Some("Unknown error")
+        );
+        assert_eq!(
+            parse_output(false, cut, b"boom\n").0.as_deref(),
+            Some("boom")
+        );
         assert_eq!(final_reply(cut), None);
         assert!(parse_denials(cut).is_empty());
     }
@@ -803,23 +876,41 @@ invalid line
         assert_eq!(headers["Authorization"], "Bearer tok");
         assert_eq!(headers[crate::mcp::MEMBER_HEADER], "mk_7");
         let shared: Value = serde_json::from_slice(&std::fs::read(&base).unwrap()).unwrap();
-        assert!(shared["mcpServers"]["strix"]["headers"].get(crate::mcp::MEMBER_HEADER).is_none());
+        assert!(
+            shared["mcpServers"]["strix"]["headers"]
+                .get(crate::mcp::MEMBER_HEADER)
+                .is_none()
+        );
 
         let cmd = build_command_in(&job, &eng, Some(dir.path()), &path).unwrap();
         let args = args_of(&cmd);
         let i = args.iter().position(|a| a == "--mcp-config").unwrap();
         assert_eq!(PathBuf::from(&args[i + 1]), path);
-        let i = args.iter().position(|a| a == "--permission-prompt-tool").unwrap();
+        let i = args
+            .iter()
+            .position(|a| a == "--permission-prompt-tool")
+            .unwrap();
         assert_eq!(args[i + 1], "mcp__strix__hub_permission");
         // Claude Code can't push the right queries out of the background until the Hub is done.
         let env: Vec<(String, String)> = cmd
             .as_std()
             .get_envs()
-            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
             .collect();
         let wait = crate::permissions::PERMISSION_PROMPT_WAIT.as_millis();
         for name in ["MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"] {
-            let v: u128 = env.iter().find(|(k, _)| k == name).unwrap().1.parse().unwrap();
+            let v: u128 = env
+                .iter()
+                .find(|(k, _)| k == name)
+                .unwrap()
+                .1
+                .parse()
+                .unwrap();
             assert!(v > wait, "{name}={v}");
         }
     }

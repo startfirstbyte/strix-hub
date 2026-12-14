@@ -223,11 +223,7 @@ mod tests {
     #[test]
     fn old_mcp_configs_with_tokens_are_removed() {
         let dir = tempfile::tempdir().unwrap();
-        let generated = [
-            "secretary-mcp.json",
-            "agent-mcp.json",
-            "agent-mcp-7.json",
-        ];
+        let generated = ["secretary-mcp.json", "agent-mcp.json", "agent-mcp-7.json"];
         let keep = [
             "claude-mcp.json",
             "agent-notes.json",

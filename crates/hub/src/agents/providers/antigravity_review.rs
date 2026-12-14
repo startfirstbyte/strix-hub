@@ -2,12 +2,12 @@
 use crate::tasks::TaskSpec;
 use crate::{agents::AgentJob, hub::Hub, permissions::RoomPermissionMode};
 use anyhow::{Context, Result, ensure};
-use tokio_util::sync::CancellationToken;
 use std::{
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
 };
+use tokio_util::sync::CancellationToken;
 
 const MAX_FILE_BYTES: usize = 256 * 1024;
 
@@ -233,11 +233,10 @@ async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> 
     let (mut child, _tree) = crate::agents::proctree::spawn(&mut command)?;
     let stdout = child.stdout.take().context("Missing PowerShell stdout")?;
     let stderr = child.stderr.take().context("Missing PowerShell stderr")?;
-    let (stdout, stderr, status) = tokio::try_join!(
-        command_output(stdout),
-        command_output(stderr),
-        async { child.wait().await.context("Waiting for PowerShell") },
-    )?;
+    let (stdout, stderr, status) =
+        tokio::try_join!(command_output(stdout), command_output(stderr), async {
+            child.wait().await.context("Waiting for PowerShell")
+        },)?;
     Ok(format!("{status}\n{stdout}{stderr}"))
 }
 
