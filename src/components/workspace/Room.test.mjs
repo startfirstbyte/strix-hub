@@ -474,10 +474,8 @@ test("Labels room renders compact breadcrumb header, ProvidersMenuPopover, and A
 function readStylesCss() {
   const entry = new URL("../../styles.css", import.meta.url);
   const root = readFileSync(entry, "utf8");
-  const imports = Array.from(root.matchAll(/@import\s+["']([^"']+)["'];/g), ([, rel]) =>
-    readFileSync(new URL(rel, entry), "utf8"),
-  );
-  return imports.length ? imports.join("\n") : root;
+  // Expand each import in place so rules written in the entry file are still checked.
+  return root.replace(/@import\s+["']([^"']+)["'];/g, (_, rel) => readFileSync(new URL(rel, entry), "utf8"));
 }
 
 function ruleBody(selector) {
