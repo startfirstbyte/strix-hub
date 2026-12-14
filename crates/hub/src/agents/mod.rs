@@ -1595,11 +1595,14 @@ fn plan_hint(provider: Provider) -> &'static str {
 
 fn uses_codex_review(job: &AgentJob) -> bool {
     job.provider == Provider::Codex
-        && match job.permission_mode {
-            Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
-            Some(RoomPermissionMode::Auto) => job.can_write,
-            _ => false,
-        }
+        && matches!(
+            job.permission_mode,
+            Some(
+                RoomPermissionMode::Manual
+                    | RoomPermissionMode::AcceptEdits
+                    | RoomPermissionMode::Auto,
+            )
+        )
 }
 
 fn permission_hint(job: &AgentJob) -> &'static str {

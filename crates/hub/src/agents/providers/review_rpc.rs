@@ -768,10 +768,14 @@ mod tests {
                         .unwrap();
                     let config = fixture.recv().await.unwrap();
                     assert_eq!(config["method"], "config/read");
+                    assert_eq!(config["params"]["includeLayers"], true);
                     fixture
                         .reply(
                             &config["id"],
-                            json!({"config":{"mcp_servers":{"strix":{}}}}),
+                            json!({
+                                "config":{"mcp_servers":{"strix":{}}},
+                                "layers":[{"name":{"type":"user","file":project.path().join("config.toml")}}]
+                            }),
                         )
                         .await
                         .unwrap();

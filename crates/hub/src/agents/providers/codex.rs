@@ -6,6 +6,7 @@ use crate::permissions::RoomPermissionMode;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -92,6 +93,64 @@ fn validate_restricted_profile(requirements: &Value, response: &Value) -> Result
     Ok(())
 }
 
+async fn verify_auto_rule_files(response: &Value) -> Result<()> {
+    let layers = response["layers"]
+        .as_array()
+        .filter(|layers| !layers.is_empty())
+        .context("Codex Auto could not verify the App Server configuration layers")?;
+    for layer in layers {
+        if layer["disabledReason"].as_str().is_some() {
+            continue;
+        }
+        let source = &layer["name"];
+        let folder = match source["type"].as_str() {
+            Some("user" | "system" | "packagedDefaults" | "legacyManagedConfigTomlFromFile") => {
+                source["file"]
+                    .as_str()
+                    .and_then(|file| Path::new(file).parent())
+            }
+            Some("project") => source["dotCodexFolder"].as_str().map(Path::new),
+            Some(
+                "sessionFlags" | "mdm" | "legacyManagedConfigTomlFromMdm" | "enterpriseManaged",
+            ) => continue,
+            _ => bail!("Codex Auto encountered an unrecognized App Server configuration layer"),
+        };
+        let folder = folder
+            .filter(|folder| folder.is_absolute())
+            .context("Codex Auto could not verify a configuration layer path")?;
+        let rules = folder.join("rules");
+        let mut entries = match tokio::fs::read_dir(&rules).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("Could not check Codex rules in {}", rules.display())
+                });
+            }
+        };
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .with_context(|| format!("Could not check Codex rules in {}", rules.display()))?
+        {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "rules")
+                && entry
+                    .file_type()
+                    .await
+                    .with_context(|| format!("Could not check Codex rule file {}", path.display()))?
+                    .is_file()
+            {
+                bail!(
+                    "Codex Auto cannot verify Strix approval with a saved rule file at {}. Use a Codex configuration without active rule files.",
+                    path.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 struct ReviewThread {
     id: String,
     approval: &'static str,
@@ -100,7 +159,13 @@ struct ReviewThread {
 
 fn review_thread_params(job: &AgentJob) -> (&'static str, Value, &'static str, bool) {
     let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
-    let approval = if manual { "untrusted" } else { "on-request" };
+    let approval = if manual {
+        "untrusted"
+    } else if job.permission_mode == Some(RoomPermissionMode::Auto) && !job.can_write {
+        "never"
+    } else {
+        "on-request"
+    };
     let writable = job.can_write && !manual;
     let mut params = json!({
         "cwd": job.folder,
@@ -132,10 +197,14 @@ async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThrea
     if auto {
         let requirements = rpc.request("configRequirements/read", json!({})).await?;
         let config = rpc
-            .request("config/read", json!({"cwd":job.folder}))
+            .request(
+                "config/read",
+                json!({"cwd":job.folder,"includeLayers":true}),
+            )
             .await?;
         validate_restricted_profile(&requirements, &config)
             .context("Could not verify the Codex Auto profile")?;
+        verify_auto_rule_files(&config).await?;
     }
     let (method, params, approval, writable) = review_thread_params(job);
     let started = rpc.request(method, params).await?;
@@ -962,6 +1031,40 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn auto_checks_rules_in_enabled_config_layers() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        let project = dir.path().join(".codex");
+        let mut config = json!({"layers":[
+            {"name":{"type":"user","file":user.join("config.toml")}},
+            {"name":{"type":"project","dotCodexFolder":project},"disabledReason":"untrusted"},
+            {"name":{"type":"sessionFlags"}}
+        ]});
+        std::fs::create_dir_all(project.join("rules")).unwrap();
+        std::fs::write(project.join("rules/allow.rules"), "").unwrap();
+        std::fs::create_dir_all(user.join("rules")).unwrap();
+        std::fs::write(user.join("rules/README.md"), "").unwrap();
+        assert!(verify_auto_rule_files(&config).await.is_ok());
+
+        config["layers"][1]["disabledReason"] = Value::Null;
+        let blocked = verify_auto_rule_files(&config)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(blocked.contains("allow.rules"));
+
+        config["layers"][1]["disabledReason"] = json!("untrusted");
+        std::fs::write(user.join("rules/default.rules"), "").unwrap();
+        let blocked = verify_auto_rule_files(&config)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(blocked.contains("default.rules"));
+
+        assert!(verify_auto_rule_files(&json!({})).await.is_err());
+    }
+
     #[test]
     fn review_thread_rejects_a_policy_mismatch() {
         let manual = json!({
@@ -1078,9 +1181,12 @@ mod tests {
                 job.session = session;
                 for grant in [false, true, false] {
                     job.can_write = grant;
-                    let (method, params, _, writable) = review_thread_params(&job);
+                    let (method, params, approval, writable) = review_thread_params(&job);
                     assert_eq!(method == "thread/resume", job.session.is_some());
                     assert_eq!(writable, grant && mode != RoomPermissionMode::Manual);
+                    if mode == RoomPermissionMode::Auto && !grant {
+                        assert_eq!(approval, "never");
+                    }
                     assert_eq!(
                         params["sandbox"],
                         if writable {

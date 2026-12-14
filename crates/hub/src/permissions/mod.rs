@@ -81,7 +81,7 @@ impl RoomPermissionMode {
                 "Standard Antigravity sessions use provider Auto when available and Default otherwise. Strix-reviewed Auto commands are pending.",
             ),
             (Self::Auto, Provider::Codex) => Some(
-                "Codex writers use App Server approvals. Auto requires a compatible sandbox policy with sandbox networking disabled.",
+                "Codex writers use App Server approvals. Auto requires sandbox networking disabled and a configuration without active Codex rule files.",
             ),
             (Self::Auto, Provider::Claude) => Some(
                 "Claude Code Auto uses provider classification where available. Strix cards appear for requests that reach the permission prompt.",
