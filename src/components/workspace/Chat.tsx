@@ -352,6 +352,7 @@ const DELIVERY_LABEL = {
 };
 
 const EMPTY_PLANS: readonly PlanView[] = [];
+const EMPTY_TASK_MESSAGES: Message[] = [];
 
 export type ChatEvent =
   | { kind: "messageSent"; hasAttachments: boolean }
@@ -366,7 +367,7 @@ export default function Chat(props: {
   files: Attachment[];
   permissions: PermissionRequest[];
   /** Room data that failed to refresh, so cards and requests on screen may be missing or stale. */
-  loadError?: string | null;
+  loadErrors?: readonly string[];
   onPermissionDecided: () => Promise<boolean>;
   compact?: boolean;
   hasFolder?: boolean;
@@ -714,7 +715,7 @@ export default function Chat(props: {
         key={key}
         plan={plan}
         members={props.members}
-        messages={messagesByPlan.get(plan.id)!}
+        messages={messagesByPlan.get(plan.id) ?? EMPTY_TASK_MESSAGES}
         compact={props.compact}
         onAction={handleTaskAction}
         onOpenFile={props.onOpenFile}
@@ -729,10 +730,10 @@ export default function Chat(props: {
     ? (items.length === 0 && pendingPerms.length === 0 && working.length === 0)
     : items.length === 0;
   const loadErrors = [
-    messagesError && `Could not load messages: ${messagesError}`,
-    tasks.error && `Could not load tasks: ${tasks.error}`,
-    props.loadError,
-  ].filter(Boolean);
+    ...(messagesError ? [`Could not load messages: ${messagesError}`] : []),
+    ...(tasks.error ? [`Could not load tasks: ${tasks.error}`] : []),
+    ...(props.loadErrors ?? []),
+  ];
   const mention = props.isLabels ? matchMention(text, cursor) : null;
   const suggestMatches = mention
     ? providers.filter((m) => m.label.toLowerCase().startsWith(mention.query.toLowerCase()))
@@ -891,10 +892,10 @@ export default function Chat(props: {
           <p className="err small" role="alert" style={{ margin: "0 0 6px" }}>
             {error}{" "}
             <button type="button" className="attach-act" aria-label="Dismiss error" title="Dismiss"
-              onClick={() => setError(null)}>{Icon.x(14)}</button>
+              onClick={() => { setError(null); inputRef.current?.focus(); }}>{Icon.x(14)}</button>
           </p>
         )}
-        {loadErrors.map((message) => <p key={String(message)} className="err small" role="alert" style={{ margin: "0 0 6px" }}>{message}</p>)}
+        {loadErrors.map((message) => <p key={message} className="err small" role="alert" style={{ margin: "0 0 6px" }}>{message}</p>)}
         {pending.length > 0 && (
           <div className="attach-strip" aria-label="Pending attachments">
             {pending.map((p) => (

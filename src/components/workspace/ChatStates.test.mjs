@@ -96,6 +96,8 @@ test("shows the load error, not the empty state, when the first message read fai
   await act(async () => { void client.refetchQueries(); });
   assert.equal(reads.length, 2);
   assert.doesNotMatch(text(), /No messages yet\./);
+  assert.doesNotMatch(text(), /Loading messages…/);
+  assert.match(text(), /Could not load messages: Error: Hub is down/);
   await act(async () => reads[1].resolve([]));
   assert.match(text(), /No messages yet\./);
   assert.doesNotMatch(text(), /Could not load messages/);
@@ -131,7 +133,9 @@ test("locks handoff buttons while deciding, unlocks them on failure and dismisse
   assert.match(document.querySelector('[role="alert"]').textContent, /Handoff failed/);
   assert.deepEqual(events, []);
 
+  const focus = t.mock.method(document.querySelector("textarea"), "focus", () => {});
   await act(async () => document.querySelector('[aria-label="Dismiss error"]').click());
+  assert.equal(focus.mock.callCount(), 1);
   assert.equal(document.querySelector('[role="alert"]'), null);
   assert.doesNotMatch(text(), /Handoff failed/);
 
@@ -144,11 +148,13 @@ test("locks handoff buttons while deciding, unlocks them on failure and dismisse
   assert.deepEqual(events, [{ kind: "handoffDecided" }]);
 });
 
-test("renders the loadError prop and removes it once cleared", async (t) => {
+test("renders every load error and removes them once cleared", async (t) => {
   t.mock.method(hub, "messages", async () => []);
-  const { render } = await renderChat(t, { loadError: "Could not load files: Error: offline" });
+  const loadErrors = ["Could not refresh the room: Error: offline", "Could not load files: Error: offline"];
+  const { render } = await renderChat(t, { loadErrors });
+  const alerts = () => Array.from(document.querySelectorAll('[role="alert"]'), (node) => node.textContent);
 
-  assert.equal(document.querySelector('[role="alert"]').textContent, "Could not load files: Error: offline");
-  await render({ loadError: null });
-  assert.equal(document.querySelector('[role="alert"]'), null);
+  assert.deepEqual(alerts(), loadErrors);
+  await render({ loadErrors: [] });
+  assert.deepEqual(alerts(), []);
 });
