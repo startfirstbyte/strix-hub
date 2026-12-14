@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { parseHTML } from "linkedom";
+import { act, createElement } from "react";
+import { createServer } from "vite";
+
+const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true };
+const previous = new Map();
+let server, MessageAttachments, hub, createRoot;
+
+before(async () => {
+  for (const [name, value] of Object.entries(globals)) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+  ({ default: MessageAttachments } = await server.ssrLoadModule("/src/components/workspace/chat/MessageAttachments.tsx"));
+  ({ hub } = await server.ssrLoadModule("/src/lib/api.ts"));
+  ({ createRoot } = await import("react-dom/client"));
+});
+
+after(async () => {
+  await server?.close();
+  for (const [name, descriptor] of previous) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else delete globalThis[name];
+  }
+});
+
+const image = (overrides) => ({
+  id: 7, message_id: 1, from: "You", path: "shots/a.png", name: "a.png", mime: "image/png",
+  bytes: 10, note: null, created_at: 100, sha256: "aaa", ...overrides,
+});
+const src = () => document.querySelector("img")?.getAttribute("src");
+
+test("an image reusing a deleted attachment ID is fetched again, a repeated one is not", async (t) => {
+  let reads = 0;
+  t.mock.method(hub, "file", async () => ({ data_url: `data:image/png;base64,read${++reads}` }));
+  const root = createRoot(document.getElementById("root"));
+  t.after(() => act(async () => root.unmount()));
+  const show = (items) => act(async () => root.render(createElement(MessageAttachments, { items, onOpen() {} })));
+
+  await show([image()]);
+  assert.equal(src(), "data:image/png;base64,read1");
+
+  await show([]);
+  await show([image()]);
+  assert.equal(src(), "data:image/png;base64,read1");
+  assert.equal(reads, 1);
+
+  // Replaced while mounted, as when the same ID arrives with another file.
+  // Only the content differs: the timestamp, size and path can all repeat within one second.
+  await show([image({ sha256: "bbb" })]);
+  assert.equal(src(), "data:image/png;base64,read2");
+  assert.equal(reads, 2);
+});
+
+test("images from an older Hub without content hashes do not share one cache entry", async (t) => {
+  let reads = 0;
+  t.mock.method(hub, "file", async () => ({ data_url: `data:image/png;base64,old${++reads}` }));
+  const root = createRoot(document.getElementById("root"));
+  t.after(() => act(async () => root.unmount()));
+  const items = [image({ id: 8, sha256: undefined }), image({ id: 9, sha256: undefined, path: "shots/c.png" })];
+
+  await act(async () => root.render(createElement(MessageAttachments, { items, onOpen() {} })));
+  const shown = Array.from(document.querySelectorAll("img"), (img) => img.getAttribute("src"));
+  assert.equal(new Set(shown).size, 2);
+});
