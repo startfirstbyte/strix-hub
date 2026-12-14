@@ -4,7 +4,7 @@ import { hub, type Message } from "../../lib/api";
 const EMPTY_MESSAGES: Message[] = [];
 
 export function useRoomMessages(code: string) {
-  const { data = EMPTY_MESSAGES, error } = useQuery({
+  const { data, error } = useQuery({
     queryKey: ["room", code, "messages"],
     queryFn: async ({ client, queryKey }) => {
       const previous = client.getQueryData<Message[]>(queryKey) ?? EMPTY_MESSAGES;
@@ -19,5 +19,10 @@ export function useRoomMessages(code: string) {
     refetchIntervalInBackground: true,
   });
 
-  return { messages: data, error: error === null ? null : String(error) };
+  return {
+    messages: data ?? EMPTY_MESSAGES,
+    error: error === null ? null : String(error),
+    // Until the first success. A retry clears `error`, so this also covers polls after a failure.
+    loading: data === undefined,
+  };
 }
