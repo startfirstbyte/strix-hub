@@ -34,7 +34,7 @@
 .toolbar > form { flex: 0 1 auto; min-width: 0; }
 .toolbar > form input { min-width: 0; }
 /* Narrow canvas: place the zoom cluster on the toolbar so that it doesn't intersect.
-   The width is 680px and matches the ZOOM_STACK_WIDTH in Canvas.tsx. */
+   The width is 680px and matches the ZOOM_STACK_WIDTH in useCanvasViewport.ts. */
 @container (max-width: 680px) { .zoom { bottom: 76px; } }
 @container (max-width: 880px) { .toolbar:has(form) ~ .zoom { bottom: 76px; } }
 .menu { position: absolute; top: 44px; left: 0; width: 220px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 6px; z-index: 12; }
