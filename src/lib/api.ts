@@ -296,6 +296,8 @@ export interface Attachment {
   bytes: number;
   note: string | null;
   created_at: number;
+  /** Absent when the app is using an older Hub that was already running on the port. */
+  sha256?: string;
 }
 
 export interface Pr {
@@ -448,7 +450,7 @@ export const hub = {
   addLibraryRole: (id: string) => call<{ id: number }>("POST", "/roles/library", { id }),
   updateRole: (id: number, instructions: string) => call("POST", `/roles/${id}`, { instructions }),
   file: (id: number) =>
-    invoke<{ mime: string; text: string | null; data_url: string | null }>("api_file", { path: `/files/${id}` }),
+    invoke<{ mime: string; text: string | null; data_url: string | null; sha256: string }>("api_file", { path: `/files/${id}` }),
   /** Read files on the machine to see in the app (file chip). Read only, not open with an external program. */
   localFile: (path: string) =>
     invoke<{ path: string; mime: string; text: string | null; data_url: string | null; truncated: boolean }>("read_local_file", { path }),
