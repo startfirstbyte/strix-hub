@@ -692,3 +692,19 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ma
     client.clear();
   }
 });
+
+test("popups outside a scroller scroll by themselves because the window is clipped", () => {
+  const css = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+  // Strip comments, then read every "selectors { body }" pair, including selector lists over several lines.
+  const pairs = Array.from(css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g));
+  const rules = (selector) => pairs
+    .filter(([, names]) => names.split(",").map((part) => part.trim()).includes(selector))
+    .map(([, , body]) => body).join(";");
+
+  assert.match(rules(".app"), /overflow:\s*clip/);
+  for (const selector of ["html", "body"]) assert.match(rules(selector), /overscroll-behavior:\s*none/, selector);
+  for (const selector of [".popover", ".canvas-bar .menu", ".header-add .prov-pop", ".header-providers .prov-pop"]) {
+    assert.match(rules(selector), /max-height:/, selector);
+    assert.match(rules(selector), /overflow-y:\s*auto/, selector);
+  }
+});
