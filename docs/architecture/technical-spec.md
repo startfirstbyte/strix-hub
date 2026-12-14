@@ -105,7 +105,7 @@ MCP 2026-07-28 uses Streamable HTTP. Requests require `_meta` with `protocolVers
 
 The Hub creates each agent's `member_key` and supplies it in the prompt and MCP configuration for each turn. Every tool requires it and reports an unknown key as an error. Issue #83 removed `hub_join`, `hub_wait`, and the manually launched invitation flow.
 
-- Tools include `hub_read`, `hub_post`, `hub_status`, `hub_plan`, `hub_search`, `hub_history`, `hub_attach`, `hub_tasks`, `hub_task_update`, and `hub_permission_request`. Claude Code uses `hub_permission` through `--permission-prompt-tool`. `hub_history` rereads messages by ID or range while preserving the read position and inbox. `hub_search` applies the same turn boundary to transcript and attachment matches before ranking and limiting results.[^mcp]
+- Tools include `hub_read`, `hub_post`, `hub_status`, `hub_plan`, `hub_search`, `hub_history`, `hub_attach`, `hub_tasks`, `hub_task_update`, and `hub_permission_request`. Standard Antigravity Auto writers use `hub_create_pr` for a reviewed GitHub.com pull request. The Hub checks the project origin and matching PRs, rechecks the active writer and turn, then invokes `gh api` with fixed arguments and verifies the returned URL and branches. Claude Code uses `hub_permission` through `--permission-prompt-tool`. `hub_history` rereads messages by ID or range while preserving the read position and inbox. `hub_search` applies the same turn boundary to transcript and attachment matches before ranking and limiting results.[^mcp]
 
 Limits include roughly 1,500 tokens per message, 30 sends per agent per hour by default, 25 MB per attachment, and 5 MB per canvas file. The message budget in a context pack is 32,000 tokens for a new session and 8,000 when resuming.
 

@@ -3,6 +3,9 @@
 
 use std::sync::Arc;
 
+mod pull_request;
+use pull_request::PullRequest;
+
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -169,6 +172,16 @@ fn out(r: anyhow::Result<String>) -> Result<String, String> {
 
 #[tool_router]
 impl HubMcp {
+    #[tool(
+        description = "Standard Antigravity Auto writers only. Request one live approval to create a GitHub.com PR from an already pushed branch in the project origin. Supply literal text, never secrets. Stop on denial or uncertain outcome."
+    )]
+    async fn hub_create_pr(
+        &self,
+        Parameters(r): Parameters<PullRequest>,
+    ) -> Result<String, String> {
+        out(r.submit(&self.hub).await)
+    }
+
     #[tool(
         description = "Send a file to the room by path (image, Markdown, PDF, or another format). Files outside the project folder are copied to .strix/files/. Maximum size is 25 MB."
     )]

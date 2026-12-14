@@ -32,6 +32,8 @@ The desktop composer sets `rooms.permission_mode` for Strix-managed agents. New 
 
 Changing the room's permission mode retires unused one-time rules for that room. Saving the same mode preserves them. Permanent rules and decisions already delivered to a running turn remain in effect under their existing policies.
 
+Standard Antigravity Auto writers can use `hub_create_pr` once per turn for an already pushed branch. The user reviews the GitHub.com project origin, branches, title and body. After Allow once, the Hub checks origin and existing PRs (including closed ones) and uses GitHub CLI from PATH with its current authentication. A denial, timeout or uncertain result requires stopping. No command rule is saved. Isolated Auto sessions cannot use this tool.
+
 Claude Manual edits, Codex App Server approvals, and isolated Antigravity approvals authorize one action in the active turn. Strix expires the card if the turn ends, the approval times out, or the provider disconnects before receiving a decision. Claude Manual edit cards show the target path and complete proposed tool input. Strix declines incomplete edits and rejects approval summaries over 20,000 bytes. Split large changes into smaller requests and retry. An Antigravity refusal, including a deletion in isolated Auto, blocks the assigned task and keeps dependent tasks waiting.
 
 Codex edit cards label each change as Add, Delete, Update, or Move. Command cards show the working directory relative to the project root (`.`). Room decision events summarize the first edit header and omit proposed file contents.

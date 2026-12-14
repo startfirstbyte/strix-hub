@@ -1841,16 +1841,22 @@ impl Hub {
         }
         let (approval, mut receiver, _pause) = {
             let conn = self.conn();
-            if !matches!(
-                self.active_permission_mode(member_id),
-                Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
-            ) {
+            let mode = self.active_permission_mode(member_id);
+            let member = member_by_id(&conn, member_id)?;
+            let pr_review = mode == Some(RoomPermissionMode::Auto)
+                && tool == "CreatePullRequest"
+                && provider_of(&member.app) == "antigravity";
+            if !pr_review
+                && !matches!(
+                    mode,
+                    Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
+                )
+            {
                 return Ok((
                     PromptOutcome::Deny("The approval turn has ended.".into()),
                     None,
                 ));
             }
-            let member = member_by_id(&conn, member_id)?;
             conn.execute(
                 "INSERT INTO permission_requests(id, room_id, member_id, provider, tool_name, input_json, command, dangerous, task_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -1981,6 +1987,18 @@ impl Hub {
         let m = self.member(key)?;
         self.require_execution_mode(m.id)?;
         let command = command.trim();
+        if provider_of(&m.app) == "antigravity"
+            && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Auto)
+            && command
+                .split_whitespace()
+                .take(3)
+                .map(str::to_ascii_lowercase)
+                .eq(["gh", "pr", "create"])
+        {
+            bail!(
+                "Do not request a general gh rule for PR creation. Standard Auto writers must use hub_create_pr. Stop after a denial."
+            );
+        }
         if m.app == "codex" {
             bail!(
                 "Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn."
