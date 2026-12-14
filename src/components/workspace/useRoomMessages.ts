@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { hub, type Message } from "../../lib/api";
+import { useStickyError } from "../../stores/hubQueries";
 
 const EMPTY_MESSAGES: Message[] = [];
 
 export function useRoomMessages(code: string) {
-  const { data = EMPTY_MESSAGES, error } = useQuery({
+  const { data, error } = useQuery({
     queryKey: ["room", code, "messages"],
     queryFn: async ({ client, queryKey }) => {
       const previous = client.getQueryData<Message[]>(queryKey) ?? EMPTY_MESSAGES;
@@ -19,5 +20,10 @@ export function useRoomMessages(code: string) {
     refetchIntervalInBackground: true,
   });
 
-  return { messages: data, error: error === null ? null : String(error) };
+  return {
+    messages: data ?? EMPTY_MESSAGES,
+    error: useStickyError(["room", code, "messages"], error, data !== undefined),
+    // Until the first success, including failed reads.
+    loading: data === undefined,
+  };
 }

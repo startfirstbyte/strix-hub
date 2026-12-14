@@ -352,6 +352,7 @@ const DELIVERY_LABEL = {
 };
 
 const EMPTY_PLANS: readonly PlanView[] = [];
+const EMPTY_TASK_MESSAGES: Message[] = [];
 
 export type ChatEvent =
   | { kind: "messageSent"; hasAttachments: boolean }
@@ -365,6 +366,8 @@ export default function Chat(props: {
   handoffs: Handoff[];
   files: Attachment[];
   permissions: PermissionRequest[];
+  /** Room data that failed to refresh, so cards and requests on screen may be missing or stale. */
+  loadErrors?: readonly string[];
   onPermissionDecided: () => Promise<boolean>;
   compact?: boolean;
   hasFolder?: boolean;
@@ -377,7 +380,7 @@ export default function Chat(props: {
   onOpenCanvas?: () => void;
 }) {
   const { code, permissions: perms } = props;
-  const { messages, error: messagesError } = useRoomMessages(code);
+  const { messages, error: messagesError, loading } = useRoomMessages(code);
   const tasks = useHubQuery(["room", code, "tasks"], () => hub.tasks(code), 2000, !!props.isLabels);
   const [text, setText] = useState(() => loadDraft(code));
   const [cursor, setCursor] = useState(0);
@@ -387,6 +390,7 @@ export default function Chat(props: {
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [decidingHandoffs, setDecidingHandoffs] = useState<ReadonlySet<number>>(() => new Set());
   const bottom = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
@@ -658,10 +662,14 @@ export default function Chat(props: {
   }
 
   async function decide(id: number, approve: boolean) {
+    setError(null);
+    // Stays disabled after success until the reloaded room drops the card.
+    setDecidingHandoffs((ids) => new Set(ids).add(id));
     try {
       await hub.decideHandoff(id, approve);
       props.onChatEvent({ kind: "handoffDecided" });
     } catch (e) {
+      setDecidingHandoffs((ids) => new Set([...ids].filter((other) => other !== id)));
       setError(String(e));
     }
   }
@@ -695,13 +703,19 @@ export default function Chat(props: {
     }
   }
 
+  // Stable arrays per plan, so TaskRow's memoized filters survive renders caused by typing.
+  const messagesByPlan = useMemo(
+    () => new Map(visiblePlans.map((plan) => [plan.id, plan.tasks.flatMap((t) => allTaskMessages.get(t.id) ?? [])])),
+    [visiblePlans, allTaskMessages],
+  );
+
   function renderTaskBlock(plan: PlanView, key: string) {
     return (
       <TaskBlock
         key={key}
         plan={plan}
         members={props.members}
-        messages={plan.tasks.flatMap((t) => allTaskMessages.get(t.id) ?? [])}
+        messages={messagesByPlan.get(plan.id) ?? EMPTY_TASK_MESSAGES}
         compact={props.compact}
         onAction={handleTaskAction}
         onOpenFile={props.onOpenFile}
@@ -715,6 +729,11 @@ export default function Chat(props: {
   const isEmpty = props.isLabels
     ? (items.length === 0 && pendingPerms.length === 0 && working.length === 0)
     : items.length === 0;
+  const loadErrors = [
+    ...(messagesError ? [`Could not load messages: ${messagesError}`] : []),
+    ...(tasks.error ? [`Could not load tasks: ${tasks.error}`] : []),
+    ...(props.loadErrors ?? []),
+  ];
   const mention = props.isLabels ? matchMention(text, cursor) : null;
   const suggestMatches = mention
     ? providers.filter((m) => m.label.toLowerCase().startsWith(mention.query.toLowerCase()))
@@ -790,7 +809,8 @@ export default function Chat(props: {
       <div className="scroll" ref={scroller}
         onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
         <div className="timeline" ref={timeline}>
-          {isEmpty && (
+          {loading && !messagesError && <div className="empty" style={{ height: 240 }} role="status">Loading messages…</div>}
+          {isEmpty && !loading && (
             <div className="empty" style={{ height: 240 }}>
               <p>No messages yet.</p>
               <p className="small">
@@ -857,8 +877,8 @@ export default function Chat(props: {
             <div key={`h${h.id}`} className="strip">
               <div><b>{h.from ?? "An agent"}</b> wants to hand off to <b>{h.to_role}</b>: {h.brief}</div>
               <div className="row">
-                <button className="pri" onClick={() => void decide(h.id, true)}>Hand off</button>
-                <button className="btn" onClick={() => void decide(h.id, false)}>Don't hand off</button>
+                <button className="pri" disabled={decidingHandoffs.has(h.id)} onClick={() => void decide(h.id, true)}>Hand off</button>
+                <button className="btn" disabled={decidingHandoffs.has(h.id)} onClick={() => void decide(h.id, false)}>Don't hand off</button>
               </div>
             </div>
           ))}
@@ -868,7 +888,14 @@ export default function Chat(props: {
         </div>
       </div>
       <div className="composer">
-        {(error ?? messagesError) && <p className="err small" style={{ margin: "0 0 6px" }}>{error ?? messagesError}</p>}
+        {error && (
+          <p className="err small" role="alert" style={{ margin: "0 0 6px" }}>
+            {error}{" "}
+            <button type="button" className="attach-act" aria-label="Dismiss error" title="Dismiss"
+              onClick={() => { setError(null); inputRef.current?.focus(); }}>{Icon.x(14)}</button>
+          </p>
+        )}
+        {loadErrors.map((message) => <p key={message} className="err small" role="alert" style={{ margin: "0 0 6px" }}>{message}</p>)}
         {pending.length > 0 && (
           <div className="attach-strip" aria-label="Pending attachments">
             {pending.map((p) => (
