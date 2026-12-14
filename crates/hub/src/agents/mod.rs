@@ -23,7 +23,10 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    hub::{Hub, MASTER_TEMPLATE, TurnStart, check_single_master, insert_event, member_by_id, random_code, room_id},
+    hub::{
+        Hub, MASTER_TEMPLATE, TurnStart, check_single_master, insert_event, member_by_id, next_id,
+        random_code, room_id,
+    },
     permissions::{RoomPermissionMode, TurnRule},
 };
 
@@ -738,9 +741,9 @@ impl Hub {
         let session = initial_cli_session(provider);
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO members(room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 1, 'resume', 'waiting', unixepoch(), -1, ?8)",
-            params![rid, app, label, model, effort, folder, key, session],
+            "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
+            params![next_id(&tx, "members")?, rid, app, label, model, effort, folder, key, session],
         )?;
         let id = tx.last_insert_rowid();
         for (lid, _) in &unique_labels {
@@ -1438,9 +1441,9 @@ fn insert_launched_agent(
     // Claude Code receives the session id he has set (UUID); CLI Antigravity is self-created, read at the first turn.
     let session = initial_cli_session(provider);
     conn.execute(
-        "INSERT INTO members(room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
-        params![rid, app, label, model, effort, folder, key, role_id, session],
+        "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, 'resume', 'waiting', unixepoch(), -1, ?10)",
+        params![next_id(conn, "members")?, rid, app, label, model, effort, folder, key, role_id, session],
     )?;
     let id = conn.last_insert_rowid();
     let detail = [
@@ -1892,6 +1895,10 @@ pub async fn run_agent_turn(
     job: &AgentJob,
     cancel: CancellationToken,
 ) -> Result<Option<String>> {
+    // Stopped while waiting to start, for example because the room was deleted.
+    if cancel.is_cancelled() {
+        bail!("Cancelled");
+    }
     if !job.folder.is_dir() {
         bail!("Project folder {} does not exist", job.folder.display());
     }
@@ -2205,9 +2212,17 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 .lock()
                 .expect("agent runs")
                 .insert(id, cancel.clone());
+            let exited = CancellationToken::new();
+            hub.turn_exits
+                .lock()
+                .expect("turn exits")
+                .insert(id, exited.clone());
+            let exit_guard = exited.drop_guard();
             let (hub, eng, sem, done) = (hub.clone(), eng.clone(), sem.clone(), done_tx.clone());
             let running = running.clone();
             tokio::spawn(async move {
+                // Signals the end of this task, however it ends.
+                let _exit_guard = exit_guard;
                 let started = Instant::now();
                 let (_permit, mut job, turn) =
                     match acquire_agent_turn(&hub, &sem, &running, id, &cancel).await {

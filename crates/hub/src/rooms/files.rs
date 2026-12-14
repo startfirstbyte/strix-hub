@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -614,6 +614,100 @@ fn copy_into_project(src: &Path, project: &Path, sha: &str) -> Result<PathBuf> {
     })
 }
 
+/// The files of a room that is being deleted, read before its rows are gone.
+pub(crate) struct RoomUploads {
+    project: Option<PathBuf>,
+    /// (path, sha256) of files the user uploaded: the only ones a deletion may remove.
+    uploads: Vec<(String, String)>,
+    /// (project folder, path) of the room's agent attachments, which stay on disk.
+    kept: Vec<(String, String)>,
+}
+
+impl RoomUploads {
+    pub(crate) fn of_room(conn: &Connection, room: i64) -> Result<Self> {
+        let folder: Option<String> = conn
+            .query_row(
+                "SELECT p.folder FROM rooms r JOIN projects p ON p.id = r.project_id WHERE r.id = ?1",
+                [room],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut uploads = Vec::new();
+        let mut kept = Vec::new();
+        if let Some(folder) = &folder {
+            // An upload has no member, and neither does the message that carries it.
+            let mut stmt = conn.prepare(
+                "SELECT a.path, a.sha256, a.member_id IS NULL AND NOT EXISTS(
+                     SELECT 1 FROM messages m WHERE m.id = a.message_id AND m.member_id IS NOT NULL)
+                 FROM attachments a WHERE a.room_id = ?1",
+            )?;
+            let mut rows = stmt.query([room])?;
+            while let Some(row) = rows.next()? {
+                if row.get::<_, bool>(2)? {
+                    uploads.push((row.get(0)?, row.get(1)?));
+                } else {
+                    kept.push((folder.clone(), row.get(0)?));
+                }
+            }
+        }
+        Ok(Self {
+            project: folder.map(PathBuf::from),
+            uploads,
+            kept,
+        })
+    }
+}
+
+/// Include all projects because their roots may overlap.
+fn attachment_references(conn: &Connection) -> Result<Vec<(String, String)>> {
+    Ok(conn
+        .prepare(
+            "SELECT p.folder, a.path FROM attachments a JOIN rooms r ON r.id = a.room_id
+             JOIN projects p ON p.id = r.project_id",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn referenced_paths(references: Vec<(String, String)>) -> std::collections::HashSet<PathBuf> {
+    // A symlink can refer to an upload under a different filename.
+    references.into_iter()
+        .filter_map(|(folder, path)| Path::new(&folder).join(path).canonicalize().ok())
+        .collect()
+}
+
+/// Delete the upload at `path` only if it is a regular file directly in the project's
+/// `.strix/files/` (no symlink or junction on the way), still has the uploaded content, and no
+/// record in `references` points to it.
+fn remove_unreferenced_upload(
+    project: &Path,
+    path: &str,
+    sha: &str,
+    references: &std::collections::HashSet<PathBuf>,
+) {
+    let Some(name) = path
+        .strip_prefix(FILES_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|name| safe_segment(name))
+    else {
+        return;
+    };
+    // No more folders or files on the drive, nothing to delete.
+    let Ok(project) = project.canonicalize() else {
+        return;
+    };
+    let expected = project.join(".strix").join("files").join(name);
+    let Ok(full) = expected.canonicalize() else {
+        return;
+    };
+    if full != expected || !sha256_file(&full).is_ok_and(|now| now == sha) {
+        return;
+    }
+    if !references.contains(&full) && let Err(e) = std::fs::remove_file(&full) {
+        tracing::warn!("Could not delete {}: {e}", full.display());
+    }
+}
+
 impl Hub {
     pub(crate) fn project_folder(&self, room: i64) -> Result<Option<PathBuf>> {
         Ok(self
@@ -630,6 +724,9 @@ impl Hub {
     /// `hub_attach`: Send a file to the room.
     /// other than the project copied to `.strix/files/`.
     pub fn attach(&self, key: &str, path: &str, note: Option<&str>) -> Result<String> {
+        // Keep until there's a record: don't let the chip delete the file that's being sent,
+        // and don't let a room deletion run between the member lookup and the record.
+        let _files = self.files.lock().expect("files");
         let m = self.member(key)?;
         self.require_execution_mode(m.id)?;
         if m.observer {
@@ -656,8 +753,6 @@ impl Hub {
         } else {
             member_folder.unwrap_or_else(|| project.clone()).join(given)
         };
-        // Keep until there's a record: don't let the chip delete the file that's being sent.
-        let _files = self.files.lock().expect("files");
         let src = candidate
             .canonicalize()
             .with_context(|| format!("File {} does not exist", candidate.display()))?;
@@ -717,6 +812,10 @@ impl Hub {
         if data.len() as u64 > MAX_ATTACHMENT_BYTES {
             bail!("File exceeds {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
         }
+        let sha = sha256_bytes(data);
+        let normalized = normalize_upload_name(name, mime);
+        // Held from the room lookup, so a room deletion cannot leave this file without a record.
+        let _files = self.files.lock().expect("files");
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         drop(conn);
@@ -726,9 +825,6 @@ impl Hub {
         let project = project
             .canonicalize()
             .with_context(|| format!("Could not open project folder {}", project.display()))?;
-        let sha = sha256_bytes(data);
-        let normalized = normalize_upload_name(name, mime);
-        let _files = self.files.lock().expect("files");
         let stored = save_into_project(&project, &normalized, None, |dest| {
             std::io::Write::write_all(dest, data)
         })?;
@@ -787,43 +883,35 @@ impl Hub {
                 )
                 .optional()?
                 .with_context(|| format!("Attachment #{id} is invalid or has already been sent"))?;
-            // Every project: a directory that writes two types (`C:\p`, `C:\p\`) or a cluster of two projects.
-            let others = conn
-                .prepare(
-                    "SELECT p.folder, a.path FROM attachments a JOIN rooms r ON r.id = a.room_id
-                     JOIN projects p ON p.id = r.project_id",
-                )?
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
+            let others = attachment_references(&conn)?;
             (rid, path, sha, others)
         };
         let Some(project) = self.project_folder(rid)? else {
             return Ok(());
         };
-        // No more folders or files on the drive, nothing to delete.
-        let (Ok(dir), Ok(full)) = (
-            project.join(FILES_DIR).canonicalize(),
-            project.join(&path).canonicalize(),
-        ) else {
-            return Ok(());
-        };
-        if !full.starts_with(&dir) || !sha256_file(&full).is_ok_and(|now| now == sha) {
-            return Ok(());
-        }
-        // Only open the drive for the file name duplicate (no distinction is made between regular flowers like Windows).
-        let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_lowercase();
-        let wanted = file_name(&path);
-        let shared = others.iter().any(|(folder, other)| {
-            file_name(other) == wanted
-                && Path::new(folder)
-                    .join(other)
-                    .canonicalize()
-                    .is_ok_and(|p| p == full)
-        });
-        if !shared && let Err(e) = std::fs::remove_file(&full) {
-            tracing::warn!("Could not delete {}: {e}", full.display());
-        }
+        remove_unreferenced_upload(&project, &path, &sha, &referenced_paths(others));
         Ok(())
+    }
+
+    /// After a room's rows are deleted, remove the uploads that nothing else refers to. A file
+    /// that cannot be removed stays on disk.
+    pub(crate) fn remove_room_uploads(&self, room: RoomUploads) {
+        let Some(project) = room.project else {
+            return;
+        };
+        let _files = self.files.lock().expect("files");
+        let mut references = match attachment_references(&self.conn()) {
+            Ok(references) => references,
+            Err(e) => {
+                tracing::warn!("Kept the uploads of the deleted room: {e}");
+                return;
+            }
+        };
+        references.extend(room.kept);
+        let references = referenced_paths(references);
+        for (path, sha) in room.uploads {
+            remove_unreferenced_upload(&project, &path, &sha, &references);
+        }
     }
 
     pub fn attachments(&self, code: &str) -> Result<Vec<AttachmentView>> {
@@ -1466,6 +1554,128 @@ mod tests {
             .unwrap();
         h.delete_unsent_file(&room.code, odd.id).unwrap();
         assert!(proj.path().join("main.rs").is_file());
+    }
+
+    /// Link the directory `link` to `target`: a junction on Windows, a symlink elsewhere.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[tokio::test]
+    async fn deleting_a_room_removes_only_its_own_unchanged_uploads() {
+        let proj = tempfile::tempdir().unwrap();
+        let h = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let folder = proj.path().to_str().unwrap();
+        let room = h.create_room("", "Delete", Some(folder), "review").unwrap();
+        let other = h.create_room("", "Other", Some(folder), "review").unwrap();
+        let slashed = format!("{folder}{}", std::path::MAIN_SEPARATOR);
+        let twin = h.create_room("", "Twin", Some(&slashed), "review").unwrap();
+        let up = |code: &str, name: &str| {
+            h.upload_user_file(code, name, None, name.as_bytes())
+                .unwrap()
+        };
+        let agent = |code: &str| {
+            let (id, key) = h.add_test_member(code, "claude_code", None).unwrap();
+            h.assign_role(id, Some("Coder")).unwrap();
+            key
+        };
+        let exists = |path: &str| proj.path().join(path).is_file();
+
+        let unsent = up(&room.code, "unsent.txt");
+        let sent = up(&room.code, "sent.txt");
+        h.post_user_with_attachments(&room.code, "", &[sent.id])
+            .unwrap();
+        let edited = up(&room.code, "edited.txt");
+        std::fs::write(proj.path().join(&edited.path), "changed").unwrap();
+        let shared = up(&room.code, "shared.txt");
+        h.attach(&agent(&twin.code), &shared.path, None).unwrap();
+        // An agent of the deleted room attached the upload, and also a file of its own.
+        let reattached = up(&room.code, "reattached.txt");
+        let own = agent(&room.code);
+        h.attach(&own, &reattached.path, None).unwrap();
+        std::fs::write(proj.path().join(".strix/files/made.txt"), "agent").unwrap();
+        h.attach(&own, ".strix/files/made.txt", None).unwrap();
+        let theirs = up(&other.code, "theirs.txt");
+        std::fs::create_dir_all(proj.path().join(".strix/canvas/home")).unwrap();
+        std::fs::write(proj.path().join(".strix/canvas/home/Main.html"), "<p>").unwrap();
+        std::fs::write(proj.path().join("main.rs"), "code").unwrap();
+        // A record that points outside `.strix/files/`.
+        let odd = up(&room.code, "odd.txt");
+        h.conn()
+            .execute(
+                "UPDATE attachments SET path = '.strix/files/../../main.rs', sha256 = ?2 WHERE id = ?1",
+                params![odd.id, sha256_bytes(b"code")],
+            )
+            .unwrap();
+
+        h.delete_room(&room.code).await.unwrap();
+
+        assert!(!exists(&unsent.path) && !exists(&sent.path));
+        for kept in [
+            &edited.path,
+            &shared.path,
+            &reattached.path,
+            &theirs.path,
+            &odd.path,
+            ".strix/files/made.txt",
+            ".strix/canvas/home/Main.html",
+            "main.rs",
+        ] {
+            assert!(exists(kept), "{kept}");
+        }
+        assert_eq!(h.attachments(&twin.code).unwrap().len(), 1);
+        assert!(
+            h.upload_user_file(&room.code, "late.txt", None, b"late")
+                .is_err()
+        );
+        assert!(!exists(".strix/files/late.txt"));
+    }
+
+    #[tokio::test]
+    async fn deleting_a_room_keeps_files_behind_a_linked_folder() {
+        let proj = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let h = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = h
+            .create_room("", "Linked", Some(proj.path().to_str().unwrap()), "review")
+            .unwrap();
+        h.upload_user_file(&room.code, "a.txt", None, b"a").unwrap();
+        // Replace `.strix/files` with a link to a folder outside the project.
+        // Separate components: `mklink` rejects forward slashes.
+        let files = proj.path().join(".strix").join("files");
+        std::fs::rename(files.join("a.txt"), outside.path().join("a.txt")).unwrap();
+        std::fs::remove_dir(&files).unwrap();
+        link_dir(outside.path(), &files);
+        // Windows with Redirection Guard refuses to follow the junction at all; elsewhere the
+        // upload now resolves outside the project. Either way the file must stay.
+        assert!(
+            std::fs::symlink_metadata(&files)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        h.delete_room(&room.code).await.unwrap();
+
+        assert!(outside.path().join("a.txt").is_file());
     }
 
     #[test]

@@ -20,7 +20,11 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{agents::Provider, hub::Hub, permissions::RoomPermissionMode};
+use crate::{
+    agents::Provider,
+    hub::{Hub, RoomNotFound},
+    permissions::RoomPermissionMode,
+};
 
 pub fn router(hub: Arc<Hub>) -> Router {
     router_with_provider_cache(hub, Arc::clone(&PROVIDERS_CACHE))
@@ -29,7 +33,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
 fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Router {
     Router::new()
         .route("/rooms", get(list_rooms).post(create_room))
-        .route("/rooms/{code}", get(room))
+        .route("/rooms/{code}", get(room).delete(delete_room))
+        .route("/rooms/{code}/name", post(rename_room))
         .route("/rooms/{code}/messages", get(messages).post(say))
         .route("/rooms/{code}/writer", post(set_writer))
         .route("/rooms/{code}/master", post(set_master))
@@ -80,11 +85,12 @@ struct ApiError(anyhow::Error);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": self.0.to_string()})),
-        )
-            .into_response()
+        let status = if self.0.is::<RoomNotFound>() {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        (status, Json(json!({"error": self.0.to_string()}))).into_response()
     }
 }
 
@@ -165,6 +171,25 @@ async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult 
         // null = enough RAM; the value is that Strix is pausing to open the new turn.
         "memory_pause": h.memory_pause(),
     })))
+}
+
+#[derive(Deserialize)]
+struct RenameRoom {
+    name: String,
+}
+
+async fn rename_room(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(request): Json<RenameRoom>,
+) -> ApiResult {
+    Ok(Json(json!(h.rename_room(&code, &request.name)?)))
+}
+
+async fn delete_room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    // Its own task: a client that disconnects must not skip the cleanup after the commit.
+    tokio::spawn(async move { h.delete_room(&code).await }).await??;
+    Ok(Json(json!({"ok": true})))
 }
 
 #[derive(Deserialize)]
@@ -2556,6 +2581,55 @@ mod tests {
             assert_eq!(st, 400);
             let (st, _) = post(&format!("/tasks/{t1_id}"), json!({ "action": "invalid" }));
             assert_eq!(st, 400);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn room_rename_and_delete_routes() {
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let code = hub.create_room("Old", "", None, "review").unwrap().code;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+
+        tokio::task::spawn_blocking(move || {
+            let client: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into();
+            let rename = |code: &str, name: &str| -> (u16, serde_json::Value) {
+                let mut r = client
+                    .post(&format!("http://{addr}/rooms/{code}/name"))
+                    .send_json(json!({ "name": name }))
+                    .unwrap();
+                let status = r.status().as_u16();
+                (status, r.body_mut().read_json().unwrap())
+            };
+            let delete = |code: &str| -> (u16, serde_json::Value) {
+                let mut r = client
+                    .delete(&format!("http://{addr}/rooms/{code}"))
+                    .call()
+                    .unwrap();
+                let status = r.status().as_u16();
+                (status, r.body_mut().read_json().unwrap())
+            };
+
+            let (st, room) = rename(&code, " New ");
+            assert_eq!(
+                (st, room["name"].as_str(), room["code"].as_str()),
+                (200, Some("New"), Some(code.as_str()))
+            );
+            assert_eq!(rename(&code, "  ").0, 400);
+            assert_eq!(rename("none", "Name").0, 404);
+            assert_eq!(delete("none").0, 404);
+            assert_eq!(delete(&code), (200, json!({ "ok": true })));
+            assert_eq!(delete(&code).0, 404);
+            assert_eq!(rename(&code, "Name").0, 404);
         })
         .await
         .unwrap();

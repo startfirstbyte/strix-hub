@@ -394,6 +394,8 @@ export const hub = {
   setPermissionMode: (code: string, permissionMode: RoomPermissionMode) =>
     call<{ permission_mode: RoomPermissionMode }>("POST", `/rooms/${enc(code)}/permission-mode`, { permission_mode: permissionMode }),
   setPinned: (code: string, pinned: boolean) => call("POST", `/rooms/${enc(code)}/pin`, { pinned }),
+  renameRoom: (code: string, name: string) => call<RoomInfo>("POST", `/rooms/${enc(code)}/name`, { name }),
+  deleteRoom: (code: string) => call("DELETE", `/rooms/${enc(code)}`),
   messages: (code: string, after: number) =>
     call<Message[]>("GET", `/rooms/${enc(code)}/messages?after=${after}`),
   say: (code: string, text: string, attachmentIds?: number[]) =>

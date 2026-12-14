@@ -86,6 +86,33 @@ pub struct Hub {
     /// Keep from recording (or receiving) the attachment file until the recording is in the DB, and during deletion:
     /// Do not delete the uploaded file or `hub_attach`.
     pub(crate) files: Mutex<()>,
+    /// Per member: cancelled once the agent loop task of its latest turn has ended.
+    pub(crate) turn_exits: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
+}
+
+/// An unknown room code. The management API answers it with HTTP 404 on routes that return it.
+#[derive(Debug)]
+pub struct RoomNotFound(pub String);
+
+impl std::fmt::Display for RoomNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Room {} does not exist", self.0)
+    }
+}
+
+impl std::error::Error for RoomNotFound {}
+
+/// Maximum length of a room name set by renaming, in Unicode scalar values.
+const MAX_ROOM_NAME_CHARS: usize = 100;
+/// How long a deletion waits for a cancelled turn to end before it continues.
+const TURN_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What is left to do after the rows of a deleted room are gone.
+struct PurgedRoom {
+    exits: Vec<tokio_util::sync::CancellationToken>,
+    uploads: crate::files::RoomUploads,
+    /// One-time Antigravity rules that Strix added to the CLI settings for this room.
+    agy_rules: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -274,6 +301,7 @@ impl Hub {
             active_turns: Mutex::new(HashMap::new()),
             task_updated_in_turn: Mutex::new(HashMap::new()),
             files: Mutex::new(()),
+            turn_exits: Mutex::new(HashMap::new()),
         }
     }
 
@@ -332,9 +360,9 @@ impl Hub {
             }
         };
         conn.execute(
-            "INSERT INTO rooms(code, project_id, name, goal, mode, permission_mode, last_opened_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'auto', unixepoch())",
-            params![code, project_id, name, goal, mode],
+            "INSERT INTO rooms(id, code, project_id, name, goal, mode, permission_mode, last_opened_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'auto', unixepoch())",
+            params![next_id(&conn, "rooms")?, code, project_id, name, goal, mode],
         )?;
         drop(conn);
         self.room_info(&code)
@@ -350,6 +378,153 @@ impl Hub {
             )
             .optional()?
             .ok_or_else(|| anyhow!("Room {code} does not exist"))
+    }
+
+    /// The user renames a room. The code, and so every link to the room, stays the same.
+    pub fn rename_room(&self, code: &str, name: &str) -> Result<RoomInfo> {
+        let name = name.trim();
+        if !(1..=MAX_ROOM_NAME_CHARS).contains(&name.chars().count()) {
+            bail!("A room name needs 1 to {MAX_ROOM_NAME_CHARS} characters");
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE rooms SET name = ?2 WHERE code = ?1",
+            params![code, name],
+        )?;
+        if changed == 0 {
+            return Err(RoomNotFound(code.into()).into());
+        }
+        // An explicitly chosen placeholder must survive automatic first-message naming.
+        if name == "New room" {
+            tx.execute(
+                "INSERT OR IGNORE INTO settings(key, value)
+                 SELECT 'manual_title:' || id, '1' FROM rooms WHERE code = ?1",
+                [code],
+            )?;
+        }
+        tx.commit()?;
+        drop(conn);
+        self.room_info(code)
+    }
+
+    /// The user deletes a room: stop its agents, delete its rows, then remove the uploads that
+    /// only this room used. Project files, designs, and agent attachments stay on disk.
+    pub async fn delete_room(&self, code: &str) -> Result<()> {
+        let purged = self.purge_room(code)?;
+        // A stopping agent may still be writing files: wait before comparing their content.
+        let deadline = tokio::time::Instant::now() + TURN_EXIT_WAIT;
+        let mut stopped = true;
+        for exit in &purged.exits {
+            if tokio::time::timeout_at(deadline, exit.cancelled())
+                .await
+                .is_err()
+            {
+                tracing::warn!("Room {code}: an agent turn did not stop in time, keeping uploads");
+                stopped = false;
+                break;
+            }
+        }
+        for rule in &purged.agy_rules {
+            if let Err(e) = crate::agents::remove_agy_rule(rule) {
+                tracing::warn!(
+                    "Could not remove rule {rule} from the Antigravity configuration: {e}"
+                );
+            }
+        }
+        if stopped {
+            self.remove_room_uploads(purged.uploads);
+        }
+        Ok(())
+    }
+
+    /// Stop the room's turns and delete its rows while holding the database connection, so no
+    /// turn, message, or upload can start for the room in between. Work that was already running
+    /// fails its later writes: the rows are gone, and their ids are never issued again.
+    fn purge_room(&self, code: &str) -> Result<PurgedRoom> {
+        // Uploads and `hub_attach` hold this lock from their room lookup to their insert.
+        let _files = self.files.lock().expect("files");
+        let conn = self.conn();
+        let room: i64 = conn
+            .query_row("SELECT id FROM rooms WHERE code = ?1", [code], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| RoomNotFound(code.into()))?;
+        let ids = |sql: &str| -> Result<Vec<i64>> {
+            Ok(conn
+                .prepare(sql)?
+                .query_map([room], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let members = ids("SELECT id FROM members WHERE room_id = ?1")?;
+        let requests = ids("SELECT id FROM permission_requests WHERE room_id = ?1")?;
+        let mut exits = Vec::new();
+        for &member in &members {
+            self.stop_agent(member);
+            self.prompt_waits.drop_member(member);
+            exits.extend(self.turn_exits.lock().expect("turn exits").remove(&member));
+        }
+
+        let tx = conn.unchecked_transaction()?;
+        let uploads = crate::files::RoomUploads::of_room(&tx, room)?;
+        // Ids stay in memory and in running tasks after the rows are gone: never reuse them.
+        for table in ["rooms", "members", "permission_requests"] {
+            let floor = next_id(&tx, table)? - 1;
+            tx.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![format!("id_floor:{table}"), floor],
+            )?;
+        }
+        // Project "always" rules stay. "Once" rules belong to the agent that asked.
+        let once_rules = "FROM permission_rules WHERE scope = 'once'
+             AND (member_id IN (SELECT id FROM members WHERE room_id = ?1)
+               OR created_from_request IN (SELECT id FROM permission_requests WHERE room_id = ?1))";
+        let agy_rules = tx
+            .prepare(&format!(
+                "SELECT rule {once_rules} AND provider = 'antigravity' AND written = 1 AND preexisting = 0"
+            ))?
+            .query_map([room], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        tx.execute(&format!("DELETE {once_rules}"), [room])?;
+        tx.execute(
+            "DELETE FROM temp.pending_results
+             WHERE member_id IN (SELECT id FROM members WHERE room_id = ?1)",
+            [room],
+        )?;
+        // Every other table with room or member rows cascades from the room.
+        tx.execute("DELETE FROM settings WHERE key = 'manual_title:' || ?1", [room])?;
+        tx.execute("DELETE FROM rooms WHERE id = ?1", [room])?;
+        tx.commit()?;
+        drop(conn);
+
+        for member in &members {
+            self.wakers.lock().expect("wakers").remove(member);
+            self.wake_now.lock().expect("wake now").remove(member);
+            self.resumed_at.lock().expect("resumed at").remove(member);
+            self.codex_rollouts
+                .lock()
+                .expect("codex rollouts")
+                .remove(member);
+            self.task_updated_in_turn
+                .lock()
+                .expect("task_updated_in_turn")
+                .remove(member);
+        }
+        self.answered_in_turn
+            .lock()
+            .expect("answered_in_turn")
+            .retain(|id| !requests.contains(id));
+        self.canvas.lock().expect("canvas").remove(&room);
+        self.canvas_files
+            .lock()
+            .expect("canvas files")
+            .remove(&room);
+        self.git_kicked.lock().expect("git kicked").remove(&room);
+        Ok(PurgedRoom {
+            exits,
+            uploads,
+            agy_rules,
+        })
     }
 
     /// List open rooms, with pinned rooms first and each group ordered by recency.
@@ -717,9 +892,9 @@ impl Hub {
                 }
             };
             tx.execute(
-                "INSERT INTO rooms(code, project_id, name, goal, mode, flow, permission_mode, last_opened_at)
-                 VALUES (?1, ?2, 'New room', '', 'review', 'labels', 'auto', unixepoch())",
-                params![code, project_id],
+                "INSERT INTO rooms(id, code, project_id, name, goal, mode, flow, permission_mode, last_opened_at)
+                 VALUES (?1, ?2, ?3, 'New room', '', 'review', 'labels', 'auto', unixepoch())",
+                params![next_id(&tx, "rooms")?, code, project_id],
             )?;
             let rid = tx.last_insert_rowid();
 
@@ -743,9 +918,9 @@ impl Hub {
                 let key = format!("mk_{}", random_code(10));
                 let session = crate::agents::initial_cli_session(item.provider);
                 tx.execute(
-                    "INSERT INTO members(room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 1, 'resume', 'waiting', unixepoch(), -1, ?8)",
-                    params![rid, app, label, item.model, item.effort, folder, key, session],
+                    "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
+                    params![next_id(&tx, "members")?, rid, app, label, item.model, item.effort, folder, key, session],
                 )?;
                 let mid = tx.last_insert_rowid();
                 for &lid in &item.label_ids {
@@ -1071,9 +1246,9 @@ impl Hub {
         };
         let key = format!("mk_{}", random_code(10));
         conn.execute(
-            "INSERT INTO members(room_id, app, label, session_key, wake_mode, status, last_seen_at, summary_seen_version)
-             VALUES (?1, ?2, ?3, ?4, 'resume', ?5, unixepoch(), -1)",
-            params![rid, app, label, key, initial_status],
+            "INSERT INTO members(id, room_id, app, label, session_key, wake_mode, status, last_seen_at, summary_seen_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'resume', ?6, unixepoch(), -1)",
+            params![next_id(&conn, "members")?, rid, app, label, key, initial_status],
         )?;
         let mid = conn.last_insert_rowid();
         let msg = if flow == "labels" {
@@ -1667,6 +1842,19 @@ fn upsert_project(conn: &Connection, folder: &str) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
+/// The id for a new row of `table`, above every id that a deleted room has used. SQLite alone
+/// would issue the highest deleted id again. Call and insert under one connection lock.
+pub(crate) fn next_id(conn: &Connection, table: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT max(coalesce((SELECT max(id) FROM {table}), 0),
+                        coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1), 0)) + 1"
+        ),
+        [format!("id_floor:{table}")],
+        |r| r.get(0),
+    )?)
+}
+
 pub(crate) fn room_id(conn: &Connection, code: &str) -> Result<i64> {
     conn.query_row("SELECT id FROM rooms WHERE code=?1", [code], |r| r.get(0))
         .optional()?
@@ -1830,7 +2018,8 @@ pub(crate) fn post_inner(
         let title = text::title_from_goal(body);
         if !title.is_empty() {
             conn.execute(
-                "UPDATE rooms SET name = ?1 WHERE id = ?2",
+                "UPDATE rooms SET name = ?1 WHERE id = ?2
+                 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'manual_title:' || ?2)",
                 params![title, room_id],
             )?;
         }
@@ -4130,6 +4319,175 @@ mod tests {
         assert!(h.remove_member(id).is_err());
     }
 
+    #[test]
+    fn rename_validates_and_persists_the_room_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("strix.db");
+        let h = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+        let room = h.create_room("Old", "", None, "review").unwrap();
+        for invalid in ["", "  \t\n ", &"x".repeat(101), &"ả".repeat(101)] {
+            assert!(h.rename_room(&room.code, invalid).is_err(), "{invalid:?}");
+        }
+        assert_eq!(h.room_info(&room.code).unwrap().name, "Old");
+        for valid in ["x".to_string(), "ả".repeat(100), "😀".repeat(100)] {
+            assert_eq!(h.rename_room(&room.code, &valid).unwrap().name, valid);
+        }
+        let renamed = h.rename_room(&room.code, "  New name \n").unwrap();
+        assert_eq!(
+            (renamed.name.as_str(), &renamed.code),
+            ("New name", &room.code)
+        );
+        let missing = h.rename_room("none", "Name").unwrap_err();
+        assert!(missing.is::<RoomNotFound>(), "{missing}");
+        drop(h);
+        let h = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+        assert_eq!(h.room_info(&room.code).unwrap().name, "New name");
+    }
+
+    /// One or more rows in every table that holds data of a room or its members.
+    fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
+        let room = h.create_room(marker, "", Some(folder), "review").unwrap();
+        let first = h
+            .add_test_member(&room.code, "claude_code", None)
+            .unwrap()
+            .0;
+        let second = h
+            .add_test_member(&room.code, "antigravity", None)
+            .unwrap()
+            .0;
+        let (r, p) = (room.id, room.project_id.unwrap());
+        h.conn()
+            .execute_batch(&format!(
+                "INSERT INTO messages(room_id, member_id, body) VALUES ({r}, {first}, '{marker}');
+                 INSERT INTO messages(room_id, member_id, body, reply_to_id)
+                     VALUES ({r}, {second}, 'reply', last_insert_rowid());
+                 INSERT INTO inbox(member_id, message_id) VALUES ({first}, last_insert_rowid());
+                 INSERT INTO handoffs(room_id, message_id, from_member_id, to_role_id, brief)
+                     VALUES ({r}, last_insert_rowid(), {first}, (SELECT min(id) FROM roles), 'b');
+                 INSERT INTO member_labels(member_id, label_id) VALUES ({first}, (SELECT min(id) FROM labels));
+                 INSERT INTO plans(room_id) VALUES ({r});
+                 INSERT INTO tasks(plan_id, member_id, label_id, title, result_msg_id)
+                     VALUES (last_insert_rowid(), {first}, (SELECT min(id) FROM labels), 'a',
+                             (SELECT max(id) FROM messages WHERE room_id = {r}));
+                 INSERT INTO tasks(plan_id, member_id, label_id, title)
+                     VALUES ((SELECT max(id) FROM plans), {second}, (SELECT min(id) FROM labels), 'b');
+                 INSERT INTO task_deps(task_id, depends_on) VALUES (last_insert_rowid(), last_insert_rowid() - 1);
+                 UPDATE messages SET task_id = (SELECT max(id) FROM tasks) WHERE room_id = {r};
+                 INSERT INTO temp.pending_results(task_id, member_id)
+                     VALUES ((SELECT max(id) FROM tasks), {second});
+                 INSERT INTO room_notes(room_id, kind, text, member_id) VALUES ({r}, 'decision', 't', {first});
+                 INSERT INTO project_memory(project_id, kind, text, source_room_id, source_note_id, proposed_by)
+                     VALUES ({p}, 'fact', 'kept', {r}, last_insert_rowid(), {first});
+                 INSERT INTO approvals(room_id, member_id, tool, target, reason) VALUES ({r}, {first}, 'e', 't', 'r');
+                 INSERT INTO digests(room_id, kind, body) VALUES ({r}, 'digest', 'd');
+                 INSERT INTO attachments(room_id, message_id, member_id, path, name, mime, bytes, sha256)
+                     VALUES ({r}, (SELECT max(id) FROM messages), {first}, 'a.txt', 'a.txt', 'text/plain', 1, 'x');
+                 INSERT INTO room_git(room_id) VALUES ({r});
+                 INSERT INTO room_prs(room_id, repo, number, linked_by) VALUES ({r}, 'o/n', 1, 'user');
+                 INSERT INTO permission_requests(room_id, member_id, provider, task_id)
+                     VALUES ({r}, {first}, 'claude_code', (SELECT max(id) FROM tasks));
+                 INSERT INTO permission_rules(project_id, provider, rule, scope, member_id, created_from_request)
+                     VALUES ({p}, 'claude_code', 'once {marker}', 'once', {first}, last_insert_rowid());
+                 INSERT INTO permission_rules(project_id, provider, rule, scope, created_from_request)
+                     VALUES ({p}, 'claude_code', 'always {marker}', 'always',
+                             (SELECT max(id) FROM permission_requests));
+                 UPDATE rooms SET writer_member_id = {first}, master_member_id = {second} WHERE id = {r};"
+            ))
+            .unwrap();
+        room
+    }
+
+    /// Row count of every table that holds room data.
+    fn row_counts(h: &Hub) -> Vec<(String, i64)> {
+        let conn = h.conn();
+        let mut tables: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%_fts%'
+                 AND name NOT IN ('app_connections', 'projects', 'roles', 'labels', 'settings',
+                                  'project_memory', 'permission_rules')",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        tables.push("temp.pending_results".into());
+        tables
+            .into_iter()
+            .map(|table| {
+                let n = conn
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                    .unwrap();
+                (table, n)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn delete_room_leaves_no_rows_and_keeps_other_rooms() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let h = hub();
+        fill_room(&h, folder, "stays");
+        let before = row_counts(&h);
+        let gone = fill_room(&h, folder, "goes");
+        assert!(
+            row_counts(&h)
+                .iter()
+                .zip(&before)
+                .all(|(now, was)| now.1 > was.1),
+            "the fixture misses a table: {:?}",
+            row_counts(&h)
+        );
+        let last_member: i64 = h
+            .conn()
+            .query_row("SELECT max(id) FROM members", [], |r| r.get(0))
+            .unwrap();
+        let last_request: i64 = h
+            .conn()
+            .query_row("SELECT max(id) FROM permission_requests", [], |r| r.get(0))
+            .unwrap();
+
+        h.delete_room(&gone.code).await.unwrap();
+
+        assert_eq!(row_counts(&h), before);
+        {
+            let conn = h.conn();
+            let strings = |sql: &str| -> Vec<String> {
+                conn.prepare(sql)
+                    .unwrap()
+                    .query_map([], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap()
+            };
+            assert_eq!(
+                strings("SELECT rule FROM permission_rules ORDER BY rule"),
+                ["always goes", "always stays", "once stays"]
+            );
+            assert_eq!(strings("SELECT text FROM project_memory"), ["kept", "kept"]);
+            assert!(
+                strings("SELECT body FROM messages_fts WHERE messages_fts MATCH 'goes'").is_empty()
+            );
+            assert!(strings("SELECT \"table\" FROM pragma_foreign_key_check").is_empty());
+        }
+        let missing = h.delete_room(&gone.code).await.unwrap_err();
+        assert!(missing.is::<RoomNotFound>(), "{missing}");
+
+        // Ids of deleted rows are not issued again, so late work cannot reach a new room.
+        let next = h.create_room("Next", "", None, "review").unwrap();
+        assert!(next.id > gone.id, "{} <= {}", next.id, gone.id);
+        let member = h
+            .add_test_member(&next.code, "claude_code", None)
+            .unwrap()
+            .0;
+        assert!(member > last_member);
+        assert!(next_id(&h.conn(), "permission_requests").unwrap() > last_request);
+        assert!(h.event(gone.id, "late").is_err());
+        h.finish_agent_turn(last_member, Some("late")).unwrap();
+        assert!(h.members(&next.code).unwrap()[0].wake_error.is_none());
+    }
+
     fn label_id(h: &Hub, name: &str) -> i64 {
         h.list_labels()
             .unwrap()
@@ -4459,6 +4817,9 @@ mod tests {
         assert_eq!(h.room_info(&room.code).unwrap().name, "Build a new login screen");
         h.post_user(&room.code, "Second message").unwrap();
         assert_eq!(h.room_info(&room.code).unwrap().name, "Build a new login screen");
+        h.rename_room(&room.code, "New room").unwrap();
+        h.post_user(&room.code, "Keep the chosen title").unwrap();
+        assert_eq!(h.room_info(&room.code).unwrap().name, "New room");
     }
 
     #[test]
