@@ -78,13 +78,13 @@ impl RoomPermissionMode {
     pub(crate) fn availability_notice(self, provider: Provider) -> Option<&'static str> {
         match (self, provider) {
             (Self::Auto, Provider::Antigravity) => Some(
-                "Standard Antigravity sessions use Default when the account or terminal sandbox does not support Auto.",
+                "Standard Antigravity sessions use provider Auto when available and Default otherwise. Strix-reviewed Auto commands are pending.",
             ),
             (Self::Auto, Provider::Codex) => Some(
-                "Codex members with write access can use the network without approval in Auto.",
+                "Codex writers use App Server approvals. Auto requires a compatible sandbox policy with sandbox networking disabled.",
             ),
             (Self::Auto, Provider::Claude) => Some(
-                "Claude Code uses Manual if Auto is unavailable for its account, model, or settings.",
+                "Claude Code Auto uses provider classification where available. Strix cards appear for requests that reach the permission prompt.",
             ),
             (Self::Plan, Provider::Claude) => Some(
                 "Claude Code Plan requires a CLI with restricted mode and an unmanaged personal sign-in.",
@@ -1846,16 +1846,18 @@ impl Hub {
         }
         let (approval, mut receiver, _pause) = {
             let conn = self.conn();
-            if !matches!(
-                self.active_permission_mode(member_id),
-                Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
-            ) {
+            let member = member_by_id(&conn, member_id)?;
+            let eligible = match self.active_permission_mode(member_id) {
+                Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
+                Some(RoomPermissionMode::Auto) => provider_of(&member.app) == "codex",
+                _ => false,
+            };
+            if !eligible {
                 return Ok((
                     PromptOutcome::Deny("The approval turn has ended.".into()),
                     None,
                 ));
             }
-            let member = member_by_id(&conn, member_id)?;
             conn.execute(
                 "INSERT INTO permission_requests(id, room_id, member_id, provider, tool_name, input_json, command, dangerous, task_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",

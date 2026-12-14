@@ -176,6 +176,10 @@ fn build_command_in(
     projects: Option<&Path>,
     mcp_config: &Path,
 ) -> Result<tokio::process::Command> {
+    ensure!(
+        job.permission_mode != Some(RoomPermissionMode::FullAccess) || job.can_write,
+        "Full access requires a writer"
+    );
     let Some(prog) = &eng.claude else {
         bail!("Could not find claude. Install Claude Code and sign in");
     };
@@ -200,6 +204,7 @@ fn build_command_in(
     // the Hub, the Hub directs the edit in `.strix/` (canvas, attachment).
     let mode = match job.permission_mode {
         Some(RoomPermissionMode::Plan) => "plan",
+        Some(RoomPermissionMode::FullAccess) => "bypassPermissions",
         Some(RoomPermissionMode::Auto) => "auto",
         Some(RoomPermissionMode::AcceptEdits) if job.can_write => "acceptEdits",
         Some(_) => "default",
@@ -583,6 +588,7 @@ mod tests {
             (RoomPermissionMode::Manual, "default"),
             (RoomPermissionMode::AcceptEdits, "acceptEdits"),
             (RoomPermissionMode::Plan, "plan"),
+            (RoomPermissionMode::FullAccess, "bypassPermissions"),
         ] {
             job.permission_mode = Some(mode);
             let args = args_of(&build_command_in(&job, &eng, Some(&projects), test_mcp()).unwrap());
@@ -624,6 +630,8 @@ mod tests {
             settings["permissions"]["ask"],
             serde_json::json!(WRITE_TOOLS)
         );
+        job.permission_mode = Some(RoomPermissionMode::FullAccess);
+        assert!(build_command_in(&job, &eng, Some(&projects), test_mcp()).is_err());
     }
 
     #[test]

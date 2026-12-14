@@ -392,13 +392,13 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         notices[0]
             .as_str()
             .unwrap()
-            .contains("Claude Code uses Manual")
+            .contains("Claude Code Auto uses provider classification")
     );
     assert!(
         notices[1]
             .as_str()
             .unwrap()
-            .contains("Antigravity sessions use Default")
+            .contains("Strix-reviewed Auto commands are pending")
     );
     let available = strix::agents::antigravity_review_configured();
     let limit = detail["permission_mode_limits"]["manual"][0].as_str();

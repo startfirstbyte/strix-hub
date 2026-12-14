@@ -1595,21 +1595,20 @@ fn plan_hint(provider: Provider) -> &'static str {
 
 fn uses_codex_review(job: &AgentJob) -> bool {
     job.provider == Provider::Codex
-        && matches!(
-            job.permission_mode,
-            Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
-        )
+        && match job.permission_mode {
+            Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
+            Some(RoomPermissionMode::Auto) => job.can_write,
+            _ => false,
+        }
 }
 
 fn permission_hint(job: &AgentJob) -> &'static str {
+    if job.permission_mode == Some(RoomPermissionMode::FullAccess) {
+        return "The user confirmed Full access for this writer session. Follow any restrictions enforced by the provider or machine. If blocked, report the restriction.";
+    }
     match job.provider {
         Provider::Codex if job.can_write && uses_codex_review(job) => {
             "For project edits or commands that require permission, use Codex's native approval flow. Strix will show the user a card. Wait for the decision. If denied or unavailable, stop that operation and explain the limitation."
-        }
-        Provider::Codex
-            if job.can_write && job.permission_mode == Some(RoomPermissionMode::Auto) =>
-        {
-            "You are in the Codex sandbox. Operations outside it, such as git writes to .git, pushes, or GitHub CLI calls, are sent to Codex's automatic reviewer. If the reviewer denies one, stop that operation and explain the limitation to the user. Strix permission cards cannot override the Codex sandbox."
         }
         Provider::Codex => {
             "You are in the Codex sandbox. If it blocks an operation, stop and explain the limit to the user. Strix permission cards cannot override the Codex sandbox."
@@ -1932,7 +1931,12 @@ pub async fn run_agent_turn(
         bail!("Project folder {} does not exist", job.folder.display());
     }
     if job.permission_mode == Some(RoomPermissionMode::FullAccess) {
-        bail!("The provider adapter does not support Full access yet");
+        if !job.can_write {
+            bail!("Full access requires a writer");
+        }
+        if job.provider == Provider::Antigravity && isolated_antigravity_session(job).is_some() {
+            bail!("Restart the isolated Antigravity session before enabling Full access");
+        }
     }
     if job.permission_mode == Some(RoomPermissionMode::Plan) {
         let verify = async {
@@ -4053,7 +4057,7 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
                 for writer in [true, false] {
                     job.can_write = writer;
                     let text = prompt(&job);
-                    let interactive = writer && matches!(mode, Some(Manual | AcceptEdits));
+                    let interactive = writer && matches!(mode, Some(Auto | Manual | AcceptEdits));
                     assert_eq!(text.contains("native approval"), interactive);
                     assert_eq!(
                         text.contains("cannot override"),
