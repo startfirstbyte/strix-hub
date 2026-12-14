@@ -5,10 +5,14 @@ import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createServer } from "vite";
 
-test("Canvas preserves Ask drafts and the text of repositioned comments", async (t) => {
+test("Canvas keeps the initial page across refreshes and preserves Ask and comment drafts", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   document.oninput = null;
   window.HTMLElement.prototype.getBoundingClientRect = () => ({ left: 0, top: 0 });
+  Object.defineProperties(window.HTMLElement.prototype, {
+    clientWidth: { configurable: true, value: 800 },
+    clientHeight: { configurable: true, value: 600 },
+  });
   const globals = {
     window,
     document,
@@ -76,6 +80,25 @@ test("Canvas preserves Ask drafts and the text of repositioned comments", async 
     await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Canvas, {
       code: "demo", folder: "project", version: 1, full: false, onExpand() {}, onClose() {},
     }))));
+
+    const key = ["room", "demo", "canvas"];
+    const home = client.getQueryData(key).pages[0];
+    await act(async () => {
+      client.setQueryData(key, { version: 2, pages: [{ name: "About", boards: [] }, home] });
+    });
+    assert.equal(document.querySelector("iframe.board").dataset.page, "Home");
+
+    const area = document.querySelector(".canvas-area");
+    const transform = () => document.querySelector(".boards").style.transform;
+    const initial = transform();
+    await act(async () => dispatch(document.querySelector(".board-wrap"), "dblclick"));
+    assert.ok(document.querySelector(".fs-overlay"));
+    await act(async () => dispatch(area, "wheel", { deltaX: 10, deltaY: 10 }));
+    assert.equal(transform(), initial);
+    await act(async () => dispatch(window, "keydown", { key: "Escape" }));
+    assert.equal(document.querySelector(".fs-overlay"), null);
+    await act(async () => dispatch(area, "wheel", { deltaX: 10, deltaY: 10 }));
+    assert.notEqual(transform(), initial);
 
     await act(async () => button("Ask Designer").click());
     await act(async () => enterText(ask(), "Initial request"));

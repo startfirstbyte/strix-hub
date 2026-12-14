@@ -1,0 +1,201 @@
+import { useState, type ReactNode } from "react";
+import type { ActivityStep, Attachment, Member, TaskView } from "../../../lib/api";
+import type { FileRef } from "../../../lib/reply";
+import { Icon } from "../../../lib/icons";
+import { groupRuns, shortDetail } from "../../../lib/activity";
+import { providerMeta } from "./providerMeta";
+import TaskFile, { stopSummaryKey } from "./TaskFile";
+import { duration, Elapsed, taskStatus } from "./taskStatus";
+import TaskTalk from "./TaskTalk";
+import type { TaskMessages } from "./taskMessages";
+
+type TaskAction = "retry" | "cancel" | "done";
+const EMPTY_MESSAGES: TaskMessages = { chat: [], attachments: [] };
+
+const STEP_ICON: Record<ActivityStep["status"], () => ReactNode> = {
+  pending: () => Icon.dashCircle(15),
+  in_progress: () => Icon.spinner(15),
+  done: () => Icon.check(15),
+};
+
+const STEP_CLASS: Record<ActivityStep["status"], string> = {
+  pending: "st-wait",
+  in_progress: "st-run",
+  done: "st-done",
+};
+
+export default function TaskRow({
+  task,
+  member,
+  members,
+  messages = EMPTY_MESSAGES,
+  compact,
+  onAction,
+  onOpenFile,
+  onOpenPath,
+  onOpenCanvas,
+}: {
+  task: TaskView;
+  member?: Member;
+  members: Member[];
+  messages?: TaskMessages;
+  compact?: boolean;
+  onAction: (taskId: number, action: TaskAction) => Promise<void>;
+  onOpenFile: (a: Attachment) => void;
+  onOpenPath: (f: FileRef) => void;
+  onOpenCanvas?: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const prov = providerMeta(task.provider, member);
+  const { chat: taskMessages, attachments: taskAttachments } = messages;
+
+  async function run(action: TaskAction) {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await onAction(task.id, action);
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const state: string = task.state;
+  const isErrorState = state === "failed" || state === "blocked";
+  const isMutedTitle = state === "waiting_dep" || state === "cancelled";
+  const isTerminal = state === "done" || state === "cancelled";
+
+  const { statusIcon, statusIconClass, statusClass, statusContent } = taskStatus(task, member);
+  const fileChips = state === "done" && taskAttachments.map((file) => (
+    <TaskFile key={file.id} summary file={file} onOpenFile={onOpenFile} onOpenCanvas={onOpenCanvas} />
+  ));
+
+  const quickRetry = isErrorState && (
+    <button
+      type="button"
+      className="task-retry"
+      disabled={busy}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void run("retry");
+      }}
+      onKeyDown={stopSummaryKey}
+      onKeyUp={stopSummaryKey}
+    >
+      {Icon.refresh(13)}
+      Retry
+    </button>
+  );
+
+  const live = state === "running" ? member?.activity ?? null : null;
+  const steps = live ? live.steps : task.steps;
+  const tools = live ? live.recent : task.tools;
+  const currentTool = live?.current ?? null;
+  const hasSteps = steps.length > 0;
+  const hasTools = tools.length > 0 || currentTool !== null;
+  const waitingText = task.waiting_for ? `Starts when ${task.waiting_for} is done.` : "Waiting for dependencies.";
+  const showDoneToolSummary =
+    state === "done" && !hasSteps && !hasTools && taskMessages.length === 0 && (!task.note || task.tool_count > 0);
+
+  return (
+    <details className={compact ? "task task-narrow" : "task"}>
+      <summary>
+        <span className={`st ${statusIconClass}`}>{statusIcon}</span>
+        {compact ? (
+          <>
+            <span className="task-l1">
+              <span className={`tag ${prov.colorClass}`}>{prov.name} · {task.label}</span>
+              <span className={statusClass}>{statusContent}</span>
+            </span>
+            <span className={`task-l2${isMutedTitle ? " muted" : ""}`}>
+              <span className="cut">{task.title}</span>
+              {fileChips}
+              {quickRetry}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className={`tag ${prov.colorClass}`}>{prov.name} · {task.label}</span>
+            <span className={`task-title${isMutedTitle ? " muted" : ""}`}>{task.title}</span>
+            {fileChips}
+            <span className={statusClass}>{statusContent}</span>
+            {quickRetry}
+          </>
+        )}
+        <span className="chev">{Icon.chevronDown(16)}</span>
+      </summary>
+      <div className="task-detail">
+        {(hasSteps || hasTools) && (
+          <div className={`task-cols${hasSteps && hasTools ? "" : " single"}`}>
+            {hasSteps && (
+              <div>
+                <h2>Steps</h2>
+                <ul className="task-steps">
+                  {steps.map((s, i) => (
+                    <li key={i} className={s.status === "in_progress" ? "cur" : undefined}>
+                      <span className={`st ${STEP_CLASS[s.status]}`}>{STEP_ICON[s.status]()}</span>
+                      <span className="act-title">{s.title}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {hasTools && (
+              <div>
+                <h2>Recent tools</h2>
+                <ul className="task-tools">
+                  {groupRuns(tools).map((t, i) => (
+                    <li key={i}>
+                      <b>{t.tool}</b>
+                      <span className="mono" title={t.detail}>{shortDetail(t.detail)}{t.count > 1 && ` ×${t.count}`}</span>
+                      <span className="num">{t.seconds >= 1 ? duration(t.seconds) : ""}</span>
+                    </li>
+                  ))}
+                  {currentTool && (
+                    <li className="cur">
+                      <b>{currentTool.tool}</b>
+                      <span className="mono" title={currentTool.detail}>{shortDetail(currentTool.detail)}</span>
+                      <Elapsed key={currentTool.started_at} since={currentTool.started_at} className="num" />
+                    </li>
+                  )}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+        {task.note && <div className={isErrorState ? "small err" : "small muted"}>{task.note}</div>}
+        {!task.note && state === "waiting_dep" && <div className="small muted">{waitingText}</div>}
+        {showDoneToolSummary && (
+          <div className="small muted num">
+            {task.tool_count} {task.tool_count === 1 ? "tool call" : "tool calls"}
+          </div>
+        )}
+        {state === "cancelled" && !hasSteps && !hasTools && !task.note && taskMessages.length === 0 && (
+          <div className="small muted">Cancelled.</div>
+        )}
+        <TaskTalk taskMessages={taskMessages} members={members} onOpenFile={onOpenFile}
+          onOpenPath={onOpenPath} onOpenCanvas={onOpenCanvas} />
+        {actionError && <div className="small err">{actionError}</div>}
+        {!isTerminal && (
+          <div className="task-acts">
+            {isErrorState && (
+              <button type="button" className="pri" disabled={busy} onClick={() => void run("retry")}>
+                Retry
+              </button>
+            )}
+            <button type="button" className="btn" disabled={busy} onClick={() => void run("done")}>
+              Mark done
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void run("cancel")}>
+              Cancel
+            </button>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
