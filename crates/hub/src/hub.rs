@@ -280,6 +280,9 @@ pub struct HandoffView {
     pub status: String,
 }
 
+/// A member row before its labels and provider state are filled in.
+type MemberRow = (MemberView, String, Option<i64>, Option<i64>, Option<String>);
+
 impl Hub {
     pub fn new(conn: Connection, base_url: impl Into<String>) -> Self {
         Self {
@@ -492,7 +495,10 @@ impl Hub {
             [room],
         )?;
         // Every other table with room or member rows cascades from the room.
-        tx.execute("DELETE FROM settings WHERE key = 'manual_title:' || ?1", [room])?;
+        tx.execute(
+            "DELETE FROM settings WHERE key = 'manual_title:' || ?1",
+            [room],
+        )?;
         tx.execute("DELETE FROM rooms WHERE id = ?1", [room])?;
         tx.commit()?;
         drop(conn);
@@ -710,7 +716,10 @@ impl Hub {
                 })
             })?
             .collect::<Result<_, _>>()?;
-        if let Some(found) = existing.into_iter().find(|l| text::same_name(trimmed, &l.name)) {
+        if let Some(found) = existing
+            .into_iter()
+            .find(|l| text::same_name(trimmed, &l.name))
+        {
             return Ok(found);
         }
         conn.execute(
@@ -742,7 +751,11 @@ impl Hub {
                  WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
             )?;
             let mut providers = Vec::with_capacity(3);
-            for (provider_name, app) in [("claude", "claude_code"), ("antigravity", "antigravity"), ("codex", "codex")] {
+            for (provider_name, app) in [
+                ("claude", "claude_code"),
+                ("antigravity", "antigravity"),
+                ("codex", "codex"),
+            ] {
                 let member: Option<(i64, Option<String>, Option<String>)> = conn
                     .query_row(
                         "SELECT id, model, effort FROM members
@@ -786,7 +799,9 @@ impl Hub {
             let mut ids = Vec::new();
             for name in names {
                 if let Some(id) = conn
-                    .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| r.get(0))
+                    .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| {
+                        r.get(0)
+                    })
                     .optional()?
                 {
                     ids.push(id);
@@ -825,7 +840,11 @@ impl Hub {
         })
     }
 
-    pub fn create_labels_room(&self, folder: &str, providers: &[NewRoomProvider]) -> Result<RoomInfo> {
+    pub fn create_labels_room(
+        &self,
+        folder: &str,
+        providers: &[NewRoomProvider],
+    ) -> Result<RoomInfo> {
         let folder = folder.trim();
         if folder.is_empty() {
             bail!("Choose a project folder");
@@ -844,7 +863,10 @@ impl Hub {
         let mut master_count = 0usize;
         for item in providers {
             let provider = crate::agents::Provider::parse(&item.provider)?;
-            if parsed.iter().any(|p: &ParsedProvider| p.provider == provider) {
+            if parsed
+                .iter()
+                .any(|p: &ParsedProvider| p.provider == provider)
+            {
                 bail!("Select each provider at most once per room");
             }
             if item.master {
@@ -901,12 +923,12 @@ impl Hub {
             let mut label_names: HashMap<i64, String> = HashMap::new();
             for item in &parsed {
                 for &lid in &item.label_ids {
-                    if !label_names.contains_key(&lid) {
+                    if let std::collections::hash_map::Entry::Vacant(e) = label_names.entry(lid) {
                         let name: String = tx
                             .query_row("SELECT name FROM labels WHERE id = ?1", [lid], |r| r.get(0))
                             .optional()?
                             .ok_or_else(|| anyhow!("Label #{lid} does not exist"))?;
-                        label_names.insert(lid, name);
+                        e.insert(name);
                     }
                 }
             }
@@ -964,11 +986,9 @@ impl Hub {
     pub fn set_master(&self, code: &str, member_id: i64) -> Result<()> {
         let conn = self.conn();
         let (rid, flow): (i64, String) = conn
-            .query_row(
-                "SELECT id, flow FROM rooms WHERE code = ?1",
-                [code],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row("SELECT id, flow FROM rooms WHERE code = ?1", [code], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .optional()?
             .ok_or_else(|| anyhow!("Room {code} does not exist"))?;
         if flow != "labels" {
@@ -1028,8 +1048,16 @@ impl Hub {
             let (norm_model, norm_effort) =
                 crate::agents::normalize_provider_opts(provider, req_model, req_effort)?;
             (
-                if model.is_some() { norm_model } else { cur_model },
-                if effort.is_some() { norm_effort } else { cur_effort },
+                if model.is_some() {
+                    norm_model
+                } else {
+                    cur_model
+                },
+                if effort.is_some() {
+                    norm_effort
+                } else {
+                    cur_effort
+                },
             )
         } else {
             (cur_model, cur_effort)
@@ -1051,7 +1079,10 @@ impl Hub {
         }
 
         let tx = conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM member_labels WHERE member_id = ?1", [member_id])?;
+        tx.execute(
+            "DELETE FROM member_labels WHERE member_id = ?1",
+            [member_id],
+        )?;
         for &lid in &unique_ids {
             tx.execute(
                 "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
@@ -1092,7 +1123,7 @@ impl Hub {
                  FROM members m JOIN rooms r ON r.id = m.room_id
                  LEFT JOIN roles ro ON ro.id = m.role_id WHERE r.code = ?1 AND m.status != 'removed' ORDER BY m.id",
             )?;
-            let raw: Vec<(MemberView, String, Option<i64>, Option<i64>, Option<String>)> = stmt
+            let raw: Vec<MemberRow> = stmt
                 .query_map([code], |r| {
                     Ok((
                         MemberView {
@@ -1204,11 +1235,9 @@ impl Hub {
     ) -> Result<(i64, String)> {
         let conn = self.conn();
         let (rid, flow): (i64, String) = conn
-            .query_row(
-                "SELECT id, flow FROM rooms WHERE code = ?1",
-                [code],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row("SELECT id, flow FROM rooms WHERE code = ?1", [code], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .optional()?
             .ok_or_else(|| anyhow!("Room {code} does not exist"))?;
         let app = app.trim();
@@ -1267,9 +1296,8 @@ impl Hub {
     /// Recognize an agent calling the Hub (update) `last_seen_at`).
     fn touch(&self, key: &str) -> Result<Member> {
         let conn = self.conn();
-        let m = find_member(&conn, key)?.ok_or_else(|| {
-            anyhow!("Invalid member_key or the member has left the room.")
-        })?;
+        let m = find_member(&conn, key)?
+            .ok_or_else(|| anyhow!("Invalid member_key or the member has left the room."))?;
         conn.execute(
             "UPDATE members SET last_seen_at = unixepoch() WHERE id = ?1",
             params![m.id],
@@ -1326,11 +1354,9 @@ impl Hub {
     pub fn set_writer(&self, code: &str, member_id: Option<i64>) -> Result<()> {
         let conn = self.conn();
         let (rid, flow): (i64, String) = conn
-            .query_row(
-                "SELECT id, flow FROM rooms WHERE code = ?1",
-                [code],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row("SELECT id, flow FROM rooms WHERE code = ?1", [code], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .optional()?
             .ok_or_else(|| anyhow!("Room {code} does not exist"))?;
         if flow == "labels" {
@@ -1789,7 +1815,6 @@ impl Hub {
             out
         })
     }
-
 }
 
 // ------------------------------------------------------------------ helpers
@@ -1945,7 +1970,9 @@ pub(crate) fn check_single_master(
     member_id: Option<i64>,
 ) -> Result<()> {
     let flow: Option<String> = conn
-        .query_row("SELECT flow FROM rooms WHERE id = ?1", [room_id], |r| r.get(0))
+        .query_row("SELECT flow FROM rooms WHERE id = ?1", [room_id], |r| {
+            r.get(0)
+        })
         .optional()?;
     if flow.as_deref() == Some("labels") {
         return Ok(());
@@ -2045,11 +2072,17 @@ pub(crate) fn post_inner(
                 && !members
                     .iter()
                     .any(|rm| !rm.observer && rm.role.is_some() && mentioned(&mentions, rm))));
-    let woken = deliver(conn, room_id, sender.map(|m| m.id), msg_id, |rm| match sender {
-        None if fallback_to_master => !has_master || rm.master,
-        None => mentioned(&mentions, rm),
-        Some(_) => mentioned(&mentions, rm) || reply_author == Some(rm.id),
-    })?;
+    let woken = deliver(
+        conn,
+        room_id,
+        sender.map(|m| m.id),
+        msg_id,
+        |rm| match sender {
+            None if fallback_to_master => !has_master || rm.master,
+            None => mentioned(&mentions, rm),
+            Some(_) => mentioned(&mentions, rm) || reply_author == Some(rm.id),
+        },
+    )?;
     conn.execute(
         "UPDATE rooms SET last_opened_at = unixepoch() WHERE id=?1 AND ?2",
         params![room_id, sender.is_none()],
@@ -2294,9 +2327,9 @@ impl Hub {
             task_id = None;
         } else if starts_with_keyword(body, "ASK") || starts_with_keyword(body, "BLOCKED") {
             let mentions = text::mentions(body);
-            let mentions_other_provider = members
-                .iter()
-                .any(|rm| rm.id != m.id && !rm.observer && rm.role.is_some() && mentioned(&mentions, rm));
+            let mentions_other_provider = members.iter().any(|rm| {
+                rm.id != m.id && !rm.observer && rm.role.is_some() && mentioned(&mentions, rm)
+            });
             if !mentions_other_provider {
                 task_id = None;
             }
@@ -2372,6 +2405,7 @@ fn write_routed_message(
     Ok((msg_id, woken))
 }
 
+#[allow(clippy::too_many_arguments)] // One parameter per `messages` column.
 pub(crate) fn insert_message(
     conn: &Connection,
     room_id: i64,
@@ -2815,7 +2849,16 @@ fn briefing(
                 r.writer_member_id IS ?2
          FROM rooms r LEFT JOIN members w ON w.id = r.writer_member_id WHERE r.id=?1",
         params![m.room_id, m.id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        },
     )?;
     let mut out = String::new();
 
@@ -3309,8 +3352,7 @@ impl Hub {
                 && (routing.task_id.is_some()
                     || routing.active_task.is_some()
                     || routing.inherited_task_id.is_some());
-            let wake_master =
-                !m.is_master && !is_task_turn && woken_by_agent(&tx, m.id, start)?;
+            let wake_master = !m.is_master && !is_task_turn && woken_by_agent(&tx, m.id, start)?;
             let muted = check_turn_limit(&tx, &m).is_err();
             let mentions = text::mentions(&body);
             let calls = |rm: &RoomMember| {
@@ -3453,7 +3495,11 @@ impl Hub {
         let new_master = remove_inner(&tx, &m)?;
         insert_event(&tx, m.room_id, &format!("{} has left the room.", m.label))?;
         if let Some(other_label) = new_master {
-            insert_event(&tx, m.room_id, &format!("{other_label} automatically became Master."))?;
+            insert_event(
+                &tx,
+                m.room_id,
+                &format!("{other_label} automatically became Master."),
+            )?;
         }
         let woken = if m.flow == "labels" {
             crate::tasks::on_member_removed(&tx, m.room_id, m.id)?
@@ -3546,7 +3592,10 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
             .collect::<Result<_>>()?;
         // Mark removed and drop the previous group's undelivered message, then select the new Master.
         for m in &members {
-            tx.execute("UPDATE members SET status = 'removed' WHERE id = ?1", [m.id])?;
+            tx.execute(
+                "UPDATE members SET status = 'removed' WHERE id = ?1",
+                [m.id],
+            )?;
             tx.execute(
                 "DELETE FROM inbox WHERE member_id = ?1 AND delivered_at IS NULL",
                 [m.id],
@@ -3691,7 +3740,10 @@ mod tests {
         // role pads, including regular writing; open new agents.
         for name in ["Master", "master"] {
             let err = h.assign_role(other_id, Some(name)).unwrap_err().to_string();
-            assert!(err.contains("only one Master") && err.contains("Claude Code 1"), "{err}");
+            assert!(
+                err.contains("only one Master") && err.contains("Claude Code 1"),
+                "{err}"
+            );
         }
         let launch =
             || h.launch_agent(&code, crate::agents::Provider::Claude, "Master", None, None);
@@ -3708,13 +3760,26 @@ mod tests {
 
         // The disconnected master is still the master of the room.
         h.conn()
-            .execute("UPDATE members SET status = 'offline' WHERE id = ?1", [first])
+            .execute(
+                "UPDATE members SET status = 'offline' WHERE id = ?1",
+                [first],
+            )
             .unwrap();
-        assert!(launch().is_err(), "A disconnected Master still holds the role");
+        assert!(
+            launch().is_err(),
+            "A disconnected Master still holds the role"
+        );
         // If the Master goes somewhere else, someone else gets it.
         h.assign_role(first, None).unwrap();
         h.assign_role(other_id, Some("Master")).unwrap();
-        assert_eq!(h.members(&code).unwrap().iter().filter(|m| m.master).count(), 1);
+        assert_eq!(
+            h.members(&code)
+                .unwrap()
+                .iter()
+                .filter(|m| m.master)
+                .count(),
+            1
+        );
         assert!(h.create_role("MASTER", "x").is_err());
     }
 
@@ -3759,7 +3824,8 @@ mod tests {
         let turn = h.turn_start(m).unwrap();
         h.read(&mk).unwrap();
         drain(&h, &[&ck, &rk]);
-        h.post_turn_reply(m, &turn, "Coder added three tests.").unwrap();
+        h.post_turn_reply(m, &turn, "Coder added three tests.")
+            .unwrap();
         assert_eq!(woken(&h, &ids), [false, false, false]);
 
         // The transfer of the approved work is also considered not to be a user call.
@@ -3799,11 +3865,18 @@ mod tests {
         // Empty, or matched the original hub_post in turn.
         assert!(h.post_turn_reply(c, &turn, " \n ").unwrap().is_none());
         let previous_id = h.messages(&code, 0).unwrap().last().unwrap().id;
-        assert_eq!(h.post_turn_reply(c, &turn, "DONE implemented\n").unwrap(), Some(previous_id));
+        assert_eq!(
+            h.post_turn_reply(c, &turn, "DONE implemented\n").unwrap(),
+            Some(previous_id)
+        );
         assert_eq!(h.messages(&code, 0).unwrap().len(), before);
         // messages from the first turn is still up.
         let later = h.turn_start(c).unwrap();
-        assert!(h.post_turn_reply(c, &later, "DONE implemented").unwrap().is_some());
+        assert!(
+            h.post_turn_reply(c, &later, "DONE implemented")
+                .unwrap()
+                .is_some()
+        );
 
         // Longer than hub_post's limits remain posted; too bare is cut.
         let long = "x".repeat(MAX_MESSAGE_TOKENS * 3 + 30);
@@ -3823,7 +3896,10 @@ mod tests {
             .execute("UPDATE rooms SET turn_limit_per_hour = 1", [])
             .unwrap();
         drain(&h, &[&mk, &ck]);
-        let id = h.post_turn_reply(c, &turn, "@Master done").unwrap().unwrap();
+        let id = h
+            .post_turn_reply(c, &turn, "@Master done")
+            .unwrap()
+            .unwrap();
         assert_eq!(h.messages(&code, id - 1).unwrap()[0].body, "@Master done");
         assert_eq!(woken(&h, &[m]), [false]);
         let note = last_body(&h, &code);
@@ -3885,7 +3961,11 @@ mod tests {
             .unwrap();
         let members = h.members(&room.code).unwrap();
         let claude = members.iter().find(|m| m.label == "Claude").unwrap().id;
-        let agy = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        let agy = members
+            .iter()
+            .find(|m| m.label == "Antigravity")
+            .unwrap()
+            .id;
         let (ck, ak) = (member_key_of(&h, claude), member_key_of(&h, agy));
         drain(&h, &[&ck, &ak]);
         let turn = h.turn_start(claude).unwrap();
@@ -3897,15 +3977,25 @@ mod tests {
         let inbox = count(&h, "SELECT count(*) FROM inbox");
 
         fail_inbox(&h);
-        assert!(h.post_agent(&ck, "@Antigravity design the login screen", None).is_err());
+        assert!(
+            h.post_agent(&ck, "@Antigravity design the login screen", None)
+                .is_err()
+        );
         assert_eq!(count(&h, "SELECT count(*) FROM messages"), msgs);
         assert_eq!(count(&h, "SELECT count(*) FROM inbox"), inbox);
-        assert_eq!(count(&h, "SELECT count(*) FROM plans WHERE message_id IS NULL"), 1);
+        assert_eq!(
+            count(&h, "SELECT count(*) FROM plans WHERE message_id IS NULL"),
+            1
+        );
         assert_eq!(woken(&h, &[claude, agy]), [false, false]);
 
         h.conn().execute_batch("DROP TRIGGER fail_inbox").unwrap();
-        h.post_agent(&ck, "@Antigravity design the login screen", None).unwrap();
-        assert_eq!(count(&h, "SELECT count(*) FROM plans WHERE message_id IS NULL"), 0);
+        h.post_agent(&ck, "@Antigravity design the login screen", None)
+            .unwrap();
+        assert_eq!(
+            count(&h, "SELECT count(*) FROM plans WHERE message_id IS NULL"),
+            0
+        );
         assert_eq!(woken(&h, &[claude, agy]), [false, true]);
 
         // Back room: the last answer goes along the line.
@@ -3946,7 +4036,10 @@ mod tests {
         assert_eq!(count(&h, "SELECT count(*) FROM messages"), msgs);
 
         h.conn().execute_batch("DROP TRIGGER fail_event").unwrap();
-        let id = h.post_turn_reply(c, &turn, "@Master done").unwrap().unwrap();
+        let id = h
+            .post_turn_reply(c, &turn, "@Master done")
+            .unwrap()
+            .unwrap();
         let wake: i64 = h
             .conn()
             .query_row(
@@ -3998,7 +4091,11 @@ mod tests {
             .unwrap();
         let members = h.members(&room.code).unwrap();
         let claude = members.iter().find(|m| m.label == "Claude").unwrap().id;
-        let agy = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        let agy = members
+            .iter()
+            .find(|m| m.label == "Antigravity")
+            .unwrap()
+            .id;
         let (ck, ak) = (member_key_of(&h, claude), member_key_of(&h, agy));
         h.post_agent(&ak, "This screen needs another button", None)
             .unwrap();
@@ -4068,7 +4165,11 @@ mod tests {
             .execute_batch("UPDATE rooms SET last_opened_at = id * 100, created_at = id * 100")
             .unwrap();
         let order = || -> Vec<(String, bool)> {
-            h.list_rooms().unwrap().into_iter().map(|r| (r.name, r.pinned)).collect()
+            h.list_rooms()
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.name, r.pinned))
+                .collect()
         };
         let names = || -> String { order().into_iter().map(|r| r.0).collect() };
         assert_eq!(names(), "cba");
@@ -4239,7 +4340,11 @@ mod tests {
         h.post_user(&room.code, "Thanh toán bằng thẻ").unwrap();
         let found = h.search(&c, "thanh toan", 5).unwrap();
         assert!(found.contains("thẻ"), "{found}");
-        assert!(h.search(&c, "postgres", 5).unwrap().contains("No matches found"));
+        assert!(
+            h.search(&c, "postgres", 5)
+                .unwrap()
+                .contains("No matches found")
+        );
     }
 
     #[test]
@@ -4247,15 +4352,28 @@ mod tests {
         let h = hub();
         let room = h.create_room("R", "", Some("/tmp/shop"), "review").unwrap();
         let lid = h
-            .launch_agent(&room.code, crate::agents::Provider::Claude, "Coder", None, None)
+            .launch_agent(
+                &room.code,
+                crate::agents::Provider::Claude,
+                "Coder",
+                None,
+                None,
+            )
             .unwrap();
         let session: Option<String> = h
             .conn()
-            .query_row("SELECT cli_session_id FROM members WHERE id = ?1", [lid], |r| r.get(0))
+            .query_row(
+                "SELECT cli_session_id FROM members WHERE id = ?1",
+                [lid],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(session.is_some());
         h.conn()
-            .execute("UPDATE members SET wake_error = 'limit reached', wake_error_at = 1 WHERE id = ?1", [lid])
+            .execute(
+                "UPDATE members SET wake_error = 'limit reached', wake_error_at = 1 WHERE id = ?1",
+                [lid],
+            )
             .unwrap();
         let run = tokio_util::sync::CancellationToken::new();
         h.agent_runs.lock().unwrap().insert(lid, run.clone());
@@ -4265,16 +4383,22 @@ mod tests {
         assert!(run.is_cancelled());
         let (after, err): (Option<String>, Option<String>) = h
             .conn()
-            .query_row("SELECT cli_session_id, wake_error FROM members WHERE id = ?1", [lid], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT cli_session_id, wake_error FROM members WHERE id = ?1",
+                [lid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(after, session);
         assert!(err.is_none());
         assert!(h.wake_now.lock().unwrap().contains(&lid));
         let events: String = h
             .conn()
-            .query_row("SELECT group_concat(body, '|') FROM messages WHERE room_id = ?1", [room.id], |r| r.get(0))
+            .query_row(
+                "SELECT group_concat(body, '|') FROM messages WHERE room_id = ?1",
+                [room.id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(events.contains("resumed the previous session"), "{events}");
 
@@ -4290,20 +4414,36 @@ mod tests {
         // The agent is not in session: still reopens, this turn
         // opens another session, and is awakened with no messages.
         let aid = h
-            .launch_agent(&room.code, crate::agents::Provider::Antigravity, "Reviewer", None, None)
+            .launch_agent(
+                &room.code,
+                crate::agents::Provider::Antigravity,
+                "Reviewer",
+                None,
+                None,
+            )
             .unwrap();
         h.conn()
-            .execute("UPDATE members SET cli_session_id = NULL WHERE id = ?1", [aid])
+            .execute(
+                "UPDATE members SET cli_session_id = NULL WHERE id = ?1",
+                [aid],
+            )
             .unwrap();
         h.conn()
-            .execute("UPDATE inbox SET delivered_at = unixepoch() WHERE member_id = ?1", [aid])
+            .execute(
+                "UPDATE inbox SET delivered_at = unixepoch() WHERE member_id = ?1",
+                [aid],
+            )
             .unwrap();
         assert!(!h.has_wake(aid).unwrap());
         h.resume_agent(aid).unwrap();
         assert!(h.has_wake(aid).unwrap());
         let last: String = h
             .conn()
-            .query_row("SELECT body FROM messages WHERE room_id = ?1 ORDER BY id DESC LIMIT 1", [room.id], |r| r.get(0))
+            .query_row(
+                "SELECT body FROM messages WHERE room_id = ?1 ORDER BY id DESC LIMIT 1",
+                [room.id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(last.contains("no previous session"), "{last}");
     }
@@ -4536,17 +4676,27 @@ mod tests {
         assert_eq!(room.flow, "labels");
         let members = h.members(&room.code).unwrap();
         let claude_id = members.iter().find(|m| m.label == "Claude").unwrap().id;
-        let agy_id = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        let agy_id = members
+            .iter()
+            .find(|m| m.label == "Antigravity")
+            .unwrap()
+            .id;
         let ck = member_key_of(&h, claude_id);
         let ak = member_key_of(&h, agy_id);
 
         // Pack up the background with label information, code editing and Master tasks.
         let c_brief = h.read(&ck).unwrap();
-        assert!(c_brief.contains("Claude (Master), labels: Planning, Code"), "{c_brief}");
+        assert!(
+            c_brief.contains("Claude (Master), labels: Planning, Code"),
+            "{c_brief}"
+        );
         assert!(c_brief.contains("Code write access: enabled"), "{c_brief}");
         assert!(c_brief.contains("## Master responsibilities"), "{c_brief}");
         let a_brief = h.read(&ak).unwrap();
-        assert!(a_brief.contains("Antigravity (Member), labels: Design, Design review"), "{a_brief}");
+        assert!(
+            a_brief.contains("Antigravity (Member), labels: Design, Design review"),
+            "{a_brief}"
+        );
         assert!(a_brief.contains("Code write access: disabled"), "{a_brief}");
         assert!(!a_brief.contains("## Master responsibilities"), "{a_brief}");
 
@@ -4576,12 +4726,14 @@ mod tests {
 
         // The agent sending the message with hub_post and post_turn_reply operating normally even though role_id = NULL.
         drain(&h, &[&ck, &ak]);
-        h.post_agent(&ck, "@Antigravity please design it", None).unwrap();
+        h.post_agent(&ck, "@Antigravity please design it", None)
+            .unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [false, true]);
         let turn = h.turn_start(agy_id).unwrap();
         h.read(&ak).unwrap();
         drain(&h, &[&ck, &ak]);
-        h.post_turn_reply(agy_id, &turn, "DONE .strix/canvas/home/Main.html").unwrap();
+        h.post_turn_reply(agy_id, &turn, "DONE .strix/canvas/home/Main.html")
+            .unwrap();
         assert_eq!(woken(&h, &[claude_id, agy_id]), [true, false]);
     }
 
@@ -4653,7 +4805,11 @@ mod tests {
             .unwrap();
         let members = h.members(&room.code).unwrap();
         let claude_id = members.iter().find(|m| m.label == "Claude").unwrap().id;
-        let agy_id = members.iter().find(|m| m.label == "Antigravity").unwrap().id;
+        let agy_id = members
+            .iter()
+            .find(|m| m.label == "Antigravity")
+            .unwrap()
+            .id;
         let ck = member_key_of(&h, claude_id);
         let ak = member_key_of(&h, agy_id);
         drain(&h, &[&ck, &ak]);
@@ -4692,7 +4848,11 @@ mod tests {
         h.remove_member(claude_id).unwrap();
         let master_col: Option<i64> = h
             .conn()
-            .query_row("SELECT master_member_id FROM rooms WHERE id = ?1", [room.id], |r| r.get(0))
+            .query_row(
+                "SELECT master_member_id FROM rooms WHERE id = ?1",
+                [room.id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(master_col, None);
     }
@@ -4814,10 +4974,17 @@ mod tests {
         assert!(h.members(&room.code).unwrap()[0].master);
 
         // The user's first messages change the name to "New room"; the following messages is not overrated.
-        h.post_user(&room.code, "  build a new login screen.  ").unwrap();
-        assert_eq!(h.room_info(&room.code).unwrap().name, "Build a new login screen");
+        h.post_user(&room.code, "  build a new login screen.  ")
+            .unwrap();
+        assert_eq!(
+            h.room_info(&room.code).unwrap().name,
+            "Build a new login screen"
+        );
         h.post_user(&room.code, "Second message").unwrap();
-        assert_eq!(h.room_info(&room.code).unwrap().name, "Build a new login screen");
+        assert_eq!(
+            h.room_info(&room.code).unwrap().name,
+            "Build a new login screen"
+        );
         h.rename_room(&room.code, "New room").unwrap();
         h.post_user(&room.code, "Keep the chosen title").unwrap();
         assert_eq!(h.room_info(&room.code).unwrap().name, "New room");
@@ -4875,13 +5042,20 @@ mod tests {
         // check_single_master missed the labeling room.
         let coder_role_id: i64 = h
             .conn()
-            .query_row("SELECT id FROM roles WHERE name = 'Master'", [], |r| r.get(0))
+            .query_row("SELECT id FROM roles WHERE name = 'Master'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert!(check_single_master(&h.conn(), room.id, coder_role_id, None).is_ok());
 
         // Add the tag Code -> MemberView.writer to pop.
-        h.update_member_labels(claude.id, &[label_id(&h, "Planning"), label_id(&h, "Code")], None, None)
-            .unwrap();
+        h.update_member_labels(
+            claude.id,
+            &[label_id(&h, "Planning"), label_id(&h, "Code")],
+            None,
+            None,
+        )
+        .unwrap();
         assert!(h.members(&room.code).unwrap()[0].writer);
     }
 
@@ -4922,7 +5096,10 @@ mod tests {
 
         // The new version has enough budget to get all the old stuff.
         h.conn()
-            .execute("UPDATE members SET read_upto_msg_id = NULL WHERE session_key = ?1", [&ck])
+            .execute(
+                "UPDATE members SET read_upto_msg_id = NULL WHERE session_key = ?1",
+                [&ck],
+            )
             .unwrap();
         assert!(sent.is_subset(&line_ids(&h.read(&ck).unwrap())));
     }

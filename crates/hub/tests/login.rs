@@ -285,7 +285,10 @@ fn status_script(dir: &tempfile::TempDir, before: &str, after: &str, refresh: bo
     let url = "https://claude.ai/oauth/authorize?client_id=abc&response_type=code&state=st";
     let mark = dir.path().join("logged-in");
     let (early, late) = if refresh {
-        (format!("touch '{}'", mark.display()), "sleep 30".to_string())
+        (
+            format!("touch '{}'", mark.display()),
+            "sleep 30".to_string(),
+        )
     } else {
         (
             String::new(),
@@ -313,7 +316,11 @@ fn status_opts() -> LoginOptions {
     }
 }
 
-fn start_status(before: &str, after: &str, refresh: bool) -> (tempfile::TempDir, LoginSession, Receiver<LoginEvent>) {
+fn start_status(
+    before: &str,
+    after: &str,
+    refresh: bool,
+) -> (tempfile::TempDir, LoginSession, Receiver<LoginEvent>) {
     let dir = tempfile::tempdir().unwrap();
     let prog = status_script(&dir, before, after, refresh);
     let (tx, rx) = mpsc::channel();
@@ -482,8 +489,10 @@ exit 0"#
         "Missing Url: {evs:?}"
     );
     assert!(
-        evs.iter()
-            .all(|e| !matches!(e, LoginEvent::NeedsCode { .. } | LoginEvent::NeedsInput { .. })),
+        evs.iter().all(|e| !matches!(
+            e,
+            LoginEvent::NeedsCode { .. } | LoginEvent::NeedsInput { .. }
+        )),
         "Codex must not emit NeedsCode or NeedsInput: {evs:?}"
     );
     assert_eq!(done_of(&evs), (true, None));
@@ -513,7 +522,10 @@ exit 0"#
     let (_d, session, rx) = start(Provider::Antigravity, &body, opts());
 
     let wait_needs_code = |what: &str| loop {
-        match rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| panic!("{what}")) {
+        match rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("{what}"))
+        {
             LoginEvent::NeedsCode { optional, .. } => {
                 assert!(!optional);
                 break;

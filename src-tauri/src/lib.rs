@@ -222,10 +222,7 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
     std::fs::create_dir_all(&data_dir)?;
     let token = strix::auth::load_or_create_token(&data_dir)?;
     let port = strix::port();
-    let _ = HUB.set(HubConn {
-        port,
-        token,
-    });
+    let _ = HUB.set(HubConn { port, token });
     std::thread::Builder::new()
         .name("strix-hub".into())
         .spawn(move || {

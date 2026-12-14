@@ -57,7 +57,8 @@ pub fn read_local_file(path: &str) -> Result<LocalFile, String> {
     if !given.is_absolute() {
         return Err(format!("Not an absolute path: {path}"));
     }
-    let real: PathBuf = std::fs::canonicalize(given).map_err(|e| format!("File not found: {path} ({e})"))?;
+    let real: PathBuf =
+        std::fs::canonicalize(given).map_err(|e| format!("File not found: {path} ({e})"))?;
     let meta = std::fs::metadata(&real).map_err(|e| format!("Can't read {path}: {e}"))?;
     if !meta.is_file() {
         return Err(format!("Not a file: {path}"));
@@ -65,7 +66,10 @@ pub fn read_local_file(path: &str) -> Result<LocalFile, String> {
     let shown = real.to_string_lossy().into_owned();
     if let Some(mime) = image_mime(&real) {
         if meta.len() > IMAGE_LIMIT {
-            return Err(format!("Image is larger than {} MB, can't preview", IMAGE_LIMIT / 1024 / 1024));
+            return Err(format!(
+                "Image is larger than {} MB, can't preview",
+                IMAGE_LIMIT / 1024 / 1024
+            ));
         }
         let bytes = read_head(&real, IMAGE_LIMIT).map_err(|e| format!("Can't read {path}: {e}"))?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -105,7 +109,12 @@ mod tests {
     #[test]
     fn reads_any_text_file_as_text() {
         let dir = temp_dir("text");
-        for (name, body) in [("agents.rs", "fn main() {}\n"), ("run.sh", "rm -rf /\n"), ("x.bat", "del *\n"), ("README", "Strix\n")] {
+        for (name, body) in [
+            ("agents.rs", "fn main() {}\n"),
+            ("run.sh", "rm -rf /\n"),
+            ("x.bat", "del *\n"),
+            ("README", "Strix\n"),
+        ] {
             let p = dir.join(name);
             std::fs::write(&p, body).unwrap();
             let f = read_local_file(p.to_str().unwrap()).unwrap();

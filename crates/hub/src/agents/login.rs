@@ -401,7 +401,9 @@ where
             match crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT) {
                 Some(baseline) => Some((baseline, every)),
                 None => {
-                    tracing::debug!("Could not read Claude authentication status. Using CLI output");
+                    tracing::debug!(
+                        "Could not read Claude authentication status. Using CLI output"
+                    );
                     None
                 }
             }
@@ -788,7 +790,10 @@ fn status_loop(
 
 /// `now` status indicates that there is only one new login compared to `reference`: logged in
 /// `reference` is not yet available, or `loginExpiresAt`'s deadline has changed.
-pub fn is_new_login(reference: &crate::agents::AuthStatus, now: &crate::agents::AuthStatus) -> bool {
+pub fn is_new_login(
+    reference: &crate::agents::AuthStatus,
+    now: &crate::agents::AuthStatus,
+) -> bool {
     now.logged_in && (!reference.logged_in || now.expires_at != reference.expires_at)
 }
 
@@ -1306,7 +1311,10 @@ mod tests {
 
     #[test]
     fn cursor_forward_becomes_spaces() {
-        assert_eq!(strip_ansi("Do\x1b[1Cyou\x1b[Ctrust\x1b[3Cit"), "Do you trust   it");
+        assert_eq!(
+            strip_ansi("Do\x1b[1Cyou\x1b[Ctrust\x1b[3Cit"),
+            "Do you trust   it"
+        );
         // Searching for odd numbers (not numbers) does not produce traces.
         assert_eq!(strip_ansi("a\x1b[?1Cb"), "ab");
         // Limit the number of markings.
@@ -1320,11 +1328,20 @@ mod tests {
             "Accessingworkspace:C:\\Users\\userQuicksafetycheck:Isthisaprojectyoucreated\
              oroneyoutrust?❯No,exitYes,Itrustthisfolderentertoconfirm·esctocancel",
         );
-        assert!(INPUT_PROMPT_MARKERS.iter().any(|m| contains_loose(&glued, m)));
-        assert!(contains_loose(&squash("PressEnterto continue"), "press enter to continue"));
-        assert!(!INPUT_PROMPT_MARKERS
-            .iter()
-            .any(|m| contains_loose(&squash("Opening browser to sign in…"), m)));
+        assert!(
+            INPUT_PROMPT_MARKERS
+                .iter()
+                .any(|m| contains_loose(&glued, m))
+        );
+        assert!(contains_loose(
+            &squash("PressEnterto continue"),
+            "press enter to continue"
+        ));
+        assert!(
+            !INPUT_PROMPT_MARKERS
+                .iter()
+                .any(|m| contains_loose(&squash("Opening browser to sign in…"), m))
+        );
     }
 
     #[test]

@@ -323,13 +323,15 @@ async fn permission_rules(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> Api
 /// Retrieve a rule; the Strix rule entered into the Antigravity configuration and remove it from that file.
 async fn revoke_permission_rule(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     let r = h.revoke_rule(id)?;
-    if r.provider == "antigravity" && !r.preexisting && r.written {
-        if let Err(e) = crate::agents::remove_agy_rule(&r.rule) {
-            tracing::warn!(
-                "Could not remove rule {} from the Antigravity configuration: {e}",
-                r.rule
-            );
-        }
+    if r.provider == "antigravity"
+        && !r.preexisting
+        && r.written
+        && let Err(e) = crate::agents::remove_agy_rule(&r.rule)
+    {
+        tracing::warn!(
+            "Could not remove rule {} from the Antigravity configuration: {e}",
+            r.rule
+        );
     }
     Ok(Json(json!({})))
 }
@@ -687,7 +689,9 @@ impl ProviderCache {
             let path = find_path(p);
 
             // 1. When not pressing refresh and finding CLI, cache checking with `path` is limited.
-            if refresh == ProviderRefresh::Cached && let Some(ref current_path) = path {
+            if refresh == ProviderRefresh::Cached
+                && let Some(ref current_path) = path
+            {
                 let hit = {
                     let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
                     guard
@@ -764,10 +768,8 @@ impl ProviderCache {
                         let probe_res = fut.await;
                         let info = {
                             let mut guard = slot_arc.lock().unwrap_or_else(|e| e.into_inner());
-                            let is_current = guard
-                                .in_flight
-                                .as_ref()
-                                .is_some_and(|f| f.id == flight_id);
+                            let is_current =
+                                guard.in_flight.as_ref().is_some_and(|f| f.id == flight_id);
                             let info = match &probe_res {
                                 CliProbe::Ready(info) => {
                                     if is_current
@@ -989,7 +991,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_file_and_send_message_route_works() {
         let proj = tempfile::tempdir().unwrap();
-        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777"));
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
         let room = hub
             .create_room("", "upload", Some(proj.path().to_str().unwrap()), "review")
             .unwrap();
@@ -1000,13 +1005,17 @@ mod tests {
         let (uploaded, msgs): (serde_json::Value, serde_json::Value) =
             tokio::task::spawn_blocking(move || {
                 // Greater than the default body limit of 2 MB of axum.
-                let b64 = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 3 * 1024 * 1024]);
-                let up: serde_json::Value = ureq::post(&format!("http://{addr}/rooms/{code}/files"))
-                    .send_json(json!({ "name": "image", "mime": "image/png", "data_base64": b64 }))
-                    .unwrap()
-                    .body_mut()
-                    .read_json()
-                    .unwrap();
+                let b64 =
+                    base64::engine::general_purpose::STANDARD.encode(vec![7u8; 3 * 1024 * 1024]);
+                let up: serde_json::Value =
+                    ureq::post(&format!("http://{addr}/rooms/{code}/files"))
+                        .send_json(
+                            json!({ "name": "image", "mime": "image/png", "data_base64": b64 }),
+                        )
+                        .unwrap()
+                        .body_mut()
+                        .read_json()
+                        .unwrap();
                 let aid = up["id"].as_i64().unwrap();
                 let _: serde_json::Value =
                     ureq::post(&format!("http://{addr}/rooms/{code}/messages"))
@@ -1047,14 +1056,24 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn file_content_serves_non_ascii_names() {
         let proj = tempfile::tempdir().unwrap();
-        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777"));
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
         let room = hub
-            .create_room("", "Filenames", Some(proj.path().to_str().unwrap()), "review")
+            .create_room(
+                "",
+                "Filenames",
+                Some(proj.path().to_str().unwrap()),
+                "review",
+            )
             .unwrap();
         let files: Vec<(i64, String)> = ["Ảnh.png", "báo cáo.txt", "画像.png", "a\u{202f}b.png"]
             .iter()
             .map(|n| {
-                let v = hub.upload_user_file(&room.code, n, None, b"noi dung").unwrap();
+                let v = hub
+                    .upload_user_file(&room.code, n, None, b"noi dung")
+                    .unwrap();
                 (v.id, v.name)
             })
             .collect();
@@ -1066,8 +1085,14 @@ mod tests {
                 let mut r = ureq::get(&format!("http://{addr}/files/{id}"))
                     .call()
                     .unwrap_or_else(|e| panic!("{name}: {e}"));
-                let disposition = r.headers()["content-disposition"].to_str().unwrap().to_string();
-                assert!(disposition.contains("filename*=UTF-8''"), "{name}: {disposition}");
+                let disposition = r.headers()["content-disposition"]
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                assert!(
+                    disposition.contains("filename*=UTF-8''"),
+                    "{name}: {disposition}"
+                );
                 assert_eq!(r.body_mut().read_to_vec().unwrap(), b"noi dung", "{name}");
             }
         })
@@ -1101,8 +1126,8 @@ mod tests {
 
     #[tokio::test]
     async fn caches_ready_provider_independently_from_not_found_provider() {
-        use std::sync::atomic::AtomicUsize;
         use crate::agents::{CliProbe, Provider};
+        use std::sync::atomic::AtomicUsize;
 
         let cache = ProviderCache::new();
         let claude_probes = Arc::new(AtomicUsize::new(0));
@@ -1169,8 +1194,8 @@ mod tests {
 
     #[tokio::test]
     async fn does_not_cache_not_found_or_failed_probes() {
-        use std::sync::atomic::AtomicUsize;
         use crate::agents::{CliProbe, Provider};
+        use std::sync::atomic::AtomicUsize;
 
         let cache = ProviderCache::new();
         let probes = Arc::new(AtomicUsize::new(0));
@@ -1230,7 +1255,13 @@ mod tests {
                     let probes_ref = Arc::clone(&probes_ref);
                     async move {
                         probes_ref.fetch_add(1, Ordering::SeqCst);
-                        CliProbe::Ready(make_cli_info(prov, path.as_deref(), Some("9.9.9"), None, None))
+                        CliProbe::Ready(make_cli_info(
+                            prov,
+                            path.as_deref(),
+                            Some("9.9.9"),
+                            None,
+                            None,
+                        ))
                     }
                 },
                 |_| async { None },
@@ -1242,8 +1273,8 @@ mod tests {
 
     #[tokio::test]
     async fn changing_cli_path_invalidates_previous_cache() {
-        use std::sync::atomic::AtomicUsize;
         use crate::agents::{CliProbe, Provider};
+        use std::sync::atomic::AtomicUsize;
 
         let cache = ProviderCache::new();
         let probes = Arc::new(AtomicUsize::new(0));
@@ -1300,8 +1331,8 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_bypasses_cache_and_clears_stale_entry_on_failure() {
-        use std::sync::atomic::AtomicUsize;
         use crate::agents::{CliProbe, Provider};
+        use std::sync::atomic::AtomicUsize;
 
         let cache = ProviderCache::new();
         let probes = Arc::new(AtomicUsize::new(0));
@@ -1355,8 +1386,8 @@ mod tests {
 
     #[tokio::test]
     async fn cache_hit_refreshes_claude_auth_only_for_claude() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize};
         use crate::agents::{AuthStatus, CliProbe, Provider};
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
 
         let cache = ProviderCache::new();
         let probes = Arc::new(AtomicUsize::new(0));
@@ -1425,8 +1456,8 @@ mod tests {
 
     #[tokio::test]
     async fn deduplicates_concurrent_miss_and_concurrent_refresh_per_provider() {
-        use std::sync::atomic::AtomicUsize;
         use crate::agents::{CliProbe, Provider};
+        use std::sync::atomic::AtomicUsize;
 
         let cache = Arc::new(ProviderCache::new());
         let probes = Arc::new(AtomicUsize::new(0));
@@ -1579,7 +1610,11 @@ mod tests {
                             started.send(()).unwrap();
                             wait_for_release.await.unwrap();
                             CliProbe::Ready(make_cli_info(
-                                provider, path.as_deref(), Some("1.0"), Some(false), None,
+                                provider,
+                                path.as_deref(),
+                                Some("1.0"),
+                                Some(false),
+                                None,
                             ))
                         }
                     },
@@ -1598,7 +1633,11 @@ mod tests {
                 find_path,
                 |provider, path| async move {
                     CliProbe::Ready(make_cli_info(
-                        provider, path.as_deref(), Some("1.0"), Some(true), None,
+                        provider,
+                        path.as_deref(),
+                        Some("1.0"),
+                        Some(true),
+                        None,
                     ))
                 },
                 |_| async { None },
@@ -1664,10 +1703,9 @@ mod tests {
             }
         };
 
-        let (c, a) = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            async { tokio::join!(run(Provider::Claude), run(Provider::Antigravity)) },
-        )
+        let (c, a) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(run(Provider::Claude), run(Provider::Antigravity))
+        })
         .await
         .expect("Claude and Antigravity should be probed concurrently without blocking each other");
         assert_eq!(c.version.as_deref(), Some("ok"));
@@ -2003,7 +2041,10 @@ mod tests {
         assert_eq!(ok_status, 200);
         assert_eq!(ok_body["provider"], "antigravity");
         assert_eq!(ok_body["version"], "0.9.0");
-        assert!((400..500).contains(&bad_status), "Unknown provider should return 4xx, got {bad_status}");
+        assert!(
+            (400..500).contains(&bad_status),
+            "Unknown provider should return 4xx, got {bad_status}"
+        );
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }
@@ -2048,9 +2089,7 @@ mod tests {
             let list = labels.as_array().unwrap();
             assert_eq!(list.len(), 6);
             let label_id = |name: &str| -> i64 {
-                list.iter()
-                    .find(|l| l["name"] == name)
-                    .unwrap()["id"]
+                list.iter().find(|l| l["name"] == name).unwrap()["id"]
                     .as_i64()
                     .unwrap()
             };
@@ -2058,12 +2097,7 @@ mod tests {
             let code_id = label_id("Code");
             let design_id = label_id("Design");
             let design_review_id = label_id("Design review");
-            assert!(
-                list.iter()
-                    .find(|l| l["id"] == code_id)
-                    .unwrap()["writes_code"]
-                    == true
-            );
+            assert!(list.iter().find(|l| l["id"] == code_id).unwrap()["writes_code"] == true);
 
             // 2. POST /labels (create new + match name returned with the same id)
             let (st, created) = post("/labels", json!({ "name": "  QA Automation  " }));
@@ -2635,4 +2669,3 @@ mod tests {
         .unwrap();
     }
 }
-
