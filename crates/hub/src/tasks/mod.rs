@@ -101,6 +101,7 @@ pub(crate) struct TaskTurnInput<'a> {
     pub has_pending_permission: bool,
     /// In turn, the agent called `hub_task_update` for this very thing.
     pub mcp_updated_this_task: bool,
+    pub woken_by_user: bool,
     pub manual_edit_denied: bool,
     /// The final answer of the turn.
     pub reply: Option<&'a str>,
@@ -115,8 +116,8 @@ pub(crate) enum TaskTurnDecision {
     Fail { note: String },
     /// The waiting permission request: hold `running`, the user will run again.
     KeepRunningPendingPermission,
-    /// The agent has self-reported through `hub_task_update`.
-    KeepMcpUpdate,
+    /// An explicit update stands, and a chat reply alone cannot change the task.
+    KeepTaskState,
     /// The answer starts with `ASK`: the `running` and wait for the other (see `ask_waiting_on`).
     Ask { note: Option<String> },
     /// The answer starts with `BLOCKED`: the `blocked`.
@@ -125,8 +126,7 @@ pub(crate) enum TaskTurnDecision {
     Done { note: Option<String> },
 }
 
-/// The decision to move the task state in a sequence.
-/// `hub_task_update` in turn, then to the answer (`ASK`, `BLOCKED`, empty, finished).
+/// Only turns without a user chat wake may infer an outcome from the reply.
 pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
     if input.stopped {
         return TaskTurnDecision::Requeue;
@@ -139,8 +139,8 @@ pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
     if input.has_pending_permission {
         return TaskTurnDecision::KeepRunningPendingPermission;
     }
-    if input.mcp_updated_this_task {
-        return TaskTurnDecision::KeepMcpUpdate;
+    if input.mcp_updated_this_task || input.woken_by_user {
+        return TaskTurnDecision::KeepTaskState;
     }
     match decide_task_reply(input.reply) {
         TaskTurnDecision::Done { .. } if input.manual_edit_denied => TaskTurnDecision::Blocked {
@@ -1130,7 +1130,19 @@ impl Hub {
         member_id: i64,
         turn: &TurnStart,
     ) -> Result<()> {
+        let mut active = turn.clone();
         if let Some(task_id) = turn.exec_task_id {
+            // A resumed writer needs the wait cleared during execution. Restore it for chat alone.
+            if turn.woken_by_user {
+                active.prior_waiting_on = conn
+                    .query_row(
+                        "SELECT waiting_on FROM tasks WHERE id = ?1 AND member_id = ?2",
+                        params![task_id, member_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+            }
             conn.execute(
                 "UPDATE tasks SET status = 'running', waiting_on = NULL
                  WHERE id = ?1 AND member_id = ?2 AND status IN ('queued','running','failed')",
@@ -1140,7 +1152,7 @@ impl Hub {
         self.active_turns
             .lock()
             .expect("active_turns")
-            .insert(member_id, turn.clone());
+            .insert(member_id, active);
         self.task_updated_in_turn
             .lock()
             .expect("task_updated_in_turn")
@@ -1215,12 +1227,12 @@ impl Hub {
         reply: Option<(&str, Option<i64>)>,
         error: Option<&str>,
     ) -> Result<()> {
-        let manual_edit_denied = self
+        let active = self
             .active_turns
             .lock()
             .expect("active_turns")
-            .remove(&member_id)
-            .is_some_and(|active| active.manual_edit_denied);
+            .remove(&member_id);
+        let manual_edit_denied = active.as_ref().is_some_and(|turn| turn.manual_edit_denied);
         // Read it. `resumed_at` Before you keep `conn` (Self-titled) resumed_at ->
         // conn, like `finish_turn_since` ). `agent_loop` I'm off the hook
         // `resumed_at` After you've finished writing it, just read it again.
@@ -1300,6 +1312,7 @@ impl Hub {
                     error,
                     has_pending_permission,
                     mcp_updated_this_task: updated_task == Some(task_id),
+                    woken_by_user: turn.woken_by_user,
                     manual_edit_denied,
                     reply,
                 });
@@ -1343,8 +1356,12 @@ impl Hub {
                             [task_id],
                         )?;
                     }
-                    TaskTurnDecision::KeepMcpUpdate => {
-                        // Keep the status updated through `hub_task_update`.
+                    TaskTurnDecision::KeepTaskState => {
+                        if updated_task != Some(task_id)
+                            && let Some(wait) = active.and_then(|turn| turn.prior_waiting_on)
+                        {
+                            tx.execute("UPDATE tasks SET waiting_on = ?2 WHERE id = ?1", params![task_id, wait])?;
+                        }
                     }
                     TaskTurnDecision::Ask { note } => {
                         // `reply` I'm sure there's a decision to be made. `Ask`.
@@ -1762,6 +1779,7 @@ mod tests {
             error: None,
             has_pending_permission: false,
             mcp_updated_this_task: false,
+            woken_by_user: false,
             manual_edit_denied: false,
             reply,
         }
@@ -1832,7 +1850,7 @@ mod tests {
                 mcp_updated_this_task: true,
                 ..input(reply)
             };
-            assert_eq!(decide_task_turn(&i), TaskTurnDecision::KeepMcpUpdate);
+            assert_eq!(decide_task_turn(&i), TaskTurnDecision::KeepTaskState);
         }
     }
 
@@ -2061,11 +2079,7 @@ mod tests {
                     None,
                 )
                 .unwrap();
-                if resumes {
-                    assert_eq!(state().0, "done");
-                } else {
-                    assert_eq!(state(), before);
-                }
+                assert_eq!(state(), before);
                 if reply.is_empty() {
                     h.task_action(1, "retry").unwrap();
                     assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
@@ -3223,9 +3237,18 @@ mod tests {
 
         h.read(&ak).unwrap();
         h.post_user(&code, "@Antigravity blue").unwrap();
-        // 6. ASK @Claude -> running + waiting_provider (waiting_for = Claude).
+        // A user-triggered turn explicitly changes the wait from user to provider.
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
+        h.read(&ak).unwrap();
+        h.update_task(
+            &ak,
+            1,
+            "waiting",
+            Some("provider"),
+            Some("ASK @Claude which API?"),
+        )
+        .unwrap();
         h.settle_task_turn(
             agy,
             Instant::now(),
@@ -3783,8 +3806,7 @@ mod tests {
         );
     }
 
-    /// Room #1 (Design) and #2 (Code) are waiting for #1; turn #1 has begun.
-    fn chained_turn(h: &Hub) -> (String, i64, String, String, TurnStart) {
+    fn chained_tasks(h: &Hub) -> (String, i64, String, String) {
         let (code, _claude, ck, agy, ak) = setup_room(h);
         h.create_tasks(
             &ck,
@@ -3795,10 +3817,74 @@ mod tests {
         )
         .unwrap();
         h.dispatch_for_test(&code);
+        (code, agy, ak, ck)
+    }
+
+    fn chained_turn(h: &Hub) -> (String, i64, String, String, TurnStart) {
+        let (code, agy, ak, ck) = chained_tasks(h);
         let turn = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &turn).unwrap();
         h.read(&ak).unwrap();
         (code, agy, ak, ck, turn)
+    }
+
+    #[test]
+    fn user_chat_requires_explicit_completion_even_with_an_assignment_wake() {
+        for complete_on_first_turn in [false, true] {
+            let h = hub();
+            let (code, worker, key, next) = chained_tasks(&h);
+            for complete in [complete_on_first_turn, true] {
+                h.post_user(&code, "@Antigravity Have you found the cause?")
+                    .unwrap();
+                let turn = h.turn_start(worker).unwrap();
+                assert!(turn.woken_by_user);
+                assert_eq!(turn.exec_task_id, Some(1));
+                h.begin_task_turn(worker, &turn).unwrap();
+                h.read(&key).unwrap();
+                let reply = if complete {
+                    h.update_task(&key, 1, "done", None, None).unwrap();
+                    "DONE design delivered"
+                } else {
+                    "Still investigating"
+                };
+                let msg = h.post_turn_reply(worker, &turn, reply).unwrap().unwrap();
+                assert_eq!(
+                    h.room_tasks(&code).unwrap()[0].tasks[1].state,
+                    "waiting_dep"
+                );
+                h.settle_task_turn(
+                    worker,
+                    Instant::now(),
+                    false,
+                    &turn,
+                    Some((reply, Some(msg))),
+                    None,
+                )
+                .unwrap();
+                let result: Option<i64> = h
+                    .conn()
+                    .query_row("SELECT result_msg_id FROM tasks WHERE id=1", [], |r| {
+                        r.get(0)
+                    })
+                    .unwrap();
+                assert_eq!(result, complete.then_some(msg));
+                if complete {
+                    assert_eq!(task_status(&h, 2), "queued");
+                    assert_eq!(
+                        dependency_of(&h, &next)
+                            .matches(&format!("Result (#{msg})"))
+                            .count(),
+                        1
+                    );
+                    break;
+                }
+                assert_eq!(task_status(&h, 1), "running");
+                assert_eq!(
+                    h.room_tasks(&code).unwrap()[0].tasks[1].state,
+                    "waiting_dep"
+                );
+            }
+        }
     }
 
     /// Partly depends on the context of the aftermath, after the new messages has been read.
