@@ -411,7 +411,7 @@ impl Hub {
         self.room_info(code)
     }
 
-    /// The user deletes a room: stop its agents, delete its rows, then remove the uploads that
+    /// The user deletes a room: delete its rows, stop its agents, then remove the uploads that
     /// only this room used. Project files, designs, and agent attachments stay on disk.
     pub async fn delete_room(&self, code: &str) -> Result<()> {
         let purged = self.purge_room(code)?;
@@ -441,7 +441,7 @@ impl Hub {
         Ok(())
     }
 
-    /// Stop the room's turns and delete its rows while holding the database connection, so no
+    /// Delete the room's rows and stop its turns while holding the database connection, so no
     /// turn, message, or upload can start for the room in between. Work that was already running
     /// fails its later writes: the rows are gone, and their ids are never issued again.
     fn purge_room(&self, code: &str) -> Result<PurgedRoom> {
@@ -460,12 +460,6 @@ impl Hub {
         };
         let members = ids("SELECT id FROM members WHERE room_id = ?1")?;
         let requests = ids("SELECT id FROM permission_requests WHERE room_id = ?1")?;
-        let mut exits = Vec::new();
-        for &member in &members {
-            self.stop_agent(member);
-            self.prompt_waits.drop_member(member);
-            exits.extend(self.turn_exits.lock().expect("turn exits").remove(&member));
-        }
 
         let tx = conn.unchecked_transaction()?;
         let uploads = crate::files::RoomUploads::of_room(&tx, room)?;
@@ -501,6 +495,14 @@ impl Hub {
         )?;
         tx.execute("DELETE FROM rooms WHERE id = ?1", [room])?;
         tx.commit()?;
+
+        // Cancellation cannot be rolled back if the transaction fails.
+        let mut exits = Vec::new();
+        for &member in &members {
+            self.stop_agent(member);
+            self.prompt_waits.drop_member(member);
+            exits.extend(self.turn_exits.lock().expect("turn exits").remove(&member));
+        }
         drop(conn);
 
         for member in &members {
@@ -4562,6 +4564,31 @@ mod tests {
                 (table, n)
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn failed_room_deletion_keeps_agent_running_until_retry() {
+        let h = hub();
+        let room = h.create_room("Retry", "", None, "review").unwrap();
+        let (member, _) = h.add_test_member(&room.code, "claude_code", None).unwrap();
+        let run = tokio_util::sync::CancellationToken::new();
+        h.agent_runs.lock().unwrap().insert(member, run.clone());
+        h.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_delete BEFORE DELETE ON rooms
+                 BEGIN SELECT RAISE(ABORT, 'delete failed'); END;",
+            )
+            .unwrap();
+
+        let error = h.delete_room(&room.code).await.unwrap_err();
+        assert!(error.to_string().contains("delete failed"));
+        assert!(!run.is_cancelled());
+
+        h.conn()
+            .execute_batch("DROP TRIGGER reject_delete")
+            .unwrap();
+        h.delete_room(&room.code).await.unwrap();
+        assert!(run.is_cancelled());
     }
 
     #[tokio::test]
