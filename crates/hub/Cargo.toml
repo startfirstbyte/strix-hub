@@ -54,6 +54,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 strix-hub = { path = ".", features = ["test-util"] }
 rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-reqwest"] }

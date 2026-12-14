@@ -181,25 +181,6 @@ async fn apply_edit(hub: &Hub, job: &AgentJob, path: &str, content: Option<&str>
     Ok(())
 }
 
-const MAX_STREAM_BYTES: usize = 64 * 1024;
-
-async fn command_output(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<String> {
-    use tokio::io::AsyncReadExt;
-
-    let mut bytes = Vec::new();
-    (&mut stream)
-        .take(MAX_STREAM_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    if bytes.len() > MAX_STREAM_BYTES {
-        // Keep draining so a full pipe cannot block the child.
-        tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
-        bytes.truncate(MAX_STREAM_BYTES);
-        bytes.extend_from_slice(b"\n[truncated]\n");
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
 async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> {
     ensure!(
         job.can_write && !script.chars().any(char::is_control),
@@ -224,23 +205,33 @@ async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> 
     );
     let powershell =
         powershell_path().context("Antigravity isolation requires PowerShell 7 on PATH")?;
-    let mut command = crate::agents::command(&powershell);
-    command
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .current_dir(&job.folder)
-        .env_remove("GEMINI_API_KEY")
-        .stdin(std::process::Stdio::null());
-    let (mut child, _tree) = crate::agents::proctree::spawn(&mut command)?;
-    let stdout = child.stdout.take().context("Missing PowerShell stdout")?;
-    let stderr = child.stderr.take().context("Missing PowerShell stderr")?;
-    let (stdout, stderr, status) =
-        tokio::try_join!(command_output(stdout), command_output(stderr), async {
-            child.wait().await.context("Waiting for PowerShell")
-        },)?;
-    Ok(format!("{status}\n{stdout}{stderr}"))
+    execute_powershell(&powershell, &job.folder, script).await
 }
 
-fn powershell_path() -> Option<PathBuf> {
+pub(crate) async fn execute_powershell(
+    powershell: &Path,
+    folder: &Path,
+    script: &str,
+) -> Result<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    // PowerShell decodes the reviewed text without a second command-line quoting pass.
+    let encoded = STANDARD.encode(
+        script
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    let mut command = crate::agents::command(powershell);
+    command
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+        .current_dir(folder)
+        .env_remove("GEMINI_API_KEY")
+        .stdin(std::process::Stdio::null());
+    crate::agents::proctree::capture_reviewed(&mut command).await
+}
+
+pub(crate) fn powershell_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join("pwsh.exe"))
@@ -1252,17 +1243,6 @@ mod tests {
                 assert!(!file.exists());
             }
         }
-    }
-
-    #[tokio::test]
-    async fn command_output_marks_only_excess_bytes_and_drains_the_stream() {
-        let bytes = vec![b'x'; MAX_STREAM_BYTES + 10];
-        let exact = command_output(&bytes[..MAX_STREAM_BYTES]).await.unwrap();
-        assert_eq!(exact.len(), MAX_STREAM_BYTES);
-        let mut stream = bytes.as_slice();
-        let clipped = command_output(&mut stream).await.unwrap();
-        assert_eq!(clipped, format!("{exact}\n[truncated]\n"));
-        assert!(stream.is_empty());
     }
 
     #[cfg(windows)]
