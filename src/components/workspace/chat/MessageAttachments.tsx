@@ -1,0 +1,109 @@
+import { useEffect, useState } from "react";
+import { hub, type Attachment, type Message } from "../../../lib/api";
+import { Icon } from "../../../lib/icons";
+import { formatBytes } from "./useAttachments";
+
+const IMAGE_CACHE = new Map<number, string>();
+// Limited by capacity rather than number of photos: an original photo can be up to 25 MB.
+const IMAGE_CACHE_CHARS = 48 * 1024 * 1024;
+let imageCacheSize = 0;
+
+function cacheImage(id: number, url: string) {
+  if (IMAGE_CACHE.has(id) || url.length > IMAGE_CACHE_CHARS) return;
+  for (const [oldId, old] of IMAGE_CACHE) {
+    if (imageCacheSize + url.length <= IMAGE_CACHE_CHARS) break;
+    IMAGE_CACHE.delete(oldId);
+    imageCacheSize -= old.length;
+  }
+  IMAGE_CACHE.set(id, url);
+  imageCacheSize += url.length;
+}
+
+/** Inline thumbnail in the chat bubble. Cache data URLs by attachment ID to avoid flicker during polling. */
+function AttachmentImage({ file }: { file: Attachment }) {
+  const [src, setSrc] = useState<string | null>(() => IMAGE_CACHE.get(file.id) ?? null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const cached = IMAGE_CACHE.get(file.id);
+    if (cached) {
+      setSrc(cached);
+      return;
+    }
+    let alive = true;
+    hub.file(file.id)
+      .then((res) => {
+        if (!alive) return;
+        if (res.data_url) {
+          cacheImage(file.id, res.data_url);
+          setSrc(res.data_url);
+        } else {
+          setFailed(true);
+        }
+      })
+      .catch(() => {
+        if (alive) setFailed(true);
+      });
+    return () => { alive = false; };
+  }, [file.id]);
+
+  if (failed) {
+    return (
+      <span className="msg-img-fallback">
+        {Icon.image(18)}
+        <span>{file.name}</span>
+      </span>
+    );
+  }
+  if (!src) {
+    return <span className="msg-img-loading small muted">Loading image…</span>;
+  }
+  return <img src={src} alt={file.name} />;
+}
+
+/** Merge message attachments and room files, deduplicating by ID. */
+export function attachmentsOf(m: Message, roomFiles: Attachment[]): Attachment[] {
+  const map = new Map<number, Attachment>();
+  for (const f of m.attachments ?? []) map.set(f.id, f);
+  for (const f of roomFiles) {
+    if (f.message_id === m.id && !map.has(f.id)) map.set(f.id, f);
+  }
+  return [...map.values()].sort((a, b) => a.id - b.id);
+}
+
+export default function MessageAttachments({ items, onOpen }: { items: Attachment[]; onOpen: (f: Attachment) => void }) {
+  if (!items.length) return null;
+  const images = items.filter((f) => f.mime.startsWith("image/"));
+  const others = items.filter((f) => !f.mime.startsWith("image/"));
+
+  return (
+    <div className="msg-attachments">
+      {images.length === 1 && (
+        <button type="button" className="msg-img-btn single" title={`${images[0].name} (${formatBytes(images[0].bytes)})`}
+          onClick={() => onOpen(images[0])}>
+          <AttachmentImage file={images[0]} />
+          <span className="msg-img-cap">{images[0].name}</span>
+        </button>
+      )}
+      {images.length > 1 && (
+        <div className="msg-img-grid">
+          {images.map((img) => (
+            <button key={img.id} type="button" className="msg-img-btn" title={`${img.name} (${formatBytes(img.bytes)})`}
+              onClick={() => onOpen(img)}>
+              <AttachmentImage file={img} />
+            </button>
+          ))}
+        </div>
+      )}
+      {others.map((f) => (
+        <button key={f.id} type="button" className="card-file" onClick={() => onOpen(f)}>
+          <span style={{ color: "var(--ink-2)" }}>{Icon.file(18)}</span>
+          <span className="grow">
+            <span style={{ display: "block", fontWeight: 500 }}>{f.name}</span>
+            <span className="small muted">{formatBytes(f.bytes)} · {f.path}</span>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}

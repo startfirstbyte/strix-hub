@@ -1,0 +1,165 @@
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { hub, type Message, type PermissionDecision, type PlanView, type Member } from "../../../lib/api";
+import AgentActivity from "../AgentActivity";
+import TaskBlock from "../TaskBlock";
+import type { ChatProps } from "../Chat";
+import { buildChatTimeline } from "../chatTimeline";
+import HandoffCard from "./HandoffCard";
+import PermissionCard from "./PermissionCard";
+import TimelineItem from "./TimelineItem";
+import TimelineStatus from "./TimelineStatus";
+
+const EMPTY_PLANS: readonly PlanView[] = [];
+const EMPTY_TASK_MESSAGES: Message[] = [];
+
+type TimelineProps = Pick<ChatProps,
+  | "members" | "handoffs" | "files" | "permissions" | "compact" | "isLabels"
+  | "onPermissionDecided" | "onChatEvent" | "onOpenFile" | "onOpenPath" | "onOpenCanvas"
+> & {
+  messages: readonly Message[];
+  loading: boolean;
+  failed: boolean;
+  master?: Member;
+  plans: readonly PlanView[] | null;
+  hideTaskMessages: boolean;
+  reloadTasks: () => Promise<boolean>;
+  stick: RefObject<boolean>;
+  onError: (error: string | null) => void;
+};
+
+export default function Timeline(props: TimelineProps) {
+  const { messages, permissions: perms, plans, hideTaskMessages, stick, onError: setError } = props;
+  const [decidingHandoffs, setDecidingHandoffs] = useState<ReadonlySet<number>>(() => new Set());
+  const bottom = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const timeline = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const visiblePlans = plans ?? EMPTY_PLANS;
+  const { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds } = useMemo(
+    () => buildChatTimeline(messages, perms, visiblePlans, hideTaskMessages, props.isLabels),
+    [messages, perms, visiblePlans, hideTaskMessages, props.isLabels],
+  );
+  // The open Strix agent is running a turn; the response to the turn will appear in the
+  // chat. The Hub sends `activity` throughout the turn, even if the agent notifies itself done/waiting in between.
+  const working = props.members.filter(
+    (m) => m.launched && (m.activity || m.status === "working") && !runningTaskMemberIds.has(m.id),
+  );
+
+  useEffect(() => {
+    if (stick.current) bottom.current?.scrollIntoView({ block: "end" });
+  }, [items.length, visiblePlans.length, pendingPerms.length, working.length]);
+
+  // Content is high where the number of items is unchanged (progress card, list opening, photo uploading finished):
+  // is at the end is kept at the end, is reading at the top is not touched.
+  useEffect(() => {
+    if (!timeline.current) return;
+    const observer = new ResizeObserver(() => {
+      const el = scroller.current;
+      if (el && stick.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(timeline.current);
+    return () => observer.disconnect();
+  }, []);
+
+  /** False once this timeline is gone, so a late result must be ignored. */
+  const isActive = () => mounted.current;
+
+  async function decide(id: number, approve: boolean) {
+    setError(null);
+    // Stays disabled after success until the reloaded room drops the card.
+    setDecidingHandoffs((ids) => new Set(ids).add(id));
+    try {
+      await hub.decideHandoff(id, approve);
+      if (!isActive()) return;
+      props.onChatEvent({ kind: "handoffDecided" });
+    } catch (e) {
+      if (!isActive()) return;
+      setDecidingHandoffs((ids) => new Set([...ids].filter((other) => other !== id)));
+      setError(String(e));
+    }
+  }
+
+  /** An error from the Hub (e.g. too wide rule) is present in the composer's error cell; success is immediately re-loaded. */
+  async function decidePerm(id: number, decision: PermissionDecision, rule?: string, note?: string) {
+    setError(null);
+    try {
+      await hub.decidePermission(id, decision, rule, note);
+      if (!isActive()) return;
+      if (!(await props.onPermissionDecided()) && isActive()) {
+        setError("Decision saved. Could not reload permissions.");
+      }
+    } catch (e) {
+      if (isActive()) setError(String(e));
+    }
+  }
+
+  async function handleTaskAction(taskId: number, action: "retry" | "cancel" | "done") {
+    setError(null);
+    try {
+      await hub.taskAction(taskId, action);
+      if (!isActive()) return;
+      props.onChatEvent({ kind: "taskUpdated" });
+      if (!(await props.reloadTasks()) && isActive()) {
+        setError("Task action saved. Could not reload tasks.");
+      }
+    } catch (e) {
+      if (isActive()) setError(String(e));
+    }
+  }
+
+  // Stable arrays per plan, so TaskRow's memoized filters survive renders caused by typing.
+  const messagesByPlan = useMemo(
+    () => new Map(visiblePlans.map((plan) => [plan.id, plan.tasks.flatMap((t) => allTaskMessages.get(t.id) ?? [])])),
+    [visiblePlans, allTaskMessages],
+  );
+
+  function renderTaskBlock(plan: PlanView, key: string) {
+    return (
+      <TaskBlock
+        key={key}
+        plan={plan}
+        members={props.members}
+        messages={messagesByPlan.get(plan.id) ?? EMPTY_TASK_MESSAGES}
+        compact={props.compact}
+        onAction={handleTaskAction}
+        onOpenFile={props.onOpenFile}
+        onOpenPath={props.onOpenPath}
+        onOpenCanvas={props.onOpenCanvas}
+      />
+    );
+  }
+
+  const proposed = props.isLabels ? [] : props.handoffs.filter((h) => h.status === "proposed");
+  const isEmpty = props.isLabels
+    ? (items.length === 0 && pendingPerms.length === 0 && working.length === 0)
+    : items.length === 0;
+
+  return (
+    <div className="scroll" ref={scroller}
+      onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+      <div className="timeline" ref={timeline}>
+        <TimelineStatus loading={props.loading} failed={props.failed} empty={isEmpty}
+          isLabels={props.isLabels} master={props.master} />
+        {items.map((item) => (
+          <TimelineItem key={item.key} item={item} plansByMessageId={plansByMessageId}
+            renderPlan={renderTaskBlock} files={props.files} onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} />
+        ))}
+        {proposed.map((handoff) => (
+          <HandoffCard key={`h${handoff.id}`} handoff={handoff}
+            busy={decidingHandoffs.has(handoff.id)} onDecide={decide} />
+        ))}
+        {pendingPerms.map((p) => <PermissionCard key={p.id} p={p} onDecide={decidePerm} />)}
+        {working.map((m) => <AgentActivity key={`w${m.id}`} member={m} />)}
+        <div ref={bottom} />
+      </div>
+    </div>
+  );
+}
