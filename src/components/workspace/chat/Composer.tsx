@@ -5,7 +5,7 @@ import { clearSentDraft, loadDraft, saveDraft } from "../chatDrafts";
 import PermissionModeMenu, { type PermissionModeMenuProps } from "../PermissionModeMenu";
 import AttachmentStrip from "./AttachmentStrip";
 import MentionSuggestions from "./MentionSuggestions";
-import type { ReadyFile, useAttachments } from "./useAttachments";
+import type { useAttachments } from "./useAttachments";
 import { useMentions } from "./useMentions";
 
 function composerPlaceholder({
@@ -116,10 +116,10 @@ export default function Composer({
         setText("");
         mentions.resetMentions();
       }
-      clearSent(readyFiles as ReadyFile[], sentLocalIds);
+      clearSent(readyFiles, sentLocalIds);
       onSent(sentIds.length > 0);
     } catch (e) {
-      restoreUnsent(room, readyFiles as ReadyFile[], composerIsActive());
+      restoreUnsent(room, readyFiles, composerIsActive());
       if (composerIsActive()) onError(String(e));
     } finally {
       if (composerIsActive()) setSending(false);

@@ -186,7 +186,7 @@ Snapshot polling uses `stores/hubQueries.ts`. A post-write reload supersedes old
 
 - `App.tsx` owns sidebar visibility. `navigator/Nav.tsx` provides the header toggle and left navigation. `workspace/Room.tsx` renders room controls into the shared header and manages the right Canvas panel.
 - `workspace/` contains `Lobby` for creating rooms, `Room` for the room header and layout, and `Chat`, `Canvas`, `Connections`, and `Roles`. `Chat` composes the parts in `workspace/chat/`: `Timeline` renders messages and cards, `Composer` owns the typed text, and the `useAttachments` and `useMentions` hooks hold upload and mention state.
-- `Room` owns the room, environment, file and permission snapshots. Chat reports message, attachment, handoff and task changes so Room can refresh the affected snapshots. Canvas receives the project folder from Room and polls artboards. Chat polls task plans in label rooms and renders standalone task messages when the task snapshot is unavailable. It recalculates the timeline when messages, permissions, plans or task visibility change.
+- `Room` owns the room, environment, file and permission snapshots. Chat reports message, attachment, handoff and task changes so Room can refresh the affected snapshots. Canvas receives the project folder from Room and polls artboards. Chat polls task plans in label rooms and renders standalone task messages when the task snapshot is unavailable. `Timeline` recalculates its items when messages, permissions, plans or task visibility change.
 - `inspector/` contains `EnvPopover` for folders, branches, repositories, agents, permissions, and changes, plus `Members`, `AddAgent`, and `FileViewer`.
 
 ## 12. Build, Run, and Test
