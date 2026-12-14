@@ -103,6 +103,76 @@ test("shows the load error, not the empty state, when the first message read fai
   assert.doesNotMatch(text(), /Could not load messages/);
 });
 
+test("timeline growth follows the bottom until the reader scrolls up", async (t) => {
+  t.mock.method(hub, "messages", async () => []);
+  const original = globalThis.ResizeObserver;
+  t.after(() => { globalThis.ResizeObserver = original; });
+  let resize;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(element) {
+      if (element.classList.contains("timeline")) resize = this.callback;
+    }
+    disconnect() {}
+  };
+  await renderChat(t);
+  const scroll = document.querySelector(".chat-shell .scroll");
+  Object.assign(scroll, { scrollHeight: 800, clientHeight: 300, scrollTop: 0 });
+  resize();
+  assert.equal(scroll.scrollTop, 800);
+  scroll.scrollTop = 200;
+  scroll.dispatchEvent(new window.Event("scroll"));
+  scroll.scrollHeight = 900;
+  resize();
+  assert.equal(scroll.scrollTop, 200);
+  scroll.scrollTop = 590;
+  scroll.dispatchEvent(new window.Event("scroll"));
+  scroll.scrollHeight = 1000;
+  resize();
+  assert.equal(scroll.scrollTop, 1000);
+});
+
+test("new timeline entries scroll into view until the reader scrolls up", async (t) => {
+  t.mock.method(hub, "messages", async () => []);
+  const scrolls = t.mock.method(window.HTMLElement.prototype, "scrollIntoView", () => {});
+  const member = (id) => ({ id, label: `Agent ${id}`, app: "codex", launched: true, status: "working" });
+  const { render } = await renderChat(t);
+
+  let before = scrolls.mock.callCount();
+  await render({ members: [member(1)] });
+  assert.equal(scrolls.mock.callCount(), before + 1);
+
+  const scroll = document.querySelector(".chat-shell .scroll");
+  Object.assign(scroll, { scrollHeight: 800, clientHeight: 300, scrollTop: 0 });
+  scroll.dispatchEvent(new window.Event("scroll"));
+  before = scrolls.mock.callCount();
+  await render({ members: [member(1), member(2)] });
+  assert.equal(scrolls.mock.callCount(), before);
+});
+
+test("typing updates the composer without re-reading timeline handoffs", async (t) => {
+  t.mock.method(hub, "messages", async () => []);
+  let reads = 0;
+  await renderChat(t, {
+    handoffs: [{
+      id: 7, from: "Codex", to_role: "Reviewer", brief: "Check the diff",
+      get status() { reads++; return "proposed"; },
+    }],
+  });
+  const beforeTyping = reads;
+  assert.ok(beforeTyping > 0);
+  const input = document.querySelector("textarea");
+  const send = document.querySelector('button[aria-label="Send"]');
+  assert.ok(send.disabled);
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+    setter.call(input, "Hello");
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  assert.equal(send.disabled, false);
+  assert.equal(reads, beforeTyping);
+});
+
 test("locks handoff buttons while deciding, unlocks them on failure and dismisses the error", async (t) => {
   t.mock.method(hub, "messages", async () => []);
   const decisions = [];
@@ -157,4 +227,42 @@ test("renders every load error and removes them once cleared", async (t) => {
   assert.deepEqual(alerts(), loadErrors);
   await render({ loadErrors: [] });
   assert.deepEqual(alerts(), []);
+});
+
+test("deletes the saved copy when a file is removed during or after its upload", async (t) => {
+  t.mock.method(hub, "messages", async () => []);
+  const original = globalThis.FileReader;
+  t.after(() => { globalThis.FileReader = original; });
+  globalThis.FileReader = class {
+    readAsDataURL() {
+      this.result = "data:text/plain;base64,aGk=";
+      queueMicrotask(() => this.onload());
+    }
+  };
+  const uploads = [];
+  t.mock.method(hub, "uploadFile", () => {
+    const upload = Promise.withResolvers();
+    uploads.push(upload);
+    return upload.promise;
+  });
+  const deleted = t.mock.method(hub, "deleteFile", async () => {});
+  await renderChat(t);
+  const input = document.querySelector('input[type="file"]');
+  const attach = (name) => act(async () => {
+    Object.defineProperty(input, "files", { configurable: true, value: [new File(["hi"], name, { type: "text/plain" })] });
+    input.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  const remove = (name) => act(async () => document.querySelector(`[aria-label="Remove ${name}"]`).click());
+  const deletedIds = () => deleted.mock.calls.map((call) => call.arguments[1]);
+
+  await attach("early.txt");
+  await remove("early.txt");
+  assert.deepEqual(deletedIds(), []);
+  await act(async () => uploads[0].resolve({ id: 11 }));
+  assert.deepEqual(deletedIds(), [11]);
+
+  await attach("late.txt");
+  await act(async () => uploads[1].resolve({ id: 12 }));
+  await remove("late.txt");
+  assert.deepEqual(deletedIds(), [11, 12]);
 });

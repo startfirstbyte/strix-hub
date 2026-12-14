@@ -311,7 +311,7 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
             Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
           </div>
         )}
-        <Chat code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
+        <Chat key={code} code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
           compact={canvasMounted} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
           permissionMode={info ? {
             value: selectedMode, limits: modeLimits, saving: permissionModeSaving,
