@@ -98,6 +98,72 @@ pub(crate) fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, Proce
     win::spawn(cmd, limit, true)
 }
 
+#[cfg(target_os = "macos")]
+struct ReviewedProcessGroup(libc::pid_t);
+
+#[cfg(target_os = "macos")]
+impl Drop for ReviewedProcessGroup {
+    fn drop(&mut self) {
+        // SAFETY: A negative PID addresses the process group created for this command.
+        unsafe { libc::kill(-self.0, libc::SIGKILL) };
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, ReviewedProcessGroup)> {
+    let child = cmd.process_group(0).spawn()?;
+    let pid = child.id().expect("newly spawned process has a PID") as libc::pid_t;
+    Ok((child, ReviewedProcessGroup(pid)))
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) async fn capture_reviewed(command: &mut Command) -> anyhow::Result<String> {
+    use anyhow::Context;
+
+    #[cfg(any(windows, target_os = "macos"))]
+    let (mut child, _tree) = spawn_reviewed(command)?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let (mut child, _tree) = spawn(command)?;
+    let stdout = child.stdout.take().context("Missing command stdout")?;
+    let stderr = child.stderr.take().context("Missing command stderr")?;
+    let (stdout, stderr, status) =
+        tokio::try_join!(command_output(stdout), command_output(stderr), async {
+            child.wait().await.context("Waiting for reviewed command")
+        })?;
+    Ok(format!("{status}\n{stdout}{stderr}"))
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+const MAX_STREAM_BYTES: usize = 64 * 1024;
+
+#[cfg(any(windows, target_os = "macos", test))]
+async fn command_output(mut stream: impl AsyncRead + Unpin) -> anyhow::Result<String> {
+    let mut bytes = Vec::new();
+    (&mut stream)
+        .take(MAX_STREAM_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() > MAX_STREAM_BYTES {
+        // Keep draining so a full pipe cannot block the child.
+        tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+        bytes.truncate(MAX_STREAM_BYTES);
+        bytes.extend_from_slice(b"\n[truncated]\n");
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn command_output_marks_only_excess_bytes_and_drains_the_stream() {
+    let bytes = vec![b'x'; MAX_STREAM_BYTES + 10];
+    let exact = command_output(&bytes[..MAX_STREAM_BYTES]).await.unwrap();
+    assert_eq!(exact.len(), MAX_STREAM_BYTES);
+    let mut stream = bytes.as_slice();
+    let clipped = command_output(&mut stream).await.unwrap();
+    assert_eq!(clipped, format!("{exact}\n[truncated]\n"));
+    assert!(stream.is_empty());
+}
+
 /// Results are on hold.
 pub struct Finished {
     /// `None` is too late.

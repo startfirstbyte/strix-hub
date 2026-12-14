@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod reviewed_command;
 
 use rmcp::{
@@ -58,7 +58,7 @@ pub struct KeyReq {
 #[serde(deny_unknown_fields)]
 struct CommandReq {
     member_key: String,
-    /// Exact PowerShell source. Runs in the project directory. Never include credentials.
+    /// Exact PowerShell (Windows) or POSIX shell (macOS) source. Runs in the project directory. Never include credentials.
     command: String,
 }
 
@@ -181,24 +181,24 @@ fn out(r: anyhow::Result<String>) -> Result<String, String> {
 #[tool_router]
 impl HubMcp {
     #[tool(
-        description = "Windows standard Antigravity Auto writers only. Ask the user to approve an exact PowerShell command in the project directory before running it outside the CLI sandbox. Never include credentials. Stop on denial or uncertain outcome."
+        description = "Standard Antigravity Auto writers on Windows or macOS only. Ask the user to approve the exact command in the project directory before running it outside the CLI sandbox. Use PowerShell on Windows and POSIX sh on macOS. Never include credentials. Stop on denial or uncertain outcome."
     )]
     async fn hub_run_command(
         &self,
         Parameters(r): Parameters<CommandReq>,
     ) -> Result<String, String> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             out(reviewed_command::run(&self.hub, r).await)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let CommandReq {
                 member_key,
                 command,
             } = r;
             drop((member_key, command));
-            Err("Reviewed Antigravity commands require Windows and PowerShell 7.".into())
+            Err("Reviewed Antigravity commands require Windows or macOS.".into())
         }
     }
 
