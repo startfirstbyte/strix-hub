@@ -71,14 +71,19 @@ export default function Timeline(props: TimelineProps) {
     return () => observer.disconnect();
   }, []);
 
+  /** False once this timeline is gone or shows another room, so a late result must be ignored. */
+  const isActive = () => mounted.current && roomRef.current === code;
+
   async function decide(id: number, approve: boolean) {
     setError(null);
     // Stays disabled after success until the reloaded room drops the card.
     setDecidingHandoffs((ids) => new Set(ids).add(id));
     try {
       await hub.decideHandoff(id, approve);
+      if (!isActive()) return;
       props.onChatEvent({ kind: "handoffDecided" });
     } catch (e) {
+      if (!isActive()) return;
       setDecidingHandoffs((ids) => new Set([...ids].filter((other) => other !== id)));
       setError(String(e));
     }
@@ -89,27 +94,26 @@ export default function Timeline(props: TimelineProps) {
     setError(null);
     try {
       await hub.decidePermission(id, decision, rule, note);
-      if (!mounted.current || roomRef.current !== code) return;
-      if (!(await props.onPermissionDecided()) && mounted.current && roomRef.current === code) {
+      if (!isActive()) return;
+      if (!(await props.onPermissionDecided()) && isActive()) {
         setError("Decision saved. Could not reload permissions.");
       }
     } catch (e) {
-      setError(String(e));
+      if (isActive()) setError(String(e));
     }
   }
 
   async function handleTaskAction(taskId: number, action: "retry" | "cancel" | "done") {
     setError(null);
-    const roomCode = code;
     try {
       await hub.taskAction(taskId, action);
-      if (!mounted.current || roomRef.current !== roomCode) return;
+      if (!isActive()) return;
       props.onChatEvent({ kind: "taskUpdated" });
-      if (!(await props.reloadTasks()) && mounted.current && roomRef.current === roomCode) {
+      if (!(await props.reloadTasks()) && isActive()) {
         setError("Task action saved. Could not reload tasks.");
       }
     } catch (e) {
-      if (mounted.current && roomRef.current === roomCode) setError(String(e));
+      if (isActive()) setError(String(e));
     }
   }
 

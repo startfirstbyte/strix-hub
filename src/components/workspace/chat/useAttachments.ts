@@ -81,6 +81,7 @@ export function useAttachments({
   const pendingRef = useRef<PendingFile[]>([]);
   // Uploaded but not yet sent, keyed by localId. A ref, so cleanup sees an upload before React re-renders.
   const uploadedIds = useRef(new Map<string, number>());
+  // Chips removed while still uploading; each entry is dropped when that upload settles.
   const removedIds = useRef(new Set<string>());
   const mounted = useRef(true);
   const roomRef = useRef(code);
@@ -131,7 +132,8 @@ export function useAttachments({
       const b64 = await fileToBase64(item.file);
       const uploaded = await hub.uploadFile(roomCode, item.name, item.mime, b64);
       // The chip was abandoned, or left the room, while loading: always delete the saved copy.
-      if (removedIds.current.has(item.localId) || !mounted.current || roomRef.current !== roomCode) {
+      const removed = removedIds.current.delete(item.localId);
+      if (removed || !mounted.current || roomRef.current !== roomCode) {
         discardUpload(roomCode, uploaded.id);
         return;
       }
@@ -140,6 +142,7 @@ export function useAttachments({
         list.map((file) => (file.localId === item.localId ? { ...item, status: "ready", attachment: uploaded } : file)),
       );
     } catch (e) {
+      removedIds.current.delete(item.localId);
       if (!mounted.current || roomRef.current !== roomCode) return;
       setPending((list) =>
         list.map((file) => (file.localId === item.localId ? { ...item, status: "error", error: String(e) } : file)),
@@ -178,12 +181,12 @@ export function useAttachments({
   }
 
   function removePending(localId: string) {
-    removedIds.current.add(localId);
+    const victim = pending.find((file) => file.localId === localId);
     const id = uploadedIds.current.get(localId);
     if (id !== undefined) discardUpload(code, id);
+    else if (victim?.status === "uploading") removedIds.current.add(localId);
     // The Hub can reuse a deleted attachment ID for a later upload.
     uploadedIds.current.delete(localId);
-    const victim = pending.find((file) => file.localId === localId);
     if (victim?.previewUrl) URL.revokeObjectURL(victim.previewUrl);
     setPending((files) => files.filter((file) => file.localId !== localId));
   }
