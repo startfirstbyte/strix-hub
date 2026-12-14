@@ -4,11 +4,9 @@ use anyhow::{Context, Result, anyhow, ensure};
 use tokio_util::sync::CancellationToken;
 
 use super::CommandReq;
-use crate::{
-    agents::{Provider, execute_powershell, powershell_path},
-    hub::Hub,
-    permissions::RoomPermissionMode,
-};
+#[cfg(windows)]
+use crate::agents::{execute_powershell, powershell_path};
+use crate::{agents::Provider, hub::Hub, permissions::RoomPermissionMode};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 // Leave space for Base64-encoded UTF-16 plus the PowerShell flags on Windows.
@@ -68,11 +66,17 @@ async fn review_and_run(hub: &Hub, id: i64, script: &str) -> Result<String> {
                     || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
             })
             && !script.replace("\r\n", "\n").contains('\r'),
-        "Supply a reviewable PowerShell command of at most {MAX_COMMAND_BYTES} bytes"
+        "Supply a reviewable shell command of at most {MAX_COMMAND_BYTES} bytes"
     );
     let folder = writer_folder(hub, id)?;
-    let powershell = powershell_path().context("PowerShell 7 is required on PATH")?;
-    let summary = format!("PowerShell in {}\n\n{script}", folder.display());
+    #[cfg(windows)]
+    let (shell, shell_name) = (
+        powershell_path().context("PowerShell 7 is required on PATH")?,
+        "PowerShell",
+    );
+    #[cfg(target_os = "macos")]
+    let (shell, shell_name) = (PathBuf::from("/bin/sh"), "/bin/sh");
+    let summary = format!("{shell_name} in {}\n\n{script}", folder.display());
     ensure!(
         hub.ask_provider_approval(id, "AntigravityCommand", &summary, None)
             .await?,
@@ -82,12 +86,30 @@ async fn review_and_run(hub: &Hub, id: i64, script: &str) -> Result<String> {
         writer_folder(hub, id)? == folder,
         "Turn, project or access changed"
     );
-    tokio::time::timeout(
-        COMMAND_TIMEOUT,
-        execute_powershell(&powershell, &folder, script),
-    )
-    .await
-    .context("Command timed out. Check the outcome before any retry.")?
+    #[cfg(windows)]
+    let command = execute_powershell(&shell, &folder, script);
+    #[cfg(target_os = "macos")]
+    let command = execute_sh(&shell, &folder, script);
+    tokio::time::timeout(COMMAND_TIMEOUT, command)
+        .await
+        .context("Command timed out. Check the outcome before any retry.")?
+}
+
+#[cfg(target_os = "macos")]
+async fn execute_sh(
+    shell: &std::path::Path,
+    folder: &std::path::Path,
+    script: &str,
+) -> Result<String> {
+    let mut command = crate::agents::command(shell);
+    command
+        .args(["-c", script])
+        .current_dir(folder)
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("ENV")
+        .env_remove("BASH_ENV")
+        .stdin(std::process::Stdio::null());
+    crate::agents::proctree::capture_reviewed(&mut command).await
 }
 
 #[cfg(test)]
@@ -158,6 +180,7 @@ mod tests {
 
     #[tokio::test]
     async fn general_and_github_commands_use_the_same_approval() {
+        #[cfg(windows)]
         if powershell_path().is_none() {
             eprintln!("PowerShell 7 unavailable");
             return;
@@ -165,7 +188,8 @@ mod tests {
         let s = Session::new();
         s.begin();
         let marker = s.directory.path().join("result.txt");
-        for (script, expected) in [
+        #[cfg(windows)]
+        let cases = [
             ("Set-Content result.txt 'local command'", "local command"),
             (
                 "function gh { Set-Content result.txt ($args -join ' ') }; gh issue create",
@@ -175,13 +199,31 @@ mod tests {
                 "function gh { Set-Content result.txt ($args -join ' ') }; gh pr create",
                 "pr create",
             ),
-        ] {
+        ];
+        #[cfg(target_os = "macos")]
+        let cases = [
+            (
+                "printf '%s\\n' 'local command' > result.txt",
+                "local command",
+            ),
+            (
+                "gh() { printf '%s\\n' \"$*\" > result.txt; }; gh issue create",
+                "issue create",
+            ),
+            (
+                "gh() { printf '%s\\n' \"$*\" > result.txt; }; gh pr create",
+                "pr create",
+            ),
+        ];
+        for (script, expected) in cases {
             let approve = async {
                 tokio::task::yield_now().await;
                 assert!(!marker.exists(), "command ran before approval");
                 let cards = s.hub.permission_requests(&s.room).unwrap();
                 let card = cards.iter().find(|card| card.in_turn).unwrap();
                 assert!(card.provider_approval);
+                #[cfg(target_os = "macos")]
+                assert!(card.command.starts_with("/bin/sh in "));
                 assert!(card.command.ends_with(script));
                 assert!(
                     card.command
@@ -197,7 +239,7 @@ mod tests {
                     .unwrap();
             };
             let (result, ()) = tokio::join!(run(&s.hub, s.request(script)), approve);
-            assert!(result.unwrap().contains("exit code: 0"));
+            assert!(result.unwrap().lines().next().unwrap().ends_with(": 0"));
             assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), expected);
             std::fs::remove_file(&marker).unwrap();
         }
@@ -206,10 +248,15 @@ mod tests {
 
     #[tokio::test]
     async fn denied_expired_and_cancelled_commands_do_not_run() {
+        #[cfg(windows)]
         if powershell_path().is_none() {
             eprintln!("PowerShell 7 unavailable");
             return;
         }
+        #[cfg(windows)]
+        let script = "Set-Content result.txt unexpected";
+        #[cfg(target_os = "macos")]
+        let script = "printf unexpected > result.txt";
         for outcome in ["deny", "expire", "cancel"] {
             let s = Session::new();
             s.begin();
@@ -231,13 +278,40 @@ mod tests {
                     }
                 }
             };
-            let (result, ()) = tokio::join!(
-                run(&s.hub, s.request("Set-Content result.txt unexpected")),
-                decide
-            );
+            let (result, ()) = tokio::join!(run(&s.hub, s.request(script)), decide);
             assert!(result.is_err());
             assert!(!s.directory.path().join("result.txt").exists());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn cancelling_a_running_command_stops_its_background_child() {
+        let s = Session::new();
+        s.begin();
+        let started = s.directory.path().join("started");
+        let result = s.directory.path().join("result.txt");
+        let approve_and_cancel = async {
+            tokio::task::yield_now().await;
+            let cards = s.hub.permission_requests(&s.room).unwrap();
+            let card = cards.iter().find(|card| card.in_turn).unwrap();
+            s.hub
+                .decide_permission(card.id, "once", None, None)
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !started.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("background child did not start");
+            s.cancel.cancel();
+        };
+        let script = "(touch started; sleep 1; touch result.txt) & wait";
+        let (outcome, ()) = tokio::join!(run(&s.hub, s.request(script)), approve_and_cancel);
+        assert!(outcome.unwrap_err().to_string().contains("Turn cancelled"));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(!result.exists());
     }
 
     #[test]
