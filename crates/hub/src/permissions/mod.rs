@@ -1800,7 +1800,7 @@ impl Drop for LiveApproval<'_> {
 }
 
 impl Hub {
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) async fn ask_provider_approval(
         &self,
         member_id: i64,
@@ -1849,10 +1849,12 @@ impl Hub {
         let (approval, mut receiver, _pause) = {
             let conn = self.conn();
             let member = member_by_id(&conn, member_id)?;
+            let provider = provider_of(&member.app);
             let eligible = match self.active_permission_mode(member_id) {
                 Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
                 Some(RoomPermissionMode::Auto) => {
-                    matches!(provider_of(&member.app), "claude_code" | "codex")
+                    matches!(provider, "claude_code" | "codex")
+                        || (provider == "antigravity" && tool == "AntigravityCommand")
                 }
                 _ => false,
             };
@@ -1865,7 +1867,7 @@ impl Hub {
             conn.execute(
                 "INSERT INTO permission_requests(id, room_id, member_id, provider, tool_name, input_json, command, dangerous, task_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![next_id(&conn, "permission_requests")?, member.room_id, member_id, provider_of(&member.app), tool,
+                params![next_id(&conn, "permission_requests")?, member.room_id, member_id, provider, tool,
                     json!({"provider_approval": true, "reason": reason}).to_string(), summary,
                     is_dangerous(tool, summary),self.exec_task(member_id)],
             )?;
