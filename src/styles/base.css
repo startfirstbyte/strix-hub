@@ -1,0 +1,75 @@
+/* Morning Mist and Night Mist are the same design. */
+:root {
+  --ground: #E6EBE8; --surface: #EEF2EF; --sunk: #DFE5E1; --line: #C9D2CD;
+  --ink: #1F2B28; --ink-2: #46534F; --muted: #5A6763;
+  --accent: #2E6A63; --on-accent: #F1F5F2; --accent-soft: #D3E2DD;
+  --warn: #7A5418; --warn-bg: #ECE5D2; --err: #93392D;
+  --arch: #82522F; --coder: #4D6A2C; --rev: #5B4E86; --test: #2F5D85;
+  --claude: #82522F; --agy: #2F5D85;
+  --scrim: rgba(31, 43, 40, .35);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #1F2624; --surface: #252D2A; --sunk: #2C3532; --line: #3A4541;
+    --ink: #DDE6E1; --ink-2: #C2CDC8; --muted: #9FACA7;
+    --accent: #8CC7BC; --on-accent: #1F2624; --accent-soft: #2F4440;
+    --warn: #E2BE7E; --warn-bg: #363224; --err: #EBA092;
+    --arch: #DDAE88; --coder: #B3CF8C; --rev: #BDB0E6; --test: #9EC3E6;
+    --claude: #DDAE88; --agy: #9EC3E6;
+    --scrim: rgba(0, 0, 0, .45);
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+/* No rubber-band or swipe gesture may drag the window, in either direction. */
+html, body { overscroll-behavior: none; }
+body {
+  background: var(--surface); color: var(--ink);
+  font: 16px/1.6 "Be Vietnam Pro", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3 { line-height: 1.3; margin: 0; }
+p, li, h1, h2 { text-wrap: pretty; }
+a { color: var(--accent); }
+code, pre, .mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 14px; }
+pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.sr { position: absolute; left: -9999px; }
+.row { display: flex; align-items: center; gap: 8px; }
+.grow { flex: 1; min-width: 0; }
+.muted { color: var(--muted); }
+.small { font-size: 14px; }
+.xs { font-size: 12px; }
+.err { color: var(--err); }
+.cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.c-claude { color: var(--claude); }
+.c-agy { color: var(--agy); }
+.pdot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; flex: none; display: inline-block; }
+.pdot-sm { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; display: inline-block; }
+
+button { font: inherit; color: inherit; }
+.btn {
+  border: 0; background: none; color: var(--ink-2); border-radius: 8px;
+  padding: 8px 12px; min-height: 40px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
+}
+.btn:hover { background: var(--sunk); color: var(--ink); }
+.btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); }
+.icon-btn { width: 40px; height: 40px; padding: 0; justify-content: center; position: relative; }
+.icon-btn-sm { width: 30px; height: 30px; min-height: 30px; padding: 0; border-radius: 6px; justify-content: center; position: relative; flex: none; }
+.pri {
+  border: 0; background: var(--accent); color: var(--on-accent); border-radius: 8px;
+  padding: 8px 18px; min-height: 40px; font-weight: 500; cursor: pointer;
+}
+.pri:disabled { opacity: .5; cursor: default; }
+.field {
+  font: inherit; color: var(--ink); background: var(--sunk);
+  border: 1px solid transparent; border-radius: 8px; padding: 10px 14px; width: 100%;
+}
+.field:focus { outline: none; border-color: var(--accent); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); }
+.dot-sm { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--surface); }
+

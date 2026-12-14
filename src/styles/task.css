@@ -1,0 +1,93 @@
+/* List of tasks by label (TaskBlock) */
+.num { font-variant-numeric: tabular-nums; }
+.tasks { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; flex: none; }
+.task { border-top: 1px solid var(--line); }
+.task:first-child { border-top: 0; }
+.task summary {
+  list-style: none; cursor: pointer;
+  display: flex; align-items: center; gap: 12px; padding: 0 14px; min-height: 44px;
+}
+.task summary::-webkit-details-marker { display: none; }
+.task summary:hover { background: var(--ground); }
+.task summary:focus-visible { outline-offset: -3px; }
+.chev { color: var(--muted); display: inline-flex; flex: none; transform: rotate(-90deg); }
+.task[open] .chev { transform: none; }
+.tag { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.task:not(.task-narrow) .tag { width: 200px; flex: none; overflow: hidden; text-overflow: ellipsis; }
+.st { display: inline-flex; flex: none; }
+.st.st-done { background: none; color: var(--accent); }
+.st-run, .st.st-run { background: none; color: var(--accent); }
+.st-wait, .st.st-wait { background: none; color: var(--muted); }
+.st.st-ask { background: none; color: var(--warn); }
+.st-err, .st.st-err { background: none; color: var(--err); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.st-run svg { animation: spin .9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .st-run svg { animation: none; } }
+.task-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px; }
+.task-file {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 180px; min-width: 0;
+  border: 1px solid var(--line); background: var(--surface); border-radius: 8px;
+  padding: 1px 10px; font: inherit; font-size: 13px; color: var(--ink-2); white-space: nowrap; cursor: pointer;
+}
+.task-file:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+.task-file svg { flex: none; }
+.task-file .cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.task-status {
+  font-size: 14px; color: var(--muted); white-space: nowrap;
+  display: flex; align-items: center; gap: 8px; flex: none; min-width: 0;
+}
+.task-status.live { color: var(--ink); flex: 0 1 auto; max-width: 45%; }
+.task-status.live .mono { overflow: hidden; text-overflow: ellipsis; min-width: 0; font-size: 13px; }
+.task-status.ask { color: var(--warn); font-weight: 600; }
+.task-status.err { color: var(--err); font-weight: 600; }
+.task-retry {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  border-radius: 8px; padding: 2px 10px; min-height: 28px;
+  font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.task-retry:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+.task-retry:disabled { opacity: .5; cursor: default; }
+.task-detail { padding: 4px 14px 12px 44px; display: flex; flex-direction: column; gap: 8px; }
+.task-detail h2 { font-size: 13px; font-weight: 500; color: var(--muted); margin-bottom: 4px; }
+.task-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; }
+.task-cols.single { grid-template-columns: minmax(0, 1fr); }
+.task-steps, .task-tools {
+  list-style: none; margin: 0; padding: 0; font-size: 14px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.task-steps li { display: flex; align-items: flex-start; gap: 8px; color: var(--muted); line-height: 22px; min-width: 0; }
+.task-steps li .st { margin-top: 3.5px; }
+.task-steps li.cur { color: var(--ink); font-weight: 600; }
+.task-tools li { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-size: 13px; color: var(--muted); line-height: 22px; min-width: 0; }
+.task-tools b { font-weight: 500; color: var(--ink-2); min-width: 44px; max-width: 110px; flex: none; overflow: hidden; text-overflow: ellipsis; }
+.task-tools .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.task-tools .num { flex: none; }
+.task-tools li.cur, .task-tools li.cur b { color: var(--ink); }
+.task-talk {
+  background: var(--ground); border-radius: 10px; padding: 8px 14px;
+  font-size: 14px; display: flex; flex-direction: column; gap: 4px;
+}
+.task-talk h2 { margin: 0; }
+.task-talk-msg { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.task-talk-who { width: 156px; flex: none; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-talk-body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
+.task-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.task-acts .btn, .task-acts .pri { min-height: 32px; padding: 4px 12px; font-size: 13px; }
+.task-narrow summary {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) 16px;
+  column-gap: 10px; row-gap: 2px; align-items: center; padding: 7px 12px; min-height: 0;
+}
+.task-narrow .st { grid-column: 1; grid-row: 1; }
+.task-narrow .task-l1 { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 10px; min-width: 0; white-space: nowrap; }
+.task-narrow .task-l2 { grid-column: 2; grid-row: 2; display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); white-space: nowrap; min-width: 0; }
+.task-narrow .task-l2.muted { color: var(--muted); }
+.task-narrow .chev { grid-column: 3; grid-row: 1 / 3; }
+.task-narrow .task-l1 .task-status { font-size: 13px; flex: 0 1 auto; max-width: none; overflow: hidden; text-overflow: ellipsis; }
+.task-narrow .task-file { padding: 0 7px; font-size: 12px; }
+.task-narrow .task-l2 .task-retry { margin-left: auto; }
+.task-narrow .task-detail { padding: 4px 12px 12px 40px; }
+.task-narrow .task-cols { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.task-narrow .task-talk-msg { flex-direction: column; gap: 1px; }
+.task-narrow .task-talk-who { width: auto; }
+
