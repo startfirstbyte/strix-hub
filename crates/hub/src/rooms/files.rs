@@ -573,15 +573,45 @@ fn rel_slash(p: &Path) -> String {
         .join("/")
 }
 
-/// Save files to `.strix/files/` (common for copy from the drive and upload from the interface), avoid recording
-/// `reuse_sha`: reuse the file with the same name with the same content; `None` is always
-/// create a new file (upload: removing the chip will delete the file, so it shouldn't be a pre-existing file).
+/// Only a newly created file belongs to this operation until its attachment row commits.
+struct PendingAttachment {
+    path: PathBuf,
+    remove_on_drop: bool,
+}
+
+impl PendingAttachment {
+    fn existing(path: PathBuf) -> Self {
+        Self {
+            path,
+            remove_on_drop: false,
+        }
+    }
+
+    fn persist(mut self) {
+        self.remove_on_drop = false;
+    }
+}
+
+impl Drop for PendingAttachment {
+    fn drop(&mut self) {
+        if self.remove_on_drop
+            && let Err(e) = std::fs::remove_file(&self.path)
+        {
+            tracing::warn!(
+                "Could not remove incomplete attachment {}: {e}",
+                self.path.display()
+            );
+        }
+    }
+}
+
+/// Agent copies may reuse matching content. User uploads always get a new file.
 fn save_into_project(
     project: &Path,
     raw_name: &str,
     reuse_sha: Option<&str>,
     write_file: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
-) -> Result<PathBuf> {
+) -> Result<PendingAttachment> {
     let dir = project.join(FILES_DIR);
     std::fs::create_dir_all(&dir)?;
     let ignore = project.join(".strix").join(".gitignore");
@@ -604,18 +634,20 @@ fn save_into_project(
         // `create_new`: Two downloads of the same name running in parallel without overwriting.
         match std::fs::File::create_new(&candidate) {
             Ok(mut file) => {
-                if let Err(e) = write_file(&mut file) {
-                    drop(file);
-                    let _ = std::fs::remove_file(&candidate);
-                    return Err(e.into());
-                }
-                return Ok(candidate);
+                let pending = PendingAttachment {
+                    path: candidate,
+                    remove_on_drop: true,
+                };
+                let result = write_file(&mut file);
+                drop(file);
+                result?;
+                return Ok(pending);
             }
             Err(_) if candidate.exists() => {
                 if let Some(sha) = reuse_sha
                     && sha256_file(&candidate)? == sha
                 {
-                    return Ok(candidate);
+                    return Ok(PendingAttachment::existing(candidate));
                 }
             }
             Err(e) => return Err(e.into()),
@@ -625,7 +657,7 @@ fn save_into_project(
 }
 
 /// Connect the extra-project file to `.strix/files/`, avoiding overwriting other content files.
-fn copy_into_project(src: &Path, project: &Path, sha: &str) -> Result<PathBuf> {
+fn copy_into_project(src: &Path, project: &Path, sha: &str) -> Result<PendingAttachment> {
     let name = src
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -789,12 +821,13 @@ impl Hub {
             bail!("File exceeds {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
         }
         let sha = sha256_file(&src)?;
-        let stored = if src.starts_with(&project) {
-            src.clone()
+        let pending = if src.starts_with(&project) {
+            PendingAttachment::existing(src)
         } else {
             copy_into_project(&src, &project, &sha)?
         };
-        let rel = rel_slash(stored.strip_prefix(&project).unwrap_or(&stored));
+        let stored = &pending.path;
+        let rel = rel_slash(stored.strip_prefix(&project).unwrap_or(stored));
         let name = stored
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -820,6 +853,7 @@ impl Hub {
                 params![m.room_id, id, m.id, rel, name, mime_for(&name), meta.len() as i64, sha, note],
             )?;
             tx.commit()?;
+            pending.persist();
             (id, woken)
         };
         self.wake(&woken);
@@ -850,10 +884,11 @@ impl Hub {
         let project = project
             .canonicalize()
             .with_context(|| format!("Could not open project folder {}", project.display()))?;
-        let stored = save_into_project(&project, &normalized, None, |dest| {
+        let pending = save_into_project(&project, &normalized, None, |dest| {
             std::io::Write::write_all(dest, data)
         })?;
-        let rel = rel_slash(stored.strip_prefix(&project).unwrap_or(&stored));
+        let stored = &pending.path;
+        let rel = rel_slash(stored.strip_prefix(&project).unwrap_or(stored));
         let final_name = stored
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -873,6 +908,7 @@ impl Hub {
              VALUES (?1, NULL, NULL, ?2, ?3, ?4, ?5, ?6, NULL)",
             params![rid, rel, final_name, final_mime, bytes, sha],
         )?;
+        pending.persist();
         let id = conn.last_insert_rowid();
         let created_at: i64 = conn.query_row(
             "SELECT created_at FROM attachments WHERE id = ?1",
@@ -1185,6 +1221,23 @@ mod tests {
             )
             .unwrap();
         assert!(h.attach(&ak, path, Some("please review")).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
+        let outside = tempfile::tempdir().unwrap();
+        let source = outside.path().join("report.txt");
+        std::fs::write(&source, b"original").unwrap();
+        let copy = proj.path().join(FILES_DIR).join("report.txt");
+        assert!(h.attach(&ak, source.to_str().unwrap(), None).is_err());
+        assert!(!copy.exists());
+        assert_eq!(std::fs::read(&source).unwrap(), b"original");
+
+        std::fs::write(&copy, b"original").unwrap();
+        assert!(h.attach(&ak, source.to_str().unwrap(), None).is_err());
+        assert!(
+            h.upload_user_file(&room.code, "report.txt", None, b"new")
+                .is_err()
+        );
+        assert!(!copy.with_file_name("report-2.txt").exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"original");
         assert_eq!(count("SELECT count(*) FROM messages"), msgs);
         assert_eq!(count("SELECT count(*) FROM inbox"), inbox);
         assert_eq!(count("SELECT count(*) FROM attachments"), 0);
@@ -1492,11 +1545,13 @@ mod tests {
         let sha = sha256_file(&src).unwrap();
         let a = copy_into_project(&src, proj.path(), &sha).unwrap();
         let b = copy_into_project(&src, proj.path(), &sha).unwrap();
-        assert_eq!(a, b);
+        assert_eq!(a.path, b.path);
+        a.persist();
+        b.persist();
         std::fs::write(&src, b"other").unwrap();
         let sha2 = sha256_file(&src).unwrap();
         let c = copy_into_project(&src, proj.path(), &sha2).unwrap();
-        assert!(c.ends_with("mock-2.png"));
+        assert!(c.path.ends_with("mock-2.png"));
         assert_eq!(
             std::fs::read_to_string(proj.path().join(".strix/.gitignore")).unwrap(),
             "files/\n"
