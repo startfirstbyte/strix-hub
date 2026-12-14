@@ -702,6 +702,7 @@ test("popups outside a scroller scroll by themselves because the window is clipp
     .map(([, , body]) => body).join(";");
 
   assert.match(rules(".app"), /overflow:\s*clip/);
+  for (const selector of ["html", "body"]) assert.match(rules(selector), /overscroll-behavior:\s*none/, selector);
   for (const selector of [".popover", ".canvas-bar .menu", ".header-add .prov-pop", ".header-providers .prov-pop"]) {
     assert.match(rules(selector), /max-height:/, selector);
     assert.match(rules(selector), /overflow-y:\s*auto/, selector);
