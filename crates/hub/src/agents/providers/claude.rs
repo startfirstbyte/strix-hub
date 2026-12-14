@@ -21,35 +21,54 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
 
 /// Managed policy can keep lifecycle hooks active even in restricted mode.
 pub(crate) async fn verify_plan_profile(program: &Path) -> Result<()> {
+    verify_restricted_profile(program, "Plan", None).await
+}
+
+pub(crate) async fn verify_auto_profile(program: &Path, folder: &Path) -> Result<()> {
+    ensure!(
+        cfg!(windows),
+        "Claude Code Auto approvals have only been verified on native Windows"
+    );
+    verify_restricted_profile(program, "Auto", Some(folder)).await
+}
+
+async fn verify_restricted_profile(
+    program: &Path,
+    mode: &str,
+    folder: Option<&Path>,
+) -> Result<()> {
     let managed =
         local_managed_policy().context("Could not check Claude Code's managed settings")?;
     ensure!(
         !managed,
-        "Claude Code Plan is unavailable with managed settings"
+        "Claude Code {mode} is unavailable with managed settings"
     );
 
     let mut probe = command(program);
+    if let Some(folder) = folder {
+        probe.current_dir(folder);
+    }
     probe
         .args(["--restricted", "auth", "status", "--json"])
         .stdin(std::process::Stdio::null());
     let output = probe
         .output()
         .await
-        .context("Could not check Claude Code's Plan profile")?;
+        .with_context(|| format!("Could not check Claude Code's {mode} profile"))?;
     let status: Value = serde_json::from_slice(&output.stdout)
-        .context("Could not verify Claude Code's Plan profile")?;
+        .with_context(|| format!("Could not verify Claude Code's {mode} profile"))?;
     ensure!(
         output.status.success()
-            && personal_plan_profile(&status)
+            && personal_profile(&status)
             && std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN").is_none()
             && std::env::var_os("ANTHROPIC_API_KEY").is_none()
             && std::env::var_os("ANTHROPIC_AUTH_TOKEN").is_none(),
-        "Claude Code Plan requires an unmanaged personal sign-in"
+        "Claude Code {mode} requires an unmanaged personal sign-in"
     );
     Ok(())
 }
 
-fn personal_plan_profile(status: &Value) -> bool {
+fn personal_profile(status: &Value) -> bool {
     status["loggedIn"] == true
         && status["authMethod"] == "claude.ai"
         && status["apiProvider"] == "firstParty"
@@ -150,13 +169,78 @@ fn is_write_rule_outside_strix(rule: &str) -> bool {
 }
 
 pub(in crate::agents) fn uses_saved_rule(job: &AgentJob, rule: &str) -> bool {
-    !((job.permission_mode == Some(RoomPermissionMode::Manual) || !job.can_write)
-        && is_write_rule_outside_strix(rule.trim()))
+    job.permission_mode != Some(RoomPermissionMode::Auto)
+        && !((job.permission_mode == Some(RoomPermissionMode::Manual) || !job.can_write)
+            && is_write_rule_outside_strix(rule.trim()))
 }
 
 /// The directory contains transcripts of sessions of Claude Code (`~/.claude/projects`).
-fn projects_dir() -> Option<PathBuf> {
-    Some(dirs::home_dir()?.join(".claude").join("projects"))
+fn projects_dir(folder: &Path) -> Option<PathBuf> {
+    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(path) => folder.join(path),
+        None => dirs::home_dir()?.join(".claude"),
+    };
+    Some(config.join("projects"))
+}
+
+const AUTO_REVIEW_TOOLS: [&str; 4] = ["Bash", "PowerShell", "WebFetch", "WebSearch"];
+const EDIT_TOOLS: &str = "Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit";
+
+// Restricted mode disables unmanaged settings. Retain their permission
+// restrictions for this turn. Native Windows resolves both project files in cwd.
+fn auto_settings(config: &Path, folder: &Path, writer: bool) -> Result<Value> {
+    let project = folder.join(".claude");
+    let mut ask = if writer {
+        AUTO_REVIEW_TOOLS.to_vec()
+    } else {
+        WRITE_TOOLS.to_vec()
+    }
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    let mut deny = Vec::new();
+    for (path, user_settings) in [
+        (config.join("settings.json"), true),
+        (project.join("settings.json"), false),
+        (project.join("settings.local.json"), false),
+    ] {
+        let body = match std::fs::read(&path) {
+            Ok(body) => body,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("Could not read {}", path.display()));
+            }
+        };
+        let settings: Value = serde_json::from_slice(&body)
+            .with_context(|| format!("Could not parse {}", path.display()))?;
+        for (key, rules) in [("ask", &mut ask), ("deny", &mut deny)] {
+            if let Some(value) = settings["permissions"].get(key) {
+                let entries: Vec<String> = serde_json::from_value(value.clone())
+                    .with_context(|| format!("Invalid permissions.{key} in {}", path.display()))?;
+                ensure!(
+                    !entries.iter().any(|entry| {
+                        let Some((tool, pattern)) = entry.trim().split_once('(') else {
+                            return false;
+                        };
+                        let pattern = pattern.trim_start();
+                        matches!(tool.trim(), "Read" | "Edit" | "Cd")
+                            && (pattern.starts_with('!')
+                                || (user_settings
+                                    && pattern.starts_with('/')
+                                    && !pattern.starts_with("//")))
+                    }),
+                    "Claude Code Auto cannot preserve source-specific permission rules from {}",
+                    path.display()
+                );
+                rules.extend(entries);
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "disableAllHooks": true,
+        "autoMemoryEnabled": false,
+        "permissions": {"ask": ask, "deny": deny},
+    }))
 }
 
 /// Order a turn of Claude Code.
@@ -166,7 +250,7 @@ pub(crate) fn build_command(
     eng: &AgentEngine,
     mcp_config: &Path,
 ) -> Result<tokio::process::Command> {
-    build_command_in(job, eng, projects_dir().as_deref(), mcp_config)
+    build_command_in(job, eng, projects_dir(&job.folder).as_deref(), mcp_config)
 }
 
 /// Like `build_command`, but the transcript directory is assigned by the caller (the test does not touch the real HOME).
@@ -205,7 +289,7 @@ fn build_command_in(
     let mode = match job.permission_mode {
         Some(RoomPermissionMode::Plan) => "plan",
         Some(RoomPermissionMode::FullAccess) => "bypassPermissions",
-        Some(RoomPermissionMode::Auto) => "auto",
+        Some(RoomPermissionMode::Auto) if job.can_write => "acceptEdits",
         Some(RoomPermissionMode::AcceptEdits) if job.can_write => "acceptEdits",
         Some(_) => "default",
         None if job.mode == "auto" => "auto",
@@ -219,6 +303,7 @@ fn build_command_in(
         // Right in the middle of the turn, ask the Hub, the Hub holds until the user clicks.
         .args(["--permission-prompt-tool", "mcp__strix__hub_permission"]);
     let plan = job.permission_mode == Some(RoomPermissionMode::Plan);
+    let auto = job.permission_mode == Some(RoomPermissionMode::Auto);
     let strix_only = job.permission_mode.is_some() && !job.can_write && !plan;
     if plan {
         cmd.arg("--restricted")
@@ -227,15 +312,24 @@ fn build_command_in(
                 "--settings",
                 r#"{"disableAllHooks":true,"autoMemoryEnabled":false}"#,
             ]);
+    } else if auto {
+        let config = projects
+            .and_then(Path::parent)
+            .context("Could not locate Claude Code's settings directory")?;
+        let tools = if job.can_write {
+            format!("{EDIT_TOOLS},{}", AUTO_REVIEW_TOOLS.join(","))
+        } else {
+            EDIT_TOOLS.to_owned()
+        };
+        let settings = auto_settings(config, &job.folder, job.can_write)?;
+        cmd.arg("--restricted")
+            .args(["--tools", &tools, "--settings", &settings.to_string()]);
     } else if strix_only {
         // The Hub can approve writes under .strix/ when Claude asks per file.
-        cmd.args([
-            "--tools",
-            "Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit",
-        ]);
+        cmd.args(["--tools", EDIT_TOOLS]);
     }
     let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
-    if strix_only || manual {
+    if !auto && (strix_only || manual) {
         let mut ask = WRITE_TOOLS.to_vec();
         if !strix_only {
             ask.extend(["Bash", "PowerShell"]);
@@ -341,7 +435,7 @@ fn transcript_tail_tokens(path: &Path) -> Option<i64> {
 /// Sessions after a turn: taken from the transcript; otherwise, the new addition of the next turn
 /// `usage` in the JSON result (excluding the cached reads).
 pub(crate) fn session_size(job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
-    session_size_in(projects_dir().as_deref(), job, stdout)
+    session_size_in(projects_dir(&job.folder).as_deref(), job, stdout)
 }
 
 fn session_size_in(projects: Option<&Path>, job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
@@ -566,12 +660,12 @@ mod tests {
             "loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty",
             "subscriptionType": "pro",
         });
-        assert!(personal_plan_profile(&status));
+        assert!(personal_profile(&status));
         status["subscriptionType"] = serde_json::json!("team");
-        assert!(!personal_plan_profile(&status));
+        assert!(!personal_profile(&status));
         status["subscriptionType"] = serde_json::json!("max");
         status["authMethod"] = serde_json::json!("api_key");
-        assert!(!personal_plan_profile(&status));
+        assert!(!personal_profile(&status));
     }
 
     #[test]
@@ -585,6 +679,7 @@ mod tests {
         job.mode = "auto".into();
         job.can_write = true;
         for (mode, cli_mode) in [
+            (RoomPermissionMode::Auto, "acceptEdits"),
             (RoomPermissionMode::Manual, "default"),
             (RoomPermissionMode::AcceptEdits, "acceptEdits"),
             (RoomPermissionMode::Plan, "plan"),
@@ -632,6 +727,61 @@ mod tests {
         );
         job.permission_mode = Some(RoomPermissionMode::FullAccess);
         assert!(build_command_in(&job, &eng, Some(&projects), test_mcp()).is_err());
+    }
+
+    #[test]
+    fn auto_writer_keeps_permission_restrictions_and_asks_before_shell_or_web() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("workspace");
+        let project = folder.join(".claude");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"permissions":{"deny":["Read(./secret)"],"allow":["Bash(*)"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("settings.json"),
+            r#"{"permissions":{"deny":["Bash(git push *)"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("settings.local.json"),
+            r#"{"permissions":{"ask":["Edit(./release.txt)"]}}"#,
+        )
+        .unwrap();
+        let mut job = job_in(&folder, None);
+        job.permission_mode = Some(RoomPermissionMode::Auto);
+        job.claude_rules.push("Bash(*)".to_owned());
+        let cmd = build_command_in(
+            &job,
+            &engine_in(dir.path()),
+            Some(&dir.path().join("projects")),
+            test_mcp(),
+        )
+        .unwrap();
+        let args = args_of(&cmd);
+        assert!(args.iter().any(|arg| arg == "--restricted"));
+        assert!(args.iter().any(|arg| arg == "--session-id"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--permission-mode", "acceptEdits"])
+        );
+        assert!(!args.iter().any(|arg| arg == "Bash(*)"));
+        let settings = args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .unwrap();
+        let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+        assert_eq!(
+            settings["permissions"],
+            json!({
+                "ask": ["Bash", "PowerShell", "WebFetch", "WebSearch", "Edit(./release.txt)"],
+                "deny": ["Read(./secret)", "Bash(git push *)"]
+            })
+        );
+        assert_eq!(settings["disableAllHooks"], true);
+        assert_eq!(settings["autoMemoryEnabled"], false);
     }
 
     #[test]

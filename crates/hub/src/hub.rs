@@ -3154,7 +3154,7 @@ fn briefing(
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TurnStart {
     pub(crate) prior_waiting_on: Option<String>,
-    pub(crate) manual_edit_denied: bool,
+    pub(crate) claude_denied: bool,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
     /// The latest messages in the agent's inbox: after the turn, this landmark is considered to be delivered.
     pub(crate) inbox_mark: i64,
@@ -3281,7 +3281,7 @@ impl Hub {
         Ok(TurnStart {
             prior_waiting_on: None,
             task_snapshot,
-            manual_edit_denied: false,
+            claude_denied: false,
             permission_mode,
             inbox_mark,
             message_mark,

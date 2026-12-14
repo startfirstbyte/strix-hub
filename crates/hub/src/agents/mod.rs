@@ -1670,6 +1670,11 @@ fn member_mcp_config(base: &Path, job: &AgentJob) -> Result<Vec<u8>> {
         .and_then(Value::as_object_mut)
         .ok_or_else(|| anyhow::anyhow!("{} is missing mcpServers.strix.headers", base.display()))?;
     headers.insert(crate::mcp::MEMBER_HEADER.into(), json!(job.key));
+    if job.permission_mode == Some(RoomPermissionMode::Auto)
+        && let Some(servers) = cfg["mcpServers"].as_object_mut()
+    {
+        servers.retain(|name, _| name == "strix");
+    }
     Ok(serde_json::to_vec_pretty(&cfg)?)
 }
 
@@ -1941,9 +1946,20 @@ pub async fn run_agent_turn(
             bail!("Restart the isolated Antigravity session before enabling Full access");
         }
     }
-    if job.permission_mode == Some(RoomPermissionMode::Plan) {
+    let claude_auto =
+        job.permission_mode == Some(RoomPermissionMode::Auto) && job.provider == Provider::Claude;
+    if job.permission_mode == Some(RoomPermissionMode::Plan) || claude_auto {
         let verify = async {
             match job.provider {
+                Provider::Claude if claude_auto => {
+                    claude::verify_auto_profile(
+                        eng.claude
+                            .as_deref()
+                            .context("Could not find Claude Code")?,
+                        &job.folder,
+                    )
+                    .await
+                }
                 Provider::Claude => {
                     claude::verify_plan_profile(
                         eng.claude
@@ -1960,7 +1976,7 @@ pub async fn run_agent_turn(
             biased;
             _ = cancel.cancelled() => bail!("Cancelled"),
             verified = tokio::time::timeout(Duration::from_secs(10), verify) => {
-                verified.context("Timed out checking the provider's Plan policy")??;
+                verified.context("Timed out checking the provider's permission policy")??;
             }
         }
     }
@@ -3107,6 +3123,8 @@ mod tests {
         let room = hub
             .create_room("", "Work", Some(proj.to_str().unwrap()), "review")
             .unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+            .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
             .unwrap();
@@ -3436,6 +3454,8 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         );
         let room = hub
             .create_room("", "Flow", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
             .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
@@ -4110,6 +4130,8 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
                 "review",
             )
             .unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+            .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
             .unwrap();
@@ -4144,6 +4166,8 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
                 Some(dir.path().to_str().unwrap()),
                 "review",
             )
+            .unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
             .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
@@ -4187,6 +4211,8 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
                 Some(dir.path().to_str().unwrap()),
                 "review",
             )
+            .unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
             .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)

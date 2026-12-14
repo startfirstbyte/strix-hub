@@ -102,7 +102,7 @@ pub(crate) struct TaskTurnInput<'a> {
     /// In turn, the agent called `hub_task_update` for this very thing.
     pub mcp_updated_this_task: bool,
     pub woken_by_user: bool,
-    pub manual_edit_denied: bool,
+    pub claude_denied: bool,
     /// The final answer of the turn.
     pub reply: Option<&'a str>,
 }
@@ -143,8 +143,8 @@ pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
         return TaskTurnDecision::KeepTaskState;
     }
     match decide_task_reply(input.reply) {
-        TaskTurnDecision::Done { .. } if input.manual_edit_denied => TaskTurnDecision::Blocked {
-            note: Some("Claude Code Manual edit declined".into()),
+        TaskTurnDecision::Done { .. } if input.claude_denied => TaskTurnDecision::Blocked {
+            note: Some("Claude Code action declined".into()),
         },
         decision => decision,
     }
@@ -1232,7 +1232,7 @@ impl Hub {
             .lock()
             .expect("active_turns")
             .remove(&member_id);
-        let manual_edit_denied = active.as_ref().is_some_and(|turn| turn.manual_edit_denied);
+        let claude_denied = active.as_ref().is_some_and(|turn| turn.claude_denied);
         // Read it. `resumed_at` Before you keep `conn` (Self-titled) resumed_at ->
         // conn, like `finish_turn_since` ). `agent_loop` I'm off the hook
         // `resumed_at` After you've finished writing it, just read it again.
@@ -1313,7 +1313,7 @@ impl Hub {
                     has_pending_permission,
                     mcp_updated_this_task: updated_task == Some(task_id),
                     woken_by_user: turn.woken_by_user,
-                    manual_edit_denied,
+                    claude_denied,
                     reply,
                 });
                 match decision {
@@ -1780,7 +1780,7 @@ mod tests {
             has_pending_permission: false,
             mcp_updated_this_task: false,
             woken_by_user: false,
-            manual_edit_denied: false,
+            claude_denied: false,
             reply,
         }
     }
