@@ -3,17 +3,17 @@ import type { Member, PermissionModeMessages, RoomPermissionMode } from "../../l
 
 const MODES = [
   { value: "auto", label: "Auto", description: "Writers edit and run in the sandbox. Actions outside the sandbox ask in chat." },
-  { value: "full_access", label: "Full access", description: "Skips Strix command approvals for one writer session." },
+  { value: "full_access", label: "Full access", description: "Runs all eligible writers in Antigravity Turbo, Claude Auto, and Codex Full access." },
 ] as const;
 
 type MenuMode = (typeof MODES)[number]["value"];
 
-function formatModeLabel(mode: RoomPermissionMode | null | undefined, fullAccessMember?: Member | null): string {
+function formatModeLabel(mode: RoomPermissionMode | null | undefined): string {
   switch (mode) {
     case "auto":
       return "Auto";
     case "full_access":
-      return fullAccessMember ? `Full access · ${fullAccessMember.label}` : "Full access (session)";
+      return "Full access";
     case "manual":
       return "Manual (legacy)";
     case "accept_edits":
@@ -27,7 +27,6 @@ export interface PermissionModeMenuProps {
   value: RoomPermissionMode | null;
   baseMode?: RoomPermissionMode | null;
   fullAccessSession?: boolean;
-  fullAccessMember?: Member | null;
   fullAccessWriters?: Member[];
   limits?: PermissionModeMessages;
   notices?: PermissionModeMessages;
@@ -35,7 +34,7 @@ export interface PermissionModeMenuProps {
   working: boolean;
   error: string | null;
   onSelect: (mode: "auto") => void;
-  onGrantFullAccess?: (memberId: number) => void;
+  onGrantFullAccess?: () => void;
   onRevokeFullAccess?: () => void;
 }
 
@@ -43,7 +42,6 @@ export default function PermissionModeMenu({
   value,
   baseMode,
   fullAccessSession,
-  fullAccessMember,
   fullAccessWriters = [],
   limits,
   notices,
@@ -54,7 +52,6 @@ export default function PermissionModeMenu({
 }: PermissionModeMenuProps) {
   const [open, setOpen] = useState(false);
   const [confirmingFullAccess, setConfirmingFullAccess] = useState(false);
-  const [selectedWriterId, setSelectedWriterId] = useState<number | null>(null);
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const options = useRef<HTMLDivElement>(null);
@@ -62,21 +59,18 @@ export default function PermissionModeMenu({
   const fullAccessActive = value === "full_access" || Boolean(fullAccessSession);
   const effectiveBase = baseMode !== undefined ? baseMode : (value === "full_access" ? "auto" : value);
   const isLegacy = value === "manual" || value === "accept_edits" || value === null;
-  const label = formatModeLabel(value, fullAccessMember);
+  const label = formatModeLabel(value);
   const baseLabel = formatModeLabel(effectiveBase);
-  const activeWriter = selectedWriterId !== null
-    ? fullAccessWriters.find((w) => w.id === selectedWriterId) ?? null
-    : null;
-  const writerLostEligibility = confirmingFullAccess && activeWriter === null;
+  const hasEligibleWriters = fullAccessWriters.length > 0;
+  const writerNames = fullAccessWriters.map((writer) => writer.label).join(", ");
 
   useEffect(() => {
     if (!open) {
       setConfirmingFullAccess(false);
-      setSelectedWriterId(null);
       return;
     }
     if (confirmingFullAccess) {
-      const target = options.current?.querySelector<HTMLElement>(".permission-mode-select, .permission-mode-cancel");
+      const target = options.current?.querySelector<HTMLElement>(".permission-mode-cancel");
       target?.focus();
     } else {
       const current = options.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]');
@@ -97,7 +91,6 @@ export default function PermissionModeMenu({
 
   function close() {
     setConfirmingFullAccess(false);
-    setSelectedWriterId(null);
     setOpen(false);
     trigger.current?.focus();
   }
@@ -105,10 +98,8 @@ export default function PermissionModeMenu({
   function unavailableReason(mode: MenuMode): string | undefined {
     const limitMessage = limits?.[mode]?.join(" ");
     if (limitMessage) return limitMessage;
-    if (mode === "full_access") {
-      if (!fullAccessActive && fullAccessWriters.length === 0) {
-        return "No eligible writer session is available for Full access.";
-      }
+    if (mode === "full_access" && !fullAccessActive && !hasEligibleWriters) {
+      return "No eligible writer is available for Full access.";
     }
     return undefined;
   }
@@ -119,7 +110,6 @@ export default function PermissionModeMenu({
         close();
         return;
       }
-      setSelectedWriterId(fullAccessWriters[0]?.id ?? null);
       setConfirmingFullAccess(true);
       return;
     }
@@ -128,10 +118,9 @@ export default function PermissionModeMenu({
   }
 
   function confirmGrant() {
-    if (activeWriter === null) return;
-    const memberId = activeWriter.id;
+    if (!hasEligibleWriters) return;
     close();
-    onGrantFullAccess?.(memberId);
+    onGrantFullAccess?.();
   }
 
   return (
@@ -174,38 +163,21 @@ export default function PermissionModeMenu({
           {confirmingFullAccess ? (
             <div className="permission-mode-confirm" role="group" aria-label="Confirm Full access">
               <div className="permission-mode-title">Confirm Full access</div>
-              {writerLostEligibility && (
-                <div className="permission-mode-status" role="alert">
-                  {fullAccessWriters.length > 0
-                    ? "The selected writer is no longer eligible for Full access. Choose another writer or cancel."
-                    : "No eligible writer session is available for Full access."}
-                </div>
-              )}
-              {fullAccessWriters.length > 1 || (writerLostEligibility && fullAccessWriters.length > 0) ? (
-                <label className="permission-mode-field">
-                  <span>Writer session</span>
-                  <select className="permission-mode-select" value={activeWriter ? String(activeWriter.id) : ""}
-                    onChange={(event) => {
-                      const next = Number(event.target.value);
-                      setSelectedWriterId(Number.isFinite(next) && event.target.value !== "" ? next : null);
-                    }}>
-                    {activeWriter === null && <option value="" disabled>Select a writer…</option>}
-                    {fullAccessWriters.map((writer) => (
-                      <option key={writer.id} value={writer.id}>{writer.label} ({writer.app})</option>
-                    ))}
-                  </select>
-                </label>
-              ) : activeWriter && (
+              {hasEligibleWriters ? (
                 <div className="permission-mode-target">
-                  Writer: <strong>{activeWriter.label}</strong> ({activeWriter.app})
+                  Writers: <strong>{writerNames}</strong>
+                </div>
+              ) : (
+                <div className="permission-mode-status" role="alert">
+                  No eligible writer is available for Full access.
                 </div>
               )}
               <p className="permission-mode-note">
-                Applies only to this writer&apos;s current session and bypasses Strix command approval cards. Revoking cancels an active Full access turn and returns to {baseLabel}.
+                Applies to all eligible writers in this room (Antigravity Turbo, Claude Auto, Codex Full access) until revoked or Strix restarts. Revoking cancels active Full access turns and returns to {baseLabel}.
               </p>
               <div className="permission-mode-actions">
                 <button type="button" className="btn small permission-mode-cancel" onClick={() => setConfirmingFullAccess(false)}>Cancel</button>
-                <button type="button" className="btn small pri" disabled={activeWriter === null} onClick={confirmGrant}>
+                <button type="button" className="btn small pri" disabled={!hasEligibleWriters} onClick={confirmGrant}>
                   Enable Full access
                 </button>
               </div>
@@ -221,7 +193,7 @@ export default function PermissionModeMenu({
               {fullAccessActive && (
                 <div className="permission-mode-status is-active" role="status">
                   <span>
-                    Active for <strong>{fullAccessMember?.label ?? "writer"}</strong> (this session). Returns to {baseLabel} on revoke, restart, or session change.
+                    Active for all eligible writers{writerNames ? <> (<strong>{writerNames}</strong>)</> : null}. Returns to {baseLabel} on revoke or restart.
                   </span>
                   {onRevokeFullAccess && (
                     <button type="button" className="btn small" role="menuitem" tabIndex={-1} onClick={() => { close(); onRevokeFullAccess(); }}>

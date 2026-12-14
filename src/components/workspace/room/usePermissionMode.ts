@@ -3,10 +3,10 @@ import { hub, type RoomDetail } from "../../../lib/api";
 
 type PermissionModeAction =
   | { kind: "set"; mode: "auto" }
-  | { kind: "grant"; memberId: number }
+  | { kind: "grant" }
   | { kind: "revoke" };
 
-/** Saves the room permission mode or writer-session Full access grant. Pending and error state outlive the Room that started the save. */
+/** Saves the room permission mode or room-wide Full access grant. Pending and error state outlive the Room that started the save. */
 export function usePermissionMode(code: string, roomKey: string[], reloadRoom: () => Promise<unknown>) {
   const client = useQueryClient();
   const mutationKey = ["room", code, "permission-mode"];
@@ -16,7 +16,6 @@ export function usePermissionMode(code: string, roomKey: string[], reloadRoom: (
     mutationFn: (action: PermissionModeAction) => {
       if (action.kind === "grant") {
         return hub.setPermissionMode(code, "full_access", {
-          memberId: action.memberId,
           confirmFullAccess: true,
         });
       }
@@ -33,7 +32,6 @@ export function usePermissionMode(code: string, roomKey: string[], reloadRoom: (
         room: { ...current.room, permission_mode: saved.permission_mode },
         base_permission_mode: action.kind === "set" ? action.mode : current.base_permission_mode,
         full_access_session: action.kind === "grant",
-        full_access_member_id: action.kind === "grant" ? action.memberId : null,
       }));
       void reloadRoom();
     },
@@ -45,8 +43,8 @@ export function usePermissionMode(code: string, roomKey: string[], reloadRoom: (
     if (!isSaving()) save.mutate({ kind: "set", mode });
   }
 
-  function grantFullAccess(memberId: number) {
-    if (!isSaving()) save.mutate({ kind: "grant", memberId });
+  function grantFullAccess() {
+    if (!isSaving()) save.mutate({ kind: "grant" });
   }
 
   function revokeFullAccess() {

@@ -104,10 +104,6 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
     () => activeAgents.filter((member) => fullAccessEligibleIds.has(member.id)),
     [activeAgents, fullAccessEligibleIds],
   );
-  const fullAccessMember = useMemo(
-    () => activeAgents.find((member) => member.id === room.data?.full_access_member_id) ?? null,
-    [activeAgents, room.data?.full_access_member_id],
-  );
 
   function handleChatEvent(event: ChatEvent) {
     if (event.kind !== "uploadDiscarded") void room.reload();
@@ -154,7 +150,6 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
             value: selectedMode,
             baseMode: room.data?.base_permission_mode,
             fullAccessSession: room.data?.full_access_session,
-            fullAccessMember,
             fullAccessWriters,
             limits: modeLimits,
             saving: permissionMode.saving,

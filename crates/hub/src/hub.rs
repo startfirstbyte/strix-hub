@@ -603,7 +603,7 @@ impl Hub {
         mode: RoomPermissionMode,
     ) -> Result<()> {
         if mode == RoomPermissionMode::FullAccess {
-            bail!("Full access requires confirmation for a specific writer session");
+            bail!("Full access requires confirmation");
         }
         let mut conn = self.conn();
         let tx = conn.transaction()?;

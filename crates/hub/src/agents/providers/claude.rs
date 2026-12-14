@@ -283,7 +283,7 @@ fn build_command_in(
     // Not the writer in Extreme mode: every time the edit asks
     // the Hub, the Hub directs the edit in `.strix/` (canvas, attachment).
     let mode = match job.permission_mode {
-        Some(RoomPermissionMode::FullAccess) => "bypassPermissions",
+        Some(RoomPermissionMode::FullAccess) => "auto",
         Some(RoomPermissionMode::Auto) if job.can_write => "acceptEdits",
         Some(RoomPermissionMode::AcceptEdits) if job.can_write => "acceptEdits",
         Some(_) => "default",
@@ -669,7 +669,7 @@ mod tests {
             (RoomPermissionMode::Auto, "acceptEdits"),
             (RoomPermissionMode::Manual, "default"),
             (RoomPermissionMode::AcceptEdits, "acceptEdits"),
-            (RoomPermissionMode::FullAccess, "bypassPermissions"),
+            (RoomPermissionMode::FullAccess, "auto"),
         ] {
             job.permission_mode = Some(mode);
             let args = args_of(&build_command_in(&job, &eng, Some(&projects), test_mcp()).unwrap());
@@ -678,6 +678,9 @@ mod tests {
                 args.windows(2)
                     .any(|pair| pair == ["--permission-mode", cli_mode])
             );
+            if mode == RoomPermissionMode::FullAccess {
+                assert!(!args.iter().any(|arg| arg == "--restricted"));
+            }
         }
         job.permission_mode = Some(RoomPermissionMode::Auto);
         job.can_write = false;

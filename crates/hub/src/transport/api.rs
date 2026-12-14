@@ -148,7 +148,7 @@ async fn list_rooms(State(h): State<Arc<Hub>>) -> ApiResult {
 async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
     let (mut room, access) = h.room_full_access_state(&code)?;
     let base_permission_mode = room.permission_mode;
-    if access.full_access_member_id.is_some() {
+    if access.active {
         room.permission_mode = Some(RoomPermissionMode::FullAccess);
     }
     let members = h.members(&code)?;
@@ -172,9 +172,8 @@ async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult 
     Ok(Json(json!({
         "room": room,
         "base_permission_mode": base_permission_mode,
-        "full_access_session": access.full_access_member_id.is_some(),
-        "full_access_member_id": access.full_access_member_id,
-        "full_access_eligible_member_ids": access.full_access_eligible_member_ids,
+        "full_access_session": access.active,
+        "full_access_eligible_member_ids": access.eligible_member_ids,
         "permission_mode_limits": Hub::permission_mode_messages(&members, RoomPermissionMode::unsupported_reason)
             .into_iter().collect::<std::collections::HashMap<_, _>>(),
         "permission_mode_notices": notices,
@@ -209,7 +208,6 @@ struct SetPermissionMode {
     permission_mode: RoomPermissionMode,
     #[serde(default)]
     confirm_full_access: bool,
-    member_id: Option<i64>,
 }
 
 async fn set_permission_mode(
@@ -223,10 +221,9 @@ async fn set_permission_mode(
             h.set_room_permission_mode(&code, request.permission_mode)?;
         }
         RoomPermissionMode::FullAccess => {
-            let member_id = request
-                .member_id
-                .filter(|_| request.confirm_full_access)
-                .ok_or_else(|| anyhow::anyhow!("Confirm Full access for a specific writer"))?;
+            if !request.confirm_full_access {
+                return Err(anyhow::anyhow!("Confirm Full access for this room").into());
+            }
             if !headers
                 .get("x-strix-owner")
                 .and_then(|value| value.to_str().ok())
@@ -237,7 +234,7 @@ async fn set_permission_mode(
                 )
                 .into());
             }
-            h.grant_full_access(&code, member_id)?;
+            h.grant_full_access(&code)?;
         }
         RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits => {
             return Err(anyhow::anyhow!("Choose Auto or Full access").into());
