@@ -19,9 +19,35 @@ fn with_size_probe(mut html: Vec<u8>) -> Vec<u8> {
     html
 }
 
+/// Percent-encode one URL path segment, so a space, `#` or `?` in a name stays part of the name.
+fn encode_segment(segment: &str) -> String {
+    segment
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Map a decoded `/<room code>/<page>/<file>` artboard path to the Hub API path.
+fn hub_path(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.trim_start_matches('/').splitn(3, '/').collect();
+    let [code, page, file] = parts[..] else {
+        return None;
+    };
+    Some(format!(
+        "/rooms/{}/canvas/{}/{}",
+        encode_segment(code),
+        encode_segment(page),
+        encode_segment(file)
+    ))
+}
+
 /// Serve a canvas artboard at `strixcanvas://localhost/<room code>/<page>/<file>`.
 pub(super) fn canvas_response(path: &str) -> Response<Vec<u8>> {
-    let parts: Vec<&str> = path.trim_start_matches('/').splitn(3, '/').collect();
     let error = |code: StatusCode, msg: &str| {
         Response::builder()
             .status(code)
@@ -29,10 +55,9 @@ pub(super) fn canvas_response(path: &str) -> Response<Vec<u8>> {
             .body(msg.as_bytes().to_vec())
             .expect("response")
     };
-    if parts.len() != 3 {
+    let Some(api_path) = hub_path(path) else {
         return error(StatusCode::NOT_FOUND, "Artboard does not exist");
-    }
-    let api_path = format!("/rooms/{}/canvas/{}/{}", parts[0], parts[1], parts[2]);
+    };
     match call_raw("GET", &api_path, None) {
         Ok((200, ctype, bytes)) => {
             let bytes = if ctype.to_ascii_lowercase().starts_with("text/html") {
@@ -87,6 +112,19 @@ mod tests {
             "/k7q2/check out/Màn.html"
         );
         assert_eq!(urlencoding_decode("/a%2"), "/a%2");
+    }
+
+    #[test]
+    fn hub_path_encodes_each_name() {
+        assert_eq!(
+            hub_path("/k7q2/check out/a#b?c 100%.html").as_deref(),
+            Some("/rooms/k7q2/canvas/check%20out/a%23b%3Fc%20100%25.html")
+        );
+        assert_eq!(
+            hub_path("/k7q2/M\u{e0}n/Home.html").as_deref(),
+            Some("/rooms/k7q2/canvas/M%C3%A0n/Home.html")
+        );
+        assert_eq!(hub_path("/k7q2/page"), None);
     }
 
     #[test]
