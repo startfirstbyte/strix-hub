@@ -5,6 +5,7 @@ import type { RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 import Splitter from "../workspace/Splitter";
+import RoomActions, { type RoomHandlers } from "./RoomActions";
 
 function WindowControls({ preview }: { preview: boolean }) {
   const [appWindow] = useState(() => preview ? null : getCurrentWindow());
@@ -58,7 +59,7 @@ export function AppHeader({ open, onToggle, roomHeader, previewWindow = false }:
   </header>;
 }
 
-export default function Nav(props: {
+export default function Nav(props: RoomHandlers & {
   open: boolean;
   rooms: RoomInfo[];
   error: string | null;
@@ -110,6 +111,7 @@ export default function Nav(props: {
           setPinError(null);
           props.onPin(room.code, !room.pinned).catch(error => setPinError(String(error)));
         }}>{Icon.pin(16)}</button>
+      <RoomActions room={room} onRename={props.onRename} onDelete={props.onDelete} />
     </div>;
   }
   return <>

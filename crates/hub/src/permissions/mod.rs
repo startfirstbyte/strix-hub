@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::{
     agents::Provider,
-    hub::{Hub, insert_event, member_by_id, room_id},
+    hub::{Hub, insert_event, member_by_id, next_id, room_id},
 };
 
 mod prompt_waits;
@@ -1706,9 +1706,9 @@ fn add_requests_in(
             }
         }
         tx.execute(
-            "INSERT INTO permission_requests(room_id, member_id, provider, tool_name, input_json, command, rule, dangerous, task_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![m.room_id, member_id, provider, tool, input_json, command, rule, dangerous as i64,task_id],
+            "INSERT INTO permission_requests(id, room_id, member_id, provider, tool_name, input_json, command, rule, dangerous, task_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![next_id(&tx, "permission_requests")?, m.room_id, member_id, provider, tool, input_json, command, rule, dangerous as i64,task_id],
         )?;
         ids.push((tx.last_insert_rowid(), true));
         insert_event(
@@ -1799,9 +1799,9 @@ impl Hub {
             }
             let member = member_by_id(&conn, member_id)?;
             conn.execute(
-                "INSERT INTO permission_requests(room_id, member_id, provider, tool_name, input_json, command, dangerous, task_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![member.room_id, member_id, provider_of(&member.app), tool,
+                "INSERT INTO permission_requests(id, room_id, member_id, provider, tool_name, input_json, command, dangerous, task_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![next_id(&conn, "permission_requests")?, member.room_id, member_id, provider_of(&member.app), tool,
                     json!({"provider_approval": true, "reason": reason}).to_string(), summary,
                     is_dangerous(tool, summary),self.exec_task(member_id)],
             )?;

@@ -26,15 +26,44 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     name, code: String(index), project_id: 1, project: "strix", pinned: index === 0, pending_permissions: 0
   }));
   let open = true;
+  const actions = [];
+  window.HTMLElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  window.HTMLElement.prototype.close = function () { this.removeAttribute("open"); };
+  window.HTMLInputElement.prototype.select = () => {};
   const render = ordered => root.render([
     createElement(AppHeader, { key: "header", open, onToggle() { open = !open; render(ordered); } }),
     createElement(Nav, {
-      key: "nav", open, rooms: ordered, view: { kind: "room", code: "1" }, onView() {}, onPin: async () => {}
+      key: "nav", open, rooms: ordered, view: { kind: "room", code: "1" }, onView() {}, onPin: async () => {},
+      onRename: async (...args) => actions.push(args), onDelete: async code => actions.push(code)
     })
   ]);
   try {
     await act(() => render(rooms));
     const nav = document.querySelector("nav");
+    const more = nav.querySelector('[aria-haspopup="menu"]');
+    let restored = false;
+    more.focus = () => { restored = true; };
+    const key = (target, key) => act(async () => {
+      target.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true }), { key }));
+    });
+    await key(more, "ArrowDown");
+    const items = nav.querySelectorAll('[role="menuitem"]');
+    assert.deepEqual(Array.from(items, item => item.textContent), ["Rename", "Delete"]);
+    await key(items[0], "Escape");
+    assert.ok(restored);
+    assert.equal(nav.querySelector('[role="menu"]'), null);
+    await act(() => more.click());
+    await act(() => nav.querySelector('[role="menuitem"]').click());
+    await key(nav.querySelector("dialog input"), "Enter");
+    assert.deepEqual(actions, [["0", "Pinned room"]]);
+    for (const confirm of [false, true]) {
+      await act(() => more.click());
+      await act(() => nav.querySelector(".room-delete").click());
+      assert.match(nav.querySelector("dialog").textContent, /cannot be undone/);
+      await act(async () => nav.querySelectorAll("dialog button")[Number(confirm)].click());
+      assert.equal(actions.length, confirm ? 2 : 1);
+    }
+    assert.equal(actions[1], "0");
     const toggle = document.querySelector("header .nav-toggle");
     assert.equal(document.querySelector(".window-controls"), null);
     assert.equal(toggle.getAttribute("aria-expanded"), "true");
