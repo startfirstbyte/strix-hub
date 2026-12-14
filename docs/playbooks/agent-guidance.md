@@ -52,6 +52,8 @@ Run checks from the repository root. Choose them by the files and behavior affec
 ### Rust
 
 ```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test
 cargo test -p strix-hub --test e2e
 cargo test -p strix-hub --lib migrates_v18_without_resetting_session_size

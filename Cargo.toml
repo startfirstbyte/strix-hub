@@ -5,3 +5,6 @@ members = ["crates/hub", "src-tauri"]
 [workspace.package]
 edition = "2024"
 license = "UNLICENSED"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

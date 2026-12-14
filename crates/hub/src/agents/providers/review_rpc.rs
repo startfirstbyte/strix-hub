@@ -963,7 +963,7 @@ mod live {
         let token = hex::encode(rand::random::<[u8; 32]>());
         let hub = Arc::new(Hub::new(
             crate::db::open_in_memory()?,
-            &format!("http://127.0.0.1:{port}"),
+            format!("http://127.0.0.1:{port}"),
         ));
         let cancel = CancellationToken::new();
         let router = crate::app(hub.clone(), &token, cancel.clone());
