@@ -2,7 +2,7 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
 export type Mode = "review" | "auto";
-export type RoomPermissionMode = "auto" | "manual" | "accept_edits" | "plan";
+export type RoomPermissionMode = "auto" | "manual" | "accept_edits" | "plan" | "full_access";
 export type PermissionModeMessages = Partial<Record<RoomPermissionMode, string[]>>;
 
 export interface RoomInfo {
@@ -25,6 +25,10 @@ export interface RoomInfo {
 
 export interface RoomDetail {
   room: RoomInfo;
+  base_permission_mode?: RoomPermissionMode | null;
+  full_access_session?: boolean;
+  full_access_member_id?: number | null;
+  full_access_eligible_member_ids?: number[];
   members: Member[];
   handoffs: Handoff[];
   permission_mode_limits: PermissionModeMessages;
@@ -393,8 +397,18 @@ export const hub = {
     call("POST", `/rooms/${enc(code)}/master`, { member_id: memberId }),
   room: (code: string) =>
     call<RoomDetail>("GET", `/rooms/${enc(code)}`),
-  setPermissionMode: (code: string, permissionMode: RoomPermissionMode) =>
-    call<{ permission_mode: RoomPermissionMode }>("POST", `/rooms/${enc(code)}/permission-mode`, { permission_mode: permissionMode }),
+  setPermissionMode: (
+    code: string,
+    permissionMode: RoomPermissionMode,
+    options?: { memberId?: number; confirmFullAccess?: boolean },
+  ) =>
+    call<{ permission_mode: RoomPermissionMode }>("POST", `/rooms/${enc(code)}/permission-mode`, {
+      permission_mode: permissionMode,
+      ...(options?.memberId !== undefined ? { member_id: options.memberId } : {}),
+      ...(options?.confirmFullAccess ? { confirm_full_access: true } : {}),
+    }),
+  clearFullAccess: (code: string) =>
+    call<{ permission_mode: RoomPermissionMode | null }>("DELETE", `/rooms/${enc(code)}/permission-mode`),
   setPinned: (code: string, pinned: boolean) => call("POST", `/rooms/${enc(code)}/pin`, { pinned }),
   renameRoom: (code: string, name: string) => call<RoomInfo>("POST", `/rooms/${enc(code)}/name`, { name }),
   deleteRoom: (code: string) => call("DELETE", `/rooms/${enc(code)}`),

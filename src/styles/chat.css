@@ -173,6 +173,23 @@ body.resizing iframe { pointer-events: none !important; }
 .permission-mode-name { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--ink); }
 .permission-mode-option[aria-disabled="true"] .permission-mode-name { color: var(--muted); }
 .permission-mode-name span { color: var(--accent); }
+.permission-mode-status {
+  display: grid; gap: 6px; margin: 2px 3px 4px; padding: 7px 9px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--ground);
+  color: var(--muted); font-size: 12px; line-height: 1.4;
+}
+.permission-mode-status.is-active { border-color: var(--warn); background: var(--warn-bg); color: var(--ink); }
+.permission-mode-status strong { color: var(--ink); }
+.permission-mode-confirm { display: grid; gap: 8px; padding: 4px 6px 6px; font-size: 12px; color: var(--muted); }
+.permission-mode-field { display: grid; gap: 4px; color: var(--ink-2); }
+.permission-mode-select {
+  width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--ground); color: var(--ink); font: inherit;
+}
+.permission-mode-target { color: var(--ink-2); }
+.permission-mode-target strong { color: var(--ink); }
+.permission-mode-note { margin: 0; line-height: 1.45; }
+.permission-mode-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .attach-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; width: 100%; max-width: 980px; margin-inline: auto; }
 .attach-chip {
   display: inline-flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 10px;
