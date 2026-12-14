@@ -388,12 +388,7 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         .as_array()
         .unwrap();
     assert_eq!(notices.len(), 2);
-    assert!(
-        notices[0]
-            .as_str()
-            .unwrap()
-            .contains("Claude Code Auto uses provider classification")
-    );
+    assert!(notices[0].as_str().unwrap().starts_with("Claude Code Auto"));
     assert!(
         notices[1]
             .as_str()

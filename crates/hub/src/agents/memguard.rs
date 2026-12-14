@@ -421,6 +421,11 @@ mod tests {
                 let room = hub
                     .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
                     .unwrap();
+                hub.set_room_permission_mode(
+                    &room.code,
+                    crate::permissions::RoomPermissionMode::AcceptEdits,
+                )
+                .unwrap();
                 hub.launch_agent(&room.code, Provider::Claude, "Coder", None, None)
                     .unwrap();
                 hub.post_user(&room.code, "@Coder start").unwrap();
@@ -511,6 +516,11 @@ mod tests {
         let room = hub
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
             .unwrap();
+        hub.set_room_permission_mode(
+            &room.code,
+            crate::permissions::RoomPermissionMode::AcceptEdits,
+        )
+        .unwrap();
         let member = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
             .unwrap();
