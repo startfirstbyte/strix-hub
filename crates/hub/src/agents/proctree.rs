@@ -83,12 +83,19 @@ pub fn spawn(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
     #[cfg(windows)]
     {
         let limit = parse_mem_limit(std::env::var(MEM_LIMIT_ENV).ok().as_deref());
-        win::spawn(cmd, limit)
+        win::spawn(cmd, limit, false)
     }
     #[cfg(not(windows))]
     {
         Ok((cmd.spawn()?, ProcessTree {}))
     }
+}
+
+/// Reviewed commands must stay in a job so cancellation can stop descendants.
+#[cfg(windows)]
+pub(crate) fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
+    let limit = parse_mem_limit(std::env::var(MEM_LIMIT_ENV).ok().as_deref());
+    win::spawn(cmd, limit, true)
 }
 
 /// Results are on hold.
@@ -736,21 +743,30 @@ mod win {
     pub(super) fn spawn(
         cmd: &mut Command,
         limit_mb: Option<u64>,
+        require_job: bool,
     ) -> io::Result<(Child, ProcessTree)> {
-        let job = Job::new(limit_mb)
-            .inspect_err(|e| {
-                tracing::warn!("Could not create the Job Object. Running without it: {e}")
-            })
-            .ok();
+        let job = match Job::new(limit_mb) {
+            Ok(job) => Some(job),
+            Err(e) if require_job => return Err(e),
+            Err(e) => {
+                tracing::warn!("Could not create the Job Object. Running without it: {e}");
+                None
+            }
+        };
         if let Some(job) = job {
             cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
             let mut child = cmd.spawn()?;
-            let assigned = job
-                .assign(&child)
-                .inspect_err(|e| {
-                    tracing::warn!("Could not assign the process to the Job Object: {e}")
-                })
-                .is_ok();
+            let assigned = match job.assign(&child) {
+                Ok(()) => true,
+                Err(e) if require_job => {
+                    let _ = child.start_kill();
+                    return Err(e);
+                }
+                Err(e) => {
+                    tracing::warn!("Could not assign the process to the Job Object: {e}");
+                    false
+                }
+            };
             let started = match child.id() {
                 Some(pid) => resume(pid),
                 None => Err(io::Error::other("Process has exited")),
@@ -762,10 +778,13 @@ mod win {
                 }
                 // The process is still pending, no orders have been executed: leave and reopen as usual.
                 Err(e) => {
+                    let _ = child.start_kill();
+                    if require_job {
+                        return Err(e);
+                    }
                     tracing::warn!(
                         "Could not resume the process. Relaunching without a Job Object: {e}"
                     );
-                    let _ = child.start_kill();
                 }
             }
         }
@@ -998,7 +1017,7 @@ mod tests {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
-            let (child, tree) = win::spawn(&mut cmd, Some(512)).unwrap();
+            let (child, tree) = win::spawn(&mut cmd, Some(512), false).unwrap();
             let input = "xxxxxxxxxxxxxxxx\r\n".repeat(50_000).into_bytes();
             let len = input.len();
             let done = wait(child, tree, input, Duration::from_secs(60))
@@ -1017,7 +1036,7 @@ mod tests {
         async fn spawned_process_runs_and_keeps_its_output() {
             let mut cmd = Command::new("cmd");
             cmd.args(["/c", "echo xin chao"]).stdout(Stdio::piped());
-            let (child, mut tree) = win::spawn(&mut cmd, Some(512)).unwrap();
+            let (child, mut tree) = win::spawn(&mut cmd, Some(512), false).unwrap();
             assert!(tree.job.is_some());
             let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
                 .await
@@ -1036,7 +1055,7 @@ mod tests {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             // No kill_on_drop: only job is allowed to turn off this tree.
-            let (child, tree) = win::spawn(&mut cmd, None).unwrap();
+            let (child, tree) = win::spawn(&mut cmd, None, true).unwrap();
             let job = tree.job.as_ref().expect("job");
             let parent = child.id().unwrap();
             let mut members = Vec::new();
@@ -1086,7 +1105,8 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-            let (child, mut tree): (_, ProcessTree) = win::spawn(&mut cmd, Some(300)).unwrap();
+            let (child, mut tree): (_, ProcessTree) =
+                win::spawn(&mut cmd, Some(300), false).unwrap();
             let out = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
                 .await
                 .unwrap()

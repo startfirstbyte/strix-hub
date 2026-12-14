@@ -224,12 +224,32 @@ async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> 
     );
     let powershell =
         powershell_path().context("Antigravity isolation requires PowerShell 7 on PATH")?;
-    let mut command = crate::agents::command(&powershell);
+    execute_powershell(&powershell, &job.folder, script).await
+}
+
+pub(crate) async fn execute_powershell(
+    powershell: &Path,
+    folder: &Path,
+    script: &str,
+) -> Result<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    // PowerShell decodes the reviewed text without a second command-line quoting pass.
+    let encoded = STANDARD.encode(
+        script
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    let mut command = crate::agents::command(powershell);
     command
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .current_dir(&job.folder)
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+        .current_dir(folder)
         .env_remove("GEMINI_API_KEY")
         .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    let (mut child, _tree) = crate::agents::proctree::spawn_reviewed(&mut command)?;
+    #[cfg(not(windows))]
     let (mut child, _tree) = crate::agents::proctree::spawn(&mut command)?;
     let stdout = child.stdout.take().context("Missing PowerShell stdout")?;
     let stderr = child.stderr.take().context("Missing PowerShell stderr")?;
@@ -240,7 +260,7 @@ async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> 
     Ok(format!("{status}\n{stdout}{stderr}"))
 }
 
-fn powershell_path() -> Option<PathBuf> {
+pub(crate) fn powershell_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join("pwsh.exe"))

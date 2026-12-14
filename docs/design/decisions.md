@@ -47,7 +47,7 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 
 | Decision | Status |
 |---|---|
-| Standard Antigravity Auto writers request a single GitHub pull request through a live approval card. The Hub sends structured fields to GitHub CLI without granting machine-wide command access. | Implemented. Live publication verification pending. |
+| On Windows, standard Antigravity Auto writers can request live approval for PowerShell commands run by the Hub. The user reviews each script and project directory, with one-time approval bound to the active turn. | Implemented. Live provider verification pending. |
 | The sidebar room menu offers Rename and Delete. Renaming keeps the room code and updates the sidebar and breadcrumb. Deletion requires confirmation because it stops agents and permanently removes room history. Agents keep running if the deletion transaction fails (#153). Deleting the open room returns the user to the lobby. Project files and canvas designs stay in place. Only unchanged user uploads exclusive to the deleted room are eligible for cleanup. | Approved (#144) |
 | The Tauri app uses the `api` command for local HTTP because the Hub rejects `Origin`. The UI polls room data, while Connections receives `login-event`. See the [Hub and desktop flow](../architecture/technical-spec.md#1-overview). | Implemented |
 | Strix-launched agents run one process per turn to release resources between turns. See the [lifecycle and adapters](../architecture/technical-spec.md#6-agents-launched-by-strix-agents). | Implemented |
