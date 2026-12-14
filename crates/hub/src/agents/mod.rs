@@ -1526,7 +1526,7 @@ The project folder is your current working directory.
 For this turn:
 1. Call hub_read for context, label instructions, and new messages.
 2. Work within your assigned labels ({labels}) and on any task the Hub assigns to you, even without its label. Follow their instructions and run commands in the project folder as needed. {plan}{master_tasks}
-3. Write a final response for Strix to post in the room. If work is unfinished, waiting, or blocked, call hub_task_update and state the status in your final response. Use hub_post only for interim updates or to mention another provider while you still have work in this turn. If a handoff ends your turn, mention @Claude, @Antigravity, or @Codex in your final response alone. Mention a provider only when you want it to act immediately. Send files with hub_attach.
+3. Write a final response for Strix to post in the room. If this turn includes a user chat message, call hub_task_update with state done only when you complete the assigned task, then give the result in your final reply. Answering a side question alone leaves the task unchanged. If work is unfinished, waiting, or blocked, call hub_task_update and state the status in your final response. Use hub_post only for interim updates or to mention another provider while you still have work in this turn. If a handoff ends your turn, mention @Claude, @Antigravity, or @Codex in your final response alone. Mention a provider only when you want it to act immediately. Send files with hub_attach.
 4. Stop when your work for this turn is complete. Strix will wake you when a new message arrives.
 {RESPONSE_GUIDANCE}
 {writer}{permission}
