@@ -45,7 +45,7 @@ test("permission mode preserves drafts on failure and confirms a successful retr
       }
       if (method === "POST") {
         assert.equal(path, "/rooms/demo/permission-mode", "The pending draft is never sent during the save");
-        assert.deepEqual(body, { permission_mode: "manual" });
+        assert.deepEqual(body, { permission_mode: "plan" });
         if (++attempts === 1) return pendingSave.promise;
         demoMode = body.permission_mode;
         return Promise.resolve({ permission_mode: demoMode });
@@ -89,9 +89,9 @@ test("permission mode preserves drafts on failure and confirms a successful retr
     assert.match(card.textContent, /Strix blocks approval of risky provider actions/);
     assert.deepEqual(Array.from(card.querySelectorAll("button"), (button) => button.textContent), ["Deny"]);
     await act(async () => menu().click());
-    const manual = Array.from(document.querySelectorAll('[role="menuitemradio"]'))
-      .find((item) => item.textContent.startsWith("Manual"));
-    await act(async () => manual.click());
+    const plan = Array.from(document.querySelectorAll('[role="menuitemradio"]'))
+      .find((item) => item.textContent.startsWith("Plan"));
+    await act(async () => plan.click());
     assert.ok(send().disabled);
     await openRoom("other");
     assert.equal(send().disabled, false);
@@ -107,11 +107,11 @@ test("permission mode preserves drafts on failure and confirms a successful retr
 
     await act(async () => menu().click());
     const options = document.querySelectorAll('[role="menuitemradio"]');
-    await act(async () => options[1].dispatchEvent(new window.Event("pointerdown", { bubbles: true })));
-    await act(async () => options[0].dispatchEvent(new window.Event("focusout", { bubbles: true })));
-    await act(async () => options[1].click());
+    await act(async () => options[0].dispatchEvent(new window.Event("pointerdown", { bubbles: true })));
+    await act(async () => options[1].dispatchEvent(new window.Event("focusout", { bubbles: true })));
+    await act(async () => options[0].click());
     assert.equal(attempts, 2);
-    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Manual");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Plan");
     assert.equal(document.querySelector('[role="alert"]'), null);
     assert.equal(document.querySelector("#msg").value, "Please keep this draft.");
     await openRoom("other");
@@ -119,7 +119,7 @@ test("permission mode preserves drafts on failure and confirms a successful retr
     assert.equal(storage.get("strix.draft.other"), "A separate draft.");
     assert.equal(send().disabled, false);
     await openRoom("demo");
-    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Manual");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Plan");
     assert.equal(storage.get("strix.draft.demo"), "Please keep this draft.");
     assert.equal(send().disabled, false);
   } finally {
@@ -720,5 +720,117 @@ test("popups outside a scroller scroll by themselves because the window is clipp
   for (const selector of [".popover", ".canvas-bar .menu", ".header-add .prov-pop", ".header-providers .prov-pop"]) {
     assert.match(rules(selector), /max-height:/, selector);
     assert.match(rules(selector), /overflow-y:\s*auto/, selector);
+  }
+});
+
+test("Room confirms Full access for a specific writer, handles grant errors, and revokes back to base mode", async (t) => {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  document.oninput = null;
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  const storage = new Map();
+  const localStorage = {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key),
+  };
+  class ResizeObserver { observe() {} disconnect() {} }
+  for (const [name, value] of Object.entries({ window, document, localStorage, ResizeObserver, IS_REACT_ACT_ENVIRONMENT: true })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    });
+  }
+
+  let mode = "auto";
+  let fullAccessMemberId = null;
+  let postAttempts = 0;
+  let deleteCalls = 0;
+  const requests = [];
+  window.__TAURI_INTERNALS__ = {
+    invoke(command, { method, path, body }) {
+      assert.equal(command, "api");
+      if (path === "/rooms/demo") {
+        return Promise.resolve({
+          room: { name: "Demo", folder: "/repo/strix", flow: "roles", permission_mode: mode },
+          base_permission_mode: "auto",
+          full_access_session: fullAccessMemberId !== null,
+          full_access_member_id: fullAccessMemberId,
+          full_access_eligible_member_ids: [7],
+          members: [
+            { id: 7, label: "Codex", app: "codex", role: "Coder", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: true, labels: [] },
+          ],
+          handoffs: [],
+          permission_mode_limits: {},
+        });
+      }
+      if (method === "POST" && path === "/rooms/demo/permission-mode") {
+        requests.push({ method, body });
+        if (++postAttempts === 1) return Promise.reject(new Error("Full access unavailable for this session"));
+        mode = "full_access";
+        fullAccessMemberId = body.member_id;
+        return Promise.resolve({ permission_mode: "full_access" });
+      }
+      if (method === "DELETE" && path === "/rooms/demo/permission-mode") {
+        deleteCalls += 1;
+        mode = "auto";
+        fullAccessMemberId = null;
+        return Promise.resolve({ permission_mode: "auto" });
+      }
+      if (path.endsWith("/env")) return Promise.resolve(null);
+      return Promise.resolve([]);
+    },
+  };
+
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+  t.after(() => server.close());
+  const { default: Room } = await server.ssrLoadModule("/src/components/workspace/Room.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const client = new QueryClient();
+  const root = createRoot(document.getElementById("root"));
+  notifyManager.setScheduler(queueMicrotask);
+  t.after(() => notifyManager.setScheduler((callback) => setTimeout(callback, 0)));
+
+  const menu = () => document.querySelector('[aria-haspopup="menu"]');
+  const clickFullAccessAndConfirm = async () => {
+    await act(async () => menu().click());
+    const fullAccess = Array.from(document.querySelectorAll('[role="menuitemradio"]'))
+      .find((item) => item.textContent.startsWith("Full access"));
+    await act(async () => fullAccess.click());
+    const enable = Array.from(document.querySelectorAll("button"))
+      .find((button) => button.textContent === "Enable Full access");
+    await act(async () => enable.click());
+  };
+
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client },
+      createElement(Room, { code: "demo", key: "demo", onOpenRoles() {} }),
+    )));
+    await clickFullAccessAndConfirm();
+    assert.match(document.querySelector('[role="alert"]').textContent, /Full access unavailable/);
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Auto");
+
+    await clickFullAccessAndConfirm();
+    assert.deepEqual(requests[1], {
+      method: "POST",
+      body: { permission_mode: "full_access", member_id: 7, confirm_full_access: true },
+    });
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Full access · Codex");
+    assert.equal(document.querySelector('[role="alert"]'), null);
+
+    await act(async () => menu().click());
+    const revoke = Array.from(document.querySelectorAll("button"))
+      .find((button) => button.textContent === "Revoke Full access");
+    await act(async () => revoke.click());
+    assert.equal(deleteCalls, 1);
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Auto");
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
   }
 });
