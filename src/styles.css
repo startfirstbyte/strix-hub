@@ -24,6 +24,8 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+/* No rubber-band or swipe gesture may drag the window, in either direction. */
+html, body { overscroll-behavior: none; }
 body {
   background: var(--surface); color: var(--ink);
   font: 16px/1.6 "Be Vietnam Pro", system-ui, sans-serif;
