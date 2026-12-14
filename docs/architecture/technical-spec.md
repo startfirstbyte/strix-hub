@@ -118,7 +118,7 @@ The desktop UI uses the Tauri `api` command because the Hub rejects requests con
 - **Rooms** use `GET` or `POST /api/rooms`, `GET /api/rooms/{code}`, `POST /api/rooms/{code}/writer`, and `POST /api/rooms/{code}/permission-mode`. Room details include provider limitations for each permission mode. Chat uses `GET` or `POST /api/rooms/{code}/messages`.
 - **Room actions** use `POST /api/rooms/{code}/name` with a `name` field and `DELETE /api/rooms/{code}`. Rename trims the name, accepts 1–100 Unicode scalar values and returns the updated `RoomInfo`. Delete commits the removal of room records in one transaction, stops the room’s agents, then checks for exclusive uploads in `.strix/files/`. Shared and modified files stay on disk. Both routes return HTTP 404 for unknown room codes.
 - **Environment** uses `GET /api/rooms/{code}/env`, `POST /api/rooms/{code}/env/refresh`, and `POST /api/rooms/{code}/prs`.
-- **Files** use `GET` or `POST /api/rooms/{code}/files`, `DELETE /api/rooms/{code}/files/{id}`, and `GET /api/files/{id}`.
+- **Files** use `GET` or `POST /api/rooms/{code}/files`, `DELETE /api/rooms/{code}/files/{id}`, and `GET /api/files/{id}`. The upload handler uses the Tokio blocking thread pool for Base64 decoding, hashing, filesystem writes, and SQLite storage.
 - **Canvas** uses `GET /api/rooms/{code}/canvas`, `POST /api/rooms/{code}/canvas/comments`, and `GET /api/rooms/{code}/canvas/{page}/{file}`.
 - **Agents** launch through `POST /api/rooms/{code}/agents`. List providers with `GET /api/providers`. Member actions use `POST /api/members/{id}/restart`, `POST /api/members/{id}/resume`, `POST /api/members/{id}/role`, and `POST /api/members/{id}/remove`.
 - **Roles** use `GET` or `POST /api/roles` and `POST /api/roles/{id}`.
