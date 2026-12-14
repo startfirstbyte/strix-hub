@@ -152,10 +152,10 @@ async fn api_response(base: &str, method: &str, path: &str, body: Value) -> (u16
                 .send_json(body)
                 .unwrap()
         };
-        (
-            resp.status().as_u16(),
-            resp.body_mut().read_json::<Value>().unwrap(),
-        )
+        let status = resp.status().as_u16();
+        let text = resp.body_mut().read_to_string().unwrap();
+        let payload = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        (status, payload)
     })
     .await
     .unwrap()
@@ -456,21 +456,13 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         api(&base, "GET", &path, json!(null)).await["room"]["permission_mode"],
         "auto"
     );
-    assert_eq!(
-        detail["permission_mode_limits"]["plan"][0]
-            .as_str()
-            .is_none(),
-        available
-    );
+    assert!(detail["permission_mode_limits"].get("plan").is_none());
     let (status, body) =
         api_response(&base, "POST", &endpoint, json!({"permission_mode": "plan"})).await;
-    assert_eq!(status, if available { 200 } else { 400 }, "{body}");
+    assert_eq!(status, 422, "{body}");
 
     let reopened = api(&base, "GET", &path, json!(null)).await;
-    assert_eq!(
-        reopened["room"]["permission_mode"],
-        if available { "plan" } else { "auto" }
-    );
+    assert_eq!(reopened["room"]["permission_mode"], "auto");
     assert_eq!(reopened["room"]["mode"], "review");
     let other_path = format!("/rooms/{}", other["code"].as_str().unwrap());
     assert_eq!(

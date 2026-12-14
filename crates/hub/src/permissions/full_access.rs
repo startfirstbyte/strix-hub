@@ -65,7 +65,7 @@ impl Hub {
         let (_, session) = eligible_sessions(&conn, room)?
             .into_iter()
             .find(|(id, _)| *id == member_id)
-            .context("Select an eligible writer in an open room outside Plan. Restart an isolated Antigravity session first.")?;
+            .context("Select an eligible writer in an open room. Restart an isolated Antigravity session first.")?;
         let mut grants = self.full_access_grants.lock().expect("full access");
         if grants
             .get(&room)
@@ -213,7 +213,7 @@ fn eligible_sessions(conn: &Connection, room_id: i64) -> Result<Vec<(i64, Option
     let mut stmt = conn.prepare(
         "SELECT m.id, m.cli_session_id
          FROM members m JOIN rooms r ON r.id = m.room_id
-         WHERE r.id = ?1 AND r.status = 'open' AND r.permission_mode IS NOT 'plan'
+         WHERE r.id = ?1 AND r.status = 'open'
            AND m.launched_by_hub = 1 AND m.observer = 0 AND m.status <> 'removed'
            AND (m.cli_session_id IS NULL OR m.cli_session_id NOT LIKE 'isolated:%')
            AND CASE WHEN r.flow = 'labels' THEN EXISTS(

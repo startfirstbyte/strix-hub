@@ -2,7 +2,7 @@ import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-q
 import { hub, type RoomDetail } from "../../../lib/api";
 
 type PermissionModeAction =
-  | { kind: "set"; mode: "plan" | "auto" }
+  | { kind: "set"; mode: "auto" }
   | { kind: "grant"; memberId: number }
   | { kind: "revoke" };
 
@@ -41,7 +41,7 @@ export function usePermissionMode(code: string, roomKey: string[], reloadRoom: (
   const latestSave = useMutationState({ filters: mutationFilter }).at(-1);
   const isSaving = () => client.isMutating(mutationFilter) > 0;
 
-  function change(mode: "plan" | "auto") {
+  function change(mode: "auto") {
     if (!isSaving()) save.mutate({ kind: "set", mode });
   }
 

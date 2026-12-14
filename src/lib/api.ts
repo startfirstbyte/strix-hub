@@ -2,7 +2,7 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
 export type Mode = "review" | "auto";
-export type RoomPermissionMode = "auto" | "manual" | "accept_edits" | "plan" | "full_access";
+export type RoomPermissionMode = "auto" | "manual" | "accept_edits" | "full_access";
 export type PermissionModeMessages = Partial<Record<RoomPermissionMode, string[]>>;
 
 export interface RoomInfo {

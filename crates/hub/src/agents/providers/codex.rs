@@ -50,31 +50,6 @@ pub(super) fn review_command(
     Ok(cmd)
 }
 
-/// Read configuration without admitting a thread or starting any model work.
-pub(in crate::agents) async fn verify_plan_profile(
-    job: &AgentJob,
-    engine: &AgentEngine,
-) -> Result<()> {
-    let mut command = review_command(job, engine)?;
-    command.args(RESTRICTED_FEATURE_FLAGS);
-    let mut child = command.stderr(std::process::Stdio::null()).spawn()?;
-    let mut rpc = Rpc::new(&mut child)?;
-    rpc.request(
-        "initialize",
-        json!({
-            "clientInfo": {"name":"strix","title":"Strix","version":env!("CARGO_PKG_VERSION")}
-        }),
-    )
-    .await?;
-    rpc.notify("initialized").await?;
-    let requirements = rpc.request("configRequirements/read", json!({})).await?;
-    let config = rpc
-        .request("config/read", json!({"cwd":job.folder}))
-        .await?;
-    validate_restricted_profile(&requirements, &config)
-        .context("Could not verify the Codex Plan profile")
-}
-
 fn validate_restricted_profile(requirements: &Value, response: &Value) -> Result<()> {
     ensure!(
         requirements.get("requirements").is_some_and(Value::is_null),
@@ -647,17 +622,13 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         .context("Missing Strix MCP token")?;
     let mut cmd = command(&prog);
     cmd.arg("exec");
-    let plan = job.permission_mode == Some(RoomPermissionMode::Plan);
-    if plan {
-        cmd.arg("--ignore-rules").args(RESTRICTED_FEATURE_FLAGS);
-    }
     if job.permission_mode.is_some() {
         // Pass the sandbox before resume so it replaces the saved session policy.
         cmd.args([
             "--sandbox",
             if full_access {
                 "danger-full-access"
-            } else if job.can_write && !plan {
+            } else if job.can_write {
                 "workspace-write"
             } else {
                 "read-only"
@@ -1246,27 +1217,6 @@ mod tests {
         assert!(
             crate::agents::normalize_provider_opts(Provider::Codex, None, Some("max")).is_err()
         );
-        job.permission_mode = Some(crate::permissions::RoomPermissionMode::Plan);
-        job.can_write = true;
-        let cmd = build_command(&job, &eng).unwrap();
-        let args: Vec<_> = cmd.as_std().get_args().collect();
-        assert_eq!(
-            &args[..12],
-            [
-                "exec",
-                "--ignore-rules",
-                "--disable",
-                "hooks",
-                "--disable",
-                "plugins",
-                "--disable",
-                "apps",
-                "--sandbox",
-                "read-only",
-                "resume",
-                "thread-123",
-            ]
-        );
         job.permission_mode = Some(RoomPermissionMode::FullAccess);
         for session in [None, Some("thread-123".to_owned())] {
             job.session = session;
@@ -1289,11 +1239,7 @@ mod tests {
     fn exec_turns_do_not_escalate_on_start_or_resume() {
         let dir = tempfile::tempdir().unwrap();
         let (_hub, mut job, eng) = fixture(dir.path());
-        for (mode, can_write) in [
-            (Some(RoomPermissionMode::Auto), false),
-            (Some(RoomPermissionMode::Plan), true),
-            (None, true),
-        ] {
+        for (mode, can_write) in [(Some(RoomPermissionMode::Auto), false), (None, true)] {
             job.permission_mode = mode;
             job.can_write = can_write;
             for session in [None, Some("thread-123".to_owned())] {

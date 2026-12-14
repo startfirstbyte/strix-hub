@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn inactive_read_only_isolated_and_plan_turns_are_ineligible() {
+    fn inactive_read_only_isolated_and_manual_turns_are_ineligible() {
         let s = Session::new();
         assert!(writer_folder(&s.hub, s.id).is_err());
         s.begin();
@@ -335,7 +335,7 @@ mod tests {
         s.hub
             .conn()
             .execute_batch(
-                "UPDATE members SET cli_session_id=NULL; UPDATE rooms SET permission_mode='plan';",
+                "UPDATE members SET cli_session_id=NULL; UPDATE rooms SET permission_mode='manual';",
             )
             .unwrap();
         s.begin();

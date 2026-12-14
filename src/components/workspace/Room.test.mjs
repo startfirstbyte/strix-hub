@@ -32,20 +32,20 @@ test("permission mode preserves drafts on failure and confirms a successful retr
     });
   }
   const pendingSave = Promise.withResolvers();
-  let demoMode = "auto";
+  let demoMode = "manual";
   let attempts = 0;
   window.__TAURI_INTERNALS__ = {
     invoke(command, { method, path, body }) {
       assert.equal(command, "api");
       if (path === "/rooms/demo" || path === "/rooms/other") {
         return Promise.resolve({
-          room: { name: "Demo", folder: null, flow: "roles", permission_mode: path === "/rooms/demo" ? demoMode : "auto" },
+          room: { name: "Demo", folder: null, flow: "roles", permission_mode: path === "/rooms/demo" ? demoMode : "manual" },
           members: [], handoffs: [], permission_mode_limits: {},
         });
       }
       if (method === "POST") {
         assert.equal(path, "/rooms/demo/permission-mode", "The pending draft is never sent during the save");
-        assert.deepEqual(body, { permission_mode: "plan" });
+        assert.deepEqual(body, { permission_mode: "auto" });
         if (++attempts === 1) return pendingSave.promise;
         demoMode = body.permission_mode;
         return Promise.resolve({ permission_mode: demoMode });
@@ -89,9 +89,9 @@ test("permission mode preserves drafts on failure and confirms a successful retr
     assert.match(card.textContent, /Strix blocks approval of risky provider actions/);
     assert.deepEqual(Array.from(card.querySelectorAll("button"), (button) => button.textContent), ["Deny"]);
     await act(async () => menu().click());
-    const plan = Array.from(document.querySelectorAll('[role="menuitemradio"]'))
-      .find((item) => item.textContent.startsWith("Plan"));
-    await act(async () => plan.click());
+    const auto = Array.from(document.querySelectorAll('[role="menuitemradio"]'))
+      .find((item) => item.textContent.startsWith("Auto"));
+    await act(async () => auto.click());
     assert.ok(send().disabled);
     await openRoom("other");
     assert.equal(send().disabled, false);
@@ -99,7 +99,7 @@ test("permission mode preserves drafts on failure and confirms a successful retr
     assert.equal(storage.get("strix.draft.demo"), "Please keep this draft.");
     assert.ok(send().disabled);
     await act(async () => pendingSave.reject(new Error("Permission mode could not be saved")));
-    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Auto");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Manual (legacy)");
     assert.equal(document.querySelector("textarea").value, "Please keep this draft.");
     assert.equal(storage.get("strix.draft.demo"), "Please keep this draft.");
     assert.match(document.querySelector('[role="alert"]').textContent, /Permission mode could not be saved/);
@@ -111,15 +111,15 @@ test("permission mode preserves drafts on failure and confirms a successful retr
     await act(async () => options[1].dispatchEvent(new window.Event("focusout", { bubbles: true })));
     await act(async () => options[0].click());
     assert.equal(attempts, 2);
-    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Plan");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Auto");
     assert.equal(document.querySelector('[role="alert"]'), null);
     assert.equal(document.querySelector("#msg").value, "Please keep this draft.");
     await openRoom("other");
-    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Auto");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Manual (legacy)");
     assert.equal(storage.get("strix.draft.other"), "A separate draft.");
     assert.equal(send().disabled, false);
     await openRoom("demo");
-    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Plan");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Auto");
     assert.equal(storage.get("strix.draft.demo"), "Please keep this draft.");
     assert.equal(send().disabled, false);
   } finally {
