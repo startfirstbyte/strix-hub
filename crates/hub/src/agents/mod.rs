@@ -1142,10 +1142,12 @@ impl Hub {
     }
 
     fn set_agent_session(&self, member_id: i64, session: &str) -> Result<()> {
-        self.conn().execute(
+        let conn = self.conn();
+        conn.execute(
             "UPDATE members SET cli_session_id = ?2 WHERE id = ?1",
             params![member_id, session],
         )?;
+        self.record_full_access_session(member_id, session);
         Ok(())
     }
 
@@ -1158,6 +1160,7 @@ impl Hub {
 
     /// Stop the agent's running shift.
     pub fn stop_agent(&self, member_id: i64) {
+        self.revoke_member_full_access(member_id);
         self.clear_activity(member_id);
         if let Some(ct) = self
             .agent_runs
@@ -1171,9 +1174,10 @@ impl Hub {
 
     /// For agent Strix to reopen from the beginning of the new session (Restart button on the Members screen).
     pub fn restart_agent(&self, member_id: i64) -> Result<()> {
-        self.stop_agent(member_id);
         self.mark_resumed(member_id);
-        restart_in(&self.conn(), member_id)
+        let conn = self.conn();
+        self.stop_agent(member_id);
+        restart_in(&conn, member_id)
     }
 
     /// When the user has just reopened the agent: the agent loop takes the time to wait, and the capture takes place.
@@ -1927,6 +1931,9 @@ pub async fn run_agent_turn(
     if !job.folder.is_dir() {
         bail!("Project folder {} does not exist", job.folder.display());
     }
+    if job.permission_mode == Some(RoomPermissionMode::FullAccess) {
+        bail!("The provider adapter does not support Full access yet");
+    }
     if job.permission_mode == Some(RoomPermissionMode::Plan) {
         let verify = async {
             match job.provider {
@@ -2020,8 +2027,15 @@ async fn run_spawned(
     // The `tree` is omitted (exit, overtime, Restart/Resume/exit, Hub off)
     // is the entire process tree of the next shutdown.
     let mut clock = hub.prompt_waits.track_turn(job.member_id);
-    let (child, tree) = proctree::spawn(&mut cmd)
-        .with_context(|| format!("Could not launch {}", job.provider.app()))?;
+    let mut launch = || {
+        proctree::spawn(&mut cmd)
+            .with_context(|| format!("Could not launch {}", job.provider.app()))
+    };
+    let (child, tree) = if job.permission_mode == Some(RoomPermissionMode::FullAccess) {
+        hub.with_full_access_turn(job, launch)?
+    } else {
+        launch()?
+    };
     *started = true;
     // Before the change of state: the interface shows that `working` has clean activity of this turn.
     // Any function that moves along the path (slow, error, overtime, stopped) activity
@@ -2035,8 +2049,9 @@ async fn run_spawned(
     let on_line = |line: &[u8]| hub.note_agent_output(job.member_id, line);
     let input = prompt(job).into_bytes();
     let done = tokio::select! {
-        r = proctree::wait_lines(child, tree, input, clock.expire_after(eng.timeout), on_line) => r?,
+        biased;
         _ = cancel.cancelled() => bail!("Cancelled"),
+        r = proctree::wait_lines(child, tree, input, clock.expire_after(eng.timeout), on_line) => r?,
     };
     drop(clock);
     let memory = done.memory_note;
@@ -2158,7 +2173,9 @@ pub(crate) async fn acquire_agent_turn<'a>(
         return Ok(None);
     }
     let mut guard = running.lock().expect("running");
-    let turn = Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
+    let mut turn =
+        Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
+    let permanent_writer = job.can_write;
     if job.flow == "labels" {
         job.can_write |= Hub::task_writer(&conn, member_id, turn.exec_task_id)?;
     }
@@ -2174,7 +2191,14 @@ pub(crate) async fn acquire_agent_turn<'a>(
     {
         tracing::warn!("{}: could not start a new session: {error}", job.label);
     }
-    hub.register_turn(&conn, member_id, &turn)?;
+    if hub.begin_full_access_turn(&job, permanent_writer, cancel) {
+        job.permission_mode = Some(RoomPermissionMode::FullAccess);
+        turn.permission_mode = job.permission_mode;
+    }
+    if let Err(error) = hub.register_turn(&conn, member_id, &turn) {
+        hub.finish_full_access_turn(&job, false);
+        return Err(error);
+    }
     guard.insert(
         member_id,
         (job.room_id, job.flow == "labels" && job.can_write),
@@ -2272,6 +2296,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 hub.load_turn_rules(&mut job);
                 let cancelled = cancel.clone();
                 let result = run_agent_turn(&hub, &eng, &job, cancel).await;
+                hub.finish_full_access_turn(&job, result.is_ok() && !cancelled.is_cancelled());
                 // The process is over: no one gets the right answer in the middle of the turn.
                 hub.drop_prompt_waits(id);
                 if result.is_ok() {
@@ -2431,6 +2456,155 @@ pub fn cleanup_once_agy_rules(hub: &Hub) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_access_requires_a_code_label_in_label_rooms() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let code_label = hub
+            .list_labels()
+            .unwrap()
+            .into_iter()
+            .find(|label| label.name == "Code")
+            .unwrap()
+            .id;
+        let room = hub
+            .create_labels_room(
+                dir.path().to_str().unwrap(),
+                &[crate::hub::NewRoomProvider {
+                    provider: "codex".into(),
+                    master: true,
+                    label_ids: vec![code_label],
+                    model: None,
+                    effort: None,
+                }],
+            )
+            .unwrap();
+        let writer = hub.members(&room.code).unwrap()[0].id;
+        hub.grant_full_access(&room.code, writer).unwrap();
+        hub.update_member_labels(writer, &[], None, None).unwrap();
+        assert_eq!(
+            hub.room_full_access_state(&room.code)
+                .unwrap()
+                .1
+                .full_access_member_id,
+            None
+        );
+        assert!(hub.grant_full_access(&room.code, writer).is_err());
+    }
+
+    #[tokio::test]
+    async fn full_access_turns_are_bound_to_one_writer_and_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let room = hub
+            .create_room("", "Session", dir.path().to_str(), "review")
+            .unwrap();
+        let writer = hub
+            .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
+            .unwrap();
+        let other = hub
+            .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+            .unwrap();
+        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
+            .unwrap();
+        hub.grant_full_access(&room.code, writer).unwrap();
+        let sem = Semaphore::new(1);
+        let running = std::sync::Mutex::new(HashMap::new());
+        let action = CancellationToken::new();
+
+        {
+            let (_, job, turn) =
+                acquire_agent_turn(&hub, &sem, &running, other, &CancellationToken::new())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(job.permission_mode, Some(RoomPermissionMode::Manual));
+            assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Manual));
+        }
+        let (_, job, turn) = acquire_agent_turn(&hub, &sem, &running, writer, &action)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(turn.permission_mode, Some(RoomPermissionMode::FullAccess));
+        assert!(hub.with_full_access_turn(&job, || Ok(())).is_ok());
+        assert_eq!(
+            hub.room_info(&room.code).unwrap().permission_mode,
+            Some(RoomPermissionMode::Manual)
+        );
+        hub.set_agent_session(writer, "first-session").unwrap();
+        hub.finish_full_access_turn(&job, true);
+        assert_eq!(
+            hub.room_full_access_state(&room.code)
+                .unwrap()
+                .1
+                .full_access_member_id,
+            Some(writer)
+        );
+
+        hub.set_agent_session(writer, "replacement-session")
+            .unwrap();
+        assert_eq!(
+            hub.room_full_access_state(&room.code)
+                .unwrap()
+                .1
+                .full_access_member_id,
+            None
+        );
+        assert!(hub.with_full_access_turn(&job, || Ok(())).is_err());
+    }
+
+    #[tokio::test]
+    async fn changing_mode_or_writer_cancels_full_access_before_another_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let room = hub
+            .create_room("", "Revoke", dir.path().to_str(), "review")
+            .unwrap();
+        let writer = hub
+            .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
+            .unwrap();
+        let other = hub
+            .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+            .unwrap();
+        hub.set_agent_session(writer, "session").unwrap();
+        let sem = Semaphore::new(1);
+        let running = std::sync::Mutex::new(HashMap::new());
+        for new_writer in [None, Some(other)] {
+            hub.grant_full_access(&room.code, writer).unwrap();
+            let cancel = CancellationToken::new();
+            let (_, job, _) = acquire_agent_turn(&hub, &sem, &running, writer, &cancel)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
+            if let Some(new_writer) = new_writer {
+                hub.set_writer(&room.code, Some(new_writer)).unwrap();
+                assert!(hub.grant_full_access(&room.code, writer).is_err());
+            } else {
+                hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
+                    .unwrap();
+            }
+            assert!(cancel.is_cancelled());
+            assert!(hub.with_full_access_turn(&job, || Ok(())).is_err());
+            assert_eq!(
+                hub.room_full_access_state(&room.code)
+                    .unwrap()
+                    .1
+                    .full_access_member_id,
+                None
+            );
+        }
+        hub.grant_full_access(&room.code, other).unwrap();
+        hub.restart_agent(other).unwrap();
+        assert_eq!(
+            hub.room_full_access_state(&room.code)
+                .unwrap()
+                .1
+                .full_access_member_id,
+            None
+        );
+    }
 
     #[test]
     fn restart_leaves_isolated_auto_but_resume_preserves_it() {
