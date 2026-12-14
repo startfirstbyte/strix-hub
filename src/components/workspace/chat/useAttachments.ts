@@ -79,6 +79,7 @@ export function useAttachments({
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const pendingRef = useRef<PendingFile[]>([]);
+  // Uploaded but not yet sent, keyed by localId. A ref, so cleanup sees an upload before React re-renders.
   const uploadedIds = useRef(new Map<string, number>());
   const removedIds = useRef(new Set<string>());
   const mounted = useRef(true);
@@ -88,6 +89,7 @@ export function useAttachments({
     pendingRef.current = pending;
   }, [pending]);
 
+  /** Delete the uploaded copy of a removed chip; if that fails, the file stays in `.strix/files/`. */
   function discardUpload(roomCode: string, id: number) {
     hub.deleteFile(roomCode, id).then(onUploadDiscarded).catch(() => {});
   }
@@ -218,6 +220,7 @@ export function useAttachments({
     addFiles(attach, true);
   }
 
+  /** Files being sent are no longer "unsent": leaving the room during the send must not delete them. */
   function markSending(sentLocalIds: Set<string>) {
     sentLocalIds.forEach((id) => uploadedIds.current.delete(id));
   }
@@ -230,6 +233,7 @@ export function useAttachments({
     setPending((files) => files.filter((file) => !sentLocalIds.has(file.localId)));
   }
 
+  /** After a failed send, track the files again if the composer is still open; otherwise delete them. */
   function restoreUnsent(roomCode: string, readyFiles: ReadyFile[], isActive: boolean) {
     readyFiles.forEach((file) => {
       if (isActive) uploadedIds.current.set(file.localId, file.attachment.id);
