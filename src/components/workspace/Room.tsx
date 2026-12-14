@@ -320,6 +320,11 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
             error: permissionModeError ?? selectedModeError, onSelect: changePermissionMode,
             isSaving: isPermissionModeSaving,
           } : undefined}
+          loadErrors={[
+            ...(permissions.error ? [`Could not load permission requests: ${permissions.error}`] : []),
+            ...(room.error ? [`Could not refresh the room: ${room.error}`] : []),
+            ...(files.error ? [`Could not load files: ${files.error}`] : []),
+          ]}
           permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
           onChatEvent={handleChatEvent}
           onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={() => setCanvasState("open")} />

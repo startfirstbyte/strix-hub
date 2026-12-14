@@ -17,8 +17,8 @@ test("polls room messages from the cached cursor and isolates responses by room"
   const hookUrl = new URL("./useRoomMessages.ts", import.meta.url).href;
   const resolver = registerHooks({
     resolve(specifier, context, nextResolve) {
-      const isHubImport = context.parentURL === hookUrl && specifier === "../../lib/api";
-      return nextResolve(isHubImport ? "../../lib/api.ts" : specifier, context);
+      const isLocalImport = context.parentURL === hookUrl && specifier.startsWith("../../");
+      return nextResolve(isLocalImport ? `${specifier}.ts` : specifier, context);
     },
   });
   const { useRoomMessages } = await import(hookUrl).finally(() => resolver.deregister());

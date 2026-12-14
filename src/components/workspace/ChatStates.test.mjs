@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { parseHTML } from "linkedom";
+import { act, createElement } from "react";
+import { createServer } from "vite";
+
+// Chat is TSX, so it is loaded through Vite (as in Room.test.mjs) rather than with registerHooks.
+const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+document.oninput = null;
+window.HTMLElement.prototype.scrollIntoView = () => {};
+const globals = {
+  window, document, IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: class { observe() {} disconnect() {} },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+};
+const previous = new Map();
+let server, Chat, hub, createRoot;
+
+before(async () => {
+  for (const [name, value] of Object.entries(globals)) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+  ({ default: Chat } = await server.ssrLoadModule("/src/components/workspace/Chat.tsx"));
+  ({ hub } = await server.ssrLoadModule("/src/lib/api.ts"));
+  ({ createRoot } = await import("react-dom/client"));
+  notifyManager.setScheduler(queueMicrotask);
+});
+
+after(async () => {
+  notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+  await server?.close();
+  for (const [name, descriptor] of previous) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else delete globalThis[name];
+  }
+});
+
+async function renderChat(t, overrides = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    client.clear();
+  });
+  const props = {
+    code: "demo", members: [], handoffs: [], files: [], permissions: [],
+    onPermissionDecided: async () => true,
+    onChatEvent() {}, onOpenFile() {}, onOpenPath() {},
+    ...overrides,
+  };
+  const render = (next = {}) => act(async () => root.render(createElement(QueryClientProvider, { client },
+    createElement(Chat, Object.assign(props, next)),
+  )));
+  await render();
+  return { client, render };
+}
+
+const text = () => document.getElementById("root").textContent;
+const button = (name) => Array.from(document.querySelectorAll("button")).find((b) => b.textContent === name);
+
+test("shows the loading state, not the empty state, while the first message read is pending", async (t) => {
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+
+  assert.match(text(), /Loading messages…/);
+  assert.doesNotMatch(text(), /No messages yet\./);
+
+  await act(async () => read.resolve([]));
+  assert.doesNotMatch(text(), /Loading messages…/);
+  assert.match(text(), /No messages yet\./);
+});
+
+test("shows the load error, not the empty state, when the first message read fails", async (t) => {
+  const reads = [];
+  t.mock.method(hub, "messages", () => {
+    const read = Promise.withResolvers();
+    reads.push(read);
+    return read.promise;
+  });
+  const { client } = await renderChat(t);
+
+  await act(async () => reads[0].reject(new Error("Hub is down")));
+  assert.match(text(), /Could not load messages: Error: Hub is down/);
+  assert.doesNotMatch(text(), /No messages yet\./);
+  assert.doesNotMatch(text(), /Loading messages…/);
+
+  // The next poll is still in flight: the failed room must not look empty.
+  await act(async () => { void client.refetchQueries(); });
+  assert.equal(reads.length, 2);
+  assert.doesNotMatch(text(), /No messages yet\./);
+  assert.doesNotMatch(text(), /Loading messages…/);
+  assert.match(text(), /Could not load messages: Error: Hub is down/);
+  await act(async () => reads[1].resolve([]));
+  assert.match(text(), /No messages yet\./);
+  assert.doesNotMatch(text(), /Could not load messages/);
+});
+
+test("locks handoff buttons while deciding, unlocks them on failure and dismisses the error", async (t) => {
+  t.mock.method(hub, "messages", async () => []);
+  const decisions = [];
+  t.mock.method(hub, "decideHandoff", (id, approve) => {
+    const decision = Promise.withResolvers();
+    decisions.push({ id, approve, ...decision });
+    return decision.promise;
+  });
+  const events = [];
+  await renderChat(t, {
+    handoffs: [{ id: 7, from: "Codex", to_role: "Reviewer", brief: "Check the diff", status: "proposed" }],
+    onChatEvent: (event) => events.push(event),
+  });
+  const accept = () => button("Hand off");
+  const decline = () => button("Don't hand off");
+
+  // Separate acts let React flush between the two clicks, as it does between real click events.
+  await act(async () => accept().click());
+  await act(async () => accept().click());
+  await act(async () => decline().click());
+  assert.deepEqual(decisions.map(({ id, approve }) => [id, approve]), [[7, true]]);
+  assert.ok(accept().disabled);
+  assert.ok(decline().disabled);
+
+  await act(async () => decisions[0].reject(new Error("Handoff failed")));
+  assert.equal(accept().disabled, false);
+  assert.equal(decline().disabled, false);
+  assert.match(document.querySelector('[role="alert"]').textContent, /Handoff failed/);
+  assert.deepEqual(events, []);
+
+  const focus = t.mock.method(document.querySelector("textarea"), "focus", () => {});
+  await act(async () => document.querySelector('[aria-label="Dismiss error"]').click());
+  assert.equal(focus.mock.callCount(), 1);
+  assert.equal(document.querySelector('[role="alert"]'), null);
+  assert.doesNotMatch(text(), /Handoff failed/);
+
+  // A successful retry keeps the buttons locked until the reloaded room drops the card.
+  await act(async () => decline().click());
+  await act(async () => decisions[1].resolve({}));
+  assert.equal(decisions.length, 2);
+  assert.ok(accept().disabled);
+  assert.ok(decline().disabled);
+  assert.deepEqual(events, [{ kind: "handoffDecided" }]);
+});
+
+test("renders every load error and removes them once cleared", async (t) => {
+  t.mock.method(hub, "messages", async () => []);
+  const loadErrors = ["Could not refresh the room: Error: offline", "Could not load files: Error: offline"];
+  const { render } = await renderChat(t, { loadErrors });
+  const alerts = () => Array.from(document.querySelectorAll('[role="alert"]'), (node) => node.textContent);
+
+  assert.deepEqual(alerts(), loadErrors);
+  await render({ loadErrors: [] });
+  assert.deepEqual(alerts(), []);
+});
