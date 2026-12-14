@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { hub, type Message } from "../../lib/api";
+import { useStickyError } from "../../stores/hubQueries";
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -21,8 +22,8 @@ export function useRoomMessages(code: string) {
 
   return {
     messages: data ?? EMPTY_MESSAGES,
-    error: error === null ? null : String(error),
-    // Until the first success. A retry clears `error`, so this also covers polls after a failure.
+    error: useStickyError(["room", code, "messages"], error, data !== undefined),
+    // Until the first success, including failed reads.
     loading: data === undefined,
   };
 }

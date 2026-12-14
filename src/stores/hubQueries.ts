@@ -1,7 +1,20 @@
 import { useQuery, useQueryClient, type Query, type QueryFunctionContext, type QueryKey } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const latestReads = new WeakMap<Query, Promise<boolean>>();
+
+/**
+ * A retry of a query with no data clears its `error`; keep the message until a read succeeds
+ * so a failing resource does not flicker between error and loading on every poll.
+ */
+export function useStickyError(queryKey: QueryKey, error: unknown, hasData: boolean): string | null {
+  const key = JSON.stringify(queryKey);
+  const [last, setLast] = useState<{ key: string; message: string } | null>(null);
+  const kept = last?.key === key ? last.message : null;
+  const message = error == null ? (hasData ? null : kept) : String(error);
+  if (message !== kept) setLast(message === null ? null : { key, message });
+  return message;
+}
 
 /** Poll a Hub resource and allow writes to await a fresh read for the same key. */
 export function useHubQuery<T>(queryKey: QueryKey, load: () => Promise<T>, interval: number, enabled = true) {
@@ -21,6 +34,8 @@ export function useHubQuery<T>(queryKey: QueryKey, load: () => Promise<T>, inter
     active.current = enabled ? query : undefined;
     return () => { active.current = undefined; };
   }, [query, enabled]);
+
+  const error = useStickyError(queryKey, enabled ? result.error : null, !enabled || result.data !== undefined);
 
   const isCurrent = () => query !== undefined && active.current === query;
 
@@ -48,7 +63,7 @@ export function useHubQuery<T>(queryKey: QueryKey, load: () => Promise<T>, inter
 
   return {
     data: enabled ? result.data ?? null : null,
-    error: enabled && result.error != null ? String(result.error) : null,
+    error,
     getData: () => isCurrent() ? client.getQueryData<T>(queryKey) ?? null : null,
     reload: () => reloadSnapshot(false),
     reloadInBackground: () => reloadSnapshot(true),
