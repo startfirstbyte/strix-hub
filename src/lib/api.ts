@@ -27,7 +27,6 @@ export interface RoomDetail {
   room: RoomInfo;
   base_permission_mode?: RoomPermissionMode | null;
   full_access_session?: boolean;
-  full_access_member_id?: number | null;
   full_access_eligible_member_ids?: number[];
   members: Member[];
   handoffs: Handoff[];
@@ -400,11 +399,10 @@ export const hub = {
   setPermissionMode: (
     code: string,
     permissionMode: RoomPermissionMode,
-    options?: { memberId?: number; confirmFullAccess?: boolean },
+    options?: { confirmFullAccess?: boolean },
   ) =>
     call<{ permission_mode: RoomPermissionMode }>("POST", `/rooms/${enc(code)}/permission-mode`, {
       permission_mode: permissionMode,
-      ...(options?.memberId !== undefined ? { member_id: options.memberId } : {}),
       ...(options?.confirmFullAccess ? { confirm_full_access: true } : {}),
     }),
   clearFullAccess: (code: string) =>

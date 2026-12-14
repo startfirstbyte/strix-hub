@@ -723,7 +723,7 @@ test("popups outside a scroller scroll by themselves because the window is clipp
   }
 });
 
-test("Room confirms Full access for a specific writer, handles grant errors, and revokes back to base mode", async (t) => {
+test("Room confirms Full access for all eligible writers, handles grant errors, and revokes back to base mode", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   document.oninput = null;
   window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -744,7 +744,7 @@ test("Room confirms Full access for a specific writer, handles grant errors, and
   }
 
   let mode = "auto";
-  let fullAccessMemberId = null;
+  let fullAccessSession = false;
   let postAttempts = 0;
   let deleteCalls = 0;
   const requests = [];
@@ -755,11 +755,11 @@ test("Room confirms Full access for a specific writer, handles grant errors, and
         return Promise.resolve({
           room: { name: "Demo", folder: "/repo/strix", flow: "roles", permission_mode: mode },
           base_permission_mode: "auto",
-          full_access_session: fullAccessMemberId !== null,
-          full_access_member_id: fullAccessMemberId,
-          full_access_eligible_member_ids: [7],
+          full_access_session: fullAccessSession,
+          full_access_eligible_member_ids: [7, 8],
           members: [
             { id: 7, label: "Codex", app: "codex", role: "Coder", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: true, labels: [] },
+            { id: 8, label: "Claude", app: "claude_code", role: "Coder", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: false, labels: [] },
           ],
           handoffs: [],
           permission_mode_limits: {},
@@ -767,15 +767,15 @@ test("Room confirms Full access for a specific writer, handles grant errors, and
       }
       if (method === "POST" && path === "/rooms/demo/permission-mode") {
         requests.push({ method, body });
-        if (++postAttempts === 1) return Promise.reject(new Error("Full access unavailable for this session"));
+        if (++postAttempts === 1) return Promise.reject(new Error("Full access unavailable for this room"));
         mode = "full_access";
-        fullAccessMemberId = body.member_id;
+        fullAccessSession = true;
         return Promise.resolve({ permission_mode: "full_access" });
       }
       if (method === "DELETE" && path === "/rooms/demo/permission-mode") {
         deleteCalls += 1;
         mode = "auto";
-        fullAccessMemberId = null;
+        fullAccessSession = false;
         return Promise.resolve({ permission_mode: "auto" });
       }
       if (path.endsWith("/env")) return Promise.resolve(null);
@@ -818,9 +818,9 @@ test("Room confirms Full access for a specific writer, handles grant errors, and
     await clickFullAccessAndConfirm();
     assert.deepEqual(requests[1], {
       method: "POST",
-      body: { permission_mode: "full_access", member_id: 7, confirm_full_access: true },
+      body: { permission_mode: "full_access", confirm_full_access: true },
     });
-    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Full access · Codex");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Full access");
     assert.equal(document.querySelector('[role="alert"]'), null);
 
     await act(async () => menu().click());

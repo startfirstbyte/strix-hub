@@ -563,17 +563,17 @@ async fn full_access_api_requires_confirmation_and_restores_the_stored_mode() {
     let endpoint = format!("{path}/permission-mode");
     let initial = api(&base, "GET", &path, json!(null)).await;
     assert_eq!(initial["full_access_eligible_member_ids"], json!([writer]));
-    for payload in [
-        json!({"permission_mode": "full_access", "member_id": writer}),
-        json!({"permission_mode": "full_access", "confirm_full_access": true, "member_id": read_only}),
-    ] {
-        let (status, error) = api_response(&base, "POST", &endpoint, payload).await;
-        assert_eq!(status, 400, "{error}");
-    }
+    let (status, error) = api_response(
+        &base,
+        "POST",
+        &endpoint,
+        json!({"permission_mode": "full_access"}),
+    )
+    .await;
+    assert_eq!(status, 400, "{error}");
     // The user token alone, without the desktop app's key, cannot enable Full access.
     let url = format!("{base}/api{endpoint}");
-    let body =
-        json!({"permission_mode": "full_access", "confirm_full_access": true, "member_id": writer});
+    let body = json!({"permission_mode": "full_access", "confirm_full_access": true});
     let without_key = tokio::task::spawn_blocking(move || {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -594,21 +594,31 @@ async fn full_access_api_requires_confirmation_and_restores_the_stored_mode() {
         &base,
         "POST",
         &endpoint,
-        json!({"permission_mode": "full_access", "confirm_full_access": true, "member_id": writer}),
+        json!({"permission_mode": "full_access", "confirm_full_access": true}),
     )
     .await;
     assert_eq!(granted["permission_mode"], "full_access");
     let detail = api(&base, "GET", &path, json!(null)).await;
     assert_eq!(detail["room"]["permission_mode"], "full_access");
     assert_eq!(detail["base_permission_mode"], "auto");
-    assert_eq!(detail["full_access_member_id"], writer);
     assert_eq!(detail["full_access_session"], true);
     let cleared = api(&base, "DELETE", &endpoint, json!(null)).await;
     assert_eq!(cleared["permission_mode"], "auto");
     let detail = api(&base, "GET", &path, json!(null)).await;
     assert_eq!(detail["room"]["permission_mode"], "auto");
     assert_eq!(detail["full_access_session"], false);
-    assert!(detail["full_access_member_id"].is_null());
+    // Keep unused read_only check meaningful: revoking all writers blocks granting Full access.
+    hub.set_writer(&room.code, Some(read_only)).unwrap();
+    hub.assign_role(read_only, None).unwrap();
+    hub.assign_role(writer, None).unwrap();
+    let (status, error) = api_response(
+        &base,
+        "POST",
+        &endpoint,
+        json!({"permission_mode": "full_access", "confirm_full_access": true}),
+    )
+    .await;
+    assert_eq!(status, 400, "{error}");
     ct.cancel();
 }
 

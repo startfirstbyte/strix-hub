@@ -17,7 +17,7 @@ function setupDom(t) {
   return { window, document };
 }
 
-test("permission menu displays Auto, Full access, legacy labels, and unsupported reasons", async (t) => {
+test("permission menu displays Auto, room-wide Full access, legacy labels, and unsupported reasons", async (t) => {
   const { window, document } = setupDom(t);
   const server = await createServer({
     configFile: false,
@@ -29,11 +29,12 @@ test("permission menu displays Auto, Full access, legacy labels, and unsupported
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(document.getElementById("root"));
   const selections = [];
-  const grants = [];
+  let grants = 0;
   let revokes = 0;
   const writers = [
     { id: 10, label: "Claude", app: "claude_code" },
-    { id: 20, label: "Codex", app: "codex" },
+    { id: 20, label: "Antigravity", app: "antigravity" },
+    { id: 30, label: "Codex", app: "codex" },
   ];
   const baseProps = {
     limits: {},
@@ -43,7 +44,7 @@ test("permission menu displays Auto, Full access, legacy labels, and unsupported
     working: false,
     error: null,
     onSelect: (mode) => selections.push(mode),
-    onGrantFullAccess: (memberId) => grants.push(memberId),
+    onGrantFullAccess: () => { grants += 1; },
     onRevokeFullAccess: () => { revokes += 1; },
   };
   const trigger = () => document.querySelector('[aria-haspopup="menu"]');
@@ -61,9 +62,9 @@ test("permission menu displays Auto, Full access, legacy labels, and unsupported
     assert.equal(options()[0].getAttribute("aria-disabled"), "false");
     assert.match(options()[0].textContent, /Claude Code uses Manual/);
     assert.equal(options()[1].getAttribute("aria-disabled"), "true");
-    assert.match(options()[1].textContent, /No eligible writer session is available for Full access/);
+    assert.match(options()[1].textContent, /No eligible writer is available for Full access/);
     await act(async () => options()[1].click());
-    assert.deepEqual(grants, []);
+    assert.equal(grants, 0);
 
     await act(async () => root.render(createElement(PermissionModeMenu, { ...baseProps, value: "auto", baseMode: "auto" })));
     // WebKit can blur the focused option without focusing the pressed button.
@@ -72,29 +73,23 @@ test("permission menu displays Auto, Full access, legacy labels, and unsupported
     assert.equal(options().length, 2, "The menu must survive until the click");
     await act(async () => options()[1].click());
     assert.equal(options().length, 0, "Clicking Full access opens the confirmation step");
-    assert.deepEqual(grants, []);
-    const select = document.querySelector("select");
-    assert.ok(select);
-    const selectOptions = Array.from(select.querySelectorAll("option"));
-    selectOptions[0].selected = false;
-    selectOptions[1].selected = true;
-    await act(async () => select.dispatchEvent(new window.Event("change", { bubbles: true })));
+    assert.equal(grants, 0);
+    assert.match(document.querySelector(".permission-mode-target").textContent, /Claude, Antigravity, Codex/);
     const enableButton = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Enable Full access");
     await act(async () => enableButton.click());
-    assert.deepEqual(grants, [20]);
+    assert.equal(grants, 1);
     assert.equal(document.querySelector('[role="menu"]'), null);
 
-    // Active Full access shows grant status and revoke button.
+    // Active Full access shows all eligible writers and revoke button.
     await act(async () => root.render(createElement(PermissionModeMenu, {
       ...baseProps,
       value: "full_access",
       baseMode: "auto",
       fullAccessSession: true,
-      fullAccessMember: writers[1],
     })));
-    assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Full access · Codex");
+    assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Full access");
     await act(async () => trigger().click());
-    assert.match(document.querySelector('[role="status"]').textContent, /Active for Codex/);
+    assert.match(document.querySelector('[role="status"]').textContent, /Active for all eligible writers \(Claude, Antigravity, Codex\)/);
     const revokeButton = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Revoke Full access");
     await act(async () => revokeButton.click());
     assert.equal(revokes, 1);
@@ -122,7 +117,7 @@ test("permission menu displays Auto, Full access, legacy labels, and unsupported
   }
 });
 
-test("Full access confirmation blocks silent writer retargeting and preserves keyboard navigation", async (t) => {
+test("Full access confirmation handles eligibility loss and preserves keyboard navigation", async (t) => {
   const { window, document } = setupDom(t);
   let focusedEl = null;
   window.HTMLElement.prototype.focus = function focus() { focusedEl = this; };
@@ -135,7 +130,7 @@ test("Full access confirmation blocks silent writer retargeting and preserves ke
   const { default: PermissionModeMenu } = await server.ssrLoadModule("/src/components/workspace/PermissionModeMenu.tsx");
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(document.getElementById("root"));
-  const grants = [];
+  let grants = 0;
   const writers = [
     { id: 10, label: "Claude", app: "claude_code" },
     { id: 20, label: "Codex", app: "codex" },
@@ -148,7 +143,7 @@ test("Full access confirmation blocks silent writer retargeting and preserves ke
     working: false,
     error: null,
     onSelect: () => {},
-    onGrantFullAccess: (memberId) => grants.push(memberId),
+    onGrantFullAccess: () => { grants += 1; },
     onRevokeFullAccess: () => {},
   };
   const trigger = () => document.querySelector('[aria-haspopup="menu"]');
@@ -158,37 +153,28 @@ test("Full access confirmation blocks silent writer retargeting and preserves ke
     await act(async () => trigger().click());
     await act(async () => options()[1].click());
 
-    // Entering confirmation focuses the writer selector (not lost to document.body).
-    const select = document.querySelector(".permission-mode-select");
-    assert.ok(focusedEl === select, "Entering confirmation must focus the writer selector");
+    // Entering confirmation focuses Cancel so keyboard focus is not lost to document.body.
+    const cancel = document.querySelector(".permission-mode-cancel");
+    assert.ok(focusedEl === cancel, "Entering confirmation must focus Cancel");
 
-    // Selected writer (10: Claude) loses eligibility while confirmation is open.
+    // All writers lose eligibility while confirmation is open.
     await act(async () => root.render(createElement(PermissionModeMenu, {
       ...baseProps,
-      fullAccessWriters: [writers[1]],
+      fullAccessWriters: [],
     })));
-    assert.match(document.querySelector('[role="alert"]').textContent, /no longer eligible/);
+    assert.match(document.querySelector('[role="alert"]').textContent, /No eligible writer is available/);
     const enableButton = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Enable Full access");
     assert.equal(enableButton.disabled, true);
     await act(async () => enableButton.click());
-    assert.deepEqual(grants, [], "Must never silently grant Full access to a different writer");
-
-    // Explicitly selecting the remaining writer re-enables confirmation.
-    const nextSelect = document.querySelector(".permission-mode-select");
-    const selectOptions = Array.from(nextSelect.querySelectorAll("option"));
-    selectOptions[0].selected = false;
-    selectOptions[1].selected = true;
-    await act(async () => nextSelect.dispatchEvent(new window.Event("change", { bubbles: true })));
-    assert.equal(enableButton.disabled, false);
-    await act(async () => enableButton.click());
-    assert.deepEqual(grants, [20]);
+    assert.equal(grants, 0);
+    await act(async () => cancel.click());
+    await act(async () => trigger().click());
 
     // When Full access is active, Revoke Full access is reachable via menu keyboard navigation.
     await act(async () => root.render(createElement(PermissionModeMenu, {
       ...baseProps,
       value: "full_access",
       fullAccessSession: true,
-      fullAccessMember: writers[1],
     })));
     await act(async () => trigger().click());
     const menu = document.querySelector('[role="menu"]');

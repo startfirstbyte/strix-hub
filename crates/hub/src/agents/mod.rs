@@ -1166,7 +1166,6 @@ impl Hub {
             "UPDATE members SET cli_session_id = ?2 WHERE id = ?1",
             params![member_id, session],
         )?;
-        self.record_full_access_session(member_id, session);
         Ok(())
     }
 
@@ -1620,7 +1619,7 @@ fn uses_codex_review(job: &AgentJob) -> bool {
 
 fn permission_hint(job: &AgentJob) -> &'static str {
     if job.permission_mode == Some(RoomPermissionMode::FullAccess) {
-        return "The user confirmed Full access for this writer session. Follow any restrictions enforced by the provider or machine. If blocked, report the restriction.";
+        return "The user confirmed Full access for this room. Follow any restrictions enforced by the provider or machine. If blocked, report the restriction.";
     }
     match job.provider {
         Provider::Codex if job.can_write && uses_codex_review(job) => {
@@ -2220,7 +2219,7 @@ pub(crate) async fn acquire_agent_turn<'a>(
         turn.permission_mode = job.permission_mode;
     }
     if let Err(error) = hub.register_turn(&conn, member_id, &turn) {
-        hub.finish_full_access_turn(&job, false);
+        hub.finish_full_access_turn(&job);
         return Err(error);
     }
     guard.insert(
@@ -2320,7 +2319,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 hub.load_turn_rules(&mut job);
                 let cancelled = cancel.clone();
                 let result = run_agent_turn(&hub, &eng, &job, cancel).await;
-                hub.finish_full_access_turn(&job, result.is_ok() && !cancelled.is_cancelled());
+                hub.finish_full_access_turn(&job);
                 // The process is over: no one gets the right answer in the middle of the turn.
                 hub.drop_prompt_waits(id);
                 if result.is_ok() {
@@ -2509,77 +2508,94 @@ mod tests {
             )
             .unwrap();
         let writer = hub.members(&room.code).unwrap()[0].id;
-        hub.grant_full_access(&room.code, writer).unwrap();
+        hub.grant_full_access(&room.code).unwrap();
+        assert!(hub.room_full_access_state(&room.code).unwrap().1.active);
         hub.update_member_labels(writer, &[], None, None).unwrap();
-        assert_eq!(
-            hub.room_full_access_state(&room.code)
-                .unwrap()
-                .1
-                .full_access_member_id,
-            None
-        );
-        assert!(hub.grant_full_access(&room.code, writer).is_err());
+        assert!(!hub.room_full_access_state(&room.code).unwrap().1.active);
+        assert!(hub.grant_full_access(&room.code).is_err());
     }
 
     #[tokio::test]
-    async fn full_access_turns_are_bound_to_one_writer_and_session() {
+    async fn full_access_applies_to_all_eligible_writers_in_the_room() {
         let dir = tempfile::tempdir().unwrap();
         let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let code_label = hub
+            .list_labels()
+            .unwrap()
+            .into_iter()
+            .find(|label| label.name == "Code")
+            .unwrap()
+            .id;
+        let review_label = hub
+            .list_labels()
+            .unwrap()
+            .into_iter()
+            .find(|label| label.name == "Code review")
+            .unwrap()
+            .id;
         let room = hub
-            .create_room("", "Session", dir.path().to_str(), "review")
+            .create_labels_room(
+                dir.path().to_str().unwrap(),
+                &[
+                    crate::hub::NewRoomProvider {
+                        provider: "antigravity".into(),
+                        master: true,
+                        label_ids: vec![code_label],
+                        model: None,
+                        effort: None,
+                    },
+                    crate::hub::NewRoomProvider {
+                        provider: "claude".into(),
+                        master: false,
+                        label_ids: vec![code_label],
+                        model: None,
+                        effort: None,
+                    },
+                    crate::hub::NewRoomProvider {
+                        provider: "codex".into(),
+                        master: false,
+                        label_ids: vec![review_label],
+                        model: None,
+                        effort: None,
+                    },
+                ],
+            )
             .unwrap();
-        let writer = hub
-            .launch_agent(&room.code, Provider::Codex, "Coder", None, None)
-            .unwrap();
-        let other = hub
-            .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
-            .unwrap();
-        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
-            .unwrap();
-        hub.grant_full_access(&room.code, writer).unwrap();
-        let sem = Semaphore::new(1);
-        let running = std::sync::Mutex::new(HashMap::new());
-        let action = CancellationToken::new();
+        let members = hub.members(&room.code).unwrap();
+        let agy = members.iter().find(|m| m.app == "antigravity").unwrap().id;
+        let claude = members.iter().find(|m| m.app == "claude_code").unwrap().id;
+        let codex = members.iter().find(|m| m.app == "codex").unwrap().id;
+        hub.grant_full_access(&room.code).unwrap();
+        let state = hub.room_full_access_state(&room.code).unwrap().1;
+        assert!(state.active);
+        assert_eq!(state.eligible_member_ids, vec![agy, claude]);
 
+        let sem = Semaphore::new(3);
+        let running = std::sync::Mutex::new(HashMap::new());
+        // Non-writer stays on the room's base mode (Auto).
         {
             let (_, job, turn) =
-                acquire_agent_turn(&hub, &sem, &running, other, &CancellationToken::new())
+                acquire_agent_turn(&hub, &sem, &running, codex, &CancellationToken::new())
                     .await
                     .unwrap()
                     .unwrap();
-            assert_eq!(job.permission_mode, Some(RoomPermissionMode::Manual));
-            assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Manual));
+            assert_eq!(job.permission_mode, Some(RoomPermissionMode::Auto));
+            assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Auto));
         }
-        let (_, job, turn) = acquire_agent_turn(&hub, &sem, &running, writer, &action)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(turn.permission_mode, Some(RoomPermissionMode::FullAccess));
-        assert!(hub.with_full_access_turn(&job, || Ok(())).is_ok());
-        assert_eq!(
-            hub.room_info(&room.code).unwrap().permission_mode,
-            Some(RoomPermissionMode::Manual)
-        );
-        hub.set_agent_session(writer, "first-session").unwrap();
-        hub.finish_full_access_turn(&job, true);
-        assert_eq!(
-            hub.room_full_access_state(&room.code)
+        // Both eligible writers receive FullAccess in the same room.
+        for writer in [agy, claude] {
+            let cancel = CancellationToken::new();
+            let (_, job, turn) = acquire_agent_turn(&hub, &sem, &running, writer, &cancel)
+                .await
                 .unwrap()
-                .1
-                .full_access_member_id,
-            Some(writer)
-        );
-
-        hub.set_agent_session(writer, "replacement-session")
-            .unwrap();
-        assert_eq!(
-            hub.room_full_access_state(&room.code)
-                .unwrap()
-                .1
-                .full_access_member_id,
-            None
-        );
-        assert!(hub.with_full_access_turn(&job, || Ok(())).is_err());
+                .unwrap();
+            assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
+            assert_eq!(turn.permission_mode, Some(RoomPermissionMode::FullAccess));
+            assert!(hub.with_full_access_turn(&job, || Ok(())).is_ok());
+            hub.finish_full_access_turn(&job);
+            running.lock().unwrap().remove(&writer);
+        }
+        assert!(hub.room_full_access_state(&room.code).unwrap().1.active);
     }
 
     #[tokio::test]
@@ -2599,7 +2615,7 @@ mod tests {
         let sem = Semaphore::new(1);
         let running = std::sync::Mutex::new(HashMap::new());
         for new_writer in [None, Some(other)] {
-            hub.grant_full_access(&room.code, writer).unwrap();
+            hub.grant_full_access(&room.code).unwrap();
             let cancel = CancellationToken::new();
             let (_, job, _) = acquire_agent_turn(&hub, &sem, &running, writer, &cancel)
                 .await
@@ -2608,30 +2624,21 @@ mod tests {
             assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
             if let Some(new_writer) = new_writer {
                 hub.set_writer(&room.code, Some(new_writer)).unwrap();
-                assert!(hub.grant_full_access(&room.code, writer).is_err());
+                // Room grant stays active for the new eligible writer, while the displaced turn is cancelled.
+                assert!(hub.room_full_access_state(&room.code).unwrap().1.active);
             } else {
                 hub.set_room_permission_mode(&room.code, RoomPermissionMode::Auto)
                     .unwrap();
+                assert!(!hub.room_full_access_state(&room.code).unwrap().1.active);
             }
             assert!(cancel.is_cancelled());
             assert!(hub.with_full_access_turn(&job, || Ok(())).is_err());
-            assert_eq!(
-                hub.room_full_access_state(&room.code)
-                    .unwrap()
-                    .1
-                    .full_access_member_id,
-                None
-            );
+            running.lock().unwrap().remove(&writer);
         }
-        hub.grant_full_access(&room.code, other).unwrap();
+        // Restarting one member cancels only its running turn without revoking the room grant.
+        hub.grant_full_access(&room.code).unwrap();
         hub.restart_agent(other).unwrap();
-        assert_eq!(
-            hub.room_full_access_state(&room.code)
-                .unwrap()
-                .1
-                .full_access_member_id,
-            None
-        );
+        assert!(hub.room_full_access_state(&room.code).unwrap().1.active);
     }
 
     #[test]
