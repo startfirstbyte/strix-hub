@@ -42,7 +42,8 @@ function AttachmentImage({ file }: { file: Attachment }) {
       .then((res) => {
         if (!alive) return;
         if (res.data_url) {
-          cacheImage(key, res.data_url);
+          // An agent can overwrite an attached file, so cache only bytes that still match its hash.
+          if (!file.sha256 || res.sha256 === file.sha256) cacheImage(key, res.data_url);
           setSrc(res.data_url);
         } else {
           setFailed(true);
@@ -52,7 +53,7 @@ function AttachmentImage({ file }: { file: Attachment }) {
         if (alive) setFailed(true);
       });
     return () => { alive = false; };
-  }, [file.id, key]);
+  }, [file.id, file.sha256, key]);
 
   if (failed) {
     return (
