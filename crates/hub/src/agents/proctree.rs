@@ -149,9 +149,17 @@ fn line_kind(line: &[u8]) -> LineKind {
         (None, Some(_)) => &head.r#type,
         (None, None) => return LineKind::Other,
     };
-    if is(name, "result") || is(name, "init") || is(&head.subtype, "init")
-        || ["thread.started", "turn.completed", "turn.failed", "error"].iter().any(|n| is(name, n))
-        || (is(name, "item.completed") && head.item.as_ref().is_some_and(|v| v.r#type.as_deref() == Some("agent_message")))
+    if is(name, "result")
+        || is(name, "init")
+        || is(&head.subtype, "init")
+        || ["thread.started", "turn.completed", "turn.failed", "error"]
+            .iter()
+            .any(|n| is(name, n))
+        || (is(name, "item.completed")
+            && head
+                .item
+                .as_ref()
+                .is_some_and(|v| v.r#type.as_deref() == Some("agent_message")))
     {
         LineKind::Pin
     } else {
@@ -269,10 +277,7 @@ async fn drain(
     }
     if kept < buf.len() {
         on_line(&buf[kept..]);
-        if retain
-            .as_mut()
-            .is_some_and(|r| !r.keep(kept, &buf[kept..]))
-        {
+        if retain.as_mut().is_some_and(|r| !r.keep(kept, &buf[kept..])) {
             buf.truncate(kept);
         }
     }
@@ -292,7 +297,15 @@ pub async fn wait(
     input: Vec<u8>,
     timeout: Duration,
 ) -> std::io::Result<Finished> {
-    wait_with(child, tree, input, tokio::time::sleep(timeout), None, |_| {}).await
+    wait_with(
+        child,
+        tree,
+        input,
+        tokio::time::sleep(timeout),
+        None,
+        |_| {},
+    )
+    .await
 }
 
 /// As [`wait`] for CLI prints the event NDJSON: `on_line` is called for each stdout line as soon as
@@ -824,7 +837,10 @@ mod tests {
             "{\"type\":\"result\",\"result\":\"xong\"}",
         );
         for step in [1, 7, 4096] {
-            assert_eq!(retained(input.as_bytes(), step, 1000).await, (want.into(), 10));
+            assert_eq!(
+                retained(input.as_bytes(), step, 1000).await,
+                (want.into(), 10)
+            );
         }
         // The old `json` form remains the same: an object, a plate, envelope a
         // line or multiple lines (even the inside cage element looks like an event).
@@ -849,7 +865,10 @@ mod tests {
             let (out, _) = retained(input.as_bytes(), step, 100).await;
             // Only clean once each reading, so it's still about twice naked.
             assert!(out.len() < 300, "{}", out.len());
-            assert!(out.starts_with("loi dau tien\n{\"event\":\"init\"}\n"), "{out}");
+            assert!(
+                out.starts_with("loi dau tien\n{\"event\":\"init\"}\n"),
+                "{out}"
+            );
             assert!(out.ends_with("log 1999\n{\"type\":\"result\"}\n"), "{out}");
             assert!(!out.contains("\"user\""));
         }

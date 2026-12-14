@@ -139,8 +139,20 @@ async fn two_agents_meet_in_a_room() {
 
     let (ia, ka) = member(&hub, &code, "claude_code");
     let (ib, kb) = member(&hub, &code, "antigravity");
-    api(&base, "POST", &format!("/members/{ia}/role"), json!({"role": "Architect"})).await;
-    api(&base, "POST", &format!("/members/{ib}/role"), json!({"role": "Coder"})).await;
+    api(
+        &base,
+        "POST",
+        &format!("/members/{ia}/role"),
+        json!({"role": "Architect"}),
+    )
+    .await;
+    api(
+        &base,
+        "POST",
+        &format!("/members/{ib}/role"),
+        json!({"role": "Coder"}),
+    )
+    .await;
 
     // Coder read the role instructions.
     let got = call(&b, "hub_read", json!({"member_key": kb})).await;
@@ -164,7 +176,10 @@ async fn two_agents_meet_in_a_room() {
     // Stranger member_key is denied, not to mention entering the room via link.
     let (is_err, text) = call_raw(&a, "hub_read", json!({"member_key": "mk_khong_co"})).await;
     assert_eq!(is_err, Some(true), "{text}");
-    assert!(text.contains("Invalid member_key") && !text.contains("link"), "{text}");
+    assert!(
+        text.contains("Invalid member_key") && !text.contains("link"),
+        "{text}"
+    );
 
     let log = api(
         &base,
@@ -328,7 +343,13 @@ async fn user_pins_a_room_through_the_api_only() {
     let code = old["code"].as_str().unwrap();
     assert_eq!(old["pinned"], false);
 
-    api(&base, "POST", &format!("/rooms/{code}/pin"), json!({"pinned": true})).await;
+    api(
+        &base,
+        "POST",
+        &format!("/rooms/{code}/pin"),
+        json!({"pinned": true}),
+    )
+    .await;
     let rooms = api(&base, "GET", "/rooms", json!(null)).await;
     assert_eq!(rooms[0]["code"], code, "{rooms}");
     assert_eq!(rooms[0]["pinned"], true, "{rooms}");
@@ -510,13 +531,24 @@ async fn requests_without_token_or_from_browser_are_refused() {
 async fn permission_prompt_tool_reads_member_header_over_http() {
     let (base, ct, hub) = start().await;
     let dir = tempfile::tempdir().unwrap();
-    let room = api(&base, "POST", "/rooms", json!({"name": "Permissions", "folder": dir.path().to_str().unwrap()})).await;
+    let room = api(
+        &base,
+        "POST",
+        "/rooms",
+        json!({"name": "Permissions", "folder": dir.path().to_str().unwrap()}),
+    )
+    .await;
     let code = room["code"].as_str().unwrap().to_string();
     let a = agent(&base).await;
     let (_, key) = member(&hub, &code, "claude_code");
 
     // Hub doesn't know who's asking, refuses immediately.
-    let out = call(&a, "hub_permission", json!({"tool_name": "Bash", "input": {"command": "npx tsc"}})).await;
+    let out = call(
+        &a,
+        "hub_permission",
+        json!({"tool_name": "Bash", "input": {"command": "npx tsc"}}),
+    )
+    .await;
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["behavior"], "deny", "{out}");
 
@@ -539,15 +571,32 @@ async fn permission_prompt_tool_reads_member_header_over_http() {
     });
     let mut id = None;
     for _ in 0..100 {
-        let list = api(&base, "GET", &format!("/rooms/{code}/permissions"), json!(null)).await;
-        if let Some(r) = list.as_array().unwrap().iter().find(|r| r["status"] == "pending") {
+        let list = api(
+            &base,
+            "GET",
+            &format!("/rooms/{code}/permissions"),
+            json!(null),
+        )
+        .await;
+        if let Some(r) = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["status"] == "pending")
+        {
             id = r["id"].as_i64();
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let id = id.expect("expected a permission card");
-    api(&base, "POST", &format!("/permissions/{id}"), json!({"decision": "once"})).await;
+    api(
+        &base,
+        "POST",
+        &format!("/permissions/{id}"),
+        json!({"decision": "once"}),
+    )
+    .await;
     let out = asking.await.unwrap();
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["behavior"], "allow", "{out}");
@@ -592,10 +641,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
 
     let detail = api(&base, "GET", &format!("/rooms/{code}"), json!(null)).await;
     let members = detail["members"].as_array().unwrap();
-    let claude_id = members
-        .iter()
-        .find(|m| m["label"] == "Claude")
-        .unwrap()["id"]
+    let claude_id = members.iter().find(|m| m["label"] == "Claude").unwrap()["id"]
         .as_i64()
         .unwrap();
     let agy_id = members
@@ -648,7 +694,10 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
         }),
     )
     .await;
-    assert!(created.contains("#") && created.contains("(ui)"), "{created}");
+    assert!(
+        created.contains("#") && created.contains("(ui)"),
+        "{created}"
+    );
 
     let plans = api(&base, "GET", &format!("/rooms/{code}/tasks"), json!(null)).await;
     let task = &plans[0]["tasks"][0];
@@ -675,7 +724,10 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert_eq!(plans_after[0]["tasks"][0]["note"], "DONE design complete");
 
     let report = call(&claude, "hub_read", json!({ "member_key": kc })).await;
-    assert!(report.contains("Plan #") && report.contains("complete"), "{report}");
+    assert!(
+        report.contains("Plan #") && report.contains("complete"),
+        "{report}"
+    );
 
     ct.cancel();
 }

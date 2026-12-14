@@ -20,7 +20,9 @@ async fn run_turn(dir: &Path, body: &str, timeout: Duration) -> proctree::Finish
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let (child, tree) = proctree::spawn(&mut cmd).unwrap();
-    proctree::wait(child, tree, Vec::new(), timeout).await.unwrap()
+    proctree::wait(child, tree, Vec::new(), timeout)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]

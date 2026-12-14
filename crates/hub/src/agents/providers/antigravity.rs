@@ -7,7 +7,8 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
 use crate::agents::{
-    AGY_TURN_TOKENS, AgentEngine, AgentJob, SessionSize, command, first_error_line, last_event, prompt,
+    AGY_TURN_TOKENS, AgentEngine, AgentJob, SessionSize, command, first_error_line, last_event,
+    prompt,
 };
 use crate::permissions::RoomPermissionMode;
 
@@ -42,13 +43,10 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-
 /// Order a turn of the agy.
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.antigravity else {
-        bail!(
-            "Could not find agy. Install the Antigravity CLI and sign in"
-        );
+        bail!("Could not find agy. Install the Antigravity CLI and sign in");
     };
     let mut cmd = command(prog);
     // agy receives a prompt through -p; in text mode it does not read stdin.
@@ -81,7 +79,11 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     if let Some(e) = &job.effort {
         cmd.args(["--effort", e]);
     }
-    if let Some(c) = job.session.as_ref().filter(|id| !id.starts_with("isolated:")) {
+    if let Some(c) = job
+        .session
+        .as_ref()
+        .filter(|id| !id.starts_with("isolated:"))
+    {
         cmd.args(["--conversation", c]);
     }
     cmd.current_dir(&job.folder);
@@ -96,9 +98,11 @@ pub(crate) fn session_size() -> Option<SessionSize> {
 /// The result of an agy turn: `result` in the final event of `stream-json`, or envelope
 /// of the old `json`.
 fn agy_result(stdout: &[u8]) -> Option<Value> {
-    last_event(stdout, |v| v["event"] == "result" && v["result"].is_object())
-        .map(|mut v| v["result"].take())
-        .or_else(|| agy_envelope(&String::from_utf8_lossy(stdout)))
+    last_event(stdout, |v| {
+        v["event"] == "result" && v["result"].is_object()
+    })
+    .map(|mut v| v["result"].take())
+    .or_else(|| agy_envelope(&String::from_utf8_lossy(stdout)))
 }
 
 /// Object result of `agy --output-format json` in stdout: object has
@@ -131,7 +135,11 @@ fn agy_envelope(text: &str) -> Option<Value> {
 }
 
 /// Results one turn: error (if any) and new Antigravity session id (if any).
-pub(crate) fn parse_output(ok: bool, stdout: &[u8], stderr: &[u8]) -> (Option<String>, Option<String>) {
+pub(crate) fn parse_output(
+    ok: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> (Option<String>, Option<String>) {
     // The result of agy: an object has conversation_id, status, error.
     if let Some(v) = agy_result(stdout) {
         let session = v["conversation_id"]
@@ -161,7 +169,10 @@ pub(crate) fn parse_output(ok: bool, stdout: &[u8], stderr: &[u8]) -> (Option<St
     // The event sequence before `result`: keep the conversation id for the next turn to resume.
     let session = last_event(stdout, |v| v["event"] == "init")
         .and_then(|v| v["conversation_id"].as_str().map(String::from));
-    ((!ok).then(|| command_error(first_error_line(stdout, stderr))), session)
+    (
+        (!ok).then(|| command_error(first_error_line(stdout, stderr))),
+        session,
+    )
 }
 
 fn command_error(message: String) -> String {
@@ -210,11 +221,17 @@ mod tests {
         let cut = b"{\"event\":\"init\",\"conversation_id\":\"c-3\"}\n{\"event\":\"result\",\"result\":{\"conv";
         assert_eq!(final_reply(cut), None);
         let (e, s) = parse_output(false, cut, b"agy: killed\n");
-        assert_eq!((e.as_deref(), s.as_deref()), (Some("agy: killed"), Some("c-3")));
+        assert_eq!(
+            (e.as_deref(), s.as_deref()),
+            (Some("agy: killed"), Some("c-3"))
+        );
         // Successful but unsuccessful: no apology, still retaining the ID.
         assert_eq!(parse_output(true, cut, b""), (None, Some("c-3".into())));
         // Empty: fault unknown, no shift.
-        assert_eq!(parse_output(false, b"", b""), (Some("Unknown error".into()), None));
+        assert_eq!(
+            parse_output(false, b"", b""),
+            (Some("Unknown error".into()), None)
+        );
     }
 
     #[test]
@@ -230,15 +247,14 @@ mod tests {
             r#"{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"ok\n"}}"#, "\n",
         )
         .as_bytes();
-        assert_eq!(
-            parse_output(true, out, b""),
-            (None, Some("c-1".into()))
-        );
+        assert_eq!(parse_output(true, out, b""), (None, Some("c-1".into())));
         assert_eq!(final_reply(out).as_deref(), Some("ok"));
 
         let bad = concat!(
-            r#"{"event":"init","conversation_id":"c-1","init":{}}"#, "\n",
-            r#"{"event":"result","result":{"conversation_id":"c-1","status":"ERROR","error":{"message":"authentication required"}}}"#, "\n",
+            r#"{"event":"init","conversation_id":"c-1","init":{}}"#,
+            "\n",
+            r#"{"event":"result","result":{"conversation_id":"c-1","status":"ERROR","error":{"message":"authentication required"}}}"#,
+            "\n",
         );
         assert_eq!(
             parse_output(false, bad.as_bytes(), b""),
@@ -269,10 +285,7 @@ mod tests {
     #[test]
     fn parses_agy_envelope() {
         let ok = br#"{"conversation_id":"c-9","status":"SUCCESS","response":"done"}"#;
-        assert_eq!(
-            parse_output(true, ok, b""),
-            (None, Some("c-9".into()))
-        );
+        assert_eq!(parse_output(true, ok, b""), (None, Some("c-9".into())));
         let bad = br#"{"conversation_id":"c-9","status":"ERROR","error":{"message":"authentication required"}}"#;
         assert_eq!(
             parse_output(false, bad, b""),
@@ -280,9 +293,7 @@ mod tests {
         );
         let bad_str = br#"{"status":"ERROR","error":"quota exceeded"}"#;
         assert_eq!(
-            parse_output(false, bad_str, b"")
-                .0
-                .as_deref(),
+            parse_output(false, bad_str, b"").0.as_deref(),
             Some("quota exceeded")
         );
         let bad_status = br#"{"conversation_id":"c-10","status":"FAILED"}"#;
@@ -291,26 +302,16 @@ mod tests {
             (Some("agy returned FAILED".into()), Some("c-10".into()))
         );
         assert_eq!(
-            parse_output(
-                false,
-                b"",
-                b"  \nagy failed to start\n"
-            ),
+            parse_output(false, b"", b"  \nagy failed to start\n"),
             (Some("agy failed to start".into()), None)
         );
         // JSON is multi-line, with logs before and after.
         let pretty = b"loading tools...\n{\n  \"conversation_id\": \"c-11\",\n  \"status\": \"SUCCESS\"\n}\nsaved log to agy.log\n";
-        assert_eq!(
-            parse_output(true, pretty, b""),
-            (None, Some("c-11".into()))
-        );
+        assert_eq!(parse_output(true, pretty, b""), (None, Some("c-11".into())));
         // The other object in the end line is not considered a result.
         let other =
             b"{\"conversation_id\":\"c-12\",\"status\":\"SUCCESS\"}\n{\"event\":\"telemetry\"}\n";
-        assert_eq!(
-            parse_output(true, other, b""),
-            (None, Some("c-12".into()))
-        );
+        assert_eq!(parse_output(true, other, b""), (None, Some("c-12".into())));
     }
 
     #[test]
@@ -360,7 +361,10 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert!(args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--output-format", "stream-json"])
+        );
         assert!(args.windows(2).any(|w| w == ["--mode", "accept-edits"]));
         assert!(args.windows(2).any(|w| w == ["--print-timeout", "30s"]));
         assert!(args.windows(2).any(|w| w == ["--model", "gemini-3.5-pro"]));

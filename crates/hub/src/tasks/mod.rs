@@ -14,11 +14,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    agents::Provider,
     activity::{DoneTool, MAX_RECENT, Step},
+    agents::Provider,
     hub::{
-        Hub, TurnStart, deliver, insert_message, mentioned, room_id,
-        room_members, starts_with_keyword,
+        Hub, TurnStart, deliver, insert_message, mentioned, room_id, room_members,
+        starts_with_keyword,
     },
     permissions::{REQUEST_TTL_SECS, has_pending_for_task},
     text,
@@ -403,8 +403,20 @@ fn dispatch_ready_tasks_for(
             "UPDATE tasks SET status = 'queued', waiting_on = NULL WHERE id = ?1",
             [c.id],
         )?;
-        let body = format!("Task #{} cho @{} ({}): {}", c.id, c.member_label, c.label_name, c.title);
-        let msg_id = insert_message(conn, room_id, None, "event", &body, None, "labels", Some(c.id))?;
+        let body = format!(
+            "Task #{} cho @{} ({}): {}",
+            c.id, c.member_label, c.label_name, c.title
+        );
+        let msg_id = insert_message(
+            conn,
+            room_id,
+            None,
+            "event",
+            &body,
+            None,
+            "labels",
+            Some(c.id),
+        )?;
         let delivered = deliver_assignment(conn, room_id, msg_id, c.member_id)?;
         for id in delivered {
             if !woken.contains(&id) {
@@ -526,7 +538,11 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
         return Ok(Vec::new());
     }
     let master_id: Option<i64> = conn
-        .query_row("SELECT master_member_id FROM rooms WHERE id = ?1", [room_id], |r| r.get(0))
+        .query_row(
+            "SELECT master_member_id FROM rooms WHERE id = ?1",
+            [room_id],
+            |r| r.get(0),
+        )
         .optional()?
         .flatten();
 
@@ -537,9 +553,8 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
         note: Option<String>,
     }
 
-    let mut task_stmt = conn.prepare(
-        "SELECT id, title, status, note FROM tasks WHERE plan_id = ?1 ORDER BY id ASC",
-    )?;
+    let mut task_stmt = conn
+        .prepare("SELECT id, title, status, note FROM tasks WHERE plan_id = ?1 ORDER BY id ASC")?;
     let mut woken = Vec::new();
     for pid in plan_ids {
         let tasks: Vec<PlanTaskRow> = task_stmt
@@ -575,12 +590,14 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
         };
         let parts: Vec<String> = tasks
             .iter()
-            .map(|t| match t.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                Some(n) if t.status == "blocked" => {
-                    format!("#{} {} ({}: {})", t.id, t.title, t.status, one_line(n, 80))
-                }
-                _ => format!("#{} {} ({})", t.id, t.title, t.status),
-            })
+            .map(
+                |t| match t.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                    Some(n) if t.status == "blocked" => {
+                        format!("#{} {} ({}: {})", t.id, t.title, t.status, one_line(n, 80))
+                    }
+                    _ => format!("#{} {} ({})", t.id, t.title, t.status),
+                },
+            )
             .collect();
         let body = format!("{PLAN_REPORT_PREFIX}{pid} {heading}: {}", parts.join(", "));
         let msg_id = insert_message(conn, room_id, None, "event", &body, None, "labels", None)?;
@@ -826,7 +843,12 @@ fn prepare_tasks(
             label_id,
             ref_tag: ref_opt.unwrap_or(&label_name).to_string(),
             title: title.to_string(),
-            brief: spec.brief.as_deref().map(str::trim).unwrap_or("").to_string(),
+            brief: spec
+                .brief
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string(),
             deps: Vec::new(),
         });
     }
@@ -1061,7 +1083,10 @@ impl Hub {
                 _ => unreachable!(),
             }
             if state != "done" {
-                tx.execute("DELETE FROM temp.pending_results WHERE task_id = ?1", [task_id])?;
+                tx.execute(
+                    "DELETE FROM temp.pending_results WHERE task_id = ?1",
+                    [task_id],
+                )?;
             }
             let woken = dispatch_and_report(&tx, m.room_id)?;
             tx.commit()?;
@@ -1432,7 +1457,8 @@ impl Hub {
                     continue;
                 }
                 let body = format!("Resuming task #{tid} for @{mlabel} ({lname}): {title}");
-                let msg_id = insert_message(&tx, rid, None, "event", &body, None, "labels", Some(tid))?;
+                let msg_id =
+                    insert_message(&tx, rid, None, "event", &body, None, "labels", Some(tid))?;
                 for id in deliver_assignment(&tx, rid, msg_id, mid)? {
                     if !woken.contains(&id) {
                         woken.push(id);
@@ -1453,7 +1479,9 @@ impl Hub {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         let raw_plans: Vec<(i64, Option<i64>, i64)> = conn
-            .prepare("SELECT id, message_id, created_at FROM plans WHERE room_id = ?1 ORDER BY id ASC")?
+            .prepare(
+                "SELECT id, message_id, created_at FROM plans WHERE room_id = ?1 ORDER BY id ASC",
+            )?
             .query_map([rid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
         if raw_plans.is_empty() {
@@ -1472,7 +1500,9 @@ impl Hub {
                AND (dep.status != 'done' OR dep.id IN (SELECT task_id FROM temp.pending_results))
              ORDER BY dep.id ASC",
         )?;
-        for row in dep_stmt.query_map([rid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        for row in
+            dep_stmt.query_map([rid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        {
             let (tid, label) = row?;
             incomplete_deps.entry(tid).or_default().push(label);
         }
@@ -1627,7 +1657,9 @@ impl Hub {
                 bail!("Task #{task_id} does not exist");
             };
             let title: String =
-                tx.query_row("SELECT title FROM tasks WHERE id = ?1", [task_id], |r| r.get(0))?;
+                tx.query_row("SELECT title FROM tasks WHERE id = ?1", [task_id], |r| {
+                    r.get(0)
+                })?;
 
             let woken = match action {
                 "retry" => {
@@ -1643,10 +1675,12 @@ impl Hub {
                          WHERE id = ?1",
                         [task_id],
                     )?;
-                    tx.execute("UPDATE plans SET reported_at = NULL WHERE id = ?1", [plan_id])?;
-                    let body = format!(
-                        "Retrying task #{task_id} for @{m_label} ({label_name}): {title}"
-                    );
+                    tx.execute(
+                        "UPDATE plans SET reported_at = NULL WHERE id = ?1",
+                        [plan_id],
+                    )?;
+                    let body =
+                        format!("Retrying task #{task_id} for @{m_label} ({label_name}): {title}");
                     let msg_id = insert_message(
                         &tx,
                         room_id,
@@ -1715,10 +1749,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::{
-        db,
-        hub::NewRoomProvider,
-    };
+    use crate::{db, hub::NewRoomProvider};
 
     fn hub() -> Hub {
         Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
@@ -1856,7 +1887,9 @@ mod tests {
 
     fn member_key(h: &Hub, id: i64) -> String {
         h.conn()
-            .query_row("SELECT session_key FROM members WHERE id = ?1", [id], |r| r.get(0))
+            .query_row("SELECT session_key FROM members WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
             .unwrap()
     }
 
@@ -1875,7 +1908,11 @@ mod tests {
                     NewRoomProvider {
                         provider: "claude".into(),
                         master: true,
-                        label_ids: vec![label_id(h, "Planning"), label_id(h, "Code"), label_id(h, "Testing")],
+                        label_ids: vec![
+                            label_id(h, "Planning"),
+                            label_id(h, "Code"),
+                            label_id(h, "Testing"),
+                        ],
                         model: None,
                         effort: None,
                     },
@@ -2162,10 +2199,12 @@ mod tests {
         use crate::permissions::RoomPermissionMode;
         let h = hub();
         let (code, _, key, worker, _) = setup_room_with_worker(&h, "codex");
-        h.create_tasks(&key, &[spec(None, "Design", "Prepare UI", None)]).unwrap();
+        h.create_tasks(&key, &[spec(None, "Design", "Prepare UI", None)])
+            .unwrap();
         h.dispatch_for_test(&code);
         assert!(h.has_wake(worker).unwrap());
-        h.set_room_permission_mode(&code, RoomPermissionMode::Plan).unwrap();
+        h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+            .unwrap();
         h.conn()
             .execute(
                 "UPDATE members SET cli_session_id = 'old-thread', session_tokens = ?2,
@@ -2295,12 +2334,22 @@ mod tests {
 
     #[tokio::test]
     async fn review_regression_manual_denial_keeps_dependents_waiting() {
-        check_manual_denial(serde_json::json!({"file_path":"ui.txt","content":"change"}), true, "Code").await;
+        check_manual_denial(
+            serde_json::json!({"file_path":"ui.txt","content":"change"}),
+            true,
+            "Code",
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn manual_writer_policy_denial_keeps_dependents_waiting() {
-        check_manual_denial(serde_json::json!({"file_path":"ui.txt","content":"change"}), false, "Testing").await;
+        check_manual_denial(
+            serde_json::json!({"file_path":"ui.txt","content":"change"}),
+            false,
+            "Testing",
+        )
+        .await;
     }
 
     async fn check_manual_denial(input: serde_json::Value, expect_card: bool, label: &str) {
@@ -2322,7 +2371,8 @@ mod tests {
         h.begin_task_turn(master, &turn).unwrap();
         h.read(&key).unwrap();
         if label == "Testing" {
-            h.update_member_labels(master, &[label_id(&h, "Testing")], None, None).unwrap();
+            h.update_member_labels(master, &[label_id(&h, "Testing")], None, None)
+                .unwrap();
         }
         let request =
             h.ask_permission_in_turn(&key, "Write", &input, std::time::Duration::from_secs(2));
@@ -2344,7 +2394,10 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(answer.unwrap(), PromptOutcome::Deny(_)));
-        assert_eq!(h.permission_requests(&code).unwrap().is_empty(), !expect_card);
+        assert_eq!(
+            h.permission_requests(&code).unwrap().is_empty(),
+            !expect_card
+        );
         h.settle_task_turn(
             master,
             Instant::now(),
@@ -2601,22 +2654,44 @@ mod tests {
                 &[
                     spec(Some("ui"), "Design", "Design login", None),
                     spec(Some("code"), "Code", "Code Login", Some(vec!["ui"])),
-                    spec(Some("rev"), "Design review", "Review login", Some(vec!["code"])),
+                    spec(
+                        Some("rev"),
+                        "Design review",
+                        "Review login",
+                        Some(vec!["code"]),
+                    ),
                 ],
             )
             .unwrap();
-        assert!(created.contains("(ui)") && created.contains("(code)") && created.contains("(rev)"), "{created}");
+        assert!(
+            created.contains("(ui)") && created.contains("(code)") && created.contains("(rev)"),
+            "{created}"
+        );
         // The Master is an open Strix agent, so he hasn't been assigned until the end of his tour.
         let plans = h.room_tasks(&code).unwrap();
-        assert_eq!(plans[0].tasks.iter().map(|t| t.state.as_str()).collect::<Vec<_>>(), ["todo", "waiting_dep", "waiting_dep"]);
+        assert_eq!(
+            plans[0]
+                .tasks
+                .iter()
+                .map(|t| t.state.as_str())
+                .collect::<Vec<_>>(),
+            ["todo", "waiting_dep", "waiting_dep"]
+        );
         assert_eq!(plans[0].tasks[1].waiting_for.as_deref(), Some("Design"));
 
         let master_msg = h
             .post_turn_reply(claude, &m_turn, "I created three tasks.")
             .unwrap()
             .unwrap();
-        h.settle_task_turn(claude, Instant::now(), false, &m_turn, Some(("I created three tasks.", None)), None)
-            .unwrap();
+        h.settle_task_turn(
+            claude,
+            Instant::now(),
+            false,
+            &m_turn,
+            Some(("I created three tasks.", None)),
+            None,
+        )
+        .unwrap();
 
         // The Master's message has no task_id and plans.message_id points to it.
         let msgs = h.messages(&code, 0).unwrap();
@@ -2633,8 +2708,16 @@ mod tests {
         assert!(!t1_turn.woken_by_user);
         h.begin_task_turn(agy, &t1_turn).unwrap();
         let brief1 = h.read(&ak).unwrap();
-        assert!(brief1.contains("## Your task") && brief1.contains("#1 (Design): Design login"), "{brief1}");
-        h.post_turn_reply(agy, &t1_turn, "DONE design complete .strix/canvas/login/Main.html").unwrap();
+        assert!(
+            brief1.contains("## Your task") && brief1.contains("#1 (Design): Design login"),
+            "{brief1}"
+        );
+        h.post_turn_reply(
+            agy,
+            &t1_turn,
+            "DONE design complete .strix/canvas/login/Main.html",
+        )
+        .unwrap();
         h.settle_task_turn(
             agy,
             Instant::now(),
@@ -2651,12 +2734,26 @@ mod tests {
         let t2_turn = h.turn_start(claude).unwrap();
         h.begin_task_turn(claude, &t2_turn).unwrap();
         let brief2 = h.read(&ck).unwrap();
-        assert!(brief2.contains("## Your task") && brief2.contains("#2 (Code): Code Login"), "{brief2}");
-        assert!(brief2.contains("- Depends on #1 (Design): Design login"), "{brief2}");
+        assert!(
+            brief2.contains("## Your task") && brief2.contains("#2 (Code): Code Login"),
+            "{brief2}"
+        );
+        assert!(
+            brief2.contains("- Depends on #1 (Design): Design login"),
+            "{brief2}"
+        );
         assert!(brief2.contains("DONE design complete"), "{brief2}");
-        h.post_turn_reply(claude, &t2_turn, "DONE implementation complete").unwrap();
-        h.settle_task_turn(claude, Instant::now(), false, &t2_turn, Some(("DONE implementation complete", None)), None)
+        h.post_turn_reply(claude, &t2_turn, "DONE implementation complete")
             .unwrap();
+        h.settle_task_turn(
+            claude,
+            Instant::now(),
+            false,
+            &t2_turn,
+            Some(("DONE implementation complete", None)),
+            None,
+        )
+        .unwrap();
         assert!(h.has_wake(agy).unwrap());
         assert!(!h.has_wake(claude).unwrap());
 
@@ -2664,14 +2761,24 @@ mod tests {
         let t3_turn = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t3_turn).unwrap();
         h.read(&ak).unwrap();
-        h.post_turn_reply(agy, &t3_turn, "DONE meets requirements").unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t3_turn, Some(("DONE meets requirements", None)), None)
+        h.post_turn_reply(agy, &t3_turn, "DONE meets requirements")
             .unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t3_turn,
+            Some(("DONE meets requirements", None)),
+            None,
+        )
+        .unwrap();
         assert!(h.has_wake(claude).unwrap());
         assert!(!h.has_wake(agy).unwrap());
         let reported: Option<i64> = h
             .conn()
-            .query_row("SELECT reported_at FROM plans WHERE id = 1", [], |r| r.get(0))
+            .query_row("SELECT reported_at FROM plans WHERE id = 1", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert!(reported.is_some());
         let report_msgs: Vec<_> = h
@@ -2786,8 +2893,15 @@ mod tests {
             assert!(e.contains("Dependency"), "{e}");
         }
         // Self-reliance (qua ref).
-        let e = err_of(&h, &ck, &[spec(Some("a"), "Code", "Self-reference", Some(vec!["a"]))]);
-        assert!(e.contains("cannot depend on itself") && e.contains("Self-reference"), "{e}");
+        let e = err_of(
+            &h,
+            &ck,
+            &[spec(Some("a"), "Code", "Self-reference", Some(vec!["a"]))],
+        );
+        assert!(
+            e.contains("cannot depend on itself") && e.contains("Self-reference"),
+            "{e}"
+        );
         assert_eq!(db_counts(&h), before);
         assert!(!h.has_wake(claude).unwrap() && !h.has_wake(agy).unwrap());
 
@@ -2812,14 +2926,27 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         let (cancelled, kept) = (tasks_of_room[0], tasks_of_room[1]);
-        h.update_task(&ck, cancelled, "cancelled", None, None).unwrap();
+        h.update_task(&ck, cancelled, "cancelled", None, None)
+            .unwrap();
         let before = db_counts(&h);
         let item = format!("#{cancelled}");
-        let e = err_of(&h, &ck, &[spec(None, "Code", "B", Some(vec![item.as_str()]))]);
+        let e = err_of(
+            &h,
+            &ck,
+            &[spec(None, "Code", "B", Some(vec![item.as_str()]))],
+        );
         assert!(e.contains("was cancelled") && e.contains(&item), "{e}");
         assert_eq!(db_counts(&h), before);
-        h.create_tasks(&ck, &[spec(None, "Code", "C", Some(vec![format!("#{kept}").as_str()]))])
-            .unwrap();
+        h.create_tasks(
+            &ck,
+            &[spec(
+                None,
+                "Code",
+                "C",
+                Some(vec![format!("#{kept}").as_str()]),
+            )],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2862,7 +2989,8 @@ mod tests {
     fn duplicate_after_entries_and_repeated_existing_id_insert_one_edge() {
         let h = hub();
         let (_, _, ck, _, _) = setup_room(&h);
-        h.create_tasks(&ck, &[spec(None, "Design", "Old", None)]).unwrap();
+        h.create_tasks(&ck, &[spec(None, "Design", "Old", None)])
+            .unwrap();
         h.create_tasks(
             &ck,
             &[
@@ -2878,7 +3006,8 @@ mod tests {
     fn failed_validation_leaves_db_untouched() {
         let h = hub();
         let (_, claude, ck, agy, _) = setup_room(&h);
-        h.create_tasks(&ck, &[spec(None, "Design", "Existing", None)]).unwrap();
+        h.create_tasks(&ck, &[spec(None, "Design", "Existing", None)])
+            .unwrap();
         let before = db_counts(&h);
         // Cycle on the second and third, the first is valid: no missteps on the first.
         let e = err_of(
@@ -2899,7 +3028,8 @@ mod tests {
     fn insert_failure_rolls_back_plan_and_tasks() {
         let h = hub();
         let (_, claude, ck, agy, _) = setup_room(&h);
-        h.create_tasks(&ck, &[spec(None, "Design", "Existing", None)]).unwrap();
+        h.create_tasks(&ck, &[spec(None, "Design", "Existing", None)])
+            .unwrap();
         let before = db_counts(&h);
         h.conn()
             .execute_batch(
@@ -2947,7 +3077,8 @@ mod tests {
         )
         .unwrap();
         // Destroy t1 -> t2 and t3 are disconnected, reporting plan complete.
-        h.update_task(&ck, 1, "cancelled", None, Some("drop")).unwrap();
+        h.update_task(&ck, 1, "cancelled", None, Some("drop"))
+            .unwrap();
         let tasks = &h.room_tasks(&code).unwrap()[0].tasks;
         assert_eq!(tasks[0].state, "cancelled");
         assert_eq!(tasks[1].state, "cancelled");
@@ -2964,14 +3095,16 @@ mod tests {
         )
         .unwrap();
         h.read(&ck).unwrap();
-        h.update_member_labels(agy, &[label_id(&h, "Design review")], None, None).unwrap();
+        h.update_member_labels(agy, &[label_id(&h, "Design review")], None, None)
+            .unwrap();
         let plan2 = &h.room_tasks(&code).unwrap()[1].tasks;
         assert_eq!(plan2[1].state, "waiting_dep");
         assert_eq!(plan2[1].note, None);
         assert_eq!(plan2[1].member_id, agy);
 
         // Members are still open -> open are cancelled and dependencies are cancelled.
-        h.update_member_labels(agy, &[label_id(&h, "Design")], None, None).unwrap();
+        h.update_member_labels(agy, &[label_id(&h, "Design")], None, None)
+            .unwrap();
         h.read(&ck).unwrap();
         h.create_tasks(
             &ck,
@@ -2993,7 +3126,8 @@ mod tests {
     fn turn_status_table_covers_every_outcome() {
         let h = hub();
         let (code, _claude, ck, agy, ak) = setup_room(&h);
-        h.create_tasks(&ck, &[spec(None, "Design", "Task 1", None)]).unwrap();
+        h.create_tasks(&ck, &[spec(None, "Design", "Task 1", None)])
+            .unwrap();
         h.dispatch_for_test(&code);
         h.read(&ak).unwrap();
 
@@ -3022,7 +3156,15 @@ mod tests {
         assert!(report_turn.is_plan_report_only);
         h.begin_task_turn(agy, &report_turn).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
-        h.settle_task_turn(agy, Instant::now(), false, &report_turn, Some(("ok", None)), None).unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &report_turn,
+            Some(("ok", None)),
+            None,
+        )
+        .unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
         h.read(&ak).unwrap();
 
@@ -3031,7 +3173,8 @@ mod tests {
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "running");
-        h.settle_task_turn(agy, Instant::now(), true, &t, None, None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), true, &t, None, None)
+            .unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
         assert!(h.has_wake(agy).unwrap());
 
@@ -3039,7 +3182,8 @@ mod tests {
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
         h.read(&ak).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, None, Some("timed out")).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &t, None, Some("timed out"))
+            .unwrap();
         let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
         assert_eq!(view.state, "failed");
         assert_eq!(view.note.as_deref(), Some("timed out"));
@@ -3050,7 +3194,15 @@ mod tests {
         h.begin_task_turn(agy, &t).unwrap();
         h.read(&ak).unwrap();
         h.request_permission(&ak, "Bash", "npm test", None).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("waiting for approval", None)), None).unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some(("waiting for approval", None)),
+            None,
+        )
+        .unwrap();
         let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
         assert_eq!(view.state, "needs_user");
         h.decide_permission(1, "deny", None, None).unwrap();
@@ -3058,7 +3210,15 @@ mod tests {
         // 5. ASK no @ -> running + needs_user (waiting_on = user).
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("ASK which color should I use?", None)), None).unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some(("ASK which color should I use?", None)),
+            None,
+        )
+        .unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "needs_user");
 
         h.read(&ak).unwrap();
@@ -3066,7 +3226,15 @@ mod tests {
         // 6. ASK @Claude -> running + waiting_provider (waiting_for = Claude).
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("ASK @Claude which API?", None)), None).unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some(("ASK @Claude which API?", None)),
+            None,
+        )
+        .unwrap();
         let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
         assert_eq!(view.state, "waiting_provider");
         assert_eq!(view.waiting_for.as_deref(), Some("Claude"));
@@ -3074,8 +3242,17 @@ mod tests {
         // hub_task_update is respected at the end of the turn.
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
-        h.update_task(&ak, 1, "blocked", None, Some("missing documentation")).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("DONE by mistake", None)), None).unwrap();
+        h.update_task(&ak, 1, "blocked", None, Some("missing documentation"))
+            .unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some(("DONE by mistake", None)),
+            None,
+        )
+        .unwrap();
         let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
         assert_eq!(view.state, "blocked");
         assert_eq!(view.note.as_deref(), Some("missing documentation"));
@@ -3085,7 +3262,15 @@ mod tests {
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
         h.read(&ak).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("BLOCKED API is missing", None)), None).unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some(("BLOCKED API is missing", None)),
+            None,
+        )
+        .unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "blocked");
 
         // Nine, empty response -> failed.
@@ -3093,7 +3278,8 @@ mod tests {
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
         h.read(&ak).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("   ", None)), None).unwrap();
+        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("   ", None)), None)
+            .unwrap();
         let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
         assert_eq!(view.state, "failed");
         assert_eq!(view.note.as_deref(), Some("Empty response"));
@@ -3102,7 +3288,15 @@ mod tests {
         h.task_action(1, "retry").unwrap();
         let t = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t).unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("DONE finished", None)), None).unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some(("DONE finished", None)),
+            None,
+        )
+        .unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "done");
     }
 
@@ -3133,8 +3327,15 @@ mod tests {
             .execute("UPDATE members SET status = 'removed' WHERE id = ?1", [agy])
             .unwrap();
         h.task_updated_in_turn.lock().unwrap().insert(agy, 1);
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("DONE xong", None)), None)
-            .unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some(("DONE xong", None)),
+            None,
+        )
+        .unwrap();
         assert_eq!(task_status(&h, 1), "running");
         // ...but the Hub still hands over the next task to the other members and wakes them up.
         assert_eq!(task_status(&h, 2), "queued");
@@ -3148,12 +3349,14 @@ mod tests {
         for decision in ["once", "deny"] {
             let h = hub();
             let (code, _, ck, agy, ak) = setup_room(&h);
-            h.create_tasks(&ck, &[spec(None, "Design", "Task 1", None)]).unwrap();
+            h.create_tasks(&ck, &[spec(None, "Design", "Task 1", None)])
+                .unwrap();
             h.dispatch_for_test(&code);
             let turn = h.turn_start(agy).unwrap();
             h.begin_task_turn(agy, &turn).unwrap();
             h.read(&ak).unwrap();
-            h.request_permission(&ak, "Bash", "gh issue create", None).unwrap();
+            h.request_permission(&ak, "Bash", "gh issue create", None)
+                .unwrap();
             let id = h.permission_requests(&code).unwrap()[0].id;
             h.reset_interrupted_turns().unwrap();
             assert_eq!(task_status(&h, 1), "running");
@@ -3183,8 +3386,15 @@ mod tests {
             )
             .unwrap();
         assert!(!has_pending_for_task(&h.conn(), 1).unwrap());
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("DONE finished", None)), None)
-            .unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some(("DONE finished", None)),
+            None,
+        )
+        .unwrap();
         assert_eq!(task_status(&h, 1), "done");
     }
 
@@ -3217,7 +3427,8 @@ mod tests {
     fn message_grouping_and_asker_wake_follow_section_5() {
         let h = hub();
         let (code, claude, ck, agy, ak) = setup_room(&h);
-        h.create_tasks(&ck, &[spec(None, "Design", "Design the home page", None)]).unwrap();
+        h.create_tasks(&ck, &[spec(None, "Design", "Design the home page", None)])
+            .unwrap();
         h.dispatch_for_test(&code);
         h.read(&ck).unwrap();
 
@@ -3233,20 +3444,41 @@ mod tests {
         assert_eq!(last.task_id, Some(1));
 
         // BLOCKED no @ -> task_id = None (now in main chat), and does not wake up the Master according to the old rules.
-        let mid = h.post_turn_reply(agy, &t, "BLOCKED missing font").unwrap().unwrap();
+        let mid = h
+            .post_turn_reply(agy, &t, "BLOCKED missing font")
+            .unwrap()
+            .unwrap();
         let msg = h.messages(&code, mid - 1).unwrap().remove(0);
         assert_eq!(msg.task_id, None);
         assert!(!h.has_wake(claude).unwrap());
 
         // ASK @Claude -> hold task_id = Some(1) and set waiting_on = 'provider'.
-        h.settle_task_turn(agy, Instant::now(), false, &t, Some(("ASK @Claude which font?", None)), None).unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t,
+            Some(("ASK @Claude which font?", None)),
+            None,
+        )
+        .unwrap();
         // Put the one back to waiting_on = provider.
         let t2 = h.turn_start(agy).unwrap();
         h.begin_task_turn(agy, &t2).unwrap();
-        let ask_id = h.post_turn_reply(agy, &t2, "ASK @Claude which font should I use?").unwrap().unwrap();
-        assert_eq!(h.messages(&code, ask_id - 1).unwrap()[0].task_id, Some(1));
-        h.settle_task_turn(agy, Instant::now(), false, &t2, Some(("ASK @Claude which font should I use?", None)), None)
+        let ask_id = h
+            .post_turn_reply(agy, &t2, "ASK @Claude which font should I use?")
+            .unwrap()
             .unwrap();
+        assert_eq!(h.messages(&code, ask_id - 1).unwrap()[0].task_id, Some(1));
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t2,
+            Some(("ASK @Claude which font should I use?", None)),
+            None,
+        )
+        .unwrap();
 
         // Claude answers the question in #1 without @Antigravity -> still waking up Antigravity and inheriting task_id = Some(1).
         let ct = h.turn_start(claude).unwrap();
@@ -3255,11 +3487,21 @@ mod tests {
         h.begin_task_turn(claude, &ct).unwrap();
         h.read(&ck).unwrap();
         h.read(&ak).unwrap();
-        let ans_id = h.post_turn_reply(claude, &ct, "Use Be Vietnam Pro.").unwrap().unwrap();
+        let ans_id = h
+            .post_turn_reply(claude, &ct, "Use Be Vietnam Pro.")
+            .unwrap()
+            .unwrap();
         assert_eq!(h.messages(&code, ans_id - 1).unwrap()[0].task_id, Some(1));
         assert!(h.has_wake(agy).unwrap());
-        h.settle_task_turn(claude, Instant::now(), false, &ct, Some(("Use Be Vietnam Pro.", None)), None)
-            .unwrap();
+        h.settle_task_turn(
+            claude,
+            Instant::now(),
+            false,
+            &ct,
+            Some(("Use Be Vietnam Pro.", None)),
+            None,
+        )
+        .unwrap();
 
         // Pass the user call -> task_id = None even if it is open.
         h.read(&ak).unwrap();
@@ -3268,7 +3510,10 @@ mod tests {
         assert!(ut.woken_by_user);
         h.begin_task_turn(agy, &ut).unwrap();
         h.read(&ak).unwrap();
-        let ureply = h.post_turn_reply(agy, &ut, "Brief explanation.").unwrap().unwrap();
+        let ureply = h
+            .post_turn_reply(agy, &ut, "Brief explanation.")
+            .unwrap()
+            .unwrap();
         assert_eq!(h.messages(&code, ureply - 1).unwrap()[0].task_id, None);
     }
 
@@ -3366,8 +3611,15 @@ mod tests {
         h.attach(&ak, "ui.html", Some("design")).unwrap();
         let file_msg = h.messages(&room.code, 0).unwrap().pop().unwrap();
         assert_eq!(file_msg.task_id, Some(1));
-        h.settle_task_turn(agy, Instant::now(), false, &t1, Some(("DONE ui.html", None)), None)
-            .unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &t1,
+            Some(("DONE ui.html", None)),
+            None,
+        )
+        .unwrap();
 
         let view1 = &h.room_tasks(&room.code).unwrap()[0].tasks[0];
         assert_eq!(view1.tool_count, 1);
@@ -3377,7 +3629,10 @@ mod tests {
 
         // The 2 receipts depend on the #1+ file attached in the briefing.
         let brief2 = h.read(&ak).unwrap();
-        assert!(brief2.contains("- Depends on #1 (Design): Design the UI"), "{brief2}");
+        assert!(
+            brief2.contains("- Depends on #1 (Design): Design the UI"),
+            "{brief2}"
+        );
         assert!(brief2.contains("[Attachments: ui.html]"), "{brief2}");
 
         h.create_tasks(
@@ -3393,7 +3648,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(h.room_tasks(&room.code).unwrap()[1].tasks[0].member_id, claude);
+        assert_eq!(
+            h.room_tasks(&room.code).unwrap()[1].tasks[0].member_id,
+            claude
+        );
 
         // Over MAX_OPEN_TASKS was rejected.
         let many: Vec<TaskSpec> = (0..MAX_OPEN_TASKS)
@@ -3452,8 +3710,15 @@ mod tests {
             "details ".repeat(40)
         );
         let msg = h.post_turn_reply(agy, &turn, &reply).unwrap().unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((&reply, Some(msg))), None)
-            .unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &turn,
+            Some((&reply, Some(msg))),
+            None,
+        )
+        .unwrap();
         let dep_section = |brief: &str| brief[brief.find("- Depends on #1").unwrap()..].to_string();
 
         // The messages was in "messages": no repetition of content.
@@ -3511,7 +3776,11 @@ mod tests {
             dep.contains(&format!("hub_history message_id={msg}")),
             "{dep}"
         );
-        assert!(text::estimate_tokens(&dep) < 2300, "{}", text::estimate_tokens(&dep));
+        assert!(
+            text::estimate_tokens(&dep) < 2300,
+            "{}",
+            text::estimate_tokens(&dep)
+        );
     }
 
     /// Room #1 (Design) and #2 (Code) are waiting for #1; turn #1 has begun.
@@ -3558,8 +3827,15 @@ mod tests {
         let reply = "DONE final design is in docs/a.md";
         let msg = h.post_turn_reply(agy, &turn, reply).unwrap().unwrap();
         assert_eq!(h.messages(&code, 0).unwrap().last().unwrap().task_id, None);
-        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, Some(msg))), None)
-            .unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &turn,
+            Some((reply, Some(msg))),
+            None,
+        )
+        .unwrap();
         let dep = dependency_of(&h, &ck);
         assert!(dep.contains(&format!("Result (#{msg}): {reply}")), "{dep}");
     }
@@ -3605,8 +3881,15 @@ mod tests {
             .unwrap();
         let reused = h.post_turn_reply(agy, &turn, reply).unwrap();
         assert_eq!(reused, Some(msg));
-        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, reused)), None)
-            .unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &turn,
+            Some((reply, reused)),
+            None,
+        )
+        .unwrap();
         let dep = dependency_of(&h, &ck);
         assert!(dep.contains(reply), "{dep}");
         assert!(!dep.contains("clean up temporary files"), "{dep}");
@@ -3711,19 +3994,36 @@ mod tests {
 
         // Another person's slip in the middle doesn't release dependence either.
         let other = h.turn_start(claude).unwrap();
-        h.settle_task_turn(claude, Instant::now(), false, &other, Some(("ok", None)), None)
-            .unwrap();
+        h.settle_task_turn(
+            claude,
+            Instant::now(),
+            false,
+            &other,
+            Some(("ok", None)),
+            None,
+        )
+        .unwrap();
         assert_eq!(task_status(&h, 2), "todo");
 
         // The final answer starts with "FILE" but no file is still the result.
         let reply = "FILE docs/a.md is the final design";
         let msg = h.post_turn_reply(agy, &turn, reply).unwrap().unwrap();
-        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, Some(msg))), None)
-            .unwrap();
+        h.settle_task_turn(
+            agy,
+            Instant::now(),
+            false,
+            &turn,
+            Some((reply, Some(msg))),
+            None,
+        )
+        .unwrap();
         assert_eq!(task_status(&h, 2), "queued");
         h.read(&ck).unwrap();
         let brief = h.read(&ck).unwrap();
-        assert!(brief.contains(&format!("Result (#{msg}): {reply}")), "{brief}");
+        assert!(
+            brief.contains(&format!("Result (#{msg}): {reply}")),
+            "{brief}"
+        );
     }
 
     #[test]

@@ -388,7 +388,10 @@ mod tests {
                         .is_none()
                         .then(|| json!({"action":"answer","text":"done"}));
                     let read = json!({"action":"read","path":"context.txt"});
-                    for action in std::iter::repeat_n(read, reads).chain([change]).chain(answer) {
+                    for action in std::iter::repeat_n(read, reads)
+                        .chain([change])
+                        .chain(answer)
+                    {
                         let request = fixture.recv().await.unwrap();
                         assert_eq!(request["method"], "session/prompt");
                         for session in ["unrelated", "worker"] {
@@ -423,7 +426,12 @@ mod tests {
             };
             let (result, (), ()) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
-                    super::super::antigravity_review::review_turn(&hub, &job, &mut client, CancellationToken::new()),
+                    super::super::antigravity_review::review_turn(
+                        &hub,
+                        &job,
+                        &mut client,
+                        CancellationToken::new()
+                    ),
                     provider,
                     user
                 )
@@ -445,13 +453,23 @@ mod tests {
     #[tokio::test]
     async fn restart_during_isolated_session_setup_preserves_the_reset() {
         let project = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
-        let room = hub.create_room("", "Review", project.path().to_str(), "review").unwrap();
-        let member = hub.launch_agent(&room.code, Provider::Antigravity, "Coder", None, None).unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Review", project.path().to_str(), "review")
+            .unwrap();
+        let member = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
         for empty_session in [true, false] {
             let cancel = CancellationToken::new();
             if empty_session {
-                hub.agent_runs.lock().unwrap().insert(member, cancel.clone());
+                hub.agent_runs
+                    .lock()
+                    .unwrap()
+                    .insert(member, cancel.clone());
             } else {
                 // Exercise the stored session check independently of cancellation.
                 hub.set_agent_session(member, "native-session").unwrap();
@@ -573,7 +591,12 @@ mod tests {
             };
             let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
-                    super::super::antigravity_review::review_turn(&hub, &job, &mut client, CancellationToken::new()),
+                    super::super::antigravity_review::review_turn(
+                        &hub,
+                        &job,
+                        &mut client,
+                        CancellationToken::new()
+                    ),
                     provider,
                 )
             })
@@ -642,13 +665,18 @@ mod tests {
             .launch_labels_agent(&room.code, Provider::Codex, &[code], None, None)
             .unwrap();
 
-        let master = hub.members(&room.code).unwrap().into_iter()
-            .find(|m| m.master).unwrap();
+        let master = hub
+            .members(&room.code)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.master)
+            .unwrap();
         let key = hub.agent_job(master.id).unwrap().unwrap().key;
         let specs: Vec<crate::tasks::TaskSpec> = serde_json::from_value(json!([
             {"ref":"edit","label":"Code","title":"Edit note"},
             {"label":"Code","title":"Verify note","after":["edit"]}
-        ])).unwrap();
+        ]))
+        .unwrap();
         hub.create_tasks(&key, &specs).unwrap();
         hub.dispatch_for_test(&room.code);
 
@@ -778,10 +806,13 @@ mod tests {
                     return;
                 }
                 if manual {
-                    fixture.write(json!({"method":"item/completed","params":{
-                        "threadId":"thread-1","turnId":"turn-1",
-                        "item":{"type":"agentMessage","text":"The edit was denied."}
-                    }})).await.unwrap();
+                    fixture
+                        .write(json!({"method":"item/completed","params":{
+                            "threadId":"thread-1","turnId":"turn-1",
+                            "item":{"type":"agentMessage","text":"The edit was denied."}
+                        }}))
+                        .await
+                        .unwrap();
                 } else {
                     fixture
                         .write(json!({"method":"serverRequest/resolved","params":{
@@ -837,7 +868,10 @@ mod tests {
                         if manual {
                             let messages = hub.messages(&room.code, 0).unwrap();
                             let event = &messages.last().unwrap().body;
-                            assert!(event.contains("Update ") && !event.contains("-original"), "{event}");
+                            assert!(
+                                event.contains("Update ") && !event.contains("-original"),
+                                "{event}"
+                            );
                         }
                         break;
                     }
@@ -865,16 +899,28 @@ mod tests {
                 assert!(hub.decide_permission(card.id, "once", None, None).is_err());
             } else if oversized_edit {
                 let error = result.unwrap_err();
-                assert!(error.to_string().contains("20000-byte review limit"), "{error}");
-                assert_eq!(hub.permission_requests(&room.code).unwrap().len(), card_count);
+                assert!(
+                    error.to_string().contains("20000-byte review limit"),
+                    "{error}"
+                );
+                assert_eq!(
+                    hub.permission_requests(&room.code).unwrap().len(),
+                    card_count
+                );
             } else {
                 let reply = result.unwrap();
                 if manual {
                     let text = reply.as_deref().unwrap();
                     assert!(text.contains("The edit was denied."));
                     hub.settle_task_turn(
-                        member, std::time::Instant::now(), false, &turn, Some((text, None)), None,
-                    ).unwrap();
+                        member,
+                        std::time::Instant::now(),
+                        false,
+                        &turn,
+                        Some((text, None)),
+                        None,
+                    )
+                    .unwrap();
                     let plans = hub.room_tasks(&room.code).unwrap();
                     assert_eq!(plans[0].tasks[0].state, "blocked");
                     assert_eq!(plans[0].tasks[1].state, "waiting_dep");
@@ -888,7 +934,11 @@ mod tests {
             }
             assert_eq!(
                 std::fs::read_to_string(&file).unwrap(),
-                if manual && !oversized_edit { "original" } else { "edited" }
+                if manual && !oversized_edit {
+                    "original"
+                } else {
+                    "edited"
+                }
             );
         }
     }

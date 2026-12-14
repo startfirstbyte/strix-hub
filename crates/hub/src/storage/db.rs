@@ -20,7 +20,8 @@ const MIGRATE_8: &str = include_str!("../../../../db/migrations/008_permissions.
 /// v8 to v9: revoke bare tool permission rules, including PowerShell.
 const MIGRATE_9: &str = include_str!("../../../../db/migrations/009_revoke_bare_tool_rules.sql");
 /// v9 to v10: revoke Always Allow rules for dangerous prefixes. Rust handles deletion.
-const MIGRATE_10: &str = include_str!("../../../../db/migrations/010_revoke_risky_prefix_rules.sql");
+const MIGRATE_10: &str =
+    include_str!("../../../../db/migrations/010_revoke_risky_prefix_rules.sql");
 /// v10 to v11: role-scoped Always Allow rules.
 const MIGRATE_11: &str = include_str!("../../../../db/migrations/011_role_scoped_rules.sql");
 /// v11 to v12: store wake errors separately from connection status.
@@ -386,9 +387,7 @@ mod tests {
             .unwrap();
         assert_eq!(rows.len(), 6);
         assert_eq!(
-            rows.iter()
-                .map(|r| r.0.as_str())
-                .collect::<Vec<_>>(),
+            rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
             [
                 "Planning",
                 "Code",
@@ -575,17 +574,17 @@ mod tests {
         assert_eq!(member_label, "Claude Code 1");
 
         let (body, task_id): (String, Option<i64>) = conn
-            .query_row(
-                "SELECT body, task_id FROM messages WHERE id = 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row("SELECT body, task_id FROM messages WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         assert_eq!(body, "hello");
         assert_eq!(task_id, None);
 
         let label_count: i64 = conn
-            .query_row("SELECT count(*) FROM labels WHERE builtin = 1", [], |r| r.get(0))
+            .query_row("SELECT count(*) FROM labels WHERE builtin = 1", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(label_count, 6);
 
@@ -722,7 +721,10 @@ mod tests {
         let mut rooms: Vec<i64> = events.iter().map(|e| e.0).collect();
         rooms.sort();
         assert_eq!(rooms, [1, 3], "{events:?}");
-        assert!(events.iter().all(|e| e.1.contains("PowerShell")), "{events:?}");
+        assert!(
+            events.iter().all(|e| e.1.contains("PowerShell")),
+            "{events:?}"
+        );
     }
 
     #[test]
@@ -974,15 +976,22 @@ mod tests {
             0
         );
         assert_eq!(
-            count("SELECT count(*) FROM members WHERE id = 1 AND status = 'removed' AND role_id IS NULL"),
+            count(
+                "SELECT count(*) FROM members WHERE id = 1 AND status = 'removed' AND role_id IS NULL"
+            ),
             1
         );
         // A real agent with the secretary role stays in the room as an observer.
         assert_eq!(
-            count("SELECT count(*) FROM members WHERE id = 2 AND status = 'waiting' AND role_id IS NULL AND observer = 1"),
+            count(
+                "SELECT count(*) FROM members WHERE id = 2 AND status = 'waiting' AND role_id IS NULL AND observer = 1"
+            ),
             1
         );
-        assert_eq!(count("SELECT count(*) FROM rooms WHERE secretary_member_id IS NOT NULL"), 0);
+        assert_eq!(
+            count("SELECT count(*) FROM rooms WHERE secretary_member_id IS NOT NULL"),
+            0
+        );
         assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 1"), 0);
         assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 3"), 1);
         // Remove handoff proposals for the secretary role and preserve other proposals and messages.
@@ -1068,7 +1077,9 @@ mod tests {
         }
         let conn = open(&path).unwrap();
         let rows: Vec<(String, Option<String>, String)> = conn
-            .prepare("SELECT name, template_id, instructions FROM roles WHERE lower(name) = 'master'")
+            .prepare(
+                "SELECT name, template_id, instructions FROM roles WHERE lower(name) = 'master'",
+            )
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .unwrap()
@@ -1076,7 +1087,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             rows,
-            [("master".to_string(), Some("master".to_string()), "mine".to_string())]
+            [(
+                "master".to_string(),
+                Some("master".to_string()),
+                "mine".to_string()
+            )]
         );
     }
 
@@ -1243,8 +1258,10 @@ mod tests {
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
         let status = |id: i64| -> String {
-            conn.query_row("SELECT status FROM members WHERE id = ?1", [id], |r| r.get(0))
-                .unwrap()
+            conn.query_row("SELECT status FROM members WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
         };
         assert_eq!(status(1), "removed");
         assert_eq!(status(2), "waiting");
@@ -1258,7 +1275,9 @@ mod tests {
         assert_eq!(writer, None);
         assert_eq!(master, Some(2));
         let pending: i64 = conn
-            .query_row("SELECT count(*) FROM inbox WHERE member_id = 1", [], |r| r.get(0))
+            .query_row("SELECT count(*) FROM inbox WHERE member_id = 1", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(pending, 0);
         let settings: Vec<String> = conn
@@ -1271,7 +1290,11 @@ mod tests {
         assert_eq!(settings, ["khac"]);
 
         let seen: i64 = conn
-            .query_row("SELECT summary_seen_version FROM members WHERE id = 2", [], |r| r.get(0))
+            .query_row(
+                "SELECT summary_seen_version FROM members WHERE id = 2",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(seen, -1);
         let task_status = |id: i64| -> String {
@@ -1281,7 +1304,9 @@ mod tests {
         assert_eq!(task_status(1), "cancelled");
         assert_eq!(task_status(2), "cancelled");
         let reported: Option<i64> = conn
-            .query_row("SELECT reported_at FROM plans WHERE id = 1", [], |r| r.get(0))
+            .query_row("SELECT reported_at FROM plans WHERE id = 1", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert!(reported.is_some());
         let events = |room: i64| -> Vec<String> {
@@ -1293,15 +1318,29 @@ mod tests {
                 .unwrap()
         };
         let e1 = events(1);
-        assert!(e1.iter().any(|e| e == "Claude has left the room."), "{e1:?}");
-        assert!(e1.iter().any(|e| e == "Codex automatically became Master."), "{e1:?}");
+        assert!(
+            e1.iter().any(|e| e == "Claude has left the room."),
+            "{e1:?}"
+        );
+        assert!(
+            e1.iter().any(|e| e == "Codex automatically became Master."),
+            "{e1:?}"
+        );
         // In a role-based room, clear the writer if it was a terminal-window member and post a notice.
         let writer2: Option<i64> = conn
-            .query_row("SELECT writer_member_id FROM rooms WHERE id = 2", [], |r| r.get(0))
+            .query_row("SELECT writer_member_id FROM rooms WHERE id = 2", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(writer2, None);
         let e2 = events(2);
-        assert!(e2.iter().any(|e| e == "Window has left the room."), "{e2:?}");
-        assert!(e2.iter().any(|e| e.contains("The designated writer")), "{e2:?}");
+        assert!(
+            e2.iter().any(|e| e == "Window has left the room."),
+            "{e2:?}"
+        );
+        assert!(
+            e2.iter().any(|e| e.contains("The designated writer")),
+            "{e2:?}"
+        );
     }
 }

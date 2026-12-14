@@ -100,7 +100,10 @@ pub fn session_rollover_limit() -> i64 {
 }
 
 fn session_rollover_limit_for(window: Option<i64>) -> i64 {
-    rollover_limit_from(std::env::var("STRIX_SESSION_TOKENS").ok().as_deref(), window)
+    rollover_limit_from(
+        std::env::var("STRIX_SESSION_TOKENS").ok().as_deref(),
+        window,
+    )
 }
 
 fn rollover_limit_from(env: Option<&str>, window: Option<i64>) -> i64 {
@@ -436,8 +439,7 @@ pub async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe {
             } else {
                 Vec::new()
             };
-            agy_auth =
-                parse_agy_models_auth(out.status.success(), &out.stdout, &out.stderr, &list);
+            agy_auth = parse_agy_models_auth(out.status.success(), &out.stdout, &out.stderr, &list);
             if !list.is_empty() {
                 models = list;
             }
@@ -685,7 +687,14 @@ impl Hub {
             bail!("Label-based rooms require a provider and labels");
         }
         crate::permissions::validate_room_provider(&conn, rid, provider)?;
-        insert_launched_agent(&conn, rid, provider, role, model.as_deref(), effort.as_deref())
+        insert_launched_agent(
+            &conn,
+            rid,
+            provider,
+            role,
+            model.as_deref(),
+            effort.as_deref(),
+        )
     }
 
     /// Open a new agent in the labeling room: each provider has only one session of operation.
@@ -954,7 +963,9 @@ impl Hub {
             return;
         }
         // Codex exec has no adapter for Strix's per-command approval rules yet.
-        if job.provider == Provider::Codex { return; }
+        if job.provider == Provider::Codex {
+            return;
+        }
         match self.turn_rules(job.member_id) {
             Ok(mut rules) => {
                 if job.provider == Provider::Claude {
@@ -1219,7 +1230,10 @@ impl Hub {
         let text = if session.is_some() {
             format!("{} restarted and resumed the previous session.", m.label)
         } else {
-            format!("{} restarted with a new session because there was no previous session.", m.label)
+            format!(
+                "{} restarted with a new session because there was no previous session.",
+                m.label
+            )
         };
         let msg = insert_event(&conn, m.room_id, &text)?;
         // Wake up the agent with this line, let it run
@@ -1588,10 +1602,14 @@ fn permission_hint(job: &AgentJob) -> &'static str {
         Provider::Codex if job.can_write && uses_codex_review(job) => {
             "For project edits or commands that require permission, use Codex's native approval flow. Strix will show the user a card. Wait for the decision. If denied or unavailable, stop that operation and explain the limitation."
         }
-        Provider::Codex if job.can_write && job.permission_mode == Some(RoomPermissionMode::Auto) => {
+        Provider::Codex
+            if job.can_write && job.permission_mode == Some(RoomPermissionMode::Auto) =>
+        {
             "You are in the Codex sandbox. Operations outside it, such as git writes to .git, pushes, or GitHub CLI calls, are sent to Codex's automatic reviewer. If the reviewer denies one, stop that operation and explain the limitation to the user. Strix permission cards cannot override the Codex sandbox."
         }
-        Provider::Codex => "You are in the Codex sandbox. If it blocks an operation, stop and explain the limit to the user. Strix permission cards cannot override the Codex sandbox.",
+        Provider::Codex => {
+            "You are in the Codex sandbox. If it blocks an operation, stop and explain the limit to the user. Strix permission cards cannot override the Codex sandbox."
+        }
         Provider::Claude => {
             "Strix asks the user during the turn when a command requires permission. Wait for the decision before continuing. If a denial instructs you to stop, follow it. If permission is denied without a Strix message, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
         }
@@ -1693,14 +1711,21 @@ impl Drop for TempMcpConfig {
         if let Err(e) = std::fs::remove_file(&self.path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!("Could not delete {} (contains a token): {e}", self.path.display());
+            tracing::warn!(
+                "Could not delete {} (contains a token): {e}",
+                self.path.display()
+            );
         }
     }
 }
 
 /// Order a shift of agents.
 /// `mcp_config`: the path of the turn's own MCP configuration (Claude only used; file not required).
-fn build_command(job: &AgentJob, eng: &AgentEngine, mcp_config: &Path) -> Result<tokio::process::Command> {
+fn build_command(
+    job: &AgentJob,
+    eng: &AgentEngine,
+    mcp_config: &Path,
+) -> Result<tokio::process::Command> {
     match job.provider {
         Provider::Claude => claude::build_command(job, eng, mcp_config),
         Provider::Antigravity => antigravity::build_command(job, eng),
@@ -1944,7 +1969,11 @@ pub async fn run_agent_turn(
         Provider::Claude => Some(TempMcpConfig::create(&eng.claude_mcp, mcp_path, job)?),
         Provider::Antigravity | Provider::Codex => None,
     };
-    tracing::info!("{}: new turn, permission rules: {}", job.label, rules_summary(job));
+    tracing::info!(
+        "{}: new turn, permission rules: {}",
+        job.label,
+        rules_summary(job)
+    );
     let written = write_agy_rules(hub, job);
     let mut started = false;
     let result = run_spawned(hub, eng, job, cmd, cancel, &mut started).await;
@@ -2250,14 +2279,19 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 }
                 // Signal before change of state: interface drop the "doing" line when the message is already there.
                 let reply = result.as_ref().ok().and_then(|o| o.as_deref()).map(|body| {
-                    let message_id =
-                        match hub.post_reply_since(id, started, cancelled.is_cancelled(), &turn, body) {
-                            Ok(message_id) => message_id,
-                            Err(e) => {
-                                tracing::warn!("{}: could not post the response: {e}", job.label);
-                                None
-                            }
-                        };
+                    let message_id = match hub.post_reply_since(
+                        id,
+                        started,
+                        cancelled.is_cancelled(),
+                        &turn,
+                        body,
+                    ) {
+                        Ok(message_id) => message_id,
+                        Err(e) => {
+                            tracing::warn!("{}: could not post the response: {e}", job.label);
+                            None
+                        }
+                    };
                     (body, message_id)
                 });
                 // Interim approval permission for the agent to read the message (and then stop the message as instructed): call the next one.
@@ -2442,8 +2476,11 @@ mod tests {
         hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
             .unwrap();
         let plan = hub.post_user(&room.code, "Plan only").unwrap();
-        let file = hub.upload_user_file(&room.code, "proposal.txt", None, b"draft").unwrap();
-        hub.post_user_with_attachments(&room.code, "", &[file.id]).unwrap();
+        let file = hub
+            .upload_user_file(&room.code, "proposal.txt", None, b"draft")
+            .unwrap();
+        hub.post_user_with_attachments(&room.code, "", &[file.id])
+            .unwrap();
         let search = |query| hub.search(&job.key, query, 5).unwrap();
         assert!(search("context").contains("Extra"));
         assert_eq!(search("only"), "No matches found.");
@@ -2469,7 +2506,8 @@ mod tests {
         assert_eq!(search("Later"), "No matches found.");
         assert!(hub.read(&job.key).unwrap().contains("Plan only"));
         assert!(hub.has_wake(id).unwrap());
-        hub.begin_task_turn(id, &hub.turn_start(id).unwrap()).unwrap();
+        hub.begin_task_turn(id, &hub.turn_start(id).unwrap())
+            .unwrap();
         assert!(hub.read(&job.key).unwrap().contains("Later request"));
         assert!(!hub.has_wake(id).unwrap());
     }
@@ -2684,7 +2722,10 @@ mod tests {
     #[test]
     fn large_session_rolls_over_with_full_context_pack() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -2740,7 +2781,10 @@ mod tests {
     #[test]
     fn antigravity_rollover_drops_conversation() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -2749,10 +2793,14 @@ mod tests {
             .unwrap();
         hub.set_agent_session(id, "conv-1").unwrap();
         for _ in 0..3 {
-            hub.note_session_size(id, SessionSize::Grew(AGY_TURN_TOKENS)).unwrap();
+            hub.note_session_size(id, SessionSize::Grew(AGY_TURN_TOKENS))
+                .unwrap();
         }
         let mut job = hub.agent_job(id).unwrap().unwrap();
-        assert!(hub.roll_large_session(&mut job, 3 * AGY_TURN_TOKENS).unwrap());
+        assert!(
+            hub.roll_large_session(&mut job, 3 * AGY_TURN_TOKENS)
+                .unwrap()
+        );
         assert_eq!(job.session, None);
         assert_eq!(hub.agent_job(id).unwrap().unwrap().session, None);
     }
@@ -2760,7 +2808,10 @@ mod tests {
     #[test]
     fn restart_sends_full_context_pack() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -2777,7 +2828,10 @@ mod tests {
     #[test]
     fn agent_messages_are_batched_but_user_messages_wake_now() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "gom", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -2792,12 +2846,19 @@ mod tests {
             .execute("UPDATE inbox SET delivered_at = unixepoch()", [])
             .unwrap();
         let rk = hub.agent_job(rev).unwrap().unwrap().key;
-        hub.post_agent(&rk, "@Coder please check this function", None).unwrap();
-        assert!(!hub.agents_with_work().unwrap().contains(&coder), "Agent message should wait for the batch");
+        hub.post_agent(&rk, "@Coder please check this function", None)
+            .unwrap();
+        assert!(
+            !hub.agents_with_work().unwrap().contains(&coder),
+            "Agent message should wait for the batch"
+        );
         assert!(hub.agents_with_work_after(0).unwrap().contains(&coder));
         // Old enough to wake up.
         hub.conn()
-            .execute("UPDATE messages SET created_at = created_at - ?1", [AGENT_BATCH_SECS])
+            .execute(
+                "UPDATE messages SET created_at = created_at - ?1",
+                [AGENT_BATCH_SECS],
+            )
             .unwrap();
         assert!(hub.agents_with_work().unwrap().contains(&coder));
         // The trust user wakes up immediately.
@@ -2812,15 +2873,25 @@ mod tests {
     #[test]
     fn failed_turn_sleeps_with_wake_error_instead_of_going_offline() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Error", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
             .unwrap();
-        let view = |h: &Hub| h.members(&room.code).unwrap().into_iter().find(|m| m.id == id).unwrap();
-        hub.finish_agent_turn(id, Some("Failed to authenticate")).unwrap();
+        let view = |h: &Hub| {
+            h.members(&room.code)
+                .unwrap()
+                .into_iter()
+                .find(|m| m.id == id)
+                .unwrap()
+        };
+        hub.finish_agent_turn(id, Some("Failed to authenticate"))
+            .unwrap();
         let m = view(&hub);
         assert_eq!(m.status, "waiting");
         assert_eq!(m.wake_error.as_deref(), Some("Failed to authenticate"));
@@ -2848,7 +2919,10 @@ mod tests {
         claude: Option<PathBuf>,
         timeout: Duration,
     ) -> (Hub, AgentEngine, AgentJob) {
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Work", Some(proj.to_str().unwrap()), "review")
             .unwrap();
@@ -2910,7 +2984,8 @@ mod tests {
     async fn missing_claude_cli_leaves_no_mcp_config() {
         let data = tempfile::tempdir().unwrap();
         let proj = tempfile::tempdir().unwrap();
-        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), None, Duration::from_secs(30));
+        let (hub, eng, job) =
+            mcp_turn_setup(data.path(), proj.path(), None, Duration::from_secs(30));
         let err = run_agent_turn(&hub, &eng, &job, CancellationToken::new())
             .await
             .unwrap_err();
@@ -2924,21 +2999,34 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let proj = tempfile::tempdir().unwrap();
         let claude = Some(data.path().join("khong-co-claude"));
-        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), claude, Duration::from_secs(30));
-        assert!(run_agent_turn(&hub, &eng, &job, CancellationToken::new()).await.is_err());
+        let (hub, eng, job) =
+            mcp_turn_setup(data.path(), proj.path(), claude, Duration::from_secs(30));
+        assert!(
+            run_agent_turn(&hub, &eng, &job, CancellationToken::new())
+                .await
+                .is_err()
+        );
         assert_eq!(mcp_turn_files(data.path()), Vec::<String>::new());
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn mcp_config_exists_only_while_turn_runs() {
-        let data = tempfile::Builder::new().prefix("strix mcp ").tempdir().unwrap();
+        let data = tempfile::Builder::new()
+            .prefix("strix mcp ")
+            .tempdir()
+            .unwrap();
         let proj = tempfile::tempdir().unwrap();
         let claude = fake_claude_reading_mcp(
             data.path(),
             "echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"xong\"}'",
         );
-        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), Some(claude), Duration::from_secs(30));
+        let (hub, eng, job) = mcp_turn_setup(
+            data.path(),
+            proj.path(),
+            Some(claude),
+            Duration::from_secs(30),
+        );
         let reply = run_agent_turn(&hub, &eng, &job, CancellationToken::new())
             .await
             .unwrap();
@@ -2948,19 +3036,31 @@ mod tests {
         assert!(seen.contains("Bearer tok-bi-mat"), "{seen}");
         assert!(seen.contains(&job.key), "{seen}");
         assert_eq!(
-            std::fs::read_to_string(data.path().join("seen.perm")).unwrap().trim(),
+            std::fs::read_to_string(data.path().join("seen.perm"))
+                .unwrap()
+                .trim(),
             "-rw-------"
         );
-        let used = PathBuf::from(std::fs::read_to_string(data.path().join("seen.path")).unwrap().trim());
+        let used = PathBuf::from(
+            std::fs::read_to_string(data.path().join("seen.path"))
+                .unwrap()
+                .trim(),
+        );
         assert_eq!(used.parent(), Some(data.path()));
         let name = used.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with(&format!("agent-mcp-{}-", job.member_id)), "{name}");
+        assert!(
+            name.starts_with(&format!("agent-mcp-{}-", job.member_id)),
+            "{name}"
+        );
         // Turnaround: the file is deleted, the original configuration remains.
         assert!(!used.exists());
         assert_eq!(mcp_turn_files(data.path()), Vec::<String>::new());
         assert!(eng.claude_mcp.exists());
         // The two turns don't share a file name.
-        assert_ne!(turn_mcp_path(&eng.claude_mcp, 1), turn_mcp_path(&eng.claude_mcp, 1));
+        assert_ne!(
+            turn_mcp_path(&eng.claude_mcp, 1),
+            turn_mcp_path(&eng.claude_mcp, 1)
+        );
     }
 
     #[cfg(unix)]
@@ -2969,7 +3069,12 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let proj = tempfile::tempdir().unwrap();
         let claude = fake_claude_reading_mcp(data.path(), "sleep 30");
-        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), Some(claude), Duration::from_secs(60));
+        let (hub, eng, job) = mcp_turn_setup(
+            data.path(),
+            proj.path(),
+            Some(claude),
+            Duration::from_secs(60),
+        );
         let cancel = CancellationToken::new();
         let turn = run_agent_turn(&hub, &eng, &job, cancel.clone());
         let watch = async {
@@ -2988,7 +3093,12 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let proj = tempfile::tempdir().unwrap();
         let claude = fake_claude_reading_mcp(data.path(), "sleep 30");
-        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), Some(claude), Duration::from_millis(600));
+        let (hub, eng, job) = mcp_turn_setup(
+            data.path(),
+            proj.path(),
+            Some(claude),
+            Duration::from_millis(600),
+        );
         let err = run_agent_turn(&hub, &eng, &job, CancellationToken::new())
             .await
             .unwrap_err();
@@ -3025,14 +3135,18 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         };
         let (result, ()) = tokio::join!(biased; turn, answer);
         assert_eq!(result.unwrap().as_deref(), Some("xong"));
-        let window: i64 = hub.conn().query_row(
-            "SELECT session_context_window FROM members WHERE id = ?1",
-            [job.member_id],
-            |r| r.get(0),
-        ).unwrap();
+        let window: i64 = hub
+            .conn()
+            .query_row(
+                "SELECT session_context_window FROM members WHERE id = ?1",
+                [job.member_id],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(window, 1_000_000);
         let mut job = job;
-        hub.note_session_size(job.member_id, SessionSize::Exact(178_000)).unwrap();
+        hub.note_session_size(job.member_id, SessionSize::Exact(178_000))
+            .unwrap();
         assert!(
             !Hub::roll_large_session_with_limit(&hub.conn(), &mut job, |window| {
                 rollover_limit_from(None, window)
@@ -3053,10 +3167,19 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
     #[test]
     fn rollover_limit_follows_context_window() {
         assert_eq!(rollover_limit_from(None, None), SESSION_ROLLOVER_TOKENS);
-        assert_eq!(rollover_limit_from(None, Some(200_000)), SESSION_ROLLOVER_TOKENS);
-        assert_eq!(rollover_limit_from(None, Some(1_000_000)), LARGE_SESSION_ROLLOVER_TOKENS);
+        assert_eq!(
+            rollover_limit_from(None, Some(200_000)),
+            SESSION_ROLLOVER_TOKENS
+        );
+        assert_eq!(
+            rollover_limit_from(None, Some(1_000_000)),
+            LARGE_SESSION_ROLLOVER_TOKENS
+        );
         assert_eq!(rollover_limit_from(Some("9000"), Some(1_000_000)), 9000);
-        assert_eq!(rollover_limit_from(Some("rac"), Some(1_000_000)), LARGE_SESSION_ROLLOVER_TOKENS);
+        assert_eq!(
+            rollover_limit_from(Some("rac"), Some(1_000_000)),
+            LARGE_SESSION_ROLLOVER_TOKENS
+        );
     }
 
     #[cfg(unix)]
@@ -3065,7 +3188,12 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         let data = tempfile::tempdir().unwrap();
         let proj = tempfile::tempdir().unwrap();
         let claude = fake_claude_reading_mcp(data.path(), "sleep 30");
-        let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), Some(claude), Duration::from_secs(60));
+        let (hub, eng, job) = mcp_turn_setup(
+            data.path(),
+            proj.path(),
+            Some(claude),
+            Duration::from_secs(60),
+        );
         {
             let turn = run_agent_turn(&hub, &eng, &job, CancellationToken::new());
             tokio::select! {
@@ -3081,7 +3209,8 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
     fn temp_mcp_config_is_exclusive_and_removed_on_drop() {
         let dir = tempfile::tempdir().unwrap();
         let proj = tempfile::tempdir().unwrap();
-        let (_hub, eng, job) = mcp_turn_setup(dir.path(), proj.path(), None, Duration::from_secs(30));
+        let (_hub, eng, job) =
+            mcp_turn_setup(dir.path(), proj.path(), None, Duration::from_secs(30));
         let path = turn_mcp_path(&eng.claude_mcp, job.member_id);
         assert_eq!(path.parent(), Some(dir.path()));
         let guard = TempMcpConfig::create(&eng.claude_mcp, path.clone(), &job).unwrap();
@@ -3104,7 +3233,11 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         assert!(!path.exists());
 
         // The file is deleted before the guard releases: Drop without panic.
-        std::fs::write(&eng.claude_mcp, r#"{"mcpServers":{"strix":{"headers":{}}}}"#).unwrap();
+        std::fs::write(
+            &eng.claude_mcp,
+            r#"{"mcpServers":{"strix":{"headers":{}}}}"#,
+        )
+        .unwrap();
         let guard = TempMcpConfig::create(&eng.claude_mcp, path.clone(), &job).unwrap();
         std::fs::remove_file(&path).unwrap();
         drop(guard);
@@ -3116,7 +3249,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
     #[tokio::test]
     async fn turn_streams_activity_while_running() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Flow", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -3172,7 +3308,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
     #[test]
     fn stopped_or_resumed_turn_posts_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -3183,9 +3322,17 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         let started = Instant::now();
         let count = || hub.messages(&room.code, 0).unwrap().len();
         let before = count();
-        assert!(hub.post_reply_since(id, started, true, &turn, "a").unwrap().is_none());
+        assert!(
+            hub.post_reply_since(id, started, true, &turn, "a")
+                .unwrap()
+                .is_none()
+        );
         hub.mark_resumed(id);
-        assert!(hub.post_reply_since(id, started, false, &turn, "a").unwrap().is_none());
+        assert!(
+            hub.post_reply_since(id, started, false, &turn, "a")
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(count(), before);
         std::thread::sleep(Duration::from_millis(20));
         assert!(
@@ -3198,24 +3345,51 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
     #[test]
     fn interrupted_antigravity_auto_turn_reports_pending_card_once() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
-        let room = hub.create_room("", "Work", Some(dir.path().to_str().unwrap()), "review").unwrap();
-        let id = hub.launch_agent(&room.code, Provider::Antigravity, "Coder", None, None).unwrap();
-        hub.conn().execute("UPDATE rooms SET permission_mode='auto'", []).unwrap();
-        let key: String = hub.conn().query_row("SELECT session_key FROM members WHERE id=?1", [id], |r| r.get(0)).unwrap();
-        hub.request_permission(&key, "Bash", "gh issue create --body-file draft.md", None).unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        hub.conn()
+            .execute("UPDATE rooms SET permission_mode='auto'", [])
+            .unwrap();
+        let key: String = hub
+            .conn()
+            .query_row("SELECT session_key FROM members WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        hub.request_permission(&key, "Bash", "gh issue create --body-file draft.md", None)
+            .unwrap();
         hub.set_agent_status(id, "working", Some(1)).unwrap();
         assert_eq!(hub.reset_interrupted_turns().unwrap(), 1);
         assert_eq!(hub.reset_interrupted_turns().unwrap(), 0);
         let messages = hub.messages(&room.code, 0).unwrap();
-        assert_eq!(messages.iter().filter(|m| m.body.contains("Check the permission card")).count(), 1);
-        assert_eq!(hub.permission_requests(&room.code).unwrap()[0].status, "pending");
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.body.contains("Check the permission card"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            hub.permission_requests(&room.code).unwrap()[0].status,
+            "pending"
+        );
     }
 
     #[test]
     fn interrupted_turns_are_reset_on_start() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -3231,10 +3405,15 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
     #[test]
     fn interrupted_turns_also_resets_running_labels_tasks() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let label_id = |name: &str| -> i64 {
             hub.conn()
-                .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| r.get(0))
+                .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| {
+                    r.get(0)
+                })
                 .unwrap()
         };
         let room = hub
@@ -3283,7 +3462,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         hub.begin_task_turn(agy, &t).unwrap();
         hub.read(&ak).unwrap();
         hub.set_agent_status(agy, "working", Some(42)).unwrap();
-        assert_eq!(hub.room_tasks(&room.code).unwrap()[0].tasks[0].state, "running");
+        assert_eq!(
+            hub.room_tasks(&room.code).unwrap()[0].tasks[0].state,
+            "running"
+        );
         assert!(!hub.has_wake(agy).unwrap());
 
         assert_eq!(hub.reset_interrupted_turns().unwrap(), 1);
@@ -3296,7 +3478,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
                 .status,
             "waiting"
         );
-        assert_eq!(hub.room_tasks(&room.code).unwrap()[0].tasks[0].state, "queued");
+        assert_eq!(
+            hub.room_tasks(&room.code).unwrap()[0].tasks[0].state,
+            "queued"
+        );
         assert!(hub.has_wake(agy).unwrap());
 
         // Check that SaveTaskActivityGuard records activity before ActivityGuard is deleted.
@@ -3308,7 +3493,8 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
                 hub: &hub,
                 member_id: agy,
             };
-            hub.plan(&ak, &[("Design the interface".into(), "done".into())]).unwrap();
+            hub.plan(&ak, &[("Design the interface".into(), "done".into())])
+                .unwrap();
             hub.note_agent_output(
                 agy,
                 br#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"Write","input":{"file_path":"a.html"}}]}}"#,
@@ -3384,7 +3570,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             })
         );
         assert_eq!(super::parse_claude_auth_status(b"Not logged in"), None);
-        assert_eq!(super::parse_claude_auth_status(br#"{"authMethod":"x"}"#), None);
+        assert_eq!(
+            super::parse_claude_auth_status(br#"{"authMethod":"x"}"#),
+            None
+        );
     }
 
     #[test]
@@ -3413,10 +3602,7 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             super::parse_agy_models_auth(false, b"", b"network timeout", &[]),
             None
         );
-        assert_eq!(
-            super::parse_agy_models_auth(true, b"", b"", &[]),
-            None
-        );
+        assert_eq!(super::parse_agy_models_auth(true, b"", b"", &[]), None);
     }
 
     #[test]
@@ -3485,7 +3671,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         };
         // Every time I fix it, I ask the Hub.
         let a = args(&job);
-        assert!(a.windows(2).any(|w| w == ["--permission-mode", "default"]), "{a:?}");
+        assert!(
+            a.windows(2).any(|w| w == ["--permission-mode", "default"]),
+            "{a:?}"
+        );
         assert!(!a.iter().any(|x| x == "--disallowedTools"));
         assert!(prompt(&job).contains("not the designated writer"));
         // The filtered file editing rule does not come with (except .strix/), other rules remain.
@@ -3496,27 +3685,40 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             "Bash(cargo test:*)".into(),
         ];
         let a = args(&job);
-        assert!(!a.iter().any(|x| x == "Edit(src/main.rs)" || x == "Write"), "{a:?}");
+        assert!(
+            !a.iter().any(|x| x == "Edit(src/main.rs)" || x == "Write"),
+            "{a:?}"
+        );
         assert!(a.iter().any(|x| x == "Write(.strix/canvas/**)"));
         assert!(a.iter().any(|x| x == "Bash(cargo test:*)"));
         // Automatic: completely block the file repair tool.
         job.mode = "auto".into();
         let a = args(&job);
-        let i = a.iter().position(|x| x == "--disallowedTools").expect("expected --disallowedTools");
+        let i = a
+            .iter()
+            .position(|x| x == "--disallowedTools")
+            .expect("expected --disallowedTools");
         assert_eq!(&a[i + 1..i + 5], WRITE_TOOLS.map(String::from).as_slice());
         // Writer: As usual, with enough rules.
         job.can_write = true;
         assert!(args(&job).iter().any(|x| x == "Edit(src/main.rs)"));
         assert!(!args(&job).iter().any(|x| x == "--disallowedTools"));
         job.mode = "review".into();
-        assert!(args(&job).windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]));
+        assert!(
+            args(&job)
+                .windows(2)
+                .any(|w| w == ["--permission-mode", "acceptEdits"])
+        );
         assert!(!prompt(&job).contains("not the designated writer"));
         // Antigravity is not the scorer: the flag as old (plan mode doesn't run commands), just a reminder.
         job.provider = Provider::Antigravity;
         job.can_write = false;
         job.mode = "auto".into();
         let a = args(&job);
-        assert!(a.windows(2).any(|w| w == ["--mode", "accept-edits"]), "{a:?}");
+        assert!(
+            a.windows(2).any(|w| w == ["--mode", "accept-edits"]),
+            "{a:?}"
+        );
         assert!(a.iter().any(|x| x == "--dangerously-skip-permissions"));
         assert!(prompt(&job).contains("You may write only inside .strix/"));
         // Claude Automatic is not a writer: no promise of .strix.
@@ -3528,12 +3730,19 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
     #[test]
     fn agent_job_knows_who_may_write() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "ghi", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
-        let a = hub.launch_agent(&room.code, Provider::Claude, "Coder", None, None).unwrap();
-        let b = hub.launch_agent(&room.code, Provider::Claude, "Reviewer", None, None).unwrap();
+        let a = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        let b = hub
+            .launch_agent(&room.code, Provider::Claude, "Reviewer", None, None)
+            .unwrap();
         let can = |id| hub.agent_job(id).unwrap().unwrap().can_write;
         assert!(can(a) && can(b));
         hub.set_writer(&room.code, Some(a)).unwrap();
@@ -3659,14 +3868,23 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         job.provider = Provider::Codex;
         for flow in ["roles", "labels"] {
             job.flow = flow.into();
-            for mode in [None, Some(Auto), Some(Manual), Some(AcceptEdits), Some(Plan)] {
+            for mode in [
+                None,
+                Some(Auto),
+                Some(Manual),
+                Some(AcceptEdits),
+                Some(Plan),
+            ] {
                 job.permission_mode = mode;
                 for writer in [true, false] {
                     job.can_write = writer;
                     let text = prompt(&job);
                     let interactive = writer && matches!(mode, Some(Manual | AcceptEdits));
                     assert_eq!(text.contains("native approval"), interactive);
-                    assert_eq!(text.contains("cannot override"), !interactive && mode != Some(Plan));
+                    assert_eq!(
+                        text.contains("cannot override"),
+                        !interactive && mode != Some(Plan)
+                    );
                     assert!(!text.contains("hub_permission_request"));
                 }
             }
@@ -3734,7 +3952,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
     fn once_rule_approved_during_a_turn_survives_it() {
         use crate::permissions::Denial;
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room(
                 "",
@@ -3774,7 +3995,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
     fn rule_approved_and_read_mid_turn_calls_the_next_turn() {
         use crate::permissions::Denial;
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room(
                 "",
@@ -3788,7 +4012,9 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             .unwrap();
         let key: String = hub
             .conn()
-            .query_row("SELECT session_key FROM members WHERE id=?1", [id], |r| r.get(0))
+            .query_row("SELECT session_key FROM members WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
             .unwrap();
         let deny = |cmd: &str| Denial {
             tool_name: "Bash".into(),
@@ -3801,17 +4027,25 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         hub.load_turn_rules(&mut job);
         let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
         // Between turns: approval, agent hub_read sees "Authorized" and stops the turn as instructed.
-        let req = hub.add_permission_requests(id, &[deny("git add a.rs")]).unwrap()[0];
+        let req = hub
+            .add_permission_requests(id, &[deny("git add a.rs")])
+            .unwrap()[0];
         hub.decide_permission(req, "always", None, None).unwrap();
         assert!(hub.read(&key).unwrap().contains("Granted permission for"));
         hub.settle_inbox(id, mark).unwrap();
         hub.set_agent_status(id, "waiting", None).unwrap();
         assert!(!hub.agents_with_work().unwrap().contains(&id));
         // After the turn: the turn rule does not bring → messages to call the next turn.
-        assert!(hub.notify_rules_granted_mid_turn(id, before, &loaded).unwrap());
+        assert!(
+            hub.notify_rules_granted_mid_turn(id, before, &loaded)
+                .unwrap()
+        );
         assert!(hub.agents_with_work().unwrap().contains(&id));
         // There's been no further shipment.
-        assert!(!hub.notify_rules_granted_mid_turn(id, before, &loaded).unwrap());
+        assert!(
+            !hub.notify_rules_granted_mid_turn(id, before, &loaded)
+                .unwrap()
+        );
 
         // Sliding behind carries that rule: no more calls.
         hub.read(&key).unwrap();
@@ -3819,11 +4053,19 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         let before_load = before - 1;
         hub.load_turn_rules(&mut job);
         let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
-        assert!(!hub.notify_rules_granted_mid_turn(id, before_load, &loaded).unwrap());
+        assert!(
+            !hub.notify_rules_granted_mid_turn(id, before_load, &loaded)
+                .unwrap()
+        );
         // In the middle of a turn where the agent hasn't read the messages: the messages hasn't been delivered, call the next turn himself.
-        let req = hub.add_permission_requests(id, &[deny("git commit -m x")]).unwrap()[0];
+        let req = hub
+            .add_permission_requests(id, &[deny("git commit -m x")])
+            .unwrap()[0];
         hub.decide_permission(req, "once", None, None).unwrap();
-        assert!(!hub.notify_rules_granted_mid_turn(id, before, &loaded).unwrap());
+        assert!(
+            !hub.notify_rules_granted_mid_turn(id, before, &loaded)
+                .unwrap()
+        );
         assert!(hub.agents_with_work().unwrap().contains(&id));
     }
 
@@ -3922,21 +4164,30 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
 
     #[test]
     fn resume_beats_a_failed_turn_finishing_late() {
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
-        let room = hub.create_room("", "Restart", Some("/tmp/shop"), "review").unwrap();
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        let room = hub
+            .create_room("", "Restart", Some("/tmp/shop"), "review")
+            .unwrap();
         let id = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
             .unwrap();
         let wake_error = |hub: &Hub| -> Option<String> {
             hub.conn()
-                .query_row("SELECT wake_error FROM members WHERE id = ?1", [id], |r| r.get(0))
+                .query_row("SELECT wake_error FROM members WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
                 .unwrap()
         };
         let mut cooldown = HashMap::new();
 
         // Normal failure: record the error and wait for the next attempt.
         let started = Instant::now();
-        let err = hub.finish_turn_since(id, started, false, Some("limit reached".into())).unwrap();
+        let err = hub
+            .finish_turn_since(id, started, false, Some("limit reached".into()))
+            .unwrap();
         assert!(err.is_some());
         assert!(wake_error(&hub).is_some());
         note_turn_done(&hub, &mut cooldown, id, false, started);
@@ -3949,7 +4200,9 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
 
         // Sliding starts before the Resume and then breaks (return late): no error
         // recording, no reset wait times, even if the agent round has already waited.
-        let err = hub.finish_turn_since(id, started, false, Some("late failure".into())).unwrap();
+        let err = hub
+            .finish_turn_since(id, started, false, Some("late failure".into()))
+            .unwrap();
         assert!(err.is_none());
         assert!(wake_error(&hub).is_none());
         note_turn_done(&hub, &mut cooldown, id, false, started);
@@ -3957,11 +4210,19 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
 
         // Start slips after the resume that break down are still the same as usual.
         let later = Instant::now();
-        assert!(hub.finish_turn_since(id, later, false, Some("new failure".into())).unwrap().is_some());
+        assert!(
+            hub.finish_turn_since(id, later, false, Some("new failure".into()))
+                .unwrap()
+                .is_some()
+        );
         note_turn_done(&hub, &mut cooldown, id, false, later);
         assert!(cooldown.contains_key(&id));
         // It's not the fault of a stopover.
-        assert!(hub.finish_turn_since(id, Instant::now(), true, Some("Cancelled".into())).unwrap().is_none());
+        assert!(
+            hub.finish_turn_since(id, Instant::now(), true, Some("Cancelled".into()))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -4036,7 +4297,10 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
     #[test]
     fn labels_room_agent_job_and_build_command() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
         let room = hub
             .create_room("", "Labels", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();
@@ -4045,7 +4309,9 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             .unwrap();
         let label_id = |name: &str| -> i64 {
             hub.conn()
-                .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| r.get(0))
+                .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| {
+                    r.get(0)
+                })
                 .unwrap()
         };
         let planning_id = label_id("Planning");
@@ -4098,10 +4364,23 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             claude_mcp: dir.path().join("mcp.json"),
             timeout: Duration::from_secs(30),
         };
-        let args = args_of(&build_command(&claude_job, &eng, Path::new("agent-mcp-test.json")).unwrap());
-        assert!(args.windows(2).any(|w| w == ["--permission-mode", "default"]), "{args:?}");
-        assert!(!args.iter().any(|a| a == "Edit(src/main.rs)" || a == "Write"), "{args:?}");
-        assert!(args.iter().any(|a| a == "Write(.strix/canvas/**)"), "{args:?}");
+        let args =
+            args_of(&build_command(&claude_job, &eng, Path::new("agent-mcp-test.json")).unwrap());
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--permission-mode", "default"]),
+            "{args:?}"
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "Edit(src/main.rs)" || a == "Write"),
+            "{args:?}"
+        );
+        assert!(
+            args.iter().any(|a| a == "Write(.strix/canvas/**)"),
+            "{args:?}"
+        );
         assert!(args.iter().any(|a| a == "Bash(cargo test:*)"), "{args:?}");
 
         let claude_prompt = prompt(&claude_job);
@@ -4118,8 +4397,13 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         assert!(!claude_prompt.contains("hub_handoff"), "{claude_prompt}");
 
         claude_job.mode = "auto".into();
-        let auto_args = args_of(&build_command(&claude_job, &eng, Path::new("agent-mcp-test.json")).unwrap());
-        assert!(auto_args.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+        let auto_args =
+            args_of(&build_command(&claude_job, &eng, Path::new("agent-mcp-test.json")).unwrap());
+        assert!(
+            auto_args
+                .windows(2)
+                .any(|w| w == ["--permission-mode", "auto"])
+        );
         assert!(auto_args.iter().any(|a| a == "--disallowedTools"));
 
         let mut empty_labels_job = claude_job.clone();
@@ -4193,8 +4477,13 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             "Write".into(),
             "Bash(cargo test:*)".into(),
         ];
-        let args = args_of(&build_command(&c2_job, &eng, Path::new("agent-mcp-test.json")).unwrap());
-        assert!(args.windows(2).any(|w| w == ["--permission-mode", "acceptEdits"]), "{args:?}");
+        let args =
+            args_of(&build_command(&c2_job, &eng, Path::new("agent-mcp-test.json")).unwrap());
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--permission-mode", "acceptEdits"]),
+            "{args:?}"
+        );
         assert!(args.iter().any(|a| a == "Edit(src/main.rs)"), "{args:?}");
         assert!(args.iter().any(|a| a == "Write"), "{args:?}");
     }
@@ -4209,7 +4498,11 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             key: format!("mk_{member_id}"),
             label: "Claude".into(),
             role: "Claude".into(),
-            labels: if can_write { vec!["Code".into()] } else { vec!["Planning".into()] },
+            labels: if can_write {
+                vec!["Code".into()]
+            } else {
+                vec!["Planning".into()]
+            },
             is_master: false,
             provider: Provider::Claude,
             model: None,
