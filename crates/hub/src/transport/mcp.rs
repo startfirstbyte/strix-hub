@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-mod pull_request;
-use pull_request::PullRequest;
+#[cfg(windows)]
+mod reviewed_command;
 
 use rmcp::{
     ServerHandler,
@@ -52,6 +52,14 @@ pub struct AttachReq {
 pub struct KeyReq {
     /// member_key Strix included in the message of the turn
     pub member_key: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CommandReq {
+    member_key: String,
+    /// Exact PowerShell source. Runs in the project directory. Never include credentials.
+    command: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -173,13 +181,25 @@ fn out(r: anyhow::Result<String>) -> Result<String, String> {
 #[tool_router]
 impl HubMcp {
     #[tool(
-        description = "Standard Antigravity Auto writers only. Request one live approval to create a GitHub.com PR from an already pushed branch in the project origin. Supply literal text, never secrets. Stop on denial or uncertain outcome."
+        description = "Windows standard Antigravity Auto writers only. Ask the user to approve an exact PowerShell command in the project directory before running it outside the CLI sandbox. Never include credentials. Stop on denial or uncertain outcome."
     )]
-    async fn hub_create_pr(
+    async fn hub_run_command(
         &self,
-        Parameters(r): Parameters<PullRequest>,
+        Parameters(r): Parameters<CommandReq>,
     ) -> Result<String, String> {
-        out(r.submit(&self.hub).await)
+        #[cfg(windows)]
+        {
+            out(reviewed_command::run(&self.hub, r).await)
+        }
+        #[cfg(not(windows))]
+        {
+            let CommandReq {
+                member_key,
+                command,
+            } = r;
+            drop((member_key, command));
+            Err("Reviewed Antigravity commands require Windows and PowerShell 7.".into())
+        }
     }
 
     #[tool(

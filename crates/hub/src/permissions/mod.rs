@@ -1843,10 +1843,10 @@ impl Hub {
             let conn = self.conn();
             let mode = self.active_permission_mode(member_id);
             let member = member_by_id(&conn, member_id)?;
-            let pr_review = mode == Some(RoomPermissionMode::Auto)
-                && tool == "CreatePullRequest"
+            let command_review = mode == Some(RoomPermissionMode::Auto)
+                && tool == "AntigravityCommand"
                 && provider_of(&member.app) == "antigravity";
-            if !pr_review
+            if !command_review
                 && !matches!(
                     mode,
                     Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
@@ -1987,18 +1987,6 @@ impl Hub {
         let m = self.member(key)?;
         self.require_execution_mode(m.id)?;
         let command = command.trim();
-        if provider_of(&m.app) == "antigravity"
-            && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Auto)
-            && command
-                .split_whitespace()
-                .take(3)
-                .map(str::to_ascii_lowercase)
-                .eq(["gh", "pr", "create"])
-        {
-            bail!(
-                "Do not request a general gh rule for PR creation. Standard Auto writers must use hub_create_pr. Stop after a denial."
-            );
-        }
         if m.app == "codex" {
             bail!(
                 "Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn."

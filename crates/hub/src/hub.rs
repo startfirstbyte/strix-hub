@@ -3141,7 +3141,6 @@ fn briefing(
 /// The start of an open turn for Agent Strix.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TurnStart {
-    pub(crate) pr_request: Option<Arc<()>>,
     pub(crate) prior_waiting_on: Option<String>,
     pub(crate) manual_edit_denied: bool,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
@@ -3268,7 +3267,6 @@ impl Hub {
             .transpose()?;
         tx.commit()?;
         Ok(TurnStart {
-            pr_request: None,
             prior_waiting_on: None,
             task_snapshot,
             manual_edit_denied: false,
