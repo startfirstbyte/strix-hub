@@ -4,7 +4,7 @@ import { hub, type Attachment, type Handoff, type Member, type PermissionRequest
 import { useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
 import CanvasPanel from "./Canvas";
-import Splitter, { useChatWidth } from "./Splitter";
+import Splitter, { useChatWidth } from "../shared/Splitter";
 import Members, { type MemberEvent } from "../inspector/Members";
 import AddAgent from "../inspector/AddAgent";
 import { useProviderChanges } from "../inspector/useProviderChanges";

@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { hub, type Label, type Provider, type RoomInfo } from "../../lib/api";
 import { PROVIDERS } from "../../lib/providers";
 import { labelListOptions } from "../../stores/libraryQueries";
-import LabelPicker from "../workspace/LabelPicker";
+import LabelPicker from "../providers/LabelPicker";
 import ModelEffortControls from "./ModelEffortControls";
 import { useProviderCatalog } from "./useProviderCatalog";
 import type { useProviderChanges } from "./useProviderChanges";
