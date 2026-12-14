@@ -216,6 +216,7 @@ mod tests {
             bytes: 123,
             note: None,
             created_at: 0,
+            sha256: "abc".into(),
         };
         let with_text = MessageView {
             id: 7,

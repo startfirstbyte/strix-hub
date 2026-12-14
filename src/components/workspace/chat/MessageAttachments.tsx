@@ -3,29 +3,36 @@ import { hub, type Attachment, type Message } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { formatBytes } from "./useAttachments";
 
-const IMAGE_CACHE = new Map<number, string>();
+const IMAGE_CACHE = new Map<string, string>();
 // Limited by capacity rather than number of photos: an original photo can be up to 25 MB.
 const IMAGE_CACHE_CHARS = 48 * 1024 * 1024;
 let imageCacheSize = 0;
 
-function cacheImage(id: number, url: string) {
-  if (IMAGE_CACHE.has(id) || url.length > IMAGE_CACHE_CHARS) return;
-  for (const [oldId, old] of IMAGE_CACHE) {
+/** The Hub can reuse a deleted attachment's ID, so the ID alone does not identify an image. */
+function imageKey(file: Attachment): string {
+  if (file.sha256) return `${file.sha256}:${file.mime}`;
+  return `${file.id}:${file.created_at}:${file.bytes}:${file.path}`;
+}
+
+function cacheImage(key: string, url: string) {
+  if (IMAGE_CACHE.has(key) || url.length > IMAGE_CACHE_CHARS) return;
+  for (const [oldKey, old] of IMAGE_CACHE) {
     if (imageCacheSize + url.length <= IMAGE_CACHE_CHARS) break;
-    IMAGE_CACHE.delete(oldId);
+    IMAGE_CACHE.delete(oldKey);
     imageCacheSize -= old.length;
   }
-  IMAGE_CACHE.set(id, url);
+  IMAGE_CACHE.set(key, url);
   imageCacheSize += url.length;
 }
 
-/** Inline thumbnail in the chat bubble. Cache data URLs by attachment ID to avoid flicker during polling. */
+/** Inline thumbnail in the chat bubble. Cache data URLs to avoid flicker during polling. Mount with `key={imageKey(file)}`. */
 function AttachmentImage({ file }: { file: Attachment }) {
-  const [src, setSrc] = useState<string | null>(() => IMAGE_CACHE.get(file.id) ?? null);
+  const key = imageKey(file);
+  const [src, setSrc] = useState<string | null>(() => IMAGE_CACHE.get(key) ?? null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const cached = IMAGE_CACHE.get(file.id);
+    const cached = IMAGE_CACHE.get(key);
     if (cached) {
       setSrc(cached);
       return;
@@ -35,7 +42,7 @@ function AttachmentImage({ file }: { file: Attachment }) {
       .then((res) => {
         if (!alive) return;
         if (res.data_url) {
-          cacheImage(file.id, res.data_url);
+          cacheImage(key, res.data_url);
           setSrc(res.data_url);
         } else {
           setFailed(true);
@@ -45,7 +52,7 @@ function AttachmentImage({ file }: { file: Attachment }) {
         if (alive) setFailed(true);
       });
     return () => { alive = false; };
-  }, [file.id]);
+  }, [file.id, key]);
 
   if (failed) {
     return (
@@ -81,7 +88,7 @@ export default function MessageAttachments({ items, onOpen }: { items: Attachmen
       {images.length === 1 && (
         <button type="button" className="msg-img-btn single" title={`${images[0].name} (${formatBytes(images[0].bytes)})`}
           onClick={() => onOpen(images[0])}>
-          <AttachmentImage file={images[0]} />
+          <AttachmentImage key={imageKey(images[0])} file={images[0]} />
           <span className="msg-img-cap">{images[0].name}</span>
         </button>
       )}
@@ -90,7 +97,7 @@ export default function MessageAttachments({ items, onOpen }: { items: Attachmen
           {images.map((img) => (
             <button key={img.id} type="button" className="msg-img-btn" title={`${img.name} (${formatBytes(img.bytes)})`}
               onClick={() => onOpen(img)}>
-              <AttachmentImage file={img} />
+              <AttachmentImage key={imageKey(img)} file={img} />
             </button>
           ))}
         </div>

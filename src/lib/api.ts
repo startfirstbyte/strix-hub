@@ -296,6 +296,8 @@ export interface Attachment {
   bytes: number;
   note: string | null;
   created_at: number;
+  /** Absent when the app is using an older Hub that was already running on the port. */
+  sha256?: string;
 }
 
 export interface Pr {

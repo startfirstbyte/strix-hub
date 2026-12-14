@@ -2520,7 +2520,7 @@ fn load_messages(
         .collect::<Result<_, _>>()?;
     if let (Some(first), Some(last)) = (rows.first().map(|m| m.id), rows.last().map(|m| m.id)) {
         let mut att_stmt = conn.prepare(
-            "SELECT a.id, a.message_id, m.label, a.path, a.name, a.mime, a.bytes, a.note, a.created_at
+            "SELECT a.id, a.message_id, m.label, a.path, a.name, a.mime, a.bytes, a.note, a.created_at, a.sha256
              FROM attachments a LEFT JOIN members m ON m.id = a.member_id
              WHERE a.room_id = ?1 AND a.message_id BETWEEN ?2 AND ?3 ORDER BY a.id ASC",
         )?;
@@ -2536,6 +2536,7 @@ fn load_messages(
                 bytes: r.get(6)?,
                 note: r.get(7)?,
                 created_at: r.get(8)?,
+                sha256: r.get(9)?,
             })
         })?;
         for att in atts {
