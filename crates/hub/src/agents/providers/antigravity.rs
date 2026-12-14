@@ -70,6 +70,29 @@ fn external_mcp_denies(configs: &[PathBuf]) -> Result<Vec<String>> {
     Ok(deny)
 }
 
+/// The user's saved command rules. A matching allow rule also runs the command outside
+/// agy's sandbox, so Auto turns deny each one. An unreadable file stops the turn.
+fn saved_command_allows(settings: &std::path::Path) -> Result<Vec<String>> {
+    let body = match std::fs::read_to_string(settings) {
+        Ok(body) if body.trim().is_empty() => return Ok(Vec::new()),
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("Could not read {}", settings.display()));
+        }
+    };
+    let config: Value = serde_json::from_str(&body)
+        .with_context(|| format!("Could not parse {}", settings.display()))?;
+    Ok(config["permissions"]["allow"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|rule| rule.starts_with("command(") || rule.starts_with("unsandboxed("))
+        .map(String::from)
+        .collect())
+}
+
 /// Order a turn of the agy.
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.antigravity else {
@@ -89,17 +112,25 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             }
         }
         Some(RoomPermissionMode::Auto) => {
-            // Native Auto can approve an action outside the sandbox independently.
-            let mut deny: Vec<String> = [
-                "command(*)",
-                "read_url(*)",
-                "execute_url(*)",
-                "download_url(*)",
-            ]
-            .map(String::from)
-            .to_vec();
+            // Native Auto can approve an action outside the sandbox independently, so use
+            // `proceed-in-sandbox`: headless agy denies whatever needs to leave the sandbox.
+            // Only the Windows sandbox has been verified; elsewhere commands stay denied.
+            let sandboxed_commands = job.can_write && cfg!(windows);
+            let mut deny: Vec<String> = ["read_url(*)", "execute_url(*)", "download_url(*)"]
+                .map(String::from)
+                .to_vec();
             if !job.can_write {
                 deny.push("write_file(*)".into());
+            }
+            if !sandboxed_commands {
+                deny.push("command(*)".into());
+            } else if let Some(home) = dirs::home_dir() {
+                deny.extend(saved_command_allows(
+                    &home
+                        .join(".gemini")
+                        .join("antigravity-cli")
+                        .join("settings.json"),
+                )?);
             }
             let mut mcp_configs = vec![job.folder.join(".agents").join("mcp_config.json")];
             if let Some(home) = dirs::home_dir() {
@@ -107,7 +138,7 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             }
             deny.extend(external_mcp_denies(&mcp_configs)?);
             let settings = json!({
-                "toolPermission": "request-review",
+                "toolPermission": if sandboxed_commands { "proceed-in-sandbox" } else { "request-review" },
                 "allowNonWorkspaceAccess": false,
                 "permissions": {"deny": deny},
             });
@@ -252,11 +283,19 @@ fn command_error(message: String) -> String {
 
 /// The final answer of a successful turn: `response` in the result of agy.
 pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
-    agy_result(stdout)?["response"]
+    let result = agy_result(stdout)?;
+    let reply = result["response"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(String::from)
+        .map(String::from);
+    // Headless agy ends a turn with no reply when it auto-denies an action.
+    reply.or_else(|| {
+        let denied = result["denied_actions"].as_array()?;
+        (!denied.is_empty()).then(|| {
+            "BLOCKED: Antigravity stopped because an action needed permission that this turn cannot grant, such as running outside its sandbox. Check for partial changes, then send a new message to continue.".to_owned()
+        })
+    })
 }
 
 #[cfg(test)]
@@ -282,6 +321,27 @@ mod tests {
         assert_eq!(final_reply(agy).as_deref(), Some("Da ve"));
         assert_eq!(final_reply(b"{\"status\":\"SUCCESS\"}"), None);
         assert_eq!(final_reply(b""), None);
+        let denied =
+            br#"{"status":"SUCCESS","response":"","denied_actions":[{"action":"command"}]}"#;
+        assert!(final_reply(denied).unwrap().starts_with("BLOCKED"));
+    }
+
+    #[test]
+    fn saved_command_rules_are_listed_for_denial() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        assert!(saved_command_allows(&settings).unwrap().is_empty());
+        std::fs::write(
+            &settings,
+            r#"{"permissions":{"allow":["mcp(strix/*)","command(gh)","unsandboxed(git push)"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            saved_command_allows(&settings).unwrap(),
+            ["command(gh)", "unsandboxed(git push)"]
+        );
+        std::fs::write(&settings, "{ broken").unwrap();
+        assert!(saved_command_allows(&settings).is_err());
     }
 
     #[test]
@@ -483,7 +543,16 @@ mod tests {
                 .unwrap();
             let settings: Value = serde_json::from_str(settings[1].to_str().unwrap()).unwrap();
             let deny = settings["permissions"]["deny"].as_array().unwrap();
-            assert!(deny.contains(&json!("command(*)")));
+            let sandboxed = writer && cfg!(windows);
+            assert_eq!(deny.contains(&json!("command(*)")), !sandboxed);
+            assert_eq!(
+                settings["toolPermission"],
+                if sandboxed {
+                    "proceed-in-sandbox"
+                } else {
+                    "request-review"
+                }
+            );
             assert!(deny.contains(&json!("execute_url(*)")));
             assert_eq!(deny.contains(&json!("write_file(*)")), !writer);
             assert_eq!(settings["allowNonWorkspaceAccess"], false);
