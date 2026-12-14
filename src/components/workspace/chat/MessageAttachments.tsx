@@ -8,9 +8,12 @@ const IMAGE_CACHE = new Map<string, string>();
 const IMAGE_CACHE_CHARS = 48 * 1024 * 1024;
 let imageCacheSize = 0;
 
-/** The Hub can reuse a deleted attachment's ID, so the ID alone does not identify an image. */
+/**
+ * The Hub can reuse a deleted attachment's ID, so the ID alone does not identify an image. Attachments with
+ * equal hashes can point to different files on disk, so they do not share an entry either.
+ */
 function imageKey(file: Attachment): string {
-  if (file.sha256) return `${file.sha256}:${file.mime}`;
+  if (file.sha256) return `${file.id}:${file.sha256}:${file.mime}`;
   return `${file.id}:${file.created_at}:${file.bytes}:${file.path}`;
 }
 

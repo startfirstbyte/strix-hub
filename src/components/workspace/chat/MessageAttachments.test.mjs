@@ -90,3 +90,17 @@ test("an overwritten file is shown but never cached under the attached hash", as
   await show([image({ id: 102, sha256: "ccc" })]);
   assert.equal(src(), "data:image/png;base64,file102read2");
 });
+
+test("attachments with equal hashes do not share a thumbnail when one file has changed", async (t) => {
+  // Attachment 201 still matches hash "ddd"; the file behind 202 was overwritten after it was attached.
+  t.mock.method(hub, "file", async (id) => ({
+    data_url: `data:image/png;base64,file${id}`, sha256: id === 201 ? "ddd" : "changed",
+  }));
+  const root = createRoot(document.getElementById("root"));
+  t.after(() => act(async () => root.unmount()));
+  const show = (items) => act(async () => root.render(createElement(MessageAttachments, { items, onOpen() {} })));
+
+  await show([image({ id: 201, sha256: "ddd" })]);
+  await show([image({ id: 202, sha256: "ddd" })]);
+  assert.equal(src(), "data:image/png;base64,file202");
+});
