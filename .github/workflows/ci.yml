@@ -59,3 +59,14 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - run: cargo test --workspace --locked
+
+  macos-reviewed-command:
+    name: Review and execute Antigravity commands (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: swatinem/rust-cache@v2
+      - run: cargo test -p strix-hub --lib --locked reviewed_command

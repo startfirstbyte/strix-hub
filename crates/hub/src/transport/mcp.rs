@@ -3,6 +3,9 @@
 
 use std::sync::Arc;
 
+#[cfg(any(windows, target_os = "macos"))]
+mod reviewed_command;
+
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -49,6 +52,14 @@ pub struct AttachReq {
 pub struct KeyReq {
     /// member_key Strix included in the message of the turn
     pub member_key: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CommandReq {
+    member_key: String,
+    /// Exact PowerShell (Windows) or POSIX shell (macOS) source. Runs in the project directory. Never include credentials.
+    command: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -169,6 +180,28 @@ fn out(r: anyhow::Result<String>) -> Result<String, String> {
 
 #[tool_router]
 impl HubMcp {
+    #[tool(
+        description = "Standard Antigravity Auto writers on Windows or macOS only. Ask the user to approve the exact command in the project directory before running it outside the CLI sandbox. Use PowerShell on Windows and POSIX sh on macOS. Never include credentials. Stop on denial or uncertain outcome."
+    )]
+    async fn hub_run_command(
+        &self,
+        Parameters(r): Parameters<CommandReq>,
+    ) -> Result<String, String> {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            out(reviewed_command::run(&self.hub, r).await)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let CommandReq {
+                member_key,
+                command,
+            } = r;
+            drop((member_key, command));
+            Err("Reviewed Antigravity commands require Windows or macOS.".into())
+        }
+    }
+
     #[tool(
         description = "Send a file to the room by path (image, Markdown, PDF, or another format). Files outside the project folder are copied to .strix/files/. Maximum size is 25 MB."
     )]
