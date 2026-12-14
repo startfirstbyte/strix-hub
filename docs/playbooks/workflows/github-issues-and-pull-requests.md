@@ -10,6 +10,8 @@ status: stable
 
 Write issue and pull request bodies in English. Use a specific title that names the behavior or change. Put the outcome first and keep details in the section where a reviewer will look for them.
 
+Before running `gh` commands in this repository, switch to the `startfirstbyte` profile as described in [Switch to the `startfirstbyte` Git and GitHub Profile](git-and-github-profile.md).
+
 ## Create an Issue
 
 1. Check for an existing issue or open PR that already tracks the work.
