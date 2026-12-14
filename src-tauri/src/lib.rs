@@ -25,6 +25,8 @@ mod login_sessions;
 struct HubConn {
     port: u16,
     token: String,
+    /// Kept in memory only; the Hub requires it to enable Full access.
+    owner_key: String,
 }
 
 static HUB: OnceLock<HubConn> = OnceLock::new();
@@ -54,7 +56,11 @@ fn call_raw(
     let res = match (method, body) {
         ("GET", _) => a.get(&url).header("Authorization", &auth).call(),
         ("DELETE", _) => a.delete(&url).header("Authorization", &auth).call(),
-        (_, Some(b)) => a.post(&url).header("Authorization", &auth).send_json(b),
+        (_, Some(b)) => a
+            .post(&url)
+            .header("Authorization", &auth)
+            .header("X-Strix-Owner", &h.owner_key)
+            .send_json(b),
         (_, None) => a.post(&url).header("Authorization", &auth).send_empty(),
     }
     .map_err(|e| format!("Could not reach the Hub: {e}"))?;
@@ -222,7 +228,12 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
     std::fs::create_dir_all(&data_dir)?;
     let token = strix::auth::load_or_create_token(&data_dir)?;
     let port = strix::port();
-    let _ = HUB.set(HubConn { port, token });
+    let owner_key = strix::auth::new_token();
+    let _ = HUB.set(HubConn {
+        port,
+        token,
+        owner_key: owner_key.clone(),
+    });
     std::thread::Builder::new()
         .name("strix-hub".into())
         .spawn(move || {
@@ -233,7 +244,7 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
                     return;
                 }
             };
-            if let Err(e) = rt.block_on(strix::serve(data_dir, port, ct)) {
+            if let Err(e) = rt.block_on(strix::serve_with_owner(data_dir, port, ct, Some(owner_key))) {
                 tracing::warn!(
                     "Could not start the embedded Hub ({e}). Using an existing Hub on port {port} if available"
                 );

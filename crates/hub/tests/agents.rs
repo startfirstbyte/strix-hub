@@ -133,7 +133,7 @@ async fn launched_agents_run_when_woken() {
         "{seen}"
     );
     assert!(
-        seen.contains("--permission-mode auto --strict-mcp-config"),
+        seen.contains("--permission-mode acceptEdits --strict-mcp-config"),
         "{seen}"
     );
     assert!(seen.contains("You are Coder in Strix room"), "{seen}");
@@ -141,7 +141,7 @@ async fn launched_agents_run_when_woken() {
     let aseen = std::fs::read_to_string(&alog).unwrap();
     for want in [
         "--output-format\nstream-json",
-        "--mode\nauto",
+        "--mode\naccept-edits",
         "--print-timeout\n30s",
         "--model\npro",
         "--effort\nlow",
@@ -309,7 +309,7 @@ async fn antigravity_agents_run_through_agy() {
     let seen = std::fs::read_to_string(&log).unwrap();
     for want in [
         "--output-format\nstream-json",
-        "--mode\nauto",
+        "--mode\naccept-edits",
         "--model\ngemini-3.5-pro",
         "--effort\nmax",
         "You are Designer in Strix room",

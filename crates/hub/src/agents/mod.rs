@@ -1017,6 +1017,29 @@ impl Hub {
         Ok(error)
     }
 
+    /// Revoking Full access stops the turn, so its messages must not start it again in the
+    /// room's mode and repeat partial work. Restart and Resume still redo them.
+    fn settle_stopped_full_access_turn(&self, member_id: i64, started: Instant, inbox_mark: i64) {
+        let reopened = self
+            .resumed_at
+            .lock()
+            .expect("resumed at")
+            .get(&member_id)
+            .is_some_and(|at| *at >= started);
+        if reopened {
+            return;
+        }
+        let settled = self.settle_inbox(member_id, inbox_mark).and_then(|()| {
+            self.agent_event(
+                member_id,
+                "Full access was revoked and the running turn stopped. Check for partial changes, then send a new message to continue.",
+            )
+        });
+        if let Err(e) = settled {
+            tracing::warn!("Agent #{member_id}: could not settle the stopped turn: {e}");
+        }
+    }
+
     /// When the Hub starts, the Strix agent opens and writes "working" as the turn cut off when the Hub is off.
     /// Put back waiting for it to be reopened and the interface is not currently working forever; at the same time put the
     /// Agent Strix's `running` is opening up on `queued` and making a call back if not.
@@ -1618,11 +1641,21 @@ fn permission_hint(job: &AgentJob) -> &'static str {
         Provider::Codex => {
             "You are in the Codex sandbox. If it blocks an operation, stop and explain the limit to the user. Strix permission cards cannot override the Codex sandbox."
         }
+        Provider::Claude if job.permission_mode == Some(RoomPermissionMode::Auto) => {
+            "Use a tool to request a one-time Strix approval for that action. Wait for the decision before continuing. If it is declined or approval is unavailable, stop the operation and explain the limit."
+        }
         Provider::Claude => {
             "Strix asks the user during the turn when a command requires permission. Wait for the decision before continuing. If a denial instructs you to stop, follow it. If permission is denied without a Strix message, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
         }
         Provider::Antigravity if job.permission_mode == Some(RoomPermissionMode::Auto) => {
-            "On Windows and macOS in standard Auto with write access, use hub_run_command(member_key, command) before attempting any command that needs to run outside the CLI sandbox. Supply a PowerShell script on Windows or a POSIX sh script on macOS. Strix runs the exact script in the project directory after a live one-time approval. Never include credentials. Do not run the same action through another route after a denial, timeout or uncertain outcome. In Auto, a provider error saying 'user denied permission' alone does not identify who blocked the command. Report the operation and known restriction. An explicit user denial is final: stop, do not retry or request another card, and report the result. For a supported permission request call hub_permission_request(member_key, tool, command, reason) once, without credentials, then report the pending card and stop. Never request broader access or bypass provider policy. If approval is unavailable, report BLOCKED. For GitHub issue creation, use the authorized account and repository. Before any retry or resumed creation, check open and closed issues for an existing match. If uncertain, stop. Create only once and verify the issue URL before reporting success. On denial say no issue was created if confirmed, otherwise report the outcome as unverified."
+            if job.can_write
+                && cfg!(any(windows, target_os = "macos"))
+                && isolated_antigravity_session(job).is_none()
+            {
+                "Use hub_run_command(member_key, command) for shell commands in Auto. Supply PowerShell on Windows or POSIX sh on macOS. Strix runs the exact script in the project directory after a one-time approval. Keep credentials out of the script and follow provider and machine policy. Stop after denial or expiry. If the outcome is uncertain, verify the effect before any retry and report BLOCKED if it remains uncertain. For GitHub issue creation, check open and closed issues for a duplicate and verify the resulting URL before reporting success."
+            } else {
+                "Shell commands are unavailable in this Antigravity Auto turn. Report the platform or access limit if a command is needed."
+            }
         }
         Provider::Antigravity => {
             "If a command is denied permission, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
@@ -2326,6 +2359,10 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 hub.drop_prompt_waits(id);
                 if result.is_ok() {
                     let _ = hub.settle_inbox(id, turn.inbox_mark);
+                } else if cancelled.is_cancelled()
+                    && job.permission_mode == Some(RoomPermissionMode::FullAccess)
+                {
+                    hub.settle_stopped_full_access_turn(id, started, turn.inbox_mark);
                 }
                 // Signal before change of state: interface drop the "doing" line when the message is already there.
                 let reply = result.as_ref().ok().and_then(|o| o.as_deref()).map(|body| {

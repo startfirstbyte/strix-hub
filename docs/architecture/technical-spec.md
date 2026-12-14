@@ -170,7 +170,7 @@ See [Project Resources](../domain/project-resources.md) for selecting and storin
 <a name="9-bảo-mật"></a>
 ## 9. Security
 
-- `/api` and `/mcp` require `Authorization: Bearer <token>` and reject requests with `Origin`. The token is in the `token` file in the Strix data directory.
+- `/api` and `/mcp` require `Authorization: Bearer <token>` and reject requests with `Origin`. The user token is in the `token` file in the Strix data directory. Agents get a separate token, generated at each Hub start, that only opens `/mcp`. Enabling Full access also requires the desktop app's in-memory key in `X-Strix-Owner`.
 - Canvas HTML is rendered in a sandboxed iframe. Chat Markdown becomes React elements, and raw HTML appears as text.
 - Strix reuses the existing sign-in sessions for `claude`, `agy`, `codex`, and `gh`.
 - Full access uses the provider's native session arguments after the Hub rechecks the in-memory writer grant. Antigravity's `--dangerously-skip-permissions` remains a legacy room setting.

@@ -15,7 +15,7 @@ pub use agents::{activity, cli_shim, login, memguard, proctree, runner};
 pub use projects::{git, watch};
 pub use rooms::{design_rules, files, role_library};
 pub use storage::db;
-pub use transport::{api, app, auth, mcp};
+pub use transport::{api, app, app_with_agent_token, auth, mcp};
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -58,18 +58,35 @@ pub fn port() -> u16 {
 
 /// Run the Hub until `ct` is destroyed.
 pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Result<()> {
+    serve_with_owner(data_dir, port, ct, None).await
+}
+
+/// Like `serve`, with the desktop app's in-memory key. Only a request carrying it can
+/// enable Full access; without a key the Hub refuses to enable it.
+pub async fn serve_with_owner(
+    data_dir: PathBuf,
+    port: u16,
+    ct: CancellationToken,
+    owner_key: Option<String>,
+) -> Result<()> {
     std::fs::create_dir_all(&data_dir)?;
     let _data_dir_lock = lock_data_dir(&data_dir)?;
     let token = auth::load_or_create_token(&data_dir)?;
     let conn = db::open(&data_dir.join("strix.db"))?;
     let base = format!("http://127.0.0.1:{port}");
     let hub = Arc::new(Hub::new(conn, base));
+    if let Some(key) = owner_key {
+        hub.set_owner_key(&key);
+    }
+    // Agents never receive the user's token, so they cannot call `/api` with what Strix gives them.
+    let agent_token = auth::new_token();
     // Hold the gate ahead. If there's another Hub, stop here, don't touch the agent it's running on.
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    start_background(&hub, &data_dir, port, &token, &ct)?;
+    start_background(&hub, &data_dir, port, &agent_token, &ct)?;
     tracing::info!("Strix is listening on http://{addr}");
-    axum::serve(listener, app(hub, &token, ct.clone()))
+    let router = app_with_agent_token(hub, &token, &agent_token, ct.clone());
+    axum::serve(listener, router)
         .with_graceful_shutdown(async move { ct.cancelled_owned().await })
         .await?;
     Ok(())

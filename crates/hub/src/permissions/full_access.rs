@@ -28,6 +28,17 @@ pub(crate) struct FullAccessState {
 }
 
 impl Hub {
+    /// Set once by the process that owns the Hub (the desktop app).
+    pub fn set_owner_key(&self, key: &str) {
+        let _ = self.owner_key_hash.set(crate::transport::auth::hash(key));
+    }
+
+    pub(crate) fn is_owner_key(&self, key: &str) -> bool {
+        self.owner_key_hash
+            .get()
+            .is_some_and(|hash| *hash == crate::transport::auth::hash(key))
+    }
+
     pub(crate) fn room_full_access_state(&self, code: &str) -> Result<(RoomInfo, FullAccessState)> {
         let conn = self.conn();
         let room = Self::room_info_in(&conn, code)?;
@@ -154,9 +165,10 @@ impl Hub {
                 if grant.member_id != member_id || grant.session.as_deref() == Some(session) {
                     return true;
                 }
-                // A confirmed fresh session is bound to the identity returned by its first turn.
+                // A confirmed fresh session is bound to the identity returned by its first turn,
+                // including a turn that was already running when the user confirmed.
                 if grant.session.is_none()
-                    && grant.turn.as_ref().is_some_and(|turn| !turn.is_cancelled())
+                    && grant.turn.as_ref().is_none_or(|turn| !turn.is_cancelled())
                 {
                     grant.session = Some(session.to_owned());
                     return true;

@@ -77,9 +77,13 @@ impl RoomPermissionMode {
 
     pub(crate) fn availability_notice(self, provider: Provider) -> Option<&'static str> {
         match (self, provider) {
-            (Self::Auto, Provider::Antigravity) => Some(
-                "Standard Antigravity sessions use provider Auto when available and Default otherwise. Strix-reviewed Auto commands are pending.",
-            ),
+            (Self::Auto, Provider::Antigravity) => Some(if cfg!(windows) {
+                "Standard Antigravity Auto commands require a Strix approval and PowerShell 7."
+            } else if cfg!(target_os = "macos") {
+                "Standard Antigravity Auto commands require a Strix approval and run in /bin/sh."
+            } else {
+                "Standard Antigravity Auto supports project edits. Shell and web tools are unavailable on this platform."
+            }),
             (Self::Auto, Provider::Codex) => Some(
                 "Codex writers use App Server approvals. Auto requires sandbox networking disabled and a configuration without active Codex rule files.",
             ),

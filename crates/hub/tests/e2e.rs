@@ -16,6 +16,47 @@ use strix::{app, db, hub::Hub};
 use tokio_util::sync::CancellationToken;
 
 const TOKEN: &str = "ah_test_token";
+const OWNER: &str = "desktop_owner_key";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_token_opens_mcp_but_not_the_user_api() {
+    let hub = Arc::new(Hub::new(
+        db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    let ct = CancellationToken::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = strix::app_with_agent_token(hub, TOKEN, "ah_agent", ct.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp"))
+            .auth_header("ah_agent"),
+    );
+    ClientConfig::default()
+        .serve(transport)
+        .await
+        .expect("agent token connects to MCP");
+    let url = format!("{base}/api/rooms");
+    let status = tokio::task::spawn_blocking(move || {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        agent
+            .get(&url)
+            .header("Authorization", "Bearer ah_agent")
+            .call()
+            .unwrap()
+            .status()
+            .as_u16()
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 401);
+    ct.cancel();
+}
 
 async fn start() -> (String, CancellationToken, Arc<Hub>) {
     start_with_db(db::open_in_memory().unwrap()).await
@@ -107,6 +148,7 @@ async fn api_response(base: &str, method: &str, path: &str, body: Value) -> (u16
             agent
                 .post(&url)
                 .header("Authorization", &auth)
+                .header("X-Strix-Owner", OWNER)
                 .send_json(body)
                 .unwrap()
         };
@@ -394,7 +436,7 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         notices[1]
             .as_str()
             .unwrap()
-            .contains("Strix-reviewed Auto commands are pending")
+            .starts_with("Standard Antigravity Auto")
     );
     let available = strix::agents::antigravity_review_configured();
     let limit = detail["permission_mode_limits"]["manual"][0].as_str();
@@ -501,6 +543,7 @@ async fn adding_a_provider_checks_the_saved_permission_mode_in_both_room_flows()
 #[tokio::test(flavor = "multi_thread")]
 async fn full_access_api_requires_confirmation_and_restores_the_stored_mode() {
     let (base, ct, hub) = start().await;
+    hub.set_owner_key(OWNER);
     let folder = tempfile::tempdir().unwrap();
     let room = hub
         .create_room("", "Grant", folder.path().to_str(), "review")
@@ -535,6 +578,26 @@ async fn full_access_api_requires_confirmation_and_restores_the_stored_mode() {
         let (status, error) = api_response(&base, "POST", &endpoint, payload).await;
         assert_eq!(status, 400, "{error}");
     }
+    // The user token alone, without the desktop app's key, cannot enable Full access.
+    let url = format!("{base}/api{endpoint}");
+    let body =
+        json!({"permission_mode": "full_access", "confirm_full_access": true, "member_id": writer});
+    let without_key = tokio::task::spawn_blocking(move || {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        agent
+            .post(&url)
+            .header("Authorization", &format!("Bearer {TOKEN}"))
+            .send_json(body)
+            .unwrap()
+            .status()
+            .as_u16()
+    })
+    .await
+    .unwrap();
+    assert_eq!(without_key, 400);
     let granted = api(
         &base,
         "POST",
