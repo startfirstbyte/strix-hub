@@ -389,10 +389,13 @@ async fn upload_file(
     Path(code): Path<String>,
     Json(f): Json<UploadFile>,
 ) -> ApiResult {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(f.data_base64.trim())
-        .map_err(|e| anyhow::anyhow!("Invalid file data: {e}"))?;
-    let view = h.upload_user_file(&code, &f.name, f.mime.as_deref(), &bytes)?;
+    let view = tokio::task::spawn_blocking(move || {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(f.data_base64.trim())
+            .map_err(|e| anyhow::anyhow!("Invalid file data: {e}"))?;
+        h.upload_user_file(&code, &f.name, f.mime.as_deref(), &bytes)
+    })
+    .await??;
     Ok(Json(json!(view)))
 }
 
@@ -987,6 +990,45 @@ async fn task_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn upload_yields_while_waiting_for_the_files_lock() {
+        let project = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let room = hub
+            .create_room("", "upload", project.path().to_str(), "review")
+            .unwrap();
+        let (locked, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let owner = hub.clone();
+        let holder = tokio::task::spawn_blocking(move || {
+            let _guard = owner.files.lock().unwrap();
+            locked.send(()).unwrap();
+            // Bound the wait even if a regression blocks the single runtime thread.
+            wait.recv_timeout(std::time::Duration::from_secs(5))
+        });
+        ready.await.unwrap();
+        let upload = upload_file(
+            State(hub),
+            Path(room.code),
+            Json(UploadFile {
+                name: "test.txt".into(),
+                mime: None,
+                data_base64: "eA==".into(),
+            }),
+        );
+        tokio::pin!(upload);
+        tokio::select! {
+            biased;
+            _ = &mut upload => panic!("upload did not yield while the files lock was held"),
+            _ = std::future::ready(()) => release.send(()).unwrap(),
+        }
+        holder.await.unwrap().unwrap();
+        assert!(upload.await.is_ok());
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn upload_file_and_send_message_route_works() {
