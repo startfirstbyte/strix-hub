@@ -71,6 +71,21 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             cmd.args(["--mode", "auto"])
                 .args(["--settings", &settings.to_string()]);
         }
+        Some(RoomPermissionMode::FullAccess) => {
+            anyhow::ensure!(job.can_write, "Full access requires a writer");
+            anyhow::ensure!(
+                job.session
+                    .as_deref()
+                    .is_none_or(|session| !session.starts_with("isolated:")),
+                "Restart the isolated Antigravity session before enabling Full access"
+            );
+            cmd.args([
+                "--mode",
+                "accept-edits",
+                "--settings",
+                r#"{"toolPermission":"always-proceed"}"#,
+            ]);
+        }
         Some(_) => anyhow::bail!("This Antigravity permission mode requires an isolated worker"),
     }
     if let Some(m) = &job.model {
@@ -396,6 +411,27 @@ mod tests {
         let args: Vec<_> = command.as_std().get_args().collect();
         assert!(args.windows(2).any(|pair| pair == ["--mode", "auto"]));
         assert!(!args.contains(&std::ffi::OsStr::new("--dangerously-skip-permissions")));
+
+        job.permission_mode = Some(RoomPermissionMode::FullAccess);
+        for session in [None, Some("conv-1".to_owned())] {
+            job.session = session;
+            let command = build_command(&job, &eng).unwrap();
+            let args: Vec<_> = command.as_std().get_args().collect();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--settings", r#"{"toolPermission":"always-proceed"}"#])
+            );
+            assert_eq!(
+                args.windows(2)
+                    .any(|pair| pair == ["--conversation", "conv-1"]),
+                job.session.is_some()
+            );
+        }
+        job.session = Some("isolated:conv-1".into());
+        assert!(build_command(&job, &eng).is_err());
+        job.session = None;
+        job.can_write = false;
+        assert!(build_command(&job, &eng).is_err());
 
         job.permission_mode = Some(RoomPermissionMode::Plan);
         let error = build_command(&job, &eng).unwrap_err();
