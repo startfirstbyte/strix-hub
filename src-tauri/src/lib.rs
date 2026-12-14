@@ -99,6 +99,32 @@ struct DataFile {
     text: Option<String>,
     /// `data:` URL, if it's a picture or a binary file.
     data_url: Option<String>,
+    /// Hash of the bytes returned here. The file can differ from the one that was attached.
+    sha256: String,
+}
+
+fn data_file(mime: String, bytes: &[u8]) -> DataFile {
+    let sha256 = strix::files::sha256_bytes(bytes);
+    if mime.starts_with("text/") || mime.starts_with("application/json") {
+        return DataFile {
+            mime,
+            text: Some(String::from_utf8_lossy(bytes).into_owned()),
+            data_url: None,
+            sha256,
+        };
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    DataFile {
+        data_url: Some(format!("data:{base};base64,{b64}")),
+        mime,
+        text: None,
+        sha256,
+    }
 }
 
 /// Take the contents of a file (attachment) from the Hub to display.
@@ -113,26 +139,7 @@ async fn api_file(path: String) -> Result<DataFile, String> {
                 .unwrap_or("The Hub returned an error")
                 .to_string());
         }
-        let is_text = mime.starts_with("text/") || mime.starts_with("application/json");
-        Ok(if is_text {
-            DataFile {
-                mime,
-                text: Some(String::from_utf8_lossy(&bytes).into_owned()),
-                data_url: None,
-            }
-        } else {
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            let base = mime
-                .split(';')
-                .next()
-                .unwrap_or("application/octet-stream")
-                .to_string();
-            DataFile {
-                data_url: Some(format!("data:{base};base64,{b64}")),
-                mime,
-                text: None,
-            }
-        })
+        Ok(data_file(mime, &bytes))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -314,6 +321,14 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn file_responses_hash_the_returned_bytes() {
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for mime in ["image/png", "text/plain"] {
+            assert_eq!(super::data_file(mime.into(), b"abc").sha256, ABC);
+        }
+    }
+
     /// Tauri is default to self-pull and drop, so webview on Windows doesn't accept HTML5 events so
     /// Releasing files into the chat doesn't work.
     #[test]

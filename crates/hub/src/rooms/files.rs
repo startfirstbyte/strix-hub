@@ -57,6 +57,8 @@ pub struct AttachmentView {
     pub bytes: i64,
     pub note: Option<String>,
     pub created_at: i64,
+    /// Content hash. Clients key caches on it because a deleted attachment's ID can be reused.
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -447,7 +449,8 @@ fn close_of_tag(html: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-fn sha256_bytes(bytes: &[u8]) -> String {
+/// Hex SHA-256, the form stored in `attachments.sha256`.
+pub fn sha256_bytes(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     hex::encode(h.finalize())
@@ -864,6 +867,7 @@ impl Hub {
             bytes,
             note: None,
             created_at,
+            sha256: sha.clone(),
         })
     }
 
@@ -918,7 +922,7 @@ impl Hub {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         let mut stmt = conn.prepare(
-            "SELECT a.id, a.message_id, m.label, a.path, a.name, a.mime, a.bytes, a.note, a.created_at
+            "SELECT a.id, a.message_id, m.label, a.path, a.name, a.mime, a.bytes, a.note, a.created_at, a.sha256
              FROM attachments a LEFT JOIN members m ON m.id = a.member_id WHERE a.room_id = ?1 ORDER BY a.id DESC",
         )?;
         let rows = stmt
@@ -933,6 +937,7 @@ impl Hub {
                     bytes: r.get(6)?,
                     note: r.get(7)?,
                     created_at: r.get(8)?,
+                    sha256: r.get(9)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
