@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "macos-fullscreen",
+  "description": "Allow the main window to enter and exit a native macOS fullscreen Space",
+  "platforms": ["macOS"],
+  "windows": ["main"],
+  "permissions": ["core:window:allow-set-fullscreen"]
+}
