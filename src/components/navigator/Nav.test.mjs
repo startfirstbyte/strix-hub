@@ -105,43 +105,63 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
   }
 });
 
-test("desktop header dispatches window actions and reflects native resize events", async (t) => {
-  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
-  for (const [name, value] of Object.entries({ window, document, IS_REACT_ACT_ENVIRONMENT: true })) {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
-    t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
-  }
-  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, watch: null, ws: false } });
-  t.after(() => server.close());
-  const { AppHeader } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
-  const { createRoot } = await import("react-dom/client");
-  const root = createRoot(document.getElementById("root"));
-  const actions = [];
-  let maximized = false;
-  mockWindows("main");
-  mockIPC(command => {
-    if (command === "plugin:window|is_maximized") return maximized;
-    actions.push(command);
-  }, { shouldMockEvents: true });
-  try {
-    await act(() => root.render(createElement(AppHeader, { open: true, onToggle() {} })));
-    const buttons = [...document.querySelectorAll(".app-header > .window-controls:last-child button")];
-    assert.deepEqual(buttons.map(b => b.getAttribute("aria-label")), ["Minimize", "Maximize", "Close"]);
-    const icon = () => buttons[1].querySelector("path").getAttribute("d");
-    const initial = icon();
-    await act(() => buttons.forEach(button => button.click()));
-    assert.deepEqual(actions, ["plugin:window|minimize", "plugin:window|toggle_maximize", "plugin:window|close"]);
-    maximized = true;
-    await act(() => emit(TauriEvent.WINDOW_RESIZED, { width: 1440, height: 900 }));
-    assert.equal(buttons[1].getAttribute("aria-label"), "Restore");
-    assert.notEqual(icon(), initial);
-  } finally {
-    await act(() => root.unmount());
-    clearMocks();
-  }
-});
+for (const platform of ["Windows", "Macintosh"]) {
+  test(`desktop header dispatches window actions and reflects native resize events on ${platform}`, async (t) => {
+    const navigator = { userAgent: platform };
+    const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+    for (const [name, value] of Object.entries({ window, document, navigator, IS_REACT_ACT_ENVIRONMENT: true })) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+      t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
+    }
+    const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, watch: null, ws: false } });
+    t.after(() => server.close());
+    const { AppHeader } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(document.getElementById("root"));
+    const actions = [];
+    let maximized = false;
+    mockWindows("main");
+    mockIPC((command, args) => {
+      if (command === "plugin:window|is_fullscreen") return maximized;
+      if (command === "plugin:window|set_fullscreen") return actions.push([command, args.value]);
+      if (command === "plugin:window|is_maximized") return maximized;
+      actions.push(command);
+    }, { shouldMockEvents: true });
+    try {
+      await act(() => root.render(createElement(AppHeader, { open: true, onToggle() {} })));
+      const buttons = [...document.querySelectorAll(".app-header > .window-controls:last-child button")];
+      if (platform === "Macintosh") {
+        const label = () => buttons[1].getAttribute("aria-label");
+        const resize = () => act(() => emit(TauriEvent.WINDOW_RESIZED, { width: 1440, height: 900 }));
+        assert.equal(label(), "Enter Full Screen");
+        await act(async () => buttons[1].click());
+        maximized = true;
+        await resize();
+        assert.equal(label(), "Exit Full Screen");
+        await act(async () => buttons[1].click());
+        assert.deepEqual(actions, [["plugin:window|set_fullscreen", true], ["plugin:window|set_fullscreen", false]]);
+        maximized = false;
+        await resize();
+        assert.equal(label(), "Enter Full Screen");
+        return;
+      }
+      assert.deepEqual(buttons.map(b => b.getAttribute("aria-label")), ["Minimize", "Maximize", "Close"]);
+      const icon = () => buttons[1].querySelector("path").getAttribute("d");
+      const initial = icon();
+      await act(() => buttons.forEach(button => button.click()));
+      assert.deepEqual(actions, ["plugin:window|minimize", "plugin:window|toggle_maximize", "plugin:window|close"]);
+      maximized = true;
+      await act(() => emit(TauriEvent.WINDOW_RESIZED, { width: 1440, height: 900 }));
+      assert.equal(buttons[1].getAttribute("aria-label"), "Restore");
+      assert.notEqual(icon(), initial);
+    } finally {
+      await act(() => root.unmount());
+      clearMocks();
+    }
+  });
+}
 
 test("sidebar splitter updates aria-valuemax when workspace min-width changes", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
