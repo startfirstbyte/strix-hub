@@ -82,6 +82,8 @@ pub struct Hub {
     /// Initial information of the open Strix agent turns is running (`member_id` → `TurnStart`).
     pub(crate) active_turns: Mutex<HashMap<i64, TurnStart>>,
     pub(crate) full_access_grants: Mutex<HashMap<i64, FullAccessGrant>>,
+    /// Hash of the desktop app's in-memory key, required to enable Full access.
+    pub(crate) owner_key_hash: std::sync::OnceLock<String>,
     /// `hub_task_update` is updated in the running order (`member_id` → `task_id`).
     pub(crate) task_updated_in_turn: Mutex<HashMap<i64, i64>>,
     /// Keep from recording (or receiving) the attachment file until the recording is in the DB, and during deletion:
@@ -304,6 +306,7 @@ impl Hub {
             activity: Mutex::new(HashMap::new()),
             active_turns: Mutex::new(HashMap::new()),
             full_access_grants: Mutex::new(HashMap::new()),
+            owner_key_hash: std::sync::OnceLock::new(),
             task_updated_in_turn: Mutex::new(HashMap::new()),
             files: Mutex::new(()),
             turn_exits: Mutex::new(HashMap::new()),

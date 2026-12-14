@@ -215,6 +215,7 @@ struct SetPermissionMode {
 async fn set_permission_mode(
     State(h): State<Arc<Hub>>,
     Path(code): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<SetPermissionMode>,
 ) -> ApiResult {
     match request.permission_mode {
@@ -226,6 +227,16 @@ async fn set_permission_mode(
                 .member_id
                 .filter(|_| request.confirm_full_access)
                 .ok_or_else(|| anyhow::anyhow!("Confirm Full access for a specific writer"))?;
+            if !headers
+                .get("x-strix-owner")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|key| h.is_owner_key(key))
+            {
+                return Err(anyhow::anyhow!(
+                    "Full access can only be enabled from the Strix desktop app running this Hub"
+                )
+                .into());
+            }
             h.grant_full_access(&code, member_id)?;
         }
         RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits => {

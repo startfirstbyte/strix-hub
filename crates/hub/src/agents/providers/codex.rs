@@ -42,7 +42,9 @@ pub(super) fn review_command(
         .env("STRIX_MCP_TOKEN", token).current_dir(&job.folder);
     if job.permission_mode == Some(RoomPermissionMode::Auto) {
         cmd.args(RESTRICTED_FEATURE_FLAGS)
-            .args(["-c", "sandbox_workspace_write.network_access=false"]);
+            .args(["-c", "sandbox_workspace_write.network_access=false"])
+            // Web search leaves the machine without going through the sandbox or a card.
+            .args(["-c", r#"web_search="disabled""#]);
     }
     Ok(cmd)
 }

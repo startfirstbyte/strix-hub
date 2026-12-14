@@ -26,16 +26,21 @@ pub fn load_or_create_token(data_dir: &Path) -> Result<String> {
             return Ok(t);
         }
     }
-    let mut bytes = [0u8; 24];
-    rand::rng().fill_bytes(&mut bytes);
-    let token = format!("ah_{}", hex::encode(bytes));
+    let token = new_token();
     fs::write(&path, &token)?;
     Ok(token)
 }
 
+/// A random secret.
+pub fn new_token() -> String {
+    let mut bytes = [0u8; 24];
+    rand::rng().fill_bytes(&mut bytes);
+    format!("ah_{}", hex::encode(bytes))
+}
+
 #[derive(Clone)]
 pub struct Guard {
-    pub token_hash: String,
+    pub token_hashes: Vec<String>,
 }
 
 pub async fn require_token(State(guard): State<Guard>, req: Request, next: Next) -> Response {
@@ -51,7 +56,13 @@ pub async fn require_token(State(guard): State<Guard>, req: Request, next: Next)
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|t| constant_eq(&hash(t.trim()), &guard.token_hash))
+        .map(|t| {
+            let got = hash(t.trim());
+            guard
+                .token_hashes
+                .iter()
+                .any(|want| constant_eq(&got, want))
+        })
         .unwrap_or(false);
     if !ok {
         return (StatusCode::UNAUTHORIZED, "Missing or invalid Strix token").into_response();

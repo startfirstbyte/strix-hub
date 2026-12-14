@@ -67,19 +67,23 @@ export default function PermissionModeMenu({
   const isLegacy = value === "manual" || value === "accept_edits" || value === null;
   const label = formatModeLabel(value, fullAccessMember);
   const baseLabel = formatModeLabel(effectiveBase);
-  const activeWriterId = fullAccessWriters.some((w) => w.id === selectedWriterId)
-    ? selectedWriterId
-    : (fullAccessWriters[0]?.id ?? null);
-  const activeWriter = fullAccessWriters.find((w) => w.id === activeWriterId) ?? null;
+  const activeWriter = selectedWriterId !== null
+    ? fullAccessWriters.find((w) => w.id === selectedWriterId) ?? null
+    : null;
+  const writerLostEligibility = confirmingFullAccess && activeWriter === null;
 
   useEffect(() => {
     if (!open) {
       setConfirmingFullAccess(false);
+      setSelectedWriterId(null);
       return;
     }
-    if (!confirmingFullAccess) {
+    if (confirmingFullAccess) {
+      const target = options.current?.querySelector<HTMLElement>(".permission-mode-select, .permission-mode-cancel");
+      target?.focus();
+    } else {
       const current = options.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]');
-      (current ?? options.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]'))?.focus();
+      (current ?? options.current?.querySelector<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]'))?.focus();
     }
 
     // A button press can blur the previous option before the click reaches its target.
@@ -96,6 +100,7 @@ export default function PermissionModeMenu({
 
   function close() {
     setConfirmingFullAccess(false);
+    setSelectedWriterId(null);
     setOpen(false);
     trigger.current?.focus();
   }
@@ -129,9 +134,10 @@ export default function PermissionModeMenu({
   }
 
   function confirmGrant() {
-    if (activeWriterId === null) return;
+    if (activeWriter === null) return;
+    const memberId = activeWriter.id;
     close();
-    onGrantFullAccess?.(activeWriterId);
+    onGrantFullAccess?.(memberId);
   }
 
   return (
@@ -160,7 +166,9 @@ export default function PermissionModeMenu({
             const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
             if (!keys.includes(event.key)) return;
             event.preventDefault();
-            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+            const items = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]'),
+            );
             if (items.length === 0) return;
             const current = items.findIndex((item) => item === event.target);
             let next = 0;
@@ -172,11 +180,22 @@ export default function PermissionModeMenu({
           {confirmingFullAccess ? (
             <div className="permission-mode-confirm" role="group" aria-label="Confirm Full access">
               <div className="permission-mode-title">Confirm Full access</div>
-              {fullAccessWriters.length > 1 ? (
+              {writerLostEligibility && (
+                <div className="permission-mode-status" role="alert">
+                  {fullAccessWriters.length > 0
+                    ? "The selected writer is no longer eligible for Full access. Choose another writer or cancel."
+                    : "No eligible writer session is available for Full access."}
+                </div>
+              )}
+              {fullAccessWriters.length > 1 || (writerLostEligibility && fullAccessWriters.length > 0) ? (
                 <label className="permission-mode-field">
                   <span>Writer session</span>
-                  <select className="permission-mode-select" value={activeWriterId ?? ""}
-                    onChange={(event) => setSelectedWriterId(Number(event.target.value))}>
+                  <select className="permission-mode-select" value={activeWriter ? String(activeWriter.id) : ""}
+                    onChange={(event) => {
+                      const next = Number(event.target.value);
+                      setSelectedWriterId(Number.isFinite(next) && event.target.value !== "" ? next : null);
+                    }}>
+                    {activeWriter === null && <option value="" disabled>Select a writer…</option>}
                     {fullAccessWriters.map((writer) => (
                       <option key={writer.id} value={writer.id}>{writer.label} ({writer.app})</option>
                     ))}
@@ -191,8 +210,8 @@ export default function PermissionModeMenu({
                 Applies only to this writer&apos;s current session and bypasses Strix command approval cards. Revoking cancels an active Full access turn and returns to {baseLabel}.
               </p>
               <div className="permission-mode-actions">
-                <button type="button" className="btn small" onClick={() => setConfirmingFullAccess(false)}>Cancel</button>
-                <button type="button" className="btn small pri" disabled={activeWriterId === null} onClick={confirmGrant}>
+                <button type="button" className="btn small permission-mode-cancel" onClick={() => setConfirmingFullAccess(false)}>Cancel</button>
+                <button type="button" className="btn small pri" disabled={activeWriter === null} onClick={confirmGrant}>
                   Enable Full access
                 </button>
               </div>
@@ -211,7 +230,7 @@ export default function PermissionModeMenu({
                     Active for <strong>{fullAccessMember?.label ?? "writer"}</strong> (this session). Returns to {baseLabel} on revoke, restart, or session change.
                   </span>
                   {onRevokeFullAccess && (
-                    <button type="button" className="btn small" onClick={() => { close(); onRevokeFullAccess(); }}>
+                    <button type="button" className="btn small" role="menuitem" tabIndex={-1} onClick={() => { close(); onRevokeFullAccess(); }}>
                       Revoke Full access
                     </button>
                   )}

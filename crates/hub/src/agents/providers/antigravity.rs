@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::agents::{
@@ -43,6 +43,33 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Deny rules for every configured MCP server except Strix's, whose tools could write
+/// outside the project without a Strix card. An unreadable file stops the turn.
+fn external_mcp_denies(configs: &[PathBuf]) -> Result<Vec<String>> {
+    let mut deny = Vec::new();
+    for path in configs {
+        let body = match std::fs::read_to_string(path) {
+            Ok(body) if body.trim().is_empty() => continue,
+            Ok(body) => body,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("Could not read {}", path.display()));
+            }
+        };
+        let config: Value = serde_json::from_str(&body)
+            .with_context(|| format!("Could not parse {}", path.display()))?;
+        if let Some(servers) = config["mcpServers"].as_object() {
+            deny.extend(
+                servers
+                    .keys()
+                    .filter(|name| *name != "strix")
+                    .map(|name| format!("mcp({name}/*)")),
+            );
+        }
+    }
+    Ok(deny)
+}
+
 /// Order a turn of the agy.
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.antigravity else {
@@ -62,13 +89,29 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             }
         }
         Some(RoomPermissionMode::Auto) => {
-            let mut settings = json!({ "toolPermission": "proceed-in-sandbox" });
+            // Native Auto can approve an action outside the sandbox independently.
+            let mut deny: Vec<String> = [
+                "command(*)",
+                "read_url(*)",
+                "execute_url(*)",
+                "download_url(*)",
+            ]
+            .map(String::from)
+            .to_vec();
             if !job.can_write {
-                settings["permissions"] = json!({
-                    "deny": ["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"],
-                });
+                deny.push("write_file(*)".into());
             }
-            cmd.args(["--mode", "auto"])
+            let mut mcp_configs = vec![job.folder.join(".agents").join("mcp_config.json")];
+            if let Some(home) = dirs::home_dir() {
+                mcp_configs.push(home.join(".gemini").join("config").join("mcp_config.json"));
+            }
+            deny.extend(external_mcp_denies(&mcp_configs)?);
+            let settings = json!({
+                "toolPermission": "request-review",
+                "allowNonWorkspaceAccess": false,
+                "permissions": {"deny": deny},
+            });
+            cmd.args(["--mode", "accept-edits", "--sandbox"])
                 .args(["--settings", &settings.to_string()]);
         }
         Some(RoomPermissionMode::FullAccess) => {
@@ -221,6 +264,17 @@ mod tests {
     use super::*;
     use crate::agents::Provider;
     use std::{path::PathBuf, time::Duration};
+
+    #[test]
+    fn auto_denies_every_mcp_server_but_strix() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("mcp_config.json");
+        let configs = [config.clone(), dir.path().join("missing.json")];
+        std::fs::write(&config, r#"{"mcpServers":{"strix":{},"github":{}}}"#).unwrap();
+        assert_eq!(external_mcp_denies(&configs).unwrap(), ["mcp(github/*)"]);
+        std::fs::write(&config, "{ broken").unwrap();
+        assert!(external_mcp_denies(&configs).is_err());
+    }
 
     #[test]
     fn final_reply_is_read_from_agy_response() {
@@ -407,10 +461,34 @@ mod tests {
         );
 
         job.permission_mode = Some(RoomPermissionMode::Auto);
-        let command = build_command(&job, &eng).unwrap();
-        let args: Vec<_> = command.as_std().get_args().collect();
-        assert!(args.windows(2).any(|pair| pair == ["--mode", "auto"]));
-        assert!(!args.contains(&std::ffi::OsStr::new("--dangerously-skip-permissions")));
+        for (writer, session) in [(true, None), (false, Some("conv-1".to_owned()))] {
+            job.can_write = writer;
+            job.session = session;
+            let command = build_command(&job, &eng).unwrap();
+            let args: Vec<_> = command.as_std().get_args().collect();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--mode", "accept-edits"])
+            );
+            assert!(args.contains(&std::ffi::OsStr::new("--sandbox")));
+            assert!(!args.contains(&std::ffi::OsStr::new("--dangerously-skip-permissions")));
+            assert_eq!(
+                args.windows(2)
+                    .any(|pair| pair == ["--conversation", "conv-1"]),
+                job.session.is_some(),
+            );
+            let settings = args
+                .windows(2)
+                .find(|pair| pair[0] == "--settings")
+                .unwrap();
+            let settings: Value = serde_json::from_str(settings[1].to_str().unwrap()).unwrap();
+            let deny = settings["permissions"]["deny"].as_array().unwrap();
+            assert!(deny.contains(&json!("command(*)")));
+            assert!(deny.contains(&json!("execute_url(*)")));
+            assert_eq!(deny.contains(&json!("write_file(*)")), !writer);
+            assert_eq!(settings["allowNonWorkspaceAccess"], false);
+        }
+        job.can_write = true;
 
         job.permission_mode = Some(RoomPermissionMode::FullAccess);
         for session in [None, Some("conv-1".to_owned())] {
