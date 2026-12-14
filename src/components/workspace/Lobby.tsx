@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { open } from "@tauri-apps/plugin-dialog";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   hub,
   type CliInfo,
@@ -13,19 +12,12 @@ import {
 import { Icon } from "../../lib/icons";
 import { indexProviders, PROVIDERS } from "../../lib/providers";
 import { labelListOptions } from "../../stores/libraryQueries";
-import { fetchProviderCatalog, providerCatalogOptions } from "../../stores/providerCatalog";
-import LabelPicker from "./LabelPicker";
+import { providerCatalogOptions } from "../../stores/providerCatalog";
+import FolderPicker, { recentFolders, rememberFolder } from "./lobby/FolderPicker";
+import ProviderConfigList, { type ProviderState } from "./lobby/ProviderConfigList";
 
-const RECENT_KEY = "strix.recentFolders";
 const EMPTY_PROVIDERS = indexProviders([]);
-
-interface ProviderState {
-  provider: Provider;
-  enabled: boolean;
-  label_ids: number[];
-  model: string | null;
-  effort: string | null;
-}
+const EMPTY_SELECTION: ProviderSelection = { providers: [], masterProviderId: null };
 
 interface ProviderSelection {
   providers: ProviderState[];
@@ -35,30 +27,6 @@ interface ProviderSelection {
 function resolveMaster(providers: ProviderState[], preferred: Provider | null): Provider | null {
   const selected = providers.find((provider) => provider.enabled && provider.provider === preferred);
   return (selected ?? providers.find((provider) => provider.enabled))?.provider ?? null;
-}
-
-function recentFolders(): string[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
-    return Array.isArray(parsed)
-      ? parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function remember(folder: string) {
-  try {
-    const next = [folder, ...recentFolders().filter((f) => f !== folder)].slice(0, 6);
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-  } catch {
-    /* browser memory may not be used; ignore */
-  }
-}
-
-function folderName(folder: string): string {
-  return folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
 }
 
 function buildInitialProviders(
@@ -85,127 +53,96 @@ function buildInitialProviders(
 }
 
 export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void }) {
-  const client = useQueryClient();
   const [folder, setFolder] = useState<string | null>(() => recentFolders()[0] ?? null);
-  const [menu, setMenu] = useState(false);
-  const [query, setQuery] = useState("");
-  const folderWrap = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-
-  const [defaults, setDefaults] = useState<RoomDefaults | null>(null);
-  const { data: allLabels = [] } = useQuery({ ...labelListOptions, enabled: false });
-  const { data: clis = EMPTY_PROVIDERS } = useQuery({
-    ...providerCatalogOptions,
-    enabled: false,
-    select: indexProviders,
-  });
-  const [selection, setSelection] = useState<ProviderSelection>({ providers: [], masterProviderId: null });
-  const { providers, masterProviderId } = selection;
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selection, setSelection] = useState<ProviderSelection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const loadSequence = useRef(0);
 
-  const load = useCallback(async () => {
-    const sequence = ++loadSequence.current;
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const [defs, cliList] = await Promise.all([
-        client.fetchQuery({ queryKey: ["roomDefaults"], queryFn: hub.roomDefaults }),
-        fetchProviderCatalog(client),
-        client.fetchQuery(labelListOptions),
-      ]);
-      if (loadSequence.current !== sequence) return;
-      const cliMap = indexProviders(cliList);
-      setDefaults(defs);
-      setSelection(buildInitialProviders(defs, cliMap));
-    } catch (e) {
-      if (loadSequence.current !== sequence) return;
-      setLoadError(String(e));
-    } finally {
-      if (loadSequence.current === sequence) setLoading(false);
-    }
-  }, [client]);
+  // The draft is built from data read for this visit, never from a previous visit's cache.
+  const defaultsQuery = useQuery({
+    queryKey: ["roomDefaults"],
+    queryFn: hub.roomDefaults,
+    retry: false,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const catalogQuery = useQuery({
+    ...providerCatalogOptions,
+    refetchOnMount: "always",
+    select: indexProviders,
+  });
+  const labelsQuery = useQuery({
+    ...labelListOptions,
+    retry: false,
+    refetchOnMount: "always",
+  });
+  const queries = [defaultsQuery, catalogQuery, labelsQuery];
+  const fresh = queries.every((query) => query.isFetchedAfterMount && query.isSuccess && !query.isFetching);
 
+  const clis = catalogQuery.data ?? EMPTY_PROVIDERS;
+  const allLabels = labelsQuery.data ?? [];
+  // Once the draft exists, a failed background refetch must not replace the working form.
+  const failed = selection === null ? queries.find((query) => query.isError && !query.isFetching) : undefined;
+  const loadError = failed ? String(failed.error) : null;
+  const loading = selection === null && !loadError;
+  const defaults = selection ? defaultsQuery.data : null;
+
+  // Initialize the form draft once when server state arrives; never overwrite user edits on refetch.
   useEffect(() => {
-    void load();
-    return () => { loadSequence.current += 1; };
-  }, [load]);
+    if (selection !== null || !fresh || !defaultsQuery.data || !catalogQuery.data) return;
+    setSelection(buildInitialProviders(defaultsQuery.data, catalogQuery.data));
+  }, [selection, fresh, defaultsQuery.data, catalogQuery.data]);
 
-  useEffect(() => {
-    if (!menu) return;
-    function onMouseDown(e: MouseEvent) {
-      if (folderWrap.current && !folderWrap.current.contains(e.target as Node)) {
-        setMenu(false);
-      }
-    }
-    document.addEventListener("mousedown", onMouseDown);
-    return () => document.removeEventListener("mousedown", onMouseDown);
-  }, [menu]);
-
-  function closeMenu() {
-    setMenu(false);
-    trigger.current?.focus();
+  function retryLoad() {
+    for (const query of queries) void query.refetch();
   }
 
-  function choose(f: string) {
-    setFolder(f);
-    closeMenu();
-  }
-
-  async function pick() {
-    setMenu(false);
-    try {
-      const dir = await open({ directory: true, multiple: false, title: "Choose the project folder" });
-      if (typeof dir === "string") setFolder(dir);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
+  const { providers, masterProviderId } = selection ?? EMPTY_SELECTION;
 
   function toggleProvider(target: Provider) {
     const cli = clis[target];
     if (cli && !cli.path) return;
     setSelection((previous) => {
-      const providers = previous.providers.map((provider) =>
+      if (!previous) return previous;
+      const nextProviders = previous.providers.map((provider) =>
         provider.provider === target ? { ...provider, enabled: !provider.enabled } : provider,
       );
-      const masterProviderId = resolveMaster(providers, previous.masterProviderId);
-      return { providers, masterProviderId };
+      const nextMaster = resolveMaster(nextProviders, previous.masterProviderId);
+      return { providers: nextProviders, masterProviderId: nextMaster };
     });
   }
 
   function makeMaster(target: Provider) {
     setSelection((previous) =>
-      previous.providers.some((provider) => provider.provider === target && provider.enabled)
+      previous && previous.providers.some((provider) => provider.provider === target && provider.enabled)
         ? { ...previous, masterProviderId: target }
         : previous,
     );
   }
 
   function updateLabels(target: Provider, update: (ids: number[]) => number[]) {
-    setSelection((previous) => ({
-      ...previous,
-      providers: previous.providers.map((provider) =>
-        provider.provider === target ? { ...provider, label_ids: update(provider.label_ids) } : provider,
-      ),
-    }));
+    setSelection((previous) =>
+      previous
+        ? {
+            ...previous,
+            providers: previous.providers.map((provider) =>
+              provider.provider === target ? { ...provider, label_ids: update(provider.label_ids) } : provider,
+            ),
+          }
+        : previous,
+    );
   }
 
   function toggleLabel(target: Provider, labelId: number) {
-    updateLabels(target, (ids) => ids.includes(labelId) ? ids.filter((id) => id !== labelId) : [...ids, labelId]);
+    updateLabels(target, (ids) => (ids.includes(labelId) ? ids.filter((id) => id !== labelId) : [...ids, labelId]));
   }
 
   function handleLabelCreated(target: Provider, label: Label) {
-    updateLabels(target, (ids) => ids.includes(label.id) ? ids : [...ids, label.id]);
+    updateLabels(target, (ids) => (ids.includes(label.id) ? ids : [...ids, label.id]));
   }
 
-  const enabledProviders = useMemo(
-    () => providers.filter((p) => p.enabled),
-    [providers],
-  );
+  const enabledProviders = useMemo(() => providers.filter((p) => p.enabled), [providers]);
 
   const hasCodeWriter = useMemo(() => {
     const codeLabelIds = new Set(allLabels.filter((l) => l.writes_code).map((l) => l.id));
@@ -226,7 +163,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
     }));
     try {
       const room = await hub.createLabelsRoom(cleanFolder, payload);
-      remember(cleanFolder);
+      rememberFolder(cleanFolder);
       onCreated(room);
     } catch (e) {
       setError(String(e));
@@ -235,10 +172,6 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
     }
   }
 
-  const recent = menu ? recentFolders() : [];
-  // The name of the folder is part of the path, so the path filter is a joint.
-  const q = query.trim().toLowerCase();
-  const matches = recent.filter((f) => f.toLowerCase().includes(q));
   const cleanFolder = folder?.trim() || null;
 
   return (
@@ -246,96 +179,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
       <div className="new-room-form">
         <h1>New room</h1>
 
-        <div>
-          <div className="legend">Project folder</div>
-          <div ref={folderWrap} style={{ position: "relative" }}>
-            <button
-              ref={trigger}
-              type="button"
-              className="folder-btn"
-              aria-haspopup="dialog"
-              aria-expanded={menu}
-              disabled={busy}
-              onClick={() => {
-                setQuery("");
-                setMenu(!menu);
-              }}
-            >
-              {Icon.folder(20)}
-              {cleanFolder ? (
-                <>
-                  <span style={{ fontWeight: 500 }}>{folderName(cleanFolder)}</span>
-                  <span className="mono muted grow cut">{cleanFolder}</span>
-                  <span className="small muted">Change</span>
-                </>
-              ) : (
-                <>
-                  <span className="muted grow">Choose a project folder…</span>
-                  <span className="small muted">Browse</span>
-                </>
-              )}
-            </button>
-            {menu && (
-              <div
-                className="menu"
-                role="dialog"
-                aria-label="Project folder"
-                style={{ width: 320, top: 50 }}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    closeMenu();
-                  }
-                }}
-              >
-                <input
-                  className="field"
-                  type="text"
-                  autoFocus
-                  aria-label="Search recent folders"
-                  placeholder="Search recent folders"
-                  style={{ padding: "6px 10px", marginBottom: 4 }}
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    // Enter when the typewriter is typing uncalculated is to select the folder.
-                    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-                    e.preventDefault();
-                    if (matches[0]) choose(matches[0]);
-                  }}
-                />
-                {matches.map((f, i) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className="btn"
-                    title={f}
-                    style={q && i === 0 ? { background: "var(--sunk)" } : undefined}
-                    onClick={() => choose(f)}
-                  >
-                    <span className="grow" style={{ textAlign: "left", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {folderName(f)}
-                    </span>
-                    {f === cleanFolder && Icon.check(16)}
-                  </button>
-                ))}
-                {matches.length === 0 && (
-                  <p className="small muted" role="status" style={{ padding: "6px 12px", margin: 0 }}>
-                    {recent.length === 0 ? "No recent folders yet." : "No recent folder matches."}
-                  </p>
-                )}
-                <button type="button" className="btn" onClick={() => void pick()}>
-                  Open folder…
-                </button>
-              </div>
-            )}
-          </div>
-          {!cleanFolder && (
-            <p className="small muted" style={{ margin: "6px 0 0" }}>
-              Choose a project folder to open a room.
-            </p>
-          )}
-        </div>
+        <FolderPicker folder={folder} busy={busy} onSelect={setFolder} onError={setError} />
 
         <div>
           <div className="legend-row">
@@ -345,85 +189,20 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
             )}
           </div>
 
-          {loading ? (
-            <div className="providers-card">
-              <div className="prov-row">
-                <p className="small muted" role="status" style={{ margin: 0 }}>
-                  Loading providers and labels…
-                </p>
-              </div>
-            </div>
-          ) : loadError ? (
-            <div className="providers-card">
-              <div className="prov-row">
-                <p className="small err" role="alert" style={{ margin: 0 }}>
-                  {loadError}
-                </p>
-                <div>
-                  <button type="button" className="btn small" onClick={() => void load()}>
-                    Retry
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="providers-card">
-              {PROVIDERS.map((meta) => {
-                const state = providers.find((provider) => provider.provider === meta.id);
-                const cli = clis[meta.id];
-                const missing = Boolean(cli && !cli.path);
-                const enabled = !missing && !!state?.enabled;
-                const isMaster = enabled && meta.id === masterProviderId;
-
-                return (
-                  <div key={meta.id} className="prov-row" role="group" aria-label={meta.title}>
-                    <div className="prov-head">
-                      <button
-                        type="button"
-                        role="switch"
-                        className="switch"
-                        aria-checked={enabled}
-                        aria-label={`Use ${meta.title}`}
-                        disabled={missing || busy}
-                        onClick={() => toggleProvider(meta.id)}
-                      >
-                        <i />
-                      </button>
-                      <span className={`pdot ${meta.dotClass}`} aria-hidden="true" />
-                      <span className="prov-name">{meta.title}</span>
-                      <span className="small muted grow">{meta.subtitle}</span>
-                      {enabled && (
-                        <button
-                          type="button"
-                          role="radio"
-                          className="master-pill"
-                          aria-checked={isMaster}
-                          disabled={busy}
-                          onClick={() => makeMaster(meta.id)}
-                        >
-                          {Icon.star(14, isMaster)}
-                          {isMaster ? "Master" : "Make Master"}
-                        </button>
-                      )}
-                    </div>
-                    {missing && (
-                      <p className="small err" style={{ margin: 0, paddingLeft: 48 }}>
-                        {meta.missingMessage}
-                      </p>
-                    )}
-                    <LabelPicker
-                      allLabels={allLabels}
-                      selectedIds={state?.label_ids ?? []}
-                      providerName={meta.title}
-                      disabled={!enabled || busy}
-                      onToggle={(id) => toggleLabel(meta.id, id)}
-                      onLabelCreated={(label) => handleLabelCreated(meta.id, label)}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <ProviderConfigList
+            loading={loading}
+            loadError={loadError}
+            onRetry={retryLoad}
+            providers={providers}
+            clis={clis}
+            masterProviderId={masterProviderId}
+            allLabels={allLabels}
+            busy={busy}
+            onToggleProvider={toggleProvider}
+            onMakeMaster={makeMaster}
+            onToggleLabel={toggleLabel}
+            onLabelCreated={handleLabelCreated}
+          />
         </div>
 
         <div className="lobby-note">
