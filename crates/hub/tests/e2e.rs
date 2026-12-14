@@ -215,6 +215,7 @@ async fn permission_requests_flow_through_api() {
     let a = agent(&base).await;
     let tools = a.list_all_tools().await.unwrap();
     assert!(tools.iter().any(|t| t.name == "hub_permission_request"));
+    assert!(tools.iter().any(|t| t.name == "hub_run_command"));
     let (member_id, k) = member(&hub, &code, "claude_code");
     api(
         &base,

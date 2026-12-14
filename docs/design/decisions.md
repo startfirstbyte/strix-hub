@@ -47,6 +47,7 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 
 | Decision | Status |
 |---|---|
+| On Windows and macOS, standard Antigravity Auto writers can request live approval for a command run by the Hub with PowerShell or POSIX sh, respectively. The user reviews the shell, script, and project directory. One-time approval is bound to the active turn. | Windows verified with a live provider. macOS live provider verification pending. |
 | The sidebar room menu offers Rename and Delete. Renaming keeps the room code and updates the sidebar and breadcrumb. Deletion requires confirmation because it stops agents and permanently removes room history. Agents keep running if the deletion transaction fails (#153). Deleting the open room returns the user to the lobby. Project files and canvas designs stay in place. Only unchanged user uploads exclusive to the deleted room are eligible for cleanup. | Approved (#144) |
 | The Tauri app uses the `api` command for local HTTP because the Hub rejects `Origin`. The UI polls room data, while Connections receives `login-event`. See the [Hub and desktop flow](../architecture/technical-spec.md#1-overview). | Implemented |
 | Strix-launched agents run one process per turn to release resources between turns. See the [lifecycle and adapters](../architecture/technical-spec.md#6-agents-launched-by-strix-agents). | Implemented |

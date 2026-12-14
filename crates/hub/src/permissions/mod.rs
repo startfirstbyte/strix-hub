@@ -1793,7 +1793,7 @@ impl Drop for LiveApproval<'_> {
 }
 
 impl Hub {
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) async fn ask_provider_approval(
         &self,
         member_id: i64,
@@ -1841,16 +1841,22 @@ impl Hub {
         }
         let (approval, mut receiver, _pause) = {
             let conn = self.conn();
-            if !matches!(
-                self.active_permission_mode(member_id),
-                Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
-            ) {
+            let mode = self.active_permission_mode(member_id);
+            let member = member_by_id(&conn, member_id)?;
+            let command_review = mode == Some(RoomPermissionMode::Auto)
+                && tool == "AntigravityCommand"
+                && provider_of(&member.app) == "antigravity";
+            if !command_review
+                && !matches!(
+                    mode,
+                    Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
+                )
+            {
                 return Ok((
                     PromptOutcome::Deny("The approval turn has ended.".into()),
                     None,
                 ));
             }
-            let member = member_by_id(&conn, member_id)?;
             conn.execute(
                 "INSERT INTO permission_requests(id, room_id, member_id, provider, tool_name, input_json, command, dangerous, task_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
