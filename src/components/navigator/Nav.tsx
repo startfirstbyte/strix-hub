@@ -4,7 +4,7 @@ import type { View } from "../../App";
 import type { RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
-import Splitter from "../workspace/Splitter";
+import Splitter from "../shared/Splitter";
 import RoomActions, { type RoomHandlers } from "./RoomActions";
 
 function WindowControls({ preview }: { preview: boolean }) {
