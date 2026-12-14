@@ -449,7 +449,8 @@ fn close_of_tag(html: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-fn sha256_bytes(bytes: &[u8]) -> String {
+/// Hex SHA-256, the form stored in `attachments.sha256`.
+pub fn sha256_bytes(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     hex::encode(h.finalize())

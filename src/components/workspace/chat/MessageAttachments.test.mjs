@@ -40,7 +40,8 @@ const src = () => document.querySelector("img")?.getAttribute("src");
 
 test("an image reusing a deleted attachment ID is fetched again, a repeated one is not", async (t) => {
   let reads = 0;
-  t.mock.method(hub, "file", async () => ({ data_url: `data:image/png;base64,read${++reads}` }));
+  let onDisk = "aaa";
+  t.mock.method(hub, "file", async () => ({ data_url: `data:image/png;base64,read${++reads}`, sha256: onDisk }));
   const root = createRoot(document.getElementById("root"));
   t.after(() => act(async () => root.unmount()));
   const show = (items) => act(async () => root.render(createElement(MessageAttachments, { items, onOpen() {} })));
@@ -55,6 +56,7 @@ test("an image reusing a deleted attachment ID is fetched again, a repeated one 
 
   // Replaced while mounted, as when the same ID arrives with another file.
   // Only the content differs: the timestamp, size and path can all repeat within one second.
+  onDisk = "bbb";
   await show([image({ sha256: "bbb" })]);
   assert.equal(src(), "data:image/png;base64,read2");
   assert.equal(reads, 2);
@@ -70,4 +72,21 @@ test("images from an older Hub without content hashes do not share one cache ent
   await act(async () => root.render(createElement(MessageAttachments, { items, onOpen() {} })));
   const shown = Array.from(document.querySelectorAll("img"), (img) => img.getAttribute("src"));
   assert.equal(new Set(shown).size, 2);
+});
+
+test("an overwritten file is shown but never cached under the attached hash", async (t) => {
+  let reads = 0;
+  // Attachment 101 was recorded with hash "ccc" and the file on disk has changed since.
+  t.mock.method(hub, "file", async (id) => ({
+    data_url: `data:image/png;base64,file${id}read${++reads}`, sha256: id === 101 ? "changed" : "ccc",
+  }));
+  const root = createRoot(document.getElementById("root"));
+  t.after(() => act(async () => root.unmount()));
+  const show = (items) => act(async () => root.render(createElement(MessageAttachments, { items, onOpen() {} })));
+
+  await show([image({ id: 101, sha256: "ccc" })]);
+  assert.equal(src(), "data:image/png;base64,file101read1");
+
+  await show([image({ id: 102, sha256: "ccc" })]);
+  assert.equal(src(), "data:image/png;base64,file102read2");
 });
