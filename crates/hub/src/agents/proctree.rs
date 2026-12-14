@@ -364,6 +364,8 @@ async fn wait_with(
     };
     let status = status?;
     let has_job = tree.has_job();
+    // Closing the Windows job handle ends leftover children; elsewhere the tree has no `Drop`.
+    #[cfg_attr(not(windows), allow(clippy::drop_non_drop))]
     drop(tree);
     if !closed {
         if has_job {
