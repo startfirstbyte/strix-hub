@@ -700,6 +700,13 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ma
   }
 });
 
+test("chat scrolls independently and contains absolutely positioned screen-reader labels", () => {
+  const scroll = ruleBody(".scroll");
+  assert.match(scroll, /position:\s*relative;/);
+  assert.match(scroll, /min-height:\s*0;/);
+  assert.match(scroll, /overflow-y:\s*auto;/);
+});
+
 test("popups outside a scroller scroll by themselves because the window is clipped", () => {
   const css = readStylesCss();
   // Strip comments, then read every "selectors { body }" pair, including selector lists over several lines.
