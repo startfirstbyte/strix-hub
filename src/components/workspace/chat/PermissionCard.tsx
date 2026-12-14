@@ -1,0 +1,151 @@
+import { useState } from "react";
+import type { PermissionDecision, PermissionRequest } from "../../../lib/api";
+
+/**
+ * Convert the edited rule to Antigravity's `command(<name>)` form using the same logic as the
+ * Hub (`to_agy_rule`, `agy_native`): keep `command(x)` and extract the command name from `Bash(<simple command>)`.
+ * The hub still checks when approval; this is only to warn on the repaired cell joints.
+ */
+function agyRuleOf(rule: string): string | null {
+  const meta = /[*()"',]/;
+  const r = rule.trim();
+  const native = /^command\((.*)\)$/.exec(r);
+  if (native) {
+    const name = native[1].trim();
+    return name && !/\s/.test(name) && !meta.test(name) ? `command(${name})` : null;
+  }
+  const bash = /^Bash\((.*)\)$/.exec(r);
+  if (!bash) return null;
+  let inner = bash[1].trim();
+  if (inner.endsWith(":*")) inner = inner.slice(0, -2).trim();
+  // The combined commands (connect, redirect, replace commands, flash...) cannot be moved.
+  if (!inner || /[;|&<>`\n\r]|\$\(/.test(inner)) return null;
+  const first = inner.split(/\s+/)[0];
+  return meta.test(first) ? null : `command(${first})`;
+}
+
+/**
+ * License card: the merge command is divided into multiple rules, each one selecting and modifying cells;
+ * The user chooses the rules they want to grant and then clicks Allow once / Always / Deny.
+ */
+export default function PermissionCard(props: {
+  p: PermissionRequest;
+  onDecide: (id: number, decision: PermissionDecision, rule?: string, note?: string) => Promise<void>;
+}) {
+  const { p } = props;
+  const agy = p.provider === "antigravity";
+  const [rules, setRules] = useState(() => {
+    const opts = p.rules.length ? p.rules : [{ rule: p.rule, agy_rule: p.agy_rule }];
+    // Antigravity only saves the rule with the transition: when there are more rules, drop pre-selection.
+    // rules that cannot be converted. The user can still edit them, for example to `command(<name>)`.
+    return opts.map((o) => ({ ...o, orig: o.rule, on: !agy || opts.length === 1 || !!o.agy_rule }));
+  });
+  // Uncorrected rule: use the Antigravity Hub to calculate; corrected: recount by the input cell.
+  const agyOf = (r: (typeof rules)[number]) => (r.rule === r.orig ? r.agy_rule ?? null : agyRuleOf(r.rule));
+  // Multi-line commands are inseparable: no rules match it (the rules do not contain down the line).
+  const noRule = !p.rules.length && !p.rule.trim();
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  // The dangerous command with Antigravity was never entered into the configuration file: only Deny.
+  const denyOnly = p.dangerous && (agy || p.provider_approval);
+  // There are no rules, but Claude is waiting in line for the Hub to run this time.
+  const onceNoRule = noRule && p.in_turn && (!agy || p.provider_approval) && !p.dangerous;
+  const chosen = rules.filter((r) => r.on && r.rule.trim()).map((r) => r.rule.trim());
+  const many = rules.length > 1;
+
+  function patch(i: number, change: Partial<(typeof rules)[number]>) {
+    setRules((rs) => rs.map((r, j) => (j === i ? { ...r, ...change } : r)));
+  }
+
+  async function go(decision: PermissionDecision) {
+    setBusy(true);
+    try {
+      await props.onDecide(p.id, decision, decision === "deny" ? undefined : chosen.join("\n"), decision === "deny" ? note.trim() || undefined : undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="strip" style={p.dangerous ? { border: "1px solid var(--err)" } : undefined} role="group" aria-label={`Permission request from ${p.from}`}>
+      <div><b>{p.from}</b>{p.role && <> ({p.role})</>} needs permission to run:</div>
+      {p.dangerous && <div className="err small"><b>Risky command</b></div>}
+      <pre className="perm-cmd mono">{p.command}</pre>
+      {p.reason && <p className="perm-reason">{p.reason}</p>}
+      {denyOnly || noRule ? (
+        <p className="small muted" style={{ margin: 0 }}>
+          {p.provider_approval && p.dangerous
+            ? "Strix blocks approval of risky provider actions. Deny this request and ask for a safer approach."
+            : p.provider_approval
+            ? "Approval applies to this action during the current turn."
+            : onceNoRule
+            ? "This command can't be saved as a rule (multi-line or comma), but you can allow this one run."
+            : <>
+                {noRule && !denyOnly && "This command can't be matched by a rule safely (multi-line or comma). "}
+                Run it yourself in a terminal if you trust it.
+              </>}
+        </p>
+      ) : (
+        <>
+          <div className="small muted">
+            {many ? "Rules (one per command; untick any you don't want to grant)" : "Rule"}
+          </div>
+          {rules.map((r, i) => (
+            <div key={i} className="row" style={{ alignItems: "center", gap: 6 }}>
+              {many && (
+                <input
+                  type="checkbox"
+                  checked={r.on}
+                  aria-label={`Grant ${r.rule}`}
+                  onChange={(e) => patch(i, { on: e.target.checked })}
+                />
+              )}
+              <input
+                className="field mono"
+                style={{ flex: 1 }}
+                aria-label={many ? `Rule ${i + 1}` : "Rule"}
+                value={r.rule}
+                disabled={!r.on}
+                onChange={(e) => patch(i, { rule: e.target.value })}
+              />
+              {agy && r.rule.trim() && !agyOf(r) && (
+                <span className="small err" title="Antigravity can only store command(<name>) rules">Not supported by Antigravity</span>
+              )}
+            </div>
+          ))}
+          {agy && rules.some((r) => r.on && agyOf(r)) && (
+            <div className="small muted">
+              Will be saved as <span className="mono">{[...new Set(rules.filter((r) => r.on).map(agyOf).filter(Boolean))].join(", ")}</span> · applies to all Antigravity sessions on this computer
+            </div>
+          )}
+          {p.already_allowed.length > 0 && (
+            <div className="small err">
+              Already allowed in this project before this request, yet the command was still blocked:{" "}
+              <span className="mono">{p.already_allowed.join(", ")}</span>. Either it was approved while that turn was already running, or the rule is not taking effect (allowing it again won't help).
+            </div>
+          )}
+          {p.once_only && (
+            <div className="small muted">This command can't be split safely (loop or substitution), so it can only be allowed once.</div>
+          )}
+        </>
+      )}
+      <label className="sr" htmlFor={`perm-note-${p.id}`}>Reason for denying (optional)</label>
+      <input id={`perm-note-${p.id}`} className="field" placeholder="Reason for denying (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+      <div className="row" style={{ flexWrap: "wrap" }}>
+        {onceNoRule && <button className="pri" disabled={busy} onClick={() => void go("once")}>Allow once</button>}
+        {!denyOnly && !noRule && <button className="pri" disabled={busy || !chosen.length} onClick={() => void go("once")}>Allow once</button>}
+        {!denyOnly && !noRule && !p.dangerous && !p.once_only && (
+          <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always")}>Always allow in this project</button>
+        )}
+        {/* The only thing Claude did was write the rules in the file that the whole machine uses. */}
+        {!denyOnly && !noRule && !p.dangerous && !p.once_only && !agy && p.role && (
+          <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always_role")}
+            title={`Only agents with the ${p.role} role get this rule`}>
+            Always allow for {p.role}
+          </button>
+        )}
+        <button className="btn" disabled={busy} onClick={() => void go("deny")}>Deny</button>
+      </div>
+    </div>
+  );
+}
