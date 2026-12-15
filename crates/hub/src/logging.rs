@@ -4,9 +4,31 @@ use tracing_appender::{
     non_blocking::WorkerGuard,
     rolling::{RollingFileAppender, Rotation},
 };
-use tracing_subscriber::{EnvFilter, fmt, prelude::*};
+use tracing_subscriber::{
+    EnvFilter,
+    field::RecordFields,
+    fmt::{
+        self, FormatFields,
+        format::{DefaultFields, Writer},
+    },
+    prelude::*,
+};
 
 const MAX_FILES: usize = 7;
+
+// The subscriber caches formatted span fields by formatter type. Give the file
+// layer its own type so it formats the same fields with its non-ANSI writer.
+struct FileFields;
+
+impl<'writer> FormatFields<'writer> for FileFields {
+    fn format_fields<R: RecordFields>(
+        &self,
+        writer: Writer<'writer>,
+        fields: R,
+    ) -> std::fmt::Result {
+        DefaultFields::new().format_fields(writer, fields)
+    }
+}
 
 /// Keep the returned guard until shutdown so the writer drains its queue.
 #[must_use]
@@ -29,6 +51,7 @@ pub fn init_logging(data_dir: &Path, prefix: &str) -> Option<WorkerGuard> {
             // Dependency debug events can include HTTP headers and payloads.
             let layer = fmt::layer()
                 .with_ansi(false)
+                .fmt_fields(FileFields)
                 .with_writer(writer)
                 .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
                     matches!(
@@ -73,6 +96,7 @@ mod tests {
             .env("STRIX_LOG_TEST_HOME", home)
             .env("RUST_LOG", "debug")
             .env_remove("RUST_BACKTRACE")
+            .env_remove("NO_COLOR")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -86,7 +110,14 @@ mod tests {
         };
         let home = Path::new(&home);
         let _guard = init_logging(home, "hub.log");
-        tracing::debug!("debug marker");
+        let span = tracing::info_span!(
+            "agent_turn",
+            room = 1,
+            member = 2,
+            task = tracing::field::Empty
+        );
+        span.record("task", 3);
+        span.in_scope(|| tracing::debug!("debug marker"));
         tracing::debug!(target: "http_client", "private payload");
         assert!(panic::catch_unwind(|| panic!("panic marker")).is_err());
     }
@@ -95,7 +126,11 @@ mod tests {
     fn writes_debug_and_panic_details_without_dependency_payloads() {
         let home = tempfile::tempdir().unwrap();
         let stdout = run_child(home.path());
-        assert!(stdout.contains("debug marker"));
+        let stdout_event = stdout
+            .lines()
+            .find(|line| line.contains("debug marker"))
+            .unwrap();
+        assert!(stdout_event.contains('\x1b'));
         let file = fs::read_dir(home.path().join("logs"))
             .unwrap()
             .next()
@@ -114,6 +149,14 @@ mod tests {
             assert!(log.contains(marker), "missing {marker} in {log}");
         }
         assert!(!log.contains("private payload"));
+        let file_event = log
+            .lines()
+            .find(|line| line.contains("debug marker"))
+            .unwrap();
+        assert!(
+            file_event.contains("agent_turn{room=1 member=2 task=3}"),
+            "{file_event:?}"
+        );
         assert!(!log.contains('\x1b'));
     }
 
