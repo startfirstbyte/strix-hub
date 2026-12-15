@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Document the [poisoned mutex and panic policy](architecture/technical-spec.md#poisoned-mutex-and-panic-policy) and workspace `unwrap_used`/`expect_used` lints for [issue #199](https://github.com/startfirstbyte/strix/issues/199).
+
 - Document typed [HTTP API errors](architecture/technical-spec.md#5-http-api-api), typed Tauri command errors in [`src-tauri/src/`](architecture/technical-spec.md#2-repository-map), and the unified [SQLite migration runner](architecture/technical-spec.md#3-data) for [issue #156](https://github.com/startfirstbyte/strix/issues/156).
 
 - Document [CLI argument parsing and typed Hub responses](architecture/technical-spec.md#10-strix-cli) for [issue #156](https://github.com/startfirstbyte/strix/issues/156).
