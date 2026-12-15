@@ -112,11 +112,7 @@ pub(super) struct SaveTaskActivityGuard<'a> {
 
 impl Drop for SaveTaskActivityGuard<'_> {
     fn drop(&mut self) {
-        let turn = self
-            .hub
-            .active_turns
-            .lock()
-            .expect("active turns")
+        let turn = crate::lock_or_recover(&self.hub.active_turns, "active_turns")
             .get(&self.member_id)
             .cloned();
         if let Some(turn) = turn {

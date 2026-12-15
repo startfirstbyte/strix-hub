@@ -244,7 +244,7 @@ pub(super) fn add_agy_rule_at(path: &Path, rule: &str) -> Result<bool> {
     if rule.is_empty() {
         bail!("Rule is empty");
     }
-    let _lock = AGY_SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = crate::lock_or_recover(&AGY_SETTINGS_LOCK, "agy_settings");
     let mut preexisting = false;
     edit_json_file(path, |cfg| {
         let list = agy_allow_list(cfg);
@@ -263,7 +263,7 @@ pub(super) fn remove_agy_rule_at(path: &Path, rule: &str) -> Result<()> {
     if rule.is_empty() {
         return Ok(());
     }
-    let _lock = AGY_SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = crate::lock_or_recover(&AGY_SETTINGS_LOCK, "agy_settings");
     edit_json_file(path, |cfg| {
         let Some(list) = cfg
             .pointer_mut("/permissions/allow")
