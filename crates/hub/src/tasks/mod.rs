@@ -836,12 +836,7 @@ fn insert_plan(conn: &Connection, room_id: i64, prepared: &[PreparedTask]) -> Re
     let mut task_ids = Vec::with_capacity(prepared.len());
     let mut summary_parts = Vec::with_capacity(prepared.len());
     for p in prepared {
-        tx.execute(
-            "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'todo')",
-            params![plan_id, p.member_id, p.label_id, p.title, p.brief],
-        )?;
-        let tid = tx.last_insert_rowid();
+        let tid = status::insert(&tx, plan_id, p)?;
         task_ids.push(tid);
         summary_parts.push(format!("#{tid} ({})", p.ref_tag));
     }
