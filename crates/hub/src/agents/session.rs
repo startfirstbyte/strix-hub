@@ -1,0 +1,282 @@
+use super::{
+    AgentJob, LARGE_SESSION_ROLLOVER_TOKENS, Provider, SESSION_ROLLOVER_TOKENS, SessionSize,
+    initial_cli_session,
+};
+use crate::hub::{Hub, insert_event, member_by_id};
+use anyhow::{Result, bail};
+use rusqlite::params;
+use std::time::Instant;
+
+/// You're forced to open a new session when you don't know the context window.
+pub fn session_rollover_limit() -> i64 {
+    session_rollover_limit_for(None)
+}
+
+pub(super) fn session_rollover_limit_for(window: Option<i64>) -> i64 {
+    rollover_limit_from(
+        std::env::var("STRIX_SESSION_TOKENS").ok().as_deref(),
+        window,
+    )
+}
+
+pub(super) fn rollover_limit_from(env: Option<&str>, window: Option<i64>) -> i64 {
+    env.and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(match window {
+            Some(w) if w >= 1_000_000 => LARGE_SESSION_ROLLOVER_TOKENS,
+            _ => SESSION_ROLLOVER_TOKENS,
+        })
+}
+
+impl Hub {
+    /// The size of the session is measured after one turn.
+    pub fn note_session_size(&self, member_id: i64, size: SessionSize) -> Result<()> {
+        let sql = match size {
+            SessionSize::Exact(_) => "UPDATE members SET session_tokens = ?2 WHERE id = ?1",
+            SessionSize::Grew(_) => {
+                "UPDATE members SET session_tokens = session_tokens + ?2 WHERE id = ?1"
+            }
+        };
+        let (SessionSize::Exact(n) | SessionSize::Grew(n)) = size;
+        self.conn().execute(sql, params![member_id, n.max(0)])?;
+        Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn note_isolated_session_growth(
+        &self,
+        member_id: i64,
+        session: &str,
+        tokens: i64,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE members SET session_tokens = session_tokens + ?3
+             WHERE id = ?1 AND cli_session_id = ?2",
+            params![member_id, session, tokens],
+        )?;
+        Ok(())
+    }
+
+    /// First turn: the session is bigger. `limit` So the token goes off the old one, opens the new one.
+    /// new id; Antigravity: for agy to create a new conversation) and for `hub_read` to pay the full package
+    /// Context: correct the `job.session` following, pay true if the shift has changed.
+    pub fn roll_large_session(&self, job: &mut AgentJob, limit: i64) -> Result<bool> {
+        Self::roll_large_session_with_limit(&self.conn(), job, |_| limit)
+    }
+
+    pub(super) fn roll_large_session_with_limit(
+        conn: &rusqlite::Connection,
+        job: &mut AgentJob,
+        limit_for: impl FnOnce(Option<i64>) -> i64,
+    ) -> Result<bool> {
+        // The isolated adapter opens the replacement before changing the stored session.
+        if job.session.is_none() || isolated_antigravity_session(job).is_some() {
+            return Ok(false);
+        }
+        let Some(tokens) = oversized_session(conn, job.member_id, limit_for)? else {
+            return Ok(false);
+        };
+        let session = initial_cli_session(job.provider);
+        replace_large_session(conn, job, session.as_deref(), tokens)?;
+        job.session = session;
+        Ok(true)
+    }
+
+    pub(super) fn set_agent_session(&self, member_id: i64, session: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE members SET cli_session_id = ?2 WHERE id = ?1",
+            params![member_id, session],
+        )?;
+        Ok(())
+    }
+}
+
+impl Hub {
+    /// Stop the agent's running shift.
+    pub fn stop_agent(&self, member_id: i64) {
+        self.revoke_member_full_access(member_id);
+        self.clear_activity(member_id);
+        if let Some(ct) = self
+            .agent_runs
+            .lock()
+            .expect("agent runs")
+            .remove(&member_id)
+        {
+            ct.cancel();
+        }
+    }
+
+    /// For agent Strix to reopen from the beginning of the new session (Restart button on the Members screen).
+    pub fn restart_agent(&self, member_id: i64) -> Result<()> {
+        self.mark_resumed(member_id);
+        let conn = self.conn();
+        self.stop_agent(member_id);
+        restart_in(&conn, member_id)
+    }
+
+    /// When the user has just reopened the agent: the agent loop takes the time to wait, and the capture takes place.
+    /// The previous head that broke (even the ending turn) didn't overstate the new one.
+    /// Call before deleting errors in DB: the final turn holds this key when recording errors.
+    pub(crate) fn mark_resumed(&self, member_id: i64) {
+        self.resumed_at
+            .lock()
+            .expect("resumed at")
+            .insert(member_id, Instant::now());
+        self.wake_now.lock().expect("wake now").insert(member_id);
+    }
+
+    /// Reopen the old version (#19): stop the running turn (if any), delete the wakeup and time errors
+    /// I'll try again, keep the session id: the next turn is running `--resume` (Claude) or
+    /// `--conversation` (Antigravity) so the agent remembers what he's doing.
+    /// Only the agent that the Strix has unlocked can reopen.
+    pub fn resume_agent(&self, member_id: i64) -> Result<()> {
+        let (m, launched) = {
+            let conn = self.conn();
+            let m = member_by_id(&conn, member_id)?;
+            let launched: bool = conn.query_row(
+                "SELECT launched_by_hub FROM members WHERE id = ?1",
+                [member_id],
+                |r| r.get(0),
+            )?;
+            (m, launched)
+        };
+        if m.status == "removed" {
+            bail!("{} has left the room", m.label);
+        }
+        if !launched {
+            bail!(
+                "{} was not launched by Strix and cannot be restarted",
+                m.label
+            );
+        }
+        self.stop_agent(member_id);
+        self.mark_resumed(member_id);
+        let conn = self.conn();
+        let n = conn.execute(
+            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
+             WHERE id = ?1 AND status != 'removed'",
+            [member_id],
+        )?;
+        if n == 0 {
+            bail!("{} has left the room", m.label);
+        }
+        let session: Option<String> = conn.query_row(
+            "SELECT cli_session_id FROM members WHERE id = ?1",
+            [member_id],
+            |r| r.get(0),
+        )?;
+        let text = if session.is_some() {
+            format!("{} restarted and resumed the previous session.", m.label)
+        } else {
+            format!(
+                "{} restarted with a new session because there was no previous session.",
+                m.label
+            )
+        };
+        let msg = insert_event(&conn, m.room_id, &text)?;
+        // Wake up the agent with this line, let it run
+        // a turn and keep going even when there's no messages waiting.
+        conn.execute(
+            "INSERT OR IGNORE INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
+            params![member_id, msg],
+        )?;
+        Ok(())
+    }
+}
+
+/// Restart's DB recording: new session, debug and waiting schedule.
+/// (or no turn at all).
+fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
+    let m = member_by_id(conn, member_id)?;
+    let app: String =
+        conn.query_row("SELECT app FROM members WHERE id = ?1", [member_id], |r| {
+            r.get(0)
+        })?;
+    let session = Provider::restart_session(&app);
+    let n = conn.execute(
+        "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
+         WHERE id = ?1 AND launched_by_hub = 1",
+        [member_id],
+    )?;
+    if n > 0 {
+        start_fresh_session(conn, member_id, session.as_deref())?;
+    }
+    insert_event(
+        conn,
+        m.room_id,
+        &format!("{} restarted with a new session.", m.label),
+    )?;
+    Ok(())
+}
+
+/// Set new session for the agent: new session id (or empty), recount the session size, and turn
+/// `hub_read` will pay full background packages (rooms, roles) with the latest messages, due to the new session
+/// I can't remember.
+pub(super) fn start_fresh_session(
+    conn: &rusqlite::Connection,
+    member_id: i64,
+    session: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE members SET cli_session_id = ?2, session_tokens = 0, summary_seen_version = -1,
+                read_upto_msg_id = NULL, session_context_window = NULL
+         WHERE id = ?1",
+        params![member_id, session],
+    )?;
+    Ok(())
+}
+
+pub(super) fn isolated_antigravity_session(job: &AgentJob) -> Option<&str> {
+    job.session.as_deref()?.strip_prefix("isolated:")
+}
+
+pub(super) fn oversized_session(
+    conn: &rusqlite::Connection,
+    member_id: i64,
+    limit_for: impl FnOnce(Option<i64>) -> i64,
+) -> Result<Option<i64>> {
+    let (tokens, window) = conn.query_row(
+        "SELECT session_tokens, session_context_window FROM members WHERE id = ?1",
+        [member_id],
+        |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)),
+    )?;
+    Ok((tokens >= limit_for(window)).then_some(tokens))
+}
+
+pub(super) fn check_current_session(conn: &rusqlite::Connection, job: &AgentJob) -> Result<()> {
+    let current = conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM members WHERE id = ?1 AND status != 'removed' AND cli_session_id IS ?2
+         )",
+        params![job.member_id, job.session],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !current {
+        bail!("The agent session changed before replacement");
+    }
+    Ok(())
+}
+
+pub(super) fn replace_large_session(
+    conn: &rusqlite::Connection,
+    job: &AgentJob,
+    session: Option<&str>,
+    tokens: i64,
+) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    check_current_session(&tx, job)?;
+    start_fresh_session(&tx, job.member_id, session)?;
+    let member = member_by_id(&tx, job.member_id)?;
+    insert_event(
+        &tx,
+        member.room_id,
+        &format!(
+            "{} started a new session because the previous one grew to about {}k tokens. Strix restored context from the room.",
+            job.label,
+            tokens / 1000
+        ),
+    )?;
+    tx.commit()?;
+    Ok(())
+}

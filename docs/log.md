@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Rewrite the [Rust implementation rules](playbooks/code/rust-clean-code.md#implementation-rules) as a scannable checklist with detail bullets. Add rules for splitting by responsibility, one dispatch point per closed set, one writer for stored state, reusing helpers and reviewable refactor commits. Add branch and issue-reference checks to the [Git profile](playbooks/workflows/git-and-github-profile.md#quick-verification-checklist) and [issue](playbooks/workflows/github-issues-and-pull-requests.md#create-an-issue) playbooks.
+
 - Map the [permission modules](architecture/technical-spec.md#permission-modules) and update the [approval decision trace](domain/permissions.md#trace-an-allow-decision) for [issue #155](https://github.com/startfirstbyte/strix/issues/155).
 
 - Document the [task status state machine](domain/work-planning.md#task-status-changes) and its debug log for [issue #175](https://github.com/startfirstbyte/strix/issues/175). Add rules for [single-writer state](playbooks/code/rust-clean-code.md#implementation-rules) and [observable behavior](playbooks/code/rust-clean-code.md#implementation-rules) to the Rust playbook.
@@ -11,6 +13,8 @@
 - Document [diagnostic context](architecture/technical-spec.md#local-logs) and [failure reporting](design/decisions.md#host-resources) for issue #201.
 
 - Document [local logs](architecture/technical-spec.md#local-logs) and [retention](design/decisions.md#host-resources) for [issue #201](https://github.com/startfirstbyte/strix/issues/201).
+
+- Map the [agent modules](architecture/technical-spec.md#agent-modules) and update the [turn execution trace](domain/agent-execution.md#turn-results-and-source-paths) for [issue #155](https://github.com/startfirstbyte/strix/issues/155).
 
 ## 2026-12-13
 

@@ -1,4 +1,6 @@
-//! Adapters for the CLIs used by the shared agent runner.
+//! Provider dispatch for discovery, sign-in, session setup, prompting and turn execution.
+//! The shared runner calls this module to select an adapter. Each adapter owns
+//! its command syntax, output format and provider-specific session data.
 
 pub(super) mod antigravity;
 #[cfg(any(windows, test))]
@@ -6,3 +8,413 @@ pub(super) mod antigravity_review;
 pub(super) mod claude;
 pub(super) mod codex;
 pub(super) mod review_rpc;
+
+use super::session::isolated_antigravity_session;
+use super::{AgentEngine, AgentJob, AuthStatus, Provider, SessionSize, claude_auth, uuid_v4};
+use super::{TempMcpConfig, agy_config, cli, diagnostics::TurnReport, login};
+use crate::hub::Hub;
+use crate::permissions::RoomPermissionMode;
+use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+impl Provider {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude_code" => Ok(Self::Claude),
+            "antigravity" | "agy" | "gemini" | "gemini_cli" => Ok(Self::Antigravity),
+            "codex" => Ok(Self::Codex),
+            _ => bail!("Provider must be claude, antigravity, or codex"),
+        }
+    }
+
+    pub fn app(self) -> &'static str {
+        match self {
+            Self::Claude => "claude_code",
+            Self::Antigravity => "antigravity",
+            Self::Codex => "codex",
+        }
+    }
+
+    /// When the cache runs out, it reads the login status.
+    /// Now, there's a window, and Antigravity doesn't, because running `agy` can make it open the background update process.
+    /// and flipped the window on Windows.
+    pub fn reads_auth_on_cache_hit(self) -> bool {
+        match self {
+            Self::Claude | Self::Codex => true,
+            Self::Antigravity => false,
+        }
+    }
+
+    /// Valid level of effort of the supplier.
+    pub fn efforts(self) -> &'static [&'static str] {
+        match self {
+            Self::Codex => &["low", "medium", "high", "xhigh"],
+            Self::Claude | Self::Antigravity => &["low", "medium", "high", "xhigh", "max"],
+        }
+    }
+}
+
+/// The model suggests a pop-up add agent, whose alias always refers to the latest version of the line.
+pub fn default_models(p: Provider) -> Vec<&'static str> {
+    match p {
+        Provider::Claude => vec!["sonnet", "opus", "haiku", "fable"],
+        Provider::Antigravity | Provider::Codex => vec!["default"],
+    }
+}
+
+/// Read the login status of `p` by CLI at `prog` This is the place. `match`
+/// Antigravity returns `None`: its state is only decreasing gradually.
+/// `agy models` when the probe (see `parse_agy_models_auth`), running `agy` again will flip the window.
+pub async fn auth_status(p: Provider, prog: &Path) -> Option<AuthStatus> {
+    match p {
+        Provider::Claude => claude_auth(Some(prog.to_path_buf())).await,
+        Provider::Codex => codex::auth(prog).await,
+        Provider::Antigravity => None,
+    }
+}
+
+pub fn find_cli(p: Provider) -> Option<PathBuf> {
+    match p {
+        Provider::Claude => claude::find_cli(),
+        Provider::Antigravity => antigravity::find_cli(),
+        Provider::Codex => codex::find_cli(),
+    }
+}
+
+/// The CLI session id initiates an open Strix member.
+pub(crate) fn initial_cli_session(provider: Provider) -> Option<String> {
+    match provider {
+        Provider::Claude => Some(uuid_v4()),
+        Provider::Antigravity | Provider::Codex => None,
+    }
+}
+
+impl Hub {
+    /// Re-read the rule of thumb for the turn.
+    /// Wait for the runway (`MAX_PARALLEL`), and the user navigation rule at that time must be present.
+    pub fn load_turn_rules(&self, job: &mut AgentJob) {
+        // Codex exec has no adapter for Strix's per-command approval rules yet.
+        if job.provider == Provider::Codex {
+            return;
+        }
+        match self.turn_rules(job.member_id) {
+            Ok(mut rules) => {
+                if job.provider == Provider::Claude {
+                    rules.retain(|rule| {
+                        rule.provider != Provider::Claude.app()
+                            || claude::uses_saved_rule(job, &rule.rule)
+                    });
+                }
+                job.claude_rules = rules
+                    .iter()
+                    .filter(|r| r.provider == Provider::Claude.app())
+                    .map(|r| r.rule.clone())
+                    .collect();
+                job.turn_rules = rules;
+            }
+            Err(e) => {
+                tracing::warn!(target: super::LOG_TARGET, "{}: could not read permission rules: {e}", job.label)
+            }
+        }
+    }
+}
+
+/// The alert line for the agent is not the writer.
+/// file editing tool, so the writing part in `.strix/` is not promised.
+pub(super) fn writer_hint(job: &AgentJob) -> &'static str {
+    if job.can_write {
+        ""
+    } else if job.permission_mode.is_some() && job.provider != Provider::Claude {
+        "Your project access is read-only. Send proposed changes to the Master or the designated writer.\n"
+    } else if job.provider == Provider::Codex {
+        "You are in a read-only sandbox. Leave all files untouched, including .strix/. Send proposed changes to the Master or the designated writer.\n"
+    } else if job.flow == "labels" {
+        "You may write project files during a turn for a Code task assigned to you, or if you hold the Code label. Otherwise, notify the Master when project files need changes. You may write only inside .strix/ for canvas files and attachments, including when using shell commands.\n"
+    } else if job.provider == Provider::Claude && job.mode == "auto" {
+        "You are not the designated writer. Leave all files untouched, including .strix/ and when using shell commands. Mention the writer's role and describe the changes needed.\n"
+    } else {
+        "You are not the designated writer. Mention the writer's role and describe the project changes needed. You may write only inside .strix/ for canvas files and attachments, including when using shell commands.\n"
+    }
+}
+
+/// Tell the plan to keep track of the turn.
+pub(super) fn plan_hint(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Claude | Provider::Codex => {
+            "For multi-step work, call hub_plan(member_key, steps) at the start and after completing each step."
+        }
+        Provider::Antigravity => {
+            "For multi-step work, update the plan (update_steps or hub_plan) at the start and after completing each step."
+        }
+    }
+}
+
+fn uses_codex_review(job: &AgentJob) -> bool {
+    job.provider == Provider::Codex
+        && matches!(
+            job.permission_mode,
+            Some(
+                RoomPermissionMode::Manual
+                    | RoomPermissionMode::AcceptEdits
+                    | RoomPermissionMode::Auto,
+            )
+        )
+}
+
+pub(super) fn permission_hint(job: &AgentJob) -> &'static str {
+    if job.permission_mode == Some(RoomPermissionMode::FullAccess) {
+        return "The user confirmed Full access for this room. Follow any restrictions enforced by the provider or machine. If blocked, report the restriction.";
+    }
+    match job.provider {
+        Provider::Codex
+            if job.can_write && job.permission_mode == Some(RoomPermissionMode::Auto) =>
+        {
+            "Request permission through Codex's native approval flow. Codex reviews it itself, so no Strix card appears. If denied or unavailable, stop that operation and explain the limitation."
+        }
+        Provider::Codex if job.can_write && uses_codex_review(job) => {
+            "For project edits or commands that require permission, use Codex's native approval flow. Strix will show the user a card. Wait for the decision. If denied or unavailable, stop that operation and explain the limitation."
+        }
+        Provider::Codex => {
+            "You are in the Codex sandbox. If it blocks an operation, stop and explain the limit to the user. Strix permission cards cannot override the Codex sandbox."
+        }
+        Provider::Claude if job.permission_mode == Some(RoomPermissionMode::Auto) => {
+            "Use a tool to request a one-time Strix approval for that action. Wait for the decision before continuing. If it is declined or approval is unavailable, stop the operation and explain the limit."
+        }
+        Provider::Claude => {
+            "Strix asks the user during the turn when a command requires permission. Wait for the decision before continuing. If a denial instructs you to stop, follow it. If permission is denied without a Strix message, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
+        }
+        Provider::Antigravity if job.permission_mode == Some(RoomPermissionMode::Auto) => {
+            if job.can_write
+                && cfg!(any(windows, target_os = "macos"))
+                && isolated_antigravity_session(job).is_none()
+            {
+                "You are in Antigravity's native Auto mode: run project commands with run_command. If an action is denied, use hub_run_command(member_key, command) with PowerShell on Windows or POSIX sh on macOS. Strix runs the exact script in the project directory after a one-time approval. Keep credentials out of the script and follow provider and machine policy. Stop after denial or expiry. If the outcome is uncertain, verify the effect before any retry and report BLOCKED if it remains uncertain. For GitHub issue creation, check open and closed issues for a duplicate and verify the resulting URL before reporting success."
+            } else {
+                "You are in Antigravity Auto. If an action is denied, stop it and report the platform or access limit."
+            }
+        }
+        Provider::Antigravity => {
+            "If a command is denied permission, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
+        }
+    }
+}
+
+/// Order a shift of agents.
+/// `mcp_config`: the path of the turn's own MCP configuration (Claude only used; file not required).
+pub(super) fn build_command(
+    job: &AgentJob,
+    eng: &AgentEngine,
+    mcp_config: &Path,
+) -> Result<tokio::process::Command> {
+    match job.provider {
+        Provider::Claude => claude::build_command(job, eng, mcp_config),
+        Provider::Antigravity => antigravity::build_command(job, eng),
+        Provider::Codex => codex::build_command(job, eng),
+    }
+}
+
+/// The size of the session after a turn, measured by the module of each supplier.
+pub(super) fn session_size(hub: &Hub, job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
+    match job.provider {
+        Provider::Claude => claude::session_size(job, stdout),
+        Provider::Antigravity => antigravity::session_size(),
+        Provider::Codex => codex::session_size(hub, job, stdout),
+    }
+}
+
+/// Results one turn: error (if any) and new Antigravity session id (if any).
+pub(super) fn parse_output(
+    provider: Provider,
+    ok: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> (Option<String>, Option<String>) {
+    match provider {
+        Provider::Claude => claude::parse_output(ok, stdout, stderr),
+        Provider::Antigravity => antigravity::parse_output(ok, stdout, stderr),
+        Provider::Codex => codex::parse_output(ok, stdout, stderr),
+    }
+}
+
+/// The final answer to a successful turn: `result` in the results of Claude Code,
+/// `response` in the result of the agy.
+pub(super) fn final_reply(provider: Provider, stdout: &[u8]) -> Option<String> {
+    match provider {
+        Provider::Claude => claude::final_reply(stdout),
+        Provider::Antigravity => antigravity::final_reply(stdout),
+        Provider::Codex => codex::final_reply(stdout),
+    }
+}
+
+// Claude probes auth concurrently with version discovery. Antigravity infers auth
+// from its model list, while Codex consults its cache before querying auth.
+pub(super) async fn probe(
+    provider: Provider,
+    prog: &Path,
+    models: &mut Vec<String>,
+) -> (Option<String>, Option<AuthStatus>) {
+    match provider {
+        Provider::Claude => {
+            let path = prog.to_path_buf();
+            let auth = tokio::spawn(async move { auth_status(provider, &path).await });
+            let version = cli::version(prog).await;
+            (version, auth.await.ok().flatten())
+        }
+        Provider::Antigravity => {
+            let version = cli::version(prog).await;
+            let auth = if version.is_some() {
+                cli::agy_models(prog, models).await
+            } else {
+                None
+            };
+            (version, auth)
+        }
+        Provider::Codex => {
+            let version = cli::version(prog).await;
+            models.extend(codex::cached_models().await);
+            (version, auth_status(provider, prog).await)
+        }
+    }
+}
+
+impl Provider {
+    // Preserve the historical fallback for unrecognized stored member apps.
+    pub(super) fn from_stored_app(app: &str) -> Self {
+        match app {
+            "antigravity" | "gemini_cli" => Self::Antigravity,
+            "codex" => Self::Codex,
+            _ => Self::Claude,
+        }
+    }
+
+    // Restart historically assigns a UUID only for the exact stored Claude app.
+    // Unknown apps must not inherit the job loader's Claude fallback here.
+    pub(super) fn restart_session(app: &str) -> Option<String> {
+        (app == Self::Claude.app()).then(uuid_v4)
+    }
+
+    pub(super) fn login_spec(self) -> &'static login::LoginSpec {
+        match self {
+            Self::Claude => &login::CLAUDE_SPEC,
+            Self::Antigravity => &login::ANTIGRAVITY_SPEC,
+            Self::Codex => &login::CODEX_SPEC,
+        }
+    }
+
+    pub(super) fn context_window(self, stdout: &[u8]) -> Option<i64> {
+        match self {
+            Self::Claude => claude::context_window(stdout),
+            Self::Antigravity | Self::Codex => None,
+        }
+    }
+
+    pub(super) fn denials(self, stdout: &[u8]) -> Vec<crate::permissions::Denial> {
+        match self {
+            Self::Claude => claude::parse_denials(stdout),
+            Self::Antigravity | Self::Codex => Vec::new(),
+        }
+    }
+}
+
+pub(super) fn member_mcp(
+    job: &AgentJob,
+    eng: &AgentEngine,
+    path: PathBuf,
+) -> Result<Option<TempMcpConfig>> {
+    match job.provider {
+        Provider::Claude => TempMcpConfig::create(&eng.claude_mcp, path, job).map(Some),
+        Provider::Antigravity | Provider::Codex => Ok(None),
+    }
+}
+
+pub(super) fn write_turn_rules(hub: &Hub, job: &AgentJob) -> Vec<agy_config::WrittenRule> {
+    match job.provider {
+        Provider::Antigravity => agy_config::write_agy_rules(hub, job),
+        Provider::Claude | Provider::Codex => Vec::new(),
+    }
+}
+
+// Resolve the adapter before spawning a process or creating a member MCP file.
+pub(super) async fn prepare_turn(
+    job: &AgentJob,
+    eng: &AgentEngine,
+    cancel: &CancellationToken,
+    report: &mut TurnReport,
+) -> Result<Option<ReviewAdapter>> {
+    match job.provider {
+        Provider::Claude => {
+            if job.permission_mode == Some(RoomPermissionMode::Auto) {
+                let verify = async {
+                    claude::verify_auto_profile(
+                        eng.claude
+                            .as_deref()
+                            .context("Could not find Claude Code")?,
+                        &job.folder,
+                    )
+                    .await
+                };
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        report.cancelled();
+                        bail!("Cancelled");
+                    },
+                    verified = tokio::time::timeout(Duration::from_secs(10), verify) => {
+                        verified.context("Timed out checking the provider's permission policy")??;
+                    }
+                }
+            }
+            Ok(None)
+        }
+        Provider::Antigravity => {
+            let isolated = isolated_antigravity_session(job).is_some();
+            if job.permission_mode == Some(RoomPermissionMode::FullAccess) && isolated {
+                bail!("Restart the isolated Antigravity session before enabling Full access");
+            }
+            if job
+                .permission_mode
+                .is_some_and(|mode| mode.uses_isolation(job.provider, isolated))
+            {
+                #[cfg(not(windows))]
+                bail!("Antigravity isolation requires Windows.");
+                #[cfg(windows)]
+                return Ok(Some(ReviewAdapter::Antigravity));
+            }
+            Ok(None)
+        }
+        Provider::Codex => Ok(uses_codex_review(job).then_some(ReviewAdapter::Codex)),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReviewAdapter {
+    Codex,
+    #[cfg(windows)]
+    Antigravity,
+}
+
+impl ReviewAdapter {
+    fn command(self, job: &AgentJob, engine: &AgentEngine) -> Result<tokio::process::Command> {
+        match self {
+            Self::Codex => codex::review_command(job, engine),
+            #[cfg(windows)]
+            Self::Antigravity => antigravity_review::review_command(engine),
+        }
+    }
+
+    async fn run(
+        self,
+        hub: &Hub,
+        job: &AgentJob,
+        rpc: &mut review_rpc::Rpc,
+        #[cfg(windows)] cancel: CancellationToken,
+    ) -> Result<Option<String>> {
+        match self {
+            Self::Codex => codex::review_turn(hub, job, rpc).await,
+            #[cfg(windows)]
+            Self::Antigravity => antigravity_review::review_turn(hub, job, rpc, cancel).await,
+        }
+    }
+}
