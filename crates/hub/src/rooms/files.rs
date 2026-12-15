@@ -605,6 +605,31 @@ impl Drop for PendingAttachment {
     }
 }
 
+/// Internal attachment storage failure (for example creating `.strix/files/` or writing/reading stored bytes).
+///
+/// Preserves the underlying error message verbatim while letting transport layers classify
+/// storage failures as HTTP 500 without treating every `std::io::Error` as internal.
+#[derive(Debug)]
+pub(crate) struct StorageError(anyhow::Error);
+
+impl StorageError {
+    fn new(error: impl Into<anyhow::Error>) -> Self {
+        Self(error.into())
+    }
+}
+
+impl std::fmt::Display for StorageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for StorageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
 /// Agent copies may reuse matching content. User uploads always get a new file.
 fn save_into_project(
     project: &Path,
@@ -613,10 +638,10 @@ fn save_into_project(
     write_file: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> Result<PendingAttachment> {
     let dir = project.join(FILES_DIR);
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(&dir).map_err(StorageError::new)?;
     let ignore = project.join(".strix").join(".gitignore");
     if !ignore.exists() {
-        std::fs::write(&ignore, "files/\n")?;
+        std::fs::write(&ignore, "files/\n").map_err(StorageError::new)?;
     }
     let name = Some(raw_name.to_string())
         .filter(|n| safe_segment(n))
@@ -640,20 +665,23 @@ fn save_into_project(
                 };
                 let result = write_file(&mut file);
                 drop(file);
-                result?;
+                result.map_err(StorageError::new)?;
                 return Ok(pending);
             }
             Err(_) if candidate.exists() => {
                 if let Some(sha) = reuse_sha
-                    && sha256_file(&candidate)? == sha
+                    && sha256_file(&candidate).map_err(StorageError::new)? == sha
                 {
                     return Ok(PendingAttachment::existing(candidate));
                 }
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(StorageError::new(e).into()),
         }
     }
-    bail!("Could not find an unused filename in {FILES_DIR}");
+    Err(StorageError::new(anyhow::anyhow!(
+        "Could not find an unused filename in {FILES_DIR}"
+    ))
+    .into())
 }
 
 /// Connect the extra-project file to `.strix/files/`, avoiding overwriting other content files.
@@ -1019,10 +1047,10 @@ impl Hub {
         if !full.starts_with(&project) {
             bail!("Attachment is outside the project folder");
         }
-        if std::fs::metadata(&full)?.len() > MAX_ATTACHMENT_BYTES {
+        if std::fs::metadata(&full).map_err(StorageError::new)?.len() > MAX_ATTACHMENT_BYTES {
             bail!("File exceeds {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
         }
-        Ok((name, mime, std::fs::read(full)?))
+        Ok((name, mime, std::fs::read(full).map_err(StorageError::new)?))
     }
 
     /// Page and artboard in the `.strix/canvas/` of the room.

@@ -1,7 +1,7 @@
 use super::MAX_INPUT_JSON_BYTES;
 use super::policy::{edit_path, is_edit_tool};
 use anyhow::{Result, bail};
-use rusqlite::{Connection, params};
+use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
 
 /// Shell tools use `Name(<command>)` rules and the same safety checks.
@@ -289,8 +289,7 @@ pub(super) fn wildcard_covers_risky(rule: &str) -> bool {
 /// from the previous (`git push:*`...), report to the remaining open rooms of the project (or the latest room if
 /// The anti-gravity rule remains:
 /// They're in the configuration file that the machine uses.
-pub(crate) fn revoke_risky_prefix_rules(conn: &Connection) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
+pub(crate) fn revoke_risky_prefix_rules(tx: &Transaction<'_>) -> Result<()> {
     let rules: Vec<(i64, i64, String)> = tx
         .prepare(
             "SELECT id, project_id, rule FROM permission_rules
@@ -324,7 +323,6 @@ pub(crate) fn revoke_risky_prefix_rules(conn: &Connection) -> Result<()> {
             params![project, body],
         )?;
     }
-    tx.commit()?;
     Ok(())
 }
 

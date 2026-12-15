@@ -75,7 +75,7 @@ pub(super) fn canvas_response(path: &str) -> Response<Vec<u8>> {
                 .expect("response")
         }
         Ok((_, _, bytes)) => error(StatusCode::NOT_FOUND, &String::from_utf8_lossy(&bytes)),
-        Err(e) => error(StatusCode::BAD_GATEWAY, &e),
+        Err(e) => error(StatusCode::BAD_GATEWAY, &e.to_string()),
     }
 }
 

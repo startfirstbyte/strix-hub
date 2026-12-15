@@ -478,8 +478,8 @@ fn remove_inner(conn: &Connection, m: &Member) -> Result<Option<String>> {
 /// Migration v17: for all former window members (`launched_by_hub = 0`) to leave the room, like
 /// `Hub::remove_member` but join the room so the new master never falls into a
 /// The other window member.
-pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
-    let rooms: Vec<i64> = conn
+pub(crate) fn remove_window_members(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let rooms: Vec<i64> = tx
         .prepare(
             "SELECT DISTINCT room_id FROM members
              WHERE launched_by_hub = 0 AND status != 'removed' ORDER BY room_id",
@@ -487,7 +487,6 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     for room_id in rooms {
-        let tx = conn.unchecked_transaction()?;
         let ids: Vec<i64> = tx
             .prepare(
                 "SELECT id FROM members
@@ -497,7 +496,7 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
             .collect::<Result<_, _>>()?;
         let members: Vec<Member> = ids
             .iter()
-            .map(|&id| member_by_id(&tx, id))
+            .map(|&id| member_by_id(tx, id))
             .collect::<Result<_>>()?;
         // Mark removed and drop the previous group's undelivered message, then select the new Master.
         for m in &members {
@@ -516,7 +515,7 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         for m in &members {
-            insert_event(&tx, room_id, &format!("{} has left the room.", m.label))?;
+            insert_event(tx, room_id, &format!("{} has left the room.", m.label))?;
         }
         if writer.is_some_and(|w| ids.contains(&w)) {
             tx.execute(
@@ -524,7 +523,7 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
                 [room_id],
             )?;
             insert_event(
-                &tx,
+                tx,
                 room_id,
                 "The designated writer left the room. No writer is currently assigned.",
             )?;
@@ -550,7 +549,7 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
                         [room_id],
                     )?;
                     insert_event(
-                        &tx,
+                        tx,
                         room_id,
                         &format!("{label} automatically became Master."),
                     )?;
@@ -558,10 +557,9 @@ pub(crate) fn remove_window_members(conn: &Connection) -> Result<()> {
             }
             for m in &members {
                 // Watchlist omitted: agent_loop reads the inbox from DB himself.
-                crate::tasks::on_member_removed(&tx, room_id, m.id)?;
+                crate::tasks::on_member_removed(tx, room_id, m.id)?;
             }
         }
-        tx.commit()?;
     }
     Ok(())
 }

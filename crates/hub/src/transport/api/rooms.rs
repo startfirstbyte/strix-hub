@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::ApiResult;
+use super::{ApiError, ApiResult};
 use crate::{agents::Provider, hub::Hub, permissions::RoomPermissionMode};
 
 #[derive(Deserialize)]
@@ -35,7 +35,7 @@ pub(super) async fn create_room(
             .and_then(|f| f.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("A label-based room needs a project folder"))?;
+            .ok_or_else(|| ApiError::bad_request("A label-based room needs a project folder"))?;
         let providers: Vec<crate::hub::NewRoomProvider> =
             serde_json::from_value(providers_val.clone())?;
         return Ok(Json(json!(h.create_labels_room(folder, &providers)?)));
@@ -130,22 +130,21 @@ pub(super) async fn set_permission_mode(
         }
         RoomPermissionMode::FullAccess => {
             if !request.confirm_full_access {
-                return Err(anyhow::anyhow!("Confirm Full access for this room").into());
+                return Err(ApiError::bad_request("Confirm Full access for this room"));
             }
             if !headers
                 .get("x-strix-owner")
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|key| h.is_owner_key(key))
             {
-                return Err(anyhow::anyhow!(
-                    "Full access can only be enabled from the Strix desktop app running this Hub"
-                )
-                .into());
+                return Err(ApiError::bad_request(
+                    "Full access can only be enabled from the Strix desktop app running this Hub",
+                ));
             }
             h.grant_full_access(&code)?;
         }
         RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits => {
-            return Err(anyhow::anyhow!("Choose Auto or Full access").into());
+            return Err(ApiError::bad_request("Choose Auto or Full access"));
         }
     }
     Ok(Json(json!({"permission_mode": request.permission_mode})))

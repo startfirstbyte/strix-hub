@@ -1949,3 +1949,195 @@ async fn canvas_files_and_env_routes() {
     .await
     .unwrap();
 }
+
+fn keep_error_callsites_enabled() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(std::io::sink)
+                .finish(),
+        );
+    });
+}
+
+async fn response_parts(response: axum::response::Response) -> (u16, serde_json::Value) {
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap();
+    (status, body)
+}
+
+#[tokio::test]
+async fn api_error_maps_bad_request_not_found_and_internal_without_logging_private_text() {
+    use axum::response::IntoResponse;
+
+    keep_error_callsites_enabled();
+
+    let (status, body) =
+        response_parts(ApiError::bad_request("invalid field").into_response()).await;
+    assert_eq!((status, body), (400, json!({ "error": "invalid field" })));
+
+    let (status, body) = response_parts(ApiError::not_found("missing item").into_response()).await;
+    assert_eq!((status, body), (404, json!({ "error": "missing item" })));
+
+    let wrapped_room = anyhow::Error::new(RoomNotFound("ab12".into())).context("lookup failed");
+    let (status, body) = response_parts(ApiError::from(wrapped_room).into_response()).await;
+    assert_eq!(status, 404);
+    assert!(body["error"].as_str().unwrap().contains("lookup failed"));
+
+    let query_miss = ApiError::from(anyhow::Error::new(rusqlite::Error::QueryReturnedNoRows));
+    let (status, _) = response_parts(query_miss.into_response()).await;
+    assert_eq!(status, 400);
+
+    let capture = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::ERROR)
+        .with_writer(capture.reopen().unwrap())
+        .finish();
+    let internal_response = tracing::subscriber::with_default(subscriber, || {
+        ApiError::internal("database", "secret_token_should_not_be_logged").into_response()
+    });
+    let (status, body) = response_parts(internal_response).await;
+    assert_eq!(
+        (status, body),
+        (500, json!({ "error": "secret_token_should_not_be_logged" }))
+    );
+    let log = std::fs::read_to_string(capture.path()).unwrap();
+    assert!(
+        log.contains("HTTP API request failed with internal error")
+            && log.contains("error_kind=\"database\""),
+        "expected internal error log, got: {log:?}"
+    );
+    assert!(
+        !log.contains("secret_token_should_not_be_logged"),
+        "internal error log must not leak message text: {log:?}"
+    );
+
+    let join_err = tokio::spawn(async { panic!("boom") }).await.unwrap_err();
+    let (status, body) = response_parts(ApiError::from(join_err).into_response()).await;
+    assert_eq!(status, 500);
+    assert!(body["error"].as_str().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn internal_database_failure_returns_500_json_error_over_http() {
+    let hub = Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    hub.conn()
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE rooms;")
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+
+    tokio::task::spawn_blocking(move || {
+        let client: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut resp = client.get(&format!("http://{addr}/rooms")).call().unwrap();
+        assert_eq!(resp.status().as_u16(), 500);
+        let body: serde_json::Value = resp.body_mut().read_json().unwrap();
+        assert!(body["error"].as_str().unwrap().contains("rooms"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upload_storage_io_failure_returns_500_with_redacted_log_and_bad_input_stays_400() {
+    use axum::response::IntoResponse;
+
+    keep_error_callsites_enabled();
+
+    let proj = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(proj.path().join(".strix")).unwrap();
+    // Place a regular file where `.strix/files` must be created to trigger an internal storage I/O error.
+    std::fs::write(proj.path().join(".strix/files"), b"not a directory").unwrap();
+
+    let hub = Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    let code = hub
+        .create_room("Upload", "", Some(proj.path().to_str().unwrap()), "review")
+        .unwrap()
+        .code;
+
+    // Direct conversion check: verifies status 500, verbatim error text, and static-kind log without private text.
+    let err = hub
+        .upload_user_file(&code, "secret_report.txt", Some("text/plain"), b"hello")
+        .unwrap_err();
+    let expected_msg = err.to_string();
+    let capture = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::ERROR)
+        .with_writer(capture.reopen().unwrap())
+        .finish();
+    let direct_response =
+        tracing::subscriber::with_default(subscriber, || ApiError::from(err).into_response());
+    let (status, body) = response_parts(direct_response).await;
+    assert_eq!((status, body), (500, json!({ "error": expected_msg })));
+    let log = std::fs::read_to_string(capture.path()).unwrap();
+    assert!(
+        log.contains("HTTP API request failed with internal error")
+            && log.contains("error_kind=\"storage\""),
+        "expected storage internal error log, got: {log:?}"
+    );
+    assert!(
+        !log.contains(&expected_msg) && !log.contains("secret_report.txt"),
+        "storage internal error log must not leak error message or filename: {log:?}"
+    );
+
+    // End-to-end HTTP check: valid upload returns 500 with same JSON body, invalid input stays 400.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+
+    tokio::task::spawn_blocking(move || {
+        let client: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+
+        let mut bad_resp = client
+            .post(&format!("http://{addr}/rooms/{code}/files"))
+            .send_json(json!({
+                "name": "note.txt",
+                "mime": "text/plain",
+                "data_base64": "!!!not-base64!!!"
+            }))
+            .unwrap();
+        assert_eq!(bad_resp.status().as_u16(), 400);
+        let bad_body: serde_json::Value = bad_resp.body_mut().read_json().unwrap();
+        assert!(
+            bad_body["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("Invalid file data:")
+        );
+
+        let mut io_resp = client
+            .post(&format!("http://{addr}/rooms/{code}/files"))
+            .send_json(json!({
+                "name": "note.txt",
+                "mime": "text/plain",
+                "data_base64": "aGVsbG8="
+            }))
+            .unwrap();
+        assert_eq!(io_resp.status().as_u16(), 500);
+        let io_body: serde_json::Value = io_resp.body_mut().read_json().unwrap();
+        assert_eq!(io_body, json!({ "error": expected_msg }));
+    })
+    .await
+    .unwrap();
+}
