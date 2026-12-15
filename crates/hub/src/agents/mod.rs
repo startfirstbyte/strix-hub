@@ -4759,4 +4759,55 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         running.insert(5, (10, false));
         assert!(!should_defer_code_turn(&agy_code_r1, &running));
     }
+
+    #[tokio::test]
+    async fn missing_cli_preserves_provider_defaults_and_session_policy() {
+        for (provider, models, starts_session, reads_auth) in [
+            (
+                Provider::Claude,
+                vec!["sonnet", "opus", "haiku", "fable"],
+                true,
+                true,
+            ),
+            (Provider::Antigravity, vec!["default"], false, false),
+            (Provider::Codex, vec!["default"], false, true),
+        ] {
+            let CliProbe::NotFound(info) = probe_cli_at(provider, None).await else {
+                panic!("missing CLI was not reported for {provider:?}");
+            };
+            assert_eq!(info.provider, provider);
+            assert_eq!(info.models, models);
+            assert_eq!(info.logged_in, None);
+            assert_eq!(info.login_expires_at, None);
+            assert_eq!(initial_cli_session(provider).is_some(), starts_session);
+            assert_eq!(provider.reads_auth_on_cache_hit(), reads_auth);
+        }
+    }
+
+    #[test]
+    fn final_reply_dispatch_selects_the_provider_format() {
+        for (provider, output, expected) in [
+            (
+                Provider::Claude,
+                r#"{"type":"result","result":"claude","is_error":false}"#,
+                "claude",
+            ),
+            (
+                Provider::Antigravity,
+                r#"{"status":"SUCCESS","response":"agy"}"#,
+                "agy",
+            ),
+            (
+                Provider::Codex,
+                r#"{"type":"item.completed","item":{"type":"agent_message","text":"codex"}}"#,
+                "codex",
+            ),
+        ] {
+            assert_eq!(
+                final_reply(provider, output.as_bytes()).as_deref(),
+                Some(expected),
+                "{provider:?}"
+            );
+        }
+    }
 }
