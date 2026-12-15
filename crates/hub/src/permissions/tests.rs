@@ -3195,3 +3195,4 @@ async fn multiline_command_without_rule_can_allow_once_in_turn() {
 }
 
 mod denial_logs;
+pub(crate) use denial_logs::Capture as DenialCapture;

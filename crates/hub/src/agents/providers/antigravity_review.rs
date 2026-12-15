@@ -13,11 +13,31 @@ use tokio_util::sync::CancellationToken;
 mod project;
 use project::*;
 
+fn recheck_write_access(hub: &Hub, job: &AgentJob, tool: &'static str) -> Result<()> {
+    let source = if hub.active_permission_mode(job.member_id) != job.permission_mode {
+        DenialSource::TurnEnded
+    } else if hub
+        .agent_job(job.member_id)?
+        .is_some_and(|current| current.can_write && current.folder == job.folder)
+    {
+        return Ok(());
+    } else {
+        DenialSource::WritePolicy
+    };
+    hub.log_blocked_action(source, tool, job.member_id, job.room_id);
+    anyhow::bail!("Write access changed")
+}
+
 async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> {
-    ensure!(
-        job.can_write && !script.chars().any(char::is_control),
+    ensure!(job.can_write && !script.chars().any(char::is_control), {
+        let source = if job.can_write {
+            DenialSource::NotReviewable
+        } else {
+            DenialSource::WritePolicy
+        };
+        hub.log_blocked_action(source, "Bash", job.member_id, job.room_id);
         "Command unavailable"
-    );
+    });
     ensure!(
         hub.ask_provider_approval(
             job.member_id,
@@ -28,13 +48,7 @@ async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> 
         .await?,
         Declined("Command declined")
     );
-    ensure!(
-        hub.active_permission_mode(job.member_id) == job.permission_mode
-            && hub
-                .agent_job(job.member_id)?
-                .is_some_and(|current| current.can_write && current.folder == job.folder),
-        "Write access changed"
-    );
+    recheck_write_access(hub, job, "Bash")?;
     let powershell =
         powershell_path().context("Antigravity isolation requires PowerShell 7 on PATH")?;
     execute_powershell(&powershell, &job.folder, script).await
