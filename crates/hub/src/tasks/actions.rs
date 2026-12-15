@@ -1,0 +1,391 @@
+use std::collections::{HashMap, HashSet};
+
+use anyhow::{Result, bail};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::dispatch::{cascade_cancel_dependents, deliver_assignment, dispatch_and_report};
+use super::status::{self, Actor, Event, Target, TaskStatus};
+use super::{PlanView, TaskView, UpdateState};
+use crate::{
+    activity::{DoneTool, Step},
+    hub::{Hub, insert_message, room_id, room_members},
+    permissions::REQUEST_TTL_SECS,
+    text,
+};
+
+fn find_target_provider(
+    conn: &Connection,
+    room_id: i64,
+    task_id: i64,
+    owner_id: i64,
+    note: Option<&str>,
+) -> Result<Option<String>> {
+    let members = room_members(conn, room_id)?;
+    let match_in = |text: &str| -> Option<String> {
+        let mentions = text::mentions(text);
+        for name in &mentions {
+            if let Some(rm) = members.iter().find(|rm| {
+                rm.id != owner_id
+                    && !rm.observer
+                    && rm.role.as_deref().is_some_and(|r| text::same_name(name, r))
+            }) {
+                return rm.role.clone();
+            }
+        }
+        None
+    };
+    if let Some(n) = note
+        && let Some(found) = match_in(n)
+    {
+        return Ok(Some(found));
+    }
+    let last_body: Option<String> = conn
+        .query_row(
+            "SELECT body FROM messages WHERE task_id = ?1 AND member_id = ?2 ORDER BY id DESC LIMIT 1",
+            params![task_id, owner_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(last_body.as_deref().and_then(match_in))
+}
+
+impl Hub {
+    /// MCP tool `hub_task_update`: update the status of a work in progress.
+    pub fn update_task(
+        &self,
+        key: &str,
+        task_id: i64,
+        state: &str,
+        waiting_on: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<String> {
+        let m = self.member(key)?;
+        let state_name = state;
+        let state = UpdateState::parse(state, waiting_on)?;
+        let clean_note = note.map(str::trim).filter(|n| !n.is_empty());
+
+        let woken = {
+            let conn = self.conn();
+            let tx = conn.unchecked_transaction()?;
+            let found: Option<(i64, TaskStatus, i64)> = tx
+                .query_row(
+                    "SELECT t.member_id, t.status, p.room_id
+                     FROM tasks t JOIN plans p ON p.id = t.plan_id
+                     WHERE t.id = ?1",
+                    [task_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((owner_id, from, task_room_id)) = found else {
+                bail!("Task #{task_id} does not exist");
+            };
+            if task_room_id != m.room_id {
+                bail!("Task #{task_id} is not in this room");
+            }
+            if state == UpdateState::Cancelled {
+                if !m.is_master {
+                    bail!("Only the Master can cancel tasks");
+                }
+            } else if owner_id != m.id {
+                bail!("Only the assignee can set this status");
+            }
+            let event = match state {
+                UpdateState::Done => Event::Complete {
+                    note: clean_note,
+                    result: None,
+                },
+                UpdateState::Waiting(target) => Event::Wait(target, clean_note),
+                UpdateState::Blocked => Event::Block(clean_note),
+                UpdateState::Cancelled => Event::Cancel(clean_note),
+            };
+            status::apply(&tx, Target::Known(task_id, from), Actor::Agent, event)?;
+            if state == UpdateState::Done {
+                let in_turn = self
+                    .active_turns
+                    .lock()
+                    .expect("active_turns")
+                    .contains_key(&m.id);
+                if in_turn && from != TaskStatus::Done {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO temp.pending_results (task_id, member_id)
+                         VALUES (?1, ?2)",
+                        params![task_id, m.id],
+                    )?;
+                }
+            } else if state == UpdateState::Cancelled {
+                cascade_cancel_dependents(&tx, m.room_id, &[task_id])?;
+            }
+            if state != UpdateState::Done {
+                tx.execute(
+                    "DELETE FROM temp.pending_results WHERE task_id = ?1",
+                    [task_id],
+                )?;
+            }
+            let woken = dispatch_and_report(&tx, m.room_id)?;
+            tx.commit()?;
+            // The assignee reporting on its own task keeps its turn to post the explanation.
+            if matches!(state, UpdateState::Blocked | UpdateState::Cancelled) && owner_id != m.id {
+                self.cancel_task_turn(owner_id, task_id);
+            }
+            // Write the marker after commit but still hold the key `conn` : `settle_task_turn` read the marker
+            // also under `conn` (self-keyed conn -> marker) so as not to go about between the two steps.
+            self.task_updated_in_turn
+                .lock()
+                .expect("task_updated_in_turn")
+                .insert(m.id, task_id);
+            woken
+        };
+        if !woken.is_empty() {
+            self.wake(&woken);
+        }
+        Ok(format!("Updated task #{task_id} to {state_name}"))
+    }
+
+    /// A list of plans and tasks of a room to display on the interface.
+    pub fn room_tasks(&self, code: &str) -> Result<Vec<PlanView>> {
+        let conn = self.conn();
+        let rid = room_id(&conn, code)?;
+        let raw_plans: Vec<(i64, Option<i64>, i64)> = conn
+            .prepare(
+                "SELECT id, message_id, created_at FROM plans WHERE room_id = ?1 ORDER BY id ASC",
+            )?
+            .query_map([rid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        if raw_plans.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut incomplete_deps: HashMap<i64, Vec<String>> = HashMap::new();
+        let mut dep_stmt = conn.prepare(
+            "SELECT d.task_id, l.name
+             FROM task_deps d
+             JOIN tasks t ON t.id = d.task_id
+             JOIN plans p ON p.id = t.plan_id
+             JOIN tasks dep ON dep.id = d.depends_on
+             JOIN labels l ON l.id = dep.label_id
+             WHERE p.room_id = ?1
+               AND (dep.status != 'done' OR dep.id IN (SELECT task_id FROM temp.pending_results))
+             ORDER BY dep.id ASC",
+        )?;
+        for row in
+            dep_stmt.query_map([rid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        {
+            let (tid, label) = row?;
+            incomplete_deps.entry(tid).or_default().push(label);
+        }
+
+        let pending_perm_tasks: HashSet<i64> = conn
+            .prepare(
+                "SELECT DISTINCT task_id FROM permission_requests
+                 WHERE room_id = ?1 AND task_id IS NOT NULL AND status = 'pending' AND created_at >= unixepoch() - ?2",
+            )?
+            .query_map(params![rid, REQUEST_TTL_SECS], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+
+        struct RawTask {
+            id: i64,
+            plan_id: i64,
+            member_id: i64,
+            provider: String,
+            label: String,
+            title: String,
+            brief: String,
+            status: String,
+            waiting_on: Option<String>,
+            note: Option<String>,
+            run_seconds: i64,
+            tool_count: i64,
+            steps_json: String,
+            tools_json: String,
+        }
+        let raw_tasks: Vec<RawTask> = conn
+            .prepare(
+                "SELECT t.id, t.plan_id, t.member_id, m.label, l.name, t.title, t.brief,
+                        t.status, t.waiting_on, t.note, t.run_seconds, t.tool_count,
+                        t.steps_json, t.tools_json
+                 FROM tasks t
+                 JOIN plans p ON p.id = t.plan_id
+                 JOIN members m ON m.id = t.member_id
+                 JOIN labels l ON l.id = t.label_id
+                 WHERE p.room_id = ?1
+                 ORDER BY t.id ASC",
+            )?
+            .query_map([rid], |r| {
+                Ok(RawTask {
+                    id: r.get(0)?,
+                    plan_id: r.get(1)?,
+                    member_id: r.get(2)?,
+                    provider: r.get(3)?,
+                    label: r.get(4)?,
+                    title: r.get(5)?,
+                    brief: r.get(6)?,
+                    status: r.get(7)?,
+                    waiting_on: r.get(8)?,
+                    note: r.get(9)?,
+                    run_seconds: r.get(10)?,
+                    tool_count: r.get(11)?,
+                    steps_json: r.get(12)?,
+                    tools_json: r.get(13)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+
+        let mut by_plan: HashMap<i64, Vec<TaskView>> = HashMap::new();
+        for rt in raw_tasks {
+            let (state, waiting_for) = match rt.status.as_str() {
+                "todo" => match incomplete_deps.get(&rt.id) {
+                    Some(labels) if !labels.is_empty() => {
+                        ("waiting_dep".to_string(), Some(labels.join(", ")))
+                    }
+                    _ => ("todo".to_string(), None),
+                },
+                "running" => {
+                    if pending_perm_tasks.contains(&rt.id)
+                        || rt.waiting_on.as_deref() == Some("user")
+                    {
+                        ("needs_user".to_string(), None)
+                    } else if rt.waiting_on.as_deref() == Some("provider") {
+                        let target = find_target_provider(
+                            &conn,
+                            rid,
+                            rt.id,
+                            rt.member_id,
+                            rt.note.as_deref(),
+                        )?;
+                        ("waiting_provider".to_string(), target)
+                    } else {
+                        ("running".to_string(), None)
+                    }
+                }
+                other => (other.to_string(), None),
+            };
+            let steps: Vec<Step> = serde_json::from_str(&rt.steps_json).unwrap_or_default();
+            let tools: Vec<DoneTool> = serde_json::from_str(&rt.tools_json).unwrap_or_default();
+            by_plan.entry(rt.plan_id).or_default().push(TaskView {
+                id: rt.id,
+                member_id: rt.member_id,
+                provider: rt.provider,
+                label: rt.label,
+                title: rt.title,
+                brief: rt.brief,
+                state,
+                waiting_for,
+                note: rt.note,
+                run_seconds: rt.run_seconds,
+                tool_count: rt.tool_count,
+                steps,
+                tools,
+            });
+        }
+
+        Ok(raw_plans
+            .into_iter()
+            .map(|(id, message_id, created_at)| PlanView {
+                id,
+                message_id,
+                created_at,
+                tasks: by_plan.remove(&id).unwrap_or_default(),
+            })
+            .collect())
+    }
+
+    /// User interaction on one thing: `retry`, `cancel` or `done`.
+    pub fn task_action(&self, task_id: i64, action: &str) -> Result<()> {
+        let event = match action {
+            "retry" => Event::Retry,
+            "cancel" => Event::Cancel(None),
+            "done" => Event::Complete {
+                note: None,
+                result: None,
+            },
+            _ => bail!("Action must be retry, cancel, or done"),
+        };
+        let woken = {
+            let conn = self.conn();
+            let tx = conn.unchecked_transaction()?;
+            let found: Option<(i64, i64, i64, TaskStatus, String, String, String)> = tx
+                .query_row(
+                    "SELECT t.plan_id, t.member_id, p.room_id, t.status, m.label, m.status, l.name
+                     FROM tasks t
+                     JOIN plans p ON p.id = t.plan_id
+                     JOIN members m ON m.id = t.member_id
+                     JOIN labels l ON l.id = t.label_id
+                     WHERE t.id = ?1",
+                    [task_id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((plan_id, member_id, room_id, from, m_label, m_status, label_name)) = found
+            else {
+                bail!("Task #{task_id} does not exist");
+            };
+            let title: String =
+                tx.query_row("SELECT title FROM tasks WHERE id = ?1", [task_id], |r| {
+                    r.get(0)
+                })?;
+
+            let target = Target::Known(task_id, from);
+            // Validate the source before reporting a removed assignee, as in the original API.
+            if action == "retry" && m_status == "removed" {
+                status::validate_retry(task_id, from)?;
+                bail!("{m_label} has left the room");
+            }
+            status::apply(&tx, target, Actor::User, event)?;
+            let woken = match action {
+                "retry" => {
+                    tx.execute(
+                        "UPDATE plans SET reported_at = NULL WHERE id = ?1",
+                        [plan_id],
+                    )?;
+                    let body =
+                        format!("Retrying task #{task_id} for @{m_label} ({label_name}): {title}");
+                    let msg_id = insert_message(
+                        &tx,
+                        room_id,
+                        None,
+                        "event",
+                        &body,
+                        None,
+                        "labels",
+                        Some(task_id),
+                    )?;
+                    deliver_assignment(&tx, room_id, msg_id, member_id)?
+                }
+                "cancel" => {
+                    cascade_cancel_dependents(&tx, room_id, &[task_id])?;
+                    dispatch_and_report(&tx, room_id)?
+                }
+                "done" => dispatch_and_report(&tx, room_id)?,
+                _ => unreachable!(),
+            };
+            tx.commit()?;
+            if action == "cancel" {
+                self.cancel_task_turn(member_id, task_id);
+            }
+            woken
+        };
+        if !woken.is_empty() {
+            self.wake(&woken);
+        }
+        Ok(())
+    }
+}
+
+/// Test: assign the task as soon as the Master's turn ends.
+#[cfg(test)]
+impl Hub {
+    pub(crate) fn dispatch_for_test(&self, code: &str) {
+        let room_id = self.room_info(code).unwrap().id;
+        dispatch_and_report(&self.conn(), room_id).unwrap();
+    }
+}
