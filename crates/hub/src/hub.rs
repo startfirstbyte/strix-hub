@@ -5251,4 +5251,11 @@ mod tests {
             [without].into()
         );
     }
+
+    #[test]
+    fn bold_turn_keyword_requires_closing_marks_and_a_boundary() {
+        assert!(starts_with_keyword(" **ASK**: proceed?", "ASK"));
+        assert!(!starts_with_keyword("**ASK: proceed?", "ASK"));
+        assert!(!starts_with_keyword("**ASK**ING", "ASK"));
+    }
 }
