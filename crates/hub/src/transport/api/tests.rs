@@ -1071,13 +1071,13 @@ async fn providers_http_route_switches_cli_paths_and_supports_refresh() {
             .into();
         let mut ok = client
             .post(&format!("http://{addr}/providers/antigravity/refresh"))
-            .send_json(json!({}))
+            .send_empty()
             .unwrap();
         let ok_status = ok.status().as_u16();
         let ok_body: serde_json::Value = ok.body_mut().read_json().unwrap();
         let bad = client
             .post(&format!("http://{addr}/providers/nope/refresh"))
-            .send_json(json!({}))
+            .send_empty()
             .unwrap();
         (ok_status, ok_body, bad.status().as_u16())
     })
@@ -1748,6 +1748,16 @@ async fn roles_members_and_agent_lifecycle_routes() {
             let status = r.status().as_u16();
             (status, r.body_mut().read_json().unwrap())
         };
+        // These routes read no body. Real clients send `Content-Length: 0`; sending `{}` lets the
+        // server answer and close before the body is written, which Windows reports as 10053.
+        let post_empty = |path: &str| -> (u16, serde_json::Value) {
+            let mut r = client
+                .post(&format!("http://{addr}{path}"))
+                .send_empty()
+                .unwrap();
+            let status = r.status().as_u16();
+            (status, r.body_mut().read_json().unwrap())
+        };
 
         let (st, created_role) = post(
             "/roles",
@@ -1802,21 +1812,18 @@ async fn roles_members_and_agent_lifecycle_routes() {
             (200, json!({ "ok": true }))
         );
         assert_eq!(
-            post(&format!("/members/{member_id}/restart"), json!({})),
+            post_empty(&format!("/members/{member_id}/restart")),
             (200, json!({ "ok": true }))
         );
         assert_eq!(
-            post(&format!("/members/{member_id}/resume"), json!({})),
+            post_empty(&format!("/members/{member_id}/resume")),
             (200, json!({ "ok": true }))
         );
         assert_eq!(
-            post(&format!("/members/{member_id}/remove"), json!({})),
+            post_empty(&format!("/members/{member_id}/remove")),
             (200, json!({ "ok": true }))
         );
-        assert_eq!(
-            post(&format!("/members/{member_id}/resume"), json!({})).0,
-            400
-        );
+        assert_eq!(post_empty(&format!("/members/{member_id}/resume")).0, 400);
 
         let (st, err) = post("/handoffs/99999", json!({ "approve": true }));
         assert_eq!(st, 400);
