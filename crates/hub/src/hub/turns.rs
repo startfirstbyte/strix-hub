@@ -515,7 +515,7 @@ impl Hub {
         };
         self.wake(&woken);
         if let Err(e) = self.link_prs_from_text(room_id, &body, "agent") {
-            tracing::warn!("Could not track the PR referenced in message #{id}: {e}");
+            tracing::warn!(target: super::LOG_TARGET, "Could not track the PR referenced in message #{id}: {e}");
         }
         Ok(Some(id))
     }
