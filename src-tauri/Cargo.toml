@@ -27,7 +27,6 @@ tauri-plugin-opener = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "3", features = ["json"] }
 
 # Reverse the pinch of WebView2 to the canvas receiving the gesture (see `enable_pinch_events`).

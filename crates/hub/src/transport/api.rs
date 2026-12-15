@@ -370,10 +370,7 @@ async fn revoke_permission_rule(State(h): State<Arc<Hub>>, Path(id): Path<i64>) 
         && r.written
         && let Err(e) = crate::agents::remove_agy_rule(&r.rule)
     {
-        tracing::warn!(
-            "Could not remove rule {} from the Antigravity configuration: {e}",
-            r.rule
-        );
+        tracing::warn!("Could not remove rule from the Antigravity configuration: {e}");
     }
     Ok(Json(json!({})))
 }
