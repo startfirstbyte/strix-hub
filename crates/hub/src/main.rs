@@ -442,6 +442,7 @@ fn serve() -> Result<()> {
         let ct = CancellationToken::new();
         let stop = ct.clone();
         tokio::spawn(async move {
+            // Stop the Hub if the signal handler fails, as when Ctrl-C arrives.
             let _ = tokio::signal::ctrl_c().await;
             stop.cancel();
         });
