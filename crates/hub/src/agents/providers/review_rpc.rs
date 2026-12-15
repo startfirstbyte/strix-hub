@@ -160,6 +160,7 @@ pub(in crate::agents) async fn run(
     let _activity = hub.begin_activity(job.member_id);
     let _save = SaveTaskActivityGuard {
         hub,
+        room_id: job.room_id,
         member_id: job.member_id,
     };
     hub.set_agent_status(job.member_id, "working", child.id())?;
@@ -194,7 +195,9 @@ async fn supervise_turn(
         .take()
         .context("Provider stderr is unavailable")?;
     let drain = async {
-        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        if let Err(error) = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await {
+            tracing::warn!(member = member_id, %error, "Could not drain provider stderr");
+        }
         std::future::pending::<()>().await;
     };
     let approval_pending = clock.wait_for_approval();

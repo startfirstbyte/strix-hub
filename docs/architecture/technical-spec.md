@@ -50,6 +50,8 @@ The [Hub CLI](../../crates/hub/src/main.rs) and [desktop app](../../src-tauri/sr
 
 `RUST_LOG` controls both outputs and defaults to `info` when absent or invalid. Use `RUST_LOG=debug` for more detail. Stdout remains available if file setup fails. Only Strix targets go to disk, so HTTP library diagnostics stay out of the files. Keep tokens, commands and message bodies out of events and panic payloads.
 
+Turn logs use the executing task ID when one exists, then the task inherited from a wake-up or the open task at turn start. Task dispatch logs use the assigned task, and permission decisions use the task saved with the request. Events outside a task can omit that field.
+
 Files rotate daily at UTC midnight on the next write. Each prefix keeps up to seven files with no byte limit. The background writer drains on guard drop. Abrupt termination or a full queue can lose events. The panic hook records the message, source location and a forced backtrace before calling the previous hook.
 
 <a name="2-cấu-trúc-repo"></a>

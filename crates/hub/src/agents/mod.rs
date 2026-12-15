@@ -21,6 +21,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::{
     hub::{
@@ -236,7 +237,10 @@ pub fn claude_auth_status_blocking(program: &Path, timeout: Duration) -> Option<
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut buf);
+        if let Err(error) = std::io::Read::read_to_end(&mut stdout, &mut buf) {
+            tracing::warn!(%error, "Could not read Claude authentication status");
+        }
+        // The receiver can already have returned after a timeout.
         let _ = tx.send(buf);
     });
     let deadline = Instant::now() + timeout;
@@ -247,8 +251,12 @@ pub fn claude_auth_status_blocking(program: &Path, timeout: Duration) -> Option<
                 std::thread::sleep(Duration::from_millis(50));
             }
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                if let Err(error) = child.kill() {
+                    tracing::warn!(%error, "Could not kill Claude authentication status process");
+                }
+                if let Err(error) = child.wait() {
+                    tracing::warn!(%error, "Could not reap Claude authentication status process");
+                }
                 return None;
             }
         }
@@ -1873,7 +1881,7 @@ fn write_agy_rules(hub: &Hub, job: &AgentJob) -> Vec<WrittenRule> {
                     (Some(pre), pre)
                 };
                 if let Err(e) = hub.set_rule_written(tr.id, true, stored) {
-                    tracing::warn!("{}: could not record rule: {e}", job.label);
+                    tracing::warn!(rule_id = tr.id, %e, "Could not record rule");
                 }
                 written.push(WrittenRule {
                     id: tr.id,
@@ -1883,16 +1891,18 @@ fn write_agy_rules(hub: &Hub, job: &AgentJob) -> Vec<WrittenRule> {
                 });
             }
             Err(e) => {
-                tracing::warn!("{}: could not write rule: {e}", job.label);
+                tracing::warn!(rule_id = tr.id, %e, "Could not write rule");
                 if !reported {
                     reported = true;
-                    let _ = hub.agent_event(
+                    if let Err(error) = hub.agent_event(
                         job.member_id,
                         &format!(
                             "Could not add the permission rule for {} to the Antigravity configuration: {e}",
                             job.label
                         ),
-                    );
+                    ) {
+                        tracing::warn!(rule_id = tr.id, %error, "Could not record rule failure event");
+                    }
                 }
             }
         }
@@ -1908,11 +1918,11 @@ fn release_turn_rules(hub: &Hub, job: &AgentJob, written: &[WrittenRule], starte
             && let Err(e) = remove_agy_rule(&w.rule)
         {
             // Keep written=1 for the next start to clear.
-            tracing::warn!("{}: could not remove rule: {e}", job.label);
+            tracing::warn!(rule_id = w.id, %e, "Could not remove rule");
             continue;
         }
         if let Err(e) = hub.set_rule_written(w.id, false, None) {
-            tracing::warn!("{}: could not record rule removal: {e}", job.label);
+            tracing::warn!(rule_id = w.id, %e, "Could not record rule removal");
         }
     }
     if started {
@@ -2007,6 +2017,7 @@ pub async fn run_agent_turn(
 /// Save the activity statistics of the current turn before `ActivityGuard` deletes the activity.
 struct SaveTaskActivityGuard<'a> {
     hub: &'a Hub,
+    room_id: i64,
     member_id: i64,
 }
 
@@ -2020,7 +2031,8 @@ impl Drop for SaveTaskActivityGuard<'_> {
             .get(&self.member_id)
             .cloned();
         if let Some(turn) = turn {
-            self.hub.record_turn_activity(self.member_id, &turn);
+            self.hub
+                .record_turn_activity(self.room_id, self.member_id, &turn);
         }
     }
 }
@@ -2059,6 +2071,7 @@ async fn run_spawned(
     let _activity = hub.begin_activity(job.member_id);
     let _save_task_activity = SaveTaskActivityGuard {
         hub,
+        room_id: job.room_id,
         member_id: job.member_id,
     };
     hub.set_agent_status(job.member_id, "working", child.id())?;
@@ -2073,6 +2086,11 @@ async fn run_spawned(
     let memory = done.memory_note;
     let Some(out) = done.output else {
         let mins = eng.timeout.as_secs() / 60;
+        tracing::warn!(
+            timeout_secs = eng.timeout.as_secs(),
+            memory_limited = memory.is_some(),
+            "Agent turn timed out"
+        );
         match memory {
             Some(note) => bail!("Turn stopped after the {mins}-minute timeout. {note}"),
             None => bail!("Turn stopped after the {mins}-minute timeout"),
@@ -2109,6 +2127,9 @@ async fn run_spawned(
         && let Err(e) = hub.note_session_size(job.member_id, size)
     {
         tracing::warn!("{}: could not save the session size: {e}", job.label);
+    }
+    if error.is_some() {
+        tracing::warn!(exit_code = ?out.status.code(), "Provider returned a turn error");
     }
     match (error, memory) {
         (Some(e), Some(note)) => bail!("{}. {note}", runner::explain(&e)),
@@ -2291,77 +2312,124 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                         Err(error) => {
                             tracing::warn!("Agent #{id}: could not read turn settings: {error}");
                             hub.agent_runs.lock().expect("agent runs").remove(&id);
+                            // The scheduler can already have stopped during Hub shutdown.
                             let _ = done.send((id, Some(false), started));
                             return;
                         }
                         Ok(None) => {
                             hub.agent_runs.lock().expect("agent runs").remove(&id);
+                            // The scheduler can already have stopped during Hub shutdown.
                             let _ = done.send((id, None, started));
                             return;
                         }
                     };
-                let rules_before = hub.max_rule_id().unwrap_or(i64::MAX);
-                hub.load_turn_rules(&mut job);
-                let cancelled = cancel.clone();
-                let result = run_agent_turn(&hub, &eng, &job, cancel).await;
-                hub.finish_full_access_turn(&job);
-                // The process is over: no one gets the right answer in the middle of the turn.
-                hub.drop_prompt_waits(id);
-                if result.is_ok() {
-                    let _ = hub.settle_inbox(id, turn.inbox_mark);
-                } else if cancelled.is_cancelled()
-                    && job.permission_mode == Some(RoomPermissionMode::FullAccess)
-                {
-                    hub.settle_stopped_full_access_turn(id, started, turn.inbox_mark);
-                }
-                // Signal before change of state: interface drop the "doing" line when the message is already there.
-                let reply = result.as_ref().ok().and_then(|o| o.as_deref()).map(|body| {
-                    let message_id = match hub.post_reply_since(
+                // Keep turn fields available when RUST_LOG is set to warn.
+                let span = tracing::warn_span!(
+                    "agent_turn",
+                    room = job.room_id,
+                    member = id,
+                    task = turn
+                        .exec_task_id
+                        .or(turn.inherited_task_id)
+                        .or(turn.task_id)
+                );
+                async {
+                    tracing::debug!("Starting agent turn");
+                    let rules_before = hub.max_rule_id().unwrap_or(i64::MAX);
+                    hub.load_turn_rules(&mut job);
+                    let cancelled = cancel.clone();
+                    let result = run_agent_turn(&hub, &eng, &job, cancel).await;
+                    hub.finish_full_access_turn(&job);
+                    // The process is over: no one gets the right answer in the middle of the turn.
+                    hub.drop_prompt_waits(id);
+                    if result.is_ok() {
+                        if let Err(error) = hub.settle_inbox(id, turn.inbox_mark) {
+                            tracing::warn!(%error, "Could not settle agent inbox");
+                        }
+                    } else if cancelled.is_cancelled()
+                        && job.permission_mode == Some(RoomPermissionMode::FullAccess)
+                    {
+                        hub.settle_stopped_full_access_turn(id, started, turn.inbox_mark);
+                    }
+                    // Signal before change of state: interface drop the "doing" line when the message is already there.
+                    let reply = result.as_ref().ok().and_then(|o| o.as_deref()).map(|body| {
+                        let message_id = match hub.post_reply_since(
+                            id,
+                            started,
+                            cancelled.is_cancelled(),
+                            &turn,
+                            body,
+                        ) {
+                            Ok(message_id) => message_id,
+                            Err(e) => {
+                                tracing::warn!("{}: could not post the response: {e}", job.label);
+                                None
+                            }
+                        };
+                        (body, message_id)
+                    });
+                    // Interim approval permission for the agent to read the message (and then stop the message as instructed): call the next one.
+                    let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
+                    if let Err(error) = hub.notify_rules_granted_mid_turn(id, rules_before, &loaded)
+                    {
+                        tracing::warn!(%error, "Could not notify agent of permission grants");
+                    }
+                    hub.agent_runs.lock().expect("agent runs").remove(&id);
+                    // Stopped (Restart, Resume, deleted from room) or the user reopened the agent
+                    // after the turn started: no wake-up error, no reversal of the next
+                    // turn. `resumed_at` value only holds in `finish_turn_since` (until the error is
+                    // recorded); `settle_task_turn` automatically reads `resumed_at` to see if the turn has stopped.
+                    let error = result.as_ref().err().map(|e| e.to_string());
+                    let err = match hub.finish_turn_since(
+                        id,
+                        started,
+                        cancelled.is_cancelled(),
+                        error.clone(),
+                    ) {
+                        Ok(err) => err,
+                        Err(error) => {
+                            tracing::warn!(%error, "Could not finish agent turn");
+                            None
+                        }
+                    };
+                    if let Err(e) = hub.settle_task_turn(
                         id,
                         started,
                         cancelled.is_cancelled(),
                         &turn,
-                        body,
+                        reply,
+                        error.as_deref(),
                     ) {
-                        Ok(message_id) => message_id,
-                        Err(e) => {
-                            tracing::warn!("{}: could not post the response: {e}", job.label);
-                            None
+                        tracing::warn!(error = %e, "Could not settle agent task");
+                    }
+                    let ok = err.is_none();
+                    if let Some(e) = err {
+                        // Provider errors can echo prompts and command arguments.
+                        let cause = result.as_ref().err();
+                        let io_kind = cause
+                            .and_then(|error| error.downcast_ref::<std::io::Error>())
+                            .map(std::io::Error::kind);
+                        let sqlite_code = cause
+                            .and_then(|error| error.downcast_ref::<rusqlite::Error>())
+                            .and_then(rusqlite::Error::sqlite_error)
+                            .map(|error| error.extended_code);
+                        tracing::warn!(
+                            provider = job.provider.app(),
+                            ?io_kind,
+                            sqlite_code,
+                            "Agent turn failed"
+                        );
+                        if let Err(error) =
+                            hub.agent_event(id, &format!("{} could not run: {e}", job.label))
+                        {
+                            tracing::warn!(%error, "Could not record turn failure event");
                         }
-                    };
-                    (body, message_id)
-                });
-                // Interim approval permission for the agent to read the message (and then stop the message as instructed): call the next one.
-                let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
-                if let Err(e) = hub.notify_rules_granted_mid_turn(id, rules_before, &loaded) {
-                    tracing::warn!("{}: {e}", job.label);
+                    }
+                    // The scheduler can already have stopped during Hub shutdown.
+                    let _ = done.send((id, Some(ok), started));
                 }
-                hub.agent_runs.lock().expect("agent runs").remove(&id);
-                // Stopped (Restart, Resume, deleted from room) or the user reopened the agent
-                // after the turn started: no wake-up error, no reversal of the next
-                // turn. `resumed_at` value only holds in `finish_turn_since` (until the error is
-                // recorded); `settle_task_turn` automatically reads `resumed_at` to see if the turn has stopped.
-                let error = result.as_ref().err().map(|e| e.to_string());
-                let err = hub
-                    .finish_turn_since(id, started, cancelled.is_cancelled(), error.clone())
-                    .unwrap_or(None);
-                if let Err(e) = hub.settle_task_turn(
-                    id,
-                    started,
-                    cancelled.is_cancelled(),
-                    &turn,
-                    reply,
-                    error.as_deref(),
-                ) {
-                    tracing::warn!("{}: {e}", job.label);
-                }
-                let ok = err.is_none();
-                if let Some(e) = err {
-                    // Provider errors can echo prompts and command arguments.
-                    tracing::warn!("{}: agent turn failed", job.label);
-                    let _ = hub.agent_event(id, &format!("{} could not run: {e}", job.label));
-                }
-                let _ = done.send((id, Some(ok), started));
+                .instrument(span)
+                .await;
             });
         }
         let has_running = !running.lock().expect("running").is_empty();
@@ -2457,11 +2525,11 @@ pub fn cleanup_once_agy_rules(hub: &Hub) {
         if !r.preexisting
             && let Err(e) = remove_agy_rule(&r.rule)
         {
-            tracing::warn!("Could not remove leftover Antigravity rule: {e}");
+            tracing::warn!(rule_id = r.id, %e, "Could not remove leftover Antigravity rule");
             continue;
         }
         if let Err(e) = hub.set_rule_written(r.id, false, None) {
-            tracing::warn!("Could not record removal of rule: {e}");
+            tracing::warn!(rule_id = r.id, %e, "Could not record rule removal");
         }
     }
 }
@@ -3549,6 +3617,7 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
             let _activity = hub.begin_activity(agy);
             let _save = SaveTaskActivityGuard {
                 hub: &hub,
+                room_id: hub.room_info(&room.code).unwrap().id,
                 member_id: agy,
             };
             hub.plan(&ak, &[("Design the interface".into(), "done".into())])

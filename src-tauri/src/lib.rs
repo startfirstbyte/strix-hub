@@ -181,7 +181,13 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
             if matches!(ev, strix::login::LoginEvent::Done { .. }) {
                 drop(LOGIN_SESSIONS.finish(key, &callback_attempt));
             }
-            let _ = app.emit("login-event", &ev);
+            if app.emit("login-event", &ev).is_err() {
+                // A serialization error can contain provider output.
+                tracing::warn!(
+                    provider = prov.app(),
+                    "Could not emit desktop sign-in event"
+                );
+            }
         })
     })
     .await
@@ -229,6 +235,7 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
     let token = strix::auth::load_or_create_token(&data_dir)?;
     let port = strix::port();
     let owner_key = strix::auth::new_token();
+    // If already initialized, keep the connection that existing callers use.
     let _ = HUB.set(HubConn {
         port,
         token,
@@ -272,8 +279,10 @@ fn enable_pinch_events(app: &tauri::AppHandle) {
         let Ok(settings) = core.Settings() else {
             return;
         };
-        if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
-            let _ = settings5.SetIsPinchZoomEnabled(true);
+        if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>()
+            && let Err(error) = settings5.SetIsPinchZoomEnabled(true)
+        {
+            tracing::warn!(%error, "Could not enable pinch zoom");
         }
     });
     if let Err(e) = done {
