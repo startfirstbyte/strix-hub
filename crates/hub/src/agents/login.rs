@@ -27,7 +27,10 @@ use anyhow::{Context, Result};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::Serialize;
 
-use crate::agents::{Provider, find_cli};
+use crate::{
+    agents::{Provider, find_cli},
+    sync::lock_or_recover,
+};
 
 /// Event emitted during the registration process via PTY. `session` is the number assigned by the call
 /// to distinguish the sessions.
@@ -231,7 +234,7 @@ impl Shared {
     }
 
     fn kill_child(&self) {
-        let killer = self.killer.lock().ok().and_then(|mut g| g.take());
+        let killer = lock_or_recover(&self.killer, "login_killer").take();
         if let Some(mut k) = killer
             && let Err(error) = k.kill()
         {
@@ -241,9 +244,9 @@ impl Shared {
 
     /// On ConPTY, this could block calls outside the mainstream.
     fn drop_master(&self) {
-        let writer = self.writer.lock().ok().and_then(|mut g| g.take());
+        let writer = lock_or_recover(&self.writer, "login_writer").take();
         drop(writer);
-        let master = self.master.lock().ok().and_then(|mut g| g.take());
+        let master = lock_or_recover(&self.master, "login_master").take();
         drop(master);
     }
 
@@ -258,10 +261,7 @@ impl Shared {
     }
 
     fn write_input(&self, input: &str) -> Result<()> {
-        let mut guard = self
-            .writer
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Could not lock the PTY writer"))?;
+        let mut guard = lock_or_recover(&self.writer, "login_writer");
         let w = guard
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("The sign-in session has closed"))?;
@@ -290,7 +290,7 @@ impl Shared {
     }
 
     fn tail_snapshot(&self) -> String {
-        self.tail.lock().map(|t| t.clone()).unwrap_or_default()
+        lock_or_recover(&self.tail, "login_tail").clone()
     }
 
     /// Finish with the readings from the output and then clear the process.
@@ -326,15 +326,11 @@ impl LoginSession {
     /// Each time the call opens a new "slide in": delete `since_input` and allow the playback of `NeedsCode`/
     /// `NeedsInput` if the CLI asks again.
     pub fn send_input(&self, input: &str) -> Result<()> {
-        if let Ok(mut si) = self.shared.since_input.lock() {
-            si.clear();
-        }
+        lock_or_recover(&self.shared.since_input, "login_since_input").clear();
         self.shared.needs_code_sent.store(false, Ordering::SeqCst);
         self.shared.needs_input_sent.store(false, Ordering::SeqCst);
-        if !self.shared.user_interacted.swap(true, Ordering::SeqCst)
-            && let Ok(mut ot) = self.shared.outcome_tail.lock()
-        {
-            ot.clear();
+        if !self.shared.user_interacted.swap(true, Ordering::SeqCst) {
+            lock_or_recover(&self.shared.outcome_tail, "login_outcome_tail").clear();
         }
         self.shared.write_input(input)
     }
@@ -602,19 +598,17 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
         }
 
         // Update the tail and get a copy to scan out.
-        let tail = append_capped(&sh.tail, &clean);
-        let outcome_tail = append_capped(&sh.outcome_tail, &clean);
-        let since_input = append_capped(&sh.since_input, &clean);
+        let tail = append_capped(&sh.tail, "login_tail", &clean);
+        let outcome_tail = append_capped(&sh.outcome_tail, "login_outcome_tail", &clean);
+        let since_input = append_capped(&sh.since_input, "login_since_input", &clean);
 
         // URL: link to OSC 8 (complete, credible) and the URL in the text is finished.
         let mut candidates = stripped.links;
         candidates.extend(extract_terminated_urls(&tail));
         for url in candidates {
             if is_oauth_url(&url) && seen_urls.insert(url.clone()) {
-                if !sh.url_seen.swap(true, Ordering::SeqCst)
-                    && let Ok(mut ot) = sh.outcome_tail.lock()
-                {
-                    ot.clear();
+                if !sh.url_seen.swap(true, Ordering::SeqCst) {
+                    lock_or_recover(&sh.outcome_tail, "login_outcome_tail").clear();
                 }
                 sh.emit(LoginEvent::Url {
                     provider: sh.provider,
@@ -672,10 +666,8 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
     }
 }
 
-fn append_capped(buf: &Mutex<String>, chunk: &str) -> String {
-    let Ok(mut t) = buf.lock() else {
-        return String::new();
-    };
+fn append_capped(buf: &Mutex<String>, name: &'static str, chunk: &str) -> String {
+    let mut t = lock_or_recover(buf, name);
     t.push_str(chunk);
     if t.len() > 8192 {
         let cut = t.len() - 4096;
@@ -692,7 +684,7 @@ fn waiter_loop(
 ) {
     let status = child.wait();
     // The process is cleared: remove the killer so that the wrong PID is not reused.
-    drop(sh.killer.lock().ok().and_then(|mut g| g.take()));
+    drop(lock_or_recover(&sh.killer, "login_killer").take());
     // ConPTY indicates EOF to the reader when the master is closed.
     sh.drop_master();
     // The final output is best-effort. Closing the PTY may already have stopped the reader.
@@ -1364,5 +1356,125 @@ mod tests {
             Some(LoginOutcome::Error(_))
         ));
         assert_eq!(detect_login_outcome("Waiting for browser..."), None);
+    }
+
+    #[derive(Debug)]
+    struct MockKiller {
+        killed: Arc<AtomicBool>,
+    }
+
+    impl ChildKiller for MockKiller {
+        fn kill(&mut self) -> std::io::Result<()> {
+            self.killed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(Self {
+                killed: Arc::clone(&self.killed),
+            })
+        }
+    }
+
+    struct MockWriter {
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Write for MockWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Drop for MockWriter {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn poisoned_login_mutexes_still_kill_child_and_release_pty() {
+        let killed = Arc::new(AtomicBool::new(false));
+        let writer_dropped = Arc::new(AtomicBool::new(false));
+        let pair = native_pty_system()
+            .openpty(PtySize::default())
+            .expect("open test pty");
+
+        let shared = Arc::new(Shared {
+            provider: Provider::Claude,
+            spec: &CLAUDE_SPEC,
+            session: 42,
+            on_event: Arc::new(|_| {}),
+            done: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+            user_interacted: AtomicBool::new(false),
+            url_seen: AtomicBool::new(false),
+            needs_code_sent: AtomicBool::new(false),
+            needs_input_sent: AtomicBool::new(false),
+            tail: Mutex::new("initial".into()),
+            since_input: Mutex::new("prompt".into()),
+            outcome_tail: Mutex::new("banner".into()),
+            killer: Mutex::new(Some(Box::new(MockKiller {
+                killed: Arc::clone(&killed),
+            }))),
+            master: Mutex::new(Some(pair.master)),
+            writer: Mutex::new(Some(Box::new(MockWriter {
+                dropped: Arc::clone(&writer_dropped),
+            }))),
+        });
+
+        let poison_all = Arc::clone(&shared);
+        let handle = std::thread::spawn(move || {
+            let _k = poison_all.killer.lock().unwrap();
+            let _w = poison_all.writer.lock().unwrap();
+            let _m = poison_all.master.lock().unwrap();
+            let _t = poison_all.tail.lock().unwrap();
+            let _s = poison_all.since_input.lock().unwrap();
+            let _o = poison_all.outcome_tail.lock().unwrap();
+            panic!("poison all login session mutexes");
+        });
+        assert!(handle.join().is_err());
+        assert!(shared.killer.is_poisoned());
+        assert!(shared.writer.is_poisoned());
+        assert!(shared.master.is_poisoned());
+        assert!(shared.tail.is_poisoned());
+        assert!(shared.since_input.is_poisoned());
+        assert!(shared.outcome_tail.is_poisoned());
+
+        shared.kill_child();
+        assert!(killed.load(Ordering::SeqCst));
+        assert!(!shared.killer.is_poisoned());
+        assert!(lock_or_recover(&shared.killer, "login_killer").is_none());
+
+        shared.drop_master();
+        assert!(writer_dropped.load(Ordering::SeqCst));
+        assert!(!shared.writer.is_poisoned());
+        assert!(!shared.master.is_poisoned());
+        assert!(lock_or_recover(&shared.writer, "login_writer").is_none());
+        assert!(lock_or_recover(&shared.master, "login_master").is_none());
+
+        assert_eq!(shared.tail_snapshot(), "initial");
+        assert_eq!(
+            append_capped(&shared.tail, "login_tail", " + next"),
+            "initial + next"
+        );
+        assert!(!shared.tail.is_poisoned());
+
+        let session = LoginSession {
+            id: 42,
+            shared: Arc::clone(&shared),
+        };
+        let err = session
+            .send_input("code\n")
+            .expect_err("writer was already released");
+        assert!(err.to_string().contains("closed"));
+        assert!(!shared.since_input.is_poisoned());
+        assert!(!shared.outcome_tail.is_poisoned());
+        assert!(lock_or_recover(&shared.since_input, "login_since_input").is_empty());
+        assert!(lock_or_recover(&shared.outcome_tail, "login_outcome_tail").is_empty());
     }
 }
