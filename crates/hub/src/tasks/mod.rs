@@ -1181,15 +1181,23 @@ impl Hub {
             )?;
             if member_status != "removed"
                 && let Some(turn_task_id) = turn.exec_task_id
-                && let Some((task_id, label_name, title)) = tx
+                && let Some((task_id, label_name, title, current)) = tx
                     .query_row(
-                        "SELECT t.id, l.name, t.title
+                        "SELECT t.id, l.name, t.title, t.status
                          FROM tasks t JOIN labels l ON l.id = t.label_id
-                         WHERE t.id = ?1 AND t.member_id = ?2 AND t.status IN ('queued','running','failed')",
+                         WHERE t.id = ?1 AND t.member_id = ?2",
                         params![turn_task_id, member_id],
-                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, TaskStatus>(3)?,
+                            ))
+                        },
                     )
                     .optional()?
+                && let Some(from) = current.turn_source()
             {
                 // The right to question is only necessary if the decision has not been determined by the stop/error.
                 let has_pending_permission =
@@ -1203,9 +1211,11 @@ impl Hub {
                     claude_denied,
                     reply,
                 });
-                match decision {
+                let apply =
+                    |event| status::apply(&tx, Target::Known(task_id, from), Actor::Turn, event);
+                match &decision {
                     TaskTurnDecision::Requeue => {
-                        requeue_task(&tx, task_id)?;
+                        apply(Event::Requeue)?;
                         let has_wake: bool = tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM temp.pending_assignments WHERE task_id = ?1)",
                             [task_id],
@@ -1229,22 +1239,19 @@ impl Hub {
                         }
                     }
                     TaskTurnDecision::Fail { note } => {
-                        tx.execute(
-                            "UPDATE tasks SET status = 'failed', waiting_on = NULL, note = ?2 WHERE id = ?1",
-                            params![task_id, note],
-                        )?;
+                        apply(Event::Fail(note))?;
                     }
                     TaskTurnDecision::KeepRunningPendingPermission => {
-                        tx.execute(
-                            "UPDATE tasks SET status = 'running', waiting_on = NULL WHERE id = ?1",
-                            [task_id],
-                        )?;
+                        apply(Event::PendingPermission)?;
                     }
                     TaskTurnDecision::KeepTaskState => {
                         if updated_task != Some(task_id)
                             && let Some(wait) = active.and_then(|turn| turn.prior_waiting_on)
                         {
-                            tx.execute("UPDATE tasks SET waiting_on = ?2 WHERE id = ?1", params![task_id, wait])?;
+                            tx.execute(
+                                "UPDATE tasks SET waiting_on = ?2 WHERE id = ?1",
+                                params![task_id, wait],
+                            )?;
                         }
                     }
                     TaskTurnDecision::Ask { note } => {
@@ -1257,26 +1264,19 @@ impl Hub {
                                     && rm.role.is_some()
                                     && mentioned(&mentions, &rm)
                             });
-                        tx.execute(
-                            "UPDATE tasks SET status = 'running', waiting_on = ?2, note = ?3 WHERE id = ?1",
-                            params![task_id, ask_waiting_on(mentions_other_provider).as_str(), note],
-                        )?;
+                        apply(Event::Wait(
+                            ask_waiting_on(mentions_other_provider),
+                            note.as_deref(),
+                        ))?;
                     }
                     TaskTurnDecision::Blocked { note } => {
-                        tx.execute(
-                            "UPDATE tasks SET status = 'blocked', waiting_on = NULL, note = ?2 WHERE id = ?1",
-                            params![task_id, note],
-                        )?;
+                        apply(Event::Block(note.as_deref()))?;
                     }
                     TaskTurnDecision::Done { note } => {
-                        tx.execute(
-                            "UPDATE tasks
-                             SET status = 'done', waiting_on = NULL,
-                                 finished_at = COALESCE(finished_at, unixepoch()), note = ?2,
-                                 result_msg_id = ?3
-                             WHERE id = ?1",
-                            params![task_id, note, result_msg_id],
-                        )?;
+                        apply(Event::Complete {
+                            note: note.as_deref(),
+                            result: result_msg_id,
+                        })?;
                     }
                 }
             }
