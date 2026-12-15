@@ -389,4 +389,102 @@ mod tests {
         );
         assert_eq!(transition(Failed, Hub, done), Err(Rejected::Invalid));
     }
+
+    // Scan SQL literals, including multiline statements. A status predicate in WHERE
+    // is a read, as in the deferred result message attachment in settle_task_turn.
+    fn writes_status(sql: &str) -> bool {
+        let normalized = sql.to_ascii_lowercase();
+        let tokens: Vec<_> = normalized
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|word| !word.is_empty())
+            .collect();
+        tokens.windows(2).enumerate().any(|(i, pair)| {
+            let columns = &tokens[i + 2..];
+            match pair {
+                ["update", "tasks"] => columns
+                    .iter()
+                    .take_while(|w| **w != "where")
+                    .any(|w| *w == "status"),
+                ["into", "tasks"] => {
+                    tokens[..i]
+                        .iter()
+                        .any(|w| matches!(*w, "insert" | "replace"))
+                        && columns
+                            .iter()
+                            .take_while(|w| !matches!(**w, "values" | "select"))
+                            .any(|w| *w == "status")
+                }
+                _ => false,
+            }
+        })
+    }
+
+    #[test]
+    fn agent_and_turn_waits_and_blocks_treat_prior_results_differently() {
+        for event in [Wait(WaitingOn::Provider, None), Block(None)] {
+            let agent = transition(Running, Agent, event).unwrap();
+            let turn = transition(Running, Turn, event).unwrap();
+            assert_eq!(agent.note, Write::Keep);
+            assert_eq!(turn.note, Write::Set(None));
+            assert_eq!(agent.result_msg_id, Write::Set(None));
+            assert_eq!(turn.result_msg_id, Write::Keep);
+        }
+    }
+
+    #[test]
+    fn status_scan_distinguishes_writes_from_filters() {
+        assert!(writes_status(
+            "update tasks\n SET note = ?, STATUS=? WHERE id=?"
+        ));
+        assert!(writes_status(
+            "INSERT OR REPLACE INTO tasks(id, status) VALUES (?, ?)"
+        ));
+        assert!(!writes_status(
+            "UPDATE tasks SET result_msg_id=? WHERE status='done'"
+        ));
+        assert!(!writes_status("INSERT INTO tasks(id,title) VALUES (?, ?)"));
+    }
+
+    #[test]
+    fn task_status_writes_stay_in_this_module() {
+        use std::{fs, path::Path};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs")
+                    || path == root.join("tasks/status.rs")
+                {
+                    continue;
+                }
+                let source = fs::read_to_string(&path).unwrap();
+                // Exempt test fixtures in tasks/mod.rs, storage/db.rs and hub.rs.
+                let mut in_tests = false;
+                let mut production = String::new();
+                for line in source.lines() {
+                    if line == "mod tests {" && production.trim_end().ends_with("#[cfg(test)]") {
+                        in_tests = true;
+                    }
+                    if !in_tests {
+                        production.push_str(line);
+                        production.push('\n');
+                    } else if line == "}" {
+                        in_tests = false;
+                    }
+                }
+                for sql in production.split(['"', ';']) {
+                    assert!(
+                        !writes_status(sql),
+                        "Task status write in {}: {sql}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
 }
