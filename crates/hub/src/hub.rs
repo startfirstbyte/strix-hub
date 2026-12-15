@@ -43,17 +43,17 @@ use crate::{
 };
 
 /// Reject messages above this estimated token limit.
-pub const MAX_MESSAGE_TOKENS: usize = 1500;
+pub(crate) const MAX_MESSAGE_TOKENS: usize = 1500;
 /// Strix posts the turn's final reply and truncates it at this limit. Keep it below
 /// [`CONTEXT_BUDGET_TOKENS`] so another agent can receive the message.
-pub const MAX_REPLY_TOKENS: usize = 6000;
+pub(crate) const MAX_REPLY_TOKENS: usize = 6000;
 /// `roles.template_id` of the Master role: the user-talking tip, one person per room.
-pub const MASTER_TEMPLATE: &str = "master";
+pub(crate) const MASTER_TEMPLATE: &str = "master";
 /// Open the first round of the handover event.
 const HANDOFF_EVENT_PREFIX: &str = "Assigned work to @";
 const LEGACY_HANDOFF_EVENT_PREFIX: &str = "Giao việc cho @";
 /// Nudge the messages section at the opening of the new session.
-pub const CONTEXT_BUDGET_TOKENS: usize = 32_000;
+pub(crate) const CONTEXT_BUDGET_TOKENS: usize = 32_000;
 /// The sequence has context, just a new piece of messages.
 const RESUMED_CONTEXT_BUDGET_TOKENS: usize = 8_000;
 /// The new version gets its own messages: naked tokens for each messages story, and the total is no more than a quarter.
@@ -67,13 +67,13 @@ const DEP_TOTAL_TOKENS: usize = 8000;
 const HISTORY_PAGE: usize = 20;
 const HISTORY_LINE_CHARS: usize = 160;
 /// An earlier claim is deleted. The rule of thumb is still valid.
-pub const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
+pub(crate) const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
 /// The older inbox line is deleted: only the message book, the message is still in `messages`.
-pub const DELIVERED_INBOX_RETENTION_SECS: i64 = 14 * 86_400;
+pub(crate) const DELIVERED_INBOX_RETENTION_SECS: i64 = 14 * 86_400;
 pub struct Hub {
     db: Mutex<Connection>,
     wakers: Mutex<HashMap<i64, Arc<Notify>>>,
-    pub base_url: String,
+    pub(crate) base_url: String,
     /// Fingerprints and canvas version numbers of each room (kept in memory only).
     pub(crate) canvas: Mutex<HashMap<i64, (u64, i64)>>,
     /// Per room: size and modification time of each artboard (`page/file`), for the kit lint.
@@ -115,7 +115,7 @@ pub struct Hub {
 
 /// An unknown room code. The management API answers it with HTTP 404 on routes that return it.
 #[derive(Debug)]
-pub struct RoomNotFound(pub String);
+pub(crate) struct RoomNotFound(pub String);
 
 impl std::fmt::Display for RoomNotFound {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -139,88 +139,88 @@ struct PurgedRoom {
 }
 
 #[derive(Debug, Clone)]
-pub struct Member {
-    pub id: i64,
-    pub room_id: i64,
-    pub label: String,
-    pub app: String,
-    pub role_id: Option<i64>,
-    pub role_name: Option<String>,
-    pub observer: bool,
-    pub read_upto: Option<i64>,
-    pub key: String,
-    pub status: String,
-    pub flow: String,
-    pub is_master: bool,
+pub(crate) struct Member {
+    pub(crate) id: i64,
+    pub(crate) room_id: i64,
+    pub(crate) label: String,
+    pub(crate) app: String,
+    pub(crate) role_id: Option<i64>,
+    pub(crate) role_name: Option<String>,
+    pub(crate) observer: bool,
+    pub(crate) read_upto: Option<i64>,
+    pub(crate) key: String,
+    pub(crate) status: String,
+    pub(crate) flow: String,
+    pub(crate) is_master: bool,
     /// You need to get the full context packet at the next reading (column `summary_seen_version` = -1).
     needs_full: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct LabelView {
-    pub id: i64,
-    pub name: String,
-    pub builtin: bool,
-    pub writes_code: bool,
-    pub instructions: String,
+pub(crate) struct LabelView {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) builtin: bool,
+    pub(crate) writes_code: bool,
+    pub(crate) instructions: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct MemberLabelView {
-    pub id: i64,
-    pub name: String,
-    pub writes_code: bool,
+pub(crate) struct MemberLabelView {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) writes_code: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct NewRoomProvider {
-    pub provider: String,
+pub(crate) struct NewRoomProvider {
+    pub(crate) provider: String,
     #[serde(default)]
-    pub master: bool,
+    pub(crate) master: bool,
     #[serde(default)]
-    pub label_ids: Vec<i64>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
+    pub(crate) label_ids: Vec<i64>,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct RoomDefaultSource {
-    pub name: String,
+pub(crate) struct RoomDefaultSource {
+    pub(crate) name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct RoomDefaultProvider {
-    pub provider: String,
-    pub enabled: bool,
-    pub master: bool,
-    pub label_ids: Vec<i64>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
+pub(crate) struct RoomDefaultProvider {
+    pub(crate) provider: String,
+    pub(crate) enabled: bool,
+    pub(crate) master: bool,
+    pub(crate) label_ids: Vec<i64>,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct RoomDefaults {
-    pub from_room: Option<RoomDefaultSource>,
-    pub providers: Vec<RoomDefaultProvider>,
+pub(crate) struct RoomDefaults {
+    pub(crate) from_room: Option<RoomDefaultSource>,
+    pub(crate) providers: Vec<RoomDefaultProvider>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RoomInfo {
     pub id: i64,
     pub code: String,
-    pub name: String,
-    pub goal: String,
-    pub mode: String,
-    pub permission_mode: Option<RoomPermissionMode>,
-    pub flow: String,
-    pub project: Option<String>,
+    pub(crate) name: String,
+    pub(crate) goal: String,
+    pub(crate) mode: String,
+    pub(crate) permission_mode: Option<RoomPermissionMode>,
+    pub(crate) flow: String,
+    pub(crate) project: Option<String>,
     /// Project number (to get the project permission rule); None if the room does not have a directory yet.
-    pub project_id: Option<i64>,
-    pub folder: Option<String>,
+    pub(crate) project_id: Option<i64>,
+    pub(crate) folder: Option<String>,
     /// The agent's authorization number is waiting for the user's approval.
-    pub pending_permissions: i64,
+    pub(crate) pending_permissions: i64,
     /// The user has the room in the top left of the menu.
-    pub pinned: bool,
+    pub(crate) pinned: bool,
 }
 
 impl RoomInfo {
@@ -254,16 +254,16 @@ impl RoomInfo {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MessageView {
-    pub id: i64,
+    pub(crate) id: i64,
     pub kind: String,
-    pub from: String,
+    pub(crate) from: String,
     pub role: Option<String>,
     pub body: String,
-    pub reply_to: Option<i64>,
-    pub created_at: i64,
+    pub(crate) reply_to: Option<i64>,
+    pub(crate) created_at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<crate::files::AttachmentView>,
-    pub task_id: Option<i64>,
+    pub(crate) attachments: Vec<crate::files::AttachmentView>,
+    pub(crate) task_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -271,36 +271,36 @@ pub struct MemberView {
     #[serde(skip)]
     pub(crate) isolated: bool,
     pub id: i64,
-    pub label: String,
-    pub app: String,
-    pub role: Option<String>,
+    pub(crate) label: String,
+    pub(crate) app: String,
+    pub(crate) role: Option<String>,
     pub status: String,
-    pub observer: bool,
+    pub(crate) observer: bool,
     /// The Strix will open and run this agent on its own.
     pub launched: bool,
-    pub model: Option<String>,
-    pub effort: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
     /// Agent Strix opens: the last lap is broken due to this error (sleep awaiting rehearsal); `None` = normal.
     pub wake_error: Option<String>,
     /// The only one who recorded the room.
-    pub writer: bool,
+    pub(crate) writer: bool,
     /// The window has stopped listening because there's been no work for a long time: sleeping, trusted.
-    pub asleep: bool,
+    pub(crate) asleep: bool,
     /// Playing the Master.
-    pub master: bool,
+    pub(crate) master: bool,
     /// The tag is attached to the member (in the labeling room).
-    pub labels: Vec<MemberLabelView>,
+    pub(crate) labels: Vec<MemberLabelView>,
     /// Work is in progress; only when agent Strix is open is `working`.
-    pub activity: Option<crate::activity::Activity>,
+    pub(crate) activity: Option<crate::activity::Activity>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct HandoffView {
-    pub id: i64,
-    pub from: Option<String>,
-    pub to_role: String,
-    pub brief: String,
-    pub status: String,
+pub(crate) struct HandoffView {
+    pub(crate) id: i64,
+    pub(crate) from: Option<String>,
+    pub(crate) to_role: String,
+    pub(crate) brief: String,
+    pub(crate) status: String,
 }
 
 /// A member row before its labels and provider state are filled in.

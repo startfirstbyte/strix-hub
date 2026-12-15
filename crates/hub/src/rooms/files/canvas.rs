@@ -1,7 +1,7 @@
 use super::*;
 
 /// Current canvas directory of the project: `.strix/canvas`, or old `canvas` if only that directory.
-pub fn canvas_dir_name(folder: &Path) -> &'static str {
+pub(crate) fn canvas_dir_name(folder: &Path) -> &'static str {
     if !folder.join(CANVAS_DIR).is_dir() && folder.join(LEGACY_CANVAS_DIR).is_dir() {
         LEGACY_CANVAS_DIR
     } else {
@@ -9,24 +9,24 @@ pub fn canvas_dir_name(folder: &Path) -> &'static str {
     }
 }
 /// Shared component kit folder inside the canvas directory (#64).
-pub const KIT_DIR: &str = "_kit";
+pub(crate) const KIT_DIR: &str = "_kit";
 /// Maximum size of a kit stylesheet injected into an artboard.
-pub const MAX_KIT_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_KIT_BYTES: u64 = 1024 * 1024;
 /// Meta name an artboard uses to declare its kit stylesheet.
 pub(super) const KIT_META: &str = "strix:kit";
 /// Roles receive comments on canvas when the user does not select roles.
-pub const DEFAULT_CANVAS_ROLE: &str = "Designer";
+pub(crate) const DEFAULT_CANVAS_ROLE: &str = "Designer";
 
 #[derive(Debug, Clone, Serialize)]
-pub struct CanvasFile {
-    pub file: String,
-    pub bytes: u64,
+pub(crate) struct CanvasFile {
+    pub(crate) file: String,
+    pub(crate) bytes: u64,
     /// It's been around since ancient times.
-    pub modified: i64,
+    pub(crate) modified: i64,
     /// The size of the artboard (px) is declared in `<meta name="strix:size" content="1440x1140">`; if not,
     /// to `None` and a self-dimensional interface by file name.
-    pub width: Option<u32>,
-    pub height: Option<u32>,
+    pub(crate) width: Option<u32>,
+    pub(crate) height: Option<u32>,
 }
 
 /// The first byte number of the artboard file is scanned for `<meta name="strix:size">`.
@@ -36,13 +36,13 @@ pub(super) const MAX_BOARD_PX: u32 = 8000;
 
 /// Read `<meta name="strix:size" content="WIDTHxHEIGHT">` at the start of the HTML file. The `name` and `content` attributes
 /// It's in any order. Leave the HTML comment.
-pub fn board_size(head: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn board_size(head: &[u8]) -> Option<(u32, u32)> {
     find_meta(head, "strix:size", size_from_tag)
 }
 
 /// Read `<meta name="strix:kit" content="kit.css">` at the start of the HTML file, with the same
 /// scanning rules as [`board_size`]. Returns the raw `content` value; [`load_kit`] validates it.
-pub fn board_kit(head: &[u8]) -> Option<String> {
+pub(crate) fn board_kit(head: &[u8]) -> Option<String> {
     find_meta(head, KIT_META, |tag| {
         let value = unquote(attr_value(tag, "content")?).trim();
         (!value.is_empty()).then(|| value.to_string())
@@ -153,7 +153,7 @@ pub(super) fn read_head(path: &Path) -> Vec<u8> {
 }
 
 /// Content type by file tail.
-pub fn mime_for(name: &str) -> &'static str {
+pub(crate) fn mime_for(name: &str) -> &'static str {
     let ext = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
@@ -175,7 +175,7 @@ pub fn mime_for(name: &str) -> &'static str {
 }
 
 /// Name a safe route: no empty, no spacing, no starting point.
-pub fn safe_segment(s: &str) -> bool {
+pub(crate) fn safe_segment(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\', ':', '\0']) && s.len() <= 200
 }
 
@@ -188,7 +188,7 @@ pub(super) fn modified_secs(meta: &std::fs::Metadata) -> i64 {
 }
 
 /// The pages in the `.strix/canvas/` (subfolder) and artboard (file .html) of each page, by name.
-pub fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
+pub(crate) fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
     let Ok(dirs) = std::fs::read_dir(folder.join(canvas_dir_name(folder))) else {
         return vec![];
     };
@@ -227,7 +227,7 @@ pub fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
 
 /// Kit stylesheets in `<canvas>/_kit/` as (name, bytes, modified secs), sorted by name.
 /// The watcher hashes them so a kit edit refreshes every artboard that uses it.
-pub fn kit_styles(folder: &Path) -> Vec<(String, u64, i64)> {
+pub(crate) fn kit_styles(folder: &Path) -> Vec<(String, u64, i64)> {
     let dir = folder.join(canvas_dir_name(folder)).join(KIT_DIR);
     let mut styles: Vec<(String, u64, i64)> = std::fs::read_dir(dir)
         .into_iter()
@@ -250,7 +250,7 @@ pub fn kit_styles(folder: &Path) -> Vec<(String, u64, i64)> {
 }
 
 /// Read an artboard, deny strangers and file too big.
-pub fn read_canvas(folder: &Path, page: &str, file: &str) -> Result<Vec<u8>> {
+pub(crate) fn read_canvas(folder: &Path, page: &str, file: &str) -> Result<Vec<u8>> {
     if !safe_segment(page) || !safe_segment(file) || !file.to_ascii_lowercase().ends_with(".html") {
         bail!("Invalid canvas page or filename");
     }
@@ -268,7 +268,7 @@ pub fn read_canvas(folder: &Path, page: &str, file: &str) -> Result<Vec<u8>> {
 
 /// Why a declared kit was not injected. Messages are fixed text so they are safe in CSS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KitError {
+pub(crate) enum KitError {
     InvalidName,
     Missing,
     OutsideCanvas,
@@ -278,7 +278,7 @@ pub enum KitError {
 }
 
 impl KitError {
-    pub fn message(self) -> &'static str {
+    pub(crate) fn message(self) -> &'static str {
         match self {
             Self::InvalidName => "the strix:kit value must be a .css file name in _kit/",
             Self::Missing => "the kit file in _kit/ does not exist",
@@ -291,7 +291,7 @@ impl KitError {
 }
 
 /// Read and validate the kit stylesheet `name` from `<canvas>/_kit/`.
-pub fn load_kit(canvas: &Path, name: &str) -> Result<String, KitError> {
+pub(crate) fn load_kit(canvas: &Path, name: &str) -> Result<String, KitError> {
     if !safe_segment(name) || !name.to_ascii_lowercase().ends_with(".css") {
         return Err(KitError::InvalidName);
     }

@@ -20,11 +20,11 @@ use super::diagnostics::{ObservedOutput, ProviderProcess};
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Set the memory ceiling for each process, calculated in MB; `off` or `0` is zero.
-pub const MEM_LIMIT_ENV: &str = "STRIX_MEM_LIMIT_MB";
+pub(crate) const MEM_LIMIT_ENV: &str = "STRIX_MEM_LIMIT_MB";
 
 /// Default width: wide for CLI to run with node, `cargo build`, unclogged linker,
 /// It's just blocking the abnormal process.
-pub const DEFAULT_MEM_LIMIT_MB: u64 = 8 * 1024;
+pub(crate) const DEFAULT_MEM_LIMIT_MB: u64 = 8 * 1024;
 
 /// Read the value of [`MEM_LIMIT_ENV`]; `None` is not a placement.
 #[cfg(any(windows, test))]
@@ -65,7 +65,7 @@ impl ProcessTree {
 
     /// Explanation if in the tree there is a process that is refused to provide additional memory because
     /// touch the ceiling.
-    pub fn memory_limit_note(&mut self) -> Option<String> {
+    pub(crate) fn memory_limit_note(&mut self) -> Option<String> {
         #[cfg(windows)]
         if let Some(job) = &self.job
             && job.hit_memory_limit()
@@ -171,7 +171,7 @@ pub struct Finished {
     /// `None` is too late.
     pub output: Option<Output>,
     /// Xem [`ProcessTree::memory_limit_note`].
-    pub memory_note: Option<String>,
+    pub(crate) memory_note: Option<String>,
 }
 
 /// Stdout of [`wait_lines`]: the outside lines of `init`/`result` are kept at this size maximum
@@ -387,7 +387,7 @@ pub async fn wait(
 /// As [`wait`] for CLI prints the event NDJSON: `on_line` is called for each stdout line as soon as
 /// read, and stdout in the result only holds the event `init`/`result` and the lines are not
 /// event (maximum size [`KEEP_OTHER_BYTES`]). `on_line` must be fast: it runs intersect with the tube reading.
-pub async fn wait_lines(
+pub(crate) async fn wait_lines(
     child: Child,
     tree: ProcessTree,
     input: Vec<u8>,

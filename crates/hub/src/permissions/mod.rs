@@ -28,19 +28,20 @@ pub(crate) use prompt_waits::PromptWaits;
 
 pub(crate) use policy::WritePolicy;
 pub(crate) use requests::{PENDING_REQUEST_FILTER, has_pending_for_task, pending_count};
-pub use rules::{is_dangerous, suggest_rule, suggest_rules, to_agy_rule};
+pub(crate) use rules::{is_dangerous, suggest_rule, suggest_rules, to_agy_rule};
 pub(crate) use rules::{revoke_risky_prefix_rules, well_formed_rule};
 
 const LOG_TARGET: &str = module_path!();
 /// Requests for authorization that haven't been processed for so long have expired.
-pub const REQUEST_TTL_SECS: i64 = 24 * 3600;
+pub(crate) const REQUEST_TTL_SECS: i64 = 24 * 3600;
 /// Interface just about the closest requirement of a room.
 const MAX_LISTED: i64 = 200;
 /// Pass a card that the agent has another card waiting for: turn back this second, so that the browsers
 /// And then they're put together in one turn, and there's enough rules.
-pub const PERMISSION_SETTLE_SECS: i64 = 5;
+pub(crate) const PERMISSION_SETTLE_SECS: i64 = 5;
 /// Claude Code asks the right in the middle of the turn: hold the maximum number of queries and return the refusal (card still open).
-pub const PERMISSION_PROMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+pub(crate) const PERMISSION_PROMPT_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(5 * 60);
 /// The display commands longer than this are cut.
 const MAX_COMMAND_CHARS: usize = 2000;
 /// Maximize the number of bytes.
@@ -51,7 +52,7 @@ const EVENT_COMMAND_CHARS: usize = 60;
 /// Room setting applied at the start of each Strix-managed turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RoomPermissionMode {
+pub(crate) enum RoomPermissionMode {
     Auto,
     Manual,
     AcceptEdits,
@@ -131,87 +132,87 @@ pub(crate) fn validate_room_provider(
 
 /// Once the tool is denied permission (the `permission_denials` goal in the result of Claude Code).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Denial {
-    pub tool_name: String,
+pub(crate) struct Denial {
+    pub(crate) tool_name: String,
     #[serde(default, alias = "tool_input")]
-    pub input: Value,
+    pub(crate) input: Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct PermissionRequestView {
-    pub id: i64,
-    pub member_id: i64,
+pub(crate) struct PermissionRequestView {
+    pub(crate) id: i64,
+    pub(crate) member_id: i64,
     /// The agent's license plate.
-    pub from: String,
-    pub role: Option<String>,
-    pub provider: String,
-    pub tool_name: String,
-    pub command: String,
-    pub reason: Option<String>,
+    pub(crate) from: String,
+    pub(crate) role: Option<String>,
+    pub(crate) provider: String,
+    pub(crate) tool_name: String,
+    pub(crate) command: String,
+    pub(crate) reason: Option<String>,
     /// Proposed (or given) rules, Claude-style; many rules are one line per line.
-    pub rule: String,
+    pub(crate) rule: String,
     /// The transition to Antigravity of the rules, connected by an "", when there is an equivalent.
-    pub agy_rule: Option<String>,
+    pub(crate) agy_rule: Option<String>,
     /// Each rule (separate into multiple sections) allows the current card to select for each.
-    pub rules: Vec<RuleOption>,
-    pub dangerous: bool,
+    pub(crate) rules: Vec<RuleOption>,
+    pub(crate) dangerous: bool,
     /// The rule of thumb is that the syntax is not separable: just Allow once.
-    pub once_only: bool,
-    pub provider_approval: bool,
-    pub delivery: Option<String>,
+    pub(crate) once_only: bool,
+    pub(crate) provider_approval: bool,
+    pub(crate) delivery: Option<String>,
     /// The pending card that the proposed rule has been covered by the project's Always rule: the order remains
     /// blocking means that the rule is invalid (like P5), the alert card to the user.
-    pub already_allowed: Vec<String>,
+    pub(crate) already_allowed: Vec<String>,
     /// Claude Code is waiting for an answer right in the middle: no rules match.
     /// Allow once, the hub pays straight for that run.
-    pub in_turn: bool,
-    pub status: String,
-    pub note: Option<String>,
-    pub created_at: i64,
-    pub decided_at: Option<i64>,
+    pub(crate) in_turn: bool,
+    pub(crate) status: String,
+    pub(crate) note: Option<String>,
+    pub(crate) created_at: i64,
+    pub(crate) decided_at: Option<i64>,
 }
 
 /// A rule of thumb on the license card.
 #[derive(Debug, Clone, Serialize)]
-pub struct RuleOption {
-    pub rule: String,
+pub(crate) struct RuleOption {
+    pub(crate) rule: String,
     /// The copy will record for Antigravity, when the provider = antigravity and has an equivalent.
-    pub agy_rule: Option<String>,
+    pub(crate) agy_rule: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct PermissionRuleView {
-    pub id: i64,
-    pub project_id: i64,
-    pub provider: String,
-    pub rule: String,
-    pub scope: String,
-    pub member_id: Option<i64>,
+pub(crate) struct PermissionRuleView {
+    pub(crate) id: i64,
+    pub(crate) project_id: i64,
+    pub(crate) provider: String,
+    pub(crate) rule: String,
+    pub(crate) scope: String,
+    pub(crate) member_id: Option<i64>,
     /// The Always rule points to one role; `None` = every agent of the project.
-    pub role_id: Option<i64>,
-    pub role: Option<String>,
-    pub preexisting: bool,
-    pub created_at: i64,
+    pub(crate) role_id: Option<i64>,
+    pub(crate) role: Option<String>,
+    pub(crate) preexisting: bool,
+    pub(crate) created_at: i64,
 }
 
 /// The rule for an agent's run.
 #[derive(Debug, Clone, Serialize)]
-pub struct TurnRule {
-    pub id: i64,
-    pub provider: String,
-    pub rule: String,
-    pub scope: String,
-    pub preexisting: bool,
-    pub written: bool,
+pub(crate) struct TurnRule {
+    pub(crate) id: i64,
+    pub(crate) provider: String,
+    pub(crate) rule: String,
+    pub(crate) scope: String,
+    pub(crate) preexisting: bool,
+    pub(crate) written: bool,
 }
 
 /// The rule information just recovered, to call the place to remove it from the provider's configuration.
 #[derive(Debug, Clone, Serialize)]
-pub struct Revoked {
-    pub provider: String,
-    pub rule: String,
-    pub preexisting: bool,
-    pub written: bool,
+pub(crate) struct Revoked {
+    pub(crate) provider: String,
+    pub(crate) rule: String,
+    pub(crate) preexisting: bool,
+    pub(crate) written: bool,
 }
 
 // -------------------------------------------------------------------- Helpers
@@ -245,7 +246,7 @@ pub(crate) fn one_line(s: &str, max_chars: usize) -> String {
 
 /// The answer to Claude Code's once-interrogative question is right in the middle (`--permission-prompt-tool`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PromptOutcome {
+pub(crate) enum PromptOutcome {
     Allow,
     /// A message to Claude Code.
     Deny(String),

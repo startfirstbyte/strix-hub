@@ -1,18 +1,18 @@
 /// The result is `AnsiStripper::push`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Stripped {
+pub(crate) struct Stripped {
     /// The text has the control code.
-    pub text: String,
+    pub(crate) text: String,
     /// The URI (empty) of the OSC 8 links is complete during this push.
-    pub links: Vec<String>,
+    pub(crate) links: Vec<String>,
     /// The terminal receives a pointer location query (CSI 6n).
-    pub cursor_position_requested: bool,
+    pub(crate) cursor_position_requested: bool,
 }
 
 /// The ANSI (CSI, OSC, ESC...) and standardize down the line, keeping the state between times
 /// `push` so that the escape chain is cut to pieces and still handled properly.
 #[derive(Debug, Default)]
-pub struct AnsiStripper {
+pub(crate) struct AnsiStripper {
     /// The escape chain curves at the end of the previous push (starting with ESC).
     pending: String,
     /// Just met `\r`: drop `\n` immediately after to `\r\n` only one down the line.
@@ -23,7 +23,7 @@ pub struct AnsiStripper {
 pub(super) const MAX_PENDING_ESCAPE: usize = 16 * 1024;
 
 impl AnsiStripper {
-    pub fn push(&mut self, s: &str) -> Stripped {
+    pub(crate) fn push(&mut self, s: &str) -> Stripped {
         let mut input = std::mem::take(&mut self.pending);
         input.push_str(s);
         let raw = input.as_str();
@@ -182,6 +182,6 @@ pub(super) fn osc_done(content: &str, end: usize) -> Escape {
 }
 
 /// Remove the ANSI control code (CSI, OSC, ESC) and standardize it downstream.
-pub fn strip_ansi(raw: &str) -> String {
+pub(crate) fn strip_ansi(raw: &str) -> String {
     AnsiStripper::default().push(raw).text
 }

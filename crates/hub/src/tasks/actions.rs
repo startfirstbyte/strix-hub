@@ -51,7 +51,7 @@ fn find_target_provider(
 
 impl Hub {
     /// MCP tool `hub_task_update`: update the status of a work in progress.
-    pub fn update_task(
+    pub(crate) fn update_task(
         &self,
         key: &str,
         task_id: i64,
@@ -142,7 +142,7 @@ impl Hub {
     }
 
     /// A list of plans and tasks of a room to display on the interface.
-    pub fn room_tasks(&self, code: &str) -> Result<Vec<PlanView>> {
+    pub(crate) fn room_tasks(&self, code: &str) -> Result<Vec<PlanView>> {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         let raw_plans: Vec<(i64, Option<i64>, i64)> = conn
@@ -290,7 +290,7 @@ impl Hub {
     }
 
     /// User interaction on one thing: `retry`, `cancel` or `done`.
-    pub fn task_action(&self, task_id: i64, action: &str) -> Result<()> {
+    pub(crate) fn task_action(&self, task_id: i64, action: &str) -> Result<()> {
         let event = match action {
             "retry" => Event::Retry,
             "cancel" => Event::Cancel(None),

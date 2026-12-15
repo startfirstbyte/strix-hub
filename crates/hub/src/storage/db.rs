@@ -6,10 +6,10 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
 /// Complete schema from `db/schema.sql`.
-pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
+pub(crate) const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 24;
+pub(crate) const SCHEMA_VERSION: i64 = 24;
 
 /// Earliest schema version that can be upgraded in place.
 const MIN_MIGRATABLE_VERSION: i64 = 5;
