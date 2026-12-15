@@ -7,7 +7,7 @@ status: stable
 generated: { by: codex/gpt-6, at: "2026-12-11T13:54:16Z" }
 sources:
   - id: permission-policy
-    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/permissions/mod.rs
+    resource: https://github.com/startfirstbyte/strix/tree/de90762a01c5bed116dd510158c8fb24af9402fa/crates/hub/src/permissions
     title: Write policy and permission request handling
 ---
 
@@ -74,6 +74,6 @@ An in-turn waiter is a pending call that can resume the same turn after the user
 
 ## Trace an Allow Decision
 
-`POST /api/permissions/{id}` calls `Hub::decide_permission`. If **Allow** fails to resume Claude, follow the decision to the pending waiter. Check the transaction commit and waiter before inspecting the adapter. [Decision handler](../../crates/hub/src/permissions/mod.rs) · [Pending waiters](../../crates/hub/src/permissions/prompt_waits.rs) · [Provider decisions](../design/decisions.md#rooms-roles-and-permissions).
+`POST /api/permissions/{id}` calls `Hub::decide_permission`. If **Allow** fails to resume Claude, follow the decision to the pending waiter. Check the transaction commit and waiter before inspecting the adapter. [Decision handler](../../crates/hub/src/permissions/decision.rs) · [Pending waiters](../../crates/hub/src/permissions/prompt_waits.rs) · [Provider decisions](../design/decisions.md#rooms-roles-and-permissions).
 
-[^permission-policy]: [permissions/mod.rs](../../crates/hub/src/permissions/mod.rs) handles write policy and permission decisions.
+[^permission-policy]: [policy.rs](../../crates/hub/src/permissions/policy.rs) checks write access. [decision.rs](../../crates/hub/src/permissions/decision.rs) records and delivers decisions.
