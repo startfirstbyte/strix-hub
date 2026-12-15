@@ -127,6 +127,13 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
             "{}",
             "ok\n",
         ),
+        (
+            "allow 1 --rule a role --rule b",
+            "POST",
+            "permissions/1",
+            "{}",
+            "ok\n",
+        ),
         ("deny 1 no thanks", "POST", "permissions/1", "{}", "ok\n"),
         (
             "env r --refresh",
@@ -196,7 +203,27 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
                 length = n.trim().parse().unwrap();
             }
         }
-        std::io::Read::read_exact(&mut reader, &mut vec![0; length]).unwrap();
+        let mut body = vec![0; length];
+        std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+        let expected_body = match args {
+            "room new goal --auto --name Demo" => {
+                Some(serde_json::json!({"name":"Demo","mode":"auto","goal":"goal","folder":null}))
+            }
+            "say r hello --there" => Some(serde_json::json!({"text":"hello --there"})),
+            "allow 1 role --rule abc" => {
+                Some(serde_json::json!({"decision":"always_role","rule":"abc"}))
+            }
+            "allow 1 --rule a role --rule b" => {
+                Some(serde_json::json!({"decision":"once","rule":"a"}))
+            }
+            _ => None,
+        };
+        if let Some(expected_body) = expected_body {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                expected_body
+            );
+        }
         write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",response.len()).unwrap();
         drop(stream);
         let out = child.wait_with_output().unwrap();
