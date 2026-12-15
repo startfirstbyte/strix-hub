@@ -194,16 +194,21 @@ impl WaitingOn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UpdateState {
     Done,
-    Waiting,
+    Waiting(WaitingOn),
     Blocked,
     Cancelled,
 }
 
 impl UpdateState {
-    fn parse(s: &str) -> Result<Self> {
+    fn parse(s: &str, waiting_on: Option<&str>) -> Result<Self> {
         match s {
             "done" => Ok(Self::Done),
-            "waiting" => Ok(Self::Waiting),
+            "waiting" => {
+                let Some(target) = waiting_on.map(str::trim).and_then(WaitingOn::parse) else {
+                    bail!("The waiting state requires waiting_on to be user or provider");
+                };
+                Ok(Self::Waiting(target))
+            }
             "blocked" => Ok(Self::Blocked),
             "cancelled" => Ok(Self::Cancelled),
             _ => bail!("State must be done, waiting, blocked, or cancelled"),
@@ -911,16 +916,7 @@ impl Hub {
     ) -> Result<String> {
         let m = self.member(key)?;
         let state_name = state;
-        let state = UpdateState::parse(state)?;
-        let waiting_on = if state == UpdateState::Waiting {
-            let w = waiting_on.map(str::trim).unwrap_or("");
-            let Some(w) = WaitingOn::parse(w) else {
-                bail!("The waiting state requires waiting_on to be user or provider");
-            };
-            Some(w.as_str())
-        } else {
-            None
-        };
+        let state = UpdateState::parse(state, waiting_on)?;
         let clean_note = note.map(str::trim).filter(|n| !n.is_empty());
 
         let woken = {
@@ -974,13 +970,13 @@ impl Hub {
                         )?;
                     }
                 }
-                UpdateState::Waiting => {
+                UpdateState::Waiting(target) => {
                     tx.execute(
                         "UPDATE tasks
                          SET status = 'running', waiting_on = ?2, note = COALESCE(?3, note),
                              result_msg_id = NULL
                          WHERE id = ?1",
-                        params![task_id, waiting_on, clean_note],
+                        params![task_id, target.as_str(), clean_note],
                     )?;
                 }
                 UpdateState::Blocked => {

@@ -81,6 +81,7 @@ impl Decision {
 enum RequestStatus {
     Pending,
     ApprovedOnce,
+    ApprovedAlways,
     Denied,
     Expired,
 }
@@ -90,6 +91,7 @@ impl RequestStatus {
         match self {
             Self::Pending => "pending",
             Self::ApprovedOnce => "approved_once",
+            Self::ApprovedAlways => "approved_always",
             Self::Denied => "denied",
             Self::Expired => "expired",
         }
@@ -99,6 +101,7 @@ impl RequestStatus {
         [
             Self::Pending,
             Self::ApprovedOnce,
+            Self::ApprovedAlways,
             Self::Denied,
             Self::Expired,
         ]
@@ -1526,7 +1529,8 @@ fn normalize_tool(tool: &str, provider: &str) -> String {
             | "run_shell_command"
             | "terminal"
             | "exec"
-    ) || (provider == "antigravity" && matches!(low.as_str(), "powershell" | "cmd"));
+    ) || (provider == Provider::Antigravity.app()
+        && matches!(low.as_str(), "powershell" | "cmd"));
     if t.is_empty() || shell {
         "Bash".into()
     } else {
@@ -1766,7 +1770,7 @@ fn add_requests_in(
         }
         let mut rules = suggest_rules(tool, &d.input);
         if rules.len() > 1 {
-            let agy = provider == "antigravity";
+            let agy = provider == Provider::Antigravity.app();
             let fresh: Vec<String> = rules
                 .iter()
                 .filter(|r| {
@@ -1906,7 +1910,7 @@ impl Hub {
                 Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
                 Some(RoomPermissionMode::Auto) => {
                     matches!(provider, "claude_code" | "codex")
-                        || (provider == "antigravity" && tool == "AntigravityCommand")
+                        || (provider == Provider::Antigravity.app() && tool == "AntigravityCommand")
                 }
                 _ => false,
             };
@@ -2057,7 +2061,7 @@ impl Hub {
                 "Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn."
             );
         }
-        if m.app == "claude_code"
+        if m.app == Provider::Claude.app()
             && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Auto)
         {
             bail!("In Auto mode, use the tool to request approval for the active action.");
@@ -2066,7 +2070,7 @@ impl Hub {
             bail!("Specify the command or path that requires permission in the command parameter");
         }
         let tool = normalize_tool(tool, provider_of(&m.app));
-        if m.app == "claude_code"
+        if m.app == Provider::Claude.app()
             && is_edit_tool(&tool)
             && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Manual)
         {
@@ -2095,7 +2099,7 @@ impl Hub {
             input,
         };
         let ids = self.add_permission_requests(m.id, &[denial])?;
-        if m.app == "antigravity" {
+        if m.app == Provider::Antigravity.app() {
             tracing::info!(member_id = m.id, request_id = ?ids.first(), "Antigravity requested Hub approval");
         }
         match ids.first() {
@@ -2152,7 +2156,7 @@ impl Hub {
     ) -> Result<PromptOutcome> {
         let m = self.member(key)?;
         let mode = self.active_permission_mode(m.id);
-        if provider_of(&m.app) != "claude_code" {
+        if provider_of(&m.app) != Provider::Claude.app() {
             bail!("Only Claude Code agents launched by Strix can use hub_permission");
         }
         let tool = tool.trim();
@@ -2232,7 +2236,7 @@ impl Hub {
         }
         let command = command_of(tool, input);
         if !is_dangerous(tool, &command) {
-            let allowed = always_rules(&self.conn(), m.room_id, "claude_code", m.role_id)?;
+            let allowed = always_rules(&self.conn(), m.room_id, Provider::Claude.app(), m.role_id)?;
             let rules = suggest_rules(tool, input);
             if !rules.is_empty() && rules.iter().all(|r| rule_covered(&allowed, r)) {
                 return Ok(PromptOutcome::Allow);
@@ -2329,16 +2333,17 @@ impl Hub {
         // Always rule comes with the creation: only the rule that precedes the card is a "yes but no" sign.
         // role caps: the rule of thumb counts for the agent's card holding that role.
         type Allowed = Vec<(String, i64, Option<i64>)>;
-        let allowed = |provider: &str| -> Result<Allowed> {
+        let allowed = |provider: Provider| -> Result<Allowed> {
             Ok(conn
                 .prepare(
                     "SELECT pr.rule, pr.created_at, pr.role_id FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
                      WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
                 )?
-                .query_map(params![rid, provider], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .query_map(params![rid, provider.app()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?)
         };
-        let (allowed_claude, allowed_agy) = (allowed("claude_code")?, allowed("antigravity")?);
+        let (allowed_claude, allowed_agy) =
+            (allowed(Provider::Claude)?, allowed(Provider::Antigravity)?);
         let mut stmt = conn.prepare(
             "SELECT * FROM (
                SELECT pr.id, pr.member_id, m.label, ro.name, pr.provider, pr.tool_name, pr.command, pr.rule,
@@ -2361,7 +2366,7 @@ impl Hub {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                let agy = provider == "antigravity";
+                let agy = provider == Provider::Antigravity.app();
                 let rules: Vec<RuleOption> = rules_of(&rule)
                     .into_iter()
                     .map(|x| RuleOption {
@@ -2522,7 +2527,7 @@ impl Hub {
             if decision != Decision::Deny
                 && !waiting
                 && !r.provider_approval
-                && r.provider == "claude_code"
+                && r.provider == Provider::Claude.app()
                 && r.permission_mode == Some(RoomPermissionMode::Manual)
                 && is_edit_tool(&r.tool_name)
             {
@@ -2553,7 +2558,7 @@ impl Hub {
                     Some(n) => format!("User denied permission for `{what}`: {n}"),
                     None => format!("User denied permission for `{what}`."),
                 };
-                if r.provider == "antigravity" {
+                if r.provider == Provider::Antigravity.app() {
                     body.push_str(" Stop this operation. Do not retry or request another approval. Report the outcome.");
                 }
                 if waiting {
@@ -2577,7 +2582,7 @@ impl Hub {
                 // Many rules (split-in commands) lie on multiple lines;
                 // the user chooses or modifies each one.
                 let rules = rules_of(rule.unwrap_or(&r.rule));
-                let agy = r.provider == "antigravity";
+                let agy = r.provider == Provider::Antigravity.app();
                 // The multi-line command (no matching rules) that Claude Code is waiting for right now
                 // in turn: Allow once directly returns "allow" for that correct run, without saving the rule.
                 if rules.is_empty()
@@ -2706,7 +2711,7 @@ impl Hub {
                     }
                     tx.execute(
                     "UPDATE permission_requests SET status=?2, rule=?3, decided_note=?4, decided_at=unixepoch() WHERE id=?1",
-                    params![id, if once { "approved_once" } else { "approved_always" }, rules.join("\n"), note],
+                    params![id, if once { RequestStatus::ApprovedOnce } else { RequestStatus::ApprovedAlways }.as_str(), rules.join("\n"), note],
                 )?;
                     let retry = if agy {
                         "verify the operation has not already completed before retrying. For GitHub issues, search open and closed issues first. If the outcome is uncertain, stop"
@@ -2777,7 +2782,7 @@ impl Hub {
                 )?;
             }
             tx.commit()?;
-            if r.provider == "antigravity" {
+            if r.provider == Provider::Antigravity.app() {
                 tracing::info!(
                     request_id = id,
                     ?decision,
@@ -3743,6 +3748,11 @@ mod tests {
         h.decide_permission(id, "always", Some(" Bash(git commit:*) "), None)
             .unwrap();
         assert_eq!(status_of(&h, id), "approved_always");
+        let error = h.decide_permission(id, "deny", None, None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("Permission request #{id} has already been decided (approved_always)")
+        );
         let project = project_of(&h, a);
         let rules = h.permission_rules(project).unwrap();
         assert_eq!(rules.len(), 1);
