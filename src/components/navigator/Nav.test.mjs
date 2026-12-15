@@ -27,7 +27,11 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
   }));
   let open = true;
   const actions = [];
-  window.HTMLElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  // Browsers focus the first control before showModal returns, which fires focusin synchronously.
+  window.HTMLElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+    this.querySelector("input, button").dispatchEvent(new window.Event("focusin", { bubbles: true }));
+  };
   window.HTMLElement.prototype.close = function () { this.removeAttribute("open"); };
   window.HTMLInputElement.prototype.select = () => {};
   const render = ordered => root.render([

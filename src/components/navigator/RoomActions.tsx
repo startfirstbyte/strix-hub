@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { RoomInfo } from "../../lib/api";
 
 export interface RoomHandlers {
@@ -39,7 +39,8 @@ export default function RoomActions({ room, onRename, onDelete }: RoomHandlers &
     dialog.current?.querySelector("input")?.select();
   }, [panel]);
 
-  useEffect(() => {
+  // A layout effect, so these listeners are gone before showModal moves focus into the dialog.
+  useLayoutEffect(() => {
     if (!expanded) return;
     function dismiss(event: Event) {
       const target = event.target as Node;
