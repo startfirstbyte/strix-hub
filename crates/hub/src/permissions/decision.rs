@@ -13,7 +13,7 @@ use super::{
 use crate::agents::Provider;
 use crate::hub::{Hub, insert_event};
 use anyhow::{Context, Result, anyhow, bail};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 /// The user's answer to a permission request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,14 +258,440 @@ impl InTurnFallback {
     }
 }
 
+fn load_pending(tx: &Transaction<'_>, id: i64) -> Result<RequestRow> {
+    let r = tx
+        .query_row(
+            "SELECT pr.room_id, pr.member_id, pr.provider, pr.command, pr.rule, pr.dangerous, pr.status,
+                    pr.created_at < unixepoch() - ?2, rm.project_id, m.role_id, ro.name, m.wake_after,
+                    json_extract(pr.input_json, '$.provider_approval') IS 1,
+                    pr.tool_name, rm.permission_mode, pr.task_id
+             FROM permission_requests pr JOIN rooms rm ON rm.id = pr.room_id
+             JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
+             WHERE pr.id = ?1",
+            params![id, REQUEST_TTL_SECS],
+            |r| {
+                Ok(RequestRow {
+                    room_id: r.get(0)?,
+                    member_id: r.get(1)?,
+                    provider: r.get(2)?,
+                    command: r.get(3)?,
+                    rule: r.get(4)?,
+                    dangerous: r.get::<_, i64>(5)? != 0,
+                    status: r.get(6)?,
+                    stale: r.get::<_, i64>(7)? != 0,
+                    project_id: r.get(8)?,
+                    role_id: r.get(9)?,
+                    role: r.get(10)?,
+                    wake_after: r.get(11)?,
+                    provider_approval: r.get(12)?,
+                    tool_name: r.get(13)?,
+                    permission_mode: r.get(14)?,
+                    task_id: r.get(15)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| anyhow!("Permission request #{id} does not exist"))?;
+    if r.status != RequestStatus::Pending {
+        bail!(
+            "Permission request #{id} has already been decided ({})",
+            r.status.as_str()
+        );
+    }
+
+    Ok(r)
+}
+
+enum Availability {
+    Active { waiting: bool },
+    Expired(String),
+}
+
+// The connection lock prevents new waiters from registering until after the
+// decision. Existing waiters may disconnect before delivery.
+fn availability(hub: &Hub, id: i64, r: &RequestRow, decision: Decision) -> Availability {
+    if r.stale {
+        return Availability::Expired(format!(
+            "Permission request #{id} expired after 24 hours. Ask the agent to request permission again"
+        ));
+    }
+    let waiting = hub.prompt_waits.has_live_waiter(id);
+    if decision != Decision::Deny
+        && !waiting
+        && !r.provider_approval
+        && r.provider == Provider::Claude.app()
+        && r.permission_mode == Some(RoomPermissionMode::Manual)
+        && is_edit_tool(&r.tool_name)
+    {
+        return Availability::Expired(
+            "Claude Code Manual edit approvals require a fresh request from an active turn".into(),
+        );
+    }
+    Availability::Active { waiting }
+}
+
+fn deny(
+    tx: &Transaction<'_>,
+    id: i64,
+    r: &RequestRow,
+    note: Option<&str>,
+    waiting: bool,
+) -> Result<Option<InTurnAnswer>> {
+    tx.execute(
+        "UPDATE permission_requests SET status='denied', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
+        params![id, note],
+    )?;
+    let what = if r.rule.is_empty() {
+        one_line(&r.command, EVENT_COMMAND_CHARS)
+    } else {
+        rules_text(&rules_of(&r.rule))
+    };
+    let mut body = match note {
+        Some(n) => format!("User denied permission for `{what}`: {n}"),
+        None => format!("User denied permission for `{what}`."),
+    };
+    if r.provider == Provider::Antigravity.app() {
+        body.push_str(
+            " Stop this operation. Do not retry or request another approval. Report the outcome.",
+        );
+    }
+    if waiting {
+        let reason = match note {
+            Some(n) => format!("User denied permission: {n}"),
+            None => "The user denied this permission.".into(),
+        };
+        return Ok(Some(InTurnAnswer {
+            outcome: PromptOutcome::Deny(reason),
+            mark_answered: false,
+            event: body.clone(),
+            fallback: InTurnFallback::Notify {
+                body,
+                reset_once: false,
+            },
+        }));
+    }
+    notify_decision(tx, id, r.room_id, r.member_id, &body)?;
+    Ok(None)
+}
+
+// A multiline command without a matching rule can only be approved by
+// delivering the decision directly to the active turn.
+fn allow_once_without_rule(
+    tx: &Transaction<'_>,
+    id: i64,
+    r: &RequestRow,
+    note: Option<&str>,
+    waiting: bool,
+) -> Result<InTurnAnswer> {
+    if r.dangerous {
+        bail!("No permission rule can match this unsafe command. Run it yourself if necessary");
+    }
+    const ENDED: &str = "The turn that requested permission has ended. Multiline commands can only be approved while the agent is waiting";
+    if !waiting {
+        bail!(ENDED);
+    }
+    tx.execute(
+        "UPDATE permission_requests SET status='approved_once', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
+        params![id, note],
+    )?;
+    Ok(InTurnAnswer {
+        outcome: PromptOutcome::Allow,
+        mark_answered: false,
+        event: format!(
+            "Allowed once `{}` during the active turn.",
+            one_line(&r.command, EVENT_COMMAND_CHARS)
+        ),
+        fallback: InTurnFallback::Expire {
+            error: ENDED.into(),
+        },
+    })
+}
+
+struct Grant {
+    // Keep selected rules on the request and provider-specific rules on the project.
+    rules: Vec<String>,
+    stored: Vec<String>,
+    role_id: Option<i64>,
+    once: bool,
+}
+
+impl Grant {
+    fn prepare(
+        r: &RequestRow,
+        decision: Decision,
+        rules: Vec<String>,
+        waiting: bool,
+    ) -> Result<Self> {
+        let for_role = decision == Decision::AlwaysRole;
+        let always = decision == Decision::Always || for_role;
+        let agy = r.provider == Provider::Antigravity.app();
+        if rules.is_empty() {
+            bail!("Select a permission rule");
+        }
+        let once = decision == Decision::Once;
+        let in_turn_once = once && !agy && waiting;
+        let mut dangerous = r.dangerous;
+        for rule in &rules {
+            check_rule_opts(rule, in_turn_once)?;
+            if let Some(inner) = shell_inner(rule).or_else(|| agy_native(rule))
+                && is_dangerous("Bash", inner)
+            {
+                dangerous = true;
+            }
+        }
+        if dangerous && always {
+            bail!("Unsafe commands can only be approved with Allow once");
+        }
+        if always {
+            if let Some(rule) = rules.iter().find(|x| wildcard_covers_risky(x)) {
+                bail!(
+                    "Permission rule \"{rule}\" uses a wildcard (`*` or `:*`) on a command with unsafe variants. Use Allow once. Always requires the exact command without `*`"
+                );
+            }
+            if let Some(rule) = rules.iter().find(|x| literal_compound(x)) {
+                bail!(
+                    "Permission rule \"{rule}\" matches an inseparable compound command, such as a loop or command substitution. Use Allow once"
+                );
+            }
+        }
+        if for_role && agy {
+            bail!(
+                "Antigravity stores rules in a machine-wide configuration and cannot scope rules to a role. Choose Always for the project or Allow once"
+            );
+        }
+        let role_id = if for_role {
+            Some(r.role_id.ok_or_else(|| {
+                anyhow!("The agent has no role assigned. Assign a role before granting Always for a role or choose Always for the project")
+            })?)
+        } else {
+            None
+        };
+        if dangerous && agy {
+            bail!(
+                "Unsafe commands cannot be saved in Antigravity's machine-wide configuration. Choose Deny and run the command yourself if necessary"
+            );
+        }
+        let stored = Self::provider_rules(&rules, agy)?;
+        Ok(Self {
+            rules,
+            stored,
+            role_id,
+            once,
+        })
+    }
+
+    fn provider_rules(rules: &[String], agy: bool) -> Result<Vec<String>> {
+        let mut stored: Vec<String> = vec![];
+        for rule in rules {
+            let s = if agy {
+                match agy_native(rule) {
+                    Some(name) => format!("command({name})"),
+                    None => to_agy_rule(rule).ok_or_else(|| {
+                        anyhow!("Antigravity does not support the rule \"{rule}\". Deselect the rule or choose Deny")
+                    })?,
+                }
+            } else {
+                rule.clone()
+            };
+            if !stored.contains(&s) {
+                stored.push(s);
+            }
+        }
+
+        Ok(stored)
+    }
+
+    fn save(
+        &self,
+        tx: &Transaction<'_>,
+        id: i64,
+        r: &RequestRow,
+        note: Option<&str>,
+    ) -> Result<()> {
+        let project = r
+            .project_id
+            .ok_or_else(|| anyhow!("Select a project folder before saving a permission rule"))?;
+
+        let once = self.once;
+        let role_id = self.role_id;
+        let scope = if once { "once" } else { "always" };
+        for s in &self.stored {
+            // An existing project grant also covers a role-specific request.
+            let existing: Option<i64> = if once {
+                None
+            } else {
+                tx.query_row(
+                    "SELECT id FROM permission_rules WHERE project_id=?1 AND provider=?2 AND rule=?3 AND scope='always'
+                       AND (role_id IS NULL OR role_id = ?4)",
+                    params![project, r.provider, s, role_id],
+                    |x| x.get(0),
+                )
+                .optional()?
+            };
+            if existing.is_none() {
+                tx.execute(
+                    "INSERT INTO permission_rules(project_id, provider, rule, scope, member_id, role_id, created_from_request)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![project, r.provider, s, scope, once.then_some(r.member_id), role_id, id],
+                )?;
+            }
+        }
+
+        let status = if once {
+            RequestStatus::ApprovedOnce
+        } else {
+            RequestStatus::ApprovedAlways
+        };
+        tx.execute(
+            "UPDATE permission_requests SET status=?2, rule=?3, decided_note=?4, decided_at=unixepoch() WHERE id=?1",
+            params![id, status.as_str(), self.rules.join("\n"), note],
+        )?;
+        Ok(())
+    }
+
+    fn notify(
+        &self,
+        tx: &Transaction<'_>,
+        id: i64,
+        r: &RequestRow,
+        waiting: bool,
+    ) -> Result<Option<InTurnAnswer>> {
+        let role_suffix = match (&r.role, self.role_id) {
+            (Some(name), Some(_)) => format!(" (always allowed for role {name})"),
+            _ => String::new(),
+        };
+        let retry = if r.provider == Provider::Antigravity.app() {
+            "verify the operation has not already completed before retrying. For GitHub issues, search open and closed issues first. If the outcome is uncertain, stop"
+        } else {
+            "retry the blocked step"
+        };
+        let grant_body = format!(
+            "Granted permission for `{}`{role_suffix}, {retry}. This permission takes effect on a turn that starts after the grant. If you see this during an active turn, call hub_status(done) and stop before retrying. Strix will wake you again.",
+            rules_text(&self.stored)
+        );
+        let comma = self.rules.iter().find(|x| x.contains(',')).cloned();
+        if waiting {
+            // The pending turn consumes any single-use grant. Restore it if delivery fails.
+            tx.execute(
+                "UPDATE permission_rules SET used=1 WHERE created_from_request=?1 AND scope='once'",
+                [id],
+            )?;
+            let fallback = match comma {
+                // Commas are valid only for the waiting turn (see `check_rule_opts`).
+                Some(bad) => InTurnFallback::Revert {
+                    error: format!(
+                        "Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules"
+                    ),
+                },
+                None => InTurnFallback::Notify {
+                    body: grant_body,
+                    reset_once: self.once,
+                },
+            };
+            return Ok(Some(InTurnAnswer {
+                outcome: PromptOutcome::Allow,
+                mark_answered: !self.once,
+                event: format!(
+                    "Granted permission for `{}`{} during the active turn.",
+                    rules_text(&self.stored),
+                    role_suffix
+                ),
+                fallback,
+            }));
+        }
+        if let Some(bad) = comma {
+            bail!(
+                "Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules"
+            );
+        }
+        notify_decision(tx, id, r.room_id, r.member_id, &grant_body)?;
+
+        Ok(None)
+    }
+}
+
+fn approve(
+    tx: &Transaction<'_>,
+    id: i64,
+    r: &RequestRow,
+    decision: Decision,
+    rule: Option<&str>,
+    note: Option<&str>,
+    waiting: bool,
+) -> Result<Option<InTurnAnswer>> {
+    let rules = rules_of(rule.unwrap_or(&r.rule));
+    if rules.is_empty()
+        && r.rule.trim().is_empty()
+        && decision == Decision::Once
+        && r.provider != Provider::Antigravity.app()
+    {
+        return allow_once_without_rule(tx, id, r, note, waiting).map(Some);
+    }
+    let grant = Grant::prepare(r, decision, rules, waiting)?;
+    grant.save(tx, id, r, note)?;
+    grant.notify(tx, id, r, waiting)
+}
+
+fn schedule_wake(tx: &Transaction<'_>, member_id: i64) -> Result<()> {
+    let more: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM permission_requests WHERE member_id=?1 AND status='pending'
+           AND created_at >= unixepoch() - ?2)",
+        params![member_id, REQUEST_TTL_SECS],
+        |x| x.get(0),
+    )?;
+    if more {
+        tx.execute(
+            "UPDATE members SET wake_after = max(COALESCE(wake_after, 0), unixepoch() + ?2) WHERE id=?1",
+            params![member_id, PERMISSION_SETTLE_SECS],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE members SET wake_after = NULL WHERE id=?1 AND wake_after <= unixepoch() + ?2",
+            params![member_id, PERMISSION_SETTLE_SECS],
+        )?;
+    }
+
+    Ok(())
+}
+
+enum Delivery {
+    Answered,
+    Wake,
+}
+
+impl InTurnAnswer {
+    fn deliver(self, hub: &Hub, conn: &Connection, id: i64, r: &RequestRow) -> Result<Delivery> {
+        #[cfg(test)]
+        tests::before_claim();
+        let delivered = hub.prompt_waits.claim(id).is_some_and(|w| {
+            #[cfg(test)]
+            tests::after_claim();
+            w.send(Some(self.outcome)).is_ok()
+        });
+        if delivered {
+            if self.mark_answered {
+                hub.answered_in_turn
+                    .lock()
+                    .expect("answered_in_turn")
+                    .insert(id);
+            }
+            // Post the room event only after the waiter receives the decision.
+            if let Err(e) = insert_event(conn, r.room_id, &self.event) {
+                tracing::warn!(target: super::LOG_TARGET,
+                    "Could not post the decision for permission request #{id}: {e}"
+                );
+            }
+            return Ok(Delivery::Answered);
+        }
+        self.fallback.apply(conn, id, r)?;
+
+        Ok(Delivery::Wake)
+    }
+}
+
 impl Hub {
-    /// The user decides a request: `once`, `always`, `always_role` or `deny`.
-    ///
-    /// `always_role` is similar to `always` but the rule applies only to agents holding the roles of
-    /// The authorization agent (only Claude: Antigravity writes the rules into the file that the machine uses).
-    /// `rule` is the default rule of thumb; users can fix but not expand
-    /// Dangerous orders are not always, and with Antigravity only `deny`.
-    /// Decide, wake up the right agent.
+    /// Record a permission decision and deliver it to the active turn or wake the member.
+    /// Returns an error for invalid decisions, expired requests or failed persistence or delivery.
     pub fn decide_permission(
         &self,
         id: i64,
@@ -274,326 +700,36 @@ impl Hub {
         note: Option<&str>,
     ) -> Result<()> {
         let decision = Decision::parse(decision)?;
-        let for_role = decision == Decision::AlwaysRole;
-        let always = decision == Decision::Always || for_role;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
-        // Claude Code is waiting for a mid-range answer (`ask_permission_in_turn`): pay straight for
-        // that turn, not wake up the agent calling the new turn.
-        // Just look at the waiter to select the branch; take it (`claim`) after commit,
-        // so commit the error and the waiter remains and the card remains open.
-        let mut answer: Option<InTurnAnswer> = None;
         let member = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            let r = tx
-                .query_row(
-                    "SELECT pr.room_id, pr.member_id, pr.provider, pr.command, pr.rule, pr.dangerous, pr.status,
-                            pr.created_at < unixepoch() - ?2, rm.project_id, m.role_id, ro.name, m.wake_after,
-                            json_extract(pr.input_json, '$.provider_approval') IS 1,
-                            pr.tool_name, rm.permission_mode, pr.task_id
-                     FROM permission_requests pr JOIN rooms rm ON rm.id = pr.room_id
-                     JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
-                     WHERE pr.id = ?1",
-                    params![id, REQUEST_TTL_SECS],
-                    |r| {
-                        Ok(RequestRow {
-                            room_id: r.get(0)?,
-                            member_id: r.get(1)?,
-                            provider: r.get(2)?,
-                            command: r.get(3)?,
-                            rule: r.get(4)?,
-                            dangerous: r.get::<_, i64>(5)? != 0,
-                            status: r.get(6)?,
-                            stale: r.get::<_, i64>(7)? != 0,
-                            project_id: r.get(8)?,
-                            role_id: r.get(9)?,
-                            role: r.get(10)?,
-                            wake_after: r.get(11)?,
-                            provider_approval: r.get(12)?,
-                            tool_name: r.get(13)?,
-                            permission_mode: r.get(14)?,
-                            task_id: r.get(15)?,
-                        })
-                    },
-                )
-                .optional()?
-                .ok_or_else(|| anyhow!("Permission request #{id} does not exist"))?;
-            if r.status != RequestStatus::Pending {
-                bail!(
-                    "Permission request #{id} has already been decided ({})",
-                    r.status.as_str()
-                );
-            }
-            if r.stale {
-                tx.execute(
-                    "UPDATE permission_requests SET status='expired', decided_at=unixepoch() WHERE id=?1",
-                    [id],
-                )?;
-                tx.commit()?;
-                bail!(
-                    "Permission request #{id} expired after 24 hours. Ask the agent to request permission again"
-                );
-            }
-            // The waiters can only register when they keep the connection (we're keeping it), so
-            // seeing as what's left can only disappear (slip end), no new ones entering.
-            let waiting = self.prompt_waits.has_live_waiter(id);
-            if decision != Decision::Deny
-                && !waiting
-                && !r.provider_approval
-                && r.provider == Provider::Claude.app()
-                && r.permission_mode == Some(RoomPermissionMode::Manual)
-                && is_edit_tool(&r.tool_name)
-            {
-                tx.execute(
-                    "UPDATE permission_requests SET status='expired', decided_at=unixepoch() WHERE id=?1",
-                    [id],
-                )?;
-                tx.commit()?;
-                bail!(
-                    "Claude Code Manual edit approvals require a fresh request from an active turn"
-                );
-            }
-            if r.provider_approval {
-                answer = Some(decide_provider_action(
-                    self, &tx, id, &r, decision, rule, note,
-                )?);
-            } else if decision == Decision::Deny {
-                tx.execute(
-                    "UPDATE permission_requests SET status='denied', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
-                    params![id, note],
-                )?;
-                let what = if r.rule.is_empty() {
-                    one_line(&r.command, EVENT_COMMAND_CHARS)
-                } else {
-                    rules_text(&rules_of(&r.rule))
-                };
-                let mut body = match note {
-                    Some(n) => format!("User denied permission for `{what}`: {n}"),
-                    None => format!("User denied permission for `{what}`."),
-                };
-                if r.provider == Provider::Antigravity.app() {
-                    body.push_str(" Stop this operation. Do not retry or request another approval. Report the outcome.");
-                }
-                if waiting {
-                    let reason = match note {
-                        Some(n) => format!("User denied permission: {n}"),
-                        None => "The user denied this permission.".into(),
-                    };
-                    answer = Some(InTurnAnswer {
-                        outcome: PromptOutcome::Deny(reason),
-                        mark_answered: false,
-                        event: body.clone(),
-                        fallback: InTurnFallback::Notify {
-                            body,
-                            reset_once: false,
-                        },
-                    });
-                } else {
-                    notify_decision(&tx, id, r.room_id, r.member_id, &body)?;
-                }
-            } else {
-                // Many rules (split-in commands) lie on multiple lines;
-                // the user chooses or modifies each one.
-                let rules = rules_of(rule.unwrap_or(&r.rule));
-                let agy = r.provider == Provider::Antigravity.app();
-                // The multi-line command (no matching rules) that Claude Code is waiting for right now
-                // in turn: Allow once directly returns "allow" for that correct run, without saving the rule.
-                if rules.is_empty()
-                    && r.rule.trim().is_empty()
-                    && decision == Decision::Once
-                    && !agy
-                {
-                    if r.dangerous {
-                        bail!(
-                            "No permission rule can match this unsafe command. Run it yourself if necessary"
-                        );
-                    }
-                    const ENDED: &str = "The turn that requested permission has ended. Multiline commands can only be approved while the agent is waiting";
-                    if !waiting {
-                        bail!(ENDED);
-                    }
-                    // Write first, pick up the waitress after commit: write the error if the waitress is still, click again.
+
+            let r = load_pending(&tx, id)?;
+            let waiting = match availability(self, id, &r, decision) {
+                Availability::Active { waiting } => waiting,
+                Availability::Expired(message) => {
                     tx.execute(
-                        "UPDATE permission_requests SET status='approved_once', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
-                        params![id, note],
-                    )?;
-                    answer = Some(InTurnAnswer {
-                        outcome: PromptOutcome::Allow,
-                        mark_answered: false,
-                        event: format!(
-                            "Allowed once `{}` during the active turn.",
-                            one_line(&r.command, EVENT_COMMAND_CHARS)
-                        ),
-                        fallback: InTurnFallback::Expire {
-                            error: ENDED.into(),
-                        },
-                    });
-                } else {
-                    if rules.is_empty() {
-                        bail!("Select a permission rule");
-                    }
-                    let once = decision == Decision::Once;
-                    let in_turn_once = once && !agy && waiting;
-                    let mut dangerous = r.dangerous;
-                    for rule in &rules {
-                        check_rule_opts(rule, in_turn_once)?;
-                        if let Some(inner) = shell_inner(rule).or_else(|| agy_native(rule))
-                            && is_dangerous("Bash", inner)
-                        {
-                            dangerous = true;
-                        }
-                    }
-                    if dangerous && always {
-                        bail!("Unsafe commands can only be approved with Allow once");
-                    }
-                    if always {
-                        if let Some(rule) = rules.iter().find(|x| wildcard_covers_risky(x)) {
-                            bail!(
-                                "Permission rule \"{rule}\" uses a wildcard (`*` or `:*`) on a command with unsafe variants. Use Allow once. Always requires the exact command without `*`"
-                            );
-                        }
-                        if let Some(rule) = rules.iter().find(|x| literal_compound(x)) {
-                            bail!(
-                                "Permission rule \"{rule}\" matches an inseparable compound command, such as a loop or command substitution. Use Allow once"
-                            );
-                        }
-                    }
-                    if for_role && agy {
-                        bail!(
-                            "Antigravity stores rules in a machine-wide configuration and cannot scope rules to a role. Choose Always for the project or Allow once"
-                        );
-                    }
-                    let role_id = if for_role {
-                        Some(r.role_id.ok_or_else(|| {
-                        anyhow!("The agent has no role assigned. Assign a role before granting Always for a role or choose Always for the project")
-                    })?)
-                    } else {
-                        None
-                    };
-                    if dangerous && agy {
-                        bail!(
-                            "Unsafe commands cannot be saved in Antigravity's machine-wide configuration. Choose Deny and run the command yourself if necessary"
-                        );
-                    }
-                    let mut stored: Vec<String> = vec![];
-                    for rule in &rules {
-                        let s = if agy {
-                            match agy_native(rule) {
-                            Some(name) => format!("command({name})"),
-                            None => to_agy_rule(rule).ok_or_else(|| {
-                                anyhow!("Antigravity does not support the rule \"{rule}\". Deselect the rule or choose Deny")
-                            })?,
-                        }
-                        } else {
-                            rule.clone()
-                        };
-                        if !stored.contains(&s) {
-                            stored.push(s);
-                        }
-                    }
-                    let project = r.project_id.ok_or_else(|| {
-                        anyhow!("Select a project folder before saving a permission rule")
-                    })?;
-                    let once = decision == Decision::Once;
-                    let scope = if once { "once" } else { "always" };
-                    let role_suffix = match (&r.role, for_role) {
-                        (Some(name), true) => format!(" (always allowed for role {name})"),
-                        _ => String::new(),
-                    };
-                    for s in &stored {
-                        // There's the same rule for the whole project, or for this role: no more lines.
-                        // The rule of thumb doesn't change the whole project.
-                        let existing: Option<i64> = if once {
-                            None
-                        } else {
-                            tx.query_row(
-                            "SELECT id FROM permission_rules WHERE project_id=?1 AND provider=?2 AND rule=?3 AND scope='always'
-                               AND (role_id IS NULL OR role_id = ?4)",
-                            params![project, r.provider, s, role_id],
-                            |x| x.get(0),
-                        )
-                        .optional()?
-                        };
-                        if existing.is_none() {
-                            tx.execute(
-                            "INSERT INTO permission_rules(project_id, provider, rule, scope, member_id, role_id, created_from_request)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                            params![project, r.provider, s, scope, once.then_some(r.member_id), role_id, id],
-                        )?;
-                        }
-                    }
-                    tx.execute(
-                    "UPDATE permission_requests SET status=?2, rule=?3, decided_note=?4, decided_at=unixepoch() WHERE id=?1",
-                    params![id, if once { RequestStatus::ApprovedOnce } else { RequestStatus::ApprovedAlways }.as_str(), rules.join("\n"), note],
-                )?;
-                    let retry = if agy {
-                        "verify the operation has not already completed before retrying. For GitHub issues, search open and closed issues first. If the outcome is uncertain, stop"
-                    } else {
-                        "retry the blocked step"
-                    };
-                    let grant_body = format!(
-                        "Granted permission for `{}`{role_suffix}, {retry}. This permission takes effect on a turn that starts after the grant. If you see this during an active turn, call hub_status(done) and stop before retrying. Strix will wake you again.",
-                        rules_text(&stored)
-                    );
-                    let comma = rules.iter().find(|x| x.contains(',')).cloned();
-                    if waiting {
-                        // The running time is waiting to use the Always power this time; the
-                        // Always power the next turn brings as usual, no need to call back.
-                        tx.execute(
-                        "UPDATE permission_rules SET used=1 WHERE created_from_request=?1 AND scope='once'",
+                        "UPDATE permission_requests SET status='expired', decided_at=unixepoch() WHERE id=?1",
                         [id],
                     )?;
-                        let fallback = match comma {
-                            // The punctuation rule is only used for pending runs (see `check_rule_opts`).
-                            Some(bad) => InTurnFallback::Revert {
-                                error: format!(
-                                    "Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules"
-                                ),
-                            },
-                            None => InTurnFallback::Notify {
-                                body: grant_body,
-                                reset_once: once,
-                            },
-                        };
-                        answer = Some(InTurnAnswer {
-                            outcome: PromptOutcome::Allow,
-                            mark_answered: !once,
-                            event: format!(
-                                "Granted permission for `{}`{} during the active turn.",
-                                rules_text(&stored),
-                                role_suffix
-                            ),
-                            fallback,
-                        });
-                    } else {
-                        if let Some(bad) = comma {
-                            bail!(
-                                "Permission rule \"{bad}\" cannot contain commas because the Hub uses commas to separate rules"
-                            );
-                        }
-                        notify_decision(&tx, id, r.room_id, r.member_id, &grant_body)?;
+                    tx.commit()?;
+                    bail!(message);
+                }
+            };
+            let answer = if r.provider_approval {
+                Some(decide_provider_action(
+                    self, &tx, id, &r, decision, rule, note,
+                )?)
+            } else {
+                match decision {
+                    Decision::Deny => deny(&tx, id, &r, note, waiting)?,
+                    Decision::Once | Decision::Always | Decision::AlwaysRole => {
+                        approve(&tx, id, &r, decision, rule, note, waiting)?
                     }
                 }
-            }
-            // And the other card of this agent is waiting: back the next one a little bit
-            // so that the user can approve through the node, and that's when they get the rules.
-            let more: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM permission_requests WHERE member_id=?1 AND status='pending'
-                   AND created_at >= unixepoch() - ?2)",
-                params![r.member_id, REQUEST_TTL_SECS],
-                |x| x.get(0),
-            )?;
-            if more {
-                tx.execute(
-                    "UPDATE members SET wake_after = max(COALESCE(wake_after, 0), unixepoch() + ?2) WHERE id=?1",
-                    params![r.member_id, PERMISSION_SETTLE_SECS],
-                )?;
-            } else {
-                tx.execute(
-                    "UPDATE members SET wake_after = NULL WHERE id=?1 AND wake_after <= unixepoch() + ?2",
-                    params![r.member_id, PERMISSION_SETTLE_SECS],
-                )?;
-            }
+            };
+            schedule_wake(&tx, r.member_id)?;
             tx.commit()?;
             tracing::info!(target: super::LOG_TARGET,
                 room = r.room_id,
@@ -603,32 +739,13 @@ impl Hub {
                 ?decision,
                 "Hub recorded permission decision"
             );
-            // Committed to pick up the waiters, the mid-way finisher decided
-            // to go without the waiters, so the agent wouldn't lose it.
-            if let Some(a) = answer {
-                #[cfg(test)]
-                tests::before_claim();
-                let delivered = self.prompt_waits.claim(id).is_some_and(|w| {
-                    #[cfg(test)]
-                    tests::after_claim();
-                    w.send(Some(a.outcome)).is_ok()
-                });
-                if delivered {
-                    if a.mark_answered {
-                        self.answered_in_turn
-                            .lock()
-                            .expect("answered_in_turn")
-                            .insert(id);
-                    }
-                    // Sign in to the room after the decision is sent.
-                    if let Err(e) = insert_event(&conn, r.room_id, &a.event) {
-                        tracing::warn!(target: super::LOG_TARGET,
-                            "Could not post the decision for permission request #{id}: {e}"
-                        );
-                    }
-                    return Ok(());
-                }
-                a.fallback.apply(&conn, id, &r)?;
+
+            // Claim only after commit, while holding conn. A failed commit must
+            // leave the waiter registered so the user can retry the decision.
+            if let Some(answer) = answer
+                && let Delivery::Answered = answer.deliver(self, &conn, id, &r)?
+            {
+                return Ok(());
             }
             r.member_id
         };
