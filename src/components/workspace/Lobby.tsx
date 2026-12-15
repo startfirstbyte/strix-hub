@@ -52,8 +52,8 @@ function buildInitialProviders(
   return { providers: rows, masterProviderId: resolveMaster(rows, preferred) };
 }
 
-export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void }) {
-  const [folder, setFolder] = useState<string | null>(() => recentFolders()[0] ?? null);
+export default function Lobby({ onCreated, initialFolder }: { onCreated: (r: RoomInfo) => void; initialFolder?: string }) {
+  const [folder, setFolder] = useState<string | null>(() => initialFolder ?? recentFolders()[0] ?? null);
   const [selection, setSelection] = useState<ProviderSelection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

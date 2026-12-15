@@ -61,4 +61,6 @@
 .nav-project[aria-expanded="false"] svg:first-child { transform: rotate(-90deg); }
 .nav-sub { padding-left: 24px; }
 .main { flex: 1; min-width: 320px; display: flex; }
-
+.nav-project-row { display: flex; align-items: center; gap: 2px; }
+.nav-project-row .nav-project { flex: 1; min-width: 0; width: auto; }
+.nav-project-row:hover .nav-pin, .nav-project-row:focus-within .nav-pin { opacity: 1; }
