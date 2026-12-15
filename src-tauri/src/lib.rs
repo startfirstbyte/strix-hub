@@ -297,6 +297,8 @@ pub fn run() {
         tracing::error!("Could not start the Hub: {e}");
     }
     let shutdown = Arc::new(ct);
+    // Desktop startup cannot continue without a Tauri application instance.
+    #[allow(clippy::expect_used)]
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())

@@ -1,5 +1,6 @@
 //! Attachments, canvas, git branches and PR: run with real git repo in the folder
 //! Temporary and a fake `gh` command.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
 #[cfg(unix)]
