@@ -370,10 +370,7 @@ async fn revoke_permission_rule(State(h): State<Arc<Hub>>, Path(id): Path<i64>) 
         && r.written
         && let Err(e) = crate::agents::remove_agy_rule(&r.rule)
     {
-        tracing::warn!(
-            "Could not remove rule {} from the Antigravity configuration: {e}",
-            r.rule
-        );
+        tracing::warn!(rule_id = id, %e, "Could not remove rule from the Antigravity configuration");
     }
     Ok(Json(json!({})))
 }
@@ -847,6 +844,7 @@ impl ProviderCache {
                             }
                             info
                         };
+                        // No update is needed if all refresh waiters have left.
                         let _ = in_flight_guard.tx.send(Some(info.clone()));
                         in_flight_guard.completed = true;
                         info

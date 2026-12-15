@@ -236,8 +236,10 @@ impl Shared {
 
     fn kill_child(&self) {
         let killer = self.killer.lock().ok().and_then(|mut g| g.take());
-        if let Some(mut k) = killer {
-            let _ = k.kill();
+        if let Some(mut k) = killer
+            && let Err(error) = k.kill()
+        {
+            tracing::warn!(provider = self.provider.app(), %error, "Could not kill sign-in process");
         }
     }
 
@@ -251,9 +253,12 @@ impl Shared {
 
     fn drop_master_async(self: &Arc<Self>) {
         let me = self.clone();
-        let _ = std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("strix-login-close".into())
-            .spawn(move || me.drop_master());
+            .spawn(move || me.drop_master())
+        {
+            tracing::warn!(provider = self.provider.app(), %error, "Could not start sign-in cleanup");
+        }
     }
 
     fn write_input(&self, input: &str) -> Result<()> {
@@ -457,8 +462,12 @@ where
         (Ok(r), Ok(w)) => (r, w),
         (Err(e), _) | (_, Err(e)) => {
             let mut k = killer;
-            let _ = k.kill();
-            let _ = child.wait();
+            if let Err(error) = k.kill() {
+                tracing::warn!(provider = provider.app(), %error, "Could not kill sign-in process after PTY setup failed");
+            }
+            if let Err(error) = child.wait() {
+                tracing::warn!(provider = provider.app(), %error, "Could not reap sign-in process");
+            }
             return Err(e);
         }
     };
@@ -585,7 +594,9 @@ fn reader_loop(sh: &Arc<Shared>, mut reader: Box<dyn Read + Send>) {
         if awaiting_initial_cursor && stripped.cursor_position_requested {
             // port-pty activates INHERIT_CURSOR. ConPTY waits for
             // the pointer position before starting the CLI.
-            let _ = sh.write_input("\x1b[1;1R");
+            if let Err(error) = sh.write_input("\x1b[1;1R") {
+                tracing::warn!(provider = sh.provider.app(), %error, "Could not report initial PTY cursor position");
+            }
             awaiting_initial_cursor = false;
         }
         let clean = stripped.text;
@@ -692,7 +703,7 @@ fn waiter_loop(
     drop(sh.killer.lock().ok().and_then(|mut g| g.take()));
     // ConPTY indicates EOF to the reader when the master is closed.
     sh.drop_master();
-    // Give the reader some time to read the final output note (see "Login successful").
+    // The final output is best-effort. Closing the PTY may already have stopped the reader.
     let _ = reader_done.recv_timeout(Duration::from_millis(500));
 
     if sh.is_done() || sh.cancelled.load(Ordering::SeqCst) {

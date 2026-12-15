@@ -1573,6 +1573,7 @@ enum InTurnFallback {
 
 struct RequestRow {
     room_id: i64,
+    task_id: Option<i64>,
     member_id: i64,
     provider: String,
     command: String,
@@ -2483,7 +2484,7 @@ impl Hub {
                     "SELECT pr.room_id, pr.member_id, pr.provider, pr.command, pr.rule, pr.dangerous, pr.status,
                             pr.created_at < unixepoch() - ?2, rm.project_id, m.role_id, ro.name, m.wake_after,
                             json_extract(pr.input_json, '$.provider_approval') IS 1,
-                            pr.tool_name, rm.permission_mode
+                            pr.tool_name, rm.permission_mode, pr.task_id
                      FROM permission_requests pr JOIN rooms rm ON rm.id = pr.room_id
                      JOIN members m ON m.id = pr.member_id LEFT JOIN roles ro ON ro.id = m.role_id
                      WHERE pr.id = ?1",
@@ -2505,6 +2506,7 @@ impl Hub {
                             provider_approval: r.get(12)?,
                             tool_name: r.get(13)?,
                             permission_mode: r.get(14)?,
+                            task_id: r.get(15)?,
                         })
                     },
                 )
@@ -2787,13 +2789,14 @@ impl Hub {
                 )?;
             }
             tx.commit()?;
-            if r.provider == Provider::Antigravity.app() {
-                tracing::info!(
-                    request_id = id,
-                    ?decision,
-                    "Hub recorded Antigravity permission decision"
-                );
-            }
+            tracing::info!(
+                room = r.room_id,
+                member = r.member_id,
+                task = r.task_id,
+                request_id = id,
+                ?decision,
+                "Hub recorded permission decision"
+            );
             // Committed to pick up the waiters, the mid-way finisher decided
             // to go without the waiters, so the agent wouldn't lose it.
             if let Some(a) = answer {

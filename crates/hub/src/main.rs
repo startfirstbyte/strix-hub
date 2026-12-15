@@ -435,25 +435,18 @@ fn flag(rest: &[&str], name: &str) -> Option<String> {
 }
 
 fn serve() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    let data = data_dir();
+    let _logging = strix::logging::init_logging(&data, "hub.log");
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let ct = CancellationToken::new();
         let stop = ct.clone();
         tokio::spawn(async move {
+            // Stop the Hub if the signal handler fails, as when Ctrl-C arrives.
             let _ = tokio::signal::ctrl_c().await;
             stop.cancel();
         });
-        println!(
-            "Strix: http://127.0.0.1:{}  (data in {})",
-            port(),
-            data_dir().display()
-        );
-        strix::serve(data_dir(), port(), ct).await
+        strix::serve(data, port(), ct).await
     })
 }
 

@@ -30,6 +30,7 @@ pub(crate) struct FullAccessState {
 impl Hub {
     /// Set once by the process that owns the Hub (the desktop app).
     pub fn set_owner_key(&self, key: &str) {
+        // A later caller must keep the original owner key.
         let _ = self.owner_key_hash.set(crate::transport::auth::hash(key));
     }
 
