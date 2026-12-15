@@ -1814,6 +1814,67 @@ mod tests {
         setup_room_with_worker(h, "antigravity")
     }
 
+    /// Parallel tests can cache `debug!` callsites as disabled before a scoped subscriber exists.
+    /// A process-wide debug subscriber keeps them enabled so scoped captures see every event.
+    fn keep_debug_callsites_enabled() {
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            let _ = tracing::subscriber::set_global_default(
+                tracing_subscriber::fmt()
+                    .with_max_level(tracing::Level::DEBUG)
+                    .with_writer(std::io::sink)
+                    .finish(),
+            );
+        });
+    }
+
+    #[test]
+    fn status_change_logs_task_actor_and_event_without_notes() {
+        keep_debug_callsites_enabled();
+        let h = hub();
+        let (code, _, master_key, _, worker_key) = setup_room(&h);
+        h.create_tasks(
+            &master_key,
+            &[spec(None, "Design", "Private task title", None)],
+        )
+        .unwrap();
+        let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+
+        let capture = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(capture.reopen().unwrap())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            h.update_task(
+                &worker_key,
+                task,
+                "blocked",
+                None,
+                Some("Private block note"),
+            )
+            .unwrap();
+        });
+        let log = std::fs::read_to_string(capture.path()).unwrap();
+        let line = log
+            .lines()
+            .find(|line| line.contains("Task status changed"))
+            .unwrap_or_else(|| panic!("status change log missing from {log:?}"));
+        for field in [
+            "DEBUG".into(),
+            format!("task={task}"),
+            "actor=Agent".into(),
+            "event=\"block\"".into(),
+            "to=\"blocked\"".into(),
+            "rows=1".into(),
+        ] {
+            assert!(line.contains(&field), "missing {field} in {line}");
+        }
+        assert!(!log.contains("Private block note"));
+        assert!(!log.contains("Private task title"));
+    }
+
     #[test]
     fn dispatch_write_failure_logs_room_member_and_task() {
         let h = hub();
