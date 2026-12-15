@@ -882,7 +882,9 @@ impl AnsiStripper {
                 continue;
             }
 
-            let ch = raw[i..].chars().next().unwrap();
+            let Some(ch) = raw[i..].chars().next() else {
+                break;
+            };
             i += ch.len_utf8();
             match ch {
                 '\r' => {

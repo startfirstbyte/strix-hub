@@ -46,14 +46,24 @@ fn hub_path(path: &str) -> Option<String> {
     ))
 }
 
+fn build_response(builder: tauri::http::response::Builder, body: Vec<u8>) -> Response<Vec<u8>> {
+    builder.body(body).unwrap_or_else(|_| {
+        tracing::error!("Could not build strixcanvas HTTP response");
+        let mut fallback = Response::new(b"Could not build response".to_vec());
+        *fallback.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+        fallback
+    })
+}
+
 /// Serve a canvas artboard at `strixcanvas://localhost/<room code>/<page>/<file>`.
 pub(super) fn canvas_response(path: &str) -> Response<Vec<u8>> {
     let error = |code: StatusCode, msg: &str| {
-        Response::builder()
-            .status(code)
-            .header("Content-Type", "text/plain; charset=utf-8")
-            .body(msg.as_bytes().to_vec())
-            .expect("response")
+        build_response(
+            Response::builder()
+                .status(code)
+                .header("Content-Type", "text/plain; charset=utf-8"),
+            msg.as_bytes().to_vec(),
+        )
     };
     let Some(api_path) = hub_path(path) else {
         return error(StatusCode::NOT_FOUND, "Artboard does not exist");
@@ -65,14 +75,15 @@ pub(super) fn canvas_response(path: &str) -> Response<Vec<u8>> {
             } else {
                 bytes
             };
-            Response::builder()
-                .status(StatusCode::OK)
-                .header("Content-Type", ctype)
-                .header("Content-Security-Policy", strix::api::SANDBOX_CSP)
-                .header("X-Content-Type-Options", "nosniff")
-                .header("Cache-Control", "no-store")
-                .body(bytes)
-                .expect("response")
+            build_response(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("Content-Type", ctype)
+                    .header("Content-Security-Policy", strix::api::SANDBOX_CSP)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Cache-Control", "no-store"),
+                bytes,
+            )
         }
         Ok((_, _, bytes)) => error(StatusCode::NOT_FOUND, &String::from_utf8_lossy(&bytes)),
         Err(e) => error(StatusCode::BAD_GATEWAY, &e.to_string()),
@@ -145,6 +156,17 @@ mod tests {
 
     /// The CSP of the app must embed the artboard, otherwise the installation shows the blocked frame
     /// (`tauri dev` doesn't press this CSP so it doesn't reveal a fault).
+    #[test]
+    fn build_response_falls_back_to_500_on_invalid_header() {
+        let resp = build_response(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("Content-Type", "text/html\r\nX-Injected: 1"),
+            b"<p>hi</p>".to_vec(),
+        );
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
     #[test]
     fn csp_allows_canvas_frames() {
         let conf: serde_json::Value =

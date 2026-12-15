@@ -161,18 +161,17 @@ impl Hub {
                 .filter(|q| answered.remove(q))
                 .collect()
         };
-        let missed_task = rows
-            .iter()
-            .find(|(id, _, q)| !loaded.contains(id) && !in_turn.contains(q))
-            .map(|row| row.2);
-        let missed: Vec<String> = rows
-            .into_iter()
-            .filter(|(id, _, q)| !loaded.contains(id) && !in_turn.contains(q))
-            .map(|(_, rule, _)| rule)
-            .collect();
-        if missed.is_empty() {
-            return Ok(false);
+        let mut missed_task = None;
+        let mut missed = Vec::new();
+        for (id, rule, q) in rows {
+            if !loaded.contains(&id) && !in_turn.contains(&q) {
+                missed_task.get_or_insert(q);
+                missed.push(rule);
+            }
         }
+        let Some(missed_task) = missed_task else {
+            return Ok(false);
+        };
         let waiting: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM inbox WHERE member_id=?1 AND wake=1 AND delivered_at IS NULL)",
             [member_id],
@@ -184,7 +183,7 @@ impl Hub {
         let m = member_by_id(&conn, member_id)?;
         notify_decision(
             &conn,
-            missed_task.expect("nonempty missed grants"),
+            missed_task,
             m.room_id,
             member_id,
             &format!(
