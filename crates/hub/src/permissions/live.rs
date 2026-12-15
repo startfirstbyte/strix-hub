@@ -9,6 +9,7 @@ use super::{
     Denial, MAX_INPUT_JSON_BYTES, PERMISSION_PROMPT_WAIT, PromptOutcome, RoomPermissionMode,
     provider_of,
 };
+use super::{DenialSource, denial::expire_requests, log_denial};
 use crate::agents::Provider;
 use crate::hub::{Hub, insert_event, member_by_id, next_id};
 use anyhow::{Result, bail};
@@ -52,14 +53,28 @@ impl Hub {
         reason: Option<&str>,
     ) -> Result<Option<i64>> {
         if summary.len() > MAX_INPUT_JSON_BYTES {
+            self.log_provider_block(member_id, tool, DenialSource::NotReviewable);
             bail!(
                 "The {tool} approval exceeds Strix's {MAX_INPUT_JSON_BYTES}-byte review limit. Split the action into smaller requests and retry."
             );
         }
         let (outcome, id) = self
             .ask_live_approval(member_id, tool, summary, reason, PERMISSION_PROMPT_WAIT)
-            .await?;
+            .await
+            .inspect_err(|_| self.log_provider_block(member_id, tool, DenialSource::Error))?;
         Ok(id.filter(|_| outcome == PromptOutcome::Allow))
+    }
+
+    pub(crate) fn log_provider_block(&self, member: i64, tool: &str, source: DenialSource) {
+        let room = member_by_id(&self.conn(), member).ok().map(|m| m.room_id);
+        log_denial(
+            source,
+            tool,
+            Some(member),
+            room,
+            self.exec_task(member),
+            None,
+        );
     }
 
     async fn ask_live_approval(
@@ -71,6 +86,7 @@ impl Hub {
         wait: std::time::Duration,
     ) -> Result<(PromptOutcome, Option<i64>)> {
         if summary.trim().is_empty() || summary.len() > MAX_INPUT_JSON_BYTES {
+            self.log_provider_block(member_id, tool, DenialSource::NotReviewable);
             return Ok((
                 PromptOutcome::Deny("The action cannot be reviewed.".into()),
                 None,
@@ -89,6 +105,7 @@ impl Hub {
                 _ => false,
             };
             if !eligible {
+                self.log_blocked_action(DenialSource::TurnEnded, tool, member_id, member.room_id);
                 return Ok((
                     PromptOutcome::Deny("The approval turn has ended.".into()),
                     None,
@@ -134,7 +151,8 @@ impl Hub {
     }
 
     fn expire_provider_approval(&self, id: i64) -> Result<()> {
-        self.conn().execute(
+        expire_requests(
+            &self.conn(),
             "UPDATE permission_requests SET status = 'expired', decided_at = unixepoch()
              WHERE id = ?1 AND status = 'pending'",
             [id],
@@ -162,7 +180,8 @@ impl Hub {
              WHERE (?1 IS NULL OR member_id=?1) AND delivery='sending'",
             [member_id],
         )?;
-        self.conn().execute(
+        expire_requests(
+            &self.conn(),
             "UPDATE permission_requests SET status = 'expired', decided_at = unixepoch()
              WHERE (?1 IS NULL OR member_id = ?1) AND status = 'pending'
                AND json_extract(input_json, '$.provider_approval') IS 1",
@@ -171,11 +190,43 @@ impl Hub {
         Ok(())
     }
 
-    /// MCP tool `hub_permission`: Claude Code called between turns (`--permission-prompt-tool`)
-    /// When a tool needs permission, the "Always" rule is covered, give it away; otherwise, write it down.
-    /// (or paste in) the authorization card and hold the call until the user clicks, maximum `wait`.
-    /// The deadline is denied, the card is still open: the next user approves, the Hub wakes up the agent as if it were already there.
-    /// Paragraph one.
+    /// Translate Claude MCP failures to denials here, before serializing the reply.
+    pub(crate) async fn claude_permission(
+        &self,
+        key: Option<&str>,
+        tool: &str,
+        input: &Value,
+    ) -> PromptOutcome {
+        match key {
+            None => {
+                log_denial(DenialSource::Unidentified, tool, None, None, None, None);
+                PromptOutcome::Deny(
+                    "Strix could not identify the requesting agent. Call hub_permission_request before ending your turn.".into(),
+                )
+            }
+            Some(key) => self
+                .ask_permission_in_turn(key, tool, input, PERMISSION_PROMPT_WAIT)
+                .await
+                .unwrap_or_else(|e| {
+                    if let Ok(m) = self.member(key) {
+                        self.log_claude_block(DenialSource::Error, tool, m.id, m.room_id);
+                    } else {
+                        log_denial(DenialSource::Error, tool, None, None, None, None);
+                    }
+                    PromptOutcome::Deny(e.to_string())
+                }),
+        }
+    }
+
+    fn log_claude_block(&self, source: DenialSource, tool: &str, member: i64, room: i64) {
+        if let Some(turn) =
+            crate::lock_or_recover(&self.active_turns, "active_turns").get_mut(&member)
+        {
+            turn.claude_denial_logged = true;
+        }
+        self.log_blocked_action(source, tool, member, room);
+    }
+
     pub(crate) async fn ask_permission_in_turn(
         &self,
         key: &str,
@@ -189,6 +240,7 @@ impl Hub {
             bail!("Only Claude Code agents launched by Strix can use hub_permission");
         }
         let tool = tool.trim();
+        let blocked = |source| self.log_claude_block(source, tool, m.id, m.room_id);
         if tool.is_empty() {
             bail!("Missing tool_name");
         }
@@ -207,6 +259,7 @@ impl Hub {
                         ) {
                             self.record_claude_denial(m.id);
                         }
+                        blocked(DenialSource::WritePolicy);
                         PromptOutcome::Deny(reason)
                     });
                 }
@@ -228,6 +281,7 @@ impl Hub {
             && let WritePolicy::StrixOnly { reason } =
                 self.write_policy(&self.conn(), m.room_id, m.id)?
         {
+            blocked(DenialSource::WritePolicy);
             return Ok(PromptOutcome::Deny(reason));
         }
         if mode == Some(RoomPermissionMode::Auto)
@@ -240,7 +294,7 @@ impl Hub {
             } else {
                 Ok(input.to_string())
             };
-            let mut outcome = match summary {
+            let (mut outcome, request) = match summary {
                 Ok(summary) => {
                     let reason = input
                         .get("reason")
@@ -248,14 +302,24 @@ impl Hub {
                         .and_then(Value::as_str);
                     self.ask_live_approval(m.id, tool, &summary, reason, wait)
                         .await?
-                        .0
                 }
-                Err(error) => PromptOutcome::Deny(error.to_string()),
+                Err(error) => {
+                    blocked(DenialSource::Error);
+                    (PromptOutcome::Deny(error.to_string()), None)
+                }
             };
             if outcome == PromptOutcome::Allow
                 && let WritePolicy::StrixOnly { reason } =
                     self.write_policy(&self.conn(), m.room_id, m.id)?
             {
+                log_denial(
+                    DenialSource::WritePolicy,
+                    tool,
+                    Some(m.id),
+                    Some(m.room_id),
+                    self.exec_task(m.id),
+                    request,
+                );
                 outcome = PromptOutcome::Deny(reason);
             }
             if matches!(outcome, PromptOutcome::Deny(_)) {
@@ -294,13 +358,31 @@ impl Hub {
         if let Ok(Ok(Some(v))) = got {
             return Ok(v);
         }
-        let fallback = PromptOutcome::Deny(format!(
-            "The user has not approved permission request #{id} within {} minutes. The request is still open. Call hub_status(done) and end this turn before retrying. Strix will wake you if approved.",
-            wait.as_secs().div_ceil(60)
-        ));
+        let fallback = |conn: &rusqlite::Connection| {
+            // A stale-card sweep or a concurrent decision may already own
+            // this outcome. Log only a timeout that leaves the card pending.
+            if let Ok(task) = conn.query_row(
+                "SELECT task_id FROM permission_requests WHERE id=?1 AND status='pending'",
+                [id],
+                |row| row.get(0),
+            ) {
+                log_denial(
+                    DenialSource::Expired,
+                    tool,
+                    Some(m.id),
+                    Some(m.room_id),
+                    task,
+                    Some(id),
+                );
+            }
+            PromptOutcome::Deny(format!(
+                "The user has not approved permission request #{id} within {} minutes. The request is still open. Call hub_status(done) and end this turn before retrying. Strix will wake you if approved.",
+                wait.as_secs().div_ceil(60)
+            ))
+        };
         if got.is_ok() {
             // The decision received this pending but not sent (write error): treated as overdue.
-            return Ok(fallback);
+            return Ok(fallback(&self.conn()));
         }
         // It's too late to register this wait. The decision has been made where to
         // wait, it's coming: wait for the knot. And the other wait with the card,
@@ -313,7 +395,7 @@ impl Hub {
                     return Ok(decision);
                 }
             }
-            Expiry::Others => return Ok(fallback),
+            Expiry::Others => return Ok(fallback(&self.conn())),
             Expiry::Last => {}
         }
         // The rule-free card is only approved while the user is waiting: close the card and tell the agent
@@ -323,9 +405,10 @@ impl Hub {
             // The next time you ask about this card is after the unlocking above
             // (connection is required so we're waiting to release): the card is waiting, unlocked.
             if self.prompt_waits.has_live_waiter(id) {
-                return Ok(fallback);
+                return Ok(fallback(&conn));
             }
-            let n = conn.execute(
+            let n = expire_requests(
+                &conn,
                 "UPDATE permission_requests SET status='expired', decided_at=unixepoch()
                  WHERE id=?1 AND status='pending' AND trim(rule) = ''",
                 [id],
@@ -347,6 +430,6 @@ impl Hub {
                 wait.as_secs().div_ceil(60)
             )));
         }
-        Ok(fallback)
+        Ok(fallback(&self.conn()))
     }
 }

@@ -72,6 +72,12 @@ An Antigravity task with a pending, unexpired Strix card stays on hold across a 
 
 An in-turn waiter is a pending call that can resume the same turn after the user decides. For a Claude turn that is waiting, the Hub registers the waiter before releasing the database lock. It delivers the answer after the transaction commits. Preserve the lock order by acquiring `conn` before `prompt_waits`. For a card without a rule, the final waiter to time out closes the card.[^permission-policy]
 
+## Trace a Denial
+
+Find `Permission denied` in the [local logs](../architecture/technical-spec.md#local-logs). Use `request` to look up the original card in `permission_requests`. A blocked action without a card adds no database row. The log omits the command, path, user note and denial message.
+
+A user decision is logged after the transaction commits and delivery or fallback succeeds. A waiter that receives the decision does not log it again. `expired` includes a timeout that blocks the current action while a reusable card stays open. Check the card status before retrying. `provider_exit` identifies a Claude block first reported in the final turn result.
+
 ## Trace an Allow Decision
 
 `POST /api/permissions/{id}` calls `Hub::decide_permission`. If **Allow** fails to resume Claude, follow the decision to the pending waiter. Check the transaction commit and waiter before inspecting the adapter. [Decision handler](../../crates/hub/src/permissions/decision.rs) · [Pending waiters](../../crates/hub/src/permissions/prompt_waits.rs) · [Provider decisions](../design/decisions.md#rooms-roles-and-permissions).
