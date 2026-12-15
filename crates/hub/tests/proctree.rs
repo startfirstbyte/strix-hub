@@ -1,6 +1,7 @@
 //! The finish (time or success) must turn off the entire process tree, even if the
 //! The command is opened through the `.cmd` shim and then the rest of the process is started.
 #![cfg(windows)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{
     path::Path,
