@@ -8,17 +8,16 @@
 //! the context from previous turns.
 
 use crate::permissions::{RoomPermissionMode, TurnRule};
-pub(crate) use agy_config::{
-    add_agy_rule, cleanup_once_agy_rules, ensure_agy_config, merge_agy_mcp, merge_agy_permissions,
-    remove_agy_rule,
-};
+pub(crate) use agy_config::{cleanup_once_agy_rules, ensure_agy_config, remove_agy_rule};
+#[cfg(test)]
+use agy_config::{merge_agy_mcp, merge_agy_permissions};
 use anyhow::{Result, bail};
 pub(crate) use cli::command;
 pub(crate) use cli::{
-    AuthStatus, CliInfo, CliProbe, claude_auth, claude_auth_status_blocking, cli_info, find_agy,
-    parse_agy_models_auth, parse_claude_auth_status, parse_model_list, probe_cli, probe_cli_at,
+    AuthStatus, CliInfo, CliProbe, claude_auth, claude_auth_status_blocking, find_agy, probe_cli_at,
 };
-pub(crate) use jobs::RoleView;
+#[cfg(test)]
+use cli::{parse_agy_models_auth, parse_claude_auth_status, parse_model_list};
 pub(crate) use mcp::{TempMcpConfig, is_member_mcp_filename, turn_mcp_path};
 pub(crate) use prompts::prompt;
 pub(crate) use providers::initial_cli_session;
@@ -27,6 +26,7 @@ pub(crate) use scheduler::acquire_agent_turn;
 pub use scheduler::agent_loop;
 use serde::Serialize;
 use serde_json::Value;
+#[cfg(test)]
 pub(crate) use session::session_rollover_limit;
 #[cfg(any(windows, test))]
 use session::{
@@ -60,7 +60,6 @@ pub mod runner;
 
 #[cfg(windows)]
 pub(crate) use providers::antigravity_review::{execute_powershell, powershell_path};
-use providers::claude;
 
 /// The Windows review adapter requires a separately provisioned AppContainer.
 pub fn antigravity_review_configured() -> bool {
@@ -78,9 +77,6 @@ pub(crate) fn antigravity_review_unavailable_reason() -> Option<&'static str> {
         Some("Antigravity isolation requires Windows.")
     }
 }
-
-/// The Claude Code was denied access (keeping the old route to the outside calling point).
-pub(crate) use claude::parse_denials;
 
 /// An agent's turn running this far stops (not counting the user's time of authorization).
 pub(crate) const TURN_TIMEOUT: Duration = Duration::from_secs(60 * 60);

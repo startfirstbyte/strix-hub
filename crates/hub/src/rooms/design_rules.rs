@@ -17,6 +17,7 @@ macro_rules! design_kit_rule {
 pub(crate) use design_kit_rule;
 
 /// The design kit rule shared by every channel that instructs designers.
+#[cfg(test)]
 pub(crate) const DESIGN_KIT_RULE: &str = design_kit_rule!();
 
 /// Kit stylesheet assumed when an artboard does not name a usable one.

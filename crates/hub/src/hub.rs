@@ -73,7 +73,7 @@ pub(crate) const DELIVERED_INBOX_RETENTION_SECS: i64 = 14 * 86_400;
 pub struct Hub {
     db: Mutex<Connection>,
     wakers: Mutex<HashMap<i64, Arc<Notify>>>,
-    pub(crate) base_url: String,
+    _base_url: String,
     /// Fingerprints and canvas version numbers of each room (kept in memory only).
     pub(crate) canvas: Mutex<HashMap<i64, (u64, i64)>>,
     /// Per room: size and modification time of each artboard (`page/file`), for the kit lint.
@@ -311,7 +311,7 @@ impl Hub {
         Self {
             db: Mutex::new(conn),
             wakers: Mutex::new(HashMap::new()),
-            base_url: base_url.into(),
+            _base_url: base_url.into(),
             canvas: Mutex::new(HashMap::new()),
             canvas_files: Mutex::new(HashMap::new()),
             git_kicked: Mutex::new(Default::default()),

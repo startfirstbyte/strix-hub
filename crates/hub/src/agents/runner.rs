@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::json;
 
-pub(crate) use crate::storage::maintenance::cleanup_loop;
-
 /// The user command specifies through the environment variable, if any.
 fn claude_override(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     var("STRIX_CLAUDE_CMD")

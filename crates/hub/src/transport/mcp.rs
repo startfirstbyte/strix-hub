@@ -156,6 +156,10 @@ pub(crate) struct PromptReq {
     /// Number the call to the tool
     #[serde(default)]
     pub(crate) input: serde_json::Value,
+    #[expect(
+        dead_code,
+        reason = "Part of the permission prompt schema sent to clients"
+    )]
     pub(crate) tool_use_id: Option<String>,
 }
 
