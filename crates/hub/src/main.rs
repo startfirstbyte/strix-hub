@@ -1,5 +1,13 @@
 //! The `strix` CLI starts the Hub and manages rooms from the terminal.
 
+#[path = "cli/args.rs"]
+mod args;
+#[path = "cli/responses.rs"]
+mod responses;
+
+use args::{Command, RoomNewArgs, Scope};
+use responses::*;
+use serde::de::DeserializeOwned;
 use std::{thread, time::Duration};
 
 use anyhow::{Result, anyhow, bail};
@@ -34,60 +42,41 @@ const HELP: &str = "strix: a local meeting room for agents
 Environment: STRIX_HOME (data directory), STRIX_PORT (default 7777), STRIX_ISOLATED (skip shared Antigravity config).";
 
 fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    match a.as_slice() {
-        [] | ["serve"] => serve(),
-        ["help" | "-h" | "--help"] => {
+    match args::parse(std::env::args().skip(1))? {
+        Command::Serve => serve(),
+        Command::Help => {
             println!("{HELP}");
             Ok(())
         }
-        ["room", "new", rest @ ..] if !rest.is_empty() => room_new(rest),
-        ["rooms"] => {
-            for r in call("GET", "/rooms", None)?
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-            {
+        Command::Room(args::Room::New(args)) => room_new(args),
+        Command::Rooms => {
+            for r in call::<Vec<Room>>("GET", "/rooms", None)? {
                 println!(
                     "{}  {}  {}",
-                    r["code"].as_str().unwrap_or(""),
-                    r["name"].as_str().unwrap_or(""),
-                    r["project"].as_str().unwrap_or("")
+                    r.code,
+                    r.name,
+                    r.project.as_deref().unwrap_or("")
                 );
             }
             Ok(())
         }
-        ["show", code] => {
-            let r = call("GET", &format!("/rooms/{code}"), None)?;
-            let flow = r["room"]["flow"].as_str().unwrap_or("roles");
+        Command::Show { code } => {
+            let r: Details = call("GET", &format!("/rooms/{code}"), None)?;
+            let room = r.room.unwrap_or_default();
+            let flow = room.flow.as_deref().unwrap_or("roles");
             if flow == "labels" {
-                println!(
-                    "{} ({}, {})",
-                    r["room"]["name"].as_str().unwrap_or(""),
-                    r["room"]["mode"].as_str().unwrap_or(""),
-                    flow
-                );
+                println!("{} ({}, {})", room.name, room.mode, flow);
             } else {
-                println!(
-                    "{} ({})",
-                    r["room"]["name"].as_str().unwrap_or(""),
-                    r["room"]["mode"].as_str().unwrap_or("")
-                );
+                println!("{} ({})", room.name, room.mode);
             }
-            for m in r["members"].as_array().cloned().unwrap_or_default() {
-                let status = if m["asleep"] == true {
+            for m in r.members {
+                let status = if m.asleep {
                     "sleeping (you can close the window)"
                 } else {
-                    status_vi(m["status"].as_str().unwrap_or(""))
+                    status_vi(m.status.as_str())
                 };
-                let label_names: Vec<&str> = m["labels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|l| l["name"].as_str())
-                    .collect();
-                let master_tag = if m["master"] == true { " (Master)" } else { "" };
+                let label_names: Vec<_> = m.labels.iter().map(|l| l.name.as_str()).collect();
+                let master_tag = if m.master { " (Master)" } else { "" };
                 if flow == "labels" || !label_names.is_empty() {
                     let labels_text = if label_names.is_empty() {
                         "none".to_string()
@@ -96,102 +85,77 @@ fn main() -> Result<()> {
                     };
                     println!(
                         "  #{} {}{}  labels: {}  {}",
-                        m["id"],
-                        m["label"].as_str().unwrap_or(""),
-                        master_tag,
-                        labels_text,
-                        status
+                        m.id, m.label, master_tag, labels_text, status
                     );
                 } else {
                     println!(
                         "  #{} {}  vai: {}  {}",
-                        m["id"],
-                        m["label"].as_str().unwrap_or(""),
-                        m["role"].as_str().unwrap_or("none"),
+                        m.id,
+                        m.label,
+                        m.role.as_deref().unwrap_or("none"),
                         status
                     );
                 }
             }
-            for h in r["handoffs"].as_array().cloned().unwrap_or_default() {
-                if h["status"] == "proposed" {
+            for h in r.handoffs {
+                if h.status == "proposed" {
                     println!(
                         "  Pending approval #{}: {} assigned to {}: {}",
-                        h["id"],
-                        h["from"].as_str().unwrap_or("?"),
-                        h["to_role"].as_str().unwrap_or(""),
-                        h["brief"].as_str().unwrap_or("")
+                        h.id,
+                        h.from.as_deref().unwrap_or("?"),
+                        h.to_role,
+                        h.brief
                     );
                 }
             }
             Ok(())
         }
-        ["tasks", code] => {
-            let list = call("GET", &format!("/rooms/{code}/tasks"), None)?;
-            let plans = list.as_array().map(Vec::as_slice).unwrap_or(&[]);
-            print!("{}", format_tasks(plans));
+        Command::Tasks { code } => {
+            let plans: Vec<Plan> = call("GET", &format!("/rooms/{code}/tasks"), None)?;
+            print!("{}", format_tasks(&plans));
             Ok(())
         }
-        ["log", code, rest @ ..] => log(code, rest.contains(&"--follow")),
-        ["say", code, words @ ..] if !words.is_empty() => {
-            let r = call(
+        Command::Log { code, follow } => log(&code, follow),
+        Command::Say { code, words } => {
+            let r: Posted = call(
                 "POST",
                 &format!("/rooms/{code}/messages"),
                 Some(json!({"text": words.join(" ")})),
             )?;
-            println!("Posted to room #{}", r["id"]);
+            println!("Posted to room #{}", r.id);
             Ok(())
         }
-        ["labels"] => {
-            for l in call("GET", "/labels", None)?
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-            {
-                let code_tag = if l["writes_code"] == true {
-                    " [Code]"
-                } else {
-                    ""
-                };
-                let custom_tag = if l["builtin"] == false {
+        Command::Labels => {
+            for l in call::<Vec<Label>>("GET", "/labels", None)? {
+                let code_tag = if l.writes_code { " [Code]" } else { "" };
+                let custom_tag = if l.builtin == Some(false) {
                     " (custom)"
                 } else {
                     ""
                 };
-                println!(
-                    "#{} {}{}{}",
-                    l["id"],
-                    l["name"].as_str().unwrap_or(""),
-                    code_tag,
-                    custom_tag
-                );
+                println!("#{} {}{}{}", l.id, l.name, code_tag, custom_tag);
             }
             Ok(())
         }
-        ["label", id, labels @ ..] if !labels.is_empty() => {
+        Command::Label { id, labels } => {
             let member_id: i64 = id.parse()?;
             let raw = labels.join(" ");
             let parts = split_label_names(&raw);
             let mut label_ids = Vec::new();
             if !parts.is_empty() {
-                let all_labels = call("GET", "/labels", None)?
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
+                let all_labels = call::<Vec<Label>>("GET", "/labels", None)?;
                 for part in parts {
-                    let found = all_labels.iter().find(|l| {
-                        l["name"]
-                            .as_str()
-                            .is_some_and(|n| strix::text::same_name(part, n))
-                    });
-                    let lid = found
-                        .and_then(|l| l["id"].as_i64())
+                    let lid = all_labels
+                        .iter()
+                        .find(|l| strix::text::same_name(part, &l.name))
+                        .map(|l| l.id)
                         .ok_or_else(|| anyhow!("Label \"{part}\" does not exist"))?;
                     if !label_ids.contains(&lid) {
                         label_ids.push(lid);
                     }
                 }
             }
-            call(
+            call::<serde::de::IgnoredAny>(
                 "POST",
                 &format!("/members/{member_id}/labels"),
                 Some(json!({"label_ids": label_ids})),
@@ -199,9 +163,9 @@ fn main() -> Result<()> {
             println!("ok");
             Ok(())
         }
-        ["master", code, id] => {
+        Command::Master { code, id } => {
             let member_id: i64 = id.parse()?;
-            call(
+            call::<serde::de::IgnoredAny>(
                 "POST",
                 &format!("/rooms/{code}/master"),
                 Some(json!({"member_id": member_id})),
@@ -209,13 +173,13 @@ fn main() -> Result<()> {
             println!("ok");
             Ok(())
         }
-        ["role", id, role] => {
-            let role = if *role == "quan-sat" {
+        Command::Role { id, role } => {
+            let role = if role == "quan-sat" {
                 Value::Null
             } else {
                 json!(role)
             };
-            call(
+            call::<serde::de::IgnoredAny>(
                 "POST",
                 &format!("/members/{id}/role"),
                 Some(json!({"role": role})),
@@ -223,17 +187,17 @@ fn main() -> Result<()> {
             println!("ok");
             Ok(())
         }
-        ["remove", id] => {
-            call("POST", &format!("/members/{id}/remove"), None)?;
+        Command::Remove { id } => {
+            call::<serde::de::IgnoredAny>("POST", &format!("/members/{id}/remove"), None)?;
             println!("ok");
             Ok(())
         }
-        ["writer", code, id] => {
-            let member: Option<i64> = match *id {
+        Command::Writer { code, id } => {
+            let member: Option<i64> = match id.as_str() {
                 "none" => None,
                 id => Some(id.parse()?),
             };
-            call(
+            call::<serde::de::IgnoredAny>(
                 "POST",
                 &format!("/rooms/{code}/writer"),
                 Some(json!({"member_id": member})),
@@ -241,36 +205,29 @@ fn main() -> Result<()> {
             println!("ok");
             Ok(())
         }
-        [verb @ ("approve" | "decline"), id] => {
-            call(
-                "POST",
-                &format!("/handoffs/{id}"),
-                Some(json!({"approve": *verb == "approve"})),
-            )?;
-            println!("ok");
-            Ok(())
-        }
-        ["perms", code] => {
-            let list = call("GET", &format!("/rooms/{code}/permissions"), None)?;
+        Command::Approve { id } => handoff(&id, true),
+        Command::Decline { id } => handoff(&id, false),
+        Command::Perms { code } => {
+            let list: Vec<Permission> = call("GET", &format!("/rooms/{code}/permissions"), None)?;
             let mut n = 0;
-            for p in list.as_array().into_iter().flatten() {
-                if p["status"] != "pending" {
+            for p in list {
+                if p.status != "pending" {
                     continue;
                 }
                 n += 1;
                 println!(
                     "#{} {} ({}): {}{}\n    rule: {}",
-                    p["id"],
-                    p["from"].as_str().unwrap_or("?"),
-                    p["role"].as_str().unwrap_or("no role assigned"),
-                    p["command"].as_str().unwrap_or(""),
-                    if p["dangerous"] == true {
+                    p.id,
+                    p.from.as_deref().unwrap_or("?"),
+                    p.role.as_deref().unwrap_or("no role assigned"),
+                    p.command,
+                    if p.dangerous {
                         "  [UNSAFE: allow once only]"
                     } else {
                         ""
                     },
                     // The combined order is split: multiple rules, one line at a time.
-                    p["rule"].as_str().unwrap_or("").replace('\n', ", ")
+                    p.rule.replace('\n', ", ")
                 );
             }
             if n == 0 {
@@ -278,25 +235,23 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        ["allow", id, rest @ ..] => {
-            let scope = match rest.first().copied() {
-                None => "once",
-                Some(s @ ("once" | "always")) => s,
-                Some("role") => "always_role",
-                Some(s) if s.starts_with("--") => "once",
-                Some(_) => bail!("Usage: strix allow <id> [once|always|role] [--rule <rule>]"),
+        Command::Allow { id, scope, rule } => {
+            let scope = match scope {
+                Scope::Once => "once",
+                Scope::Always => "always",
+                Scope::Role => "always_role",
             };
-            call(
+            call::<serde::de::IgnoredAny>(
                 "POST",
                 &format!("/permissions/{id}"),
-                Some(json!({"decision": scope, "rule": flag(rest, "--rule")})),
+                Some(json!({"decision": scope, "rule": rule})),
             )?;
             println!("ok");
             Ok(())
         }
-        ["deny", id, words @ ..] => {
+        Command::Deny { id, words } => {
             let note = words.join(" ");
-            call(
+            call::<serde::de::IgnoredAny>(
                 "POST",
                 &format!("/permissions/{id}"),
                 Some(json!({"decision": "deny", "note": (!note.is_empty()).then_some(note)})),
@@ -304,8 +259,8 @@ fn main() -> Result<()> {
             println!("ok");
             Ok(())
         }
-        ["env", code, rest @ ..] => {
-            let e = if rest.contains(&"--refresh") {
+        Command::Env { code, refresh } => {
+            let e: Environment = if refresh {
                 call("POST", &format!("/rooms/{code}/env/refresh"), None)?
             } else {
                 call("GET", &format!("/rooms/{code}/env"), None)?
@@ -313,125 +268,103 @@ fn main() -> Result<()> {
             print_env(&e);
             Ok(())
         }
-        ["pr", code, pr] => {
-            let r = call(
+        Command::Pr { code, pr } => {
+            let r: Linked = call(
                 "POST",
                 &format!("/rooms/{code}/prs"),
                 Some(json!({"pr": pr})),
             )?;
             println!(
                 "Tracking {}. The Hub will check its status on the next poll",
-                r["linked"].as_str().unwrap_or("")
+                r.linked
             );
             Ok(())
         }
-        ["files", code] => {
-            for f in call("GET", &format!("/rooms/{code}/files"), None)?
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-            {
+        Command::Files { code } => {
+            for f in call::<Vec<File>>("GET", &format!("/rooms/{code}/files"), None)? {
                 println!(
                     "#{}  {}  {} byte  {}",
-                    f["id"],
-                    f["path"].as_str().unwrap_or(""),
-                    f["bytes"],
-                    f["from"].as_str().unwrap_or("")
+                    f.id,
+                    f.path,
+                    f.bytes,
+                    f.from.as_deref().unwrap_or("")
                 );
             }
             Ok(())
         }
-        ["canvas", code] => {
-            let c = call("GET", &format!("/rooms/{code}/canvas"), None)?;
-            for p in c["pages"].as_array().cloned().unwrap_or_default() {
-                let boards: Vec<&str> = p["boards"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|b| b["file"].as_str())
-                    .collect();
-                println!(
-                    "{}: {}",
-                    p["name"].as_str().unwrap_or(""),
-                    boards.join(", ")
-                );
+        Command::Canvas { code } => {
+            let c: Canvas = call("GET", &format!("/rooms/{code}/canvas"), None)?;
+            for p in c.pages {
+                let boards: Vec<_> = p.boards.iter().map(|b| b.file.as_str()).collect();
+                println!("{}: {}", p.name, boards.join(", "));
             }
             Ok(())
-        }
-        _ => {
-            println!("{HELP}");
-            bail!("Unknown command")
         }
     }
 }
 
-fn print_env(e: &Value) {
-    if let Some(w) = e["warning"].as_str() {
+fn handoff(id: &str, approve: bool) -> Result<()> {
+    call::<serde::de::IgnoredAny>(
+        "POST",
+        &format!("/handoffs/{id}"),
+        Some(json!({"approve":approve})),
+    )?;
+    println!("ok");
+    Ok(())
+}
+
+fn print_env(e: &Environment) {
+    if let Some(w) = e.warning.as_deref() {
         println!(
             "Warning: could not read the PR ({})",
             w.lines().next().unwrap_or(w)
         );
     }
-    println!("Folder: {}", e["folder"].as_str().unwrap_or("(none)"));
-    let g = &e["git"];
-    if g.is_null() {
-        println!("Git status unavailable (not a repository or the first poll is pending)");
-    } else {
+    println!("Folder: {}", e.folder.as_deref().unwrap_or("(none)"));
+    if let Some(g) = &e.git {
         println!(
             "Branch: {}  ↑{} ↓{}  {} changed files  {}",
-            g["branch"].as_str().unwrap_or("(detached)"),
-            g["ahead"],
-            g["behind"],
-            g["dirty"],
-            g["repo"].as_str().unwrap_or("")
+            g.branch.as_deref().unwrap_or("(detached)"),
+            g.ahead,
+            g.behind,
+            g.dirty,
+            g.repo.as_deref().unwrap_or("")
         );
+    } else {
+        println!("Git status unavailable (not a repository or the first poll is pending)");
     }
     println!(
         "Agents: {} online / {}   Context: {} / {} tokens",
-        e["agents_connected"], e["agents"], e["context"]["used"], e["context"]["budget"]
+        e.agents_connected, e.agents, e.context.used, e.context.budget
     );
-    for m in e["members"].as_array().into_iter().flatten() {
-        if let Some(b) = m["branch"].as_str() {
-            println!(
-                "  {} is working on branch {b}",
-                m["label"].as_str().unwrap_or("")
-            );
+    for m in &e.members {
+        if let Some(b) = m.branch.as_deref() {
+            println!("  {} is working on branch {b}", m.label);
         }
     }
-    for p in e["prs"].as_array().into_iter().flatten() {
-        let checks = match p["checks"].as_str().unwrap_or("") {
-            "fail" => format!("CI failed: {}", p["failing"].as_str().unwrap_or("")),
+    for p in &e.prs {
+        let checks = match p.checks.as_str() {
+            "fail" => format!("CI failed: {}", p.failing),
             "pass" => "CI qua".into(),
             "pending" => "CI running".into(),
             _ => "No CI status".into(),
         };
         println!(
             "PR #{} [{}] {}  +{} -{}  {}{}{}",
-            p["number"],
-            p["state"].as_str().unwrap_or(""),
-            p["title"].as_str().unwrap_or(""),
-            p["additions"],
-            p["deletions"],
+            p.number,
+            p.state,
+            p.title,
+            p.additions,
+            p.deletions,
             checks,
-            match p["review"].as_str().unwrap_or("") {
+            match p.review.as_str() {
                 "approved" => ", approved",
                 "changes_requested" => ", changes requested",
                 _ => "",
             },
-            if p["conflict"] == true {
-                ", conflict"
-            } else {
-                ""
-            }
+            if p.conflict { ", conflict" } else { "" }
         );
     }
-}
-
-fn flag(rest: &[&str], name: &str) -> Option<String> {
-    rest.iter()
-        .position(|x| *x == name)
-        .and_then(|i| rest.get(i + 1))
-        .map(|s| s.to_string())
 }
 
 fn serve() -> Result<()> {
@@ -450,7 +383,7 @@ fn serve() -> Result<()> {
     })
 }
 
-fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+fn call<T: DeserializeOwned>(method: &str, path: &str, body: Option<Value>) -> Result<T> {
     let token = auth::load_or_create_token(&data_dir())?;
     let url = format!("http://127.0.0.1:{}/api{path}", port());
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -465,32 +398,28 @@ fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value> {
     }
     .map_err(|e| anyhow!("Could not reach the Hub at {url} ({e}). Start it with `strix serve`."))?;
     let status = resp.status();
-    let v: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
     if !status.is_success() {
-        bail!("{}", v["error"].as_str().unwrap_or("Unknown error"));
+        let failure = resp.body_mut().read_json::<Failure>().unwrap_or_default();
+        bail!("{}", failure.error.as_deref().unwrap_or("Unknown error"));
     }
-    Ok(v)
+    Ok(resp.body_mut().read_json()?)
 }
 
 fn log(code: &str, follow: bool) -> Result<()> {
     let mut after = 0i64;
     loop {
-        for m in call(
+        for m in call::<Vec<Message>>(
             "GET",
             &format!("/rooms/{code}/messages?after={after}"),
             None,
-        )?
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        {
-            after = m["id"].as_i64().unwrap_or(after);
-            let who = match (m["role"].as_str(), m["kind"].as_str()) {
-                (Some(r), _) => format!("{r} ({})", m["from"].as_str().unwrap_or("")),
-                (None, Some("event")) => "Hub".into(),
-                _ => m["from"].as_str().unwrap_or("").to_string(),
+        )? {
+            after = m.id;
+            let who = match (m.role.as_deref(), m.kind.as_str()) {
+                (Some(r), _) => format!("{r} ({})", m.from),
+                (None, "event") => "Hub".into(),
+                _ => m.from.to_string(),
             };
-            println!("#{} {who}: {}", m["id"], m["body"].as_str().unwrap_or(""));
+            println!("#{} {who}: {}", m.id, m.body);
         }
         if !follow {
             return Ok(());
@@ -509,112 +438,56 @@ fn status_vi(s: &str) -> &str {
     }
 }
 
-struct RoomNewArgs {
-    team: bool,
-    auto: bool,
-    name: Option<String>,
-    folder: Option<String>,
-    goal: String,
-}
-
-fn parse_room_new(rest: &[&str]) -> Result<RoomNewArgs> {
-    let mut team = false;
-    let mut auto = false;
-    let mut name = None;
-    let mut folder = None;
-    let mut words = Vec::new();
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i] {
-            "--team" => team = true,
-            "--auto" => auto = true,
-            "--name" => {
-                let val = rest
-                    .get(i + 1)
-                    .ok_or_else(|| anyhow!("Missing value for --name"))?;
-                name = Some((*val).to_string());
-                i += 1;
-            }
-            "--folder" => {
-                let val = rest
-                    .get(i + 1)
-                    .ok_or_else(|| anyhow!("Missing value for --folder"))?;
-                folder = Some((*val).to_string());
-                i += 1;
-            }
-            w => words.push(w),
-        }
-        i += 1;
-    }
-    Ok(RoomNewArgs {
-        team,
-        auto,
-        name,
-        folder,
-        goal: words.join(" "),
-    })
-}
-
-fn room_new(rest: &[&str]) -> Result<()> {
-    let args = parse_room_new(rest)?;
+fn room_new(args: RoomNewArgs) -> Result<()> {
+    let goal = args.goal.join(" ");
     if args.team {
-        let folder = match args.folder {
+        let folder = match args.folder.flatten() {
             Some(f) => f,
             None => std::env::current_dir()
                 .map_err(|e| anyhow!("Could not resolve the current directory: {e}"))?
                 .to_string_lossy()
                 .into_owned(),
         };
-        let defaults = call("GET", "/room-defaults", None)?;
-        let providers: Vec<Value> = defaults["providers"]
-            .as_array()
+        let defaults: Defaults = call("GET", "/room-defaults", None)?;
+        let providers: Vec<_> = defaults
+            .providers
             .into_iter()
-            .flatten()
-            .filter(|p| p["enabled"] == true)
-            .cloned()
+            .filter(|p| p.enabled)
             .collect();
-        let mut r = call(
+        let mut r: Room = call(
             "POST",
             "/rooms",
             Some(json!({"folder": folder, "providers": providers})),
         )?;
-        let goal = args.goal.trim();
+        let goal = goal.trim();
         if !goal.is_empty() {
-            let code = r["code"].as_str().unwrap_or("");
-            call(
+            let code = &r.code;
+            call::<serde::de::IgnoredAny>(
                 "POST",
                 &format!("/rooms/{code}/messages"),
                 Some(json!({"text": goal})),
             )?;
-            let detail = call("GET", &format!("/rooms/{code}"), None)?;
-            if detail["room"].is_object() {
-                r = detail["room"].clone();
+            let detail: Details = call("GET", &format!("/rooms/{code}"), None)?;
+            if let Some(room) = detail.room {
+                r = room;
             }
         }
-        println!(
-            "Created room {} ({}).",
-            r["code"].as_str().unwrap_or("?"),
-            r["name"].as_str().unwrap_or("")
-        );
+        println!("Created room {} ({}).", r.code, r.name);
         return Ok(());
     }
 
     let mode = if args.auto { "auto" } else { "review" };
-    let r = call(
+    let r: Room = call(
         "POST",
         "/rooms",
         Some(json!({
-            "name": args.name.unwrap_or_default(),
-            "goal": args.goal,
-            "folder": args.folder,
+            "name": args.name.flatten().unwrap_or_default(),
+            "goal": goal,
+            "folder": args.folder.flatten(),
             "mode": mode,
         })),
     )?;
-    println!(
-        "Created room {} ({}).",
-        r["code"].as_str().unwrap_or("?"),
-        r["name"].as_str().unwrap_or("")
-    );
+    println!("Created room {} ({}).", r.code, r.name);
     Ok(())
 }
 
@@ -630,31 +503,31 @@ fn split_label_names(raw: &str) -> Vec<&str> {
         .collect()
 }
 
-fn format_tasks(plans: &[Value]) -> String {
+fn format_tasks(plans: &[Plan]) -> String {
     if plans.is_empty() {
         return "No plans yet\n".to_string();
     }
     let mut out = String::new();
     for plan in plans {
-        let pid = plan["id"].as_i64().unwrap_or(0);
+        let pid = plan.id;
         out.push_str(&format!("Plan #{pid}\n"));
-        for t in plan["tasks"].as_array().into_iter().flatten() {
-            let tid = t["id"].as_i64().unwrap_or(0);
-            let state = t["state"].as_str().unwrap_or("");
-            let provider = t["provider"].as_str().unwrap_or("");
-            let label = t["label"].as_str().unwrap_or("");
-            let title = t["title"].as_str().unwrap_or("");
+        for t in &plan.tasks {
+            let tid = t.id;
+            let state = &t.state;
+            let provider = &t.provider;
+            let label = &t.label;
+            let title = &t.title;
             out.push_str(&format!("  #{tid} [{state}] {provider} · {label}: {title}"));
-            if let Some(w) = t["waiting_for"].as_str().filter(|s| !s.is_empty()) {
+            if let Some(w) = t.waiting_for.as_deref().filter(|s| !s.is_empty()) {
                 out.push_str(&format!("  (waiting for {w})"));
             }
-            let secs = t["run_seconds"].as_i64().unwrap_or(0);
-            let tools = t["tool_count"].as_i64().unwrap_or(0);
+            let secs = t.run_seconds;
+            let tools = t.tool_count;
             if secs > 0 || tools > 0 {
                 out.push_str(&format!("  ({secs}s, {tools} tool)"));
             }
             out.push('\n');
-            if let Some(note) = t["note"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(note) = t.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 out.push_str(&format!("    {note}\n"));
             }
         }
@@ -666,19 +539,31 @@ fn format_tasks(plans: &[Value]) -> String {
 mod tests {
     use super::*;
 
+    fn parse_room_new(rest: &[&str]) -> Result<RoomNewArgs> {
+        let Command::Room(args::Room::New(args)) = args::parse(
+            ["room", "new"]
+                .into_iter()
+                .chain(rest.iter().copied())
+                .map(str::to_owned),
+        )?
+        else {
+            panic!()
+        };
+        Ok(args)
+    }
     #[test]
     fn parse_room_new_handles_team_and_roles_flags() {
         let a =
             parse_room_new(&["--team", "--folder", "/tmp/proj", "build", "a", "screen"]).unwrap();
         assert!(a.team);
-        assert_eq!(a.folder.as_deref(), Some("/tmp/proj"));
-        assert_eq!(a.goal, "build a screen");
+        assert_eq!(a.folder.flatten().as_deref(), Some("/tmp/proj"));
+        assert_eq!(a.goal.join(" "), "build a screen");
 
         let b = parse_room_new(&["build the API", "--name", "API", "--auto"]).unwrap();
         assert!(!b.team);
         assert!(b.auto);
-        assert_eq!(b.name.as_deref(), Some("API"));
-        assert_eq!(b.goal, "build the API");
+        assert_eq!(b.name.flatten().as_deref(), Some("API"));
+        assert_eq!(b.goal.join(" "), "build the API");
 
         assert!(parse_room_new(&["--team", "--folder"]).is_err());
     }
@@ -724,6 +609,7 @@ mod tests {
                 }
             ]
         })];
+        let plans: Vec<Plan> = serde_json::from_value(json!(plans)).unwrap();
         let rendered = format_tasks(&plans);
         assert!(rendered.contains("Plan #1\n"), "{rendered}");
         assert!(

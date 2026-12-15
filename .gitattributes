@@ -1,0 +1,2 @@
+# Keep the byte-exact CLI help fixture LF on every platform (rustc normalizes the CRLF in main.rs sources).
+crates/hub/tests/fixtures/cli-help.txt text eol=lf
