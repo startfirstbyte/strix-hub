@@ -1949,3 +1949,105 @@ async fn canvas_files_and_env_routes() {
     .await
     .unwrap();
 }
+
+fn keep_error_callsites_enabled() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(std::io::sink)
+                .finish(),
+        );
+    });
+}
+
+async fn response_parts(response: axum::response::Response) -> (u16, serde_json::Value) {
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap();
+    (status, body)
+}
+
+#[tokio::test]
+async fn api_error_maps_bad_request_not_found_and_internal_without_logging_private_text() {
+    use axum::response::IntoResponse;
+
+    keep_error_callsites_enabled();
+
+    let (status, body) =
+        response_parts(ApiError::bad_request("invalid field").into_response()).await;
+    assert_eq!((status, body), (400, json!({ "error": "invalid field" })));
+
+    let (status, body) = response_parts(ApiError::not_found("missing item").into_response()).await;
+    assert_eq!((status, body), (404, json!({ "error": "missing item" })));
+
+    let wrapped_room = anyhow::Error::new(RoomNotFound("ab12".into())).context("lookup failed");
+    let (status, body) = response_parts(ApiError::from(wrapped_room).into_response()).await;
+    assert_eq!(status, 404);
+    assert!(body["error"].as_str().unwrap().contains("lookup failed"));
+
+    let query_miss = ApiError::from(anyhow::Error::new(rusqlite::Error::QueryReturnedNoRows));
+    let (status, _) = response_parts(query_miss.into_response()).await;
+    assert_eq!(status, 400);
+
+    let capture = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::ERROR)
+        .with_writer(capture.reopen().unwrap())
+        .finish();
+    let internal_response = tracing::subscriber::with_default(subscriber, || {
+        ApiError::internal("database", "secret_token_should_not_be_logged").into_response()
+    });
+    let (status, body) = response_parts(internal_response).await;
+    assert_eq!(
+        (status, body),
+        (500, json!({ "error": "secret_token_should_not_be_logged" }))
+    );
+    let log = std::fs::read_to_string(capture.path()).unwrap();
+    assert!(
+        log.contains("HTTP API request failed with internal error")
+            && log.contains("error_kind=\"database\""),
+        "expected internal error log, got: {log:?}"
+    );
+    assert!(
+        !log.contains("secret_token_should_not_be_logged"),
+        "internal error log must not leak message text: {log:?}"
+    );
+
+    let join_err = tokio::spawn(async { panic!("boom") }).await.unwrap_err();
+    let (status, body) = response_parts(ApiError::from(join_err).into_response()).await;
+    assert_eq!(status, 500);
+    assert!(body["error"].as_str().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn internal_database_failure_returns_500_json_error_over_http() {
+    let hub = Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    hub.conn()
+        .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE rooms;")
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+
+    tokio::task::spawn_blocking(move || {
+        let client: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut resp = client.get(&format!("http://{addr}/rooms")).call().unwrap();
+        assert_eq!(resp.status().as_u16(), 500);
+        let body: serde_json::Value = resp.body_mut().read_json().unwrap();
+        assert!(body["error"].as_str().unwrap().contains("rooms"));
+    })
+    .await
+    .unwrap();
+}

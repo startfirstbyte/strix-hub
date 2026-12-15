@@ -29,11 +29,12 @@ pub(super) async fn upload_file(
     Path(code): Path<String>,
     Json(f): Json<UploadFile>,
 ) -> ApiResult {
-    let view = tokio::task::spawn_blocking(move || {
+    let view = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(f.data_base64.trim())
-            .map_err(|e| anyhow::anyhow!("Invalid file data: {e}"))?;
+            .map_err(|e| ApiError::bad_request(format!("Invalid file data: {e}")))?;
         h.upload_user_file(&code, &f.name, f.mime.as_deref(), &bytes)
+            .map_err(ApiError::from)
     })
     .await??;
     Ok(Json(json!(view)))
