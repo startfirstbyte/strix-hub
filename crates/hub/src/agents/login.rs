@@ -126,7 +126,8 @@ fn detect_code_prompt(squashed: &str) -> Option<bool> {
 }
 
 /// Specify each provider for each login session, so as not to spread `match provider` throughout.
-struct LoginSpec {
+pub(super) struct LoginSpec {
+    missing_cli: &'static str,
     /// Numerise the command line after the start command.
     args: &'static [&'static str],
     /// Additional environment for the CLI.
@@ -137,7 +138,8 @@ struct LoginSpec {
     poll_claude_auth: bool,
 }
 
-static CLAUDE_SPEC: LoginSpec = LoginSpec {
+pub(super) static CLAUDE_SPEC: LoginSpec = LoginSpec {
+    missing_cli: "Could not find claude. Install Claude Code and try again",
     // `claude auth login` does not open the URL: there is no trusted dialog box (the home folder
     // is not trusted so you can ask again every time), do not type `/login` . CLI
     // in URL, "Paste code here if prompted >", then "Login successful. " and exit automatically.
@@ -147,7 +149,8 @@ static CLAUDE_SPEC: LoginSpec = LoginSpec {
     poll_claude_auth: true,
 };
 
-static ANTIGRAVITY_SPEC: LoginSpec = LoginSpec {
+pub(super) static ANTIGRAVITY_SPEC: LoginSpec = LoginSpec {
+    missing_cli: "Could not find agy. Install the Antigravity CLI and try again",
     args: &["acp", "--login"],
     // The `agy acp --login` loop automatically opens a browser tab outside of the Strix; the Strix
     // automatically opens correctly once through the `openUrl` when capturing the OAuth URL from the output.
@@ -156,21 +159,14 @@ static ANTIGRAVITY_SPEC: LoginSpec = LoginSpec {
     poll_claude_auth: false,
 };
 
-static CODEX_SPEC: LoginSpec = LoginSpec {
+pub(super) static CODEX_SPEC: LoginSpec = LoginSpec {
+    missing_cli: "Could not find codex. Install the Codex CLI and try again",
     args: &["login"],
     env: &[],
     // The Codex can be silent while initiating the browser log-in stream.
     open_terminal_when_silent: false,
     poll_claude_auth: false,
 };
-
-fn login_spec(p: Provider) -> &'static LoginSpec {
-    match p {
-        Provider::Claude => &CLAUDE_SPEC,
-        Provider::Antigravity => &ANTIGRAVITY_SPEC,
-        Provider::Codex => &CODEX_SPEC,
-    }
-}
 
 /// Prompt that Strix doesn't answer by itself: user input.
 const INPUT_PROMPT_MARKERS: &[&str] = &[
@@ -372,11 +368,7 @@ pub fn start_login<F>(provider: Provider, session: u64, on_event: F) -> Result<L
 where
     F: Fn(LoginEvent) + Send + Sync + 'static,
 {
-    let program = find_cli(provider).with_context(|| match provider {
-        Provider::Codex => "Could not find codex. Install the Codex CLI and try again",
-        Provider::Claude => "Could not find claude. Install Claude Code and try again",
-        Provider::Antigravity => "Could not find agy. Install the Antigravity CLI and try again",
-    })?;
+    let program = find_cli(provider).context(provider.login_spec().missing_cli)?;
     start_login_with(
         &program,
         provider,
@@ -400,7 +392,7 @@ where
     // Login status mark takes advantage of CLI startup, so that the mark does not
     // contain a missed login or refresh token that occurs during CLI startup. `STATUS_PROBE_TIMEOUT`
     // , so the async call needs to run this function on the blocking stream.
-    let spec = login_spec(provider);
+    let spec = provider.login_spec();
     let status_poll = match (spec.poll_claude_auth, opts.status_poll) {
         (true, Some(every)) => {
             match crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT) {

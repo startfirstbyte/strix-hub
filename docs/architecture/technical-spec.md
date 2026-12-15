@@ -28,7 +28,7 @@ sources:
     resource: https://github.com/startfirstbyte/strix/tree/de90762a01c5bed116dd510158c8fb24af9402fa/crates/hub/src/permissions
     title: Hub permission modules
   - id: providers
-    resource: https://github.com/startfirstbyte/strix/tree/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/agents/providers
+    resource: https://github.com/startfirstbyte/strix/tree/4bd679fc7d73d1505c1a018e30b255dc9eee8e9c/crates/hub/src/agents/providers
     title: Provider CLI adapters
 ---
 
@@ -74,7 +74,7 @@ The Cargo workspace contains [`strix-hub`](../../crates/hub/Cargo.toml) and [`st
 | [`crates/hub/src/rooms/`](../../crates/hub/src/rooms/) | `role_library.rs` supplies [room roles](../domain/rooms-and-chat.md). `files.rs` handles [attachments and canvas](../domain/project-resources.md). |
 | [`crates/hub/src/tasks/`](../../crates/hub/src/tasks/) | [Work Planning](../domain/work-planning.md), including dependencies, dispatch, and task results. `status.rs` owns every `tasks.status` write. |
 | [`crates/hub/src/permissions/`](../../crates/hub/src/permissions/) | [Permissions and Approval](../domain/permissions.md). Start with [decision.rs](../../crates/hub/src/permissions/decision.rs) for approval decisions and [policy.rs](../../crates/hub/src/permissions/policy.rs) for write access.[^permission-modules] |
-| [`crates/hub/src/agents/`](../../crates/hub/src/agents/) | [Agent Execution](../domain/agent-execution.md). `mod.rs` schedules turns, and `providers/` contains CLI adapters. The other modules handle activity, login, CLI shims, configuration, process trees, and memory. |
+| [`crates/hub/src/agents/`](../../crates/hub/src/agents/) | [Agent Execution](../domain/agent-execution.md). [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) schedules turns. [providers/mod.rs](../../crates/hub/src/agents/providers/mod.rs) selects the adapter. See the [agent module map](#agent-modules). |
 | [`crates/hub/src/projects/`](../../crates/hub/src/projects/) | [Project Resources](../domain/project-resources.md). `git.rs` reads Git and PR information, and `watch.rs` monitors changes. |
 
 #### Permission Modules
@@ -90,6 +90,20 @@ The [module root](../../crates/hub/src/permissions/mod.rs) keeps the shared type
 | Check write access and manage Full access grants | [policy.rs](../../crates/hub/src/permissions/policy.rs) and [full_access.rs](../../crates/hub/src/permissions/full_access.rs) |
 | Commit the decision, deliver it to a waiter or wake the member | [decision.rs](../../crates/hub/src/permissions/decision.rs) |
 | Verify permission behavior and delivery order | [tests.rs](../../crates/hub/src/permissions/tests.rs) |
+
+#### Agent Modules
+
+The [agent module root](../../crates/hub/src/agents/mod.rs) exports shared types and the entry points used by other Hub domains.
+
+| Responsibility | Source |
+| --- | --- |
+| Discover CLIs, probe versions and sign in | [cli.rs](../../crates/hub/src/agents/cli.rs), [login.rs](../../crates/hub/src/agents/login.rs) |
+| Load jobs, manage roles and refresh settings at admission | [jobs.rs](../../crates/hub/src/agents/jobs.rs), [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) |
+| Resume, restart and replace large sessions | [session.rs](../../crates/hub/src/agents/session.rs) |
+| Build prompts, select provider hints and dispatch to CLI adapters | [prompts.rs](../../crates/hub/src/agents/prompts.rs), [providers/mod.rs](../../crates/hub/src/agents/providers/mod.rs) |
+| Manage temporary MCP files and Antigravity settings | [mcp.rs](../../crates/hub/src/agents/mcp.rs), [agy_config.rs](../../crates/hub/src/agents/agy_config.rs) |
+| Execute turns and supervise interactive approvals | [turn.rs](../../crates/hub/src/agents/turn.rs), [review_rpc.rs](../../crates/hub/src/agents/providers/review_rpc.rs) |
+| Verify scheduling, prompts, session policy and output routing | [tests.rs](../../crates/hub/src/agents/tests.rs) |
 
 ### Entry Points, Shared Layers, and Tests
 

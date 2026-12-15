@@ -7,7 +7,7 @@ status: stable
 generated: { by: codex/gpt-6, at: "2026-12-11T13:54:16Z" }
 sources:
   - id: runner
-    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/agents/mod.rs
+    resource: https://github.com/startfirstbyte/strix/tree/4bd679fc7d73d1505c1a018e30b255dc9eee8e9c/crates/hub/src/agents
     title: Agent loop and turn scheduling
 ---
 
@@ -33,13 +33,13 @@ On startup, the Hub returns interrupted turns to the waiting state.[^runner]
 
 ## Turn Results and Source Paths
 
-Follow `agent_loop`, `agent_job`, and `run_agent_turn` in that order. On success, the Hub settles the inbox, sends the reply to Rooms and Chat, and delivers the turn outcome to Work Planning. Permissions and Approval supplies write policy and in-turn decisions. [Agent loop](../../crates/hub/src/agents/mod.rs) · [Rooms and Chat](rooms-and-chat.md) · [Work Planning](work-planning.md) · [Permissions and Approval](permissions.md).
+Start at [`agent_loop`](../../crates/hub/src/agents/scheduler.rs). The scheduler reads [job settings](../../crates/hub/src/agents/jobs.rs) and refreshes them when a turn slot opens. [`run_agent_turn`](../../crates/hub/src/agents/turn.rs) calls [provider dispatch](../../crates/hub/src/agents/providers/mod.rs) to select the execution path. On success, the Hub settles the inbox, sends the reply to Rooms and Chat, and delivers the turn outcome to Work Planning. Permissions and Approval supplies write policy and in-turn decisions. [Rooms and Chat](rooms-and-chat.md) · [Work Planning](work-planning.md) · [Permissions and Approval](permissions.md).
 
 For provider commands, sign-in, and output formats, see the [CLI adapters](../architecture/technical-spec.md#6-agents-launched-by-strix-agents).
 
 ## Tests
 
-- `failed_turn_sleeps_with_wake_error_instead_of_going_offline` covers a failed turn. [Agent tests](../../crates/hub/src/agents/mod.rs).
+- `failed_turn_sleeps_with_wake_error_instead_of_going_offline` covers a failed turn. [Agent tests](../../crates/hub/src/agents/tests.rs).
 - `commands_resume_exact_thread_and_keep_token_out_of_arguments` covers Codex session resume. [Codex adapter tests](../../crates/hub/src/agents/providers/codex.rs).
 
-[^runner]: [agents/mod.rs](../../crates/hub/src/agents/mod.rs) schedules turns, manages CLI sessions, and settles turn results.
+[^runner]: [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) schedules turns and settles results. [session.rs](../../crates/hub/src/agents/session.rs) handles session restart and rollover.
