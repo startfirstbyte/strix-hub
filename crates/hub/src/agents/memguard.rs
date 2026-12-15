@@ -344,9 +344,9 @@ mod tests {
             [
                 "#!/bin/sh",
                 "d=$(dirname \"$0\")",
-                "n=1",
-                "while ! mkdir \"$d/run$n\" 2>/dev/null; do n=$((n+1)); done",
-                "cat > \"$d/run$n/prompt\"",
+                // The PID is unique, so no retry loop can skip a number or spin on a failing mkdir.
+                "mkdir \"$d/run$$\" || exit 1",
+                "cat > \"$d/run$$/prompt\"",
                 "while [ ! -f \"$d/go\" ]; do sleep 0.1; done",
                 "echo '{\"is_error\":false,\"result\":\"ok\"}'",
                 "",
@@ -365,9 +365,20 @@ mod tests {
 
     /// The warning of the false orders has run.
     fn runs(dir: &Path) -> Vec<String> {
-        (1..)
-            .map(|n| dir.join(format!("run{n}")))
-            .take_while(|p| p.is_dir())
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_dir()
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with("run"))
+            })
+            .collect();
+        dirs.sort();
+        dirs.into_iter()
             .map(|p| {
                 String::from_utf8_lossy(&std::fs::read(p.join("prompt")).unwrap_or_default()).into()
             })
@@ -415,20 +426,59 @@ mod tests {
                     .into_iter()
                     .map(|m| format!("{}:{}:{:?}", m.id, m.status, m.wake_error))
                     .collect();
-                let events: Vec<String> = hub
+                let messages: Vec<String> = hub
                     .messages(c, 0)
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|m| m.kind == "event")
-                    .map(|m| m.body)
+                    .map(|m| format!("{}:{}:{}", m.id, m.kind, m.body))
                     .collect();
-                format!("{c}[members={members:?}, events={events:?}]")
+                // Who consumed each wake message, and which CLI runs saw this room.
+                let inbox: Vec<String> = hub
+                    .conn()
+                    .prepare(
+                        "SELECT i.message_id, i.wake, i.delivered_at, m.wake_after
+                         FROM inbox i JOIN members m ON m.id = i.member_id
+                         JOIN rooms r ON r.id = m.room_id WHERE r.code = ?1",
+                    )
+                    .and_then(|mut stmt| {
+                        stmt.query_map([c], |r| {
+                            Ok(format!(
+                                "msg={} wake={} delivered_at={:?} wake_after={:?}",
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, Option<i64>>(2)?,
+                                r.get::<_, Option<i64>>(3)?,
+                            ))
+                        })?
+                        .collect()
+                    })
+                    .unwrap_or_default();
+                let ran_in: Vec<usize> = runs(dir)
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, prompt)| prompt.contains(c.as_str()))
+                    .map(|(n, _)| n + 1)
+                    .collect();
+                format!(
+                    "{c}[members={members:?}, ran_in={ran_in:?}, inbox={inbox:?}, messages={messages:?}]"
+                )
             })
             .collect();
         let active_runs: Vec<i64> = hub.agent_runs.lock().unwrap().keys().copied().collect();
         let work = hub.agents_with_work().unwrap_or_default();
+        let mut entries: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| {
+                let path = e.path();
+                let prompt = std::fs::read(path.join("prompt")).map(|p| p.len());
+                format!("{}:{prompt:?}", e.file_name().to_string_lossy())
+            })
+            .collect();
+        entries.sort();
         format!(
-            "runs={}, active_runs={active_runs:?}, agents_with_work={work:?}, memory_pause={:?}, rooms={rooms:?}",
+            "dir={entries:?}, runs={}, active_runs={active_runs:?}, agents_with_work={work:?}, memory_pause={:?}, rooms={rooms:?}",
             runs(dir).len(),
             hub.memory_pause()
         )
