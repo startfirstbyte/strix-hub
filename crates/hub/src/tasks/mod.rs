@@ -218,15 +218,6 @@ impl UpdateState {
     }
 }
 
-/// Move a task back to `queued` and clear what it was waiting on.
-fn requeue_task(conn: &Connection, task_id: i64) -> Result<()> {
-    conn.execute(
-        "UPDATE tasks SET status = 'queued', waiting_on = NULL WHERE id = ?1",
-        [task_id],
-    )?;
-    Ok(())
-}
-
 /// What `ASK` is waiting for: another provider if the @ question is mentioned, not the user.
 fn ask_waiting_on(mentions_other_provider: bool) -> WaitingOn {
     if mentions_other_provider {
@@ -424,7 +415,7 @@ fn dispatch_ready_tasks_for(
             continue;
         }
         busy_members.insert(c.member_id);
-        requeue_task(conn, c.id)?;
+        status::apply(conn, Target::Task(c.id), Actor::Hub, Event::Dispatch)?;
         let body = format!(
             "Task #{} cho @{} ({}): {}",
             c.id, c.member_label, c.label_name, c.title
