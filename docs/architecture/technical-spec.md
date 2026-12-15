@@ -271,7 +271,9 @@ See [Project Resources](../domain/project-resources.md) for selecting and storin
 
 ## 10. Strix CLI
 
-Use `strix --help` to list commands. The [README](../../README.md#run-the-hub-from-the-windows-cli) shows how to start the Hub and use a room.
+Use `strix --help` to list commands. The [CLI entry point](../../crates/hub/src/main.rs) prints the help and handles startup. With no command or with `serve`, it starts the Hub using the same data directory and port settings. [Command definitions](../../crates/hub/src/cli/args.rs) use clap derive. [Response types](../../crates/hub/src/cli/responses.rs) describe the Hub fields the CLI displays. [CLI tests](../../crates/hub/tests/cli.rs) check help text, exit codes, startup and HTTP requests.
+
+The [README](../../README.md#run-the-hub-from-the-windows-cli) shows how to start the Hub and use a room.
 
 <a name="11-giao-diện-src"></a>
 ## 11. Frontend (`src/`)

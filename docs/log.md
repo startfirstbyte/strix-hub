@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Document [CLI argument parsing and typed Hub responses](architecture/technical-spec.md#10-strix-cli) for [issue #156](https://github.com/startfirstbyte/strix/issues/156).
+
 - Map the [task modules](architecture/technical-spec.md#task-modules) and [HTTP API modules](architecture/technical-spec.md#http-api-modules), and update [work planning](domain/work-planning.md#turn-completion-and-task-results) and API links for [issue #197](https://github.com/startfirstbyte/strix/issues/197).
 
 - Map the [Hub modules](architecture/technical-spec.md#hub-modules) and update the message and turn references for [issue #196](https://github.com/startfirstbyte/strix/issues/196).
