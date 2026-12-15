@@ -16,7 +16,9 @@ use crate::{
     hub::{Hub, insert_event, member_by_id, next_id, room_id},
 };
 
+mod full_access;
 mod prompt_waits;
+pub(crate) use full_access::FullAccessGrant;
 use prompt_waits::Expiry;
 pub(crate) use prompt_waits::PromptWaits;
 
@@ -43,23 +45,24 @@ pub enum RoomPermissionMode {
     Auto,
     Manual,
     AcceptEdits,
-    Plan,
+    FullAccess,
 }
 
 impl RoomPermissionMode {
-    pub(crate) const ALL: [Self; 4] = [Self::Auto, Self::Manual, Self::AcceptEdits, Self::Plan];
+    pub(crate) const STORED: [Self; 3] = [Self::Auto, Self::Manual, Self::AcceptEdits];
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Manual => "manual",
             Self::AcceptEdits => "accept_edits",
-            Self::Plan => "plan",
+            Self::FullAccess => "full_access",
         }
     }
 
     pub(crate) fn uses_isolation(self, provider: Provider, isolated_session: bool) -> bool {
-        provider == Provider::Antigravity && (self != Self::Auto || isolated_session)
+        provider == Provider::Antigravity
+            && (!matches!(self, Self::Auto | Self::FullAccess) || isolated_session)
     }
 
     pub(crate) fn unsupported_reason(self, provider: Provider) -> Option<&'static str> {
@@ -73,19 +76,13 @@ impl RoomPermissionMode {
     pub(crate) fn availability_notice(self, provider: Provider) -> Option<&'static str> {
         match (self, provider) {
             (Self::Auto, Provider::Antigravity) => Some(
-                "Standard Antigravity sessions use Default when the account or terminal sandbox does not support Auto.",
+                "Standard Antigravity writers use agy's native Auto mode, which reviews actions itself and can write outside the project.",
             ),
             (Self::Auto, Provider::Codex) => Some(
-                "Codex members with write access can use the network without approval in Auto.",
+                "Codex writers use Approve for me: requests to leave the sandbox are reviewed by Codex, not shown to you.",
             ),
             (Self::Auto, Provider::Claude) => Some(
-                "Claude Code uses Manual if Auto is unavailable for its account, model, or settings.",
-            ),
-            (Self::Plan, Provider::Claude) => Some(
-                "Claude Code Plan requires a CLI with restricted mode and an unmanaged personal sign-in.",
-            ),
-            (Self::Plan, Provider::Codex) => Some(
-                "Codex Plan requires read-only sandbox support and a configuration without managed requirements or enabled external MCP servers.",
+                "Claude Code writers use Accept edits and require an unmanaged personal sign-in. Shell commands, including tests, and web tools require Strix approval.",
             ),
             _ => None,
         }
@@ -95,7 +92,7 @@ impl RoomPermissionMode {
 impl rusqlite::types::FromSql for RoomPermissionMode {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
         let value = value.as_str()?;
-        Self::ALL
+        Self::STORED
             .into_iter()
             .find(|mode| mode.as_str() == value)
             .ok_or_else(|| {
@@ -1841,17 +1838,17 @@ impl Hub {
         }
         let (approval, mut receiver, _pause) = {
             let conn = self.conn();
-            let mode = self.active_permission_mode(member_id);
             let member = member_by_id(&conn, member_id)?;
-            let command_review = mode == Some(RoomPermissionMode::Auto)
-                && tool == "AntigravityCommand"
-                && provider_of(&member.app) == "antigravity";
-            if !command_review
-                && !matches!(
-                    mode,
-                    Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits)
-                )
-            {
+            let provider = provider_of(&member.app);
+            let eligible = match self.active_permission_mode(member_id) {
+                Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
+                Some(RoomPermissionMode::Auto) => {
+                    matches!(provider, "claude_code" | "codex")
+                        || (provider == "antigravity" && tool == "AntigravityCommand")
+                }
+                _ => false,
+            };
+            if !eligible {
                 return Ok((
                     PromptOutcome::Deny("The approval turn has ended.".into()),
                     None,
@@ -1860,7 +1857,7 @@ impl Hub {
             conn.execute(
                 "INSERT INTO permission_requests(id, room_id, member_id, provider, tool_name, input_json, command, dangerous, task_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![next_id(&conn, "permission_requests")?, member.room_id, member_id, provider_of(&member.app), tool,
+                params![next_id(&conn, "permission_requests")?, member.room_id, member_id, provider, tool,
                     json!({"provider_approval": true, "reason": reason}).to_string(), summary,
                     is_dangerous(tool, summary),self.exec_task(member_id)],
             )?;
@@ -1917,14 +1914,14 @@ impl Hub {
             .collect())
     }
 
-    fn record_manual_edit_denial(&self, member_id: i64) {
+    fn record_claude_denial(&self, member_id: i64) {
         if let Some(turn) = self
             .active_turns
             .lock()
             .expect("active_turns")
             .get_mut(&member_id)
         {
-            turn.manual_edit_denied = true;
+            turn.claude_denied = true;
         }
     }
 
@@ -1937,7 +1934,14 @@ impl Hub {
         denials: &[Denial],
         turn_started: i64,
     ) -> Result<Vec<i64>> {
-        let manual = self.active_permission_mode(member_id) == Some(RoomPermissionMode::Manual);
+        let mode = self.active_permission_mode(member_id);
+        if mode == Some(RoomPermissionMode::Auto) {
+            if !denials.is_empty() {
+                self.record_claude_denial(member_id);
+            }
+            return Ok(Vec::new());
+        }
+        let manual = mode == Some(RoomPermissionMode::Manual);
         let fresh: Vec<Denial> = {
             let conn = self.conn();
             let mut stmt = conn.prepare(
@@ -1950,7 +1954,7 @@ impl Hub {
                 let tool = d.tool_name.trim();
                 if manual && is_edit_tool(tool) {
                     // Claude may report a denial only in its final result.
-                    self.record_manual_edit_denial(member_id);
+                    self.record_claude_denial(member_id);
                     continue;
                 }
                 let command: String = command_of(tool, &d.input)
@@ -1985,12 +1989,16 @@ impl Hub {
         reason: Option<&str>,
     ) -> Result<String> {
         let m = self.member(key)?;
-        self.require_execution_mode(m.id)?;
         let command = command.trim();
         if m.app == "codex" {
             bail!(
                 "Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn."
             );
+        }
+        if m.app == "claude_code"
+            && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Auto)
+        {
+            bail!("In Auto mode, use the tool to request approval for the active action.");
         }
         if command.is_empty() {
             bail!("Specify the command or path that requires permission in the command parameter");
@@ -2082,11 +2090,6 @@ impl Hub {
     ) -> Result<PromptOutcome> {
         let m = self.member(key)?;
         let mode = self.active_permission_mode(m.id);
-        if mode == Some(RoomPermissionMode::Plan) {
-            return Ok(PromptOutcome::Deny(
-                "Plan mode allows exploration and a final proposal.".into(),
-            ));
-        }
         if provider_of(&m.app) != "claude_code" {
             bail!("Only Claude Code agents launched by Strix can use hub_permission");
         }
@@ -2103,8 +2106,11 @@ impl Hub {
                     return Ok(if in_strix_dir(folder.as_deref(), edit_path(input)) {
                         PromptOutcome::Allow
                     } else {
-                        if mode == Some(RoomPermissionMode::Manual) {
-                            self.record_manual_edit_denial(m.id);
+                        if matches!(
+                            mode,
+                            Some(RoomPermissionMode::Manual | RoomPermissionMode::Auto)
+                        ) {
+                            self.record_claude_denial(m.id);
                         }
                         PromptOutcome::Deny(reason)
                     });
@@ -2122,8 +2128,24 @@ impl Hub {
                 }
             }
         }
-        if mode == Some(RoomPermissionMode::Manual) && is_edit_tool(tool) {
-            let mut outcome = match claude_edit_summary(tool, input) {
+        if mode == Some(RoomPermissionMode::Auto)
+            && !is_edit_tool(tool)
+            && let WritePolicy::StrixOnly { reason } =
+                self.write_policy(&self.conn(), m.room_id, m.id)?
+        {
+            return Ok(PromptOutcome::Deny(reason));
+        }
+        if mode == Some(RoomPermissionMode::Auto)
+            || (mode == Some(RoomPermissionMode::Manual) && is_edit_tool(tool))
+        {
+            let summary = if is_edit_tool(tool) {
+                claude_edit_summary(tool, input)
+            } else if let Some(command) = input["command"].as_str() {
+                Ok(command.to_owned())
+            } else {
+                Ok(input.to_string())
+            };
+            let mut outcome = match summary {
                 Ok(summary) => {
                     let reason = input
                         .get("reason")
@@ -2142,7 +2164,7 @@ impl Hub {
                 outcome = PromptOutcome::Deny(reason);
             }
             if matches!(outcome, PromptOutcome::Deny(_)) {
-                self.record_manual_edit_denial(m.id);
+                self.record_claude_denial(m.id);
             }
             return Ok(outcome);
         }
@@ -4568,7 +4590,7 @@ mod tests {
         h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
             .unwrap();
         assert!(has_once(a) && has_once(b));
-        h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+        h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
             .unwrap();
         assert!(!has_once(a) && !has_once(b));
         h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
@@ -4856,6 +4878,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn claude_auto_shell_approval_is_live_and_expires_without_reopening() {
+        let (h, code, member, other) = setup();
+        h.set_writer(&code, Some(member)).unwrap();
+        h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+            .unwrap();
+        h.begin_task_turn(member, &h.turn_start(member).unwrap())
+            .unwrap();
+        h.begin_task_turn(other, &h.turn_start(other).unwrap())
+            .unwrap();
+        let input = json!({"command": "npm test"});
+        for id in [member, other] {
+            let outcome = h
+                .ask_permission_in_turn(&key_of(&h, id), "Bash", &input, std::time::Duration::ZERO)
+                .await
+                .unwrap();
+            assert!(matches!(outcome, PromptOutcome::Deny(_)));
+        }
+        let requests = h.permission_requests(&code).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].provider_approval);
+        assert_eq!(requests[0].status, "expired");
+        assert!(
+            h.decide_permission(requests[0].id, "once", None, None)
+                .is_err()
+        );
+        assert!(
+            h.add_turn_denials(member, &[bash("npm test")], 0)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(h.permission_requests(&code).unwrap().len(), 1);
+        assert!(h.active_turns.lock().unwrap()[&member].claude_denied);
+    }
+
+    #[tokio::test]
     async fn manual_edit_approval_expires_with_its_waiter() {
         let (h, code, member, other) = setup();
         let h = std::sync::Arc::new(h);
@@ -4952,7 +5009,7 @@ mod tests {
         let manual = h.turn_start(member).unwrap();
         h.begin_task_turn(member, &manual).unwrap();
 
-        h.set_room_permission_mode(&code, RoomPermissionMode::Plan)
+        h.set_room_permission_mode(&code, RoomPermissionMode::AcceptEdits)
             .unwrap();
         assert_eq!(
             h.active_permission_mode(member),
@@ -4973,31 +5030,12 @@ mod tests {
         h.decide_permission(id, "once", None, None).unwrap();
         assert_eq!(request.await.unwrap(), PromptOutcome::Allow);
 
-        let plan = h.turn_start(member).unwrap();
-        h.begin_task_turn(member, &plan).unwrap();
+        let accept_edits = h.turn_start(member).unwrap();
+        h.begin_task_turn(member, &accept_edits).unwrap();
         assert_eq!(
             h.active_permission_mode(member),
-            Some(RoomPermissionMode::Plan)
+            Some(RoomPermissionMode::AcceptEdits)
         );
-        let result = h
-            .ask_permission_in_turn(&key, "Edit", &input, std::time::Duration::ZERO)
-            .await
-            .unwrap();
-        assert!(matches!(result, PromptOutcome::Deny(message) if message.contains("Plan mode")));
-        assert!(h.post_agent(&key, "@Reviewer implement it", None).is_err());
-        let id = h
-            .post_turn_reply(member, &plan, "Proposed change for @Reviewer")
-            .unwrap()
-            .unwrap();
-        let wakes = h
-            .conn()
-            .query_row(
-                "SELECT count(*) FROM inbox WHERE message_id = ?1 AND wake = 1",
-                [id],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap();
-        assert_eq!(wakes, 0);
     }
 
     #[tokio::test]

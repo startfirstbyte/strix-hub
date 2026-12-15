@@ -15,5 +15,6 @@ Start with the [Shared Strix Agent Guide](agent-guidance.md) for repository navi
 | When working on | Read |
 | --- | --- |
 | A status report, handoff, or decision question | [Agent Responses](workflows/agent-responses.md#reusable-prompt) |
+| Git commits, pushes, or GitHub CLI commands in this repository | [Git and GitHub Profile](workflows/git-and-github-profile.md) |
 | A GitHub issue or pull request | [GitHub Issues and Pull Requests](workflows/github-issues-and-pull-requests.md) |
 | Creating, editing, or moving documentation | [Writing Documentation](workflows/writing-documentation.md) |

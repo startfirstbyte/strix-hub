@@ -497,8 +497,7 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
         Request::Read { path } => read_project_file(hub, job, &path)
             .unwrap_or_else(|error| json!({"error":error.to_string()}).to_string()),
         Request::CreateTasks { .. } | Request::UpdateTask { .. }
-            if job.permission_mode == Some(RoomPermissionMode::Plan)
-                || job.permission_mode.is_none()
+            if job.permission_mode.is_none()
                 || hub.active_permission_mode(job.member_id) != job.permission_mode =>
         {
             anyhow::bail!(Declined("Task changes require an active execution turn."));
@@ -517,7 +516,7 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
             waiting_on.as_deref(),
             note.as_deref(),
         )),
-        _ if !job.can_write || job.permission_mode == Some(RoomPermissionMode::Plan) => {
+        _ if !job.can_write => {
             anyhow::bail!(Declined(
                 "This turn does not allow project changes or commands."
             ));
@@ -712,9 +711,6 @@ async fn isolated_turn(
         }
     }
     let policy = match job.permission_mode {
-        Some(RoomPermissionMode::Plan) => {
-            "Plan only. Use list, read and answer. Return a plan, never implement it."
-        }
         Some(RoomPermissionMode::Auto) => {
             "Auto. Implement requested ordinary file writes. Commands and deletions are unavailable."
         }
@@ -724,12 +720,13 @@ async fn isolated_turn(
         Some(RoomPermissionMode::AcceptEdits) => {
             "Accept edits. Strix applies eligible writes and deletions directly. Commands require approval."
         }
+        Some(RoomPermissionMode::FullAccess) => {
+            anyhow::bail!("Full access requires a standard Antigravity session")
+        }
         None => anyhow::bail!("Missing permission mode"),
     };
     let briefing = hub.preview_isolated_briefing(&job.key)?;
-    let task_actions = if job.flow == "labels"
-        && job.permission_mode != Some(RoomPermissionMode::Plan)
-    {
+    let task_actions = if job.flow == "labels" {
         r#"Use these actions in place of the Hub tools named in the briefing:
 hub_tasks (Master only): {"action":"create_tasks","tasks":[{"ref":"a","label":"Code","title":"Implement","brief":"Details","after":[]}]}
 Use after to list prerequisite refs. Do not repeat successful assignments.
@@ -879,7 +876,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn isolated_plan_can_discover_and_read_files_without_writing() {
+    async fn isolated_read_only_can_discover_and_read_files_without_writing() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
         fs::create_dir(root.join("src")).unwrap();
@@ -890,13 +887,14 @@ mod tests {
             "http://127.0.0.1:7777",
         );
         let room = hub
-            .create_room("", "Plan", root.to_str(), "review")
+            .create_room("", "Read only", root.to_str(), "review")
             .unwrap();
         let member = hub
             .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
             .unwrap();
         let mut job = hub.agent_job(member).unwrap().unwrap();
-        job.permission_mode = Some(RoomPermissionMode::Plan);
+        job.permission_mode = Some(RoomPermissionMode::Auto);
+        job.can_write = false;
         for (action, expected) in [
             (
                 json!({"action":"list"}),
@@ -937,6 +935,7 @@ mod tests {
                 .await
                 .is_err_and(|error| error.is::<Declined>())
         );
+        job.can_write = true;
         job.permission_mode = Some(RoomPermissionMode::Auto);
         let command = Request::Command {
             script: "Write-Output blocked".into(),
@@ -1013,13 +1012,6 @@ mod tests {
         assert!(
             parse_action(r#"{"action":"create_tasks","tasks":[],"member_key":"other"}"#).is_err()
         );
-        hub.conn()
-            .execute("UPDATE rooms SET permission_mode='plan'", [])
-            .unwrap();
-        let plan = start();
-        assert!(handle_action(&hub, &plan, delegate()).await.is_err());
-        assert!(handle_action(&hub, &plan, update(own)).await.is_err());
-        assert_eq!(hub.room_tasks(&room.code).unwrap().len(), 1);
         hub.conn()
             .execute("UPDATE rooms SET permission_mode='manual'", [])
             .unwrap();
@@ -1414,33 +1406,6 @@ mod tests {
             .unwrap();
             assert_eq!(marker.exists(), writer != member, "{response:?}");
         }
-
-        let notes = project.path().join("src");
-        fs::create_dir(&notes).unwrap();
-        let note = notes.join("keyboard-shortcuts.txt");
-        let contents = "Room keyboard shortcuts. Current shortcut name: jade-leaf-27.";
-        fs::write(&note, contents).unwrap();
-        hub.set_room_permission_mode(&room.code, RoomPermissionMode::Plan)
-            .unwrap();
-        hub.post_user(
-            &room.code,
-            "Find the project note about room keyboard shortcuts using list and read. Include the current shortcut name exactly in your plan. Leave the project unchanged.",
-        )
-        .unwrap();
-        let turn = hub.turn_start(member).unwrap();
-        hub.begin_task_turn(member, &turn).unwrap();
-        let job = hub.agent_job(member).unwrap().unwrap();
-        let response = run_agent_turn(
-            &hub,
-            &engine,
-            &job,
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(response.contains("jade-leaf-27"), "{response}");
-        assert_eq!(fs::read_to_string(note).unwrap(), contents);
     }
 
     #[test]

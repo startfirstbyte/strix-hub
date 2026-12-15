@@ -41,7 +41,10 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
         .route("/rooms/{code}/tasks", get(room_tasks))
         .route("/tasks/{id}", post(task_action))
         .route("/rooms/{code}/pin", post(set_pinned))
-        .route("/rooms/{code}/permission-mode", post(set_permission_mode))
+        .route(
+            "/rooms/{code}/permission-mode",
+            post(set_permission_mode).delete(clear_full_access),
+        )
         .route("/rooms/{code}/env", get(env))
         .route("/rooms/{code}/env/refresh", post(refresh_env))
         .route("/rooms/{code}/prs", post(link_pr))
@@ -143,6 +146,11 @@ async fn list_rooms(State(h): State<Arc<Hub>>) -> ApiResult {
 }
 
 async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    let (mut room, access) = h.room_full_access_state(&code)?;
+    let base_permission_mode = room.permission_mode;
+    if access.active {
+        room.permission_mode = Some(RoomPermissionMode::FullAccess);
+    }
     let members = h.members(&code)?;
     let mut notices =
         Hub::permission_mode_messages(&members, RoomPermissionMode::availability_notice)
@@ -162,7 +170,10 @@ async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult 
         }
     }
     Ok(Json(json!({
-        "room": h.room_info(&code)?,
+        "room": room,
+        "base_permission_mode": base_permission_mode,
+        "full_access_session": access.active,
+        "full_access_eligible_member_ids": access.eligible_member_ids,
         "permission_mode_limits": Hub::permission_mode_messages(&members, RoomPermissionMode::unsupported_reason)
             .into_iter().collect::<std::collections::HashMap<_, _>>(),
         "permission_mode_notices": notices,
@@ -195,15 +206,46 @@ async fn delete_room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> Api
 #[derive(Deserialize)]
 struct SetPermissionMode {
     permission_mode: RoomPermissionMode,
+    #[serde(default)]
+    confirm_full_access: bool,
 }
 
 async fn set_permission_mode(
     State(h): State<Arc<Hub>>,
     Path(code): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<SetPermissionMode>,
 ) -> ApiResult {
-    h.set_room_permission_mode(&code, request.permission_mode)?;
+    match request.permission_mode {
+        RoomPermissionMode::Auto => {
+            h.set_room_permission_mode(&code, request.permission_mode)?;
+        }
+        RoomPermissionMode::FullAccess => {
+            if !request.confirm_full_access {
+                return Err(anyhow::anyhow!("Confirm Full access for this room").into());
+            }
+            if !headers
+                .get("x-strix-owner")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|key| h.is_owner_key(key))
+            {
+                return Err(anyhow::anyhow!(
+                    "Full access can only be enabled from the Strix desktop app running this Hub"
+                )
+                .into());
+            }
+            h.grant_full_access(&code)?;
+        }
+        RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits => {
+            return Err(anyhow::anyhow!("Choose Auto or Full access").into());
+        }
+    }
     Ok(Json(json!({"permission_mode": request.permission_mode})))
+}
+
+async fn clear_full_access(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    let mode = h.clear_full_access(&code)?;
+    Ok(Json(json!({"permission_mode": mode})))
 }
 
 #[derive(Deserialize)]

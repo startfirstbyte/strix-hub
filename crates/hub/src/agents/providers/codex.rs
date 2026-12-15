@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-const PLAN_FEATURE_FLAGS: [&str; 6] = [
+const RESTRICTED_FEATURE_FLAGS: [&str; 6] = [
     "--disable",
     "hooks",
     "--disable",
@@ -39,50 +39,36 @@ pub(super) fn review_command(
         serde_json::to_string(&url)?,
     )]).args(["app-server", "--listen", "stdio://"])
         .env("STRIX_MCP_TOKEN", token).current_dir(&job.folder);
+    if job.permission_mode == Some(RoomPermissionMode::Auto) {
+        cmd.args(RESTRICTED_FEATURE_FLAGS)
+            .args(["-c", "sandbox_workspace_write.network_access=false"])
+            // Search OpenAI's index without fetching arbitrary pages, which would leave
+            // the machine with no card. This also overrides a configured `live`.
+            .args(["-c", r#"web_search="cached""#]);
+    }
     Ok(cmd)
 }
 
-/// Read configuration without admitting a thread or starting any model work.
-pub(in crate::agents) async fn verify_plan_profile(
-    job: &AgentJob,
-    engine: &AgentEngine,
-) -> Result<()> {
-    let mut command = review_command(job, engine)?;
-    command.args(PLAN_FEATURE_FLAGS);
-    let mut child = command.stderr(std::process::Stdio::null()).spawn()?;
-    let mut rpc = Rpc::new(&mut child)?;
-    rpc.request(
-        "initialize",
-        json!({
-            "clientInfo": {"name":"strix","title":"Strix","version":env!("CARGO_PKG_VERSION")}
-        }),
-    )
-    .await?;
-    rpc.notify("initialized").await?;
-    let requirements = rpc.request("configRequirements/read", json!({})).await?;
-    let config = rpc
-        .request("config/read", json!({"cwd":job.folder}))
-        .await?;
-    validate_plan_profile(&requirements, &config)
-}
-
-fn validate_plan_profile(requirements: &Value, response: &Value) -> Result<()> {
+/// Writers keep their configured MCP servers, as "Approve for me" does. Read-only members
+/// get Strix only, because an MCP server runs outside the sandbox.
+fn validate_restricted_profile(requirements: &Value, response: &Value, writer: bool) -> Result<()> {
     ensure!(
         requirements.get("requirements").is_some_and(Value::is_null),
-        "Codex Plan is unavailable with managed requirements"
+        "Codex has managed requirements"
     );
     let servers = response["config"]["mcp_servers"]
         .as_object()
-        .context("Could not verify the Codex Plan MCP servers")?;
+        .context("Could not verify the Codex MCP servers")?;
     ensure!(
         servers.get("strix").is_some_and(Value::is_object),
-        "Could not verify the Strix MCP server in the Codex Plan configuration"
+        "Could not verify the Strix MCP server in the Codex configuration"
     );
     ensure!(
-        servers
-            .iter()
-            .all(|(name, server)| name == "strix" || server["enabled"] == false),
-        "Codex Plan requires external MCP servers to be disabled"
+        writer
+            || servers
+                .iter()
+                .all(|(name, server)| name == "strix" || server["enabled"] == false),
+        "External Codex MCP servers must be disabled"
     );
     Ok(())
 }
@@ -93,14 +79,29 @@ struct ReviewThread {
     writable: bool,
 }
 
+/// Auto writers use Codex's "Approve for me"; every other turn asks the user.
+fn reviewer(job: &AgentJob) -> &'static str {
+    if job.permission_mode == Some(RoomPermissionMode::Auto) && job.can_write {
+        "auto_review"
+    } else {
+        "user"
+    }
+}
+
 fn review_thread_params(job: &AgentJob) -> (&'static str, Value, &'static str, bool) {
     let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
-    let approval = if manual { "untrusted" } else { "on-request" };
+    let approval = if manual {
+        "untrusted"
+    } else if job.permission_mode == Some(RoomPermissionMode::Auto) && !job.can_write {
+        "never"
+    } else {
+        "on-request"
+    };
     let writable = job.can_write && !manual;
     let mut params = json!({
         "cwd": job.folder,
         "approvalPolicy": approval,
-        "approvalsReviewer": "user",
+        "approvalsReviewer": reviewer(job),
         "sandbox": if writable { "workspace-write" } else { "read-only" },
     });
     if let Some(model) = &job.model {
@@ -123,9 +124,21 @@ async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThrea
     )
     .await?;
     rpc.notify("initialized").await?;
+    let auto = job.permission_mode == Some(RoomPermissionMode::Auto);
+    if auto {
+        let requirements = rpc.request("configRequirements/read", json!({})).await?;
+        let config = rpc
+            .request(
+                "config/read",
+                json!({"cwd":job.folder,"includeLayers":true}),
+            )
+            .await?;
+        validate_restricted_profile(&requirements, &config, job.can_write)
+            .context("Could not verify the Codex Auto profile")?;
+    }
     let (method, params, approval, writable) = review_thread_params(job);
     let started = rpc.request(method, params).await?;
-    validate_review_policy(&started, approval, writable)?;
+    validate_review_policy(&started, approval, writable, auto, reviewer(job))?;
     let id = started["thread"]["id"]
         .as_str()
         .context("Codex did not return a thread ID")?
@@ -137,7 +150,13 @@ async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThrea
     })
 }
 
-fn validate_review_policy(started: &Value, approval: &str, writable: bool) -> Result<()> {
+fn validate_review_policy(
+    started: &Value,
+    approval: &str,
+    writable: bool,
+    auto: bool,
+    reviewer: &str,
+) -> Result<()> {
     let sandbox_type = if writable {
         "workspaceWrite"
     } else {
@@ -146,10 +165,17 @@ fn validate_review_policy(started: &Value, approval: &str, writable: bool) -> Re
     if started["approvalPolicy"] != approval
         || started["approvalsReviewer"]
             .as_str()
-            .is_some_and(|reviewer| reviewer != "user")
+            .is_some_and(|actual| actual != reviewer)
         || started["sandbox"]["type"] != sandbox_type
     {
         bail!("Codex cannot enforce this room's approval policy. Choose another permission mode.");
+    }
+    if auto {
+        ensure!(
+            started["approvalsReviewer"] == reviewer
+                && started["sandbox"]["networkAccess"] == false,
+            "Codex Auto requires its configured reviewer and a sandbox with networking disabled"
+        );
     }
     Ok(())
 }
@@ -176,7 +202,7 @@ pub(super) async fn review_turn(
         "threadId":thread,
         "input":[{"type":"text","text":crate::agents::prompt(job),"textElements":[]}],
         "approvalPolicy":approval,
-        "approvalsReviewer":"user",
+        "approvalsReviewer":reviewer(job),
         "sandboxPolicy": if writable {
             json!({"type":"workspaceWrite","writableRoots":[job.folder],"networkAccess":false})
         } else {
@@ -531,6 +557,11 @@ pub(crate) async fn auth(program: &Path) -> Option<AuthStatus> {
 }
 
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
+    let full_access = job.permission_mode == Some(RoomPermissionMode::FullAccess);
+    ensure!(
+        !full_access || job.can_write,
+        "Full access requires a writer"
+    );
     let prog = eng
         .codex
         .clone()
@@ -545,16 +576,13 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         .context("Missing Strix MCP token")?;
     let mut cmd = command(&prog);
     cmd.arg("exec");
-    let plan = job.permission_mode == Some(RoomPermissionMode::Plan);
-    if plan {
-        cmd.arg("--ignore-rules").args(PLAN_FEATURE_FLAGS);
-    }
     if job.permission_mode.is_some() {
         // Pass the sandbox before resume so it replaces the saved session policy.
-        let workspace_write = job.can_write && !plan;
         cmd.args([
             "--sandbox",
-            if workspace_write {
+            if full_access {
+                "danger-full-access"
+            } else if job.can_write {
                 "workspace-write"
             } else {
                 "read-only"
@@ -564,21 +592,12 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     if let Some(session) = &job.session {
         cmd.args(["resume", session]);
     }
-    cmd.args(["--json", "--skip-git-repo-check"]);
-    if job.permission_mode == Some(RoomPermissionMode::Auto) && job.can_write {
-        // Auto: out-of-sandbox requests (git writes to .git, gh credentials) go to Codex's
-        // automatic reviewer instead of being rejected outright with `never`.
-        cmd.args([
-            "-c",
-            "approval_policy=\"on-request\"",
-            "-c",
-            "approvals_reviewer=\"auto_review\"",
-            "-c",
-            "sandbox_workspace_write.network_access=true",
-        ]);
-    } else {
-        cmd.args(["-c", "approval_policy=\"never\""]);
-    }
+    cmd.args([
+        "--json",
+        "--skip-git-repo-check",
+        "-c",
+        "approval_policy=\"never\"",
+    ]);
     if job.permission_mode.is_none() {
         cmd.args([
             "-c",
@@ -591,8 +610,7 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     }
     cmd
         // Override the whole Strix entry so a stale user entry cannot change its transport.
-        // Tool Strix must self-check: with `approval_policy="never"` (every turn except writable Auto,
-        // which uses `on-request` with the auto reviewer), the requested tool will be rejected.
+        // Strix MCP checks permissions before performing its own actions.
         .arg("-c")
         .arg(format!(
             "mcp_servers.strix={{url={},bearer_token_env_var=\"STRIX_MCP_TOKEN\",required=true,default_tools_approval_mode=\"approve\"}}",
@@ -910,33 +928,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plan_requires_unmanaged_configuration_and_only_strix_mcp() {
+    fn auto_requires_unmanaged_configuration_and_read_only_uses_only_strix_mcp() {
         let local = json!({"requirements":null});
         let config = json!({"config":{"mcp_servers":{
             "strix":{"enabled":true},
             "disabled":{"enabled":false}
         }}});
-        assert!(validate_plan_profile(&local, &config).is_ok());
+        assert!(validate_restricted_profile(&local, &config, false).is_ok());
         assert!(
-            validate_plan_profile(
+            validate_restricted_profile(
                 &json!({"requirements":{"featureRequirements":{"hooks":true}}}),
-                &config
+                &config,
+                true
             )
             .is_err()
         );
-        assert!(validate_plan_profile(&json!({}), &config).is_err());
-        assert!(validate_plan_profile(&local, &json!({"config": {}})).is_err());
-        assert!(validate_plan_profile(&local, &json!({"config": {"mcp_servers": {}}})).is_err());
+        assert!(validate_restricted_profile(&json!({}), &config, true).is_err());
+        assert!(validate_restricted_profile(&local, &json!({"config": {}}), true).is_err());
         assert!(
-            validate_plan_profile(
-                &local,
-                &json!({"config":{"mcp_servers":{
-                    "strix":{"enabled":true},
-                    "workspace-tools":{"command":"helper"}
-                }}})
-            )
-            .is_err()
+            validate_restricted_profile(&local, &json!({"config": {"mcp_servers": {}}}), true)
+                .is_err()
         );
+        let external = json!({"config":{"mcp_servers":{
+            "strix":{"enabled":true},
+            "workspace-tools":{"command":"helper"}
+        }}});
+        assert!(validate_restricted_profile(&local, &external, true).is_ok());
+        assert!(validate_restricted_profile(&local, &external, false).is_err());
     }
 
     #[test]
@@ -946,12 +964,26 @@ mod tests {
             "approvalsReviewer":"user",
             "sandbox":{"type":"readOnly"},
         });
-        assert!(validate_review_policy(&manual, "untrusted", false).is_ok());
-        assert!(validate_review_policy(&manual, "on-request", false).is_err());
-        assert!(validate_review_policy(&manual, "untrusted", true).is_err());
+        assert!(validate_review_policy(&manual, "untrusted", false, false, "user").is_ok());
+        assert!(validate_review_policy(&manual, "on-request", false, false, "user").is_err());
+        assert!(validate_review_policy(&manual, "untrusted", true, false, "user").is_err());
         let mut delegated = manual;
         delegated["approvalsReviewer"] = json!("auto_review");
-        assert!(validate_review_policy(&delegated, "untrusted", false).is_err());
+        assert!(validate_review_policy(&delegated, "untrusted", false, false, "user").is_err());
+
+        let mut auto = json!({
+            "approvalPolicy":"on-request",
+            "approvalsReviewer":"auto_review",
+            "sandbox":{"type":"workspaceWrite","networkAccess":false},
+        });
+        assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_ok());
+        auto["sandbox"]["networkAccess"] = json!(true);
+        assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_err());
+        auto["sandbox"]["networkAccess"] = json!(false);
+        auto["approvalsReviewer"] = json!("user");
+        assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_err());
+        auto["approvalsReviewer"] = Value::Null;
+        assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_err());
     }
     use crate::{
         agents::Provider,
@@ -1033,15 +1065,22 @@ mod tests {
     fn review_grants_are_recomputed_on_start_and_resume() {
         let dir = tempfile::tempdir().unwrap();
         let (_hub, mut job, _) = fixture(dir.path());
-        for mode in [RoomPermissionMode::Manual, RoomPermissionMode::AcceptEdits] {
+        for mode in [
+            RoomPermissionMode::Manual,
+            RoomPermissionMode::AcceptEdits,
+            RoomPermissionMode::Auto,
+        ] {
             job.permission_mode = Some(mode);
             for session in [None, Some("thread-123".to_string())] {
                 job.session = session;
                 for grant in [false, true, false] {
                     job.can_write = grant;
-                    let (method, params, _, writable) = review_thread_params(&job);
+                    let (method, params, approval, writable) = review_thread_params(&job);
                     assert_eq!(method == "thread/resume", job.session.is_some());
                     assert_eq!(writable, grant && mode != RoomPermissionMode::Manual);
+                    if mode == RoomPermissionMode::Auto && !grant {
+                        assert_eq!(approval, "never");
+                    }
                     assert_eq!(
                         params["sandbox"],
                         if writable {
@@ -1098,92 +1137,49 @@ mod tests {
         assert!(
             crate::agents::normalize_provider_opts(Provider::Codex, None, Some("max")).is_err()
         );
-        job.permission_mode = Some(crate::permissions::RoomPermissionMode::Plan);
-        job.can_write = true;
-        let cmd = build_command(&job, &eng).unwrap();
-        let args: Vec<_> = cmd.as_std().get_args().collect();
-        assert_eq!(
-            &args[..12],
-            [
-                "exec",
-                "--ignore-rules",
-                "--disable",
-                "hooks",
-                "--disable",
-                "plugins",
-                "--disable",
-                "apps",
-                "--sandbox",
-                "read-only",
-                "resume",
-                "thread-123",
-            ]
-        );
+        job.permission_mode = Some(RoomPermissionMode::FullAccess);
+        for session in [None, Some("thread-123".to_owned())] {
+            job.session = session;
+            let cmd = build_command(&job, &eng).unwrap();
+            let args: Vec<_> = cmd.as_std().get_args().collect();
+            assert!(
+                args.windows(2)
+                    .any(|w| w == ["--sandbox", "danger-full-access"])
+            );
+            assert_eq!(
+                args.contains(&std::ffi::OsStr::new("resume")),
+                job.session.is_some()
+            );
+        }
+        job.can_write = false;
+        assert!(build_command(&job, &eng).is_err());
     }
 
     #[test]
-    fn writable_auto_turns_route_escalations_to_auto_review() {
+    fn exec_turns_do_not_escalate_on_start_or_resume() {
         let dir = tempfile::tempdir().unwrap();
         let (_hub, mut job, eng) = fixture(dir.path());
-        let args_for = |job: &AgentJob| -> Vec<String> {
-            build_command(job, &eng)
-                .unwrap()
-                .as_std()
-                .get_args()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect()
-        };
-        job.permission_mode = Some(RoomPermissionMode::Auto);
-        job.can_write = true;
-        let args = args_for(&job);
-        assert!(args.contains(&"approval_policy=\"on-request\"".into()));
-        assert!(args.contains(&"approvals_reviewer=\"auto_review\"".into()));
-        assert!(!args.contains(&"approval_policy=\"never\"".into()));
-        for (mode, can_write) in [
-            (Some(RoomPermissionMode::Auto), false),
-            (Some(RoomPermissionMode::Plan), true),
-            (Some(RoomPermissionMode::Manual), true),
-            (None, true),
-        ] {
+        for (mode, can_write) in [(Some(RoomPermissionMode::Auto), false), (None, true)] {
             job.permission_mode = mode;
             job.can_write = can_write;
-            let args = args_for(&job);
-            assert!(args.contains(&"approval_policy=\"never\"".into()));
-            assert!(!args.iter().any(|a| a.starts_with("approvals_reviewer=")));
-        }
-    }
-
-    #[test]
-    fn only_writable_auto_turns_enable_network_on_start_and_resume() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_hub, mut job, eng) = fixture(dir.path());
-        for mode in [
-            Some(RoomPermissionMode::Auto),
-            Some(RoomPermissionMode::Plan),
-            None,
-        ] {
-            job.permission_mode = mode;
-            for writable in [false, true] {
-                job.can_write = writable;
-                for session in [None, Some("thread-123".to_owned())] {
-                    job.session = session;
-                    let cmd = build_command(&job, &eng).unwrap();
-                    let args: Vec<_> = cmd.as_std().get_args().collect();
-                    let network = writable && mode == Some(RoomPermissionMode::Auto);
-                    assert_eq!(
-                        args.windows(2).any(|pair| {
-                            pair == ["-c", "sandbox_workspace_write.network_access=true"]
-                        }),
-                        network
+            for session in [None, Some("thread-123".to_owned())] {
+                job.session = session;
+                let cmd = build_command(&job, &eng).unwrap();
+                let args: Vec<_> = cmd.as_std().get_args().collect();
+                assert!(
+                    args.windows(2)
+                        .any(|pair| pair == ["-c", "approval_policy=\"never\""])
+                );
+                assert!(
+                    !args
+                        .iter()
+                        .any(|arg| arg.to_string_lossy().contains("network_access=true"))
+                );
+                if mode.is_some() {
+                    assert!(
+                        args.windows(2)
+                            .any(|pair| pair == ["--sandbox", "read-only"])
                     );
-                    if mode.is_some() {
-                        let sandbox = if network {
-                            "workspace-write"
-                        } else {
-                            "read-only"
-                        };
-                        assert!(args.windows(2).any(|pair| pair == ["--sandbox", sandbox]));
-                    }
                 }
             }
         }

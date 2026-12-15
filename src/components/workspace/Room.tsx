@@ -96,6 +96,14 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
   const selectedMode = info?.permission_mode ?? null;
   const modeLimits = room.data?.permission_mode_limits;
   const selectedModeError = selectedMode ? modeLimits?.[selectedMode]?.join(" ") || null : null;
+  const fullAccessEligibleIds = useMemo(
+    () => new Set(room.data?.full_access_eligible_member_ids ?? []),
+    [room.data?.full_access_eligible_member_ids],
+  );
+  const fullAccessWriters = useMemo(
+    () => activeAgents.filter((member) => fullAccessEligibleIds.has(member.id)),
+    [activeAgents, fullAccessEligibleIds],
+  );
 
   function handleChatEvent(event: ChatEvent) {
     if (event.kind !== "uploadDiscarded") void room.reload();
@@ -139,10 +147,18 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
         <Chat key={code} code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
           compact={canvasMounted} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
           permissionMode={info ? {
-            value: selectedMode, limits: modeLimits, saving: permissionMode.saving,
+            value: selectedMode,
+            baseMode: room.data?.base_permission_mode,
+            fullAccessSession: room.data?.full_access_session,
+            fullAccessWriters,
+            limits: modeLimits,
+            saving: permissionMode.saving,
             notices: room.data?.permission_mode_notices,
             working: activeAgents.some((member) => member.status === "working"),
-            error: permissionMode.error ?? selectedModeError, onSelect: permissionMode.change,
+            error: permissionMode.error ?? selectedModeError,
+            onSelect: permissionMode.change,
+            onGrantFullAccess: permissionMode.grantFullAccess,
+            onRevokeFullAccess: permissionMode.revokeFullAccess,
             isSaving: permissionMode.isSaving,
           } : undefined}
           loadErrors={[

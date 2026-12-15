@@ -393,15 +393,45 @@ mod tests {
     }
 
     /// Hold out your hand: the machine is busy opening the process may slow down.
-    async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    async fn wait_for(what: &str, mut f: impl FnMut() -> bool, detail: impl FnOnce() -> String) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
         while !f() {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "Timed out waiting for {what}"
+                "Timed out waiting for {what} ({})",
+                detail()
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    fn debug_state(hub: &Hub, dir: &Path, codes: &[String]) -> String {
+        let rooms: Vec<String> = codes
+            .iter()
+            .map(|c| {
+                let members: Vec<String> = hub
+                    .members(c)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|m| format!("{}:{}:{:?}", m.id, m.status, m.wake_error))
+                    .collect();
+                let events: Vec<String> = hub
+                    .messages(c, 0)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|m| m.kind == "event")
+                    .map(|m| m.body)
+                    .collect();
+                format!("{c}[members={members:?}, events={events:?}]")
+            })
+            .collect();
+        let active_runs: Vec<i64> = hub.agent_runs.lock().unwrap().keys().copied().collect();
+        let work = hub.agents_with_work().unwrap_or_default();
+        format!(
+            "runs={}, active_runs={active_runs:?}, agents_with_work={work:?}, memory_pause={:?}, rooms={rooms:?}",
+            runs(dir).len(),
+            hub.memory_pause()
+        )
     }
 
     // Runtime one stream (defined by `tokio::test` ): the agent round completes the round and the first
@@ -421,6 +451,11 @@ mod tests {
                 let room = hub
                     .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
                     .unwrap();
+                hub.set_room_permission_mode(
+                    &room.code,
+                    crate::permissions::RoomPermissionMode::AcceptEdits,
+                )
+                .unwrap();
                 hub.launch_agent(&room.code, Provider::Claude, "Coder", None, None)
                     .unwrap();
                 hub.post_user(&room.code, "@Coder start").unwrap();
@@ -445,9 +480,11 @@ mod tests {
             },
             ct.clone(),
         ));
-        wait_for("all slots to fill", || {
-            runs(dir.path()).len() == MAX_PARALLEL
-        })
+        wait_for(
+            "all slots to fill",
+            || runs(dir.path()).len() == MAX_PARALLEL,
+            || debug_state(&hub, dir.path(), &codes),
+        )
         .await;
         assert_eq!(
             hub.agent_runs.lock().unwrap().len(),
@@ -472,18 +509,26 @@ mod tests {
             })
         };
         // Indicates when a missed turn has left the agent's running list.
-        wait_for("waiting turns to return to the queue", || {
-            held() == total - MAX_PARALLEL && idle()
-        })
+        wait_for(
+            "waiting turns to return to the queue",
+            || held() == total - MAX_PARALLEL && idle(),
+            || debug_state(&hub, dir.path(), &codes),
+        )
         .await;
         assert!(hub.agent_runs.lock().unwrap().is_empty());
         assert_eq!(runs(dir.path()).len(), MAX_PARALLEL);
         assert_eq!(hub.agents_with_work().unwrap().len(), total - MAX_PARALLEL);
 
         free.store(50, Ordering::SeqCst);
-        wait_for("paused turns to run", || {
-            runs(dir.path()).len() == total && idle() && hub.agent_runs.lock().unwrap().is_empty()
-        })
+        wait_for(
+            "paused turns to run",
+            || {
+                runs(dir.path()).len() == total
+                    && idle()
+                    && hub.agent_runs.lock().unwrap().is_empty()
+            },
+            || debug_state(&hub, dir.path(), &codes),
+        )
         .await;
         // A few more beats: no one runs again.
         tokio::time::sleep(TICK * 2 + Duration::from_millis(500)).await;
@@ -511,6 +556,11 @@ mod tests {
         let room = hub
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "auto")
             .unwrap();
+        hub.set_room_permission_mode(
+            &room.code,
+            crate::permissions::RoomPermissionMode::AcceptEdits,
+        )
+        .unwrap();
         let member = hub
             .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
             .unwrap();
@@ -532,7 +582,12 @@ mod tests {
             },
             ct.clone(),
         ));
-        wait_for("the turn to start", || runs(dir.path()).len() == 1).await;
+        wait_for(
+            "the turn to start",
+            || runs(dir.path()).len() == 1,
+            || debug_state(&hub, dir.path(), std::slice::from_ref(&room.code)),
+        )
+        .await;
         let exited = hub.turn_exits.lock().unwrap()[&member].clone();
         assert!(!exited.is_cancelled(), "the turn is running");
 

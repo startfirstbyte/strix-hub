@@ -20,6 +20,8 @@ Start with the [domain map](../domain/index.md) for behavior and the [repository
 
 Use the [agent response prompt](workflows/agent-responses.md#reusable-prompt). Lead with the verified outcome and surface the dependencies, configuration, and next decisions that affect it.
 
+Follow [Switch to the `startfirstbyte` Git and GitHub Profile](workflows/git-and-github-profile.md) before running Git pushes or GitHub CLI (`gh`) commands in this repository.
+
 Follow the [GitHub issue and PR playbook](workflows/github-issues-and-pull-requests.md) when drafting or creating issues and pull requests. Write their bodies in English.
 
 ## Clean Code
