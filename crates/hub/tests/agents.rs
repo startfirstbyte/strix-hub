@@ -309,7 +309,7 @@ async fn antigravity_agents_run_through_agy() {
     let seen = std::fs::read_to_string(&log).unwrap();
     for want in [
         "--output-format\nstream-json",
-        "--mode\naccept-edits",
+        "--mode\nauto",
         "--model\ngemini-3.5-pro",
         "--effort\nmax",
         "You are Designer in Strix room",

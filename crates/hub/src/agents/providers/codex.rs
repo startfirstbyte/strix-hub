@@ -6,7 +6,6 @@ use crate::permissions::RoomPermissionMode;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
-    io::ErrorKind,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -50,7 +49,9 @@ pub(super) fn review_command(
     Ok(cmd)
 }
 
-fn validate_restricted_profile(requirements: &Value, response: &Value) -> Result<()> {
+/// Writers keep their configured MCP servers, as "Approve for me" does. Read-only members
+/// get Strix only, because an MCP server runs outside the sandbox.
+fn validate_restricted_profile(requirements: &Value, response: &Value, writer: bool) -> Result<()> {
     ensure!(
         requirements.get("requirements").is_some_and(Value::is_null),
         "Codex has managed requirements"
@@ -63,69 +64,12 @@ fn validate_restricted_profile(requirements: &Value, response: &Value) -> Result
         "Could not verify the Strix MCP server in the Codex configuration"
     );
     ensure!(
-        servers
-            .iter()
-            .all(|(name, server)| name == "strix" || server["enabled"] == false),
+        writer
+            || servers
+                .iter()
+                .all(|(name, server)| name == "strix" || server["enabled"] == false),
         "External Codex MCP servers must be disabled"
     );
-    Ok(())
-}
-
-async fn verify_auto_rule_files(response: &Value) -> Result<()> {
-    let layers = response["layers"]
-        .as_array()
-        .filter(|layers| !layers.is_empty())
-        .context("Codex Auto could not verify the App Server configuration layers")?;
-    for layer in layers {
-        if layer["disabledReason"].as_str().is_some() {
-            continue;
-        }
-        let source = &layer["name"];
-        let folder = match source["type"].as_str() {
-            Some("user" | "system" | "packagedDefaults" | "legacyManagedConfigTomlFromFile") => {
-                source["file"]
-                    .as_str()
-                    .and_then(|file| Path::new(file).parent())
-            }
-            Some("project") => source["dotCodexFolder"].as_str().map(Path::new),
-            Some(
-                "sessionFlags" | "mdm" | "legacyManagedConfigTomlFromMdm" | "enterpriseManaged",
-            ) => continue,
-            _ => bail!("Codex Auto encountered an unrecognized App Server configuration layer"),
-        };
-        let folder = folder
-            .filter(|folder| folder.is_absolute())
-            .context("Codex Auto could not verify a configuration layer path")?;
-        let rules = folder.join("rules");
-        let mut entries = match tokio::fs::read_dir(&rules).await {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("Could not check Codex rules in {}", rules.display())
-                });
-            }
-        };
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .with_context(|| format!("Could not check Codex rules in {}", rules.display()))?
-        {
-            let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "rules")
-                && entry
-                    .file_type()
-                    .await
-                    .with_context(|| format!("Could not check Codex rule file {}", path.display()))?
-                    .is_file()
-            {
-                bail!(
-                    "Codex Auto cannot verify Strix approval with a saved rule file at {}. Use a Codex configuration without active rule files.",
-                    path.display()
-                );
-            }
-        }
-    }
     Ok(())
 }
 
@@ -133,6 +77,15 @@ struct ReviewThread {
     id: String,
     approval: &'static str,
     writable: bool,
+}
+
+/// Auto writers use Codex's "Approve for me"; every other turn asks the user.
+fn reviewer(job: &AgentJob) -> &'static str {
+    if job.permission_mode == Some(RoomPermissionMode::Auto) && job.can_write {
+        "auto_review"
+    } else {
+        "user"
+    }
 }
 
 fn review_thread_params(job: &AgentJob) -> (&'static str, Value, &'static str, bool) {
@@ -148,7 +101,7 @@ fn review_thread_params(job: &AgentJob) -> (&'static str, Value, &'static str, b
     let mut params = json!({
         "cwd": job.folder,
         "approvalPolicy": approval,
-        "approvalsReviewer": "user",
+        "approvalsReviewer": reviewer(job),
         "sandbox": if writable { "workspace-write" } else { "read-only" },
     });
     if let Some(model) = &job.model {
@@ -180,13 +133,12 @@ async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThrea
                 json!({"cwd":job.folder,"includeLayers":true}),
             )
             .await?;
-        validate_restricted_profile(&requirements, &config)
+        validate_restricted_profile(&requirements, &config, job.can_write)
             .context("Could not verify the Codex Auto profile")?;
-        verify_auto_rule_files(&config).await?;
     }
     let (method, params, approval, writable) = review_thread_params(job);
     let started = rpc.request(method, params).await?;
-    validate_review_policy(&started, approval, writable, auto)?;
+    validate_review_policy(&started, approval, writable, auto, reviewer(job))?;
     let id = started["thread"]["id"]
         .as_str()
         .context("Codex did not return a thread ID")?
@@ -203,6 +155,7 @@ fn validate_review_policy(
     approval: &str,
     writable: bool,
     auto: bool,
+    reviewer: &str,
 ) -> Result<()> {
     let sandbox_type = if writable {
         "workspaceWrite"
@@ -212,15 +165,16 @@ fn validate_review_policy(
     if started["approvalPolicy"] != approval
         || started["approvalsReviewer"]
             .as_str()
-            .is_some_and(|reviewer| reviewer != "user")
+            .is_some_and(|actual| actual != reviewer)
         || started["sandbox"]["type"] != sandbox_type
     {
         bail!("Codex cannot enforce this room's approval policy. Choose another permission mode.");
     }
     if auto {
         ensure!(
-            started["approvalsReviewer"] == "user" && started["sandbox"]["networkAccess"] == false,
-            "Codex Auto requires user approvals and a sandbox with networking disabled"
+            started["approvalsReviewer"] == reviewer
+                && started["sandbox"]["networkAccess"] == false,
+            "Codex Auto requires its configured reviewer and a sandbox with networking disabled"
         );
     }
     Ok(())
@@ -248,7 +202,7 @@ pub(super) async fn review_turn(
         "threadId":thread,
         "input":[{"type":"text","text":crate::agents::prompt(job),"textElements":[]}],
         "approvalPolicy":approval,
-        "approvalsReviewer":"user",
+        "approvalsReviewer":reviewer(job),
         "sandboxPolicy": if writable {
             json!({"type":"workspaceWrite","writableRoots":[job.folder],"networkAccess":false})
         } else {
@@ -974,69 +928,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plan_requires_unmanaged_configuration_and_only_strix_mcp() {
+    fn auto_requires_unmanaged_configuration_and_read_only_uses_only_strix_mcp() {
         let local = json!({"requirements":null});
         let config = json!({"config":{"mcp_servers":{
             "strix":{"enabled":true},
             "disabled":{"enabled":false}
         }}});
-        assert!(validate_restricted_profile(&local, &config).is_ok());
+        assert!(validate_restricted_profile(&local, &config, false).is_ok());
         assert!(
             validate_restricted_profile(
                 &json!({"requirements":{"featureRequirements":{"hooks":true}}}),
-                &config
+                &config,
+                true
             )
             .is_err()
         );
-        assert!(validate_restricted_profile(&json!({}), &config).is_err());
-        assert!(validate_restricted_profile(&local, &json!({"config": {}})).is_err());
+        assert!(validate_restricted_profile(&json!({}), &config, true).is_err());
+        assert!(validate_restricted_profile(&local, &json!({"config": {}}), true).is_err());
         assert!(
-            validate_restricted_profile(&local, &json!({"config": {"mcp_servers": {}}})).is_err()
+            validate_restricted_profile(&local, &json!({"config": {"mcp_servers": {}}}), true)
+                .is_err()
         );
-        assert!(
-            validate_restricted_profile(
-                &local,
-                &json!({"config":{"mcp_servers":{
-                    "strix":{"enabled":true},
-                    "workspace-tools":{"command":"helper"}
-                }}})
-            )
-            .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn auto_checks_rules_in_enabled_config_layers() {
-        let dir = tempfile::tempdir().unwrap();
-        let user = dir.path().join("user");
-        let project = dir.path().join(".codex");
-        let mut config = json!({"layers":[
-            {"name":{"type":"user","file":user.join("config.toml")}},
-            {"name":{"type":"project","dotCodexFolder":project},"disabledReason":"untrusted"},
-            {"name":{"type":"sessionFlags"}}
-        ]});
-        std::fs::create_dir_all(project.join("rules")).unwrap();
-        std::fs::write(project.join("rules/allow.rules"), "").unwrap();
-        std::fs::create_dir_all(user.join("rules")).unwrap();
-        std::fs::write(user.join("rules/README.md"), "").unwrap();
-        assert!(verify_auto_rule_files(&config).await.is_ok());
-
-        config["layers"][1]["disabledReason"] = Value::Null;
-        let blocked = verify_auto_rule_files(&config)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(blocked.contains("allow.rules"));
-
-        config["layers"][1]["disabledReason"] = json!("untrusted");
-        std::fs::write(user.join("rules/default.rules"), "").unwrap();
-        let blocked = verify_auto_rule_files(&config)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(blocked.contains("default.rules"));
-
-        assert!(verify_auto_rule_files(&json!({})).await.is_err());
+        let external = json!({"config":{"mcp_servers":{
+            "strix":{"enabled":true},
+            "workspace-tools":{"command":"helper"}
+        }}});
+        assert!(validate_restricted_profile(&local, &external, true).is_ok());
+        assert!(validate_restricted_profile(&local, &external, false).is_err());
     }
 
     #[test]
@@ -1046,24 +964,26 @@ mod tests {
             "approvalsReviewer":"user",
             "sandbox":{"type":"readOnly"},
         });
-        assert!(validate_review_policy(&manual, "untrusted", false, false).is_ok());
-        assert!(validate_review_policy(&manual, "on-request", false, false).is_err());
-        assert!(validate_review_policy(&manual, "untrusted", true, false).is_err());
+        assert!(validate_review_policy(&manual, "untrusted", false, false, "user").is_ok());
+        assert!(validate_review_policy(&manual, "on-request", false, false, "user").is_err());
+        assert!(validate_review_policy(&manual, "untrusted", true, false, "user").is_err());
         let mut delegated = manual;
         delegated["approvalsReviewer"] = json!("auto_review");
-        assert!(validate_review_policy(&delegated, "untrusted", false, false).is_err());
+        assert!(validate_review_policy(&delegated, "untrusted", false, false, "user").is_err());
 
         let mut auto = json!({
             "approvalPolicy":"on-request",
-            "approvalsReviewer":"user",
+            "approvalsReviewer":"auto_review",
             "sandbox":{"type":"workspaceWrite","networkAccess":false},
         });
-        assert!(validate_review_policy(&auto, "on-request", true, true).is_ok());
+        assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_ok());
         auto["sandbox"]["networkAccess"] = json!(true);
-        assert!(validate_review_policy(&auto, "on-request", true, true).is_err());
+        assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_err());
         auto["sandbox"]["networkAccess"] = json!(false);
+        auto["approvalsReviewer"] = json!("user");
+        assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_err());
         auto["approvalsReviewer"] = Value::Null;
-        assert!(validate_review_policy(&auto, "on-request", true, true).is_err());
+        assert!(validate_review_policy(&auto, "on-request", true, true, "auto_review").is_err());
     }
     use crate::{
         agents::Provider,
