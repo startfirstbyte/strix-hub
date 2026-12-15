@@ -415,14 +415,42 @@ mod tests {
                     .into_iter()
                     .map(|m| format!("{}:{}:{:?}", m.id, m.status, m.wake_error))
                     .collect();
-                let events: Vec<String> = hub
+                let messages: Vec<String> = hub
                     .messages(c, 0)
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|m| m.kind == "event")
-                    .map(|m| m.body)
+                    .map(|m| format!("{}:{}:{}", m.id, m.kind, m.body))
                     .collect();
-                format!("{c}[members={members:?}, events={events:?}]")
+                // Who consumed each wake message, and which CLI runs saw this room.
+                let inbox: Vec<String> = hub
+                    .conn()
+                    .prepare(
+                        "SELECT i.message_id, i.wake, i.delivered_at, m.wake_after
+                         FROM inbox i JOIN members m ON m.id = i.member_id
+                         JOIN rooms r ON r.id = m.room_id WHERE r.code = ?1",
+                    )
+                    .and_then(|mut stmt| {
+                        stmt.query_map([c], |r| {
+                            Ok(format!(
+                                "msg={} wake={} delivered_at={:?} wake_after={:?}",
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, Option<i64>>(2)?,
+                                r.get::<_, Option<i64>>(3)?,
+                            ))
+                        })?
+                        .collect()
+                    })
+                    .unwrap_or_default();
+                let ran_in: Vec<usize> = runs(dir)
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, prompt)| prompt.contains(c.as_str()))
+                    .map(|(n, _)| n + 1)
+                    .collect();
+                format!(
+                    "{c}[members={members:?}, ran_in={ran_in:?}, inbox={inbox:?}, messages={messages:?}]"
+                )
             })
             .collect();
         let active_runs: Vec<i64> = hub.agent_runs.lock().unwrap().keys().copied().collect();
