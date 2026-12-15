@@ -7,8 +7,8 @@ status: stable
 generated: { by: codex/gpt-6, at: "2026-12-11T13:54:16Z" }
 sources:
   - id: tasks
-    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/tasks/mod.rs
-    title: Plan creation, task updates, and dependency dispatch
+    resource: https://github.com/startfirstbyte/strix/tree/025b5da6feb4d9d38ff63d759f5ac5d246e0fa08/crates/hub/src/tasks
+    title: Plan creation, task updates, dependency dispatch, and turn settlement
 ---
 
 # Work Planning
@@ -27,7 +27,7 @@ A turn with a user chat wake preserves the existing wait state and requires an e
 
 When a task is marked `done` during a turn, `pending_results` keeps dependent tasks in `waiting_dep` until that turn settles. The Hub's `settle_task_turn` stores the final reply's message ID as `result_msg_id` when available, then dispatches tasks that are ready. If there is no final reply, the next task receives the notes. `reset_interrupted_tasks` handles held tasks after the Hub restarts.[^tasks]
 
-For example, task B depends on task A. If A reports `done` during a turn, B still waits. Once the Hub settles A's turn, it dispatches B with A's result or notes. The regression test is `dependent_task_waits_for_the_turn_that_marked_its_dependency_done`. [Task dispatch and tests](../../crates/hub/src/tasks/mod.rs).
+For example, task B depends on task A. If A reports `done` during a turn, B still waits. Once the Hub settles A's turn, it dispatches B with A's result or notes. The regression test is `dependent_task_waits_for_the_turn_that_marked_its_dependency_done`. [Task dispatch](../../crates/hub/src/tasks/dispatch.rs) · [Task tests](../../crates/hub/src/tasks/tests.rs).
 
 ## Task Status Changes
 
@@ -47,4 +47,4 @@ All three, and the Hub's own dispatch and restart recovery, change status throug
 
 See Rooms and Chat for how work reaches a member's inbox and Agent Execution for when the turn ends. [Rooms and Chat](rooms-and-chat.md) · [Agent Execution](agent-execution.md).
 
-[^tasks]: [tasks/mod.rs](../../crates/hub/src/tasks/mod.rs) settles tasks, releases dependencies, and reports plan outcomes.
+[^tasks]: [plan.rs](../../crates/hub/src/tasks/plan.rs) validates and inserts plans; [dispatch.rs](../../crates/hub/src/tasks/dispatch.rs) releases dependencies and reports plan outcomes; [settlement.rs](../../crates/hub/src/tasks/settlement.rs) settles turns and recovers interrupted tasks; [actions.rs](../../crates/hub/src/tasks/actions.rs) handles updates, room views, and user actions.

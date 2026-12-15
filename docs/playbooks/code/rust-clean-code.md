@@ -103,7 +103,7 @@ Each rule is a checklist line you can scan before coding and tick before opening
   - Levels: `debug` for expected state changes, `info` for turn, process and permission decisions, `warn` for recovered failures.
   - Put the message first. Attach `room`, `member`, `task` and `request` as fields.
   - Log names, IDs, counts and outcomes. Never log tokens, commands, message bodies, notes or task titles. For a type that may hold free text, log a static name, not its `Debug` output.
-  - Test each new event: capture the output, assert the fields and the absence of private text, and enable debug callsites first so the test stays stable in parallel runs. [Local logs](../../architecture/technical-spec.md#local-logs) · [Status change log test](../../../crates/hub/src/tasks/mod.rs)
+  - Test each new event: capture the output, assert the fields and the absence of private text, and enable debug callsites first so the test stays stable in parallel runs. [Local logs](../../architecture/technical-spec.md#local-logs) · [Status change log test](../../../crates/hub/src/tasks/tests.rs)
 - [ ] **12. Document public API contracts and unsafe code.**
   - In new public API docs, describe error, panic and safety conditions.
   - At each new `unsafe` block, explain how the caller or surrounding code meets its safety requirements.[^api-docs]
@@ -143,7 +143,7 @@ cargo test -p strix-hub
 1. The client sends `POST /api/rooms/{code}/pin` with `pinned: true`. The HTTP handler decodes the boolean and calls `Hub::set_pinned(code, true)`. SQLite updates the matching open room and the HTTP API returns `{"ok":true}` on success.
 2. The client sends `GET /api/rooms`. `list_rooms()` reads the pinned flag and orders open rooms by pin and recency. With two open rooms and only the older room pinned, the older room appears first with `pinned: true`.
 
-See the [HTTP handler](../../../crates/hub/src/transport/api.rs) and [Hub room operations](../../../crates/hub/src/hub.rs).
+See the [HTTP handler](../../../crates/hub/src/transport/api/rooms.rs) and [Hub room operations](../../../crates/hub/src/hub.rs).
 
 | Existing suite | Setup and action | Expected result |
 | --- | --- | --- |
