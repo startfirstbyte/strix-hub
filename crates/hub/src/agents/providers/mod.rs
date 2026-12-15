@@ -1,4 +1,6 @@
-//! Adapters for the CLIs used by the shared agent runner.
+//! Provider dispatch for discovery, sign-in, session setup, prompting and turn execution.
+//! The shared runner calls this module to select an adapter. Each adapter owns
+//! its command syntax, output format and provider-specific session data.
 
 pub(super) mod antigravity;
 #[cfg(any(windows, test))]
@@ -9,10 +11,13 @@ pub(super) mod review_rpc;
 
 use super::session::isolated_antigravity_session;
 use super::{AgentEngine, AgentJob, AuthStatus, Provider, SessionSize, claude_auth, uuid_v4};
+use super::{TempMcpConfig, agy_config, cli, diagnostics::TurnReport, login};
 use crate::hub::Hub;
 use crate::permissions::RoomPermissionMode;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 impl Provider {
     pub fn parse(s: &str) -> Result<Self> {
@@ -146,7 +151,7 @@ pub(super) fn plan_hint(provider: Provider) -> &'static str {
     }
 }
 
-pub(super) fn uses_codex_review(job: &AgentJob) -> bool {
+fn uses_codex_review(job: &AgentJob) -> bool {
     job.provider == Provider::Codex
         && matches!(
             job.permission_mode,
@@ -240,5 +245,176 @@ pub(super) fn final_reply(provider: Provider, stdout: &[u8]) -> Option<String> {
         Provider::Claude => claude::final_reply(stdout),
         Provider::Antigravity => antigravity::final_reply(stdout),
         Provider::Codex => codex::final_reply(stdout),
+    }
+}
+
+// Claude probes auth concurrently with version discovery. Antigravity infers auth
+// from its model list, while Codex consults its cache before querying auth.
+pub(super) async fn probe(
+    provider: Provider,
+    prog: &Path,
+    models: &mut Vec<String>,
+) -> (Option<String>, Option<AuthStatus>) {
+    match provider {
+        Provider::Claude => {
+            let path = prog.to_path_buf();
+            let auth = tokio::spawn(async move { auth_status(provider, &path).await });
+            let version = cli::version(prog).await;
+            (version, auth.await.ok().flatten())
+        }
+        Provider::Antigravity => {
+            let version = cli::version(prog).await;
+            let auth = if version.is_some() {
+                cli::agy_models(prog, models).await
+            } else {
+                None
+            };
+            (version, auth)
+        }
+        Provider::Codex => {
+            let version = cli::version(prog).await;
+            models.extend(codex::cached_models().await);
+            (version, auth_status(provider, prog).await)
+        }
+    }
+}
+
+impl Provider {
+    // Preserve the historical fallback for unrecognized stored member apps.
+    pub(super) fn from_stored_app(app: &str) -> Self {
+        match app {
+            "antigravity" | "gemini_cli" => Self::Antigravity,
+            "codex" => Self::Codex,
+            _ => Self::Claude,
+        }
+    }
+
+    // Restart historically assigns a UUID only for the exact stored Claude app.
+    // Unknown apps must not inherit the job loader's Claude fallback here.
+    pub(super) fn restart_session(app: &str) -> Option<String> {
+        (app == Self::Claude.app()).then(uuid_v4)
+    }
+
+    pub(super) fn login_spec(self) -> &'static login::LoginSpec {
+        match self {
+            Self::Claude => &login::CLAUDE_SPEC,
+            Self::Antigravity => &login::ANTIGRAVITY_SPEC,
+            Self::Codex => &login::CODEX_SPEC,
+        }
+    }
+
+    pub(super) fn context_window(self, stdout: &[u8]) -> Option<i64> {
+        match self {
+            Self::Claude => claude::context_window(stdout),
+            Self::Antigravity | Self::Codex => None,
+        }
+    }
+
+    pub(super) fn denials(self, stdout: &[u8]) -> Vec<crate::permissions::Denial> {
+        match self {
+            Self::Claude => claude::parse_denials(stdout),
+            Self::Antigravity | Self::Codex => Vec::new(),
+        }
+    }
+}
+
+pub(super) fn member_mcp(
+    job: &AgentJob,
+    eng: &AgentEngine,
+    path: PathBuf,
+) -> Result<Option<TempMcpConfig>> {
+    match job.provider {
+        Provider::Claude => TempMcpConfig::create(&eng.claude_mcp, path, job).map(Some),
+        Provider::Antigravity | Provider::Codex => Ok(None),
+    }
+}
+
+pub(super) fn write_turn_rules(hub: &Hub, job: &AgentJob) -> Vec<agy_config::WrittenRule> {
+    match job.provider {
+        Provider::Antigravity => agy_config::write_agy_rules(hub, job),
+        Provider::Claude | Provider::Codex => Vec::new(),
+    }
+}
+
+// Resolve the adapter before spawning a process or creating a member MCP file.
+pub(super) async fn prepare_turn(
+    job: &AgentJob,
+    eng: &AgentEngine,
+    cancel: &CancellationToken,
+    report: &mut TurnReport,
+) -> Result<Option<ReviewAdapter>> {
+    match job.provider {
+        Provider::Claude => {
+            if job.permission_mode == Some(RoomPermissionMode::Auto) {
+                let verify = async {
+                    claude::verify_auto_profile(
+                        eng.claude
+                            .as_deref()
+                            .context("Could not find Claude Code")?,
+                        &job.folder,
+                    )
+                    .await
+                };
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        report.cancelled();
+                        bail!("Cancelled");
+                    },
+                    verified = tokio::time::timeout(Duration::from_secs(10), verify) => {
+                        verified.context("Timed out checking the provider's permission policy")??;
+                    }
+                }
+            }
+            Ok(None)
+        }
+        Provider::Antigravity => {
+            let isolated = isolated_antigravity_session(job).is_some();
+            if job.permission_mode == Some(RoomPermissionMode::FullAccess) && isolated {
+                bail!("Restart the isolated Antigravity session before enabling Full access");
+            }
+            if job
+                .permission_mode
+                .is_some_and(|mode| mode.uses_isolation(job.provider, isolated))
+            {
+                #[cfg(not(windows))]
+                bail!("Antigravity isolation requires Windows.");
+                #[cfg(windows)]
+                return Ok(Some(ReviewAdapter::Antigravity));
+            }
+            Ok(None)
+        }
+        Provider::Codex => Ok(uses_codex_review(job).then_some(ReviewAdapter::Codex)),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReviewAdapter {
+    Codex,
+    #[cfg(windows)]
+    Antigravity,
+}
+
+impl ReviewAdapter {
+    fn command(self, job: &AgentJob, engine: &AgentEngine) -> Result<tokio::process::Command> {
+        match self {
+            Self::Codex => codex::review_command(job, engine),
+            #[cfg(windows)]
+            Self::Antigravity => antigravity_review::review_command(engine),
+        }
+    }
+
+    async fn run(
+        self,
+        hub: &Hub,
+        job: &AgentJob,
+        rpc: &mut review_rpc::Rpc,
+        #[cfg(windows)] cancel: CancellationToken,
+    ) -> Result<Option<String>> {
+        match self {
+            Self::Codex => codex::review_turn(hub, job, rpc).await,
+            #[cfg(windows)]
+            Self::Antigravity => antigravity_review::review_turn(hub, job, rpc, cancel).await,
+        }
     }
 }

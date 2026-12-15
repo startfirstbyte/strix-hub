@@ -1,6 +1,6 @@
 use super::{
-    AgentJob, LARGE_SESSION_ROLLOVER_TOKENS, SESSION_ROLLOVER_TOKENS, SessionSize,
-    initial_cli_session, uuid_v4,
+    AgentJob, LARGE_SESSION_ROLLOVER_TOKENS, Provider, SESSION_ROLLOVER_TOKENS, SessionSize,
+    initial_cli_session,
 };
 use crate::hub::{Hub, insert_event, member_by_id};
 use anyhow::{Result, bail};
@@ -193,7 +193,7 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
         conn.query_row("SELECT app FROM members WHERE id = ?1", [member_id], |r| {
             r.get(0)
         })?;
-    let session = (app == "claude_code").then(uuid_v4);
+    let session = Provider::restart_session(&app);
     let n = conn.execute(
         "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
          WHERE id = ?1 AND launched_by_hub = 1",

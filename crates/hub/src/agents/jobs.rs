@@ -248,11 +248,7 @@ impl Hub {
         let Some(row) = found else {
             return Ok(None);
         };
-        let provider = match row.app.as_str() {
-            "antigravity" | "gemini_cli" => Provider::Antigravity,
-            "codex" => Provider::Codex,
-            _ => Provider::Claude,
-        };
+        let provider = Provider::from_stored_app(&row.app);
         let (labels, can_write, is_master, role) = if row.flow == "labels" {
             let mut stmt = conn.prepare(
                 "SELECT l.name, l.writes_code FROM member_labels ml

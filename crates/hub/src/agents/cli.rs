@@ -1,5 +1,5 @@
-use super::providers::{antigravity, codex};
-use super::{Provider, auth_status, default_models, find_cli};
+use super::providers;
+use super::{Provider, default_models, find_cli};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -103,9 +103,9 @@ pub async fn claude_auth(program: Option<PathBuf>) -> Option<AuthStatus> {
         .flatten()
 }
 
-/// Find the Antigravity CLI `agy` (see `antigravity::find_cli`).
+/// Find the Antigravity CLI `agy` (see `find_cli`).
 pub fn find_agy() -> Option<PathBuf> {
-    antigravity::find_cli()
+    find_cli(Provider::Antigravity)
 }
 
 /// Model name from `agy models`: the initials of each line look like a slug.
@@ -231,48 +231,7 @@ pub async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe {
             login_expires_at: None,
         });
     };
-    let mut version = None;
-    let mut agy_auth = None;
-    // Login status: Claude runs in parallel with `--version` , Antigravity
-    // decreases from `agy models` , Codex reads after `--version` .
-    let claude_auth_task = (p == Provider::Claude).then(|| {
-        let prog = prog.clone();
-        tokio::spawn(async move { auth_status(p, &prog).await })
-    });
-    let mut cmd = command(&prog);
-    cmd.arg("--version").stdin(Stdio::null());
-    if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(20), cmd.output()).await
-        && out.status.success()
-    {
-        version = parse_cli_version(&out.stdout);
-    }
-    // Antigravity CLI lists the model of the account: `agy models` (just ask when the CLI is running).
-    if p == Provider::Antigravity && version.is_some() {
-        let mut cmd = command(&prog);
-        cmd.arg("models").stdin(Stdio::null());
-        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(30), cmd.output()).await {
-            let list = if out.status.success() {
-                parse_model_list(&String::from_utf8_lossy(&out.stdout))
-            } else {
-                Vec::new()
-            };
-            agy_auth = parse_agy_models_auth(out.status.success(), &out.stdout, &out.stderr, &list);
-            if !list.is_empty() {
-                models = list;
-            }
-        }
-    }
-    let auth = match p {
-        Provider::Claude => match claude_auth_task {
-            Some(task) => task.await.ok().flatten(),
-            None => None,
-        },
-        Provider::Antigravity => agy_auth,
-        Provider::Codex => {
-            models.extend(codex::cached_models().await);
-            auth_status(p, &prog).await
-        }
-    };
+    let (version, auth) = providers::probe(p, &prog, &mut models).await;
     let info = CliInfo {
         provider: p,
         path: Some(prog.display().to_string()),
@@ -296,4 +255,37 @@ pub async fn probe_cli(p: Provider) -> CliProbe {
 /// Read the CLI version (`--version`), to the Connections screen and the button to refresh the model.
 pub async fn cli_info(p: Provider) -> CliInfo {
     probe_cli(p).await.into_info()
+}
+
+pub(super) async fn version(prog: &Path) -> Option<String> {
+    let mut cmd = command(prog);
+    cmd.arg("--version").stdin(Stdio::null());
+    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if out.status.success() {
+        parse_cli_version(&out.stdout)
+    } else {
+        None
+    }
+}
+
+pub(super) async fn agy_models(prog: &Path, models: &mut Vec<String>) -> Option<AuthStatus> {
+    let mut cmd = command(prog);
+    cmd.arg("models").stdin(Stdio::null());
+    let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    let list = if out.status.success() {
+        parse_model_list(&String::from_utf8_lossy(&out.stdout))
+    } else {
+        Vec::new()
+    };
+    let auth = parse_agy_models_auth(out.status.success(), &out.stdout, &out.stderr, &list);
+    if !list.is_empty() {
+        *models = list;
+    }
+    auth
 }
