@@ -1,7 +1,9 @@
 //! Task lifecycle rules. Callers retain their transaction, authorization and notifications.
-use super::{Connection, REQUEST_TTL_SECS, Result, WaitingOn, anyhow, bail};
+use super::WaitingOn;
+use crate::permissions::REQUEST_TTL_SECS;
+use anyhow::{Result, anyhow, bail};
 use rusqlite::{
-    params_from_iter,
+    Connection, params_from_iter,
     types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef},
 };
 
@@ -347,7 +349,11 @@ pub(super) fn apply(
     Ok(rows)
 }
 
-pub(super) fn insert(conn: &Connection, plan_id: i64, task: &super::PreparedTask) -> Result<i64> {
+pub(super) fn insert(
+    conn: &Connection,
+    plan_id: i64,
+    task: &super::plan::PreparedTask,
+) -> Result<i64> {
     conn.execute(
         "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -496,11 +502,12 @@ mod tests {
                 }
                 if path.extension().is_none_or(|ext| ext != "rs")
                     || path == root.join("tasks/status.rs")
+                    || path == root.join("tasks/tests.rs")
                 {
                     continue;
                 }
                 let source = fs::read_to_string(&path).unwrap();
-                // Exempt test fixtures in tasks/mod.rs, storage/db.rs and hub.rs.
+                // Exempt test fixtures in tasks/tests.rs, storage/db.rs and hub.rs.
                 let mut in_tests = false;
                 let mut production = String::new();
                 for line in source.lines() {

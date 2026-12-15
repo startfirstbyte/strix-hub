@@ -1,0 +1,2355 @@
+use std::time::Instant;
+
+use rusqlite::params;
+
+use super::dispatch::dispatch_ready_tasks_for;
+use super::settlement::{TaskTurnDecision, TaskTurnInput, ask_waiting_on, decide_task_turn};
+use super::*;
+use crate::{
+    db,
+    hub::{Hub, NewRoomProvider, TurnStart, insert_message},
+    permissions::{REQUEST_TTL_SECS, has_pending_for_task},
+    text,
+};
+
+fn hub() -> Hub {
+    Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
+}
+
+/// Default input: no stops, no errors, no waiting for permissions, no updates to the MCP, no answers.
+fn input<'a>(reply: Option<&'a str>) -> TaskTurnInput<'a> {
+    TaskTurnInput {
+        stopped: false,
+        error: None,
+        has_pending_permission: false,
+        mcp_updated_this_task: false,
+        woken_by_user: false,
+        claude_denied: false,
+        reply,
+    }
+}
+
+#[test]
+fn decide_stopped_beats_everything() {
+    let i = TaskTurnInput {
+        stopped: true,
+        error: Some("failed"),
+        has_pending_permission: true,
+        mcp_updated_this_task: true,
+        ..input(Some("DONE"))
+    };
+    assert_eq!(decide_task_turn(&i), TaskTurnDecision::Requeue);
+}
+
+#[test]
+fn decide_error_beats_pending_mcp_and_reply() {
+    let i = TaskTurnInput {
+        error: Some("timed out\ndetails"),
+        has_pending_permission: true,
+        mcp_updated_this_task: true,
+        ..input(Some("DONE"))
+    };
+    assert_eq!(
+        decide_task_turn(&i),
+        TaskTurnDecision::Fail {
+            note: "timed out details".into()
+        }
+    );
+    // There are no letters: default note.
+    let blank = TaskTurnInput {
+        error: Some("  "),
+        ..input(None)
+    };
+    assert_eq!(
+        decide_task_turn(&blank),
+        TaskTurnDecision::Fail {
+            note: "Agent turn failed".into()
+        }
+    );
+}
+
+#[test]
+fn decide_pending_permission_beats_mcp_update_and_reply() {
+    let i = TaskTurnInput {
+        has_pending_permission: true,
+        mcp_updated_this_task: true,
+        ..input(Some("DONE"))
+    };
+    assert_eq!(
+        decide_task_turn(&i),
+        TaskTurnDecision::KeepRunningPendingPermission
+    );
+}
+
+#[test]
+fn decide_mcp_update_beats_reply() {
+    for reply in [
+        Some("DONE by mistake"),
+        Some("ASK what now?"),
+        Some("BLOCKED"),
+        Some(" "),
+        None,
+    ] {
+        let i = TaskTurnInput {
+            mcp_updated_this_task: true,
+            ..input(reply)
+        };
+        assert_eq!(decide_task_turn(&i), TaskTurnDecision::KeepTaskState);
+    }
+}
+
+#[test]
+fn decide_reply_branches() {
+    assert_eq!(
+        decide_task_turn(&input(Some("ASK which color should I use?"))),
+        TaskTurnDecision::Ask {
+            note: Some("ASK which color should I use?".into())
+        }
+    );
+    assert_eq!(
+        decide_task_turn(&input(Some("**BLOCKED** API is missing"))),
+        TaskTurnDecision::Blocked {
+            note: Some("**BLOCKED** API is missing".into())
+        }
+    );
+    assert_eq!(
+        decide_task_turn(&input(Some("DONE finished"))),
+        TaskTurnDecision::Done {
+            note: Some("DONE finished".into())
+        }
+    );
+    // The keyword only counts when standing alone: "ASKING" is the usual answer.
+    assert!(matches!(
+        decide_task_turn(&input(Some("ASKING again later"))),
+        TaskTurnDecision::Done { .. }
+    ));
+    // Empty or blank or no answer -> failed.
+    let empty = TaskTurnDecision::Fail {
+        note: "Empty response".into(),
+    };
+    assert_eq!(decide_task_turn(&input(None)), empty);
+    assert_eq!(decide_task_turn(&input(Some(""))), empty);
+    assert_eq!(decide_task_turn(&input(Some("  \n "))), empty);
+}
+
+#[test]
+fn update_state_rejects_invalid_input_with_the_original_messages() {
+    let state_error = "State must be done, waiting, blocked, or cancelled";
+    let waiting_error = "The waiting state requires waiting_on to be user or provider";
+    for bad in ["", "queued", "Done", "running"] {
+        assert_eq!(
+            UpdateState::parse(bad, None).unwrap_err().to_string(),
+            state_error
+        );
+    }
+    for waiting_on in [None, Some(""), Some("nobody"), Some("User")] {
+        assert_eq!(
+            UpdateState::parse("waiting", waiting_on)
+                .unwrap_err()
+                .to_string(),
+            waiting_error
+        );
+    }
+    assert_eq!(
+        UpdateState::parse("waiting", Some(" provider ")).unwrap(),
+        UpdateState::Waiting(WaitingOn::Provider)
+    );
+    // `waiting_on` is ignored for every other state.
+    assert_eq!(
+        UpdateState::parse("done", Some("nobody")).unwrap(),
+        UpdateState::Done
+    );
+}
+
+#[test]
+fn update_task_surfaces_invalid_state_errors_before_touching_the_task() {
+    let h = hub();
+    let (_code, _, _, _, ak) = setup_room(&h);
+    assert_eq!(
+        h.update_task(&ak, 1, "queued", None, None)
+            .unwrap_err()
+            .to_string(),
+        "State must be done, waiting, blocked, or cancelled"
+    );
+    assert_eq!(
+        h.update_task(&ak, 1, "waiting", Some("nobody"), None)
+            .unwrap_err()
+            .to_string(),
+        "The waiting state requires waiting_on to be user or provider"
+    );
+}
+
+#[test]
+fn ask_waiting_on_follows_mentions() {
+    assert_eq!(ask_waiting_on(true), WaitingOn::Provider);
+    assert_eq!(ask_waiting_on(false), WaitingOn::User);
+}
+
+fn label_id(h: &Hub, name: &str) -> i64 {
+    h.list_labels()
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == name)
+        .unwrap()
+        .id
+}
+
+fn member_key(h: &Hub, id: i64) -> String {
+    h.conn()
+        .query_row("SELECT session_key FROM members WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+fn setup_room(h: &Hub) -> (String, i64, String, i64, String) {
+    setup_room_with_worker(h, "antigravity")
+}
+
+/// Parallel tests can cache `debug!` callsites as disabled before a scoped subscriber exists.
+/// A process-wide debug subscriber keeps them enabled so scoped captures see every event.
+fn keep_debug_callsites_enabled() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(std::io::sink)
+                .finish(),
+        );
+    });
+}
+
+#[test]
+fn status_change_logs_task_actor_and_event_without_notes() {
+    keep_debug_callsites_enabled();
+    let h = hub();
+    let (code, _, master_key, _, worker_key) = setup_room(&h);
+    h.create_tasks(
+        &master_key,
+        &[spec(None, "Design", "Private task title", None)],
+    )
+    .unwrap();
+    let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+
+    let capture = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(capture.reopen().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        h.update_task(
+            &worker_key,
+            task,
+            "blocked",
+            None,
+            Some("Private block note"),
+        )
+        .unwrap();
+    });
+    let log = std::fs::read_to_string(capture.path()).unwrap();
+    let line = log
+        .lines()
+        .find(|line| line.contains("Task status changed"))
+        .unwrap_or_else(|| panic!("status change log missing from {log:?}"));
+    for field in [
+        "DEBUG".into(),
+        format!("task={task}"),
+        "actor=Agent".into(),
+        "event=\"block\"".into(),
+        "to=\"blocked\"".into(),
+        "rows=1".into(),
+    ] {
+        assert!(line.contains(&field), "missing {field} in {line}");
+    }
+    assert!(!log.contains("Private block note"));
+    assert!(!log.contains("Private task title"));
+}
+
+#[test]
+fn dispatch_write_failure_logs_room_member_and_task() {
+    let h = hub();
+    let (code, _, master_key, worker, _) = setup_room(&h);
+    h.create_tasks(
+        &master_key,
+        &[spec(None, "Design", "Private task title", None)],
+    )
+    .unwrap();
+    let room = h.room_info(&code).unwrap().id;
+    let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+    let conn = h.conn();
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER reject_dispatch BEFORE UPDATE OF status ON tasks
+         WHEN NEW.status = 'queued'
+         BEGIN SELECT RAISE(ABORT, 'simulated dispatch failure'); END;",
+    )
+    .unwrap();
+
+    let capture = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(capture.reopen().unwrap())
+        .finish();
+    let error = tracing::subscriber::with_default(subscriber, || {
+        dispatch_ready_tasks_for(&conn, room, None).unwrap_err()
+    });
+    assert_eq!(error.to_string(), "simulated dispatch failure");
+    let log = std::fs::read_to_string(capture.path()).unwrap();
+    let warning = log
+        .lines()
+        .find(|line| line.contains("Could not dispatch task"))
+        .expect("dispatch warning");
+    for field in [
+        "WARN".into(),
+        format!("room={room}"),
+        format!("member={worker}"),
+        format!("task={task}"),
+    ] {
+        assert!(warning.contains(&field), "missing {field} in {warning}");
+    }
+    assert!(!log.contains("Private task title"));
+}
+
+fn setup_room_with_worker(h: &Hub, provider: &str) -> (String, i64, String, i64, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_string_lossy().into_owned();
+    // Keep the path existing in the DB: Temporary directory needed only to create space.
+    let room = h
+        .create_labels_room(
+            &path,
+            &[
+                NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![
+                        label_id(h, "Planning"),
+                        label_id(h, "Code"),
+                        label_id(h, "Testing"),
+                    ],
+                    model: None,
+                    effort: None,
+                },
+                NewRoomProvider {
+                    provider: provider.into(),
+                    master: false,
+                    label_ids: vec![label_id(h, "Design"), label_id(h, "Design review")],
+                    model: None,
+                    effort: None,
+                },
+            ],
+        )
+        .unwrap();
+    let ms = h.members(&room.code).unwrap();
+    let claude = ms.iter().find(|m| m.label == "Claude").unwrap().id;
+    let worker = ms.iter().find(|m| !m.master).unwrap().id;
+    let ck = member_key(h, claude);
+    let wk = member_key(h, worker);
+    h.read(&ck).unwrap();
+    h.read(&wk).unwrap();
+    (room.code, claude, ck, worker, wk)
+}
+
+fn spec(ref_id: Option<&str>, label: &str, title: &str, after: Option<Vec<&str>>) -> TaskSpec {
+    TaskSpec {
+        ref_id: ref_id.map(str::to_string),
+        label: label.to_string(),
+        provider: None,
+        title: title.to_string(),
+        brief: Some(format!("Details for {title}")),
+        after: after.map(|a| a.into_iter().map(str::to_string).collect()),
+    }
+}
+
+fn assigned_worker(h: &Hub, label: &str) -> (String, i64, i64, String) {
+    let (room, master, key, worker, wk) = setup_room_with_worker(h, "codex");
+    let mut task = spec(None, label, "Work", None);
+    task.provider = Some("codex".into());
+    h.create_tasks(&key, &[task]).unwrap();
+    h.dispatch_for_test(&room);
+    (room, master, worker, wk)
+}
+
+#[tokio::test]
+async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cancel() {
+    let h = hub();
+    let (room, master, worker, _) = assigned_worker(&h, "Code");
+    let sem = tokio::sync::Semaphore::new(2);
+    let running = std::sync::Mutex::new(std::collections::HashMap::new());
+    let token = tokio_util::sync::CancellationToken::new();
+    let other = tokio_util::sync::CancellationToken::new();
+    let rid = h.agent_job(worker).unwrap().unwrap().room_id;
+    running.lock().unwrap().insert(master, (rid, true));
+    let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &token);
+    assert!(admit().await.unwrap().is_none());
+    assert_eq!(task_status(&h, 1), "queued");
+    running.lock().unwrap().clear();
+    let (_permit, job, turn) = admit().await.unwrap().unwrap();
+    assert_eq!(turn.exec_task_id, Some(1));
+    assert!(job.can_write);
+    let policy = || h.write_policy(&h.conn(), rid, worker).unwrap();
+    assert_eq!(policy(), crate::permissions::WritePolicy::Full);
+    assert!(
+        h.members(&room)
+            .unwrap()
+            .iter()
+            .any(|m| m.id == worker && m.writer)
+    );
+    assert!(
+        crate::agents::acquire_agent_turn(&h, &sem, &running, master, &other)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    h.agent_runs
+        .lock()
+        .unwrap()
+        .extend([(worker, token.clone()), (master, other.clone())]);
+    h.task_action(1, "cancel").unwrap();
+    assert!(token.is_cancelled());
+    assert!(!other.is_cancelled());
+    assert!(matches!(
+        policy(),
+        crate::permissions::WritePolicy::StrixOnly { .. }
+    ));
+    assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
+}
+
+#[test]
+fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
+    for label in ["Code", "Testing"] {
+        for (reply, resumes) in [
+            ("ASK @Claude help", false),
+            ("ASK which color?", true),
+            ("", false),
+        ] {
+            let h = hub();
+            let (room, _, worker, key) = assigned_worker(&h, label);
+            let turn = h.turn_start(worker).unwrap();
+            h.begin_task_turn(worker, &turn).unwrap();
+            assert_eq!(
+                h.agent_job(worker).unwrap().unwrap().can_write,
+                label == "Code"
+            );
+            h.read(&key).unwrap();
+            h.settle_task_turn(
+                worker,
+                Instant::now(),
+                false,
+                &turn,
+                Some((reply, None)),
+                None,
+            )
+            .unwrap();
+            let state = || {
+                h.conn()
+                    .query_row(
+                        "SELECT status,waiting_on,note FROM tasks WHERE id=1",
+                        [],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, Option<String>>(1)?,
+                                r.get::<_, Option<String>>(2)?,
+                            ))
+                        },
+                    )
+                    .unwrap()
+            };
+            let before = state();
+            h.post_user(&room, "@Codex blue").unwrap();
+            let next = h.turn_start(worker).unwrap();
+            assert_eq!(next.exec_task_id, resumes.then_some(1));
+            h.begin_task_turn(worker, &next).unwrap();
+            assert_eq!(
+                h.agent_job(worker).unwrap().unwrap().can_write,
+                resumes && label == "Code"
+            );
+            h.read(&key).unwrap();
+            h.settle_task_turn(
+                worker,
+                Instant::now(),
+                false,
+                &next,
+                Some(("DONE answered", None)),
+                None,
+            )
+            .unwrap();
+            assert_eq!(state(), before);
+            if reply.is_empty() {
+                h.task_action(1, "retry").unwrap();
+                assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+            }
+        }
+    }
+}
+
+#[test]
+fn assignee_blocking_its_own_task_keeps_its_turn() {
+    let h = hub();
+    let (_, _, worker, key) = assigned_worker(&h, "Code");
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    let token = tokio_util::sync::CancellationToken::new();
+    h.agent_runs.lock().unwrap().insert(worker, token.clone());
+    h.update_task(&key, 1, "blocked", None, Some("need API key"))
+        .unwrap();
+    assert!(!token.is_cancelled());
+}
+
+#[test]
+fn provider_reply_resumes_task_waiting_on_provider() {
+    let h = hub();
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    h.update_task(&key, 1, "waiting", Some("provider"), Some("which schema?"))
+        .unwrap();
+    h.read(&key).unwrap();
+    let reply = Some(("ASK @Claude which schema?", None));
+    h.settle_task_turn(worker, Instant::now(), false, &turn, reply, None)
+        .unwrap();
+    h.post_agent(&member_key(&h, master), "@Codex use v2", None)
+        .unwrap();
+    assert!(h.room_tasks(&room).is_ok());
+    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+}
+
+#[test]
+fn user_wake_resumes_task_after_its_permission_request_expires() {
+    let h = hub();
+    let (room, _, worker, key) = assigned_worker(&h, "Code");
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    h.read(&key).unwrap();
+    h.add_permission_requests(
+        worker,
+        &[crate::permissions::Denial {
+            tool_name: "Bash".into(),
+            input: serde_json::json!({"command":"cargo test"}),
+        }],
+    )
+    .unwrap();
+    let reply = Some(("waiting", None));
+    h.settle_task_turn(worker, Instant::now(), false, &turn, reply, None)
+        .unwrap();
+    h.post_user(&room, "@Codex continue").unwrap();
+    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, None);
+    h.conn()
+        .execute(
+            "UPDATE permission_requests SET created_at = created_at - ?1",
+            [REQUEST_TTL_SECS + 60],
+        )
+        .unwrap();
+    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+}
+
+#[test]
+fn waiting_inside_the_turn_ends_the_write_grant() {
+    let h = hub();
+    let (_, _, worker, key) = assigned_worker(&h, "Code");
+    let turn = h.turn_start(worker).unwrap();
+    assert_eq!(turn.exec_task_id, Some(1));
+    h.begin_task_turn(worker, &turn).unwrap();
+    assert!(h.agent_job(worker).unwrap().unwrap().can_write);
+    h.update_task(&key, 1, "waiting", Some("user"), Some("which color?"))
+        .unwrap();
+    assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
+}
+
+#[test]
+fn permission_decision_resumes_same_task_but_side_mention_does_not() {
+    let h = hub();
+    let (room, _, worker, key) = assigned_worker(&h, "Code");
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    h.read(&key).unwrap();
+    let req = h
+        .add_permission_requests(
+            worker,
+            &[crate::permissions::Denial {
+                tool_name: "Bash".into(),
+                input: serde_json::json!({"command":"cargo test"}),
+            }],
+        )
+        .unwrap()[0];
+    h.settle_task_turn(
+        worker,
+        Instant::now(),
+        false,
+        &turn,
+        Some(("waiting", None)),
+        None,
+    )
+    .unwrap();
+    h.post_user(&room, "@Codex status?").unwrap();
+    let side = h.turn_start(worker).unwrap();
+    assert_eq!(side.exec_task_id, None);
+    h.begin_task_turn(worker, &side).unwrap();
+    assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
+    h.read(&key).unwrap();
+    h.settle_task_turn(
+        worker,
+        Instant::now(),
+        false,
+        &side,
+        Some(("waiting", None)),
+        None,
+    )
+    .unwrap();
+    h.decide_permission(req, "once", None, None).unwrap();
+    let resumed = h.turn_start(worker).unwrap();
+    assert_eq!(resumed.exec_task_id, Some(1));
+    h.begin_task_turn(worker, &resumed).unwrap();
+    assert!(h.agent_job(worker).unwrap().unwrap().can_write);
+}
+
+#[test]
+fn review_regression_final_manual_denial_blocks_dependents() {
+    let h = hub();
+    let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
+    h.set_room_permission_mode(&code, crate::permissions::RoomPermissionMode::Manual)
+        .unwrap();
+    h.create_tasks(
+        &key,
+        &[
+            spec(Some("code"), "Code", "Implement", None),
+            spec(None, "Design", "Review", Some(vec!["code"])),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&code);
+    let turn = h.turn_start(master).unwrap();
+    h.begin_task_turn(master, &turn).unwrap();
+    h.read(&key).unwrap();
+    let denial = crate::permissions::Denial {
+        tool_name: "Write".into(),
+        input: serde_json::json!({"file_path":"ui.txt","content":"change"}),
+    };
+    assert!(h.add_turn_denials(master, &[denial], 0).unwrap().is_empty());
+    h.settle_task_turn(
+        master,
+        Instant::now(),
+        false,
+        &turn,
+        Some(("The file could not be changed.", None)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(task_status(&h, turn.task_id.unwrap()), "blocked");
+    assert_eq!(task_status(&h, 2), "todo");
+}
+
+#[tokio::test]
+async fn review_regression_manual_invalid_edits_keep_dependents_waiting() {
+    for input in [
+        serde_json::json!({"file_path":"ui.txt"}),
+        serde_json::json!({"file_path":"ui.txt","content":"x".repeat(20_001)}),
+    ] {
+        check_manual_denial(input, false, "Code").await;
+    }
+}
+
+#[tokio::test]
+async fn review_regression_manual_denial_keeps_dependents_waiting() {
+    check_manual_denial(
+        serde_json::json!({"file_path":"ui.txt","content":"change"}),
+        true,
+        "Code",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn manual_writer_policy_denial_keeps_dependents_waiting() {
+    check_manual_denial(
+        serde_json::json!({"file_path":"ui.txt","content":"change"}),
+        false,
+        "Testing",
+    )
+    .await;
+}
+
+async fn check_manual_denial(input: serde_json::Value, expect_card: bool, label: &str) {
+    use crate::permissions::{PromptOutcome, RoomPermissionMode};
+    let h = hub();
+    let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
+    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+        .unwrap();
+    h.create_tasks(
+        &key,
+        &[
+            spec(Some("code"), label, "Implement", None),
+            spec(None, "Design", "Review", Some(vec!["code"])),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&code);
+    let turn = h.turn_start(master).unwrap();
+    h.begin_task_turn(master, &turn).unwrap();
+    h.read(&key).unwrap();
+    if label == "Testing" {
+        h.update_member_labels(master, &[label_id(&h, "Testing")], None, None)
+            .unwrap();
+    }
+    let request =
+        h.ask_permission_in_turn(&key, "Write", &input, std::time::Duration::from_secs(2));
+    let deny = async {
+        if !expect_card {
+            return;
+        }
+        loop {
+            if let Some(card) = h.permission_requests(&code).unwrap().first() {
+                h.decide_permission(card.id, "deny", None, None).unwrap();
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    let (answer, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(request, deny)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(answer.unwrap(), PromptOutcome::Deny(_)));
+    assert_eq!(
+        h.permission_requests(&code).unwrap().is_empty(),
+        !expect_card
+    );
+    h.settle_task_turn(
+        master,
+        Instant::now(),
+        false,
+        &turn,
+        Some(("The edit was declined.", None)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(task_status(&h, turn.task_id.unwrap()), "blocked");
+    assert_eq!(task_status(&h, 2), "todo");
+}
+
+#[test]
+fn sequential_dependency_chain_runs_and_reports_master_once() {
+    let h = hub();
+    let (code, claude, ck, agy, ak) = setup_room(&h);
+    // It's not Master who doesn't create jobs.
+    assert!(
+        h.create_tasks(&ak, &[spec(None, "Design", "x", None)])
+            .unwrap_err()
+            .to_string()
+            .contains("Only the Master can create tasks")
+    );
+
+    // The master takes user feedback and creates a three-step process: Design (Agy) -> Code (Claude) -> Design review (Agy).
+    h.post_user(&code, "Redesign the login page").unwrap();
+    let m_turn = h.turn_start(claude).unwrap();
+    h.begin_task_turn(claude, &m_turn).unwrap();
+    h.read(&ck).unwrap();
+
+    let created = h
+        .create_tasks(
+            &ck,
+            &[
+                spec(Some("ui"), "Design", "Design login", None),
+                spec(Some("code"), "Code", "Code Login", Some(vec!["ui"])),
+                spec(
+                    Some("rev"),
+                    "Design review",
+                    "Review login",
+                    Some(vec!["code"]),
+                ),
+            ],
+        )
+        .unwrap();
+    assert!(
+        created.contains("(ui)") && created.contains("(code)") && created.contains("(rev)"),
+        "{created}"
+    );
+    // The Master is an open Strix agent, so he hasn't been assigned until the end of his tour.
+    let plans = h.room_tasks(&code).unwrap();
+    assert_eq!(
+        plans[0]
+            .tasks
+            .iter()
+            .map(|t| t.state.as_str())
+            .collect::<Vec<_>>(),
+        ["todo", "waiting_dep", "waiting_dep"]
+    );
+    assert_eq!(plans[0].tasks[1].waiting_for.as_deref(), Some("Design"));
+
+    let master_msg = h
+        .post_turn_reply(claude, &m_turn, "I created three tasks.")
+        .unwrap()
+        .unwrap();
+    h.settle_task_turn(
+        claude,
+        Instant::now(),
+        false,
+        &m_turn,
+        Some(("I created three tasks.", None)),
+        None,
+    )
+    .unwrap();
+
+    // The Master's message has no task_id and plans.message_id points to it.
+    let msgs = h.messages(&code, 0).unwrap();
+    let m_view = msgs.iter().find(|m| m.id == master_msg).unwrap();
+    assert_eq!(m_view.task_id, None);
+    let plans = h.room_tasks(&code).unwrap();
+    assert_eq!(plans[0].message_id, Some(master_msg));
+    assert_eq!(plans[0].tasks[0].state, "queued");
+    assert!(!h.has_wake(claude).unwrap());
+    assert!(h.has_wake(agy).unwrap());
+
+    // Thing one: Antigravity does the design, attach the file and then responds -> assignment two to Claude, Master is not awake.
+    let t1_turn = h.turn_start(agy).unwrap();
+    assert!(!t1_turn.woken_by_user);
+    h.begin_task_turn(agy, &t1_turn).unwrap();
+    let brief1 = h.read(&ak).unwrap();
+    assert!(
+        brief1.contains("## Your task") && brief1.contains("#1 (Design): Design login"),
+        "{brief1}"
+    );
+    h.post_turn_reply(
+        agy,
+        &t1_turn,
+        "DONE design complete .strix/canvas/login/Main.html",
+    )
+    .unwrap();
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t1_turn,
+        Some(("DONE design complete .strix/canvas/login/Main.html", None)),
+        None,
+    )
+    .unwrap();
+    assert!(!h.has_wake(agy).unwrap());
+    assert!(h.has_wake(claude).unwrap());
+
+    // Thing 2: Claude makes the Code; briefing must depend on the #1+ note.
+    let t2_turn = h.turn_start(claude).unwrap();
+    h.begin_task_turn(claude, &t2_turn).unwrap();
+    let brief2 = h.read(&ck).unwrap();
+    assert!(
+        brief2.contains("## Your task") && brief2.contains("#2 (Code): Code Login"),
+        "{brief2}"
+    );
+    assert!(
+        brief2.contains("- Depends on #1 (Design): Design login"),
+        "{brief2}"
+    );
+    assert!(brief2.contains("DONE design complete"), "{brief2}");
+    h.post_turn_reply(claude, &t2_turn, "DONE implementation complete")
+        .unwrap();
+    h.settle_task_turn(
+        claude,
+        Instant::now(),
+        false,
+        &t2_turn,
+        Some(("DONE implementation complete", None)),
+        None,
+    )
+    .unwrap();
+    assert!(h.has_wake(agy).unwrap());
+    assert!(!h.has_wake(claude).unwrap());
+
+    // Action 3: Antigravity control completed -> plan completed, reported_at is set and only mastered once.
+    let t3_turn = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t3_turn).unwrap();
+    h.read(&ak).unwrap();
+    h.post_turn_reply(agy, &t3_turn, "DONE meets requirements")
+        .unwrap();
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t3_turn,
+        Some(("DONE meets requirements", None)),
+        None,
+    )
+    .unwrap();
+    assert!(h.has_wake(claude).unwrap());
+    assert!(!h.has_wake(agy).unwrap());
+    let reported: Option<i64> = h
+        .conn()
+        .query_row("SELECT reported_at FROM plans WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(reported.is_some());
+    let report_msgs: Vec<_> = h
+        .messages(&code, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.body.starts_with(PLAN_REPORT_PREFIX))
+        .collect();
+    assert_eq!(report_msgs.len(), 1);
+    assert_eq!(report_msgs[0].task_id, None);
+}
+
+#[test]
+fn rejects_cycles_duplicate_refs_and_missing_labels() {
+    let h = hub();
+    let (code, _, ck, _, _) = setup_room(&h);
+
+    let err_cycle = h
+        .create_tasks(
+            &ck,
+            &[
+                spec(Some("a"), "Code", "A", Some(vec!["b"])),
+                spec(Some("b"), "Design", "B", Some(vec!["a"])),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err_cycle.contains("cycle"), "{err_cycle}");
+
+    let err_dup = h
+        .create_tasks(
+            &ck,
+            &[
+                spec(Some("a"), "Code", "A", None),
+                spec(Some("a"), "Design", "B", None),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err_dup.contains("Duplicate"), "{err_dup}");
+
+    let err_label = h
+        .create_tasks(&ck, &[spec(None, "Nonexistent", "Review", None)])
+        .unwrap_err()
+        .to_string();
+    assert!(err_label.contains("Unknown label"), "{err_label}");
+    assert!(h.room_tasks(&code).unwrap().is_empty());
+}
+
+#[test]
+fn assigns_without_label_holder_to_active_member() {
+    let h = hub();
+    let (code, claude, ck, agy, _) = setup_room(&h);
+    // Neither member holds "Code review" -> falls back to non-Master active member (agy).
+    h.create_tasks(&ck, &[spec(None, "Code review", "Review", None)])
+        .unwrap();
+    // Explicit provider without the label -> assigns to that active member (claude).
+    h.create_tasks(
+        &ck,
+        &[TaskSpec {
+            ref_id: None,
+            label: "Design".into(),
+            provider: Some("claude".into()),
+            title: "Explicit provider".into(),
+            brief: None,
+            after: None,
+        }],
+    )
+    .unwrap();
+    let plans = h.room_tasks(&code).unwrap();
+    assert_eq!(plans[0].tasks[0].member_id, agy);
+    assert_eq!(plans[1].tasks[0].member_id, claude);
+}
+
+fn count_rows(h: &Hub, table: &str) -> i64 {
+    h.conn()
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+/// The number of plans/tasks/task_deps rows, to compare before and after a rejected command.
+fn db_counts(h: &Hub) -> (i64, i64, i64) {
+    (
+        count_rows(h, "plans"),
+        count_rows(h, "tasks"),
+        count_rows(h, "task_deps"),
+    )
+}
+
+fn err_of(h: &Hub, key: &str, specs: &[TaskSpec]) -> String {
+    h.create_tasks(key, specs).unwrap_err().to_string()
+}
+
+#[test]
+fn rejects_cross_room_cancelled_self_and_unknown_dependencies() {
+    let h = hub();
+    let (_, claude, ck, agy, _) = setup_room(&h);
+    // Second room has a job #1; first room has no job yet.
+    let (_, _, ck2, _, _) = setup_room(&h);
+    h.create_tasks(&ck2, &[spec(None, "Design", "Task in another room", None)])
+        .unwrap();
+    let before = db_counts(&h);
+
+    // Depends on the other room's function -> "not found" (both #N and N).
+    for item in ["#1", "1"] {
+        let e = err_of(&h, &ck, &[spec(None, "Code", "A", Some(vec![item]))]);
+        assert!(e.contains("Dependency") && e.contains(item), "{e}");
+    }
+    // The ID doesn't exist and the non-number string is the same error.
+    for item in ["#999", "abc"] {
+        let e = err_of(&h, &ck, &[spec(None, "Code", "A", Some(vec![item]))]);
+        assert!(e.contains("Dependency"), "{e}");
+    }
+    // Self-reliance (qua ref).
+    let e = err_of(
+        &h,
+        &ck,
+        &[spec(Some("a"), "Code", "Self-reference", Some(vec!["a"]))],
+    );
+    assert!(
+        e.contains("cannot depend on itself") && e.contains("Self-reference"),
+        "{e}"
+    );
+    assert_eq!(db_counts(&h), before);
+    assert!(!h.has_wake(claude).unwrap() && !h.has_wake(agy).unwrap());
+
+    // Depending on whether it's been rejected, it's not.
+    h.create_tasks(
+        &ck,
+        &[
+            spec(None, "Design", "Will cancel", None),
+            spec(None, "Code", "Keep", None),
+        ],
+    )
+    .unwrap();
+    let tasks_of_room: Vec<i64> = h
+        .conn()
+        .prepare(
+            "SELECT t.id FROM tasks t JOIN plans p ON p.id = t.plan_id
+             WHERE p.room_id = (SELECT room_id FROM members WHERE id = ?1) ORDER BY t.id",
+        )
+        .unwrap()
+        .query_map([claude], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let (cancelled, kept) = (tasks_of_room[0], tasks_of_room[1]);
+    h.update_task(&ck, cancelled, "cancelled", None, None)
+        .unwrap();
+    let before = db_counts(&h);
+    let item = format!("#{cancelled}");
+    let e = err_of(
+        &h,
+        &ck,
+        &[spec(None, "Code", "B", Some(vec![item.as_str()]))],
+    );
+    assert!(e.contains("was cancelled") && e.contains(&item), "{e}");
+    assert_eq!(db_counts(&h), before);
+    h.create_tasks(
+        &ck,
+        &[spec(
+            None,
+            "Code",
+            "C",
+            Some(vec![format!("#{kept}").as_str()]),
+        )],
+    )
+    .unwrap();
+}
+
+#[test]
+fn batch_ref_beats_existing_task_id() {
+    let h = hub();
+    let (_, _, ck, _, _) = setup_room(&h);
+    // I'm ready for the #1... #3.
+    h.create_tasks(
+        &ck,
+        &[
+            spec(None, "Design", "Old 1", None),
+            spec(None, "Design", "Old 2", None),
+            spec(None, "Design", "Old 3", None),
+        ],
+    )
+    .unwrap();
+    // The batch has a ref "3" (fact #4) and the dependent #5 is "3": it must indicate #4 rather than #3 available.
+    // The #6 depends on the "#3" -> indicates the available work (ref only matches the "3" string).
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("3"), "Design", "Ref ba", None),
+            spec(None, "Code", "Theo ref", Some(vec!["3"])),
+            spec(None, "Code", "Theo id", Some(vec!["#3"])),
+        ],
+    )
+    .unwrap();
+    let deps: Vec<(i64, i64)> = h
+        .conn()
+        .prepare("SELECT task_id, depends_on FROM task_deps ORDER BY task_id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(deps, [(5, 4), (6, 3)]);
+}
+
+#[test]
+fn duplicate_after_entries_and_repeated_existing_id_insert_one_edge() {
+    let h = hub();
+    let (_, _, ck, _, _) = setup_room(&h);
+    h.create_tasks(&ck, &[spec(None, "Design", "Old", None)])
+        .unwrap();
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("a"), "Design", "A", None),
+            spec(None, "Code", "B", Some(vec!["a", " a ", "#1", "1", ""])),
+        ],
+    )
+    .unwrap();
+    assert_eq!(count_rows(&h, "task_deps"), 2);
+}
+
+#[test]
+fn failed_validation_leaves_db_untouched() {
+    let h = hub();
+    let (_, claude, ck, agy, _) = setup_room(&h);
+    h.create_tasks(&ck, &[spec(None, "Design", "Existing", None)])
+        .unwrap();
+    let before = db_counts(&h);
+    // Cycle on the second and third, the first is valid: no missteps on the first.
+    let e = err_of(
+        &h,
+        &ck,
+        &[
+            spec(None, "Design", "Valid", None),
+            spec(Some("a"), "Code", "A", Some(vec!["b"])),
+            spec(Some("b"), "Design", "B", Some(vec!["a"])),
+        ],
+    );
+    assert!(e.contains("cycle"), "{e}");
+    assert_eq!(db_counts(&h), before);
+    assert!(!h.has_wake(claude).unwrap() && !h.has_wake(agy).unwrap());
+}
+
+#[test]
+fn insert_failure_rolls_back_plan_and_tasks() {
+    let h = hub();
+    let (_, claude, ck, agy, _) = setup_room(&h);
+    h.create_tasks(&ck, &[spec(None, "Design", "Existing", None)])
+        .unwrap();
+    let before = db_counts(&h);
+    h.conn()
+        .execute_batch(
+            "CREATE TRIGGER fail_dep BEFORE INSERT ON task_deps
+             BEGIN SELECT RAISE(ABORT, 'x'); END;",
+        )
+        .unwrap();
+    let e = err_of(
+        &h,
+        &ck,
+        &[
+            spec(Some("a"), "Design", "A", None),
+            spec(None, "Code", "B", Some(vec!["a"])),
+        ],
+    );
+    assert!(e.contains('x'), "{e}");
+    // Plans and actions were inserted before the error was completed.
+    assert_eq!(db_counts(&h), before);
+    assert!(!h.has_wake(claude).unwrap() && !h.has_wake(agy).unwrap());
+
+    // The trigger is the same as normal: the lock and the connection are still in use.
+    h.conn().execute_batch("DROP TRIGGER fail_dep").unwrap();
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("a"), "Design", "A", None),
+            spec(None, "Code", "B", Some(vec!["a"])),
+        ],
+    )
+    .unwrap();
+    assert_eq!(count_rows(&h, "plans"), before.0 + 1);
+}
+
+#[test]
+fn cascade_cancel_and_member_remove_and_label_loss() {
+    let h = hub();
+    let (code, claude, ck, agy, _) = setup_room(&h);
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("t1"), "Design", "UI", None),
+            spec(Some("t2"), "Code", "Code", Some(vec!["t1"])),
+            spec(Some("t3"), "Testing", "Test", Some(vec!["t2"])),
+        ],
+    )
+    .unwrap();
+    // Destroy t1 -> t2 and t3 are disconnected, reporting plan complete.
+    h.update_task(&ck, 1, "cancelled", None, Some("drop"))
+        .unwrap();
+    let tasks = &h.room_tasks(&code).unwrap()[0].tasks;
+    assert_eq!(tasks[0].state, "cancelled");
+    assert_eq!(tasks[1].state, "cancelled");
+    assert_eq!(tasks[2].state, "cancelled");
+    h.read(&ck).unwrap();
+
+    // Create Plan 2: Miss the Design label -> todo task stays with its assignee.
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("a1"), "Code", "Step 1", None),
+            spec(Some("a2"), "Design", "Step 2", Some(vec!["a1"])),
+        ],
+    )
+    .unwrap();
+    h.read(&ck).unwrap();
+    h.update_member_labels(agy, &[label_id(&h, "Design review")], None, None)
+        .unwrap();
+    let plan2 = &h.room_tasks(&code).unwrap()[1].tasks;
+    assert_eq!(plan2[1].state, "waiting_dep");
+    assert_eq!(plan2[1].note, None);
+    assert_eq!(plan2[1].member_id, agy);
+
+    // Members are still open -> open are cancelled and dependencies are cancelled.
+    h.update_member_labels(agy, &[label_id(&h, "Design")], None, None)
+        .unwrap();
+    h.read(&ck).unwrap();
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("b1"), "Design", "New 1", None),
+            spec(Some("b2"), "Code", "New 2", Some(vec!["b1"])),
+        ],
+    )
+    .unwrap();
+    h.read(&ck).unwrap();
+    h.remove_member(agy).unwrap();
+    let plan3 = &h.room_tasks(&code).unwrap()[2].tasks;
+    assert_eq!(plan3[0].state, "cancelled");
+    assert_eq!(plan3[1].state, "cancelled");
+    assert!(h.has_wake(claude).unwrap());
+}
+
+#[test]
+fn turn_status_table_covers_every_outcome() {
+    let h = hub();
+    let (code, _claude, ck, agy, ak) = setup_room(&h);
+    h.create_tasks(&ck, &[spec(None, "Design", "Task 1", None)])
+        .unwrap();
+    h.dispatch_for_test(&code);
+    h.read(&ak).unwrap();
+
+    // Reports in either language leave the plan's queued tasks alone.
+    let rid = h.room_info(&code).unwrap().id;
+    for prefix in [PLAN_REPORT_PREFIX, LEGACY_PLAN_REPORT_PREFIX] {
+        let report = insert_message(
+            &h.conn(),
+            rid,
+            None,
+            "event",
+            &format!("{prefix}99 complete: ok"),
+            None,
+            "labels",
+            None,
+        )
+        .unwrap();
+        h.conn()
+            .execute(
+                "INSERT INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
+                params![agy, report],
+            )
+            .unwrap();
+    }
+    let report_turn = h.turn_start(agy).unwrap();
+    assert!(report_turn.is_plan_report_only);
+    h.begin_task_turn(agy, &report_turn).unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &report_turn,
+        Some(("ok", None)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
+    h.read(&ak).unwrap();
+
+    h.reset_interrupted_tasks().unwrap();
+    // 2. stopped (cancelled) -> return to queued and have a wake message.
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "running");
+    h.settle_task_turn(agy, Instant::now(), true, &t, None, None)
+        .unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
+    assert!(h.has_wake(agy).unwrap());
+
+    // 3. error -> failed.
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.read(&ak).unwrap();
+    h.settle_task_turn(agy, Instant::now(), false, &t, None, Some("timed out"))
+        .unwrap();
+    let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
+    assert_eq!(view.state, "failed");
+    assert_eq!(view.note.as_deref(), Some("timed out"));
+
+    // 4. pending permission -> running / needs_user.
+    h.task_action(1, "retry").unwrap();
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.read(&ak).unwrap();
+    h.request_permission(&ak, "Bash", "npm test", None).unwrap();
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t,
+        Some(("waiting for approval", None)),
+        None,
+    )
+    .unwrap();
+    let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
+    assert_eq!(view.state, "needs_user");
+    h.decide_permission(1, "deny", None, None).unwrap();
+
+    // 5. ASK no @ -> running + needs_user (waiting_on = user).
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t,
+        Some(("ASK which color should I use?", None)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "needs_user");
+
+    h.read(&ak).unwrap();
+    h.post_user(&code, "@Antigravity blue").unwrap();
+    // A user-triggered turn explicitly changes the wait from user to provider.
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.read(&ak).unwrap();
+    h.update_task(
+        &ak,
+        1,
+        "waiting",
+        Some("provider"),
+        Some("ASK @Claude which API?"),
+    )
+    .unwrap();
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t,
+        Some(("ASK @Claude which API?", None)),
+        None,
+    )
+    .unwrap();
+    let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
+    assert_eq!(view.state, "waiting_provider");
+    assert_eq!(view.waiting_for.as_deref(), Some("Claude"));
+
+    // hub_task_update is respected at the end of the turn.
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.update_task(&ak, 1, "blocked", None, Some("missing documentation"))
+        .unwrap();
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t,
+        Some(("DONE by mistake", None)),
+        None,
+    )
+    .unwrap();
+    let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
+    assert_eq!(view.state, "blocked");
+    assert_eq!(view.note.as_deref(), Some("missing documentation"));
+
+    // BLOCKED from answer -> blocked.
+    h.task_action(1, "retry").unwrap();
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.read(&ak).unwrap();
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t,
+        Some(("BLOCKED API is missing", None)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "blocked");
+
+    // Nine, empty response -> failed.
+    h.task_action(1, "retry").unwrap();
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.read(&ak).unwrap();
+    h.settle_task_turn(agy, Instant::now(), false, &t, Some(("   ", None)), None)
+        .unwrap();
+    let view = &h.room_tasks(&code).unwrap()[0].tasks[0];
+    assert_eq!(view.state, "failed");
+    assert_eq!(view.note.as_deref(), Some("Empty response"));
+
+    // 10. Normal response after an explicit retry -> done.
+    h.task_action(1, "retry").unwrap();
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t,
+        Some(("DONE finished", None)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "done");
+}
+
+fn task_status(h: &Hub, id: i64) -> String {
+    h.conn()
+        .query_row("SELECT status FROM tasks WHERE id = ?1", [id], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn settle_skips_removed_member_but_still_dispatches_and_consumes_marker() {
+    let h = hub();
+    let (code, claude, ck, agy, ak) = setup_room(&h);
+    h.create_tasks(&ck, &[spec(None, "Design", "Task A", None)])
+        .unwrap();
+    h.dispatch_for_test(&code);
+    // Claude's B was not delivered (todo) until the next delivery.
+    h.create_tasks(&ck, &[spec(None, "Code", "Task B", None)])
+        .unwrap();
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.read(&ak).unwrap();
+    assert_eq!(task_status(&h, 1), "running");
+    assert_eq!(task_status(&h, 2), "todo");
+
+    // Members are marked removed at the end of the turn: their jobs remain intact.
+    h.conn()
+        .execute("UPDATE members SET status = 'removed' WHERE id = ?1", [agy])
+        .unwrap();
+    h.task_updated_in_turn.lock().unwrap().insert(agy, 1);
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t,
+        Some(("DONE xong", None)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(task_status(&h, 1), "running");
+    // ...but the Hub still hands over the next task to the other members and wakes them up.
+    assert_eq!(task_status(&h, 2), "queued");
+    assert!(h.has_wake(claude).unwrap());
+    // Marker is consumed even if the update is ignored.
+    assert!(h.task_updated_in_turn.lock().unwrap().get(&agy).is_none());
+}
+
+#[test]
+fn restart_waits_for_antigravity_card_decision() {
+    for decision in ["once", "deny"] {
+        let h = hub();
+        let (code, _, ck, agy, ak) = setup_room(&h);
+        h.create_tasks(&ck, &[spec(None, "Design", "Task 1", None)])
+            .unwrap();
+        h.dispatch_for_test(&code);
+        let turn = h.turn_start(agy).unwrap();
+        h.begin_task_turn(agy, &turn).unwrap();
+        h.read(&ak).unwrap();
+        h.request_permission(&ak, "Bash", "gh issue create", None)
+            .unwrap();
+        let id = h.permission_requests(&code).unwrap()[0].id;
+        h.reset_interrupted_turns().unwrap();
+        assert_eq!(task_status(&h, 1), "running");
+        assert!(!h.has_wake(agy).unwrap());
+        h.decide_permission(id, decision, None, None).unwrap();
+        assert!(h.has_wake(agy).unwrap());
+    }
+}
+
+#[test]
+fn settle_ignores_permission_request_older_than_ttl() {
+    let h = hub();
+    let (code, _claude, ck, agy, ak) = setup_room(&h);
+    h.create_tasks(&ck, &[spec(None, "Design", "Task 1", None)])
+        .unwrap();
+    h.dispatch_for_test(&code);
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.read(&ak).unwrap();
+    h.request_permission(&ak, "Bash", "npm test", None).unwrap();
+    assert!(has_pending_for_task(&h.conn(), 1).unwrap());
+    // 24 hour deadline: no more waiting, treatment as usual.
+    h.conn()
+        .execute(
+            "UPDATE permission_requests SET created_at = unixepoch() - ?1",
+            [REQUEST_TTL_SECS + 10],
+        )
+        .unwrap();
+    assert!(!has_pending_for_task(&h.conn(), 1).unwrap());
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t,
+        Some(("DONE finished", None)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(task_status(&h, 1), "done");
+}
+
+#[test]
+fn settle_ignores_marker_pointing_to_other_task() {
+    let h = hub();
+    let (code, _claude, ck, agy, ak) = setup_room(&h);
+    h.create_tasks(&ck, &[spec(None, "Design", "Task 1", None)])
+        .unwrap();
+    h.dispatch_for_test(&code);
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.read(&ak).unwrap();
+    // Marker refers to the other thing being chosen: ignore, deal with the answer.
+    h.task_updated_in_turn.lock().unwrap().insert(agy, 999);
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t,
+        Some(("BLOCKED API is missing", None)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(task_status(&h, 1), "blocked");
+    assert!(h.task_updated_in_turn.lock().unwrap().get(&agy).is_none());
+}
+
+#[test]
+fn message_grouping_and_asker_wake_follow_section_5() {
+    let h = hub();
+    let (code, claude, ck, agy, ak) = setup_room(&h);
+    h.create_tasks(&ck, &[spec(None, "Design", "Design the home page", None)])
+        .unwrap();
+    h.dispatch_for_test(&code);
+    h.read(&ck).unwrap();
+
+    // Antigravity is running to #1.
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.read(&ak).unwrap();
+
+    // messages is usually in turn -> receive task_id = Some(1).
+    h.post_agent(&ak, "WIP working on the design", None)
+        .unwrap();
+    let last = h.messages(&code, 0).unwrap().pop().unwrap();
+    assert_eq!(last.task_id, Some(1));
+
+    // BLOCKED no @ -> task_id = None (now in main chat), and does not wake up the Master according to the old rules.
+    let mid = h
+        .post_turn_reply(agy, &t, "BLOCKED missing font")
+        .unwrap()
+        .unwrap();
+    let msg = h.messages(&code, mid - 1).unwrap().remove(0);
+    assert_eq!(msg.task_id, None);
+    assert!(!h.has_wake(claude).unwrap());
+
+    // ASK @Claude -> hold task_id = Some(1) and set waiting_on = 'provider'.
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t,
+        Some(("ASK @Claude which font?", None)),
+        None,
+    )
+    .unwrap();
+    // Put the one back to waiting_on = provider.
+    let t2 = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t2).unwrap();
+    let ask_id = h
+        .post_turn_reply(agy, &t2, "ASK @Claude which font should I use?")
+        .unwrap()
+        .unwrap();
+    assert_eq!(h.messages(&code, ask_id - 1).unwrap()[0].task_id, Some(1));
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t2,
+        Some(("ASK @Claude which font should I use?", None)),
+        None,
+    )
+    .unwrap();
+
+    // Claude answers the question in #1 without @Antigravity -> still waking up Antigravity and inheriting task_id = Some(1).
+    let ct = h.turn_start(claude).unwrap();
+    assert_eq!(ct.inherited_task_id, Some(1));
+    assert_eq!(ct.ask_asker_member_id, Some(agy));
+    h.begin_task_turn(claude, &ct).unwrap();
+    h.read(&ck).unwrap();
+    h.read(&ak).unwrap();
+    let ans_id = h
+        .post_turn_reply(claude, &ct, "Use Be Vietnam Pro.")
+        .unwrap()
+        .unwrap();
+    assert_eq!(h.messages(&code, ans_id - 1).unwrap()[0].task_id, Some(1));
+    assert!(h.has_wake(agy).unwrap());
+    h.settle_task_turn(
+        claude,
+        Instant::now(),
+        false,
+        &ct,
+        Some(("Use Be Vietnam Pro.", None)),
+        None,
+    )
+    .unwrap();
+
+    // Pass the user call -> task_id = None even if it is open.
+    h.read(&ak).unwrap();
+    h.post_user(&code, "@Antigravity briefly explain").unwrap();
+    let ut = h.turn_start(agy).unwrap();
+    assert!(ut.woken_by_user);
+    h.begin_task_turn(agy, &ut).unwrap();
+    h.read(&ak).unwrap();
+    let ureply = h
+        .post_turn_reply(agy, &ut, "Brief explanation.")
+        .unwrap()
+        .unwrap();
+    assert_eq!(h.messages(&code, ureply - 1).unwrap()[0].task_id, None);
+}
+
+#[test]
+fn reset_interrupted_tasks_requeues_running_and_adds_missing_wake() {
+    let h = hub();
+    let (code, _claude, ck, agy, ak) = setup_room(&h);
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("a"), "Design", "Task A", None),
+            spec(Some("b"), "Code", "Task B", None),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&code);
+    let t = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t).unwrap();
+    h.read(&ak).unwrap();
+    assert!(!h.has_wake(agy).unwrap());
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "running");
+
+    // Reset: the running of the agent Strix opens in queued, creating wake notifications if missing; the running of the other session remains the same.
+    let count = h.reset_interrupted_tasks().unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(h.reset_interrupted_tasks().unwrap(), 0);
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
+    assert!(h.has_wake(agy).unwrap());
+}
+
+#[test]
+fn attach_and_provider_selection_and_limit_and_activity_work() {
+    let proj = tempfile::tempdir().unwrap();
+    let h = hub();
+    let room = h
+        .create_labels_room(
+            proj.path().to_str().unwrap(),
+            &[
+                NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![label_id(&h, "Planning"), label_id(&h, "Code")],
+                    model: None,
+                    effort: None,
+                },
+                NewRoomProvider {
+                    provider: "antigravity".into(),
+                    master: false,
+                    label_ids: vec![label_id(&h, "Design"), label_id(&h, "Code")],
+                    model: None,
+                    effort: None,
+                },
+            ],
+        )
+        .unwrap();
+    let ms = h.members(&room.code).unwrap();
+    let claude = ms.iter().find(|m| m.label == "Claude").unwrap().id;
+    let agy = ms.iter().find(|m| m.label == "Antigravity").unwrap().id;
+    let ck = member_key(&h, claude);
+    let ak = member_key(&h, agy);
+    h.read(&ck).unwrap();
+    h.read(&ak).unwrap();
+
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("d"), "Design", "Design the UI", None),
+            spec(Some("c"), "Code", "Implement", Some(vec!["d"])),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&room.code);
+    let plans = h.room_tasks(&room.code).unwrap();
+    assert_eq!(plans[0].tasks[1].member_id, agy);
+
+    // Antigravity runs the task 1, records the activity and sends the attachment file -> install task_id = 1.
+    std::fs::write(proj.path().join("ui.html"), "<div>ok</div>").unwrap();
+    let t1 = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &t1).unwrap();
+    h.read(&ak).unwrap();
+    {
+        let _act = h.begin_activity(agy);
+        h.plan(&ak, &[("Write HTML".into(), "done".into())])
+            .unwrap();
+        h.note_agent_output(
+            agy,
+            br#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"Write","input":{"file_path":"ui.html"}}]}}"#,
+        );
+        h.note_agent_output(
+            agy,
+            br#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","content":"ok"}]}}"#,
+        );
+        h.record_turn_activity(h.room_info(&room.code).unwrap().id, agy, &t1);
+    }
+    h.attach(&ak, "ui.html", Some("design")).unwrap();
+    let file_msg = h.messages(&room.code, 0).unwrap().pop().unwrap();
+    assert_eq!(file_msg.task_id, Some(1));
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &t1,
+        Some(("DONE ui.html", None)),
+        None,
+    )
+    .unwrap();
+
+    let view1 = &h.room_tasks(&room.code).unwrap()[0].tasks[0];
+    assert_eq!(view1.tool_count, 1);
+    assert_eq!(view1.steps.len(), 1);
+    assert_eq!(view1.tools.len(), 1);
+    assert_eq!(view1.tools[0].tool, "Write");
+
+    // The 2 receipts depend on the #1+ file attached in the briefing.
+    let brief2 = h.read(&ak).unwrap();
+    assert!(
+        brief2.contains("- Depends on #1 (Design): Design the UI"),
+        "{brief2}"
+    );
+    assert!(brief2.contains("[Attachments: ui.html]"), "{brief2}");
+
+    h.create_tasks(
+        &ck,
+        &[TaskSpec {
+            ref_id: None,
+            label: "Design".into(),
+            provider: Some("claude".into()),
+            title: "Assigned without label".into(),
+            brief: None,
+            after: None,
+        }],
+    )
+    .unwrap();
+
+    assert_eq!(
+        h.room_tasks(&room.code).unwrap()[1].tasks[0].member_id,
+        claude
+    );
+
+    // Over MAX_OPEN_TASKS was rejected.
+    let many: Vec<TaskSpec> = (0..MAX_OPEN_TASKS)
+        .map(|i| spec(None, "Planning", &format!("V{i}"), None))
+        .collect();
+    assert!(h.create_tasks(&ck, &many).is_err());
+}
+
+#[test]
+fn dependent_task_receives_the_final_reply_of_its_dependency() {
+    let proj = tempfile::tempdir().unwrap();
+    let h = hub();
+    let provider = |name: &str, master: bool, label: &str| NewRoomProvider {
+        provider: name.into(),
+        master,
+        label_ids: vec![label_id(&h, label)],
+        model: None,
+        effort: None,
+    };
+    let room = h
+        .create_labels_room(
+            proj.path().to_str().unwrap(),
+            &[
+                provider("claude", true, "Code"),
+                provider("antigravity", false, "Design"),
+                provider("codex", false, "Design review"),
+            ],
+        )
+        .unwrap();
+    let ms = h.members(&room.code).unwrap();
+    let id_of = |label: &str| ms.iter().find(|m| m.label == label).unwrap().id;
+    let (claude, agy, codex) = (id_of("Claude"), id_of("Antigravity"), id_of("Codex"));
+    let (bk, ak, ck) = (
+        member_key(&h, claude),
+        member_key(&h, agy),
+        member_key(&h, codex),
+    );
+    // A (Antigravity) -> B (Claude); C (Codex) is independent.
+    h.create_tasks(
+        &bk,
+        &[
+            spec(Some("a"), "Design", "Research", None),
+            spec(Some("b"), "Code", "Implement", Some(vec!["a"])),
+            spec(None, "Design review", "Unrelated task", None),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&room.code);
+    let turn = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &turn).unwrap();
+    h.read(&ak).unwrap();
+    h.read(&bk).unwrap();
+    h.read(&ck).unwrap();
+    let reply = format!(
+        "DONE research complete.\n{}\nConclusion: see docs/research.md",
+        "details ".repeat(40)
+    );
+    let msg = h.post_turn_reply(agy, &turn, &reply).unwrap().unwrap();
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &turn,
+        Some((&reply, Some(msg))),
+        None,
+    )
+    .unwrap();
+    let dep_section = |brief: &str| brief[brief.find("- Depends on #1").unwrap()..].to_string();
+
+    // The messages was in "messages": no repetition of content.
+    let brief = h.read(&bk).unwrap();
+    assert_eq!(
+        brief.matches("Conclusion: see docs/research.md").count(),
+        1,
+        "{brief}"
+    );
+    let dep = dep_section(&brief);
+    assert!(dep.contains(&format!("see #{msg} above")), "{dep}");
+    assert!(!dep.contains("details"), "{dep}");
+
+    // I've read: the dependent part has the answer, not the self-cut note.
+    let brief = h.read(&bk).unwrap();
+    let dep = dep_section(&brief);
+    assert!(dep.contains(&format!("Result (#{msg}): {reply}")), "{dep}");
+    assert_eq!(dep.matches("DONE research complete").count(), 1, "{dep}");
+    assert!(!dep.contains(" — "), "{dep}");
+
+    // Independence doesn't take away from A.
+    let brief = h.read(&ck).unwrap();
+    let brief_again = h.read(&ck).unwrap();
+    assert!(
+        brief.contains("Unrelated task") && !brief.contains("- Depends on"),
+        "{brief}"
+    );
+    assert!(!brief_again.contains("docs/khao-sat.md"), "{brief_again}");
+
+    // Note agent self-writing remains in print; message file sent afterwards does not replace the answer; too long is cut.
+    h.update_task(&ak, 1, "done", None, Some("remember port 8080"))
+        .unwrap();
+    std::fs::write(proj.path().join("a.md"), "a").unwrap();
+    h.attach(&ak, "a.md", None).unwrap();
+    h.conn()
+        .execute(
+            "UPDATE messages SET task_id = 1 WHERE body = 'FILE a.md'",
+            [],
+        )
+        .unwrap();
+    h.conn()
+        .execute(
+            "UPDATE messages SET body = ?2 WHERE id = ?1",
+            params![msg, "long ".repeat(4000)],
+        )
+        .unwrap();
+    h.read(&bk).unwrap();
+    let dep = dep_section(&h.read(&bk).unwrap());
+    assert!(
+        dep.contains(" — remember port 8080 [Attachments: a.md]"),
+        "{dep}"
+    );
+    assert!(dep.contains(&format!("Result (#{msg}): long")), "{dep}");
+    assert!(
+        dep.contains(&format!("hub_history message_id={msg}")),
+        "{dep}"
+    );
+    assert!(
+        text::estimate_tokens(&dep) < 2300,
+        "{}",
+        text::estimate_tokens(&dep)
+    );
+}
+
+fn chained_tasks(h: &Hub) -> (String, i64, String, String) {
+    let (code, _claude, ck, agy, ak) = setup_room(h);
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("a"), "Design", "Design", None),
+            spec(Some("b"), "Code", "Implement", Some(vec!["a"])),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&code);
+    (code, agy, ak, ck)
+}
+
+fn chained_turn(h: &Hub) -> (String, i64, String, String, TurnStart) {
+    let (code, agy, ak, ck) = chained_tasks(h);
+    let turn = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &turn).unwrap();
+    h.read(&ak).unwrap();
+    (code, agy, ak, ck, turn)
+}
+
+#[test]
+fn user_chat_requires_explicit_completion_even_with_an_assignment_wake() {
+    for complete_on_first_turn in [false, true] {
+        let h = hub();
+        let (code, worker, key, next) = chained_tasks(&h);
+        for complete in [complete_on_first_turn, true] {
+            h.post_user(&code, "@Antigravity Have you found the cause?")
+                .unwrap();
+            let turn = h.turn_start(worker).unwrap();
+            assert!(turn.woken_by_user);
+            assert_eq!(turn.exec_task_id, Some(1));
+            h.begin_task_turn(worker, &turn).unwrap();
+            h.read(&key).unwrap();
+            let reply = if complete {
+                h.update_task(&key, 1, "done", None, None).unwrap();
+                "DONE design delivered"
+            } else {
+                "Still investigating"
+            };
+            let msg = h.post_turn_reply(worker, &turn, reply).unwrap().unwrap();
+            assert_eq!(
+                h.room_tasks(&code).unwrap()[0].tasks[1].state,
+                "waiting_dep"
+            );
+            h.settle_task_turn(
+                worker,
+                Instant::now(),
+                false,
+                &turn,
+                Some((reply, Some(msg))),
+                None,
+            )
+            .unwrap();
+            let result: Option<i64> = h
+                .conn()
+                .query_row("SELECT result_msg_id FROM tasks WHERE id=1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(result, complete.then_some(msg));
+            if complete {
+                assert_eq!(task_status(&h, 2), "queued");
+                assert_eq!(
+                    dependency_of(&h, &next)
+                        .matches(&format!("Result (#{msg})"))
+                        .count(),
+                    1
+                );
+                break;
+            }
+            assert_eq!(task_status(&h, 1), "running");
+            assert_eq!(
+                h.room_tasks(&code).unwrap()[0].tasks[1].state,
+                "waiting_dep"
+            );
+        }
+    }
+}
+
+/// Partly depends on the context of the aftermath, after the new messages has been read.
+fn dependency_of(h: &Hub, key: &str) -> String {
+    h.read(key).unwrap();
+    let brief = h.read(key).unwrap();
+    brief[brief.find("- Depends on #1").unwrap()..].to_string()
+}
+
+#[test]
+fn reply_to_the_user_is_still_the_result_of_the_task() {
+    let h = hub();
+    let (code, agy, ak, ck, turn) = chained_turn(&h);
+    h.post_agent(&ak, "WIP working on the design", None)
+        .unwrap();
+    let ask = "ASK which color should I use?";
+    let ask_id = h.post_turn_reply(agy, &turn, ask).unwrap();
+    h.settle_task_turn(agy, Instant::now(), false, &turn, Some((ask, ask_id)), None)
+        .unwrap();
+    h.post_user(&code, "@Antigravity Use blue.").unwrap();
+    let turn = h.turn_start(agy).unwrap();
+    assert!(turn.woken_by_user);
+    h.begin_task_turn(agy, &turn).unwrap();
+    h.update_task(&ak, 1, "done", None, Some("Blue design"))
+        .unwrap();
+    let reply = "DONE final design is in docs/a.md";
+    let msg = h.post_turn_reply(agy, &turn, reply).unwrap().unwrap();
+    assert_eq!(h.messages(&code, 0).unwrap().last().unwrap().task_id, None);
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &turn,
+        Some((reply, Some(msg))),
+        None,
+    )
+    .unwrap();
+    let dep = dependency_of(&h, &ck);
+    assert!(dep.contains(&format!("Result (#{msg}): {reply}")), "{dep}");
+}
+
+#[test]
+fn failed_turn_after_done_passes_no_progress_message_as_result() {
+    let h = hub();
+    let (_code, agy, ak, ck, turn) = chained_turn(&h);
+    h.post_agent(&ak, "WIP working on the design", None)
+        .unwrap();
+    h.update_task(&ak, 1, "done", None, Some("draft finished"))
+        .unwrap();
+    h.settle_task_turn(agy, Instant::now(), false, &turn, None, Some("timed out"))
+        .unwrap();
+    let dep = dependency_of(&h, &ck);
+    assert!(dep.contains("draft finished"), "{dep}");
+    assert!(!dep.contains("Result"), "{dep}");
+}
+
+#[test]
+fn mark_done_by_user_passes_no_progress_message_as_result() {
+    let h = hub();
+    let (_code, agy, ak, ck, turn) = chained_turn(&h);
+    h.post_agent(&ak, "WIP working on the design", None)
+        .unwrap();
+    let reply = "DONE final design is in docs/a.md";
+    let msg = h.post_turn_reply(agy, &turn, reply).unwrap();
+    h.task_action(1, "done").unwrap();
+    h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, msg)), None)
+        .unwrap();
+    let dep = dependency_of(&h, &ck);
+    assert!(!dep.contains("Result"), "{dep}");
+}
+
+#[test]
+fn skipped_duplicate_reply_is_still_the_result() {
+    let h = hub();
+    let (code, agy, ak, ck, turn) = chained_turn(&h);
+    let reply = "DONE final design is in docs/a.md";
+    h.post_agent(&ak, reply, None).unwrap();
+    let msg = h.messages(&code, 0).unwrap().last().unwrap().id;
+    h.post_agent(&ak, "WIP clean up temporary files", None)
+        .unwrap();
+    let reused = h.post_turn_reply(agy, &turn, reply).unwrap();
+    assert_eq!(reused, Some(msg));
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &turn,
+        Some((reply, reused)),
+        None,
+    )
+    .unwrap();
+    let dep = dependency_of(&h, &ck);
+    assert!(dep.contains(reply), "{dep}");
+    assert!(!dep.contains("clean up temporary files"), "{dep}");
+}
+
+#[test]
+fn note_survives_when_the_result_is_too_long_to_quote() {
+    let h = hub();
+    let (code, _claude, ck, _agy, ak) = setup_room(&h);
+    let refs = ["a", "b", "c", "d", "e"];
+    let mut specs: Vec<_> = refs
+        .iter()
+        .map(|r| spec(Some(r), "Design", "Design", None))
+        .collect();
+    specs.push(spec(None, "Code", "Implement", Some(refs.to_vec())));
+    h.create_tasks(&ck, &specs).unwrap();
+    for id in 1..=5 {
+        h.post_agent(&ak, &format!("result {id}"), None).unwrap();
+        let body = format!("summary {id} {}", "long ".repeat(4000));
+        let conn = h.conn();
+        let msg: i64 = conn
+            .query_row("SELECT max(id) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "UPDATE messages SET body = ?2 WHERE id = ?1",
+            params![msg, body],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tasks SET status = 'done', note = ?2, result_msg_id = ?3 WHERE id = ?1",
+            params![id, format!("summary {id}"), msg],
+        )
+        .unwrap();
+    }
+    h.dispatch_for_test(&code);
+    h.read(&ck).unwrap();
+    let brief = h.read(&ck).unwrap();
+    // The first four results are quoted; the fifth result is empty but summarized.
+    let last = &brief[brief.find("- Depends on #5").unwrap()..];
+    assert!(last.contains(" — summary 5"), "{last}");
+    assert!(!last.contains("long long"), "{last}");
+}
+
+#[test]
+fn question_is_not_kept_as_the_result() {
+    let h = hub();
+    let (_code, agy, _ak, ck, turn) = chained_turn(&h);
+    let ask = "ASK which color should I use?";
+    let msg = h.post_turn_reply(agy, &turn, ask).unwrap();
+    h.settle_task_turn(agy, Instant::now(), false, &turn, Some((ask, msg)), None)
+        .unwrap();
+    h.task_action(1, "done").unwrap();
+    let dep = dependency_of(&h, &ck);
+    assert!(!dep.contains("Result"), "{dep}");
+}
+
+#[test]
+fn question_or_blocker_after_explicit_done_is_not_kept_as_the_result() {
+    for reply in [
+        "ASK should I deploy a preview?",
+        "BLOCKED no test environment",
+    ] {
+        let h = hub();
+        let (_code, agy, ak, ck, turn) = chained_turn(&h);
+        h.update_task(&ak, 1, "done", None, Some("Design complete"))
+            .unwrap();
+        let msg = h.post_turn_reply(agy, &turn, reply).unwrap();
+        assert!(msg.is_some());
+        h.settle_task_turn(agy, Instant::now(), false, &turn, Some((reply, msg)), None)
+            .unwrap();
+        assert_eq!(task_status(&h, 1), "done");
+        assert_eq!(task_status(&h, 2), "queued");
+        let dep = dependency_of(&h, &ck);
+        assert!(dep.contains("Design complete"), "{dep}");
+        assert!(!dep.contains("Result"), "{dep}");
+    }
+}
+
+#[test]
+fn dependent_task_waits_for_the_turn_that_marked_its_dependency_done() {
+    let h = hub();
+    let (_code, claude, ck, agy, ak) = setup_room(&h);
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("a"), "Design", "Design", None),
+            spec(Some("b"), "Code", "Implement", Some(vec!["a"])),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&_code);
+    let turn = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &turn).unwrap();
+    h.read(&ak).unwrap();
+    h.post_agent(&ak, "WIP working on the design", None)
+        .unwrap();
+    h.update_task(&ak, 1, "done", None, None).unwrap();
+    assert_eq!(task_status(&h, 2), "todo");
+    let plans = h.room_tasks(&_code).unwrap();
+    assert_eq!(plans[0].tasks[1].state, "waiting_dep");
+    assert_eq!(plans[0].tasks[1].waiting_for.as_deref(), Some("Design"));
+
+    // Another person's slip in the middle doesn't release dependence either.
+    let other = h.turn_start(claude).unwrap();
+    h.settle_task_turn(
+        claude,
+        Instant::now(),
+        false,
+        &other,
+        Some(("ok", None)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(task_status(&h, 2), "todo");
+
+    // The final answer starts with "FILE" but no file is still the result.
+    let reply = "FILE docs/a.md is the final design";
+    let msg = h.post_turn_reply(agy, &turn, reply).unwrap().unwrap();
+    h.settle_task_turn(
+        agy,
+        Instant::now(),
+        false,
+        &turn,
+        Some((reply, Some(msg))),
+        None,
+    )
+    .unwrap();
+    assert_eq!(task_status(&h, 2), "queued");
+    h.read(&ck).unwrap();
+    let brief = h.read(&ck).unwrap();
+    assert!(
+        brief.contains(&format!("Result (#{msg}): {reply}")),
+        "{brief}"
+    );
+}
+
+#[test]
+fn restart_releases_tasks_held_by_an_unfinished_turn() {
+    let h = hub();
+    let (code, _claude, ck, agy, ak) = setup_room(&h);
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("a"), "Design", "Design", None),
+            spec(Some("b"), "Code", "Implement", Some(vec!["a"])),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&code);
+    let turn = h.turn_start(agy).unwrap();
+    h.begin_task_turn(agy, &turn).unwrap();
+    h.update_task(&ak, 1, "done", None, None).unwrap();
+    assert_eq!(task_status(&h, 2), "todo");
+
+    // Hub restarted: the temporary panel is gone.
+    h.conn()
+        .execute("DELETE FROM temp.pending_results", [])
+        .unwrap();
+    h.reset_interrupted_tasks().unwrap();
+    assert_eq!(task_status(&h, 2), "queued");
+}
+fn assert_task_row(
+    h: &Hub,
+    state: &str,
+    wait: Option<&str>,
+    note: Option<&str>,
+    finished: bool,
+    result: Option<i64>,
+) {
+    h.conn()
+        .query_row(
+            "SELECT status, waiting_on, note, finished_at, result_msg_id FROM tasks WHERE id=1",
+            [],
+            |row| {
+                assert_eq!(row.get::<_, String>(0)?, state);
+                assert_eq!(row.get::<_, Option<String>>(1)?.as_deref(), wait);
+                assert_eq!(row.get::<_, Option<String>>(2)?.as_deref(), note);
+                assert_eq!(row.get::<_, Option<i64>>(3)?.is_some(), finished);
+                assert_eq!(row.get::<_, Option<i64>>(4)?, result);
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn completion_sources_preserve_distinct_results_and_release_dependencies() {
+    for source in ["agent", "turn", "user"] {
+        let h = hub();
+        let (_, worker, key, master, turn) = chained_turn(&h);
+        assert_task_row(&h, "running", None, None, false, None);
+        let reply = "DONE new result";
+        let msg = h.post_turn_reply(worker, &turn, reply).unwrap().unwrap();
+        h.conn().execute("UPDATE tasks SET note='old', waiting_on='user', result_msg_id=(SELECT min(id) FROM messages) WHERE id=1", []).unwrap();
+        let old: i64 = h
+            .conn()
+            .query_row("SELECT min(id) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_ne!(msg, old);
+        if source == "agent" {
+            h.update_task(&key, 1, "done", None, Some(" explicit "))
+                .unwrap();
+            h.update_task(&key, 1, "done", None, None).unwrap();
+            assert_task_row(&h, "done", None, Some("explicit"), true, Some(old));
+            assert_eq!(task_status(&h, 2), "todo");
+            assert_eq!(count_rows(&h, "temp.pending_results"), 1);
+        } else if source == "user" {
+            h.task_action(1, "done").unwrap();
+            assert_task_row(&h, "done", None, Some("old"), true, Some(old));
+            assert_eq!(task_status(&h, 2), "queued");
+        }
+        h.settle_task_turn(
+            worker,
+            Instant::now(),
+            false,
+            &turn,
+            Some((reply, Some(msg))),
+            None,
+        )
+        .unwrap();
+        let (note, result) = match source {
+            "agent" => ("explicit", msg),
+            "user" => ("old", old),
+            _ => (reply, msg),
+        };
+        assert_task_row(&h, "done", None, Some(note), true, Some(result));
+        assert_eq!(task_status(&h, 2), "queued");
+        assert!(h.has_wake(h.member(&master).unwrap().id).unwrap());
+        assert_eq!(count_rows(&h, "temp.pending_results"), 0);
+        assert_eq!(
+            h.task_action(1, "cancel").unwrap_err().to_string(),
+            "Task #1 already has status done"
+        );
+        h.update_task(&master, 1, "cancelled", None, None).unwrap();
+        assert_task_row(&h, "cancelled", None, Some(note), true, Some(result));
+        assert_eq!(task_status(&h, 2), "cancelled");
+        assert_eq!(
+            h.task_action(1, "done").unwrap_err().to_string(),
+            "Task #1 was cancelled"
+        );
+        assert_eq!(
+            h.update_task(&key, 1, "done", None, None)
+                .unwrap_err()
+                .to_string(),
+            "Task #1 was cancelled"
+        );
+    }
+}
+
+#[test]
+fn retry_failure_and_recovery_preserve_their_column_effects() {
+    let h = hub();
+    let (_, worker, key, _, turn) = chained_turn(&h);
+    h.settle_task_turn(
+        worker,
+        Instant::now(),
+        false,
+        &turn,
+        Some((" ", None)),
+        None,
+    )
+    .unwrap();
+    assert_task_row(&h, "failed", None, Some("Empty response"), false, None);
+    h.task_action(1, "retry").unwrap();
+    assert_task_row(&h, "queued", None, None, false, None);
+    let retry: String = h
+        .conn()
+        .query_row(
+            "SELECT body FROM messages WHERE task_id=1 ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retry, "Retrying task #1 for @Antigravity (Design): Design");
+    assert!(h.has_wake(worker).unwrap());
+    h.update_task(&key, 1, "waiting", Some("provider"), Some("review"))
+        .unwrap();
+    assert_task_row(&h, "running", Some("provider"), Some("review"), false, None);
+    assert_eq!(h.reset_interrupted_tasks().unwrap(), 1);
+    assert_task_row(&h, "queued", None, Some("review"), false, None);
+    h.update_task(&key, 1, "blocked", None, None).unwrap();
+    assert_task_row(&h, "blocked", None, Some("review"), false, None);
+    h.task_action(1, "retry").unwrap();
+    assert_task_row(&h, "queued", None, None, false, None);
+    h.task_action(1, "cancel").unwrap();
+    assert_task_row(&h, "cancelled", None, None, true, None);
+    assert_eq!(
+        h.task_action(1, "cancel").unwrap_err().to_string(),
+        "Task #1 already has status cancelled"
+    );
+}

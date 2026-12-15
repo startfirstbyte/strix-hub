@@ -20,4 +20,4 @@ Use this map to find the business rule that governs a behavior. To start from a 
 
 Project Resources stores attachments referenced by chat messages and reports pull request changes as room events.
 
-The domains share one `Hub` and SQLite database. A file such as `transport/api.rs` handles requests for several areas. Start with the specific route handler when tracing a rule from the API.
+The domains share one `Hub` and SQLite database. Modules under `transport/api/` group HTTP handlers by resource. Start with the specific route handler when tracing a rule from the API.
