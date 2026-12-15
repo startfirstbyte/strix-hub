@@ -38,6 +38,88 @@ const MAX_INPUT_JSON_BYTES: usize = 20_000;
 /// The length of the summary command in the room's event sequence.
 const EVENT_COMMAND_CHARS: usize = 60;
 
+/// "Always" rules of the room's project for `provider`, project-wide or for the agent's role.
+fn always_rules(
+    conn: &Connection,
+    room_id: i64,
+    provider: &str,
+    role_id: Option<i64>,
+) -> Result<Vec<String>> {
+    Ok(conn
+        .prepare(
+            "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
+             WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'
+               AND (pr.role_id IS NULL OR pr.role_id = ?3)",
+        )?
+        .query_map(params![room_id, provider, role_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The user's answer to a permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Once,
+    Always,
+    AlwaysRole,
+    Deny,
+}
+
+impl Decision {
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "once" => Ok(Self::Once),
+            "always" => Ok(Self::Always),
+            "always_role" => Ok(Self::AlwaysRole),
+            "deny" => Ok(Self::Deny),
+            _ => bail!("Decision must be once, always, always_role, or deny"),
+        }
+    }
+}
+
+/// Stored status of a permission request (`permission_requests.status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestStatus {
+    Pending,
+    ApprovedOnce,
+    ApprovedAlways,
+    Denied,
+    Expired,
+}
+
+impl RequestStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::ApprovedOnce => "approved_once",
+            Self::ApprovedAlways => "approved_always",
+            Self::Denied => "denied",
+            Self::Expired => "expired",
+        }
+    }
+
+    const ALL: [Self; 5] = [
+        Self::Pending,
+        Self::ApprovedOnce,
+        Self::ApprovedAlways,
+        Self::Denied,
+        Self::Expired,
+    ];
+}
+
+impl rusqlite::types::FromSql for RequestStatus {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        let value = value.as_str()?;
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+            .ok_or_else(|| {
+                rusqlite::types::FromSqlError::Other(
+                    anyhow::anyhow!("Invalid permission request status").into(),
+                )
+            })
+    }
+}
+
 /// Room setting applied at the start of each Strix-managed turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1350,7 +1432,7 @@ pub fn is_dangerous(tool: &str, input_or_command: &str) -> bool {
 /// The `provider` value of the rule: the same as `members.app`; the old Gemini CLI has moved to antigravity.
 fn provider_of(app: &str) -> &str {
     match app {
-        "gemini_cli" | "antigravity" => "antigravity",
+        "gemini_cli" | "antigravity" => Provider::Antigravity.app(),
         other => other,
     }
 }
@@ -1457,7 +1539,8 @@ fn normalize_tool(tool: &str, provider: &str) -> String {
             | "run_shell_command"
             | "terminal"
             | "exec"
-    ) || (provider == "antigravity" && matches!(low.as_str(), "powershell" | "cmd"));
+    ) || (provider == Provider::Antigravity.app()
+        && matches!(low.as_str(), "powershell" | "cmd"));
     if t.is_empty() || shell {
         "Bash".into()
     } else {
@@ -1495,7 +1578,7 @@ struct RequestRow {
     command: String,
     rule: String,
     dangerous: bool,
-    status: String,
+    status: RequestStatus,
     stale: bool,
     project_id: Option<i64>,
     role_id: Option<i64>,
@@ -1511,12 +1594,12 @@ fn decide_provider_action(
     conn: &Connection,
     id: i64,
     request: &RequestRow,
-    decision: &str,
+    decision: Decision,
     rule: Option<&str>,
     note: Option<&str>,
 ) -> Result<InTurnAnswer> {
     if !hub.prompt_waits.has_live_waiter(id)
-        || !matches!(decision, "once" | "deny")
+        || !matches!(decision, Decision::Once | Decision::Deny)
         || rule.is_some_and(|r| !r.trim().is_empty())
     {
         bail!("Provider approvals only apply to the pending action in its current turn");
@@ -1528,7 +1611,7 @@ fn decide_provider_action(
         &request.command
     };
     let action = one_line(action, EVENT_COMMAND_CHARS);
-    let (status, outcome, event) = if decision == "deny" {
+    let (status, outcome, event) = if decision == Decision::Deny {
         let reason = note.map_or_else(
             || "The user denied this permission.".into(),
             |note| format!("User denied permission: {note}"),
@@ -1537,7 +1620,7 @@ fn decide_provider_action(
             || format!("User denied permission for `{action}`."),
             |note| format!("User denied permission for `{action}`: {note}"),
         );
-        ("denied", PromptOutcome::Deny(reason), event)
+        (RequestStatus::Denied, PromptOutcome::Deny(reason), event)
     } else {
         if request.dangerous {
             bail!("Strix cannot approve this unsafe provider action");
@@ -1548,7 +1631,7 @@ fn decide_provider_action(
             bail!("{reason}");
         }
         (
-            "approved_once",
+            RequestStatus::ApprovedOnce,
             PromptOutcome::Allow,
             format!("Allowed once `{action}` during the active turn."),
         )
@@ -1556,7 +1639,7 @@ fn decide_provider_action(
     conn.execute(
         "UPDATE permission_requests SET status=?2, decided_note=?3, decided_at=unixepoch(),
             delivery=CASE WHEN provider='codex' AND ?2='approved_once' THEN 'sending' END WHERE id=?1",
-        params![id, status, note],
+        params![id, status.as_str(), note],
     )?;
     Ok(InTurnAnswer {
         outcome,
@@ -1659,14 +1742,7 @@ fn add_requests_in(
     let provider = provider_of(&m.app).to_string();
     // Always rule of the project (both the project or the
     // agent's role): the authorized portion of the order is not recommended.
-    let allowed: Vec<String> = tx
-        .prepare(
-            "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
-             WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'
-               AND (pr.role_id IS NULL OR pr.role_id = ?3)",
-        )?
-        .query_map(params![m.room_id, provider, m.role_id], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    let allowed = always_rules(&tx, m.room_id, &provider, m.role_id)?;
     // No project file editing permission: the blocked file editing is not a
     // tag (browser is also useless); the agent has been notified of the reason.
     let strix_only = matches!(
@@ -1704,7 +1780,7 @@ fn add_requests_in(
         }
         let mut rules = suggest_rules(tool, &d.input);
         if rules.len() > 1 {
-            let agy = provider == "antigravity";
+            let agy = provider == Provider::Antigravity.app();
             let fresh: Vec<String> = rules
                 .iter()
                 .filter(|r| {
@@ -1843,8 +1919,8 @@ impl Hub {
             let eligible = match self.active_permission_mode(member_id) {
                 Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
                 Some(RoomPermissionMode::Auto) => {
-                    matches!(provider, "claude_code" | "codex")
-                        || (provider == "antigravity" && tool == "AntigravityCommand")
+                    [Provider::Claude.app(), Provider::Codex.app()].contains(&provider)
+                        || (provider == Provider::Antigravity.app() && tool == "AntigravityCommand")
                 }
                 _ => false,
             };
@@ -1990,12 +2066,12 @@ impl Hub {
     ) -> Result<String> {
         let m = self.member(key)?;
         let command = command.trim();
-        if m.app == "codex" {
+        if m.app == Provider::Codex.app() {
             bail!(
                 "Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn."
             );
         }
-        if m.app == "claude_code"
+        if m.app == Provider::Claude.app()
             && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Auto)
         {
             bail!("In Auto mode, use the tool to request approval for the active action.");
@@ -2004,7 +2080,7 @@ impl Hub {
             bail!("Specify the command or path that requires permission in the command parameter");
         }
         let tool = normalize_tool(tool, provider_of(&m.app));
-        if m.app == "claude_code"
+        if m.app == Provider::Claude.app()
             && is_edit_tool(&tool)
             && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Manual)
         {
@@ -2033,7 +2109,7 @@ impl Hub {
             input,
         };
         let ids = self.add_permission_requests(m.id, &[denial])?;
-        if m.app == "antigravity" {
+        if m.app == Provider::Antigravity.app() {
             tracing::info!(member_id = m.id, request_id = ?ids.first(), "Antigravity requested Hub approval");
         }
         match ids.first() {
@@ -2090,7 +2166,7 @@ impl Hub {
     ) -> Result<PromptOutcome> {
         let m = self.member(key)?;
         let mode = self.active_permission_mode(m.id);
-        if provider_of(&m.app) != "claude_code" {
+        if provider_of(&m.app) != Provider::Claude.app() {
             bail!("Only Claude Code agents launched by Strix can use hub_permission");
         }
         let tool = tool.trim();
@@ -2170,15 +2246,7 @@ impl Hub {
         }
         let command = command_of(tool, input);
         if !is_dangerous(tool, &command) {
-            let allowed: Vec<String> = self
-                .conn()
-                .prepare(
-                    "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
-                     WHERE rm.id = ?1 AND pr.provider = 'claude_code' AND pr.scope = 'always'
-                       AND (pr.role_id IS NULL OR pr.role_id = ?2)",
-                )?
-                .query_map(params![m.room_id, m.role_id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
+            let allowed = always_rules(&self.conn(), m.room_id, Provider::Claude.app(), m.role_id)?;
             let rules = suggest_rules(tool, input);
             if !rules.is_empty() && rules.iter().all(|r| rule_covered(&allowed, r)) {
                 return Ok(PromptOutcome::Allow);
@@ -2275,16 +2343,17 @@ impl Hub {
         // Always rule comes with the creation: only the rule that precedes the card is a "yes but no" sign.
         // role caps: the rule of thumb counts for the agent's card holding that role.
         type Allowed = Vec<(String, i64, Option<i64>)>;
-        let allowed = |provider: &str| -> Result<Allowed> {
+        let allowed = |provider: Provider| -> Result<Allowed> {
             Ok(conn
                 .prepare(
                     "SELECT pr.rule, pr.created_at, pr.role_id FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
                      WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
                 )?
-                .query_map(params![rid, provider], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .query_map(params![rid, provider.app()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?)
         };
-        let (allowed_claude, allowed_agy) = (allowed("claude_code")?, allowed("antigravity")?);
+        let (allowed_claude, allowed_agy) =
+            (allowed(Provider::Claude)?, allowed(Provider::Antigravity)?);
         let mut stmt = conn.prepare(
             "SELECT * FROM (
                SELECT pr.id, pr.member_id, m.label, ro.name, pr.provider, pr.tool_name, pr.command, pr.rule,
@@ -2307,7 +2376,7 @@ impl Hub {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                let agy = provider == "antigravity";
+                let agy = provider == Provider::Antigravity.app();
                 let rules: Vec<RuleOption> = rules_of(&rule)
                     .into_iter()
                     .map(|x| RuleOption {
@@ -2397,11 +2466,9 @@ impl Hub {
         rule: Option<&str>,
         note: Option<&str>,
     ) -> Result<()> {
-        if !matches!(decision, "once" | "always" | "always_role" | "deny") {
-            bail!("Decision must be once, always, always_role, or deny");
-        }
-        let for_role = decision == "always_role";
-        let always = decision == "always" || for_role;
+        let decision = Decision::parse(decision)?;
+        let for_role = decision == Decision::AlwaysRole;
+        let always = decision == Decision::Always || for_role;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
         // Claude Code is waiting for a mid-range answer (`ask_permission_in_turn`): pay straight for
         // that turn, not wake up the agent calling the new turn.
@@ -2443,10 +2510,10 @@ impl Hub {
                 )
                 .optional()?
                 .ok_or_else(|| anyhow!("Permission request #{id} does not exist"))?;
-            if r.status != "pending" {
+            if r.status != RequestStatus::Pending {
                 bail!(
                     "Permission request #{id} has already been decided ({})",
-                    r.status
+                    r.status.as_str()
                 );
             }
             if r.stale {
@@ -2462,10 +2529,10 @@ impl Hub {
             // The waiters can only register when they keep the connection (we're keeping it), so
             // seeing as what's left can only disappear (slip end), no new ones entering.
             let waiting = self.prompt_waits.has_live_waiter(id);
-            if decision != "deny"
+            if decision != Decision::Deny
                 && !waiting
                 && !r.provider_approval
-                && r.provider == "claude_code"
+                && r.provider == Provider::Claude.app()
                 && r.permission_mode == Some(RoomPermissionMode::Manual)
                 && is_edit_tool(&r.tool_name)
             {
@@ -2482,7 +2549,7 @@ impl Hub {
                 answer = Some(decide_provider_action(
                     self, &tx, id, &r, decision, rule, note,
                 )?);
-            } else if decision == "deny" {
+            } else if decision == Decision::Deny {
                 tx.execute(
                     "UPDATE permission_requests SET status='denied', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
                     params![id, note],
@@ -2496,7 +2563,7 @@ impl Hub {
                     Some(n) => format!("User denied permission for `{what}`: {n}"),
                     None => format!("User denied permission for `{what}`."),
                 };
-                if r.provider == "antigravity" {
+                if r.provider == Provider::Antigravity.app() {
                     body.push_str(" Stop this operation. Do not retry or request another approval. Report the outcome.");
                 }
                 if waiting {
@@ -2520,10 +2587,14 @@ impl Hub {
                 // Many rules (split-in commands) lie on multiple lines;
                 // the user chooses or modifies each one.
                 let rules = rules_of(rule.unwrap_or(&r.rule));
-                let agy = r.provider == "antigravity";
+                let agy = r.provider == Provider::Antigravity.app();
                 // The multi-line command (no matching rules) that Claude Code is waiting for right now
                 // in turn: Allow once directly returns "allow" for that correct run, without saving the rule.
-                if rules.is_empty() && r.rule.trim().is_empty() && decision == "once" && !agy {
+                if rules.is_empty()
+                    && r.rule.trim().is_empty()
+                    && decision == Decision::Once
+                    && !agy
+                {
                     if r.dangerous {
                         bail!(
                             "No permission rule can match this unsafe command. Run it yourself if necessary"
@@ -2553,7 +2624,7 @@ impl Hub {
                     if rules.is_empty() {
                         bail!("Select a permission rule");
                     }
-                    let once = decision == "once";
+                    let once = decision == Decision::Once;
                     let in_turn_once = once && !agy && waiting;
                     let mut dangerous = r.dangerous;
                     for rule in &rules {
@@ -2615,7 +2686,7 @@ impl Hub {
                     let project = r.project_id.ok_or_else(|| {
                         anyhow!("Select a project folder before saving a permission rule")
                     })?;
-                    let once = decision == "once";
+                    let once = decision == Decision::Once;
                     let scope = if once { "once" } else { "always" };
                     let role_suffix = match (&r.role, for_role) {
                         (Some(name), true) => format!(" (always allowed for role {name})"),
@@ -2645,7 +2716,7 @@ impl Hub {
                     }
                     tx.execute(
                     "UPDATE permission_requests SET status=?2, rule=?3, decided_note=?4, decided_at=unixepoch() WHERE id=?1",
-                    params![id, if once { "approved_once" } else { "approved_always" }, rules.join("\n"), note],
+                    params![id, if once { RequestStatus::ApprovedOnce } else { RequestStatus::ApprovedAlways }.as_str(), rules.join("\n"), note],
                 )?;
                     let retry = if agy {
                         "verify the operation has not already completed before retrying. For GitHub issues, search open and closed issues first. If the outcome is uncertain, stop"
@@ -2716,10 +2787,10 @@ impl Hub {
                 )?;
             }
             tx.commit()?;
-            if r.provider == "antigravity" {
+            if r.provider == Provider::Antigravity.app() {
                 tracing::info!(
                     request_id = id,
-                    decision,
+                    ?decision,
                     "Hub recorded Antigravity permission decision"
                 );
             }
@@ -3670,7 +3741,34 @@ mod tests {
         assert!(h.decide_permission(id, "once", None, None).is_err());
         assert!(h.decide_permission(id, "deny", None, None).is_err());
         assert!(h.decide_permission(9999, "once", None, None).is_err());
-        assert!(h.decide_permission(id, "invalid", None, None).is_err());
+        assert_eq!(
+            h.decide_permission(id, "invalid", None, None)
+                .unwrap_err()
+                .to_string(),
+            "Decision must be once, always, always_role, or deny"
+        );
+    }
+
+    #[test]
+    fn request_status_round_trips_and_rejects_unknown_values() {
+        let h = hub();
+        for status in RequestStatus::ALL {
+            let read: RequestStatus = h
+                .conn()
+                .query_row("SELECT ?1", [status.as_str()], |r| r.get(0))
+                .unwrap();
+            assert_eq!(read, status);
+        }
+        let error = h
+            .conn()
+            .query_row("SELECT 'bogus'", [], |r| r.get::<_, RequestStatus>(0))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid permission request status"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -3682,6 +3780,11 @@ mod tests {
         h.decide_permission(id, "always", Some(" Bash(git commit:*) "), None)
             .unwrap();
         assert_eq!(status_of(&h, id), "approved_always");
+        let error = h.decide_permission(id, "deny", None, None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("Permission request #{id} has already been decided (approved_always)")
+        );
         let project = project_of(&h, a);
         let rules = h.permission_rules(project).unwrap();
         assert_eq!(rules.len(), 1);
