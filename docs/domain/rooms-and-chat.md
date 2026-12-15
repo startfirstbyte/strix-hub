@@ -29,7 +29,7 @@ The Master coordinates the room. A `labels` room stores `master_member_id`. A `r
 
 ## Posting and Recording Replies
 
-`POST /api/rooms/{code}/messages` calls `say`, which calls `Hub::post_user_with_attachments`. Agent Execution consumes the wake-up and passes its final reply to `post_reply_since`. [HTTP API](../../crates/hub/src/transport/api.rs) · [Agent Execution](agent-execution.md).
+`POST /api/rooms/{code}/messages` calls `say`, which calls `Hub::post_user_with_attachments`. Agent Execution consumes the wake-up and passes its final reply to `post_reply_since`. [HTTP API](../../crates/hub/src/transport/api/rooms.rs) · [Agent Execution](agent-execution.md).
 
 `post_turn_reply` skips empty or duplicate replies, replies from stopped turns, and replies from members who have left. The Hub caps a reply at 6,000 tokens. It writes the message, plan link, and inbox records in one transaction. If the sender exceeds the hourly limit, the Hub can still record an accepted message with wake-ups muted.[^hub]
 

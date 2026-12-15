@@ -22,8 +22,11 @@ sources:
     resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/transport/mcp.rs
     title: Hub MCP tools
   - id: http-api
-    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/transport/api.rs
-    title: HTTP API routes
+    resource: https://github.com/startfirstbyte/strix/tree/c64ed6eb0188e1b68f79093aa42f44255f29a68d/crates/hub/src/transport/api
+    title: HTTP API routes and resource handlers
+  - id: task-modules
+    resource: https://github.com/startfirstbyte/strix/tree/025b5da6feb4d9d38ff63d759f5ac5d246e0fa08/crates/hub/src/tasks
+    title: Hub task planning, dispatch, and settlement modules
   - id: hub-modules
     resource: https://github.com/startfirstbyte/strix/tree/125f68e4717112136debb6f2f8b6a6fdf59110d9/crates/hub/src/hub
     title: Hub modules
@@ -75,7 +78,7 @@ The Cargo workspace contains [`strix-hub`](../../crates/hub/Cargo.toml) and [`st
 |---|---|
 | [`crates/hub/src/hub.rs`](../../crates/hub/src/hub.rs) | `Hub` state, [rooms, members, messages, and inboxes](../domain/rooms-and-chat.md). See [Hub modules](#hub-modules) for the implementation. |
 | [`crates/hub/src/rooms/`](../../crates/hub/src/rooms/) | `role_library.rs` supplies [room roles](../domain/rooms-and-chat.md). `files.rs` handles [attachments and canvas](../domain/project-resources.md). |
-| [`crates/hub/src/tasks/`](../../crates/hub/src/tasks/) | [Work Planning](../domain/work-planning.md), including dependencies, dispatch, and task results. `status.rs` owns every `tasks.status` write. |
+| [`crates/hub/src/tasks/`](../../crates/hub/src/tasks/) | [Work Planning](../domain/work-planning.md). [status.rs](../../crates/hub/src/tasks/status.rs) owns every `tasks.status` write. See the [task module map](#task-modules).[^task-modules] |
 | [`crates/hub/src/permissions/`](../../crates/hub/src/permissions/) | [Permissions and Approval](../domain/permissions.md). Start with [decision.rs](../../crates/hub/src/permissions/decision.rs) for approval decisions and [policy.rs](../../crates/hub/src/permissions/policy.rs) for write access.[^permission-modules] |
 | [`crates/hub/src/agents/`](../../crates/hub/src/agents/) | [Agent Execution](../domain/agent-execution.md). [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) schedules turns. [providers/mod.rs](../../crates/hub/src/agents/providers/mod.rs) selects the adapter. See the [agent module map](#agent-modules). |
 | [`crates/hub/src/projects/`](../../crates/hub/src/projects/) | [Project Resources](../domain/project-resources.md). `git.rs` reads Git and PR information, and `watch.rs` monitors changes. |
@@ -123,12 +126,25 @@ The [agent module root](../../crates/hub/src/agents/mod.rs) exports shared types
 | Execute turns and supervise interactive approvals | [turn.rs](../../crates/hub/src/agents/turn.rs), [review_rpc.rs](../../crates/hub/src/agents/providers/review_rpc.rs) |
 | Verify scheduling, prompts, session policy and output routing | [tests.rs](../../crates/hub/src/agents/tests.rs) |
 
+#### Task Modules
+
+The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, constants, and the entry points used by other Hub domains.
+
+| Responsibility | Source |
+| --- | --- |
+| Validate plans, detect dependency cycles, and insert tasks (`create_tasks`) | [plan.rs](../../crates/hub/src/tasks/plan.rs) |
+| Dispatch ready tasks, cascade cancellations, report plan outcomes, and handle member hooks | [dispatch.rs](../../crates/hub/src/tasks/dispatch.rs) |
+| Track turn activity, decide turn outcomes, settle replies, and recover interrupted tasks | [settlement.rs](../../crates/hub/src/tasks/settlement.rs) |
+| Handle agent updates, room task views, and user task actions | [actions.rs](../../crates/hub/src/tasks/actions.rs) |
+| Enforce task status transitions and own every `tasks.status` write | [status.rs](../../crates/hub/src/tasks/status.rs) |
+| Verify plan validation, dependency dispatch, settlement, and recovery | [tests.rs](../../crates/hub/src/tasks/tests.rs) |
+
 ### Entry Points, Shared Layers, and Tests
 
 | Path | Role and navigation |
 |---|---|
 | [`crates/hub/src/lib.rs`](../../crates/hub/src/lib.rs), [`crates/hub/src/main.rs`](../../crates/hub/src/main.rs) | `lib.rs::serve` opens the database and starts background loops. `main.rs` handles `strix` commands. Follow the relevant route or background loop. |
-| [`crates/hub/src/transport/`](../../crates/hub/src/transport/) | `api.rs` receives HTTP, `mcp.rs` handles tool calls, and `mod.rs` builds the router. `auth.rs` checks the token and `Origin`. For room operations, see [Permissions and Approval](../domain/permissions.md). |
+| [`crates/hub/src/transport/`](../../crates/hub/src/transport/) | [api/](../../crates/hub/src/transport/api/mod.rs) receives HTTP by resource (see the [HTTP API module map](#http-api-modules)), `mcp.rs` handles tool calls, and `mod.rs` builds the router. `auth.rs` checks the token and `Origin`. For room operations, see [Permissions and Approval](../domain/permissions.md). |
 | [`crates/hub/src/storage/`](../../crates/hub/src/storage/), [`db/`](../../db/) | SQLite setup, cleanup, schema, and migrations. See [Data](#3-data) and the domain that uses the table. |
 | [`crates/hub/src/text.rs`](../../crates/hub/src/text.rs) | Shared parsing for `@` mentions, PR references, and token estimation. Read the caller to see which rule uses the result. |
 | [`src-tauri/src/`](../../src-tauri/src/) | `main.rs` starts the app. `lib.rs` bridges to the Hub and registers the Canvas protocol. [`canvas_protocol.rs`](../../src-tauri/src/canvas_protocol.rs) decodes paths, injects the size probe, and serves artboards. `local_file.rs` reads files opened from path chips. |
@@ -137,7 +153,22 @@ The [agent module root](../../crates/hub/src/agents/mod.rs) exports shared types
 | [`Cargo.toml`](../../Cargo.toml), [`package.json`](../../package.json), [`src-tauri/`](../../src-tauri/), [`.github/`](../../.github/), [`scripts/`](../../scripts/) | Workspace, dependencies, desktop configuration, GitHub workflows, and build cleanup. [`index.html`](../../index.html), [`vite.config.ts`](../../vite.config.ts), and [`tsconfig.json`](../../tsconfig.json) support frontend startup and build. |
 | [`.strix/canvas/`](../../.strix/canvas/), [`docs/`](../index.md) | Project artboards and the knowledge bundle. Agent startup files are at the repository root. |
 
-For an **Allow** button failure, start at `POST /api/permissions/{id}` in `transport/api.rs` and follow `Hub::decide_permission`. [Trace an Allow decision](../domain/permissions.md#trace-an-allow-decision).
+#### HTTP API Modules
+
+The [HTTP API root](../../crates/hub/src/transport/api/mod.rs) registers all `/api` routes through `router()`, defines `ApiError`, and re-exports `SANDBOX_CSP` and `ProviderCache`.
+
+| Responsibility | Source |
+| --- | --- |
+| Room lifecycle, chat, writer/master/pin settings, permission mode, environment, and PR links | [rooms.rs](../../crates/hub/src/transport/api/rooms.rs) |
+| Roles, role library, labels, member updates/removal, and handoff decisions | [members.rs](../../crates/hub/src/transport/api/members.rs) |
+| Agent launch/restart/resume and cached CLI provider probes | [agents.rs](../../crates/hub/src/transport/api/agents.rs) |
+| Room task lists and user task actions | [tasks.rs](../../crates/hub/src/transport/api/tasks.rs) |
+| Permission requests, approval decisions, and rule listing/revocation | [permissions.rs](../../crates/hub/src/transport/api/permissions.rs) |
+| Attachment upload, download, deletion, and `SANDBOX_CSP` | [files.rs](../../crates/hub/src/transport/api/files.rs) |
+| Canvas listings, sandboxed artboard HTML, and canvas comments | [canvas.rs](../../crates/hub/src/transport/api/canvas.rs) |
+| Verify HTTP routes, status codes, headers, and provider cache concurrency | [tests.rs](../../crates/hub/src/transport/api/tests.rs) |
+
+For an **Allow** button failure, start at `POST /api/permissions/{id}` in [transport/api/permissions.rs](../../crates/hub/src/transport/api/permissions.rs) and follow `Hub::decide_permission`. [Trace an Allow decision](../domain/permissions.md#trace-an-allow-decision).
 
 For `db/migrations/018_task_result.sql`, start with the task result rule and the migration path. [Turn completion and task results](../domain/work-planning.md#turn-completion-and-task-results) · [Data](#3-data).
 
@@ -176,7 +207,7 @@ See [Rooms and Chat](../domain/rooms-and-chat.md) for routing and inbox rules.
 
 ## 5. HTTP API (`/api`)
 
-The desktop UI uses the Tauri `api` command because the Hub rejects requests containing `Origin`. The CLI also uses the HTTP API. Management routes live in `transport/api.rs`.[^http-api]
+The desktop UI uses the Tauri `api` command because the Hub rejects requests containing `Origin`. The CLI also uses the HTTP API. Management routes live in `transport/api/`.[^http-api]
 
 - **Rooms** use `GET` or `POST /api/rooms`, `GET /api/rooms/{code}`, `POST /api/rooms/{code}/writer`, and `POST /api/rooms/{code}/permission-mode`. Set room-wide Full access with `permission_mode: "full_access"` and `confirm_full_access: true`. Use `DELETE /api/rooms/{code}/permission-mode` to clear that grant and restore the stored mode. Room details include provider limitations, the stored mode, `full_access_session`, and eligible writer member IDs. Chat uses `GET` or `POST /api/rooms/{code}/messages`.
 - **Room actions** use `POST /api/rooms/{code}/name` with a `name` field and `DELETE /api/rooms/{code}`. Rename trims the name, accepts 1–100 Unicode scalar values and returns the updated `RoomInfo`. Delete commits the removal of room records in one transaction, stops the room’s agents, then checks for exclusive uploads in `.strix/files/`. Shared and modified files stay on disk. Both routes return HTTP 404 for unknown room codes.
@@ -228,7 +259,7 @@ See [Project Resources](../domain/project-resources.md) for Git, pull request, a
 
 ## 8. Attachments and Canvas (`rooms/files.rs`)
 
-See [Project Resources](../domain/project-resources.md) for selecting and storing files. The Hub serves `.html` artboards and rejects page names containing `..`. The `strixcanvas://` protocol returns a sandbox CSP through `SANDBOX_CSP` in `transport/api.rs`. Artboards run in an iframe with `sandbox="allow-scripts"`, without `allow-same-origin` or external network access. Because the CSP blocks external stylesheets, `read_canvas` inlines the kit declared by `<meta name="strix:kit">` from `_kit/` (see `load_kit` for the path, size, and `</style` checks), so the API and `strixcanvas://` serve the same bytes. `rooms/design_rules.rs` holds the shared kit rule, the kit class extractor, and the artboard lint that `projects/watch.rs` runs on changed artboards. Attachments use `Content-Security-Policy: sandbox` and `nosniff`.
+See [Project Resources](../domain/project-resources.md) for selecting and storing files. The Hub serves `.html` artboards and rejects page names containing `..`. The `strixcanvas://` protocol returns a sandbox CSP through `SANDBOX_CSP` in `transport/api/files.rs` (re-exported by `transport/api/mod.rs`). Artboards run in an iframe with `sandbox="allow-scripts"`, without `allow-same-origin` or external network access. Because the CSP blocks external stylesheets, `read_canvas` inlines the kit declared by `<meta name="strix:kit">` from `_kit/` (see `load_kit` for the path, size, and `</style` checks), so the API and `strixcanvas://` serve the same bytes. `rooms/design_rules.rs` holds the shared kit rule, the kit class extractor, and the artboard lint that `projects/watch.rs` runs on changed artboards. Attachments use `Content-Security-Policy: sandbox` and `nosniff`.
 
 <a name="9-bảo-mật"></a>
 ## 9. Security
@@ -273,6 +304,7 @@ See the [design decisions](../design/decisions.md) for implementation status and
 [^tauri-bridge]: [`call_raw` and `api`](../../src-tauri/src/lib.rs) turn Tauri commands into local HTTP requests.
 [^storage]: [`SCHEMA_VERSION` and `prepare`](../../crates/hub/src/storage/db.rs) define database setup and upgrades.
 [^mcp]: [The MCP tools](../../crates/hub/src/transport/mcp.rs) receive requests and call the Hub.
-[^http-api]: [The HTTP API router](../../crates/hub/src/transport/api.rs) maps routes to handlers.
+[^http-api]: [The HTTP API router](../../crates/hub/src/transport/api/mod.rs) maps routes to resource handlers.
+[^task-modules]: [Task modules](../../crates/hub/src/tasks/) share the existing `tasks` exports and `Hub` methods.
 [^permission-modules]: [Permission modules](../../crates/hub/src/permissions/) share the existing Hub API.
 [^providers]: [CLI adapters](../../crates/hub/src/agents/providers/) build commands, parse output, and identify sessions.
