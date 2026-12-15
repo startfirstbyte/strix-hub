@@ -1284,19 +1284,7 @@ impl Hub {
         let (reset_count, woken) = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            let reset_count = tx.execute(
-                "UPDATE tasks SET status = 'queued', waiting_on = NULL
-                 WHERE status = 'running'
-                   AND NOT EXISTS (
-                       SELECT 1 FROM permission_requests p
-                       WHERE p.task_id = tasks.id AND p.member_id = tasks.member_id
-                         AND p.provider = 'antigravity' AND p.status = 'pending'
-                         AND p.created_at >= unixepoch() - ?1
-                         AND json_extract(p.input_json, '$.provider_approval') IS NOT 1
-                   )
-                   AND member_id IN (SELECT id FROM members WHERE launched_by_hub = 1 AND status != 'removed')",
-                [REQUEST_TTL_SECS],
-            )?;
+            let reset_count = status::apply(&tx, Target::Interrupted, Actor::Hub, Event::Recover)?;
             let need_wake: Vec<(i64, i64, i64, String, String, String)> = tx
                 .prepare(
                     "SELECT t.id, t.member_id, p.room_id, m.label, l.name, t.title
