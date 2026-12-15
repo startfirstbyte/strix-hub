@@ -44,7 +44,7 @@ impl Hub {
         let conn = self.conn();
         let room = Self::room_info_in(&conn, code)?;
         let eligible = eligible_writers(&conn, room.id)?;
-        let grants = self.full_access_grants.lock().expect("full access");
+        let grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         let active = !eligible.is_empty() && grants.contains_key(&room.id);
         Ok((
             room,
@@ -63,7 +63,7 @@ impl Hub {
             !eligible.is_empty(),
             "At least one eligible writer is required in an open room. Restart an isolated Antigravity session first."
         );
-        let mut grants = self.full_access_grants.lock().expect("full access");
+        let mut grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         if grants.contains_key(&room) {
             return Ok(());
         }
@@ -82,10 +82,7 @@ impl Hub {
     }
 
     pub(crate) fn revoke_room_full_access(&self, room_id: i64) {
-        self.full_access_grants
-            .lock()
-            .expect("full access")
-            .remove(&room_id);
+        crate::lock_or_recover(&self.full_access_grants, "full_access_grants").remove(&room_id);
     }
 
     pub(crate) fn clear_full_access(&self, code: &str) -> Result<Option<RoomPermissionMode>> {
@@ -97,7 +94,7 @@ impl Hub {
 
     /// Cancels only this member's running Full access turn without revoking the room grant.
     pub(crate) fn revoke_member_full_access(&self, member_id: i64) {
-        let mut grants = self.full_access_grants.lock().expect("full access");
+        let mut grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         for grant in grants.values_mut() {
             if let Some(turn) = grant.turns.remove(&member_id) {
                 turn.cancel();
@@ -110,7 +107,7 @@ impl Hub {
         conn: &Connection,
         room_id: i64,
     ) -> Result<()> {
-        let mut grants = self.full_access_grants.lock().expect("full access");
+        let mut grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         let Some(grant) = grants.get_mut(&room_id) else {
             return Ok(());
         };
@@ -137,7 +134,7 @@ impl Hub {
         permanent_writer: bool,
         cancel: &CancellationToken,
     ) -> bool {
-        let mut grants = self.full_access_grants.lock().expect("full access");
+        let mut grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         let Some(grant) = grants.get_mut(&job.room_id) else {
             return false;
         };
@@ -156,7 +153,7 @@ impl Hub {
         if job.permission_mode != Some(RoomPermissionMode::FullAccess) {
             return;
         }
-        let mut grants = self.full_access_grants.lock().expect("full access");
+        let mut grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         if let Some(grant) = grants.get_mut(&job.room_id) {
             grant.turns.remove(&job.member_id);
         }
@@ -167,7 +164,7 @@ impl Hub {
         job: &AgentJob,
         launch: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let grants = self.full_access_grants.lock().expect("full access");
+        let grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         ensure!(
             grants.get(&job.room_id).is_some_and(|grant| {
                 grant

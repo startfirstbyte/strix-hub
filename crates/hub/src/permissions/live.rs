@@ -307,9 +307,10 @@ impl Hub {
         // the card has to be reopened to them: only the last wait is closed.
         match self.prompt_waits.expire(id, rx) {
             Expiry::Claimed(mut rx) => {
-                if let Ok(v) = rx.wait_for(Option::is_some).await {
-                    let v = v.clone();
-                    return Ok(v.expect("permission decision must exist"));
+                if let Ok(v) = rx.wait_for(Option::is_some).await
+                    && let Some(decision) = v.clone()
+                {
+                    return Ok(decision);
                 }
             }
             Expiry::Others => return Ok(fallback),

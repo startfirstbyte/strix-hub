@@ -203,7 +203,10 @@ async fn supervise_turn(
     report: &mut TurnReport,
 ) -> Result<Option<String>> {
     let mut clock = hub.prompt_waits.track_turn(member_id);
-    let process = report.process.as_mut().expect("provider process spawned");
+    let process = report
+        .process
+        .as_mut()
+        .context("Provider process is unavailable")?;
     let pid = process.pid;
     let activity = process.output.clone();
     let mut stderr = activity.observe(
@@ -251,8 +254,8 @@ async fn supervise_turn(
     };
     // The RPC turn may complete before the provider process exits. Preserve the existing
     // cleanup behavior and record an exit code only when it is already available.
-    let process = report.process.as_mut().expect("provider process spawned");
-    if process.status.is_none()
+    if let Some(process) = report.process.as_mut()
+        && process.status.is_none()
         && let Ok(Some(status)) = child.try_wait()
     {
         process.exited(status);

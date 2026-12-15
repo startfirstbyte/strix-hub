@@ -3,6 +3,41 @@ use crate::{agents::Provider, hub::NewRoomProvider, permissions::RoomPermissionM
 use std::time::Duration;
 
 #[tokio::test]
+async fn supervise_turn_returns_error_when_process_metadata_is_missing() {
+    let hub = Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    );
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = crate::agents::command(Path::new("cmd.exe"));
+        command.args(["/D", "/C", "exit 0"]);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = crate::agents::command(Path::new("sh"));
+        command.args(["-c", "exit 0"]);
+        command
+    };
+    command.stderr(std::process::Stdio::piped());
+    let (mut child, _tree) = proctree::spawn(&mut command).unwrap();
+    let mut report = TurnReport::default();
+    let err = supervise_turn(
+        &hub,
+        1,
+        &mut child,
+        async { Ok(None) },
+        CancellationToken::new(),
+        Duration::from_secs(1),
+        &mut report,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("Provider process is unavailable"));
+}
+
+#[tokio::test]
 async fn provider_exit_expires_a_pending_approval() {
     let project = tempfile::tempdir().unwrap();
     let hub = Hub::new(

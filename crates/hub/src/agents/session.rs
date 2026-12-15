@@ -99,11 +99,7 @@ impl Hub {
     pub(crate) fn stop_agent(&self, member_id: i64) {
         self.revoke_member_full_access(member_id);
         self.clear_activity(member_id);
-        if let Some(ct) = self
-            .agent_runs
-            .lock()
-            .expect("agent runs")
-            .remove(&member_id)
+        if let Some(ct) = crate::lock_or_recover(&self.agent_runs, "agent_runs").remove(&member_id)
         {
             ct.cancel();
         }
@@ -121,11 +117,8 @@ impl Hub {
     /// The previous head that broke (even the ending turn) didn't overstate the new one.
     /// Call before deleting errors in DB: the final turn holds this key when recording errors.
     pub(crate) fn mark_resumed(&self, member_id: i64) {
-        self.resumed_at
-            .lock()
-            .expect("resumed at")
-            .insert(member_id, Instant::now());
-        self.wake_now.lock().expect("wake now").insert(member_id);
+        crate::lock_or_recover(&self.resumed_at, "resumed_at").insert(member_id, Instant::now());
+        crate::lock_or_recover(&self.wake_now, "wake_now").insert(member_id);
     }
 
     /// Reopen the old version (#19): stop the running turn (if any), delete the wakeup and time errors

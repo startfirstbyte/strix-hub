@@ -1,5 +1,6 @@
 //! A real turn through the agent's lap with a fake `claude` command: the final answer enters the room itself.
 //! It runs on both Windows (shim `.cmd`) and Unix.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 

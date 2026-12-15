@@ -116,7 +116,10 @@ impl Drop for ReviewedProcessGroup {
 #[cfg(target_os = "macos")]
 fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, ReviewedProcessGroup)> {
     let child = cmd.process_group(0).spawn()?;
-    let pid = child.id().expect("newly spawned process has a PID") as libc::pid_t;
+    let pid = child
+        .id()
+        .ok_or_else(|| std::io::Error::other("spawned process has no PID"))?
+        as libc::pid_t;
     Ok((child, ReviewedProcessGroup(pid)))
 }
 

@@ -293,22 +293,20 @@ impl Hub {
 
     /// Ask for the next round's git and PR checks, not two minutes.
     pub(crate) fn kick_git(&self, room: i64) {
-        self.git_kicked.lock().expect("git kicked").insert(room);
+        crate::lock_or_recover(&self.git_kicked, "git_kicked").insert(room);
         self.git_kick.notify_one();
     }
 
     /// The number of canvas versions of the room (increases as the file in `.strix/canvas/` changes).
     pub fn canvas_version(&self, room: i64) -> i64 {
-        self.canvas
-            .lock()
-            .expect("canvas")
+        crate::lock_or_recover(&self.canvas, "canvas")
             .get(&room)
             .map(|v| v.1)
             .unwrap_or(0)
     }
 
     fn note_canvas(&self, room: i64, fingerprint: u64) {
-        let mut map = self.canvas.lock().expect("canvas");
+        let mut map = crate::lock_or_recover(&self.canvas, "canvas");
         let e = map.entry(room).or_insert((fingerprint, 0));
         if e.0 != fingerprint {
             *e = (fingerprint, e.1 + 1);
@@ -320,7 +318,7 @@ impl Hub {
     /// `scan` orders overlapping scans of one room (the watch loop and a manual refresh): a
     /// snapshot older than the stored one is dropped so it cannot cause a repeated report.
     fn note_canvas_files(&self, room: i64, scan: u64, files: ArtboardStates) -> Vec<String> {
-        let mut map = self.canvas_files.lock().expect("canvas files");
+        let mut map = crate::lock_or_recover(&self.canvas_files, "canvas_files");
         if map.get(&room).is_some_and(|(seen, _)| *seen > scan) {
             return vec![];
         }
@@ -609,7 +607,9 @@ pub(crate) async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToke
                 vec![]
             }
         };
-        let kicked: Vec<i64> = hub.git_kicked.lock().expect("git kicked").drain().collect();
+        let kicked: Vec<i64> = crate::lock_or_recover(&hub.git_kicked, "git_kicked")
+            .drain()
+            .collect();
         for room in &rooms {
             let due = last_pr
                 .get(&room.id)

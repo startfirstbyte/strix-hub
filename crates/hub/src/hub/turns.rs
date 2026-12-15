@@ -164,10 +164,7 @@ impl Hub {
                 ask_asker_member_id: s.ask_asker_member_id,
             },
             None => {
-                let active = self
-                    .active_turns
-                    .lock()
-                    .expect("active_turns")
+                let active = crate::lock_or_recover(&self.active_turns, "active_turns")
                     .get(&m.id)
                     .cloned();
                 match active {
@@ -442,9 +439,7 @@ impl Hub {
     }
 
     pub(crate) fn active_permission_mode(&self, member_id: i64) -> Option<RoomPermissionMode> {
-        self.active_turns
-            .lock()
-            .expect("active_turns")
+        crate::lock_or_recover(&self.active_turns, "active_turns")
             .get(&member_id)
             .and_then(|turn| turn.permission_mode)
     }

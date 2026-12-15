@@ -293,10 +293,7 @@ impl Hub {
         drop(conn);
         self.wake(&woken);
         self.stop_agent(member_id);
-        self.codex_rollouts
-            .lock()
-            .expect("codex rollouts")
-            .remove(&member_id);
+        crate::lock_or_recover(&self.codex_rollouts, "codex_rollouts").remove(&member_id);
         Ok(())
     }
 }

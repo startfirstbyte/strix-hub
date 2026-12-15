@@ -334,13 +334,11 @@ impl Hub {
     }
 
     pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.db.lock().expect("db mutex")
+        crate::lock_or_recover(&self.db, "db")
     }
 
     fn waker(&self, member_id: i64) -> Arc<Notify> {
-        self.wakers
-            .lock()
-            .expect("wakers")
+        crate::lock_or_recover(&self.wakers, "wakers")
             .entry(member_id)
             .or_default()
             .clone()

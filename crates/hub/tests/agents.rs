@@ -1,5 +1,6 @@
 //! The agent was opened by Strix itself, running `claude` and `agy` fake commands.
 #![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 

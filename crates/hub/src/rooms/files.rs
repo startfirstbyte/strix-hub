@@ -409,7 +409,7 @@ impl Hub {
     pub fn attach(&self, key: &str, path: &str, note: Option<&str>) -> Result<String> {
         // Keep until there's a record: don't let the chip delete the file that's being sent,
         // and don't let a room deletion run between the member lookup and the record.
-        let _files = self.files.lock().expect("files");
+        let _files = crate::lock_or_recover(&self.files, "files");
         let m = self.member(key)?;
         if m.observer {
             bail!("Observers cannot send files to the room");
@@ -499,7 +499,7 @@ impl Hub {
         let sha = sha256_bytes(data);
         let normalized = normalize_upload_name(name, mime);
         // Held from the room lookup, so a room deletion cannot leave this file without a record.
-        let _files = self.files.lock().expect("files");
+        let _files = crate::lock_or_recover(&self.files, "files");
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         drop(conn);
@@ -558,7 +558,7 @@ impl Hub {
     /// In `.strix/files/`, the actual content was uploaded and no other recordings pointed to it.
     /// (`hub_attach` may have sent that file himself).
     pub(crate) fn delete_unsent_file(&self, code: &str, id: i64) -> Result<()> {
-        let _files = self.files.lock().expect("files");
+        let _files = crate::lock_or_recover(&self.files, "files");
         let (rid, path, sha, others) = {
             let conn = self.conn();
             let rid = room_id(&conn, code)?;
@@ -586,7 +586,7 @@ impl Hub {
         let Some(project) = room.project else {
             return;
         };
-        let _files = self.files.lock().expect("files");
+        let _files = crate::lock_or_recover(&self.files, "files");
         let mut references = match attachment_references(&self.conn()) {
             Ok(references) => references,
             Err(e) => {

@@ -116,7 +116,7 @@ struct InFlightGuard {
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         if !self.completed {
-            let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slot = crate::lock_or_recover(&self.slot, "provider_cache");
             if slot.in_flight.as_ref().is_some_and(|f| f.id == self.id) {
                 slot.in_flight = None;
             }
@@ -224,7 +224,7 @@ impl ProviderCache {
                 && let Some(ref current_path) = path
             {
                 let hit = {
-                    let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    let guard = crate::lock_or_recover(slot, "provider_cache");
                     guard
                         .cached
                         .as_ref()
@@ -253,7 +253,7 @@ impl ProviderCache {
             }
 
             let action = {
-                let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = crate::lock_or_recover(slot, "provider_cache");
                 // Supersede only waits for another Supersede flight with the same path (the two requests to
                 // approach each other after logging in); the flight usually may have read the old state.
                 let joinable = guard.in_flight.as_ref().filter(|f| {
@@ -298,7 +298,7 @@ impl ProviderCache {
                         };
                         let probe_res = fut.await;
                         let info = {
-                            let mut guard = slot_arc.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut guard = crate::lock_or_recover(&slot_arc, "provider_cache");
                             let is_current =
                                 guard.in_flight.as_ref().is_some_and(|f| f.id == flight_id);
                             let info = match &probe_res {
