@@ -1,38 +1,107 @@
 ---
 type: Playbook
 title: TypeScript clean code
-description: Implementation and review conventions for the Strix React frontend.
+description: Implementation and review rules for the Strix React frontend.
 tags: [typescript, react, frontend, development, review]
 status: stable
+sources:
+  - id: ts-narrowing
+    resource: https://www.typescriptlang.org/docs/handbook/2/narrowing.html
+    title: TypeScript narrowing
+  - id: rules-of-hooks
+    resource: https://react.dev/reference/rules/rules-of-hooks
+    title: Rules of Hooks
+  - id: use-effect
+    resource: https://react.dev/reference/react/useEffect
+    title: useEffect
+  - id: no-effect
+    resource: https://react.dev/learn/you-might-not-need-an-effect
+    title: You might not need an effect
+  - id: preserve-state
+    resource: https://react.dev/learn/preserving-and-resetting-state
+    title: Preserving and resetting state
+  - id: tauri-events
+    resource: https://v2.tauri.app/develop/calling-frontend/
+    title: Calling the frontend from Rust
 ---
 
 # TypeScript Clean Code
 
-Apply this playbook alongside the [shared clean code rules](index.md#shared-rules) when implementing or reviewing `.ts` and `.tsx` code in `src/`.
+Apply these rules alongside the [shared clean code rules](index.md#shared-rules) when implementing or reviewing `.ts` and `.tsx` code in `src/`. [TypeScript configuration](../../../tsconfig.json).
 
-## Naming, Formatting, and Modules
+## Implementation Rules
 
-- Use `PascalCase` for React components and type names, and `camelCase` for functions, variables, and component props. Start custom hooks with `use`, callback props with `on`, and event handlers with an action name such as `submitCode`. Use `UPPER_SNAKE_CASE` for module constants such as `INITIAL_LOGIN`. Keep existing field names where they are part of a serialized contract. [Provider sign-in](../../../src/components/workspace/providerLogin.ts) · [Hub API](../../../src/lib/api.ts).
-- Use `.tsx` for files containing JSX and `.ts` for other TypeScript modules. Match the main component's name in its file name. Use two spaces, double quotes for ordinary strings, and semicolons in new code. Follow the surrounding layout and limit formatting edits to the change.
-- Group imports from packages before local imports and mark type-only imports with `import type` or an inline `type` specifier. Follow the existing relative import style. Export symbols when another module needs them.
-- Keep screen-specific components and pure helpers with their feature. Use `src/lib/` for shared utilities and API bindings, and reuse the refresh hooks in `src/stores/` where their behavior fits. Split out a component or hook when it owns a distinct piece of UI or lifecycle. Keep a helper local until it has a clear reason to move. [Frontend map](../../architecture/technical-spec.md#11-frontend-src).
+Each rule is a checklist line you can scan before coding and tick before opening a PR. The bullets under it hold the detail and the reason. Skip the bullets when the headline is enough.
 
-## Types and Data Contracts
+### Naming and modules
 
-- Let TypeScript infer straightforward local values. Type component props, shared payloads, and function boundaries where the annotation makes the contract clearer. Reuse existing types such as `Provider` and `RoomInfo`. Use a discriminated union for states with different required data and handle every variant when branching on it. [TypeScript narrowing](https://www.typescriptlang.org/docs/handbook/2/narrowing.html) · [Sign-in state](../../../src/components/workspace/providerLogin.ts).
-- Use `unknown` for untyped input and narrow or validate it before use. Prefer explicit null checks to non-null assertions. Keep type assertions narrow and explain any invariant they rely on. Treat `invoke<T>` and type annotations as compile-time contracts and validate untrusted input at the boundary that accepts it.
-- Reuse typed `hub` methods in `src/lib/api.ts` for Hub operations. Keep endpoint paths, argument serialization, and identifier encoding in that adapter. Compare every changed payload with its Rust command or Hub route. Preserve the difference between omitted fields, explicit `null`, and values such as `false`, `0`, and `""`. For example, `updateMemberLabels` sends `null` when a caller explicitly clears a value and omits fields that are `undefined`. [Hub API](../../../src/lib/api.ts) · [Tauri bridge](../../../src-tauri/src/lib.rs).
+- [ ] **1. Name things by their role.**
+  - `PascalCase` for React components and types, `camelCase` for functions, variables and props, `UPPER_SNAKE_CASE` for module constants such as `INITIAL_LOGIN`.
+  - Start custom hooks with `use`, callback props with `on`, and event handlers with an action name such as `submitCode`.
+  - Keep existing field names where they are part of a serialized contract. [Provider sign-in](../../../src/components/workspace/providerLogin.ts) · [Hub API](../../../src/lib/api.ts)
+- [ ] **2. Follow the file and import conventions.**
+  - Use `.tsx` for files that contain JSX and `.ts` for the rest. Match the main component's name in its file name.
+  - Use two spaces, double quotes for ordinary strings and semicolons in new code. Follow the surrounding layout and limit formatting edits to the change.
+  - Group package imports before local imports, mark type-only imports with `import type` or an inline `type` specifier, and export a symbol only when another module needs it.
+- [ ] **3. Keep code with the feature that owns it.**
+  - Keep screen-specific components and pure helpers with their feature. Use `src/lib/` for shared utilities and API bindings, and reuse the refresh hooks in `src/stores/` where their behavior fits.
+  - Split out a component or hook when it owns a distinct piece of UI or lifecycle. Keep a helper local until it has a clear reason to move. [Frontend map](../../architecture/technical-spec.md#11-frontend-src)
 
-## React Components and State
+### Types and data contracts
 
-- Call ordinary hooks at the top level of function components and custom hooks before conditional returns. Keep rendering pure. Run user-triggered work in event handlers and use effects to synchronize with external systems such as timers or Tauri events. Include the reactive dependencies the setup uses. Return cleanup that undoes the setup when dependencies change or the component unmounts. [Rules of Hooks](https://react.dev/reference/rules/rules-of-hooks) · [Effects](https://react.dev/reference/react/useEffect).
-- Keep state with the nearest component that owns it and lift it where callers need a shared source of truth. Derive display values from current props and state during render. Use immutable updates and a functional setter when the next value depends on the previous one. Use a pure reducer when events drive several related state transitions. [Derived values and effects](https://react.dev/learn/you-might-not-need-an-effect) · [Sign-in reducer](../../../src/components/workspace/providerLogin.ts).
-- Use stable domain identifiers for list keys when rows can move, appear, or disappear. Preserve focus and keyboard behavior when changing interactive controls. Prefer native buttons, links, labels, and form controls. Ensure icon-only controls have an accessible name and keep pending, empty, and error states distinguishable when they affect what the user can do.
+- [ ] **4. Express states with types.**
+  - Let TypeScript infer simple local values. Type props, shared payloads and function boundaries where the annotation clarifies the contract, and reuse existing types such as `Provider` and `RoomInfo`.
+  - Use a discriminated union for states that need different data, and handle every variant when branching on it.[^ts-narrowing] [Sign-in state](../../../src/components/workspace/providerLogin.ts)
+- [ ] **5. Mirror each closed set of the Hub once.**
+  - A union such as `RoomPermissionMode` or `PermissionDecision` mirrors the Rust enum behind it. Keep one definition in `src/lib/api.ts` and import it.
+  - Branch on it with an exhaustive `switch` that ends in a `never` check, so a new Hub value fails the type check until every case is handled.
+  - Mark values the Hub still reads but no longer offers as legacy, and keep them out of new choices. `RoomPermissionMode` still lists `manual` and `accept_edits` for rooms created before the Auto and Full access modes. [Hub API](../../../src/lib/api.ts)
+- [ ] **6. Validate untrusted input at its boundary.**
+  - Use `unknown` for untyped input and narrow it before use. Prefer explicit null checks to non-null assertions.
+  - Keep type assertions narrow and explain the invariant they rely on. `invoke<T>` and annotations are compile-time contracts only.
+- [ ] **7. Call the Hub through the typed adapter.**
+  - Reuse the typed `hub` methods in `src/lib/api.ts`. Keep endpoint paths, argument serialization and identifier encoding in that adapter.
+  - Compare every changed payload with its Rust command or Hub route.
+  - Preserve the difference between an omitted field, an explicit `null`, and values such as `false`, `0` and `""`. For example, `updateMemberLabels` sends `null` when a caller clears a value and omits fields that are `undefined`. [Hub API](../../../src/lib/api.ts) · [Tauri bridge](../../../src-tauri/src/lib.rs)
 
-## Async Work, Errors, and Events
+### React components and state
 
-- Await work when a following step depends on it. For intentional background work, handle rejection in the code that owns the operation or document why failure is harmless. Keep recoverable errors visible and reset pending state on success and failure. Guard against duplicate submissions when they could repeat a side effect.
-- Scope async results to the request, room, or session that owns them. Abort work where the API supports it, or ignore stale results before they update state. Cover success, failure, and cleanup paths when adding a guard. Unsubscribe from listeners and clear timers at lifecycle boundaries. If registration is asynchronous, account for cleanup before the registration resolves. [Connections](../../../src/components/workspace/Connections.tsx) · [Tauri frontend events](https://v2.tauri.app/develop/calling-frontend/).
+- [ ] **8. Keep hooks and rendering pure.**
+  - Call hooks at the top level of components and custom hooks, before any conditional return, and keep rendering free of side effects.
+  - Run user-triggered work in event handlers. Use effects only to synchronize with external systems such as timers or Tauri events.
+  - Include the reactive dependencies the setup uses, and return a cleanup that undoes the setup.[^rules-of-hooks][^use-effect]
+- [ ] **9. Keep state where it is owned.**
+  - Keep state with the nearest component that owns it, and lift it only where callers need a shared source of truth.
+  - Derive display values from props and state during render. Use immutable updates and a functional setter when the next value depends on the previous one. Use a pure reducer when events drive several related transitions.[^no-effect] [Sign-in reducer](../../../src/components/workspace/providerLogin.ts)
+- [ ] **10. Keep fast-changing state in the leaf that edits it.**
+  - Keep text the user is typing, and other per-keystroke state, inside the component that edits it. A parent that owns it re-renders every list below it on each key press.
+  - When a component belongs to one identity, such as a room `code`, give it a `key` for that identity. Remounting resets its state, so you do not need an effect that resets state on change.[^preserve-state] [Room chat](../../../src/components/workspace/Room.tsx) · [Composer](../../../src/components/workspace/chat/Composer.tsx)
+- [ ] **11. Show loading, failure and empty states separately.**
+  - Every read renders a loading state until the first success, a failure that names the read, and an empty state. Never show a failed or pending read as an empty or healthy view.
+  - Keep a read error on screen until a read succeeds, so a retry does not flicker between error and loading. Use `useStickyError` for this.
+  - Disable a decision control while its request is pending, and keep an action error dismissible. [Read states](../../../src/stores/hubQueries.ts) · [Room messages](../../../src/components/workspace/useRoomMessages.ts) · [Chat state tests](../../../src/components/workspace/ChatStates.test.mjs)
+- [ ] **12. Keep lists and controls accessible.**
+  - Use stable domain identifiers for list keys when rows can move, appear or disappear.
+  - Prefer native buttons, links, labels and form controls. Give icon-only controls an accessible name, and preserve focus and keyboard behavior when you change an interactive control.
+
+### Async work and errors
+
+- [ ] **13. Make background work and failures explicit.**
+  - Await work when a later step depends on it. For intentional background work, handle rejection in the code that owns it or document why failure is harmless.
+  - Keep recoverable errors visible, reset pending state on success and failure, and guard against duplicate submissions that could repeat a side effect.
+- [ ] **14. Scope async results and clean up.**
+  - Scope async results to the request, room or session that owns them. Abort work where the API supports it, or ignore stale results before they update state.
+  - Cover success, failure and cleanup when you add a guard.
+  - Unsubscribe from listeners and clear timers at lifecycle boundaries. If registration is asynchronous, account for cleanup before it resolves.[^tauri-events] [Connections](../../../src/components/workspace/Connections.tsx)
+
+### Refactoring
+
+- [ ] **15. Refactor in reviewable commits.**
+  - First commit: tests that lock current behavior and pass on the base branch. Move logic into a pure helper or reducer first when a component has no test seam.
+  - A `Move:` commit changes only imports, paths and file locations, never a function body.
+  - A `Refactor:` commit changes logic. Tests and the build pass after every commit.
+  - Keep props, rendered output and Hub payloads unchanged in a pure move.
+  - After moving or splitting a file, update every documentation link that pointed to a moved item, including playbook examples and the [frontend map](../../architecture/technical-spec.md#11-frontend-src). [Chat split](../../../src/components/workspace/chat/Timeline.tsx)
 
 ## Verification
 
@@ -45,6 +114,15 @@ npm test
 
 - `npm run build` runs the TypeScript check and Vite production build. Keep the strict compiler options in [tsconfig.json](../../../tsconfig.json) in effect. `npm test` runs the existing Node tests in `src/**/*.test.mjs`. [Package scripts](../../../package.json).
 - Extend the nearest existing test when changing a reducer or pure helper. Assert a visible result or state transition and exercise a failure path when it has distinct behavior. For changes that rely on Tauri, supplement unit tests with an affected desktop scenario through the UI. Report which checks were run and their outcomes.
+
+### Review Workflow
+
+1. Start from the repository instructions and identify the screen, hook or `src/lib/` module the change touches. [Shared agent guide](../agent-guidance.md)
+2. Trace the data the component reads and the Hub call it makes. Check the loading, failure and empty states, and the paths where the call can fail or repeat.
+3. Walk the [implementation rules](#implementation-rules) checklist against the diff and cite the rule number, such as `rule 11`, in each finding. Report the rules you checked that found nothing.
+4. Check that new closed sets mirror their Hub enum once and that every branch on them is exhaustive.
+5. Run `npm run build` and `npm test`, review the diff and report the observed results.
+6. For a refactor, check that pure moves are in separate commits from logic changes and that the build and tests pass after every commit.
 
 ### Example for a Provider Sign-in Change
 
@@ -62,3 +140,10 @@ npm test
 | Desktop smoke check | Open **Connections** in the desktop app. Start sign-in for an installed provider that asks for a code. Submit a code the provider rejects and wait for it to prompt again. Cancel the attempt and start another. | Code entry is available again after the repeated prompt. Cancellation is visible and a late event from the first attempt leaves the new attempt's panel unchanged. |
 
 Run the focused reducer cases with `node --test src/components/workspace/providerLogin.test.mjs`. Use the [desktop setup](../../../README.md#desktop-app) for the UI scenario.
+
+[^ts-narrowing]: [TypeScript narrowing](https://www.typescriptlang.org/docs/handbook/2/narrowing.html).
+[^rules-of-hooks]: [Rules of Hooks](https://react.dev/reference/rules/rules-of-hooks).
+[^use-effect]: [useEffect](https://react.dev/reference/react/useEffect).
+[^no-effect]: [You might not need an effect](https://react.dev/learn/you-might-not-need-an-effect).
+[^preserve-state]: [Preserving and resetting state](https://react.dev/learn/preserving-and-resetting-state).
+[^tauri-events]: [Calling the frontend from Rust](https://v2.tauri.app/develop/calling-frontend/).
