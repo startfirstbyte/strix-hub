@@ -111,22 +111,99 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
         .with_state(hub)
 }
 
-pub(super) struct ApiError(anyhow::Error);
+#[derive(Debug)]
+pub(super) enum ApiError {
+    BadRequest(String),
+    NotFound(String),
+    Internal { kind: &'static str, message: String },
+}
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let status = if self.0.is::<RoomNotFound>() {
-            StatusCode::NOT_FOUND
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        (status, Json(json!({"error": self.0.to_string()}))).into_response()
+impl ApiError {
+    pub(super) fn bad_request(message: impl Into<String>) -> Self {
+        Self::BadRequest(message.into())
+    }
+
+    #[cfg(test)]
+    pub(super) fn not_found(message: impl Into<String>) -> Self {
+        Self::NotFound(message.into())
+    }
+
+    pub(super) fn internal(kind: &'static str, message: impl Into<String>) -> Self {
+        Self::Internal {
+            kind,
+            message: message.into(),
+        }
     }
 }
 
-impl<E: Into<anyhow::Error>> From<E> for ApiError {
-    fn from(e: E) -> Self {
-        Self(e.into())
+fn is_internal_sqlite_error(error: &rusqlite::Error) -> bool {
+    match error {
+        rusqlite::Error::QueryReturnedNoRows => false,
+        rusqlite::Error::SqliteFailure(sqlite, _)
+            if sqlite.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            false
+        }
+        _ => true,
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+            Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
+            Self::Internal { kind, message } => {
+                tracing::error!(
+                    target: LOG_TARGET,
+                    error_kind = kind,
+                    "HTTP API request failed with internal error"
+                );
+                (StatusCode::INTERNAL_SERVER_ERROR, message)
+            }
+        };
+        (status, Json(json!({ "error": message }))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(error: anyhow::Error) -> Self {
+        if error.chain().any(|cause| cause.is::<RoomNotFound>()) {
+            return Self::NotFound(error.to_string());
+        }
+        if error
+            .chain()
+            .any(|cause| cause.is::<tokio::task::JoinError>())
+        {
+            return Self::internal("task_join", error.to_string());
+        }
+        if error
+            .chain()
+            .any(|cause| cause.is::<crate::files::StorageError>())
+        {
+            return Self::internal("storage", error.to_string());
+        }
+        if error.chain().any(|cause| {
+            cause
+                .downcast_ref::<rusqlite::Error>()
+                .is_some_and(is_internal_sqlite_error)
+        }) {
+            return Self::internal("database", error.to_string());
+        }
+        // Keep unclassified domain errors as 400 until domain methods return typed errors.
+        Self::BadRequest(error.to_string())
+    }
+}
+
+impl From<serde_json::Error> for ApiError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::BadRequest(error.to_string())
+    }
+}
+
+impl From<tokio::task::JoinError> for ApiError {
+    fn from(error: tokio::task::JoinError) -> Self {
+        Self::internal("task_join", error.to_string())
     }
 }
 

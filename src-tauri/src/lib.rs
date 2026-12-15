@@ -18,8 +18,11 @@ use tauri::Emitter;
 use tokio_util::sync::CancellationToken;
 
 mod canvas_protocol;
+mod error;
 mod local_file;
 mod login_sessions;
+
+use error::CommandError;
 
 /// Hub call information: port and token.
 struct HubConn {
@@ -31,8 +34,8 @@ struct HubConn {
 
 static HUB: OnceLock<HubConn> = OnceLock::new();
 
-fn hub() -> Result<&'static HubConn, String> {
-    HUB.get().ok_or_else(|| "The Hub is not ready".to_string())
+fn hub() -> Result<&'static HubConn, CommandError> {
+    HUB.get().ok_or(CommandError::HubNotReady)
 }
 
 fn agent() -> ureq::Agent {
@@ -48,7 +51,7 @@ fn call_raw(
     method: &str,
     path: &str,
     body: Option<&Value>,
-) -> Result<(u16, String, Vec<u8>), String> {
+) -> Result<(u16, String, Vec<u8>), CommandError> {
     let h = hub()?;
     let url = format!("http://127.0.0.1:{}/api{path}", h.port);
     let auth = format!("Bearer {}", h.token);
@@ -63,7 +66,7 @@ fn call_raw(
             .send_json(b),
         (_, None) => a.post(&url).header("Authorization", &auth).send_empty(),
     }
-    .map_err(|e| format!("Could not reach the Hub: {e}"))?;
+    .map_err(CommandError::HubUnreachable)?;
     let status = res.status().as_u16();
     let ctype = res
         .headers()
@@ -76,26 +79,22 @@ fn call_raw(
         .with_config()
         .limit(64 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|e| e.to_string())?;
+        .map_err(CommandError::HubResponseRead)?;
     Ok((status, ctype, bytes))
 }
 
 /// Call the Hub's JSON API. The error of the Hub (`{"error": ...}`) returns to the error string.
 #[tauri::command]
-async fn api(method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+async fn api(method: String, path: String, body: Option<Value>) -> Result<Value, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         let (status, _, bytes) = call_raw(&method, &path, body.as_ref())?;
-        let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if status >= 400 {
-            return Err(v["error"]
-                .as_str()
-                .unwrap_or("The Hub returned an error")
-                .to_string());
+            return Err(CommandError::from_hub_error_body(&bytes));
         }
+        let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         Ok(v)
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await?
 }
 
 #[derive(Serialize)]
@@ -135,29 +134,25 @@ fn data_file(mime: String, bytes: &[u8]) -> DataFile {
 
 /// Take the contents of a file (attachment) from the Hub to display.
 #[tauri::command]
-async fn api_file(path: String) -> Result<DataFile, String> {
+async fn api_file(path: String) -> Result<DataFile, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         let (status, mime, bytes) = call_raw("GET", &path, None)?;
         if status >= 400 {
-            let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            return Err(v["error"]
-                .as_str()
-                .unwrap_or("The Hub returned an error")
-                .to_string());
+            return Err(CommandError::from_hub_error_body(&bytes));
         }
         Ok(data_file(mime, &bytes))
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await?
 }
 
 /// Read a file on the machine to be displayed in the app.
 /// Open the file with the operating system program (see `local_file`).
 #[tauri::command]
-async fn read_local_file(path: String) -> Result<local_file::LocalFile, String> {
-    tauri::async_runtime::spawn_blocking(move || local_file::read_local_file(&path))
-        .await
-        .map_err(|e| e.to_string())?
+async fn read_local_file(path: String) -> Result<local_file::LocalFile, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        local_file::read_local_file(&path).map_err(CommandError::from)
+    })
+    .await?
 }
 
 static LOGIN_SESSIONS: LazyLock<login_sessions::LoginSessions<Arc<strix::login::LoginSession>>> =
@@ -165,8 +160,12 @@ static LOGIN_SESSIONS: LazyLock<login_sessions::LoginSessions<Arc<strix::login::
 
 /// Start the provider CLI. The UI supplies `session` to identify its events.
 #[tauri::command]
-async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> Result<(), String> {
-    let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
+async fn start_login(
+    app: tauri::AppHandle,
+    provider: String,
+    session: u64,
+) -> Result<(), CommandError> {
+    let prov = strix::agents::Provider::parse(&provider).map_err(CommandError::Login)?;
     let key = prov.app();
     // Keep backend attempt identity independent of the session number supplied by the UI.
     let attempt = Arc::new(());
@@ -191,8 +190,8 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
         })
     })
     .await
-    .map_err(|e| e.to_string())
-    .and_then(|result| result.map_err(|e| format!("{e:#}")));
+    .map_err(CommandError::TaskJoin)
+    .and_then(|result| result.map_err(CommandError::Login));
     match started {
         Ok(login) => {
             if let Err(stale) = LOGIN_SESSIONS.install(key, &attempt, Arc::new(login)) {
@@ -209,18 +208,18 @@ async fn start_login(app: tauri::AppHandle, provider: String, session: u64) -> R
 
 /// Send the user input key/data to the PTY login session running.
 #[tauri::command]
-async fn send_login_input(provider: String, input: String) -> Result<(), String> {
-    let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
+async fn send_login_input(provider: String, input: String) -> Result<(), CommandError> {
+    let prov = strix::agents::Provider::parse(&provider).map_err(CommandError::Login)?;
     let session = LOGIN_SESSIONS
         .active(prov.app())
-        .ok_or_else(|| "No sign-in session is active".to_string())?;
-    session.send_input(&input).map_err(|e| format!("{e:#}"))
+        .ok_or(CommandError::NoActiveLoginSession)?;
+    session.send_input(&input).map_err(CommandError::Login)
 }
 
 /// The PTY log-in session is running for `provider`.
 #[tauri::command]
-async fn cancel_login(provider: String) -> Result<(), String> {
-    let prov = strix::agents::Provider::parse(&provider).map_err(|e| format!("{e:#}"))?;
+async fn cancel_login(provider: String) -> Result<(), CommandError> {
+    let prov = strix::agents::Provider::parse(&provider).map_err(CommandError::Login)?;
     if let Some(session) = LOGIN_SESSIONS.cancel(prov.app()) {
         session.cancel();
     }
