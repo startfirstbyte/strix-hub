@@ -3,6 +3,8 @@
 //! tasks to the assigned providers, records turn activity on each task, and notifies
 //! the Master when the plan completes or is blocked.
 
+mod status;
+use status::{Actor, Event, Target, TaskStatus};
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     time::Instant,
@@ -216,15 +218,6 @@ impl UpdateState {
     }
 }
 
-/// Move a task back to `queued` and clear what it was waiting on.
-fn requeue_task(conn: &Connection, task_id: i64) -> Result<()> {
-    conn.execute(
-        "UPDATE tasks SET status = 'queued', waiting_on = NULL WHERE id = ?1",
-        [task_id],
-    )?;
-    Ok(())
-}
-
 /// What `ASK` is waiting for: another provider if the @ question is mentioned, not the user.
 fn ask_waiting_on(mentions_other_provider: bool) -> WaitingOn {
     if mentions_other_provider {
@@ -277,18 +270,14 @@ fn cascade_cancel_dependents(conn: &Connection, room_id: i64, seeds: &[i64]) -> 
          JOIN plans p ON p.id = t.plan_id
          WHERE p.room_id = ?1 AND d.depends_on = ?2 AND t.status NOT IN ('done', 'cancelled')",
     )?;
-    let mut upd_stmt = conn.prepare(
-        "UPDATE tasks
-         SET status = 'cancelled', waiting_on = NULL, finished_at = COALESCE(finished_at, unixepoch())
-         WHERE id = ?1 AND status NOT IN ('done', 'cancelled')",
-    )?;
     while let Some(parent_id) = queue.pop() {
         let children: Vec<i64> = dep_stmt
             .query_map(params![room_id, parent_id], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for cid in children {
             if seen.insert(cid) {
-                cancelled += upd_stmt.execute([cid])?;
+                cancelled +=
+                    status::apply(conn, Target::Task(cid), Actor::Hub, Event::Cancel(None))?;
                 queue.push(cid);
             }
         }
@@ -427,7 +416,7 @@ fn dispatch_ready_tasks_for(
         }
         busy_members.insert(c.member_id);
         let delivered = (|| {
-            requeue_task(conn, c.id)?;
+            status::apply(conn, Target::Task(c.id), Actor::Hub, Event::Dispatch)?;
             let body = format!(
                 "Task #{} cho @{} ({}): {}",
                 c.id, c.member_label, c.label_name, c.title
@@ -586,13 +575,8 @@ pub(crate) fn on_member_removed(
         .query_map(params![room_id, member_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     if !open_ids.is_empty() {
-        let mut upd = conn.prepare(
-            "UPDATE tasks
-             SET status = 'cancelled', waiting_on = NULL, finished_at = COALESCE(finished_at, unixepoch())
-             WHERE id = ?1",
-        )?;
         for &tid in &open_ids {
-            upd.execute([tid])?;
+            status::apply(conn, Target::Task(tid), Actor::Hub, Event::Cancel(None))?;
         }
         cascade_cancel_dependents(conn, room_id, &open_ids)?;
     }
@@ -864,12 +848,7 @@ fn insert_plan(conn: &Connection, room_id: i64, prepared: &[PreparedTask]) -> Re
     let mut task_ids = Vec::with_capacity(prepared.len());
     let mut summary_parts = Vec::with_capacity(prepared.len());
     for p in prepared {
-        tx.execute(
-            "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'todo')",
-            params![plan_id, p.member_id, p.label_id, p.title, p.brief],
-        )?;
-        let tid = tx.last_insert_rowid();
+        let tid = status::insert(&tx, plan_id, p)?;
         task_ids.push(tid);
         summary_parts.push(format!("#{tid} ({})", p.ref_tag));
     }
@@ -934,7 +913,7 @@ impl Hub {
         let woken = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            let found: Option<(i64, String, i64)> = tx
+            let found: Option<(i64, TaskStatus, i64)> = tx
                 .query_row(
                     "SELECT t.member_id, t.status, p.room_id
                      FROM tasks t JOIN plans p ON p.id = t.plan_id
@@ -943,7 +922,7 @@ impl Hub {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((owner_id, current_status, task_room_id)) = found else {
+            let Some((owner_id, from, task_room_id)) = found else {
                 bail!("Task #{task_id} does not exist");
             };
             if task_room_id != m.room_id {
@@ -956,61 +935,31 @@ impl Hub {
             } else if owner_id != m.id {
                 bail!("Only the assignee can set this status");
             }
-            if current_status == "cancelled" {
-                bail!("Task #{task_id} was cancelled");
-            }
-
-            match state {
-                UpdateState::Done => {
+            let event = match state {
+                UpdateState::Done => Event::Complete {
+                    note: clean_note,
+                    result: None,
+                },
+                UpdateState::Waiting(target) => Event::Wait(target, clean_note),
+                UpdateState::Blocked => Event::Block(clean_note),
+                UpdateState::Cancelled => Event::Cancel(clean_note),
+            };
+            status::apply(&tx, Target::Known(task_id, from), Actor::Agent, event)?;
+            if state == UpdateState::Done {
+                let in_turn = self
+                    .active_turns
+                    .lock()
+                    .expect("active_turns")
+                    .contains_key(&m.id);
+                if in_turn && from != TaskStatus::Done {
                     tx.execute(
-                        "UPDATE tasks
-                         SET status = 'done', waiting_on = NULL,
-                             finished_at = COALESCE(finished_at, unixepoch()),
-                             note = COALESCE(?2, note)
-                         WHERE id = ?1",
-                        params![task_id, clean_note],
-                    )?;
-                    let in_turn = self
-                        .active_turns
-                        .lock()
-                        .expect("active_turns")
-                        .contains_key(&m.id);
-                    if in_turn && current_status != "done" {
-                        tx.execute(
-                            "INSERT OR REPLACE INTO temp.pending_results (task_id, member_id) VALUES (?1, ?2)",
-                            params![task_id, m.id],
-                        )?;
-                    }
-                }
-                UpdateState::Waiting(target) => {
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'running', waiting_on = ?2, note = COALESCE(?3, note),
-                             result_msg_id = NULL
-                         WHERE id = ?1",
-                        params![task_id, target.as_str(), clean_note],
+                        "INSERT OR REPLACE INTO temp.pending_results (task_id, member_id)
+                         VALUES (?1, ?2)",
+                        params![task_id, m.id],
                     )?;
                 }
-                UpdateState::Blocked => {
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'blocked', waiting_on = NULL, note = COALESCE(?2, note),
-                             result_msg_id = NULL
-                         WHERE id = ?1",
-                        params![task_id, clean_note],
-                    )?;
-                }
-                UpdateState::Cancelled => {
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'cancelled', waiting_on = NULL,
-                             finished_at = COALESCE(finished_at, unixepoch()),
-                             note = COALESCE(?2, note)
-                         WHERE id = ?1",
-                        params![task_id, clean_note],
-                    )?;
-                    cascade_cancel_dependents(&tx, m.room_id, &[task_id])?;
-                }
+            } else if state == UpdateState::Cancelled {
+                cascade_cancel_dependents(&tx, m.room_id, &[task_id])?;
             }
             if state != UpdateState::Done {
                 tx.execute(
@@ -1073,10 +1022,11 @@ impl Hub {
                     .optional()?
                     .flatten();
             }
-            conn.execute(
-                "UPDATE tasks SET status = 'running', waiting_on = NULL
-                 WHERE id = ?1 AND member_id = ?2 AND status IN ('queued','running','failed')",
-                params![task_id, member_id],
+            status::apply(
+                conn,
+                Target::Assignment(task_id, member_id),
+                Actor::Hub,
+                Event::Start,
             )?;
         }
         self.active_turns
@@ -1232,15 +1182,23 @@ impl Hub {
             )?;
             if member_status != "removed"
                 && let Some(turn_task_id) = turn.exec_task_id
-                && let Some((task_id, label_name, title)) = tx
+                && let Some((task_id, label_name, title, current)) = tx
                     .query_row(
-                        "SELECT t.id, l.name, t.title
+                        "SELECT t.id, l.name, t.title, t.status
                          FROM tasks t JOIN labels l ON l.id = t.label_id
-                         WHERE t.id = ?1 AND t.member_id = ?2 AND t.status IN ('queued','running','failed')",
+                         WHERE t.id = ?1 AND t.member_id = ?2",
                         params![turn_task_id, member_id],
-                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, TaskStatus>(3)?,
+                            ))
+                        },
                     )
                     .optional()?
+                && let Some(from) = current.turn_source()
             {
                 // The right to question is only necessary if the decision has not been determined by the stop/error.
                 let has_pending_permission =
@@ -1254,9 +1212,11 @@ impl Hub {
                     claude_denied,
                     reply,
                 });
-                match decision {
+                let apply =
+                    |event| status::apply(&tx, Target::Known(task_id, from), Actor::Turn, event);
+                match &decision {
                     TaskTurnDecision::Requeue => {
-                        requeue_task(&tx, task_id)?;
+                        apply(Event::Requeue)?;
                         let has_wake: bool = tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM temp.pending_assignments WHERE task_id = ?1)",
                             [task_id],
@@ -1280,22 +1240,19 @@ impl Hub {
                         }
                     }
                     TaskTurnDecision::Fail { note } => {
-                        tx.execute(
-                            "UPDATE tasks SET status = 'failed', waiting_on = NULL, note = ?2 WHERE id = ?1",
-                            params![task_id, note],
-                        )?;
+                        apply(Event::Fail(note))?;
                     }
                     TaskTurnDecision::KeepRunningPendingPermission => {
-                        tx.execute(
-                            "UPDATE tasks SET status = 'running', waiting_on = NULL WHERE id = ?1",
-                            [task_id],
-                        )?;
+                        apply(Event::PendingPermission)?;
                     }
                     TaskTurnDecision::KeepTaskState => {
                         if updated_task != Some(task_id)
                             && let Some(wait) = active.and_then(|turn| turn.prior_waiting_on)
                         {
-                            tx.execute("UPDATE tasks SET waiting_on = ?2 WHERE id = ?1", params![task_id, wait])?;
+                            tx.execute(
+                                "UPDATE tasks SET waiting_on = ?2 WHERE id = ?1",
+                                params![task_id, wait],
+                            )?;
                         }
                     }
                     TaskTurnDecision::Ask { note } => {
@@ -1308,26 +1265,19 @@ impl Hub {
                                     && rm.role.is_some()
                                     && mentioned(&mentions, &rm)
                             });
-                        tx.execute(
-                            "UPDATE tasks SET status = 'running', waiting_on = ?2, note = ?3 WHERE id = ?1",
-                            params![task_id, ask_waiting_on(mentions_other_provider).as_str(), note],
-                        )?;
+                        apply(Event::Wait(
+                            ask_waiting_on(mentions_other_provider),
+                            note.as_deref(),
+                        ))?;
                     }
                     TaskTurnDecision::Blocked { note } => {
-                        tx.execute(
-                            "UPDATE tasks SET status = 'blocked', waiting_on = NULL, note = ?2 WHERE id = ?1",
-                            params![task_id, note],
-                        )?;
+                        apply(Event::Block(note.as_deref()))?;
                     }
                     TaskTurnDecision::Done { note } => {
-                        tx.execute(
-                            "UPDATE tasks
-                             SET status = 'done', waiting_on = NULL,
-                                 finished_at = COALESCE(finished_at, unixepoch()), note = ?2,
-                                 result_msg_id = ?3
-                             WHERE id = ?1",
-                            params![task_id, note, result_msg_id],
-                        )?;
+                        apply(Event::Complete {
+                            note: note.as_deref(),
+                            result: result_msg_id,
+                        })?;
                     }
                 }
             }
@@ -1352,19 +1302,7 @@ impl Hub {
         let (reset_count, woken) = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            let reset_count = tx.execute(
-                "UPDATE tasks SET status = 'queued', waiting_on = NULL
-                 WHERE status = 'running'
-                   AND NOT EXISTS (
-                       SELECT 1 FROM permission_requests p
-                       WHERE p.task_id = tasks.id AND p.member_id = tasks.member_id
-                         AND p.provider = 'antigravity' AND p.status = 'pending'
-                         AND p.created_at >= unixepoch() - ?1
-                         AND json_extract(p.input_json, '$.provider_approval') IS NOT 1
-                   )
-                   AND member_id IN (SELECT id FROM members WHERE launched_by_hub = 1 AND status != 'removed')",
-                [REQUEST_TTL_SECS],
-            )?;
+            let reset_count = status::apply(&tx, Target::Interrupted, Actor::Hub, Event::Recover)?;
             let need_wake: Vec<(i64, i64, i64, String, String, String)> = tx
                 .prepare(
                     "SELECT t.id, t.member_id, p.room_id, m.label, l.name, t.title
@@ -1576,13 +1514,19 @@ impl Hub {
 
     /// User interaction on one thing: `retry`, `cancel` or `done`.
     pub fn task_action(&self, task_id: i64, action: &str) -> Result<()> {
-        if !matches!(action, "retry" | "cancel" | "done") {
-            bail!("Action must be retry, cancel, or done");
-        }
+        let event = match action {
+            "retry" => Event::Retry,
+            "cancel" => Event::Cancel(None),
+            "done" => Event::Complete {
+                note: None,
+                result: None,
+            },
+            _ => bail!("Action must be retry, cancel, or done"),
+        };
         let woken = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            let found: Option<(i64, i64, i64, String, String, String, String)> = tx
+            let found: Option<(i64, i64, i64, TaskStatus, String, String, String)> = tx
                 .query_row(
                     "SELECT t.plan_id, t.member_id, p.room_id, t.status, m.label, m.status, l.name
                      FROM tasks t
@@ -1604,7 +1548,7 @@ impl Hub {
                     },
                 )
                 .optional()?;
-            let Some((plan_id, member_id, room_id, status, m_label, m_status, label_name)) = found
+            let Some((plan_id, member_id, room_id, from, m_label, m_status, label_name)) = found
             else {
                 bail!("Task #{task_id} does not exist");
             };
@@ -1613,20 +1557,15 @@ impl Hub {
                     r.get(0)
                 })?;
 
+            let target = Target::Known(task_id, from);
+            // Validate the source before reporting a removed assignee, as in the original API.
+            if action == "retry" && m_status == "removed" {
+                status::validate_retry(task_id, from)?;
+                bail!("{m_label} has left the room");
+            }
+            status::apply(&tx, target, Actor::User, event)?;
             let woken = match action {
                 "retry" => {
-                    if !matches!(status.as_str(), "failed" | "blocked") {
-                        bail!("Only failed or blocked tasks can be retried");
-                    }
-                    if m_status == "removed" {
-                        bail!("{m_label} has left the room");
-                    }
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'queued', note = NULL, waiting_on = NULL, finished_at = NULL
-                         WHERE id = ?1",
-                        [task_id],
-                    )?;
                     tx.execute(
                         "UPDATE plans SET reported_at = NULL WHERE id = ?1",
                         [plan_id],
@@ -1646,32 +1585,10 @@ impl Hub {
                     deliver_assignment(&tx, room_id, msg_id, member_id)?
                 }
                 "cancel" => {
-                    if matches!(status.as_str(), "done" | "cancelled") {
-                        bail!("Task #{task_id} already has status {status}");
-                    }
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'cancelled', waiting_on = NULL,
-                             finished_at = COALESCE(finished_at, unixepoch())
-                         WHERE id = ?1",
-                        [task_id],
-                    )?;
                     cascade_cancel_dependents(&tx, room_id, &[task_id])?;
                     dispatch_and_report(&tx, room_id)?
                 }
-                "done" => {
-                    if status == "cancelled" {
-                        bail!("Task #{task_id} was cancelled");
-                    }
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'done', waiting_on = NULL,
-                             finished_at = COALESCE(finished_at, unixepoch())
-                         WHERE id = ?1",
-                        [task_id],
-                    )?;
-                    dispatch_and_report(&tx, room_id)?
-                }
+                "done" => dispatch_and_report(&tx, room_id)?,
                 _ => unreachable!(),
             };
             tx.commit()?;
@@ -1895,6 +1812,67 @@ mod tests {
 
     fn setup_room(h: &Hub) -> (String, i64, String, i64, String) {
         setup_room_with_worker(h, "antigravity")
+    }
+
+    /// Parallel tests can cache `debug!` callsites as disabled before a scoped subscriber exists.
+    /// A process-wide debug subscriber keeps them enabled so scoped captures see every event.
+    fn keep_debug_callsites_enabled() {
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            let _ = tracing::subscriber::set_global_default(
+                tracing_subscriber::fmt()
+                    .with_max_level(tracing::Level::DEBUG)
+                    .with_writer(std::io::sink)
+                    .finish(),
+            );
+        });
+    }
+
+    #[test]
+    fn status_change_logs_task_actor_and_event_without_notes() {
+        keep_debug_callsites_enabled();
+        let h = hub();
+        let (code, _, master_key, _, worker_key) = setup_room(&h);
+        h.create_tasks(
+            &master_key,
+            &[spec(None, "Design", "Private task title", None)],
+        )
+        .unwrap();
+        let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+
+        let capture = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(capture.reopen().unwrap())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            h.update_task(
+                &worker_key,
+                task,
+                "blocked",
+                None,
+                Some("Private block note"),
+            )
+            .unwrap();
+        });
+        let log = std::fs::read_to_string(capture.path()).unwrap();
+        let line = log
+            .lines()
+            .find(|line| line.contains("Task status changed"))
+            .unwrap_or_else(|| panic!("status change log missing from {log:?}"));
+        for field in [
+            "DEBUG".into(),
+            format!("task={task}"),
+            "actor=Agent".into(),
+            "event=\"block\"".into(),
+            "to=\"blocked\"".into(),
+            "rows=1".into(),
+        ] {
+            assert!(line.contains(&field), "missing {field} in {line}");
+        }
+        assert!(!log.contains("Private block note"));
+        assert!(!log.contains("Private task title"));
     }
 
     #[test]
@@ -3852,5 +3830,135 @@ mod tests {
             .unwrap();
         h.reset_interrupted_tasks().unwrap();
         assert_eq!(task_status(&h, 2), "queued");
+    }
+    fn assert_task_row(
+        h: &Hub,
+        state: &str,
+        wait: Option<&str>,
+        note: Option<&str>,
+        finished: bool,
+        result: Option<i64>,
+    ) {
+        h.conn()
+            .query_row(
+                "SELECT status, waiting_on, note, finished_at, result_msg_id FROM tasks WHERE id=1",
+                [],
+                |row| {
+                    assert_eq!(row.get::<_, String>(0)?, state);
+                    assert_eq!(row.get::<_, Option<String>>(1)?.as_deref(), wait);
+                    assert_eq!(row.get::<_, Option<String>>(2)?.as_deref(), note);
+                    assert_eq!(row.get::<_, Option<i64>>(3)?.is_some(), finished);
+                    assert_eq!(row.get::<_, Option<i64>>(4)?, result);
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn completion_sources_preserve_distinct_results_and_release_dependencies() {
+        for source in ["agent", "turn", "user"] {
+            let h = hub();
+            let (_, worker, key, master, turn) = chained_turn(&h);
+            assert_task_row(&h, "running", None, None, false, None);
+            let reply = "DONE new result";
+            let msg = h.post_turn_reply(worker, &turn, reply).unwrap().unwrap();
+            h.conn().execute("UPDATE tasks SET note='old', waiting_on='user', result_msg_id=(SELECT min(id) FROM messages) WHERE id=1", []).unwrap();
+            let old: i64 = h
+                .conn()
+                .query_row("SELECT min(id) FROM messages", [], |r| r.get(0))
+                .unwrap();
+            assert_ne!(msg, old);
+            if source == "agent" {
+                h.update_task(&key, 1, "done", None, Some(" explicit "))
+                    .unwrap();
+                h.update_task(&key, 1, "done", None, None).unwrap();
+                assert_task_row(&h, "done", None, Some("explicit"), true, Some(old));
+                assert_eq!(task_status(&h, 2), "todo");
+                assert_eq!(count_rows(&h, "temp.pending_results"), 1);
+            } else if source == "user" {
+                h.task_action(1, "done").unwrap();
+                assert_task_row(&h, "done", None, Some("old"), true, Some(old));
+                assert_eq!(task_status(&h, 2), "queued");
+            }
+            h.settle_task_turn(
+                worker,
+                Instant::now(),
+                false,
+                &turn,
+                Some((reply, Some(msg))),
+                None,
+            )
+            .unwrap();
+            let (note, result) = match source {
+                "agent" => ("explicit", msg),
+                "user" => ("old", old),
+                _ => (reply, msg),
+            };
+            assert_task_row(&h, "done", None, Some(note), true, Some(result));
+            assert_eq!(task_status(&h, 2), "queued");
+            assert!(h.has_wake(h.member(&master).unwrap().id).unwrap());
+            assert_eq!(count_rows(&h, "temp.pending_results"), 0);
+            assert_eq!(
+                h.task_action(1, "cancel").unwrap_err().to_string(),
+                "Task #1 already has status done"
+            );
+            h.update_task(&master, 1, "cancelled", None, None).unwrap();
+            assert_task_row(&h, "cancelled", None, Some(note), true, Some(result));
+            assert_eq!(task_status(&h, 2), "cancelled");
+            assert_eq!(
+                h.task_action(1, "done").unwrap_err().to_string(),
+                "Task #1 was cancelled"
+            );
+            assert_eq!(
+                h.update_task(&key, 1, "done", None, None)
+                    .unwrap_err()
+                    .to_string(),
+                "Task #1 was cancelled"
+            );
+        }
+    }
+
+    #[test]
+    fn retry_failure_and_recovery_preserve_their_column_effects() {
+        let h = hub();
+        let (_, worker, key, _, turn) = chained_turn(&h);
+        h.settle_task_turn(
+            worker,
+            Instant::now(),
+            false,
+            &turn,
+            Some((" ", None)),
+            None,
+        )
+        .unwrap();
+        assert_task_row(&h, "failed", None, Some("Empty response"), false, None);
+        h.task_action(1, "retry").unwrap();
+        assert_task_row(&h, "queued", None, None, false, None);
+        let retry: String = h
+            .conn()
+            .query_row(
+                "SELECT body FROM messages WHERE task_id=1 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retry, "Retrying task #1 for @Antigravity (Design): Design");
+        assert!(h.has_wake(worker).unwrap());
+        h.update_task(&key, 1, "waiting", Some("provider"), Some("review"))
+            .unwrap();
+        assert_task_row(&h, "running", Some("provider"), Some("review"), false, None);
+        assert_eq!(h.reset_interrupted_tasks().unwrap(), 1);
+        assert_task_row(&h, "queued", None, Some("review"), false, None);
+        h.update_task(&key, 1, "blocked", None, None).unwrap();
+        assert_task_row(&h, "blocked", None, Some("review"), false, None);
+        h.task_action(1, "retry").unwrap();
+        assert_task_row(&h, "queued", None, None, false, None);
+        h.task_action(1, "cancel").unwrap();
+        assert_task_row(&h, "cancelled", None, None, true, None);
+        assert_eq!(
+            h.task_action(1, "cancel").unwrap_err().to_string(),
+            "Task #1 already has status cancelled"
+        );
     }
 }

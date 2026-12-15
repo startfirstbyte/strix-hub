@@ -29,11 +29,21 @@ When a task is marked `done` during a turn, `pending_results` keeps dependent ta
 
 For example, task B depends on task A. If A reports `done` during a turn, B still waits. Once the Hub settles A's turn, it dispatches B with A's result or notes. The regression test is `dependent_task_waits_for_the_turn_that_marked_its_dependency_done`. [Task dispatch and tests](../../crates/hub/src/tasks/mod.rs).
 
+## Task Status Changes
+
+`tasks/status.rs` is the only code that writes `tasks.status`. Each change names who caused it (`Actor`: the agent through `hub_task_update`, turn settlement, the user, or the Hub) and what happened (`Event`), and `transition` decides from the current status whether the change is allowed and which columns it touches. `apply` then writes it. Callers keep their own transaction, authorization, notifications and dispatch.
+
+The same event can behave differently by actor, and the rules keep that. An agent can cancel a `done` task, but the user cannot. Completing a `cancelled` task is rejected for the agent and the user with `Task #N was cancelled`. Turn settlement acts only on `queued`, `running` and `failed` tasks. Only settlement stores `result_msg_id` when completing. Rejected changes return the error to the caller and leave the task untouched.
+
+Each applied change logs `Task status changed` at `debug` with the task ID, actor, event name, target status and rows written. The event never includes notes or task text. The regression tests are `transition_matrix` and `task_status_writes_stay_in_this_module`. [State machine and tests](../../crates/hub/src/tasks/status.rs).
+
 ## Task Entry Points
 
 - `hub_tasks` calls `Hub::create_tasks`.
 - `hub_task_update` calls `Hub::update_task`.
 - `POST /api/tasks/{id}` receives task actions from the UI.
+
+All three, and the Hub's own dispatch and restart recovery, change status through the state machine above.
 
 See Rooms and Chat for how work reaches a member's inbox and Agent Execution for when the turn ends. [Rooms and Chat](rooms-and-chat.md) · [Agent Execution](agent-execution.md).
 
