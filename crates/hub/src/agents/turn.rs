@@ -40,7 +40,7 @@ pub(super) fn rules_summary(job: &AgentJob) -> Vec<i64> {
 }
 
 /// Run an agent turn. Return the final answer (if any), or error if the turn fails.
-pub async fn run_agent_turn(
+pub(crate) async fn run_agent_turn(
     hub: &Hub,
     eng: &AgentEngine,
     job: &AgentJob,

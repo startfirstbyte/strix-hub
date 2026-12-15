@@ -29,7 +29,7 @@ use crate::hub::{Hub, RoomNotFound};
 
 const LOG_TARGET: &str = module_path!();
 
-pub fn router(hub: Arc<Hub>) -> Router {
+pub(crate) fn router(hub: Arc<Hub>) -> Router {
     router_with_provider_cache(hub, Arc::clone(&agents::PROVIDERS_CACHE))
 }
 

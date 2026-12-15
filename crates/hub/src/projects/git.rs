@@ -17,16 +17,16 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct GitStatus {
-    pub branch: Option<String>,
-    pub upstream: Option<String>,
-    pub ahead: i64,
-    pub behind: i64,
+    pub(crate) branch: Option<String>,
+    pub(crate) upstream: Option<String>,
+    pub(crate) ahead: i64,
+    pub(crate) behind: i64,
     /// The number of files being repaired, staged or not yet tracked.
-    pub dirty: i64,
+    pub(crate) dirty: i64,
 }
 
 /// The `git status --porcelain=v2 --branch` is analyzed.
-pub fn parse_status(out: &str) -> GitStatus {
+pub(crate) fn parse_status(out: &str) -> GitStatus {
     let mut s = GitStatus::default();
     for line in out.lines() {
         if let Some(rest) = line.strip_prefix("# branch.head ") {
@@ -51,7 +51,7 @@ pub fn parse_status(out: &str) -> GitStatus {
 }
 
 /// `owner/name` from GitHub remote URL (https or ssh). Other hosts return `None`.
-pub fn parse_repo(url: &str) -> Option<String> {
+pub(crate) fn parse_repo(url: &str) -> Option<String> {
     let url = url.trim();
     let rest = url
         .strip_prefix("https://github.com/")
@@ -87,10 +87,10 @@ pub struct PrState {
 }
 
 /// The `gh pr ... --json` schools need to be read.
-pub const PR_FIELDS: &str = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,mergeable,additions,deletions,comments";
+pub(crate) const PR_FIELDS: &str = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,mergeable,additions,deletions,comments";
 
 /// Analyze a PR from `gh`'s JSON.
-pub fn parse_pr(v: &Value) -> PrState {
+pub(crate) fn parse_pr(v: &Value) -> PrState {
     let state = match v["state"].as_str().unwrap_or("") {
         "MERGED" => "merged",
         "CLOSED" => "closed",
@@ -165,7 +165,7 @@ pub fn parse_pr(v: &Value) -> PrState {
 }
 
 /// The short story line when PR changes status. `None` = nothing to report.
-pub fn pr_change(old: Option<&PrState>, new: &PrState) -> Option<String> {
+pub(crate) fn pr_change(old: Option<&PrState>, new: &PrState) -> Option<String> {
     let n = new.number;
     let Some(old) = old else {
         return Some(format!("Tracking PR #{n} \"{}\".", new.title));
@@ -223,7 +223,7 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
 }
 
 /// Run a command in `dir`, return the stdout.
-pub async fn run(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
+pub(crate) async fn run(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -251,7 +251,7 @@ pub async fn run(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
 }
 
 /// Git status of the folder. `None` if the folder is not a repo git.
-pub async fn status(git: &Path, dir: &Path) -> Option<GitStatus> {
+pub(crate) async fn status(git: &Path, dir: &Path) -> Option<GitStatus> {
     run(git, &["status", "--porcelain=v2", "--branch"], dir)
         .await
         .ok()
@@ -259,7 +259,7 @@ pub async fn status(git: &Path, dir: &Path) -> Option<GitStatus> {
 }
 
 /// `owner/name` of remote origin if it's on GitHub.
-pub async fn github_repo(git: &Path, dir: &Path) -> Option<String> {
+pub(crate) async fn github_repo(git: &Path, dir: &Path) -> Option<String> {
     run(git, &["remote", "get-url", "origin"], dir)
         .await
         .ok()
@@ -267,7 +267,7 @@ pub async fn github_repo(git: &Path, dir: &Path) -> Option<String> {
 }
 
 /// The open PR from `branch` (newest previous), including merged or closed.
-pub async fn prs_for_branch(
+pub(crate) async fn prs_for_branch(
     gh: &Path,
     dir: &Path,
     repo: &str,
@@ -287,7 +287,7 @@ pub async fn prs_for_branch(
 }
 
 /// A PR by the numbers.
-pub async fn pr(gh: &Path, dir: &Path, repo: &str, number: i64) -> Result<PrState> {
+pub(crate) async fn pr(gh: &Path, dir: &Path, repo: &str, number: i64) -> Result<PrState> {
     let n = number.to_string();
     let out = run(
         gh,
