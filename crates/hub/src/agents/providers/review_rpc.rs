@@ -19,6 +19,7 @@ use crate::{
     hub::Hub,
 };
 
+#[cfg(test)]
 use super::codex;
 
 pub(super) struct Rpc {
@@ -151,18 +152,14 @@ pub(super) fn inside_project(folder: &Path, path: &str) -> bool {
 }
 
 pub(in crate::agents) async fn run(
+    adapter: super::ReviewAdapter,
     hub: &Hub,
     engine: &AgentEngine,
     job: &AgentJob,
     cancel: CancellationToken,
     report: &mut TurnReport,
 ) -> Result<Option<String>> {
-    let mut command = match job.provider {
-        crate::agents::Provider::Codex => codex::review_command(job, engine)?,
-        #[cfg(windows)]
-        crate::agents::Provider::Antigravity => super::antigravity_review::review_command(engine)?,
-        _ => bail!("No isolated approval adapter for this provider"),
-    };
+    let mut command = adapter.command(job, engine)?;
     let (mut child, mut tree) = proctree::spawn(&mut command)?;
     let process = report.spawned(&child);
     let _activity = hub.begin_activity(job.member_id);
@@ -173,15 +170,13 @@ pub(in crate::agents) async fn run(
     };
     hub.set_agent_status(job.member_id, "working", child.id())?;
     let mut rpc = Rpc::new(&mut child, &process.output)?;
-    #[cfg(windows)]
-    let turn_cancel = cancel.clone();
-    let turn = async {
+    let turn = adapter.run(
+        hub,
+        job,
+        &mut rpc,
         #[cfg(windows)]
-        if job.provider == crate::agents::Provider::Antigravity {
-            return super::antigravity_review::review_turn(hub, job, &mut rpc, turn_cancel).await;
-        }
-        codex::review_turn(hub, job, &mut rpc).await
-    };
+        cancel.clone(),
+    );
     let result = supervise_turn(
         hub,
         job.member_id,

@@ -134,9 +134,6 @@ pub(super) struct WrittenRule {
 /// I like it... point to the room, turn still.
 pub(super) fn write_agy_rules(hub: &Hub, job: &AgentJob) -> Vec<WrittenRule> {
     let mut written = Vec::new();
-    if job.provider != Provider::Antigravity {
-        return written;
-    }
     // The first "always" rule: the "once" rule matches the letter so it's already there and doesn't delete it.
     let mut rules: Vec<&TurnRule> = job
         .turn_rules
