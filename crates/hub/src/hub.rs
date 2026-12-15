@@ -326,6 +326,12 @@ impl Hub {
             .clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_wake_for_test(&self, member_id: i64) -> bool {
+        let waker = self.waker(member_id);
+        std::pin::pin!(waker.notified()).enable()
+    }
+
     pub(crate) fn wake(&self, ids: &[i64]) {
         for id in ids {
             self.waker(*id).notify_one();
