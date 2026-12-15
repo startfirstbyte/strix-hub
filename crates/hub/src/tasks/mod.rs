@@ -3785,4 +3785,134 @@ mod tests {
         h.reset_interrupted_tasks().unwrap();
         assert_eq!(task_status(&h, 2), "queued");
     }
+    fn assert_task_row(
+        h: &Hub,
+        state: &str,
+        wait: Option<&str>,
+        note: Option<&str>,
+        finished: bool,
+        result: Option<i64>,
+    ) {
+        h.conn()
+            .query_row(
+                "SELECT status, waiting_on, note, finished_at, result_msg_id FROM tasks WHERE id=1",
+                [],
+                |row| {
+                    assert_eq!(row.get::<_, String>(0)?, state);
+                    assert_eq!(row.get::<_, Option<String>>(1)?.as_deref(), wait);
+                    assert_eq!(row.get::<_, Option<String>>(2)?.as_deref(), note);
+                    assert_eq!(row.get::<_, Option<i64>>(3)?.is_some(), finished);
+                    assert_eq!(row.get::<_, Option<i64>>(4)?, result);
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn completion_sources_preserve_distinct_results_and_release_dependencies() {
+        for source in ["agent", "turn", "user"] {
+            let h = hub();
+            let (_, worker, key, master, turn) = chained_turn(&h);
+            assert_task_row(&h, "running", None, None, false, None);
+            let reply = "DONE new result";
+            let msg = h.post_turn_reply(worker, &turn, reply).unwrap().unwrap();
+            h.conn().execute("UPDATE tasks SET note='old', waiting_on='user', result_msg_id=(SELECT min(id) FROM messages) WHERE id=1", []).unwrap();
+            let old: i64 = h
+                .conn()
+                .query_row("SELECT min(id) FROM messages", [], |r| r.get(0))
+                .unwrap();
+            assert_ne!(msg, old);
+            if source == "agent" {
+                h.update_task(&key, 1, "done", None, Some(" explicit "))
+                    .unwrap();
+                h.update_task(&key, 1, "done", None, None).unwrap();
+                assert_task_row(&h, "done", None, Some("explicit"), true, Some(old));
+                assert_eq!(task_status(&h, 2), "todo");
+                assert_eq!(count_rows(&h, "temp.pending_results"), 1);
+            } else if source == "user" {
+                h.task_action(1, "done").unwrap();
+                assert_task_row(&h, "done", None, Some("old"), true, Some(old));
+                assert_eq!(task_status(&h, 2), "queued");
+            }
+            h.settle_task_turn(
+                worker,
+                Instant::now(),
+                false,
+                &turn,
+                Some((reply, Some(msg))),
+                None,
+            )
+            .unwrap();
+            let (note, result) = match source {
+                "agent" => ("explicit", msg),
+                "user" => ("old", old),
+                _ => (reply, msg),
+            };
+            assert_task_row(&h, "done", None, Some(note), true, Some(result));
+            assert_eq!(task_status(&h, 2), "queued");
+            assert!(h.has_wake(h.member(&master).unwrap().id).unwrap());
+            assert_eq!(count_rows(&h, "temp.pending_results"), 0);
+            assert_eq!(
+                h.task_action(1, "cancel").unwrap_err().to_string(),
+                "Task #1 already has status done"
+            );
+            h.update_task(&master, 1, "cancelled", None, None).unwrap();
+            assert_task_row(&h, "cancelled", None, Some(note), true, Some(result));
+            assert_eq!(task_status(&h, 2), "cancelled");
+            assert_eq!(
+                h.task_action(1, "done").unwrap_err().to_string(),
+                "Task #1 was cancelled"
+            );
+            assert_eq!(
+                h.update_task(&key, 1, "done", None, None)
+                    .unwrap_err()
+                    .to_string(),
+                "Task #1 was cancelled"
+            );
+        }
+    }
+
+    #[test]
+    fn retry_failure_and_recovery_preserve_their_column_effects() {
+        let h = hub();
+        let (_, worker, key, _, turn) = chained_turn(&h);
+        h.settle_task_turn(
+            worker,
+            Instant::now(),
+            false,
+            &turn,
+            Some((" ", None)),
+            None,
+        )
+        .unwrap();
+        assert_task_row(&h, "failed", None, Some("Empty response"), false, None);
+        h.task_action(1, "retry").unwrap();
+        assert_task_row(&h, "queued", None, None, false, None);
+        let retry: String = h
+            .conn()
+            .query_row(
+                "SELECT body FROM messages WHERE task_id=1 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retry, "Retrying task #1 for @Antigravity (Design): Design");
+        assert!(h.has_wake(worker).unwrap());
+        h.update_task(&key, 1, "waiting", Some("provider"), Some("review"))
+            .unwrap();
+        assert_task_row(&h, "running", Some("provider"), Some("review"), false, None);
+        assert_eq!(h.reset_interrupted_tasks().unwrap(), 1);
+        assert_task_row(&h, "queued", None, Some("review"), false, None);
+        h.update_task(&key, 1, "blocked", None, None).unwrap();
+        assert_task_row(&h, "blocked", None, Some("review"), false, None);
+        h.task_action(1, "retry").unwrap();
+        assert_task_row(&h, "queued", None, None, false, None);
+        h.task_action(1, "cancel").unwrap();
+        assert_task_row(&h, "cancelled", None, None, true, None);
+        assert_eq!(
+            h.task_action(1, "cancel").unwrap_err().to_string(),
+            "Task #1 already has status cancelled"
+        );
+    }
 }
