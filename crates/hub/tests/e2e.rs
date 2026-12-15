@@ -431,12 +431,17 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         .as_array()
         .unwrap();
     assert_eq!(notices.len(), 2);
-    assert!(notices[0].as_str().unwrap().starts_with("Claude Code Auto"));
+    assert!(
+        notices[0]
+            .as_str()
+            .unwrap()
+            .starts_with("Claude Code writers")
+    );
     assert!(
         notices[1]
             .as_str()
             .unwrap()
-            .starts_with("Standard Antigravity Auto")
+            .starts_with("Standard Antigravity writers")
     );
     let available = strix::agents::antigravity_review_configured();
     let limit = detail["permission_mode_limits"]["manual"][0].as_str();

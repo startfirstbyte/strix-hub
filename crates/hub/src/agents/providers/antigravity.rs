@@ -70,29 +70,6 @@ fn external_mcp_denies(configs: &[PathBuf]) -> Result<Vec<String>> {
     Ok(deny)
 }
 
-/// The user's saved command rules. A matching allow rule also runs the command outside
-/// agy's sandbox, so Auto turns deny each one. An unreadable file stops the turn.
-fn saved_command_allows(settings: &std::path::Path) -> Result<Vec<String>> {
-    let body = match std::fs::read_to_string(settings) {
-        Ok(body) if body.trim().is_empty() => return Ok(Vec::new()),
-        Ok(body) => body,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("Could not read {}", settings.display()));
-        }
-    };
-    let config: Value = serde_json::from_str(&body)
-        .with_context(|| format!("Could not parse {}", settings.display()))?;
-    Ok(config["permissions"]["allow"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|rule| rule.starts_with("command(") || rule.starts_with("unsandboxed("))
-        .map(String::from)
-        .collect())
-}
-
 /// Order a turn of the agy.
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.antigravity else {
@@ -112,38 +89,34 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             }
         }
         Some(RoomPermissionMode::Auto) => {
-            // Native Auto can approve an action outside the sandbox independently, so use
-            // `proceed-in-sandbox`: headless agy denies whatever needs to leave the sandbox.
-            // Only the Windows sandbox has been verified; elsewhere commands stay denied.
-            let sandboxed_commands = job.can_write && cfg!(windows);
-            let mut deny: Vec<String> = ["read_url(*)", "execute_url(*)", "download_url(*)"]
-                .map(String::from)
-                .to_vec();
-            if !job.can_write {
-                deny.push("write_file(*)".into());
-            }
-            if !sandboxed_commands {
-                deny.push("command(*)".into());
-            } else if let Some(home) = dirs::home_dir() {
-                deny.extend(saved_command_allows(
-                    &home
-                        .join(".gemini")
-                        .join("antigravity-cli")
-                        .join("settings.json"),
-                )?);
-            }
             let mut mcp_configs = vec![job.folder.join(".agents").join("mcp_config.json")];
             if let Some(home) = dirs::home_dir() {
                 mcp_configs.push(home.join(".gemini").join("config").join("mcp_config.json"));
             }
-            deny.extend(external_mcp_denies(&mcp_configs)?);
-            let settings = json!({
-                "toolPermission": if sandboxed_commands { "proceed-in-sandbox" } else { "request-review" },
-                "allowNonWorkspaceAccess": false,
-                "permissions": {"deny": deny},
-            });
-            cmd.args(["--mode", "accept-edits", "--sandbox"])
-                .args(["--settings", &settings.to_string()]);
+            let mut deny = external_mcp_denies(&mcp_configs)?;
+            // Writers get agy's native Auto. Other members stay read-only.
+            let settings = if job.can_write {
+                cmd.args(["--mode", "auto", "--sandbox"]);
+                json!({"permissions": {"deny": deny}})
+            } else {
+                deny.extend(
+                    [
+                        "read_url(*)",
+                        "execute_url(*)",
+                        "download_url(*)",
+                        "write_file(*)",
+                        "command(*)",
+                    ]
+                    .map(String::from),
+                );
+                cmd.args(["--mode", "accept-edits", "--sandbox"]);
+                json!({
+                    "toolPermission": "request-review",
+                    "allowNonWorkspaceAccess": false,
+                    "permissions": {"deny": deny},
+                })
+            };
+            cmd.args(["--settings", &settings.to_string()]);
         }
         Some(RoomPermissionMode::FullAccess) => {
             anyhow::ensure!(job.can_write, "Full access requires a writer");
@@ -324,24 +297,6 @@ mod tests {
         let denied =
             br#"{"status":"SUCCESS","response":"","denied_actions":[{"action":"command"}]}"#;
         assert!(final_reply(denied).unwrap().starts_with("BLOCKED"));
-    }
-
-    #[test]
-    fn saved_command_rules_are_listed_for_denial() {
-        let dir = tempfile::tempdir().unwrap();
-        let settings = dir.path().join("settings.json");
-        assert!(saved_command_allows(&settings).unwrap().is_empty());
-        std::fs::write(
-            &settings,
-            r#"{"permissions":{"allow":["mcp(strix/*)","command(gh)","unsandboxed(git push)"]}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            saved_command_allows(&settings).unwrap(),
-            ["command(gh)", "unsandboxed(git push)"]
-        );
-        std::fs::write(&settings, "{ broken").unwrap();
-        assert!(saved_command_allows(&settings).is_err());
     }
 
     #[test]
@@ -526,10 +481,6 @@ mod tests {
             job.session = session;
             let command = build_command(&job, &eng).unwrap();
             let args: Vec<_> = command.as_std().get_args().collect();
-            assert!(
-                args.windows(2)
-                    .any(|pair| pair == ["--mode", "accept-edits"])
-            );
             assert!(args.contains(&std::ffi::OsStr::new("--sandbox")));
             assert!(!args.contains(&std::ffi::OsStr::new("--dangerously-skip-permissions")));
             assert_eq!(
@@ -543,19 +494,13 @@ mod tests {
                 .unwrap();
             let settings: Value = serde_json::from_str(settings[1].to_str().unwrap()).unwrap();
             let deny = settings["permissions"]["deny"].as_array().unwrap();
-            let sandboxed = writer && cfg!(windows);
-            assert_eq!(deny.contains(&json!("command(*)")), !sandboxed);
-            assert_eq!(
-                settings["toolPermission"],
-                if sandboxed {
-                    "proceed-in-sandbox"
-                } else {
-                    "request-review"
-                }
-            );
-            assert!(deny.contains(&json!("execute_url(*)")));
-            assert_eq!(deny.contains(&json!("write_file(*)")), !writer);
-            assert_eq!(settings["allowNonWorkspaceAccess"], false);
+            let mode = if writer { "auto" } else { "accept-edits" };
+            assert!(args.windows(2).any(|pair| pair == ["--mode", mode]));
+            for rule in ["command(*)", "write_file(*)", "execute_url(*)"] {
+                assert_eq!(deny.contains(&json!(rule)), !writer, "{rule}");
+            }
+            assert_eq!(settings.get("toolPermission").is_none(), writer);
+            assert_eq!(settings.get("allowNonWorkspaceAccess").is_none(), writer);
         }
         job.can_write = true;
 

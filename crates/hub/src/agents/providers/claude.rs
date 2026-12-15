@@ -21,10 +21,6 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
 
 /// Managed policy can keep lifecycle hooks active even in restricted mode.
 pub(crate) async fn verify_auto_profile(program: &Path, folder: &Path) -> Result<()> {
-    ensure!(
-        cfg!(windows),
-        "Claude Code Auto approvals have only been verified on native Windows"
-    );
     verify_restricted_profile(program, "Auto", Some(folder)).await
 }
 

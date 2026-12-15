@@ -793,10 +793,17 @@ mod tests {
                     assert_eq!(thread["params"]["threadId"], "thread-1");
                 }
                 assert_eq!(thread["params"]["approvalPolicy"], approval);
-                fixture.reply(&thread["id"], json!({
-                    "thread":{"id":"thread-1"},"approvalPolicy":approval,"approvalsReviewer":"user",
-                    "sandbox":{"type":sandbox,"networkAccess":false},
-                })).await.unwrap();
+                fixture
+                    .reply(
+                        &thread["id"],
+                        json!({
+                            "thread":{"id":"thread-1"},"approvalPolicy":approval,
+                            "approvalsReviewer":if auto { "auto_review" } else { "user" },
+                            "sandbox":{"type":sandbox,"networkAccess":false},
+                        }),
+                    )
+                    .await
+                    .unwrap();
                 let open_turn = fixture.recv().await.unwrap();
                 assert_eq!(open_turn["params"]["sandboxPolicy"]["type"], sandbox);
                 assert_eq!(open_turn["params"]["sandboxPolicy"]["networkAccess"], false);

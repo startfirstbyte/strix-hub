@@ -75,21 +75,15 @@ impl RoomPermissionMode {
 
     pub(crate) fn availability_notice(self, provider: Provider) -> Option<&'static str> {
         match (self, provider) {
-            (Self::Auto, Provider::Antigravity) => Some(if cfg!(windows) {
-                "Standard Antigravity Auto runs commands in its sandbox. Commands that need more require a Strix approval and PowerShell 7."
-            } else if cfg!(target_os = "macos") {
-                "Standard Antigravity Auto commands require a Strix approval and run in /bin/sh."
-            } else {
-                "Standard Antigravity Auto supports project edits. Shell and web tools are unavailable on this platform."
-            }),
-            (Self::Auto, Provider::Codex) => Some(
-                "Codex writers use App Server approvals. Auto requires sandbox networking disabled and a configuration without active Codex rule files.",
+            (Self::Auto, Provider::Antigravity) => Some(
+                "Standard Antigravity writers use agy's native Auto mode, which reviews actions itself and can write outside the project.",
             ),
-            (Self::Auto, Provider::Claude) => Some(if cfg!(windows) {
-                "Claude Code Auto requires an unmanaged personal sign-in. Ordinary project edits run automatically. Shell commands, including tests, and web tools require Strix approval."
-            } else {
-                "Claude Code Auto approvals have only been verified on native Windows."
-            }),
+            (Self::Auto, Provider::Codex) => Some(
+                "Codex writers use Approve for me: requests to leave the sandbox are reviewed by Codex, not shown to you.",
+            ),
+            (Self::Auto, Provider::Claude) => Some(
+                "Claude Code writers use Accept edits and require an unmanaged personal sign-in. Shell commands, including tests, and web tools require Strix approval.",
+            ),
             _ => None,
         }
     }

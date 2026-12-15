@@ -1622,6 +1622,11 @@ fn permission_hint(job: &AgentJob) -> &'static str {
         return "The user confirmed Full access for this room. Follow any restrictions enforced by the provider or machine. If blocked, report the restriction.";
     }
     match job.provider {
+        Provider::Codex
+            if job.can_write && job.permission_mode == Some(RoomPermissionMode::Auto) =>
+        {
+            "Request permission through Codex's native approval flow. Codex reviews it itself, so no Strix card appears. If denied or unavailable, stop that operation and explain the limitation."
+        }
         Provider::Codex if job.can_write && uses_codex_review(job) => {
             "For project edits or commands that require permission, use Codex's native approval flow. Strix will show the user a card. Wait for the decision. If denied or unavailable, stop that operation and explain the limitation."
         }
@@ -1635,15 +1640,13 @@ fn permission_hint(job: &AgentJob) -> &'static str {
             "Strix asks the user during the turn when a command requires permission. Wait for the decision before continuing. If a denial instructs you to stop, follow it. If permission is denied without a Strix message, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
         }
         Provider::Antigravity if job.permission_mode == Some(RoomPermissionMode::Auto) => {
-            if job.can_write && cfg!(windows) && isolated_antigravity_session(job).is_none() {
-                "In Auto, run project commands such as builds and tests with run_command inside the sandbox. Never set BypassSandbox: it ends the turn. When a command needs the network, a path outside the project, or fails because of the sandbox, use hub_run_command(member_key, command) with a PowerShell script. Strix runs the exact script in the project directory after a one-time approval. Keep credentials out of the script and follow provider and machine policy. Stop after denial or expiry. If the outcome is uncertain, verify the effect before any retry and report BLOCKED if it remains uncertain. For GitHub issue creation, check open and closed issues for a duplicate and verify the resulting URL before reporting success."
-            } else if job.can_write
-                && cfg!(target_os = "macos")
+            if job.can_write
+                && cfg!(any(windows, target_os = "macos"))
                 && isolated_antigravity_session(job).is_none()
             {
-                "Use hub_run_command(member_key, command) for shell commands in Auto. Supply PowerShell on Windows or POSIX sh on macOS. Strix runs the exact script in the project directory after a one-time approval. Keep credentials out of the script and follow provider and machine policy. Stop after denial or expiry. If the outcome is uncertain, verify the effect before any retry and report BLOCKED if it remains uncertain. For GitHub issue creation, check open and closed issues for a duplicate and verify the resulting URL before reporting success."
+                "You are in Antigravity's native Auto mode: run project commands with run_command. If an action is denied, use hub_run_command(member_key, command) with PowerShell on Windows or POSIX sh on macOS. Strix runs the exact script in the project directory after a one-time approval. Keep credentials out of the script and follow provider and machine policy. Stop after denial or expiry. If the outcome is uncertain, verify the effect before any retry and report BLOCKED if it remains uncertain. For GitHub issue creation, check open and closed issues for a duplicate and verify the resulting URL before reporting success."
             } else {
-                "Shell commands are unavailable in this Antigravity Auto turn. Report the platform or access limit if a command is needed."
+                "You are in Antigravity Auto. If an action is denied, stop it and report the platform or access limit."
             }
         }
         Provider::Antigravity => {

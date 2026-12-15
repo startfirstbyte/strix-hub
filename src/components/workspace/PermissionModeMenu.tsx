@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Member, PermissionModeMessages, RoomPermissionMode } from "../../lib/api";
 
 const MODES = [
-  { value: "auto", label: "Auto", description: "Writers edit and run in the sandbox. Actions outside the sandbox ask in chat." },
+  { value: "auto", label: "Auto", description: "Each writer uses Antigravity Auto, Claude Accept edits, or Codex Approve for me." },
   { value: "full_access", label: "Full access", description: "Runs all eligible writers in Antigravity Turbo, Claude Auto, and Codex Full access." },
 ] as const;
 
