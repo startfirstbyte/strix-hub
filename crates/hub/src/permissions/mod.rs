@@ -38,6 +38,75 @@ const MAX_INPUT_JSON_BYTES: usize = 20_000;
 /// The length of the summary command in the room's event sequence.
 const EVENT_COMMAND_CHARS: usize = 60;
 
+/// "Always" rules of the room's project for `provider`, project-wide or for the agent's role.
+fn always_rules(
+    conn: &Connection,
+    room_id: i64,
+    provider: &str,
+    role_id: Option<i64>,
+) -> Result<Vec<String>> {
+    Ok(conn
+        .prepare(
+            "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
+             WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'
+               AND (pr.role_id IS NULL OR pr.role_id = ?3)",
+        )?
+        .query_map(params![room_id, provider, role_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The user's answer to a permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Once,
+    Always,
+    AlwaysRole,
+    Deny,
+}
+
+impl Decision {
+    pub(crate) fn parse(s: &str) -> Result<Self> {
+        match s {
+            "once" => Ok(Self::Once),
+            "always" => Ok(Self::Always),
+            "always_role" => Ok(Self::AlwaysRole),
+            "deny" => Ok(Self::Deny),
+            _ => bail!("Decision must be once, always, always_role, or deny"),
+        }
+    }
+}
+
+/// Stored status of a permission request (`permission_requests.status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestStatus {
+    Pending,
+    ApprovedOnce,
+    Denied,
+    Expired,
+}
+
+impl RequestStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::ApprovedOnce => "approved_once",
+            Self::Denied => "denied",
+            Self::Expired => "expired",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [
+            Self::Pending,
+            Self::ApprovedOnce,
+            Self::Denied,
+            Self::Expired,
+        ]
+        .into_iter()
+        .find(|v| v.as_str() == s)
+    }
+}
+
 /// Room setting applied at the start of each Strix-managed turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1495,7 +1564,7 @@ struct RequestRow {
     command: String,
     rule: String,
     dangerous: bool,
-    status: String,
+    status: RequestStatus,
     stale: bool,
     project_id: Option<i64>,
     role_id: Option<i64>,
@@ -1511,12 +1580,12 @@ fn decide_provider_action(
     conn: &Connection,
     id: i64,
     request: &RequestRow,
-    decision: &str,
+    decision: Decision,
     rule: Option<&str>,
     note: Option<&str>,
 ) -> Result<InTurnAnswer> {
     if !hub.prompt_waits.has_live_waiter(id)
-        || !matches!(decision, "once" | "deny")
+        || !matches!(decision, Decision::Once | Decision::Deny)
         || rule.is_some_and(|r| !r.trim().is_empty())
     {
         bail!("Provider approvals only apply to the pending action in its current turn");
@@ -1528,7 +1597,7 @@ fn decide_provider_action(
         &request.command
     };
     let action = one_line(action, EVENT_COMMAND_CHARS);
-    let (status, outcome, event) = if decision == "deny" {
+    let (status, outcome, event) = if decision == Decision::Deny {
         let reason = note.map_or_else(
             || "The user denied this permission.".into(),
             |note| format!("User denied permission: {note}"),
@@ -1537,7 +1606,7 @@ fn decide_provider_action(
             || format!("User denied permission for `{action}`."),
             |note| format!("User denied permission for `{action}`: {note}"),
         );
-        ("denied", PromptOutcome::Deny(reason), event)
+        (RequestStatus::Denied, PromptOutcome::Deny(reason), event)
     } else {
         if request.dangerous {
             bail!("Strix cannot approve this unsafe provider action");
@@ -1548,7 +1617,7 @@ fn decide_provider_action(
             bail!("{reason}");
         }
         (
-            "approved_once",
+            RequestStatus::ApprovedOnce,
             PromptOutcome::Allow,
             format!("Allowed once `{action}` during the active turn."),
         )
@@ -1556,7 +1625,7 @@ fn decide_provider_action(
     conn.execute(
         "UPDATE permission_requests SET status=?2, decided_note=?3, decided_at=unixepoch(),
             delivery=CASE WHEN provider='codex' AND ?2='approved_once' THEN 'sending' END WHERE id=?1",
-        params![id, status, note],
+        params![id, status.as_str(), note],
     )?;
     Ok(InTurnAnswer {
         outcome,
@@ -1659,14 +1728,7 @@ fn add_requests_in(
     let provider = provider_of(&m.app).to_string();
     // Always rule of the project (both the project or the
     // agent's role): the authorized portion of the order is not recommended.
-    let allowed: Vec<String> = tx
-        .prepare(
-            "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
-             WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'
-               AND (pr.role_id IS NULL OR pr.role_id = ?3)",
-        )?
-        .query_map(params![m.room_id, provider, m.role_id], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    let allowed = always_rules(&tx, m.room_id, &provider, m.role_id)?;
     // No project file editing permission: the blocked file editing is not a
     // tag (browser is also useless); the agent has been notified of the reason.
     let strix_only = matches!(
@@ -2170,15 +2232,7 @@ impl Hub {
         }
         let command = command_of(tool, input);
         if !is_dangerous(tool, &command) {
-            let allowed: Vec<String> = self
-                .conn()
-                .prepare(
-                    "SELECT pr.rule FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
-                     WHERE rm.id = ?1 AND pr.provider = 'claude_code' AND pr.scope = 'always'
-                       AND (pr.role_id IS NULL OR pr.role_id = ?2)",
-                )?
-                .query_map(params![m.room_id, m.role_id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
+            let allowed = always_rules(&self.conn(), m.room_id, "claude_code", m.role_id)?;
             let rules = suggest_rules(tool, input);
             if !rules.is_empty() && rules.iter().all(|r| rule_covered(&allowed, r)) {
                 return Ok(PromptOutcome::Allow);
@@ -2397,11 +2451,9 @@ impl Hub {
         rule: Option<&str>,
         note: Option<&str>,
     ) -> Result<()> {
-        if !matches!(decision, "once" | "always" | "always_role" | "deny") {
-            bail!("Decision must be once, always, always_role, or deny");
-        }
-        let for_role = decision == "always_role";
-        let always = decision == "always" || for_role;
+        let decision = Decision::parse(decision)?;
+        let for_role = decision == Decision::AlwaysRole;
+        let always = decision == Decision::Always || for_role;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
         // Claude Code is waiting for a mid-range answer (`ask_permission_in_turn`): pay straight for
         // that turn, not wake up the agent calling the new turn.
@@ -2429,7 +2481,12 @@ impl Hub {
                             command: r.get(3)?,
                             rule: r.get(4)?,
                             dangerous: r.get::<_, i64>(5)? != 0,
-                            status: r.get(6)?,
+                            status: RequestStatus::parse(&r.get::<_, String>(6)?)
+                                .ok_or_else(|| rusqlite::Error::InvalidColumnType(
+                                    6,
+                                    "status".into(),
+                                    rusqlite::types::Type::Text,
+                                ))?,
                             stale: r.get::<_, i64>(7)? != 0,
                             project_id: r.get(8)?,
                             role_id: r.get(9)?,
@@ -2443,10 +2500,10 @@ impl Hub {
                 )
                 .optional()?
                 .ok_or_else(|| anyhow!("Permission request #{id} does not exist"))?;
-            if r.status != "pending" {
+            if r.status != RequestStatus::Pending {
                 bail!(
                     "Permission request #{id} has already been decided ({})",
-                    r.status
+                    r.status.as_str()
                 );
             }
             if r.stale {
@@ -2462,7 +2519,7 @@ impl Hub {
             // The waiters can only register when they keep the connection (we're keeping it), so
             // seeing as what's left can only disappear (slip end), no new ones entering.
             let waiting = self.prompt_waits.has_live_waiter(id);
-            if decision != "deny"
+            if decision != Decision::Deny
                 && !waiting
                 && !r.provider_approval
                 && r.provider == "claude_code"
@@ -2482,7 +2539,7 @@ impl Hub {
                 answer = Some(decide_provider_action(
                     self, &tx, id, &r, decision, rule, note,
                 )?);
-            } else if decision == "deny" {
+            } else if decision == Decision::Deny {
                 tx.execute(
                     "UPDATE permission_requests SET status='denied', decided_note=?2, decided_at=unixepoch() WHERE id=?1",
                     params![id, note],
@@ -2523,7 +2580,11 @@ impl Hub {
                 let agy = r.provider == "antigravity";
                 // The multi-line command (no matching rules) that Claude Code is waiting for right now
                 // in turn: Allow once directly returns "allow" for that correct run, without saving the rule.
-                if rules.is_empty() && r.rule.trim().is_empty() && decision == "once" && !agy {
+                if rules.is_empty()
+                    && r.rule.trim().is_empty()
+                    && decision == Decision::Once
+                    && !agy
+                {
                     if r.dangerous {
                         bail!(
                             "No permission rule can match this unsafe command. Run it yourself if necessary"
@@ -2553,7 +2614,7 @@ impl Hub {
                     if rules.is_empty() {
                         bail!("Select a permission rule");
                     }
-                    let once = decision == "once";
+                    let once = decision == Decision::Once;
                     let in_turn_once = once && !agy && waiting;
                     let mut dangerous = r.dangerous;
                     for rule in &rules {
@@ -2615,7 +2676,7 @@ impl Hub {
                     let project = r.project_id.ok_or_else(|| {
                         anyhow!("Select a project folder before saving a permission rule")
                     })?;
-                    let once = decision == "once";
+                    let once = decision == Decision::Once;
                     let scope = if once { "once" } else { "always" };
                     let role_suffix = match (&r.role, for_role) {
                         (Some(name), true) => format!(" (always allowed for role {name})"),
@@ -2719,7 +2780,7 @@ impl Hub {
             if r.provider == "antigravity" {
                 tracing::info!(
                     request_id = id,
-                    decision,
+                    ?decision,
                     "Hub recorded Antigravity permission decision"
                 );
             }
