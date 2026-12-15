@@ -2750,4 +2750,237 @@ mod tests {
         .await
         .unwrap();
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn roles_members_and_agent_lifecycle_routes() {
+        let proj = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let code = hub
+            .create_room("Team", "", Some(proj.path().to_str().unwrap()), "review")
+            .unwrap()
+            .code;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+
+        tokio::task::spawn_blocking(move || {
+            let client: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into();
+            let get = |path: &str| -> (u16, serde_json::Value) {
+                let mut r = client.get(&format!("http://{addr}{path}")).call().unwrap();
+                let status = r.status().as_u16();
+                (status, r.body_mut().read_json().unwrap())
+            };
+            let post = |path: &str, body: serde_json::Value| -> (u16, serde_json::Value) {
+                let mut r = client
+                    .post(&format!("http://{addr}{path}"))
+                    .send_json(body)
+                    .unwrap();
+                let status = r.status().as_u16();
+                (status, r.body_mut().read_json().unwrap())
+            };
+
+            let (st, created_role) = post(
+                "/roles",
+                json!({ "name": "QA", "instructions": "Verify regressions." }),
+            );
+            assert_eq!(st, 200);
+            let role_id = created_role["id"].as_i64().unwrap();
+
+            let (st, updated) = post(
+                &format!("/roles/{role_id}"),
+                json!({ "instructions": "Verify regressions thoroughly." }),
+            );
+            assert_eq!((st, updated), (200, json!({ "ok": true })));
+
+            let (st, all_roles) = get("/roles");
+            assert_eq!(st, 200);
+            assert!(all_roles.as_array().unwrap().iter().any(
+                |r| r["id"] == role_id && r["instructions"] == "Verify regressions thoroughly."
+            ));
+
+            let (st, library) = get("/roles/library");
+            assert_eq!(st, 200);
+            let lib_id = library.as_array().unwrap()[0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let (st, added_lib) = post("/roles/library", json!({ "id": lib_id }));
+            assert_eq!(st, 200);
+            assert!(added_lib["id"].as_i64().is_some());
+
+            let (st, launched) = post(
+                &format!("/rooms/{code}/agents"),
+                json!({ "provider": "claude", "role": "QA" }),
+            );
+            assert_eq!(st, 200);
+            let member_id = launched["id"].as_i64().unwrap();
+
+            assert_eq!(
+                post(
+                    &format!("/rooms/{code}/writer"),
+                    json!({ "member_id": member_id })
+                ),
+                (200, json!({ "ok": true }))
+            );
+            assert_eq!(
+                post(
+                    &format!("/members/{member_id}/role"),
+                    json!({ "role": "QA" })
+                ),
+                (200, json!({ "ok": true }))
+            );
+            assert_eq!(
+                post(&format!("/members/{member_id}/restart"), json!({})),
+                (200, json!({ "ok": true }))
+            );
+            assert_eq!(
+                post(&format!("/members/{member_id}/resume"), json!({})),
+                (200, json!({ "ok": true }))
+            );
+            assert_eq!(
+                post(&format!("/members/{member_id}/remove"), json!({})),
+                (200, json!({ "ok": true }))
+            );
+            assert_eq!(
+                post(&format!("/members/{member_id}/resume"), json!({})).0,
+                400
+            );
+
+            let (st, err) = post("/handoffs/99999", json!({ "approve": true }));
+            assert_eq!(st, 400);
+            assert!(err["error"].as_str().is_some());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn canvas_files_and_env_routes() {
+        let proj = tempfile::tempdir().unwrap();
+        let board_dir = proj.path().join(".strix").join("canvas").join("home");
+        std::fs::create_dir_all(&board_dir).unwrap();
+        std::fs::write(board_dir.join("Hero.html"), "<h1>Hello</h1>").unwrap();
+
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let code = hub
+            .create_room("Design", "", Some(proj.path().to_str().unwrap()), "review")
+            .unwrap()
+            .code;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+
+        tokio::task::spawn_blocking(move || {
+            let client: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into();
+
+            let mut list_resp = client
+                .get(&format!("http://{addr}/rooms/{code}/canvas"))
+                .call()
+                .unwrap();
+            assert_eq!(list_resp.status().as_u16(), 200);
+            let canvas_json: serde_json::Value = list_resp.body_mut().read_json().unwrap();
+            assert_eq!(canvas_json["pages"][0]["name"], "home");
+
+            let mut board_resp = client
+                .get(&format!("http://{addr}/rooms/{code}/canvas/home/Hero.html"))
+                .call()
+                .unwrap();
+            assert_eq!(board_resp.status().as_u16(), 200);
+            assert_eq!(
+                board_resp
+                    .headers()
+                    .get("content-security-policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some(SANDBOX_CSP)
+            );
+            assert_eq!(
+                board_resp
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+            assert!(
+                board_resp
+                    .body_mut()
+                    .read_to_string()
+                    .unwrap()
+                    .contains("<h1>Hello</h1>")
+            );
+
+            let mut comment_resp = client
+                .post(&format!("http://{addr}/rooms/{code}/canvas/comments"))
+                .send_json(json!({
+                    "page": "home",
+                    "file": "Hero.html",
+                    "selector": "h1",
+                    "text": "Increase contrast"
+                }))
+                .unwrap();
+            assert_eq!(comment_resp.status().as_u16(), 200);
+            let comment_json: serde_json::Value = comment_resp.body_mut().read_json().unwrap();
+            assert!(comment_json["id"].as_i64().is_some());
+
+            let mut env_resp = client
+                .get(&format!("http://{addr}/rooms/{code}/env"))
+                .call()
+                .unwrap();
+            assert_eq!(env_resp.status().as_u16(), 200);
+            let env_json: serde_json::Value = env_resp.body_mut().read_json().unwrap();
+            assert!(env_json.is_object());
+
+            let pr_resp = client
+                .post(&format!("http://{addr}/rooms/{code}/prs"))
+                .send_json(json!({ "pr": "not-a-pr" }))
+                .unwrap();
+            assert_eq!(pr_resp.status().as_u16(), 400);
+
+            let mut upload_resp = client
+                .post(&format!("http://{addr}/rooms/{code}/files"))
+                .send_json(json!({
+                    "name": "note.txt",
+                    "mime": "text/plain",
+                    "data_base64": "aGVsbG8="
+                }))
+                .unwrap();
+            assert_eq!(upload_resp.status().as_u16(), 200);
+            let uploaded: serde_json::Value = upload_resp.body_mut().read_json().unwrap();
+            let file_id = uploaded["id"].as_i64().unwrap();
+
+            let mut files_resp = client
+                .get(&format!("http://{addr}/rooms/{code}/files"))
+                .call()
+                .unwrap();
+            assert_eq!(files_resp.status().as_u16(), 200);
+            let files_json: serde_json::Value = files_resp.body_mut().read_json().unwrap();
+            assert_eq!(files_json.as_array().unwrap().len(), 1);
+
+            let mut del_resp = client
+                .delete(&format!("http://{addr}/rooms/{code}/files/{file_id}"))
+                .call()
+                .unwrap();
+            assert_eq!(del_resp.status().as_u16(), 200);
+            assert_eq!(
+                del_resp
+                    .body_mut()
+                    .read_json::<serde_json::Value>()
+                    .unwrap(),
+                json!({ "ok": true })
+            );
+        })
+        .await
+        .unwrap();
+    }
 }
