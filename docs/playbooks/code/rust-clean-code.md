@@ -52,7 +52,8 @@ Apply these rules alongside the [shared clean code rules](index.md#shared-rules)
 4. **Borrow when the caller keeps ownership.** Accept `&str`, `&Path`, or a slice for read-only inputs when appropriate. Take ownership for storage, moves into tasks, and other operations that need it. When adding a clone or allocation, check where ownership actually changes.[^borrowing]
 5. **Make failures actionable.** Propagate recoverable errors with `?` and add context where it identifies the failed operation or resource. Follow the module's error convention and keep typed errors when callers need to distinguish cases. Map errors to the existing boundary response. Reserve panics for tests and programmer invariants. For an invariant in production code, state why it holds where the compiler cannot prove it. Account for discarded errors and log actionable failures where they are handled.[^error-handling]
 6. **Keep locks, transactions, and task lifetimes explicit.** Release synchronous lock guards before `.await` and keep critical sections short. Follow the documented lock order. Move potentially blocking work off async executor threads and give long-running work an explicit cancellation path. Use a transaction for writes that must succeed together, and publish events that report persisted changes after commit. When changing retryable work, check whether a repeated call can duplicate side effects. Follow the shared migration rules for schema changes.[^tokio-locks][^tokio-blocking] [Permissions and Approval](../../domain/permissions.md) · [Shared agent guide](../agent-guidance.md#change-the-repository-and-update-documentation).
-7. **Document public API contracts and unsafe code.** In new public API docs, describe applicable error, panic, and safety conditions. At each new `unsafe` block, explain how the caller or surrounding code satisfies its safety requirements.[^api-docs]
+7. **Make behavior observable.** Log each persisted state change, process or provider boundary, handled failure, and decision that blocks an agent, with `tracing`. Use `debug` for expected state changes, `info` for turn, process and permission decisions, and `warn` for failures the code recovers from. Put the message text first and attach the identifiers that locate the event (`room`, `member`, `task`, `request`) as fields. Log names, IDs, counts and outcomes, never tokens, commands, message bodies, notes or task titles. When a type may hold free text, log a static name instead of its `Debug` output. Cover each new event with a test that captures the output, asserts the fields, and asserts that private text is absent. Enable debug callsites first so the test stays deterministic under parallel execution. [Local logs](../../architecture/technical-spec.md#local-logs) · [Status change log test](../../../crates/hub/src/tasks/mod.rs).
+8. **Document public API contracts and unsafe code.** In new public API docs, describe applicable error, panic, and safety conditions. At each new `unsafe` block, explain how the caller or surrounding code satisfies its safety requirements.[^api-docs]
 
 ## Verification
 
@@ -73,7 +74,8 @@ cargo test -p strix-hub
 
 1. Start from the repository instructions and identify the affected Rust crate and its normal entry point. [Shared agent guide](../agent-guidance.md).
 2. Trace the contracts the caller relies on and check the paths where the operation can fail or repeat.
-3. Run the format check, lints, and tests for the affected code. Review the diff and report the observed results.
+3. Check that new state changes, boundaries, failures and blocking decisions log their identifying fields, and that no log field can carry a secret or free text.
+4. Run the format check, lints, and tests for the affected code. Review the diff and report the observed results.
 
 ### Example for a Room Pin Refactor
 
