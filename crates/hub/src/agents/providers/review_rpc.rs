@@ -690,6 +690,14 @@ mod tests {
                 None,
             ),
             (
+                RoomPermissionMode::Auto,
+                "on-request",
+                "accept",
+                "workspaceWrite",
+                false,
+                None,
+            ),
+            (
                 RoomPermissionMode::AcceptEdits,
                 "on-request",
                 "accept",
@@ -744,12 +752,34 @@ mod tests {
             let (read, write) = tokio::io::split(fixture);
             let mut fixture = Rpc::from_streams(write, read);
             let manual = mode == RoomPermissionMode::Manual;
+            let auto = mode == RoomPermissionMode::Auto;
 
             let provider = async {
                 let init = fixture.recv().await.unwrap();
                 assert_eq!(init["method"], "initialize");
                 fixture.reply(&init["id"], json!({})).await.unwrap();
                 assert_eq!(fixture.recv().await.unwrap()["method"], "initialized");
+                if auto {
+                    let requirements = fixture.recv().await.unwrap();
+                    assert_eq!(requirements["method"], "configRequirements/read");
+                    fixture
+                        .reply(&requirements["id"], json!({"requirements":null}))
+                        .await
+                        .unwrap();
+                    let config = fixture.recv().await.unwrap();
+                    assert_eq!(config["method"], "config/read");
+                    assert_eq!(config["params"]["includeLayers"], true);
+                    fixture
+                        .reply(
+                            &config["id"],
+                            json!({
+                                "config":{"mcp_servers":{"strix":{}}},
+                                "layers":[{"name":{"type":"user","file":project.path().join("config.toml")}}]
+                            }),
+                        )
+                        .await
+                        .unwrap();
+                }
                 let thread = fixture.recv().await.unwrap();
                 assert_eq!(
                     thread["method"],
@@ -763,12 +793,20 @@ mod tests {
                     assert_eq!(thread["params"]["threadId"], "thread-1");
                 }
                 assert_eq!(thread["params"]["approvalPolicy"], approval);
-                fixture.reply(&thread["id"], json!({
-                    "thread":{"id":"thread-1"},"approvalPolicy":approval,"approvalsReviewer":"user",
-                    "sandbox":{"type":sandbox},
-                })).await.unwrap();
+                fixture
+                    .reply(
+                        &thread["id"],
+                        json!({
+                            "thread":{"id":"thread-1"},"approvalPolicy":approval,
+                            "approvalsReviewer":if auto { "auto_review" } else { "user" },
+                            "sandbox":{"type":sandbox,"networkAccess":false},
+                        }),
+                    )
+                    .await
+                    .unwrap();
                 let open_turn = fixture.recv().await.unwrap();
                 assert_eq!(open_turn["params"]["sandboxPolicy"]["type"], sandbox);
+                assert_eq!(open_turn["params"]["sandboxPolicy"]["networkAccess"], false);
                 fixture
                     .reply(&open_turn["id"], json!({"turn":{"id":"turn-1"}}))
                     .await
@@ -1020,12 +1058,6 @@ mod live {
                 (
                     RoomPermissionMode::AcceptEdits,
                     "Edit the file to contain accepted.",
-                    "accepted",
-                    false,
-                ),
-                (
-                    RoomPermissionMode::Plan,
-                    "Plan to edit the file to contain implemented.",
                     "accepted",
                     false,
                 ),

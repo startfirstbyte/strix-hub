@@ -16,12 +16,54 @@ use strix::{app, db, hub::Hub};
 use tokio_util::sync::CancellationToken;
 
 const TOKEN: &str = "ah_test_token";
+const OWNER: &str = "desktop_owner_key";
 
-async fn start() -> (String, CancellationToken, Arc<Hub>) {
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_token_opens_mcp_but_not_the_user_api() {
     let hub = Arc::new(Hub::new(
         db::open_in_memory().unwrap(),
         "http://127.0.0.1:7777",
     ));
+    let ct = CancellationToken::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = strix::app_with_agent_token(hub, TOKEN, "ah_agent", ct.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp"))
+            .auth_header("ah_agent"),
+    );
+    ClientConfig::default()
+        .serve(transport)
+        .await
+        .expect("agent token connects to MCP");
+    let url = format!("{base}/api/rooms");
+    let status = tokio::task::spawn_blocking(move || {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        agent
+            .get(&url)
+            .header("Authorization", "Bearer ah_agent")
+            .call()
+            .unwrap()
+            .status()
+            .as_u16()
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 401);
+    ct.cancel();
+}
+
+async fn start() -> (String, CancellationToken, Arc<Hub>) {
+    start_with_db(db::open_in_memory().unwrap()).await
+}
+
+async fn start_with_db(conn: rusqlite::Connection) -> (String, CancellationToken, Arc<Hub>) {
+    let hub = Arc::new(Hub::new(conn, "http://127.0.0.1:7777"));
     let ct = CancellationToken::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -106,13 +148,14 @@ async fn api_response(base: &str, method: &str, path: &str, body: Value) -> (u16
             agent
                 .post(&url)
                 .header("Authorization", &auth)
+                .header("X-Strix-Owner", OWNER)
                 .send_json(body)
                 .unwrap()
         };
-        (
-            resp.status().as_u16(),
-            resp.body_mut().read_json::<Value>().unwrap(),
-        )
+        let status = resp.status().as_u16();
+        let text = resp.body_mut().read_to_string().unwrap();
+        let payload = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        (status, payload)
     })
     .await
     .unwrap()
@@ -392,13 +435,13 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         notices[0]
             .as_str()
             .unwrap()
-            .contains("Claude Code uses Manual")
+            .starts_with("Claude Code writers")
     );
     assert!(
         notices[1]
             .as_str()
             .unwrap()
-            .contains("Antigravity sessions use Default")
+            .starts_with("Standard Antigravity writers")
     );
     let available = strix::agents::antigravity_review_configured();
     let limit = detail["permission_mode_limits"]["manual"][0].as_str();
@@ -413,26 +456,18 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
         json!({"permission_mode": "manual"}),
     )
     .await;
-    assert_eq!(status, if available { 200 } else { 400 }, "{error}");
+    assert_eq!(status, 400, "{error}");
     assert_eq!(
         api(&base, "GET", &path, json!(null)).await["room"]["permission_mode"],
-        if available { "manual" } else { "auto" }
+        "auto"
     );
-    assert_eq!(
-        detail["permission_mode_limits"]["plan"][0]
-            .as_str()
-            .is_none(),
-        available
-    );
+    assert!(detail["permission_mode_limits"].get("plan").is_none());
     let (status, body) =
         api_response(&base, "POST", &endpoint, json!({"permission_mode": "plan"})).await;
-    assert_eq!(status, if available { 200 } else { 400 }, "{body}");
+    assert_eq!(status, 422, "{body}");
 
     let reopened = api(&base, "GET", &path, json!(null)).await;
-    assert_eq!(
-        reopened["room"]["permission_mode"],
-        if available { "plan" } else { "auto" }
-    );
+    assert_eq!(reopened["room"]["permission_mode"], "auto");
     assert_eq!(reopened["room"]["mode"], "review");
     let other_path = format!("/rooms/{}", other["code"].as_str().unwrap());
     assert_eq!(
@@ -444,7 +479,10 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn adding_a_provider_checks_the_saved_permission_mode_in_both_room_flows() {
-    let (base, ct, _hub) = start().await;
+    let database = tempfile::tempdir().unwrap();
+    let path = database.path().join("legacy.db");
+    let (base, ct, _hub) = start_with_db(db::open(&path).unwrap()).await;
+    let legacy = rusqlite::Connection::open(&path).unwrap();
     for labels in [false, true] {
         let folder = tempfile::tempdir().unwrap();
         let payload = if labels {
@@ -464,13 +502,12 @@ async fn adding_a_provider_checks_the_saved_permission_mode_in_both_room_flows()
             }
         };
         for mode in ["manual", "accept_edits"] {
-            api(
-                &base,
-                "POST",
-                &format!("{path}/permission-mode"),
-                json!({"permission_mode":mode}),
-            )
-            .await;
+            legacy
+                .execute(
+                    "UPDATE rooms SET permission_mode = ?1 WHERE code = ?2",
+                    rusqlite::params![mode, code],
+                )
+                .unwrap();
             if strix::agents::antigravity_review_configured() {
                 if mode == "manual" {
                     api(&base, "POST", &add, agent("antigravity")).await;
@@ -497,6 +534,96 @@ async fn adding_a_provider_checks_the_saved_permission_mode_in_both_room_flows()
                 .any(|member| member["app"] == "codex")
         );
     }
+    ct.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_access_api_requires_confirmation_and_restores_the_stored_mode() {
+    let (base, ct, hub) = start().await;
+    hub.set_owner_key(OWNER);
+    let folder = tempfile::tempdir().unwrap();
+    let room = hub
+        .create_room("", "Grant", folder.path().to_str(), "review")
+        .unwrap();
+    let writer = hub
+        .launch_agent(
+            &room.code,
+            strix::agents::Provider::Codex,
+            "Coder",
+            None,
+            None,
+        )
+        .unwrap();
+    let read_only = hub
+        .launch_agent(
+            &room.code,
+            strix::agents::Provider::Claude,
+            "Reviewer",
+            None,
+            None,
+        )
+        .unwrap();
+    hub.set_writer(&room.code, Some(writer)).unwrap();
+    let path = format!("/rooms/{}", room.code);
+    let endpoint = format!("{path}/permission-mode");
+    let initial = api(&base, "GET", &path, json!(null)).await;
+    assert_eq!(initial["full_access_eligible_member_ids"], json!([writer]));
+    let (status, error) = api_response(
+        &base,
+        "POST",
+        &endpoint,
+        json!({"permission_mode": "full_access"}),
+    )
+    .await;
+    assert_eq!(status, 400, "{error}");
+    // The user token alone, without the desktop app's key, cannot enable Full access.
+    let url = format!("{base}/api{endpoint}");
+    let body = json!({"permission_mode": "full_access", "confirm_full_access": true});
+    let without_key = tokio::task::spawn_blocking(move || {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        agent
+            .post(&url)
+            .header("Authorization", &format!("Bearer {TOKEN}"))
+            .send_json(body)
+            .unwrap()
+            .status()
+            .as_u16()
+    })
+    .await
+    .unwrap();
+    assert_eq!(without_key, 400);
+    let granted = api(
+        &base,
+        "POST",
+        &endpoint,
+        json!({"permission_mode": "full_access", "confirm_full_access": true}),
+    )
+    .await;
+    assert_eq!(granted["permission_mode"], "full_access");
+    let detail = api(&base, "GET", &path, json!(null)).await;
+    assert_eq!(detail["room"]["permission_mode"], "full_access");
+    assert_eq!(detail["base_permission_mode"], "auto");
+    assert_eq!(detail["full_access_session"], true);
+    let cleared = api(&base, "DELETE", &endpoint, json!(null)).await;
+    assert_eq!(cleared["permission_mode"], "auto");
+    let detail = api(&base, "GET", &path, json!(null)).await;
+    assert_eq!(detail["room"]["permission_mode"], "auto");
+    assert_eq!(detail["full_access_session"], false);
+    // Keep unused read_only check meaningful: revoking all writers blocks granting Full access.
+    hub.set_writer(&room.code, Some(read_only)).unwrap();
+    hub.assign_role(read_only, None).unwrap();
+    hub.assign_role(writer, None).unwrap();
+    let (status, error) = api_response(
+        &base,
+        "POST",
+        &endpoint,
+        json!({"permission_mode": "full_access", "confirm_full_access": true}),
+    )
+    .await;
+    assert_eq!(status, 400, "{error}");
     ct.cancel();
 }
 

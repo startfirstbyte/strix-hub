@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::agents::{
@@ -43,6 +43,33 @@ pub(crate) fn find_cli() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Deny rules for every configured MCP server except Strix's, whose tools could write
+/// outside the project without a Strix card. An unreadable file stops the turn.
+fn external_mcp_denies(configs: &[PathBuf]) -> Result<Vec<String>> {
+    let mut deny = Vec::new();
+    for path in configs {
+        let body = match std::fs::read_to_string(path) {
+            Ok(body) if body.trim().is_empty() => continue,
+            Ok(body) => body,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("Could not read {}", path.display()));
+            }
+        };
+        let config: Value = serde_json::from_str(&body)
+            .with_context(|| format!("Could not parse {}", path.display()))?;
+        if let Some(servers) = config["mcpServers"].as_object() {
+            deny.extend(
+                servers
+                    .keys()
+                    .filter(|name| *name != "strix")
+                    .map(|name| format!("mcp({name}/*)")),
+            );
+        }
+    }
+    Ok(deny)
+}
+
 /// Order a turn of the agy.
 pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::process::Command> {
     let Some(prog) = &eng.antigravity else {
@@ -62,14 +89,49 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
             }
         }
         Some(RoomPermissionMode::Auto) => {
-            let mut settings = json!({ "toolPermission": "proceed-in-sandbox" });
-            if !job.can_write {
-                settings["permissions"] = json!({
-                    "deny": ["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"],
-                });
+            let mut mcp_configs = vec![job.folder.join(".agents").join("mcp_config.json")];
+            if let Some(home) = dirs::home_dir() {
+                mcp_configs.push(home.join(".gemini").join("config").join("mcp_config.json"));
             }
-            cmd.args(["--mode", "auto"])
-                .args(["--settings", &settings.to_string()]);
+            let mut deny = external_mcp_denies(&mcp_configs)?;
+            // Writers get agy's native Auto. Other members stay read-only.
+            let settings = if job.can_write {
+                cmd.args(["--mode", "auto", "--sandbox"]);
+                json!({"permissions": {"deny": deny}})
+            } else {
+                deny.extend(
+                    [
+                        "read_url(*)",
+                        "execute_url(*)",
+                        "download_url(*)",
+                        "write_file(*)",
+                        "command(*)",
+                    ]
+                    .map(String::from),
+                );
+                cmd.args(["--mode", "accept-edits", "--sandbox"]);
+                json!({
+                    "toolPermission": "request-review",
+                    "allowNonWorkspaceAccess": false,
+                    "permissions": {"deny": deny},
+                })
+            };
+            cmd.args(["--settings", &settings.to_string()]);
+        }
+        Some(RoomPermissionMode::FullAccess) => {
+            anyhow::ensure!(job.can_write, "Full access requires a writer");
+            anyhow::ensure!(
+                job.session
+                    .as_deref()
+                    .is_none_or(|session| !session.starts_with("isolated:")),
+                "Restart the isolated Antigravity session before enabling Full access"
+            );
+            cmd.args([
+                "--mode",
+                "accept-edits",
+                "--settings",
+                r#"{"toolPermission":"always-proceed"}"#,
+            ]);
         }
         Some(_) => anyhow::bail!("This Antigravity permission mode requires an isolated worker"),
     }
@@ -194,11 +256,19 @@ fn command_error(message: String) -> String {
 
 /// The final answer of a successful turn: `response` in the result of agy.
 pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
-    agy_result(stdout)?["response"]
+    let result = agy_result(stdout)?;
+    let reply = result["response"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(String::from)
+        .map(String::from);
+    // Headless agy ends a turn with no reply when it auto-denies an action.
+    reply.or_else(|| {
+        let denied = result["denied_actions"].as_array()?;
+        (!denied.is_empty()).then(|| {
+            "BLOCKED: Antigravity stopped because an action needed permission that this turn cannot grant, such as running outside its sandbox. Check for partial changes, then send a new message to continue.".to_owned()
+        })
+    })
 }
 
 #[cfg(test)]
@@ -208,11 +278,25 @@ mod tests {
     use std::{path::PathBuf, time::Duration};
 
     #[test]
+    fn auto_denies_every_mcp_server_but_strix() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("mcp_config.json");
+        let configs = [config.clone(), dir.path().join("missing.json")];
+        std::fs::write(&config, r#"{"mcpServers":{"strix":{},"github":{}}}"#).unwrap();
+        assert_eq!(external_mcp_denies(&configs).unwrap(), ["mcp(github/*)"]);
+        std::fs::write(&config, "{ broken").unwrap();
+        assert!(external_mcp_denies(&configs).is_err());
+    }
+
+    #[test]
     fn final_reply_is_read_from_agy_response() {
         let agy = b"log\n{\n \"conversation_id\": \"c\",\n \"status\": \"SUCCESS\",\n \"response\": \"Da ve\"\n}\n";
         assert_eq!(final_reply(agy).as_deref(), Some("Da ve"));
         assert_eq!(final_reply(b"{\"status\":\"SUCCESS\"}"), None);
         assert_eq!(final_reply(b""), None);
+        let denied =
+            br#"{"status":"SUCCESS","response":"","denied_actions":[{"action":"command"}]}"#;
+        assert!(final_reply(denied).unwrap().starts_with("BLOCKED"));
     }
 
     #[test]
@@ -392,12 +476,56 @@ mod tests {
         );
 
         job.permission_mode = Some(RoomPermissionMode::Auto);
-        let command = build_command(&job, &eng).unwrap();
-        let args: Vec<_> = command.as_std().get_args().collect();
-        assert!(args.windows(2).any(|pair| pair == ["--mode", "auto"]));
-        assert!(!args.contains(&std::ffi::OsStr::new("--dangerously-skip-permissions")));
+        for (writer, session) in [(true, None), (false, Some("conv-1".to_owned()))] {
+            job.can_write = writer;
+            job.session = session;
+            let command = build_command(&job, &eng).unwrap();
+            let args: Vec<_> = command.as_std().get_args().collect();
+            assert!(args.contains(&std::ffi::OsStr::new("--sandbox")));
+            assert!(!args.contains(&std::ffi::OsStr::new("--dangerously-skip-permissions")));
+            assert_eq!(
+                args.windows(2)
+                    .any(|pair| pair == ["--conversation", "conv-1"]),
+                job.session.is_some(),
+            );
+            let settings = args
+                .windows(2)
+                .find(|pair| pair[0] == "--settings")
+                .unwrap();
+            let settings: Value = serde_json::from_str(settings[1].to_str().unwrap()).unwrap();
+            let deny = settings["permissions"]["deny"].as_array().unwrap();
+            let mode = if writer { "auto" } else { "accept-edits" };
+            assert!(args.windows(2).any(|pair| pair == ["--mode", mode]));
+            for rule in ["command(*)", "write_file(*)", "execute_url(*)"] {
+                assert_eq!(deny.contains(&json!(rule)), !writer, "{rule}");
+            }
+            assert_eq!(settings.get("toolPermission").is_none(), writer);
+            assert_eq!(settings.get("allowNonWorkspaceAccess").is_none(), writer);
+        }
+        job.can_write = true;
 
-        job.permission_mode = Some(RoomPermissionMode::Plan);
+        job.permission_mode = Some(RoomPermissionMode::FullAccess);
+        for session in [None, Some("conv-1".to_owned())] {
+            job.session = session;
+            let command = build_command(&job, &eng).unwrap();
+            let args: Vec<_> = command.as_std().get_args().collect();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--settings", r#"{"toolPermission":"always-proceed"}"#])
+            );
+            assert_eq!(
+                args.windows(2)
+                    .any(|pair| pair == ["--conversation", "conv-1"]),
+                job.session.is_some()
+            );
+        }
+        job.session = Some("isolated:conv-1".into());
+        assert!(build_command(&job, &eng).is_err());
+        job.session = None;
+        job.can_write = false;
+        assert!(build_command(&job, &eng).is_err());
+
+        job.permission_mode = Some(RoomPermissionMode::Manual);
         let error = build_command(&job, &eng).unwrap_err();
         assert!(error.to_string().contains("requires an isolated worker"));
     }

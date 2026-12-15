@@ -785,7 +785,6 @@ impl Hub {
         // and don't let a room deletion run between the member lookup and the record.
         let _files = self.files.lock().expect("files");
         let m = self.member(key)?;
-        self.require_execution_mode(m.id)?;
         if m.observer {
             bail!("Observers cannot send files to the room");
         }

@@ -52,12 +52,20 @@ Where should the change apply?
     let mcp = dir.path().join("mcp.json");
     strix::runner::write_mcp_config(&mcp, 7777, "tok").unwrap();
 
+    let database = dir.path().join("strix.db");
     let hub = Arc::new(Hub::new(
-        db::open_in_memory().unwrap(),
+        db::open(&database).unwrap(),
         "http://127.0.0.1:7777",
     ));
     let room = hub
         .create_room("", "Work", Some(proj.path().to_str().unwrap()), "review")
+        .unwrap();
+    db::open(&database)
+        .unwrap()
+        .execute(
+            "UPDATE rooms SET permission_mode = 'accept_edits' WHERE id = ?1",
+            [room.id],
+        )
         .unwrap();
     hub.launch_agent(&room.code, Provider::Claude, "Master", None, None)
         .unwrap();

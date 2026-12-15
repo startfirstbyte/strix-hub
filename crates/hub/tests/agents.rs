@@ -17,6 +17,16 @@ fn fake(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
     path
 }
 
+fn use_legacy_room_mode(database: &Path, room_id: i64) {
+    db::open(database)
+        .unwrap()
+        .execute(
+            "UPDATE rooms SET permission_mode = NULL WHERE id = ?1",
+            [room_id],
+        )
+        .unwrap();
+}
+
 async fn wait_for(mut f: impl FnMut() -> bool) {
     for _ in 0..100 {
         if f() {
@@ -49,8 +59,9 @@ async fn launched_agents_run_when_woken() {
             alog.display()
         ),
     );
+    let database = dir.path().join("strix.db");
     let hub = Arc::new(Hub::new(
-        db::open_in_memory().unwrap(),
+        db::open(&database).unwrap(),
         "http://127.0.0.1:7777",
     ));
     let room = hub
@@ -61,6 +72,7 @@ async fn launched_agents_run_when_woken() {
             "review",
         )
         .unwrap();
+    use_legacy_room_mode(&database, room.id);
     let coder = hub
         .launch_agent(
             &room.code,
@@ -121,7 +133,7 @@ async fn launched_agents_run_when_woken() {
         "{seen}"
     );
     assert!(
-        seen.contains("--permission-mode auto --strict-mcp-config"),
+        seen.contains("--permission-mode acceptEdits --strict-mcp-config"),
         "{seen}"
     );
     assert!(seen.contains("You are Coder in Strix room"), "{seen}");
@@ -129,7 +141,7 @@ async fn launched_agents_run_when_woken() {
     let aseen = std::fs::read_to_string(&alog).unwrap();
     for want in [
         "--output-format\nstream-json",
-        "--mode\nauto",
+        "--mode\naccept-edits",
         "--print-timeout\n30s",
         "--model\npro",
         "--effort\nlow",
@@ -197,13 +209,15 @@ async fn failed_turn_reports_and_backs_off() {
             count.display()
         ),
     );
+    let database = dir.path().join("strix.db");
     let hub = Arc::new(Hub::new(
-        db::open_in_memory().unwrap(),
+        db::open(&database).unwrap(),
         "http://127.0.0.1:7777",
     ));
     let room = hub
         .create_room("", "Work", Some(proj.path().to_str().unwrap()), "auto")
         .unwrap();
+    use_legacy_room_mode(&database, room.id);
     hub.launch_agent(&room.code, Provider::Claude, "Coder", None, None)
         .unwrap();
     let ct = CancellationToken::new();
