@@ -279,18 +279,14 @@ fn cascade_cancel_dependents(conn: &Connection, room_id: i64, seeds: &[i64]) -> 
          JOIN plans p ON p.id = t.plan_id
          WHERE p.room_id = ?1 AND d.depends_on = ?2 AND t.status NOT IN ('done', 'cancelled')",
     )?;
-    let mut upd_stmt = conn.prepare(
-        "UPDATE tasks
-         SET status = 'cancelled', waiting_on = NULL, finished_at = COALESCE(finished_at, unixepoch())
-         WHERE id = ?1 AND status NOT IN ('done', 'cancelled')",
-    )?;
     while let Some(parent_id) = queue.pop() {
         let children: Vec<i64> = dep_stmt
             .query_map(params![room_id, parent_id], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for cid in children {
             if seen.insert(cid) {
-                cancelled += upd_stmt.execute([cid])?;
+                cancelled +=
+                    status::apply(conn, Target::Task(cid), Actor::Hub, Event::Cancel(None))?;
                 queue.push(cid);
             }
         }
@@ -576,13 +572,8 @@ pub(crate) fn on_member_removed(
         .query_map(params![room_id, member_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     if !open_ids.is_empty() {
-        let mut upd = conn.prepare(
-            "UPDATE tasks
-             SET status = 'cancelled', waiting_on = NULL, finished_at = COALESCE(finished_at, unixepoch())
-             WHERE id = ?1",
-        )?;
         for &tid in &open_ids {
-            upd.execute([tid])?;
+            status::apply(conn, Target::Task(tid), Actor::Hub, Event::Cancel(None))?;
         }
         cascade_cancel_dependents(conn, room_id, &open_ids)?;
     }
