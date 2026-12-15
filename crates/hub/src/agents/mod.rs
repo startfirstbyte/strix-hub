@@ -1873,7 +1873,7 @@ fn write_agy_rules(hub: &Hub, job: &AgentJob) -> Vec<WrittenRule> {
                     (Some(pre), pre)
                 };
                 if let Err(e) = hub.set_rule_written(tr.id, true, stored) {
-                    tracing::warn!("{}: could not record rule {}: {e}", job.label, tr.rule);
+                    tracing::warn!("{}: could not record rule: {e}", job.label);
                 }
                 written.push(WrittenRule {
                     id: tr.id,
@@ -1883,7 +1883,7 @@ fn write_agy_rules(hub: &Hub, job: &AgentJob) -> Vec<WrittenRule> {
                 });
             }
             Err(e) => {
-                tracing::warn!("{}: could not write rule {}: {e}", job.label, tr.rule);
+                tracing::warn!("{}: could not write rule: {e}", job.label);
                 if !reported {
                     reported = true;
                     let _ = hub.agent_event(
@@ -1908,11 +1908,11 @@ fn release_turn_rules(hub: &Hub, job: &AgentJob, written: &[WrittenRule], starte
             && let Err(e) = remove_agy_rule(&w.rule)
         {
             // Keep written=1 for the next start to clear.
-            tracing::warn!("{}: could not remove rule {}: {e}", job.label, w.rule);
+            tracing::warn!("{}: could not remove rule: {e}", job.label);
             continue;
         }
         if let Err(e) = hub.set_rule_written(w.id, false, None) {
-            tracing::warn!("{}: could not record removal of {}: {e}", job.label, w.rule);
+            tracing::warn!("{}: could not record rule removal: {e}", job.label);
         }
     }
     if started {
@@ -1930,25 +1930,9 @@ fn release_turn_rules(hub: &Hub, job: &AgentJob, written: &[WrittenRule], starte
     }
 }
 
-/// The rule of thumb of the turn, to record control logs as to why a command is still blocked: with Claude
-/// is the correct transmission list for `--allowedTools`; the rule once has `#id (once)`.
-fn rules_summary(job: &AgentJob) -> String {
-    let parts: Vec<String> = job
-        .turn_rules
-        .iter()
-        .map(|r| {
-            if r.scope == "once" {
-                format!("{} (once #{})", r.rule, r.id)
-            } else {
-                r.rule.clone()
-            }
-        })
-        .collect();
-    if parts.is_empty() {
-        "(none)".into()
-    } else {
-        parts.join(", ")
-    }
+// Rules may contain credentials or entire commands. Log only their database IDs.
+fn rules_summary(job: &AgentJob) -> Vec<i64> {
+    job.turn_rules.iter().map(|rule| rule.id).collect()
 }
 
 /// Run an agent turn. Return the final answer (if any), or error if the turn fails.
@@ -2011,9 +1995,7 @@ pub async fn run_agent_turn(
         Provider::Antigravity | Provider::Codex => None,
     };
     tracing::info!(
-        "{}: new turn, permission rules: {}",
-        job.label,
-        rules_summary(job)
+        rule_ids = ?rules_summary(job), "{}: new turn", job.label
     );
     let written = write_agy_rules(hub, job);
     let mut started = false;
@@ -2375,7 +2357,8 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 }
                 let ok = err.is_none();
                 if let Some(e) = err {
-                    tracing::warn!("{}: {e}", job.label);
+                    // Provider errors can echo prompts and command arguments.
+                    tracing::warn!("{}: agent turn failed", job.label);
                     let _ = hub.agent_event(id, &format!("{} could not run: {e}", job.label));
                 }
                 let _ = done.send((id, Some(ok), started));
@@ -2474,11 +2457,11 @@ pub fn cleanup_once_agy_rules(hub: &Hub) {
         if !r.preexisting
             && let Err(e) = remove_agy_rule(&r.rule)
         {
-            tracing::warn!("Could not remove leftover Antigravity rule {}: {e}", r.rule);
+            tracing::warn!("Could not remove leftover Antigravity rule: {e}");
             continue;
         }
         if let Err(e) = hub.set_rule_written(r.id, false, None) {
-            tracing::warn!("Could not record removal of rule {}: {e}", r.rule);
+            tracing::warn!("Could not record removal of rule: {e}");
         }
     }
 }
@@ -4055,7 +4038,7 @@ echo '{"type":"result","is_error":false,"result":"xong","modelUsage":{"claude-op
         // Re-read the rule when opening the process (after waiting for the run): there are new rules.
         hub.load_turn_rules(&mut job);
         assert_eq!(job.claude_rules, vec!["Bash(git add:*)".to_string()]);
-        assert!(rules_summary(&job).contains("Bash(git add:*) (once #"));
+        assert_eq!(rules_summary(&job), vec![job.turn_rules[0].id]);
         // It's all over now, the drain.
         release_turn_rules(&hub, &job, &[], true);
         assert!(hub.turn_rules(id).unwrap().is_empty());
