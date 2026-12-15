@@ -147,7 +147,7 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 | [`crates/hub/src/transport/`](../../crates/hub/src/transport/) | [api/](../../crates/hub/src/transport/api/mod.rs) receives HTTP by resource (see the [HTTP API module map](#http-api-modules)), `mcp.rs` handles tool calls, and `mod.rs` builds the router. `auth.rs` checks the token and `Origin`. For room operations, see [Permissions and Approval](../domain/permissions.md). |
 | [`crates/hub/src/storage/`](../../crates/hub/src/storage/), [`db/`](../../db/) | SQLite setup, cleanup, schema, and migrations. See [Data](#3-data) and the domain that uses the table. |
 | [`crates/hub/src/text.rs`](../../crates/hub/src/text.rs) | Shared parsing for `@` mentions, PR references, and token estimation. Read the caller to see which rule uses the result. |
-| [`src-tauri/src/`](../../src-tauri/src/) | `main.rs` starts the app. `lib.rs` bridges to the Hub and registers the Canvas protocol. [`canvas_protocol.rs`](../../src-tauri/src/canvas_protocol.rs) decodes paths, injects the size probe, and serves artboards. `local_file.rs` reads files opened from path chips. |
+| [`src-tauri/src/`](../../src-tauri/src/) | `main.rs` starts the app. `lib.rs` bridges to the Hub and registers the Canvas protocol. [`error.rs`](../../src-tauri/src/error.rs) defines typed serializable Tauri command errors (`CommandError`). [`canvas_protocol.rs`](../../src-tauri/src/canvas_protocol.rs) decodes paths, injects the size probe, and serves artboards. `local_file.rs` reads files opened from path chips with typed `LocalFileError`. |
 | [`src/`](../../src/) | `App.tsx` and `main.tsx` assemble the UI. `lib/api.ts` calls Tauri and `stores/` manages refresh state. See [Frontend](#11-frontend-src) to find a screen. |
 | [`crates/hub/tests/`](../../crates/hub/tests/) | `e2e.rs` exercises HTTP and MCP. `agents.rs`, `login.rs`, `memguard.rs`, and `proctree.rs` cover runtime behavior. `reply.rs` tests replies and `watch.rs` tests project monitoring. Domain unit tests also live next to the Rust code. |
 | [`Cargo.toml`](../../Cargo.toml), [`package.json`](../../package.json), [`src-tauri/`](../../src-tauri/), [`.github/`](../../.github/), [`scripts/`](../../scripts/) | Workspace, dependencies, desktop configuration, GitHub workflows, and build cleanup. [`index.html`](../../index.html), [`vite.config.ts`](../../vite.config.ts), and [`tsconfig.json`](../../tsconfig.json) support frontend startup and build. |
@@ -155,7 +155,7 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 
 #### HTTP API Modules
 
-The [HTTP API root](../../crates/hub/src/transport/api/mod.rs) registers all `/api` routes through `router()`, defines `ApiError`, and re-exports `SANDBOX_CSP` and `ProviderCache`.
+The [HTTP API root](../../crates/hub/src/transport/api/mod.rs) registers all `/api` routes through `router()`, defines the typed `ApiError` enum (`BadRequest` 400, `NotFound` 404, `Internal` 500 with static-kind `tracing` logs), and re-exports `SANDBOX_CSP` and `ProviderCache`.
 
 | Responsibility | Source |
 | --- | --- |
@@ -179,7 +179,7 @@ These paths describe `main` at the reviewed revision. A local checkout with `pro
 
 SQLite (rusqlite) stores data in `%LOCALAPPDATA%\Strix\strix.db`. Set `STRIX_HOME` to change the directory. The old `AgentHub` directory moves on first startup. The `Hub` owns a `Mutex<rusqlite::Connection>` and writes to the database.
 
-For a fresh database, `storage/db.rs` uses the embedded `db/schema.sql`. For an existing database, it reads `PRAGMA user_version` and upgrades supported databases from version 5 onward to version 23.[^storage]
+For a fresh database, [`storage/db.rs`](../../crates/hub/src/storage/db.rs) uses the embedded `db/schema.sql`. For an existing database, it reads `PRAGMA user_version` and runs one ordered migration table (`MIGRATIONS`) from version 5 onward to version 24, wrapping each SQL migration in a transaction, advancing `PRAGMA user_version` per step, and running any post-SQL Rust hook (v10 rule revocation, v17 legacy window-member cleanup) after commit.[^storage]
 
 - Migration `018` adds `tasks.result_msg_id` for the task result. [Task result migration](../../db/migrations/018_task_result.sql).
 - Migration `019` adds `members.session_context_window` for the measured context window. [Session context window migration](../../db/migrations/019_session_context_window.sql).
@@ -207,7 +207,7 @@ See [Rooms and Chat](../domain/rooms-and-chat.md) for routing and inbox rules.
 
 ## 5. HTTP API (`/api`)
 
-The desktop UI uses the Tauri `api` command because the Hub rejects requests containing `Origin`. The CLI also uses the HTTP API. Management routes live in `transport/api/`.[^http-api]
+The desktop UI uses the Tauri `api` command because the Hub rejects requests containing `Origin`. The CLI also uses the HTTP API. Management routes live in `transport/api/`.[^http-api] Error responses keep the `{"error": message}` JSON shape: `ApiError` returns HTTP `400` for invalid input and unclassified domain errors, `404` for `RoomNotFound`, and `500` for internal database or background-task failures while logging only the static error kind via `tracing`. Tauri commands return typed `CommandError` values that serialize to the same message strings expected by the UI.
 
 - **Rooms** use `GET` or `POST /api/rooms`, `GET /api/rooms/{code}`, `POST /api/rooms/{code}/writer`, and `POST /api/rooms/{code}/permission-mode`. Set room-wide Full access with `permission_mode: "full_access"` and `confirm_full_access: true`. Use `DELETE /api/rooms/{code}/permission-mode` to clear that grant and restore the stored mode. Room details include provider limitations, the stored mode, `full_access_session`, and eligible writer member IDs. Chat uses `GET` or `POST /api/rooms/{code}/messages`.
 - **Room actions** use `POST /api/rooms/{code}/name` with a `name` field and `DELETE /api/rooms/{code}`. Rename trims the name, accepts 1–100 Unicode scalar values and returns the updated `RoomInfo`. Delete commits the removal of room records in one transaction, stops the room’s agents, then checks for exclusive uploads in `.strix/files/`. Shared and modified files stay on disk. Both routes return HTTP 404 for unknown room codes.
