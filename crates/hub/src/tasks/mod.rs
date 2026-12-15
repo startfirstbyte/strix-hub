@@ -166,12 +166,71 @@ fn decide_task_reply(reply: Option<&str>) -> TaskTurnDecision {
     }
 }
 
+/// Who a task is waiting on (`tasks.waiting_on`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitingOn {
+    User,
+    Provider,
+}
+
+impl WaitingOn {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Provider => "provider",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "user" => Some(Self::User),
+            "provider" => Some(Self::Provider),
+            _ => None,
+        }
+    }
+}
+
+/// States a member may set through `hub_task_update`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateState {
+    Done,
+    Waiting(WaitingOn),
+    Blocked,
+    Cancelled,
+}
+
+impl UpdateState {
+    fn parse(s: &str, waiting_on: Option<&str>) -> Result<Self> {
+        match s {
+            "done" => Ok(Self::Done),
+            "waiting" => {
+                let Some(target) = waiting_on.map(str::trim).and_then(WaitingOn::parse) else {
+                    bail!("The waiting state requires waiting_on to be user or provider");
+                };
+                Ok(Self::Waiting(target))
+            }
+            "blocked" => Ok(Self::Blocked),
+            "cancelled" => Ok(Self::Cancelled),
+            _ => bail!("State must be done, waiting, blocked, or cancelled"),
+        }
+    }
+}
+
+/// Move a task back to `queued` and clear what it was waiting on.
+fn requeue_task(conn: &Connection, task_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE tasks SET status = 'queued', waiting_on = NULL WHERE id = ?1",
+        [task_id],
+    )?;
+    Ok(())
+}
+
 /// What `ASK` is waiting for: another provider if the @ question is mentioned, not the user.
-fn ask_waiting_on(mentions_other_provider: bool) -> &'static str {
+fn ask_waiting_on(mentions_other_provider: bool) -> WaitingOn {
     if mentions_other_provider {
-        "provider"
+        WaitingOn::Provider
     } else {
-        "user"
+        WaitingOn::User
     }
 }
 
@@ -367,10 +426,7 @@ fn dispatch_ready_tasks_for(
             continue;
         }
         busy_members.insert(c.member_id);
-        conn.execute(
-            "UPDATE tasks SET status = 'queued', waiting_on = NULL WHERE id = ?1",
-            [c.id],
-        )?;
+        requeue_task(conn, c.id)?;
         let body = format!(
             "Task #{} cho @{} ({}): {}",
             c.id, c.member_label, c.label_name, c.title
@@ -859,18 +915,8 @@ impl Hub {
         note: Option<&str>,
     ) -> Result<String> {
         let m = self.member(key)?;
-        if !matches!(state, "done" | "waiting" | "blocked" | "cancelled") {
-            bail!("State must be done, waiting, blocked, or cancelled");
-        }
-        let waiting_on = if state == "waiting" {
-            let w = waiting_on.map(str::trim).unwrap_or("");
-            if !matches!(w, "user" | "provider") {
-                bail!("The waiting state requires waiting_on to be user or provider");
-            }
-            Some(w)
-        } else {
-            None
-        };
+        let state_name = state;
+        let state = UpdateState::parse(state, waiting_on)?;
         let clean_note = note.map(str::trim).filter(|n| !n.is_empty());
 
         let woken = {
@@ -891,7 +937,7 @@ impl Hub {
             if task_room_id != m.room_id {
                 bail!("Task #{task_id} is not in this room");
             }
-            if state == "cancelled" {
+            if state == UpdateState::Cancelled {
                 if !m.is_master {
                     bail!("Only the Master can cancel tasks");
                 }
@@ -903,7 +949,7 @@ impl Hub {
             }
 
             match state {
-                "done" => {
+                UpdateState::Done => {
                     tx.execute(
                         "UPDATE tasks
                          SET status = 'done', waiting_on = NULL,
@@ -924,16 +970,16 @@ impl Hub {
                         )?;
                     }
                 }
-                "waiting" => {
+                UpdateState::Waiting(target) => {
                     tx.execute(
                         "UPDATE tasks
                          SET status = 'running', waiting_on = ?2, note = COALESCE(?3, note),
                              result_msg_id = NULL
                          WHERE id = ?1",
-                        params![task_id, waiting_on, clean_note],
+                        params![task_id, target.as_str(), clean_note],
                     )?;
                 }
-                "blocked" => {
+                UpdateState::Blocked => {
                     tx.execute(
                         "UPDATE tasks
                          SET status = 'blocked', waiting_on = NULL, note = COALESCE(?2, note),
@@ -942,7 +988,7 @@ impl Hub {
                         params![task_id, clean_note],
                     )?;
                 }
-                "cancelled" => {
+                UpdateState::Cancelled => {
                     tx.execute(
                         "UPDATE tasks
                          SET status = 'cancelled', waiting_on = NULL,
@@ -953,9 +999,8 @@ impl Hub {
                     )?;
                     cascade_cancel_dependents(&tx, m.room_id, &[task_id])?;
                 }
-                _ => unreachable!(),
             }
-            if state != "done" {
+            if state != UpdateState::Done {
                 tx.execute(
                     "DELETE FROM temp.pending_results WHERE task_id = ?1",
                     [task_id],
@@ -964,7 +1009,7 @@ impl Hub {
             let woken = dispatch_and_report(&tx, m.room_id)?;
             tx.commit()?;
             // The assignee reporting on its own task keeps its turn to post the explanation.
-            if matches!(state, "blocked" | "cancelled") && owner_id != m.id {
+            if matches!(state, UpdateState::Blocked | UpdateState::Cancelled) && owner_id != m.id {
                 self.cancel_task_turn(owner_id, task_id);
             }
             // Write the marker after commit but still hold the key `conn` : `settle_task_turn` read the marker
@@ -978,7 +1023,7 @@ impl Hub {
         if !woken.is_empty() {
             self.wake(&woken);
         }
-        Ok(format!("Updated task #{task_id} to {state}"))
+        Ok(format!("Updated task #{task_id} to {state_name}"))
     }
 
     /// Sign up to start an agent turn: save `TurnStart`, delete the `task_updated_in_turn` flag,
@@ -1188,10 +1233,7 @@ impl Hub {
                 });
                 match decision {
                     TaskTurnDecision::Requeue => {
-                        tx.execute(
-                            "UPDATE tasks SET status = 'queued', waiting_on = NULL WHERE id = ?1",
-                            [task_id],
-                        )?;
+                        requeue_task(&tx, task_id)?;
                         let has_wake: bool = tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM temp.pending_assignments WHERE task_id = ?1)",
                             [task_id],
@@ -1245,7 +1287,7 @@ impl Hub {
                             });
                         tx.execute(
                             "UPDATE tasks SET status = 'running', waiting_on = ?2, note = ?3 WHERE id = ?1",
-                            params![task_id, ask_waiting_on(mentions_other_provider), note],
+                            params![task_id, ask_waiting_on(mentions_other_provider).as_str(), note],
                         )?;
                     }
                     TaskTurnDecision::Blocked { note } => {
@@ -1759,9 +1801,56 @@ mod tests {
     }
 
     #[test]
+    fn update_state_rejects_invalid_input_with_the_original_messages() {
+        let state_error = "State must be done, waiting, blocked, or cancelled";
+        let waiting_error = "The waiting state requires waiting_on to be user or provider";
+        for bad in ["", "queued", "Done", "running"] {
+            assert_eq!(
+                UpdateState::parse(bad, None).unwrap_err().to_string(),
+                state_error
+            );
+        }
+        for waiting_on in [None, Some(""), Some("nobody"), Some("User")] {
+            assert_eq!(
+                UpdateState::parse("waiting", waiting_on)
+                    .unwrap_err()
+                    .to_string(),
+                waiting_error
+            );
+        }
+        assert_eq!(
+            UpdateState::parse("waiting", Some(" provider ")).unwrap(),
+            UpdateState::Waiting(WaitingOn::Provider)
+        );
+        // `waiting_on` is ignored for every other state.
+        assert_eq!(
+            UpdateState::parse("done", Some("nobody")).unwrap(),
+            UpdateState::Done
+        );
+    }
+
+    #[test]
+    fn update_task_surfaces_invalid_state_errors_before_touching_the_task() {
+        let h = hub();
+        let (_code, _, _, _, ak) = setup_room(&h);
+        assert_eq!(
+            h.update_task(&ak, 1, "queued", None, None)
+                .unwrap_err()
+                .to_string(),
+            "State must be done, waiting, blocked, or cancelled"
+        );
+        assert_eq!(
+            h.update_task(&ak, 1, "waiting", Some("nobody"), None)
+                .unwrap_err()
+                .to_string(),
+            "The waiting state requires waiting_on to be user or provider"
+        );
+    }
+
+    #[test]
     fn ask_waiting_on_follows_mentions() {
-        assert_eq!(ask_waiting_on(true), "provider");
-        assert_eq!(ask_waiting_on(false), "user");
+        assert_eq!(ask_waiting_on(true), WaitingOn::Provider);
+        assert_eq!(ask_waiting_on(false), WaitingOn::User);
     }
 
     fn label_id(h: &Hub, name: &str) -> i64 {
