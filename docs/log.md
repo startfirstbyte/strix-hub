@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Document [agent turn lifecycle events and the provider silence warning](architecture/technical-spec.md#local-logs) for [issue #205](https://github.com/startfirstbyte/strix/issues/205).
+
 - Document [diagnostic context](architecture/technical-spec.md#local-logs) and [failure reporting](design/decisions.md#host-resources) for issue #201.
 
 - Document [local logs](architecture/technical-spec.md#local-logs) and [retention](design/decisions.md#host-resources) for [issue #201](https://github.com/startfirstbyte/strix/issues/201).

@@ -32,6 +32,8 @@ use crate::{
 };
 
 pub mod activity;
+mod diagnostics;
+use diagnostics::TurnReport;
 pub mod cli_shim;
 pub mod login;
 pub mod memguard;
@@ -1952,8 +1954,38 @@ pub async fn run_agent_turn(
     job: &AgentJob,
     cancel: CancellationToken,
 ) -> Result<Option<String>> {
+    let started = Instant::now();
+    let mut report = TurnReport::default();
+    tracing::info!(provider = job.provider.app(), "Agent turn started");
+    let result = run_agent_turn_inner(hub, eng, job, cancel, &mut report).await;
+    tracing::info!(
+        provider = job.provider.app(),
+        outcome = report.outcome(result.is_ok()),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        pid = report.process.as_ref().and_then(|process| process.pid),
+        exit_code = report
+            .process
+            .as_ref()
+            .and_then(|process| process.status?.code()),
+        exit_observed = report
+            .process
+            .as_ref()
+            .is_some_and(|process| process.status.is_some()),
+        "Agent turn finished"
+    );
+    result
+}
+
+async fn run_agent_turn_inner(
+    hub: &Hub,
+    eng: &AgentEngine,
+    job: &AgentJob,
+    cancel: CancellationToken,
+    report: &mut TurnReport,
+) -> Result<Option<String>> {
     // Stopped while waiting to start, for example because the room was deleted.
     if cancel.is_cancelled() {
+        report.cancelled();
         bail!("Cancelled");
     }
     if !job.folder.is_dir() {
@@ -1979,7 +2011,10 @@ pub async fn run_agent_turn(
         };
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => bail!("Cancelled"),
+            _ = cancel.cancelled() => {
+                report.cancelled();
+                bail!("Cancelled");
+            },
             verified = tokio::time::timeout(Duration::from_secs(10), verify) => {
                 verified.context("Timed out checking the provider's permission policy")??;
             }
@@ -1993,7 +2028,7 @@ pub async fn run_agent_turn(
         bail!("Antigravity isolation requires Windows.");
     }
     if isolated || uses_codex_review(job) {
-        return providers::review_rpc::run(hub, eng, job, cancel).await;
+        return providers::review_rpc::run(hub, eng, job, cancel, report).await;
     }
     // Pre-create the command (only paths are required); create the error so there are no files on the disk yet.
     let mcp_path = turn_mcp_path(&eng.claude_mcp, job.member_id);
@@ -2004,12 +2039,10 @@ pub async fn run_agent_turn(
         Provider::Claude => Some(TempMcpConfig::create(&eng.claude_mcp, mcp_path, job)?),
         Provider::Antigravity | Provider::Codex => None,
     };
-    tracing::info!(
-        rule_ids = ?rules_summary(job), "{}: new turn", job.label
-    );
+    tracing::debug!(rule_ids = ?rules_summary(job), "Loaded permission rules for turn");
     let written = write_agy_rules(hub, job);
     let mut started = false;
-    let result = run_spawned(hub, eng, job, cmd, cancel, &mut started).await;
+    let result = run_spawned(hub, eng, job, cmd, cancel, &mut started, report).await;
     release_turn_rules(hub, job, &written, started);
     result
 }
@@ -2046,6 +2079,7 @@ async fn run_spawned(
     mut cmd: tokio::process::Command,
     cancel: CancellationToken,
     started: &mut bool,
+    report: &mut TurnReport,
 ) -> Result<Option<String>> {
     // The start mark of the turn (here, as in SQLite's `unixepoch()`) to recognize the decisive tag in turn.
     let turn_started = std::time::SystemTime::now()
@@ -2065,6 +2099,7 @@ async fn run_spawned(
         launch()?
     };
     *started = true;
+    let process = report.spawned(&child);
     // Before the change of state: the interface shows that `working` has clean activity of this turn.
     // Any function that moves along the path (slow, error, overtime, stopped) activity
     // is also deleted; `_save_task_activity` releases before `_activity` so turn statistics are always recorded.
@@ -2079,12 +2114,16 @@ async fn run_spawned(
     let input = prompt(job).into_bytes();
     let done = tokio::select! {
         biased;
-        _ = cancel.cancelled() => bail!("Cancelled"),
-        r = proctree::wait_lines(child, tree, input, clock.expire_after(eng.timeout), on_line) => r?,
+        _ = cancel.cancelled() => {
+            report.cancelled();
+            bail!("Cancelled");
+        },
+        r = proctree::wait_provider_lines(child, tree, input, clock.expire_after(eng.timeout), on_line, process) => r?,
     };
     drop(clock);
     let memory = done.memory_note;
     let Some(out) = done.output else {
+        report.timed_out();
         let mins = eng.timeout.as_secs() / 60;
         tracing::warn!(
             timeout_secs = eng.timeout.as_secs(),
@@ -2326,6 +2365,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 // Keep turn fields available when RUST_LOG is set to warn.
                 let span = tracing::warn_span!(
                     "agent_turn",
+                    provider = job.provider.app(),
                     room = job.room_id,
                     member = id,
                     task = turn
@@ -2334,7 +2374,6 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                         .or(turn.task_id)
                 );
                 async {
-                    tracing::debug!("Starting agent turn");
                     let rules_before = hub.max_rule_id().unwrap_or(i64::MAX);
                     hub.load_turn_rules(&mut job);
                     let cancelled = cancel.clone();
@@ -3131,6 +3170,67 @@ mod tests {
                 .is_err()
         );
         assert_eq!(mcp_turn_files(data.path()), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn provider_lifecycle_logs_outcomes_and_exit_codes_without_output() {
+        use tracing::instrument::WithSubscriber;
+
+        for (script, outcome, exit_code) in [
+            (
+                r#"echo '{"type":"result","is_error":false,"result":"private-result-canary"}'"#,
+                "success",
+                Some(0),
+            ),
+            ("echo private-error-canary >&2; exit 23", "error", Some(23)),
+            ("exec sleep 30", "timeout", None),
+            ("exec sleep 30", "cancelled", None),
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            let proj = tempfile::tempdir().unwrap();
+            let claude = fake_claude_reading_mcp(data.path(), script);
+            let timeout = if outcome == "timeout" {
+                Duration::from_millis(600)
+            } else {
+                Duration::from_secs(10)
+            };
+            let (hub, eng, job) = mcp_turn_setup(data.path(), proj.path(), Some(claude), timeout);
+            let capture = tempfile::NamedTempFile::new().unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(capture.reopen().unwrap())
+                .finish();
+            let cancel = CancellationToken::new();
+            let turn = run_agent_turn(&hub, &eng, &job, cancel.clone()).with_subscriber(subscriber);
+            let (result, ()) = tokio::join!(turn, async {
+                if outcome == "cancelled" {
+                    wait_started(data.path()).await;
+                    cancel.cancel();
+                }
+            });
+            assert_eq!(result.is_ok(), outcome == "success");
+            let log = std::fs::read_to_string(capture.path()).unwrap();
+            for marker in [
+                "Agent turn started",
+                "Provider process spawned",
+                "pid=",
+                "Agent turn finished",
+                "elapsed_ms=",
+            ] {
+                assert!(log.contains(marker), "missing {marker} in {log}");
+            }
+            assert!(log.contains(&format!("outcome=\"{outcome}\"")), "{log}");
+            if let Some(code) = exit_code {
+                assert!(log.contains("Provider process exited"), "{log}");
+                assert!(log.contains(&format!("exit_code={code}")), "{log}");
+            } else {
+                assert!(log.contains("exit_observed=false"), "{log}");
+            }
+            assert!(!log.contains("private-result-canary"));
+            assert!(!log.contains("private-error-canary"));
+            assert!(!log.contains("tok-bi-mat"));
+        }
     }
 
     #[cfg(unix)]
