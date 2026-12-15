@@ -3,6 +3,7 @@
 //! tasks to the assigned providers, records turn activity on each task, and notifies
 //! the Master when the plan completes or is blocked.
 
+mod status;
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     time::Instant,
