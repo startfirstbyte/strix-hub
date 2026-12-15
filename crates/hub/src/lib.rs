@@ -208,6 +208,21 @@ fn remove_old_mcp_configs(data_dir: &std::path::Path) {
 }
 
 #[cfg(test)]
+/// Parallel tests can cache `debug!` callsites as disabled before a scoped subscriber exists.
+/// A process-wide debug subscriber keeps them enabled so scoped captures see every event.
+pub(crate) fn keep_debug_callsites_enabled() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(std::io::sink)
+                .finish(),
+        );
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

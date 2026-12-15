@@ -113,12 +113,23 @@ pub(super) async fn apply_edit(
             mode,
             RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits | RoomPermissionMode::Auto
         ) && hub.active_permission_mode(job.member_id) == Some(mode),
-        "Inactive review turn"
+        {
+            hub.log_blocked_action(DenialSource::TurnEnded, "Edit", job.member_id, job.room_id);
+            "Inactive review turn"
+        }
     );
     if mode == RoomPermissionMode::Auto {
         ensure!(
             content.is_some() && !path.split(['/', '\\']).any(|part| part.starts_with('.')),
-            Declined("Auto requires an ordinary project edit")
+            {
+                hub.log_blocked_action(
+                    DenialSource::WritePolicy,
+                    "Edit",
+                    job.member_id,
+                    job.room_id,
+                );
+                Declined("Auto requires an ordinary project edit")
+            }
         );
     }
     let target = project_file(&job.folder, path)?;
@@ -144,13 +155,7 @@ pub(super) async fn apply_edit(
             Declined("Edit declined")
         );
     }
-    ensure!(
-        hub.active_permission_mode(job.member_id) == Some(mode)
-            && hub
-                .agent_job(job.member_id)?
-                .is_some_and(|current| current.can_write && current.folder == job.folder),
-        "Write access changed"
-    );
+    recheck_write_access(hub, job, "Edit")?;
     ensure!(
         project_file(&job.folder, path)? == target && snapshot(&target)? == original,
         "File changed during approval"

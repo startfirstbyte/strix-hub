@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod decision;
+mod denial;
+pub(crate) use denial::{DenialSource, log_denial};
 mod full_access;
 mod grants;
 mod live;
@@ -22,6 +24,8 @@ mod requests;
 mod rules;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::DenialCapture;
 
 pub(crate) use full_access::FullAccessGrant;
 pub(crate) use prompt_waits::PromptWaits;

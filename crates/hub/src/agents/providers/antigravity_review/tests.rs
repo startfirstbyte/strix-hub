@@ -648,3 +648,81 @@ fn file_requests_reject_escapes_and_metadata() {
         assert!(project_file(project.path(), name).is_err(), "{name}");
     }
 }
+
+#[tokio::test]
+async fn isolated_commands_reject_control_characters_without_echoing_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, job, _) = manual_review_job(dir.path());
+    let capture = crate::permissions::DenialCapture::start();
+    let error = run_command(&hub, &job, "echo\nprivate-208")
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Command unavailable");
+    capture.check(
+        "not_reviewable",
+        "Bash",
+        Some((job.member_id, job.room_id)),
+        None,
+        None,
+    );
+}
+
+fn manual_review_job(folder: &Path) -> (Hub, AgentJob, String) {
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let room = hub
+        .create_room("", "Review", folder.to_str(), "review")
+        .unwrap();
+    let member = hub
+        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .unwrap();
+    // Exercise isolated review without launching the Windows-only CLI.
+    hub.conn()
+        .execute(
+            "UPDATE rooms SET permission_mode='manual' WHERE id=?1",
+            [room.id],
+        )
+        .unwrap();
+    hub.begin_task_turn(member, &hub.turn_start(member).unwrap())
+        .unwrap();
+    let mut job = hub.agent_job(member).unwrap().unwrap();
+    job.permission_mode = Some(RoomPermissionMode::Manual);
+    (hub, job, room.code)
+}
+
+#[tokio::test]
+async fn isolated_actions_log_access_lost_after_approval() {
+    for (tool, source) in [("Bash", "turn_ended"), ("Edit", "write_policy")] {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, job, code) = manual_review_job(dir.path());
+        let capture = crate::permissions::DenialCapture::start();
+        let action = async {
+            if tool == "Bash" {
+                run_command(&hub, &job, "echo private-208").await.map(drop)
+            } else {
+                apply_edit(&hub, &job, "private-208.txt", Some("text")).await
+            }
+        };
+        tokio::pin!(action);
+        tokio::select! {
+            biased;
+            result = &mut action => panic!("Expected pending approval: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let card = hub.permission_requests(&code).unwrap().remove(0);
+        hub.decide_permission(card.id, "once", None, None).unwrap();
+        if tool == "Bash" {
+            hub.active_turns.lock().unwrap().remove(&job.member_id);
+        } else {
+            let writer = hub
+                .launch_agent(&code, Provider::Claude, "Reviewer", None, None)
+                .unwrap();
+            hub.set_writer(&code, Some(writer)).unwrap();
+        }
+        assert_eq!(
+            action.await.unwrap_err().to_string(),
+            "Write access changed"
+        );
+        assert!(!dir.path().join("private-208.txt").exists());
+        capture.check(source, tool, Some((job.member_id, job.room_id)), None, None);
+    }
+}

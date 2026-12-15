@@ -1,4 +1,5 @@
 //! Only the Hub applies changes requested by the isolated ACP worker.
+use crate::permissions::DenialSource;
 use crate::tasks::TaskSpec;
 use crate::{agents::AgentJob, hub::Hub, permissions::RoomPermissionMode};
 use anyhow::{Context, Result, ensure};
@@ -12,11 +13,31 @@ use tokio_util::sync::CancellationToken;
 mod project;
 use project::*;
 
+fn recheck_write_access(hub: &Hub, job: &AgentJob, tool: &'static str) -> Result<()> {
+    let source = if hub.active_permission_mode(job.member_id) != job.permission_mode {
+        DenialSource::TurnEnded
+    } else if hub
+        .agent_job(job.member_id)?
+        .is_some_and(|current| current.can_write && current.folder == job.folder)
+    {
+        return Ok(());
+    } else {
+        DenialSource::WritePolicy
+    };
+    hub.log_blocked_action(source, tool, job.member_id, job.room_id);
+    anyhow::bail!("Write access changed")
+}
+
 async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> {
-    ensure!(
-        job.can_write && !script.chars().any(char::is_control),
+    ensure!(job.can_write && !script.chars().any(char::is_control), {
+        let source = if job.can_write {
+            DenialSource::NotReviewable
+        } else {
+            DenialSource::WritePolicy
+        };
+        hub.log_blocked_action(source, "Bash", job.member_id, job.room_id);
         "Command unavailable"
-    );
+    });
     ensure!(
         hub.ask_provider_approval(
             job.member_id,
@@ -27,13 +48,7 @@ async fn run_command(hub: &Hub, job: &AgentJob, script: &str) -> Result<String> 
         .await?,
         Declined("Command declined")
     );
-    ensure!(
-        hub.active_permission_mode(job.member_id) == job.permission_mode
-            && hub
-                .agent_job(job.member_id)?
-                .is_some_and(|current| current.can_write && current.folder == job.folder),
-        "Write access changed"
-    );
+    recheck_write_access(hub, job, "Bash")?;
     let powershell =
         powershell_path().context("Antigravity isolation requires PowerShell 7 on PATH")?;
     execute_powershell(&powershell, &job.folder, script).await
@@ -331,6 +346,7 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
             if job.permission_mode.is_none()
                 || hub.active_permission_mode(job.member_id) != job.permission_mode =>
         {
+            hub.log_blocked_action(DenialSource::TurnEnded, "Task", job.member_id, job.room_id);
             anyhow::bail!(Declined("Task changes require an active execution turn."));
         }
         // Task authority comes from room membership, independent of project write access.
@@ -348,11 +364,23 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
             note.as_deref(),
         )),
         _ if !job.can_write => {
+            let tool = if matches!(request, Request::Command { .. }) {
+                "Bash"
+            } else {
+                "Edit"
+            };
+            hub.log_blocked_action(DenialSource::WritePolicy, tool, job.member_id, job.room_id);
             anyhow::bail!(Declined(
                 "This turn does not allow project changes or commands."
             ));
         }
         Request::Command { .. } if job.permission_mode == Some(RoomPermissionMode::Auto) => {
+            hub.log_blocked_action(
+                DenialSource::WritePolicy,
+                "Bash",
+                job.member_id,
+                job.room_id,
+            );
             anyhow::bail!(Declined(
                 "Switch to Manual or Accept edits to approve a command."
             ));

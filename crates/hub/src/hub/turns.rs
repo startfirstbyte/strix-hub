@@ -313,6 +313,8 @@ fn write_routed_message(
 pub(crate) struct TurnStart {
     pub(crate) prior_waiting_on: Option<String>,
     pub(crate) claude_denied: bool,
+    // Log deduplication is independent of task settlement.
+    pub(crate) claude_denial_logged: bool,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
     /// The latest messages in the agent's inbox: after the turn, this landmark is considered to be delivered.
     pub(crate) inbox_mark: i64,
@@ -424,6 +426,7 @@ impl Hub {
         Ok(TurnStart {
             prior_waiting_on: None,
             claude_denied: false,
+            claude_denial_logged: false,
             permission_mode,
             inbox_mark,
             message_mark,

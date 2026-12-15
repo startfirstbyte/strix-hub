@@ -17,7 +17,7 @@ use rmcp::{
 use serde::Deserialize;
 
 use crate::hub::Hub;
-use crate::permissions::{PERMISSION_PROMPT_WAIT, PromptOutcome};
+use crate::permissions::PromptOutcome;
 
 pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
     "Strix is a local meeting room for multiple agents.
@@ -306,16 +306,10 @@ impl HubMcp {
             .and_then(|p| p.headers.get(MEMBER_HEADER))
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
-        let outcome = match key {
-            None => PromptOutcome::Deny(
-                "Strix could not identify the requesting agent. Call hub_permission_request before ending your turn.".into(),
-            ),
-            Some(key) => self
-                .hub
-                .ask_permission_in_turn(&key, &r.tool_name, &r.input, PERMISSION_PROMPT_WAIT)
-                .await
-                .unwrap_or_else(|e| PromptOutcome::Deny(e.to_string())),
-        };
+        let outcome = self
+            .hub
+            .claude_permission(key.as_deref(), &r.tool_name, &r.input)
+            .await;
         Ok(prompt_answer(&outcome, &r.input))
     }
 }

@@ -206,23 +206,9 @@ fn setup_room(h: &Hub) -> (String, i64, String, i64, String) {
     setup_room_with_worker(h, "antigravity")
 }
 
-/// Parallel tests can cache `debug!` callsites as disabled before a scoped subscriber exists.
-/// A process-wide debug subscriber keeps them enabled so scoped captures see every event.
-fn keep_debug_callsites_enabled() {
-    static INSTALLED: std::sync::Once = std::sync::Once::new();
-    INSTALLED.call_once(|| {
-        let _ = tracing::subscriber::set_global_default(
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::DEBUG)
-                .with_writer(std::io::sink)
-                .finish(),
-        );
-    });
-}
-
 #[test]
 fn status_change_logs_task_actor_and_event_without_notes() {
-    keep_debug_callsites_enabled();
+    crate::keep_debug_callsites_enabled();
     let h = hub();
     let (code, _, master_key, _, worker_key) = setup_room(&h);
     h.create_tasks(
