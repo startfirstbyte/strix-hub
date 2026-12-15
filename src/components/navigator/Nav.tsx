@@ -89,13 +89,13 @@ export default function Nav(props: RoomHandlers & {
     return 272;
   });
   const [pinError, setPinError] = useState<string | null>(null);
-  const groups = new Map<string, { title: string; rooms: RoomInfo[] }>();
-  groups.set("pinned", { title: "Pinned", rooms: [] });
+  const groups = new Map<string, { title: string; folder: string | null; rooms: RoomInfo[] }>();
+  groups.set("pinned", { title: "Pinned", folder: null, rooms: [] });
   for (const room of rooms) {
     const key = room.pinned ? "pinned" : room.project_id == null ? "unfiled" : String(room.project_id);
     let group = groups.get(key);
     if (!group) {
-      group = { title: room.project ?? room.folder ?? "No folder", rooms: [] };
+      group = { title: room.project ?? room.folder ?? "No folder", folder: room.folder, rooms: [] };
       groups.set(key, group);
     }
     group.rooms.push(room);
@@ -140,8 +140,13 @@ export default function Nav(props: RoomHandlers & {
       {!rooms.length && !props.error && <p className="small muted">No rooms yet.</p>}
       <div className="nav-groups">{Array.from(groups, ([key, group]) => group.rooms.length > 0 && (
         <div key={key} className="nav-group">
-          <button className="nav-project" aria-expanded={!collapsed.has(key)}
-            onClick={() => toggleGroup(key)}>{group.title}{Icon.chevronDown(14)}</button>
+          <div className="nav-project-row">
+            <button className="nav-project" aria-expanded={!collapsed.has(key)}
+              onClick={() => toggleGroup(key)}>{group.title}{Icon.chevronDown(14)}</button>
+            {group.folder && <button className="nav-pin nav-project-add" aria-label={`New room in ${group.title}`}
+              title={`New room in ${group.title}`}
+              onClick={() => onView({ kind: "lobby", folder: group.folder ?? undefined })}>{Icon.plus(16)}</button>}
+          </div>
           {!collapsed.has(key) && group.rooms.map(renderRoom)}
         </div>
       ))}</div>

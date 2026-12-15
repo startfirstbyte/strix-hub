@@ -9,7 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { hub, type RoomDetail, type RoomInfo } from "./lib/api";
 import { useHubQuery } from "./stores/hubQueries";
 
-export type View = { kind: "lobby" } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
+export type View = { kind: "lobby"; folder?: string } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
 
 export default function App() {
   const client = useQueryClient();
@@ -49,6 +49,8 @@ export default function App() {
         <main className="main">
           {view.kind === "lobby" && (
             <Lobby
+              key={view.folder ?? ""}
+              initialFolder={view.folder}
               onCreated={(r) => {
                 void rooms.reload();
                 setView({ kind: "room", code: r.code });
