@@ -1525,13 +1525,19 @@ impl Hub {
 
     /// User interaction on one thing: `retry`, `cancel` or `done`.
     pub fn task_action(&self, task_id: i64, action: &str) -> Result<()> {
-        if !matches!(action, "retry" | "cancel" | "done") {
-            bail!("Action must be retry, cancel, or done");
-        }
+        let event = match action {
+            "retry" => Event::Retry,
+            "cancel" => Event::Cancel(None),
+            "done" => Event::Complete {
+                note: None,
+                result: None,
+            },
+            _ => bail!("Action must be retry, cancel, or done"),
+        };
         let woken = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            let found: Option<(i64, i64, i64, String, String, String, String)> = tx
+            let found: Option<(i64, i64, i64, TaskStatus, String, String, String)> = tx
                 .query_row(
                     "SELECT t.plan_id, t.member_id, p.room_id, t.status, m.label, m.status, l.name
                      FROM tasks t
@@ -1553,7 +1559,7 @@ impl Hub {
                     },
                 )
                 .optional()?;
-            let Some((plan_id, member_id, room_id, status, m_label, m_status, label_name)) = found
+            let Some((plan_id, member_id, room_id, from, m_label, m_status, label_name)) = found
             else {
                 bail!("Task #{task_id} does not exist");
             };
@@ -1562,20 +1568,15 @@ impl Hub {
                     r.get(0)
                 })?;
 
+            let target = Target::Known(task_id, from);
+            // Validate the source before reporting a removed assignee, as in the original API.
+            if action == "retry" && m_status == "removed" {
+                status::validate_retry(task_id, from)?;
+                bail!("{m_label} has left the room");
+            }
+            status::apply(&tx, target, Actor::User, event)?;
             let woken = match action {
                 "retry" => {
-                    if !matches!(status.as_str(), "failed" | "blocked") {
-                        bail!("Only failed or blocked tasks can be retried");
-                    }
-                    if m_status == "removed" {
-                        bail!("{m_label} has left the room");
-                    }
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'queued', note = NULL, waiting_on = NULL, finished_at = NULL
-                         WHERE id = ?1",
-                        [task_id],
-                    )?;
                     tx.execute(
                         "UPDATE plans SET reported_at = NULL WHERE id = ?1",
                         [plan_id],
@@ -1595,32 +1596,10 @@ impl Hub {
                     deliver_assignment(&tx, room_id, msg_id, member_id)?
                 }
                 "cancel" => {
-                    if matches!(status.as_str(), "done" | "cancelled") {
-                        bail!("Task #{task_id} already has status {status}");
-                    }
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'cancelled', waiting_on = NULL,
-                             finished_at = COALESCE(finished_at, unixepoch())
-                         WHERE id = ?1",
-                        [task_id],
-                    )?;
                     cascade_cancel_dependents(&tx, room_id, &[task_id])?;
                     dispatch_and_report(&tx, room_id)?
                 }
-                "done" => {
-                    if status == "cancelled" {
-                        bail!("Task #{task_id} was cancelled");
-                    }
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'done', waiting_on = NULL,
-                             finished_at = COALESCE(finished_at, unixepoch())
-                         WHERE id = ?1",
-                        [task_id],
-                    )?;
-                    dispatch_and_report(&tx, room_id)?
-                }
+                "done" => dispatch_and_report(&tx, room_id)?,
                 _ => unreachable!(),
             };
             tx.commit()?;
