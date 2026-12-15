@@ -5,6 +5,26 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+fn ensure_object(value: &mut Value) -> &mut serde_json::Map<String, Value> {
+    if !value.is_object() {
+        *value = Value::Object(serde_json::Map::new());
+    }
+    match value {
+        Value::Object(map) => map,
+        _ => ensure_object(value),
+    }
+}
+
+fn ensure_array(value: &mut Value) -> &mut Vec<Value> {
+    if !value.is_array() {
+        *value = Value::Array(Vec::new());
+    }
+    match value {
+        Value::Array(list) => list,
+        _ => ensure_array(value),
+    }
+}
+
 /// Add the MCP server `strix` to the MCP configuration of Antigravity (if missing or
 /// Return true if it is corrected.
 pub(crate) fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
@@ -13,17 +33,10 @@ pub(crate) fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
         "headers": {"Authorization": format!("Bearer {token}")},
         "disabled": false
     });
-    if !cfg.is_object() {
-        *cfg = json!({});
-    }
-    let servers = cfg
-        .as_object_mut()
-        .expect("object")
+    let servers = ensure_object(cfg)
         .entry("mcpServers")
-        .or_insert_with(|| json!({}));
-    if !servers.is_object() {
-        *servers = json!({});
-    }
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let servers = ensure_object(servers);
     let cur = servers.get("strix");
     if cur.is_some_and(|c| {
         c["serverUrl"] == want["serverUrl"]
@@ -32,10 +45,7 @@ pub(crate) fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
     }) {
         return false;
     }
-    servers
-        .as_object_mut()
-        .expect("object")
-        .insert("strix".into(), want);
+    servers.insert("strix".into(), want);
     true
 }
 
@@ -53,26 +63,13 @@ pub(crate) fn merge_agy_permissions(cfg: &mut Value) -> bool {
 
 /// The `permissions.allow` layer of the agy file settings; creating missing layers.
 fn agy_allow_list(cfg: &mut Value) -> &mut Vec<Value> {
-    if !cfg.is_object() {
-        *cfg = json!({});
-    }
-    let perms = cfg
-        .as_object_mut()
-        .expect("object")
+    let perms = ensure_object(cfg)
         .entry("permissions")
-        .or_insert_with(|| json!({}));
-    if !perms.is_object() {
-        *perms = json!({});
-    }
-    let allow = perms
-        .as_object_mut()
-        .expect("object")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let allow = ensure_object(perms)
         .entry("allow")
-        .or_insert_with(|| json!([]));
-    if !allow.is_array() {
-        *allow = json!([]);
-    }
-    allow.as_array_mut().expect("array")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    ensure_array(allow)
 }
 
 /// Fix a user's JSON file: hold the `.strix-bak` copy for the first time, ignore if
@@ -244,7 +241,7 @@ pub(super) fn add_agy_rule_at(path: &Path, rule: &str) -> Result<bool> {
     if rule.is_empty() {
         bail!("Rule is empty");
     }
-    let _lock = AGY_SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = crate::lock_or_recover(&AGY_SETTINGS_LOCK, "agy_settings");
     let mut preexisting = false;
     edit_json_file(path, |cfg| {
         let list = agy_allow_list(cfg);
@@ -263,7 +260,7 @@ pub(super) fn remove_agy_rule_at(path: &Path, rule: &str) -> Result<()> {
     if rule.is_empty() {
         return Ok(());
     }
-    let _lock = AGY_SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = crate::lock_or_recover(&AGY_SETTINGS_LOCK, "agy_settings");
     edit_json_file(path, |cfg| {
         let Some(list) = cfg
             .pointer_mut("/permissions/allow")

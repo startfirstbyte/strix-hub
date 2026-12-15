@@ -80,9 +80,7 @@ fn has_writes_code_label(conn: &Connection, member_id: i64) -> Result<bool> {
 
 impl Hub {
     pub(crate) fn exec_task(&self, member: i64) -> Option<i64> {
-        self.active_turns
-            .lock()
-            .expect("active_turns")
+        crate::lock_or_recover(&self.active_turns, "active_turns")
             .get(&member)
             .and_then(|turn| turn.exec_task_id)
     }

@@ -447,9 +447,7 @@ pub(super) fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>>
             }
             None => {}
         }
-        let seg = segs
-            .last_mut()
-            .expect("at least one command segment must exist");
+        let seg = segs.last_mut()?;
         match c {
             '\'' | '"' => {
                 quote = Some(c);

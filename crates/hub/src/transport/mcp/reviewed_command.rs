@@ -29,17 +29,11 @@ fn writer_folder(hub: &Hub, id: i64) -> Result<PathBuf> {
 }
 
 fn scope(hub: &Hub, id: i64) -> Result<(CancellationToken, CancellationToken)> {
-    let cancelled = hub
-        .agent_runs
-        .lock()
-        .expect("agent runs")
+    let cancelled = crate::lock_or_recover(&hub.agent_runs, "agent_runs")
         .get(&id)
         .cloned()
         .context("Turn ended")?;
-    let exited = hub
-        .turn_exits
-        .lock()
-        .expect("turn exits")
+    let exited = crate::lock_or_recover(&hub.turn_exits, "turn_exits")
         .get(&id)
         .cloned()
         .context("Turn ended")?;

@@ -205,3 +205,123 @@ fn detects_login_success_and_error() {
     ));
     assert_eq!(detect_login_outcome("Waiting for browser..."), None);
 }
+
+#[derive(Debug)]
+struct MockKiller {
+    killed: Arc<AtomicBool>,
+}
+
+impl ChildKiller for MockKiller {
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.killed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(Self {
+            killed: Arc::clone(&self.killed),
+        })
+    }
+}
+
+struct MockWriter {
+    dropped: Arc<AtomicBool>,
+}
+
+impl Write for MockWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for MockWriter {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn poisoned_login_mutexes_still_kill_child_and_release_pty() {
+    let killed = Arc::new(AtomicBool::new(false));
+    let writer_dropped = Arc::new(AtomicBool::new(false));
+    let pair = native_pty_system()
+        .openpty(PtySize::default())
+        .expect("open test pty");
+
+    let shared = Arc::new(Shared {
+        provider: Provider::Claude,
+        spec: &CLAUDE_SPEC,
+        session: 42,
+        on_event: Arc::new(|_| {}),
+        done: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+        user_interacted: AtomicBool::new(false),
+        url_seen: AtomicBool::new(false),
+        needs_code_sent: AtomicBool::new(false),
+        needs_input_sent: AtomicBool::new(false),
+        tail: Mutex::new("initial".into()),
+        since_input: Mutex::new("prompt".into()),
+        outcome_tail: Mutex::new("banner".into()),
+        killer: Mutex::new(Some(Box::new(MockKiller {
+            killed: Arc::clone(&killed),
+        }))),
+        master: Mutex::new(Some(pair.master)),
+        writer: Mutex::new(Some(Box::new(MockWriter {
+            dropped: Arc::clone(&writer_dropped),
+        }))),
+    });
+
+    let poison_all = Arc::clone(&shared);
+    let handle = std::thread::spawn(move || {
+        let _k = poison_all.killer.lock().unwrap();
+        let _w = poison_all.writer.lock().unwrap();
+        let _m = poison_all.master.lock().unwrap();
+        let _t = poison_all.tail.lock().unwrap();
+        let _s = poison_all.since_input.lock().unwrap();
+        let _o = poison_all.outcome_tail.lock().unwrap();
+        panic!("poison all login session mutexes");
+    });
+    assert!(handle.join().is_err());
+    assert!(shared.killer.is_poisoned());
+    assert!(shared.writer.is_poisoned());
+    assert!(shared.master.is_poisoned());
+    assert!(shared.tail.is_poisoned());
+    assert!(shared.since_input.is_poisoned());
+    assert!(shared.outcome_tail.is_poisoned());
+
+    shared.kill_child();
+    assert!(killed.load(Ordering::SeqCst));
+    assert!(!shared.killer.is_poisoned());
+    assert!(lock_or_recover(&shared.killer, "login_killer").is_none());
+
+    shared.drop_master();
+    assert!(writer_dropped.load(Ordering::SeqCst));
+    assert!(!shared.writer.is_poisoned());
+    assert!(!shared.master.is_poisoned());
+    assert!(lock_or_recover(&shared.writer, "login_writer").is_none());
+    assert!(lock_or_recover(&shared.master, "login_master").is_none());
+
+    assert_eq!(shared.tail_snapshot(), "initial");
+    assert_eq!(
+        append_capped(&shared.tail, "login_tail", " + next"),
+        "initial + next"
+    );
+    assert!(!shared.tail.is_poisoned());
+
+    let session = LoginSession {
+        id: 42,
+        shared: Arc::clone(&shared),
+    };
+    let err = session
+        .send_input("code\n")
+        .expect_err("writer was already released");
+    assert!(err.to_string().contains("closed"));
+    assert!(!shared.since_input.is_poisoned());
+    assert!(!shared.outcome_tail.is_poisoned());
+    assert!(lock_or_recover(&shared.since_input, "login_since_input").is_empty());
+    assert!(lock_or_recover(&shared.outcome_tail, "login_outcome_tail").is_empty());
+}

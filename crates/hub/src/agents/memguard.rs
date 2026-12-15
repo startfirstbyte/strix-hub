@@ -144,18 +144,18 @@ impl Hub {
     /// Set the RAM monitor. `Hub::new` is default; `serve` is enabled by
     /// [`MemoryGuard::from_env`].
     pub fn guard_memory(&self, guard: MemoryGuard) {
-        *self.memory.lock().expect("memory guard") = guard;
+        *crate::lock_or_recover(&self.memory, "memory_guard") = guard;
     }
 
     /// Pausing for lack of RAM returns the most recent reading.
     pub(crate) fn memory_pause(&self) -> Option<MemoryPause> {
-        self.memory.lock().expect("memory guard").paused
+        crate::lock_or_recover(&self.memory, "memory_guard").paused
     }
 
     /// Read the RAM; true is not to open the new turn.
     /// I've been suspended. Just recording the events, not waking anyone.
     pub(crate) fn memory_low(&self) -> bool {
-        let mut guard = self.memory.lock().expect("memory guard");
+        let mut guard = crate::lock_or_recover(&self.memory, "memory_guard");
         if guard.refresh() {
             tracing::info!("Available memory recovered. Resuming agent turns");
             for room in guard.told.drain() {
@@ -172,7 +172,7 @@ impl Hub {
 
     /// The agent's room is waiting because of lack of RAM: report one line, one shot at a time.
     pub(crate) fn note_memory_hold(&self, room_id: i64) {
-        let mut guard = self.memory.lock().expect("memory guard");
+        let mut guard = crate::lock_or_recover(&self.memory, "memory_guard");
         let Some(p) = guard.paused else {
             return;
         };

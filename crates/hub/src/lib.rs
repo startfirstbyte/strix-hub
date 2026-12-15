@@ -7,9 +7,12 @@ pub(crate) mod permissions;
 mod projects;
 mod rooms;
 mod storage;
+mod sync;
 pub(crate) mod tasks;
 pub mod text;
 mod transport;
+
+pub(crate) use sync::lock_or_recover;
 
 // Public routes for CLI, Tauri and integrated testing.
 pub(crate) use agents::{activity, cli_shim};

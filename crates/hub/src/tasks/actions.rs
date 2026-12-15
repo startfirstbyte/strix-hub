@@ -100,11 +100,8 @@ impl Hub {
             };
             status::apply(&tx, Target::Known(task_id, from), Actor::Agent, event)?;
             if state == UpdateState::Done {
-                let in_turn = self
-                    .active_turns
-                    .lock()
-                    .expect("active_turns")
-                    .contains_key(&m.id);
+                let in_turn =
+                    crate::lock_or_recover(&self.active_turns, "active_turns").contains_key(&m.id);
                 if in_turn && from != TaskStatus::Done {
                     tx.execute(
                         "INSERT OR REPLACE INTO temp.pending_results (task_id, member_id)
@@ -129,9 +126,7 @@ impl Hub {
             }
             // Write the marker after commit but still hold the key `conn` : `settle_task_turn` read the marker
             // also under `conn` (self-keyed conn -> marker) so as not to go about between the two steps.
-            self.task_updated_in_turn
-                .lock()
-                .expect("task_updated_in_turn")
+            crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
                 .insert(m.id, task_id);
             woken
         };

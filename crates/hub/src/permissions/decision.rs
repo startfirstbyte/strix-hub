@@ -670,10 +670,7 @@ impl InTurnAnswer {
         });
         if delivered {
             if self.mark_answered {
-                hub.answered_in_turn
-                    .lock()
-                    .expect("answered_in_turn")
-                    .insert(id);
+                crate::lock_or_recover(&hub.answered_in_turn, "answered_in_turn").insert(id);
             }
             // Post the room event only after the waiter receives the decision.
             if let Err(e) = insert_event(conn, r.room_id, &self.event) {

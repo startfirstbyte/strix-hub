@@ -419,10 +419,7 @@ impl Drop for ActivityGuard<'_> {
 impl Hub {
     /// Start tracking a new turn of agents, erase what's in the previous turn.
     pub(crate) fn begin_activity(&self, member_id: i64) -> ActivityGuard<'_> {
-        self.activity
-            .lock()
-            .expect("activity")
-            .insert(member_id, TurnActivity::new());
+        crate::lock_or_recover(&self.activity, "activity").insert(member_id, TurnActivity::new());
         ActivityGuard {
             hub: self,
             member_id,
@@ -430,35 +427,31 @@ impl Hub {
     }
 
     pub(crate) fn clear_activity(&self, member_id: i64) {
-        self.activity.lock().expect("activity").remove(&member_id);
+        crate::lock_or_recover(&self.activity, "activity").remove(&member_id);
     }
 
     pub(crate) fn activity_view(&self, member_id: i64) -> Option<Activity> {
-        self.activity
-            .lock()
-            .expect("activity")
+        crate::lock_or_recover(&self.activity, "activity")
             .get(&member_id)
             .map(TurnActivity::view)
     }
 
     pub(crate) fn snapshot_activity(&self, member_id: i64) -> Option<ActivitySnapshot> {
-        self.activity
-            .lock()
-            .expect("activity")
+        crate::lock_or_recover(&self.activity, "activity")
             .get(&member_id)
             .map(TurnActivity::snapshot)
     }
 
     #[cfg(any(windows, test))]
     pub(crate) fn start_tool_activity(&self, member_id: i64, id: &str, tool: &str, detail: &str) {
-        if let Some(turn) = self.activity.lock().expect("activity").get_mut(&member_id) {
+        if let Some(turn) = crate::lock_or_recover(&self.activity, "activity").get_mut(&member_id) {
             turn.start(id, tool_name(tool), one_line(detail, MAX_DETAIL_CHARS));
         }
     }
 
     #[cfg(any(windows, test))]
     pub(crate) fn finish_tool_activity(&self, member_id: i64, id: &str) {
-        if let Some(turn) = self.activity.lock().expect("activity").get_mut(&member_id) {
+        if let Some(turn) = crate::lock_or_recover(&self.activity, "activity").get_mut(&member_id) {
             turn.finish(id, None);
         }
     }
@@ -472,7 +465,7 @@ impl Hub {
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             return;
         };
-        if let Some(turn) = self.activity.lock().expect("activity").get_mut(&member_id) {
+        if let Some(turn) = crate::lock_or_recover(&self.activity, "activity").get_mut(&member_id) {
             turn.apply(&v);
         }
     }
@@ -480,7 +473,7 @@ impl Hub {
     /// `hub_plan` tool: agent reporting the plan of turn (title, status).
     pub(crate) fn plan(&self, key: &str, steps: &[(String, String)]) -> Result<String> {
         let m = self.member(key)?;
-        match self.activity.lock().expect("activity").get_mut(&m.id) {
+        match crate::lock_or_recover(&self.activity, "activity").get_mut(&m.id) {
             Some(turn) => {
                 turn.set_steps(steps.iter().map(|(t, s)| (t.as_str(), s.as_str())));
                 Ok("ok".into())

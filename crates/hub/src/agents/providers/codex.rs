@@ -339,10 +339,7 @@ pub(super) async fn review_turn(
                 }
                 // A completed RPC turn can still describe a declined action in ordinary prose.
                 if declined
-                    && hub
-                        .active_turns
-                        .lock()
-                        .expect("active_turns")
+                    && crate::lock_or_recover(&hub.active_turns, "active_turns")
                         .get(&job.member_id)
                         .is_some_and(|turn| turn.exec_task_id.is_some())
                 {
@@ -593,14 +590,11 @@ pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
 /// `turn.completed` adds up the session so it's not the context size.
 /// Plus a fixed rate for each run; no breakdown.
 pub(crate) fn session_size(hub: &Hub, job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
-    let mut path = hub
-        .codex_rollouts
-        .lock()
-        .expect("codex rollouts")
+    let mut path = crate::lock_or_recover(&hub.codex_rollouts, "codex_rollouts")
         .get(&job.member_id)
         .cloned();
     let size = session_size_in(sessions_dir().as_deref(), job, stdout, &mut path);
-    let mut cache = hub.codex_rollouts.lock().expect("codex rollouts");
+    let mut cache = crate::lock_or_recover(&hub.codex_rollouts, "codex_rollouts");
     if let Some(path) = path {
         cache.insert(job.member_id, path);
     } else {

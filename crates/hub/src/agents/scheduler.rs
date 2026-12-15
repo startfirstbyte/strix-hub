@@ -35,7 +35,7 @@ impl Hub {
         cancelled: bool,
         error: Option<String>,
     ) -> Result<Option<String>> {
-        let resumed = self.resumed_at.lock().expect("resumed at");
+        let resumed = crate::lock_or_recover(&self.resumed_at, "resumed_at");
         let stopped = cancelled || resumed.get(&member_id).is_some_and(|t| *t >= started);
         let error = error.filter(|_| !stopped);
         self.finish_agent_turn(member_id, error.as_deref())?;
@@ -45,10 +45,7 @@ impl Hub {
     /// Revoking Full access stops the turn, so its messages must not start it again in the
     /// room's mode and repeat partial work. Restart and Resume still redo them.
     fn settle_stopped_full_access_turn(&self, member_id: i64, started: Instant, inbox_mark: i64) {
-        let reopened = self
-            .resumed_at
-            .lock()
-            .expect("resumed at")
+        let reopened = crate::lock_or_recover(&self.resumed_at, "resumed_at")
             .get(&member_id)
             .is_some_and(|at| *at >= started);
         if reopened {
@@ -112,10 +109,7 @@ impl Hub {
         turn: &TurnStart,
         reply: &str,
     ) -> Result<Option<i64>> {
-        let resumed = self
-            .resumed_at
-            .lock()
-            .expect("resumed at")
+        let resumed = crate::lock_or_recover(&self.resumed_at, "resumed_at")
             .get(&member_id)
             .is_some_and(|t| *t >= started);
         if cancelled || resumed {
@@ -142,10 +136,7 @@ pub(super) fn note_turn_done(
     ok: bool,
     started: Instant,
 ) {
-    let resumed = hub
-        .resumed_at
-        .lock()
-        .expect("resumed at")
+    let resumed = crate::lock_or_recover(&hub.resumed_at, "resumed_at")
         .get(&id)
         .is_some_and(|t| *t >= started);
     if ok || resumed {
@@ -160,7 +151,7 @@ pub(super) fn note_turn_done(
 
 /// The user has just reopened the agent (Resume, Restart): leave the waiting time to run it immediately.
 pub(super) fn apply_wake_now(hub: &Hub, cooldown: &mut HashMap<i64, (u32, Instant)>) {
-    for id in hub.wake_now.lock().expect("wake now").drain() {
+    for id in crate::lock_or_recover(&hub.wake_now, "wake_now").drain() {
         cooldown.remove(&id);
     }
 }
@@ -195,7 +186,7 @@ pub(crate) async fn acquire_agent_turn<'a>(
     let Some(mut job) = Hub::agent_job_from_db(&conn, member_id)? else {
         return Ok(None);
     };
-    let mut guard = running.lock().expect("running");
+    let mut guard = crate::lock_or_recover(running, "running");
     let mut turn =
         Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
     let permanent_writer = job.can_write;
@@ -231,7 +222,7 @@ fn handle_done_turn(
     cooldown: &mut HashMap<i64, (u32, Instant)>,
     (id, ok, started): (i64, Option<bool>, Instant),
 ) {
-    running.lock().expect("running").remove(&id);
+    crate::lock_or_recover(running, "running").remove(&id);
     if let Some(ok) = ok {
         note_turn_done(hub, cooldown, id, ok, started);
     }
@@ -255,7 +246,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
         let low_memory = hub.memory_low();
         let ids = hub.agents_with_work().unwrap_or_default();
         for id in ids {
-            if running.lock().expect("running").contains_key(&id) {
+            if crate::lock_or_recover(&running, "running").contains_key(&id) {
                 continue;
             }
             if cooldown
@@ -272,7 +263,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 continue;
             };
             {
-                let mut guard = running.lock().expect("running");
+                let mut guard = crate::lock_or_recover(&running, "running");
                 if should_defer_code_turn(&job, &guard) {
                     continue;
                 }
@@ -280,15 +271,9 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 guard.insert(id, (job.room_id, false));
             }
             let cancel = CancellationToken::new();
-            hub.agent_runs
-                .lock()
-                .expect("agent runs")
-                .insert(id, cancel.clone());
+            crate::lock_or_recover(&hub.agent_runs, "agent_runs").insert(id, cancel.clone());
             let exited = CancellationToken::new();
-            hub.turn_exits
-                .lock()
-                .expect("turn exits")
-                .insert(id, exited.clone());
+            crate::lock_or_recover(&hub.turn_exits, "turn_exits").insert(id, exited.clone());
             let exit_guard = exited.drop_guard();
             let (hub, eng, sem, done) = (hub.clone(), eng.clone(), sem.clone(), done_tx.clone());
             let running = running.clone();
@@ -304,13 +289,13 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                     Ok(Some(turn)) => turn,
                     Err(error) => {
                         tracing::warn!(target: super::LOG_TARGET, "Agent #{id}: could not read turn settings: {error}");
-                        hub.agent_runs.lock().expect("agent runs").remove(&id);
+                        crate::lock_or_recover(&hub.agent_runs, "agent_runs").remove(&id);
                         // The scheduler can already have stopped during Hub shutdown.
                         let _ = done.send((id, Some(false), started));
                         return;
                     }
                     Ok(None) => {
-                        hub.agent_runs.lock().expect("agent runs").remove(&id);
+                        crate::lock_or_recover(&hub.agent_runs, "agent_runs").remove(&id);
                         // The scheduler can already have stopped during Hub shutdown.
                         let _ = done.send((id, None, started));
                         return;
@@ -367,7 +352,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                     {
                         tracing::warn!(target: super::LOG_TARGET, %error, "Could not notify agent of permission grants");
                     }
-                    hub.agent_runs.lock().expect("agent runs").remove(&id);
+                    crate::lock_or_recover(&hub.agent_runs, "agent_runs").remove(&id);
                     // Stopped (Restart, Resume, deleted from room) or the user reopened the agent
                     // after the turn started: no wake-up error, no reversal of the next
                     // turn. `resumed_at` value only holds in `finish_turn_since` (until the error is
@@ -425,7 +410,7 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
                 .await;
             });
         }
-        let has_running = !running.lock().expect("running").is_empty();
+        let has_running = !crate::lock_or_recover(&running, "running").is_empty();
         tokio::select! {
             biased;
             _ = ct.cancelled() => break,

@@ -1,5 +1,6 @@
 //! Keep the RAM #22 on the real agent loop, with the fake RAM measurement.
 //! It's broken when it's opened, so the error line says the turn has started.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{
     sync::{

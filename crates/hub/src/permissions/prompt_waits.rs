@@ -82,11 +82,7 @@ impl TurnClock<'_> {
 
 impl Drop for TurnClock<'_> {
     fn drop(&mut self) {
-        self.waits
-            .clocks
-            .lock()
-            .expect("turn clocks")
-            .remove(&self.member_id);
+        crate::lock_or_recover(&self.waits.clocks, "turn_clocks").remove(&self.member_id);
     }
 }
 
@@ -117,7 +113,7 @@ pub(crate) struct PromptWaits {
 
 impl PromptWaits {
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<i64, (i64, PromptWaiter)>> {
-        self.map.lock().expect("prompt_waits")
+        crate::lock_or_recover(&self.map, "prompt_waits")
     }
 
     /// Register once for the `id` card of the `member_id` member. Call while still holding the DB connection
@@ -140,10 +136,7 @@ impl PromptWaits {
     pub(crate) fn track_turn(&self, member_id: i64) -> TurnClock<'_> {
         let (clock, pauses) = watch::channel(PauseState::default());
         let started = Instant::now();
-        self.clocks
-            .lock()
-            .expect("turn clocks")
-            .insert(member_id, clock);
+        crate::lock_or_recover(&self.clocks, "turn_clocks").insert(member_id, clock);
         TurnClock {
             waits: self,
             member_id,
@@ -154,10 +147,7 @@ impl PromptWaits {
 
     /// Keep a guard throughout the wait, even when the call is cancelled.
     pub(crate) fn pause_turn(&self, member_id: i64) -> PermissionPause {
-        let clock = self
-            .clocks
-            .lock()
-            .expect("turn clocks")
+        let clock = crate::lock_or_recover(&self.clocks, "turn_clocks")
             .get(&member_id)
             .cloned();
         if let Some(clock) = &clock {
