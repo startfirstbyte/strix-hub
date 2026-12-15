@@ -29,6 +29,21 @@ pub const CANVAS_DIR: &str = ".strix/canvas";
 /// The canvas directory of the previous version (in the project original), still reads if the project does not yet have `.strix/canvas`.
 pub const LEGACY_CANVAS_DIR: &str = "canvas";
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AttachmentView {
+    pub id: i64,
+    pub message_id: Option<i64>,
+    pub from: Option<String>,
+    pub path: String,
+    pub name: String,
+    pub mime: String,
+    pub bytes: i64,
+    pub note: Option<String>,
+    pub created_at: i64,
+    /// Content hash. Clients key caches on it because a deleted attachment's ID can be reused.
+    pub sha256: String,
+}
+
 mod canvas;
 pub use canvas::*;
 

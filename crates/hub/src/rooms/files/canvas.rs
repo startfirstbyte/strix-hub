@@ -18,21 +18,6 @@ pub(super) const KIT_META: &str = "strix:kit";
 pub const DEFAULT_CANVAS_ROLE: &str = "Designer";
 
 #[derive(Debug, Clone, Serialize)]
-pub struct AttachmentView {
-    pub id: i64,
-    pub message_id: Option<i64>,
-    pub from: Option<String>,
-    pub path: String,
-    pub name: String,
-    pub mime: String,
-    pub bytes: i64,
-    pub note: Option<String>,
-    pub created_at: i64,
-    /// Content hash. Clients key caches on it because a deleted attachment's ID can be reused.
-    pub sha256: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct CanvasFile {
     pub file: String,
     pub bytes: u64,
