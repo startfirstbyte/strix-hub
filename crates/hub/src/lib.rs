@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod hub;
+pub mod logging;
 pub mod permissions;
 mod projects;
 mod rooms;

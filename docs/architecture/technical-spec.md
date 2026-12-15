@@ -44,6 +44,14 @@ Strix is a local desktop application developed primarily for Windows. Users crea
 
 The Hub listens on `127.0.0.1:7777` by default. Set `STRIX_PORT` to change the port.[^hub-entry] If `strix serve` is already running with the same port and data-directory token, the app uses that Hub.
 
+### Local Logs
+
+The [Hub CLI](../../crates/hub/src/main.rs) and [desktop app](../../src-tauri/src/lib.rs) call [init_logging](../../crates/hub/src/logging.rs) before starting the Hub. The startup event shows the URL, data directory and log folder. Set `STRIX_HOME` to override the platform's local data directory for Strix. Look in its `logs/` subdirectory for `hub.log.YYYY-MM-DD` or `app.log.YYYY-MM-DD`.
+
+`RUST_LOG` controls both outputs and defaults to `info` when absent or invalid. Use `RUST_LOG=debug` for more detail. Stdout remains available if file setup fails. Only Strix targets go to disk, so HTTP library diagnostics stay out of the files. Keep tokens, commands and message bodies out of events and panic payloads.
+
+Files rotate daily at UTC midnight on the next write. Each prefix keeps up to seven files with no byte limit. The background writer drains on guard drop. Abrupt termination or a full queue can lose events. The panic hook records the message, source location and a forced backtrace before calling the previous hook.
+
 <a name="2-cấu-trúc-repo"></a>
 ## 2. Repository Map
 

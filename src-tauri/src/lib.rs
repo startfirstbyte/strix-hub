@@ -283,11 +283,7 @@ fn enable_pinch_events(app: &tauri::AppHandle) {
 
 /// Running the app.
 pub fn run() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .try_init();
+    let mut logging = strix::logging::init_logging(&strix::data_dir(), "app.log");
     let ct = CancellationToken::new();
     if let Err(e) = start_hub(ct.clone()) {
         tracing::error!("Could not start the Hub: {e}");
@@ -323,6 +319,8 @@ pub fn run() {
             for session in LOGIN_SESSIONS.drain() {
                 session.cancel();
             }
+            // Tauri exits the process without unwinding the main stack.
+            drop(logging.take());
         }
     });
 }
