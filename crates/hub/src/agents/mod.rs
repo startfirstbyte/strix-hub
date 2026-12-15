@@ -8,26 +8,26 @@
 //! the context from previous turns.
 
 use crate::permissions::{RoomPermissionMode, TurnRule};
-pub use agy_config::{
-    add_agy_rule, cleanup_once_agy_rules, ensure_agy_config, merge_agy_mcp, merge_agy_permissions,
-    remove_agy_rule,
-};
+pub(crate) use agy_config::{cleanup_once_agy_rules, ensure_agy_config, remove_agy_rule};
+#[cfg(test)]
+use agy_config::{merge_agy_mcp, merge_agy_permissions};
 use anyhow::{Result, bail};
 pub(crate) use cli::command;
-pub use cli::{
-    AuthStatus, CliInfo, CliProbe, claude_auth, claude_auth_status_blocking, cli_info, find_agy,
-    parse_agy_models_auth, parse_claude_auth_status, parse_model_list, probe_cli, probe_cli_at,
+pub(crate) use cli::{
+    AuthStatus, CliInfo, CliProbe, claude_auth, claude_auth_status_blocking, find_agy, probe_cli_at,
 };
-pub use jobs::RoleView;
+#[cfg(test)]
+use cli::{parse_agy_models_auth, parse_claude_auth_status, parse_model_list};
 pub(crate) use mcp::{TempMcpConfig, is_member_mcp_filename, turn_mcp_path};
 pub(crate) use prompts::prompt;
 pub(crate) use providers::initial_cli_session;
-pub use providers::{auth_status, default_models, find_cli};
+pub(crate) use providers::{auth_status, default_models, find_cli};
 pub(crate) use scheduler::acquire_agent_turn;
 pub use scheduler::agent_loop;
 use serde::Serialize;
 use serde_json::Value;
-pub use session::session_rollover_limit;
+#[cfg(test)]
+pub(crate) use session::session_rollover_limit;
 #[cfg(any(windows, test))]
 use session::{
     check_current_session, isolated_antigravity_session, oversized_session, replace_large_session,
@@ -36,14 +36,14 @@ use session::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use turn::SaveTaskActivityGuard;
-pub use turn::run_agent_turn;
+pub(crate) use turn::run_agent_turn;
 
 const LOG_TARGET: &str = module_path!();
 
-pub mod activity;
+pub(crate) mod activity;
 mod agy_config;
 mod cli;
-pub mod cli_shim;
+pub(crate) mod cli_shim;
 mod diagnostics;
 mod jobs;
 pub mod login;
@@ -60,7 +60,6 @@ pub mod runner;
 
 #[cfg(windows)]
 pub(crate) use providers::antigravity_review::{execute_powershell, powershell_path};
-use providers::claude;
 
 /// The Windows review adapter requires a separately provisioned AppContainer.
 pub fn antigravity_review_configured() -> bool {
@@ -79,14 +78,11 @@ pub(crate) fn antigravity_review_unavailable_reason() -> Option<&'static str> {
     }
 }
 
-/// The Claude Code was denied access (keeping the old route to the outside calling point).
-pub use claude::parse_denials;
-
 /// An agent's turn running this far stops (not counting the user's time of authorization).
-pub const TURN_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-pub const TURN_TIMEOUT_ENV: &str = "STRIX_TURN_TIMEOUT_MINS";
+pub(crate) const TURN_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+pub(crate) const TURN_TIMEOUT_ENV: &str = "STRIX_TURN_TIMEOUT_MINS";
 
-pub fn turn_timeout() -> Duration {
+pub(crate) fn turn_timeout() -> Duration {
     turn_timeout_from(std::env::var(TURN_TIMEOUT_ENV).ok().as_deref())
 }
 
@@ -100,24 +96,24 @@ fn turn_timeout_from(value: Option<&str>) -> Duration {
         .unwrap_or(TURN_TIMEOUT)
 }
 /// The number of agents running simultaneously on the machine.
-pub const MAX_PARALLEL: usize = 3;
+pub(crate) const MAX_PARALLEL: usize = 3;
 /// Claude Code's file-editing tool, blocked by a non-writer agent in Automatic mode.
-pub const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-pub const TICK: Duration = Duration::from_secs(2);
+pub(crate) const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+pub(crate) const TICK: Duration = Duration::from_secs(2);
 /// The other agent's messages only wakes up a second later, so the closest messages is delivered.
 /// The user and the Hub messages (member_id NULL) wake up immediately.
-pub const AGENT_BATCH_SECS: i64 = 20;
+pub(crate) const AGENT_BATCH_SECS: i64 = 20;
 /// The larger version of the agent estimates this token then the next turn opens the new session with the packaging
 /// scene instead of continuation (`--resume`/`--conversation`). Replace with `STRIX_SESSION_TOKENS`.
-pub const SESSION_ROLLOVER_TOKENS: i64 = 150_000;
+pub(crate) const SESSION_ROLLOVER_TOKENS: i64 = 150_000;
 /// For example, the model has a context window of one million tokens.
-pub const LARGE_SESSION_ROLLOVER_TOKENS: i64 = 500_000;
+pub(crate) const LARGE_SESSION_ROLLOVER_TOKENS: i64 = 500_000;
 /// Antigravity doesn't tell the size of the session: each turn counts this token.
-pub const AGY_TURN_TOKENS: i64 = 10_000;
+pub(crate) const AGY_TURN_TOKENS: i64 = 10_000;
 
 /// The size of the session is measured after one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionSize {
+pub(crate) enum SessionSize {
     /// The true context of the last call.
     Exact(i64),
     /// It's not measurable: add to the estimate.
@@ -135,28 +131,28 @@ pub enum Provider {
 /// One-on-one information needs to run.
 #[derive(Debug, Clone)]
 pub struct AgentJob {
-    pub member_id: i64,
-    pub room_id: i64,
-    pub room_code: String,
-    pub flow: String,
+    pub(crate) member_id: i64,
+    pub(crate) room_id: i64,
+    pub(crate) room_code: String,
+    pub(crate) flow: String,
     pub key: String,
-    pub label: String,
-    pub role: String,
-    pub labels: Vec<String>,
-    pub is_master: bool,
-    pub provider: Provider,
-    pub model: Option<String>,
-    pub effort: Option<String>,
+    pub(crate) label: String,
+    pub(crate) role: String,
+    pub(crate) labels: Vec<String>,
+    pub(crate) is_master: bool,
+    pub(crate) provider: Provider,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
     pub session: Option<String>,
-    pub folder: PathBuf,
-    pub mode: String,
-    pub permission_mode: Option<RoomPermissionMode>,
+    pub(crate) folder: PathBuf,
+    pub(crate) mode: String,
+    pub(crate) permission_mode: Option<RoomPermissionMode>,
     /// Fixed file: The room has not selected the writer, or this agent is the writer (or has Code label).
-    pub can_write: bool,
+    pub(crate) can_write: bool,
     /// The authorization rule has been approved for this turn.
-    pub turn_rules: Vec<TurnRule>,
+    pub(crate) turn_rules: Vec<TurnRule>,
     /// The Claude-type rule (`Bash(npx tsc:*)`) is transmitted to `--allowedTools`.
-    pub claude_rules: Vec<String>,
+    pub(crate) claude_rules: Vec<String>,
 }
 
 /// General configuration for the agents.

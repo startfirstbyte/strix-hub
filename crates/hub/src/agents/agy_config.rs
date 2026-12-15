@@ -27,7 +27,7 @@ fn ensure_array(value: &mut Value) -> &mut Vec<Value> {
 
 /// Add the MCP server `strix` to the MCP configuration of Antigravity (if missing or
 /// Return true if it is corrected.
-pub fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
+pub(crate) fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
     let want = json!({
         "serverUrl": format!("http://127.0.0.1:{port}/mcp"),
         "headers": {"Authorization": format!("Bearer {token}")},
@@ -51,7 +51,7 @@ pub fn merge_agy_mcp(cfg: &mut Value, port: u16, token: &str) -> bool {
 
 /// Allow the Strix tool to run without approval in the background of agy:
 /// Add `mcp(strix/*)` to `permissions.allow`. Return true if you want to correct it.
-pub fn merge_agy_permissions(cfg: &mut Value) -> bool {
+pub(crate) fn merge_agy_permissions(cfg: &mut Value) -> bool {
     const RULE: &str = "mcp(strix/*)";
     let list = agy_allow_list(cfg);
     if list.iter().any(|r| r == RULE) {
@@ -103,7 +103,7 @@ fn edit_json_file(path: &Path, edit: impl FnOnce(&mut Value) -> bool) -> Result<
 
 /// Prepare Antigravity CLI for the open Strix agent: connect the MCP `strix` server and give
 /// Allow its tools to turn in the background.
-pub fn ensure_agy_config(home: &Path, port: u16, token: &str) -> Result<()> {
+pub(crate) fn ensure_agy_config(home: &Path, port: u16, token: &str) -> Result<()> {
     let gemini = home.join(".gemini");
     if edit_json_file(&gemini.join("config").join("mcp_config.json"), |v| {
         merge_agy_mcp(v, port, token)
@@ -227,12 +227,12 @@ fn agy_settings_path() -> Result<PathBuf> {
 
 /// Add the `rule` rule to the `permissions.allow` of Antigravity.
 /// It's already available before (not deleted after).
-pub fn add_agy_rule(rule: &str) -> Result<bool> {
+pub(crate) fn add_agy_rule(rule: &str) -> Result<bool> {
     add_agy_rule_at(&agy_settings_path()?, rule)
 }
 
 /// Rate all the elements by `rule` from `permissions.allow` of Antigravity.
-pub fn remove_agy_rule(rule: &str) -> Result<()> {
+pub(crate) fn remove_agy_rule(rule: &str) -> Result<()> {
     remove_agy_rule_at(&agy_settings_path()?, rule)
 }
 
@@ -277,7 +277,7 @@ pub(super) fn remove_agy_rule_at(path: &Path, rule: &str) -> Result<()> {
 
 /// When the Hub starts: Remove the remaining "once" rules of Antigravity from the file
 /// The pre-available rule (`preexisting`) remains the same.
-pub fn cleanup_once_agy_rules(hub: &Hub) {
+pub(crate) fn cleanup_once_agy_rules(hub: &Hub) {
     let rules = match hub.written_once_agy_rules() {
         Ok(r) => r,
         Err(e) => {

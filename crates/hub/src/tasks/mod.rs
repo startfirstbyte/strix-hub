@@ -25,53 +25,53 @@ use crate::activity::{DoneTool, Step};
 const LOG_TARGET: &str = module_path!();
 
 /// Maximum number of unfinished jobs in a room.
-pub const MAX_OPEN_TASKS: usize = 20;
+pub(crate) const MAX_OPEN_TASKS: usize = 20;
 /// Open the messages event to summarize the Master's plans.
-pub const PLAN_REPORT_PREFIX: &str = "Plan #";
+pub(crate) const PLAN_REPORT_PREFIX: &str = "Plan #";
 pub(crate) const LEGACY_PLAN_REPORT_PREFIX: &str = "Kế hoạch #";
 
 const MAX_NOTE_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-pub struct TaskSpec {
+pub(crate) struct TaskSpec {
     /// Short reference mark in the same `hub_tasks` phase, for the other to be written in `after`.
     #[serde(rename = "ref")]
-    pub ref_id: Option<String>,
+    pub(crate) ref_id: Option<String>,
     /// The name of the job (planning, code, design...).
-    pub label: String,
+    pub(crate) label: String,
     /// Provider designates (claude or antigravity); leave blank for the Hub to select by label.
-    pub provider: Option<String>,
+    pub(crate) provider: Option<String>,
     /// A brief summary of the case.
-    pub title: String,
+    pub(crate) title: String,
     /// Request details from the provider.
-    pub brief: Option<String>,
+    pub(crate) brief: Option<String>,
     /// The list of `ref` in phase or `#id`/`id` of existing in the room must be completed first.
-    pub after: Option<Vec<String>>,
+    pub(crate) after: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct TaskView {
-    pub id: i64,
-    pub member_id: i64,
-    pub provider: String,
-    pub label: String,
-    pub title: String,
-    pub brief: String,
-    pub state: String,
-    pub waiting_for: Option<String>,
-    pub note: Option<String>,
-    pub run_seconds: i64,
-    pub tool_count: i64,
-    pub steps: Vec<Step>,
-    pub tools: Vec<DoneTool>,
+pub(crate) struct TaskView {
+    pub(crate) id: i64,
+    pub(crate) member_id: i64,
+    pub(crate) provider: String,
+    pub(crate) label: String,
+    pub(crate) title: String,
+    pub(crate) brief: String,
+    pub(crate) state: String,
+    pub(crate) waiting_for: Option<String>,
+    pub(crate) note: Option<String>,
+    pub(crate) run_seconds: i64,
+    pub(crate) tool_count: i64,
+    pub(crate) steps: Vec<Step>,
+    pub(crate) tools: Vec<DoneTool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct PlanView {
-    pub id: i64,
-    pub message_id: Option<i64>,
-    pub created_at: i64,
-    pub tasks: Vec<TaskView>,
+pub(crate) struct PlanView {
+    pub(crate) id: i64,
+    pub(crate) message_id: Option<i64>,
+    pub(crate) created_at: i64,
+    pub(crate) tasks: Vec<TaskView>,
 }
 
 fn one_line(s: &str, max_chars: usize) -> String {

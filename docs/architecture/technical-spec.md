@@ -6,6 +6,9 @@ tags: [architecture, rust, sqlite, mcp, tauri]
 status: stable
 generated: { by: codex/gpt-6, at: "2026-12-11T13:54:16Z" }
 sources:
+  - id: rust-library
+    resource: https://github.com/startfirstbyte/strix/tree/f3514434a4e3b33948cba77c4f7e7dc87cdb9666/crates/hub/src
+    title: Hub library exports and implementation modules
   - id: workspace
     resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/Cargo.toml
     title: Cargo workspace
@@ -71,6 +74,39 @@ Files rotate daily at UTC midnight on the next write. Each prefix keeps up to se
 ## 2. Repository Map
 
 The Cargo workspace contains [`strix-hub`](../../crates/hub/Cargo.toml) and [`strix-app`](../../src-tauri/Cargo.toml).[^workspace]
+
+### Public Rust API
+
+The [library root](../../crates/hub/src/lib.rs) exports the following entry points under `strix`. The table groups them by caller. The HTTP, MCP and CLI protocols have their own contracts.
+
+| Caller | Library items |
+|---|---|
+| [Desktop](../../src-tauri/src/lib.rs) and [CLI](../../crates/hub/src/main.rs) | Both use `data_dir`, `port`, `logging::init_logging` and `auth::load_or_create_token`. The CLI uses `serve` and `text::same_name`. |
+| Desktop | `serve_with_owner`, `auth::new_token`, `api::SANDBOX_CSP`, `files::sha256_bytes`, `agents::Provider::{parse, app}`, `login::{start_login, LoginEvent, LoginSession}` and session methods `send_input` and `cancel`. |
+| [Integration tests](../../crates/hub/tests/) | `app`, `app_with_agent_token`, `db::{open, open_in_memory}`, `hub::Hub` and the methods below. Results include `RoomInfo`, `MemberView`, `MessageView`, `AgentJob`, `AttachmentView` and `PrView`. |
+| Agent and login tests | `agents::{AgentEngine, Provider, agent_loop, antigravity_review_configured}`, `runner::write_mcp_config`, `memguard::{MemoryGuard, MemoryStatus}`, `login::{start_login_with, LoginOptions, LoginEvent, LoginSession}` and session methods `id`, `is_finished`, `send_input` and `cancel`. |
+| Watcher and Windows tests | `git::{find_program, GitStatus, PrState}`, `watch::{check_room, ActiveRoom, Tools}` and `proctree::{spawn, wait, ProcessTree, Finished}`. |
+
+Integration tests use these `Hub` methods.
+
+- Rooms and messages use `new`, `set_owner_key`, `create_room`, `add_test_member`, `remove_member`, `members`, `assign_role`, `set_writer`, `post_user`, `post_agent`, `messages` and `read`.
+- Agent tests use `launch_agent`, `agents_with_work`, `agent_job` and `guard_memory`.
+- Files and project tests use `attach`, `attachments`, `attachment_content`, `canvas`, `canvas_file`, `canvas_comment`, `canvas_version`, `active_rooms`, `environment`, `save_git`, `link_pr`, `link_pr_user`, `room_prs` and `save_pr`.
+
+### File and Provider Modules
+
+Each root keeps its Rust module path. Its sibling directory contains `tests.rs` and the following implementation files.
+
+| Root under `crates/hub/src` | Responsibility |
+|---|---|
+| `rooms/files.rs` | Attachment storage and Hub methods. [canvas.rs](../../crates/hub/src/rooms/files/canvas.rs) reads artboards, metadata and kit styles. |
+| `storage/db.rs` | Connection setup and migration transactions. [seeds.rs](../../crates/hub/src/storage/db/seeds.rs) supplies stock roles, instructions and labels. |
+| `agents/login.rs` | PTY session lifecycle and sign-in outcomes. [terminal.rs](../../crates/hub/src/agents/login/terminal.rs) decodes ANSI sequences and links across reads. |
+| `agents/proctree.rs` | Process supervision and output capture. [win.rs](../../crates/hub/src/agents/proctree/win.rs) manages Windows Job Objects. |
+| `agents/providers/antigravity_review.rs` | Isolated worker actions. [project.rs](../../crates/hub/src/agents/providers/antigravity_review/project.rs) checks project paths and applies edits. |
+| `agents/providers/codex.rs` | Codex command and review adapter. [discovery.rs](../../crates/hub/src/agents/providers/codex/discovery.rs) selects the installed CLI. |
+| `agents/providers/claude.rs` | Claude command and output adapter. [transcript.rs](../../crates/hub/src/agents/providers/claude/transcript.rs) finds session transcripts and reads context usage. |
+| `agents/providers/review_rpc.rs` | Shared RPC and turn supervision. [live.rs](../../crates/hub/src/agents/providers/review_rpc/live.rs) holds the opt-in live review test. |
 
 ### Hub Domain Code and Agents
 
@@ -231,7 +267,7 @@ Each provider adapter builds CLI commands and parses output.[^providers] See [Ag
 | [Antigravity](../../crates/hub/src/agents/providers/antigravity.rs) | `agy -p` with `--output-format stream-json` and `--mode accept-edits`. Uses `--conversation` to resume. | Reads `response` and the conversation ID from the result. The Hub registers Strix in Antigravity's MCP configuration at startup. |
 | [Codex](../../crates/hub/src/agents/providers/codex.rs) | `codex exec --json` starts a thread. `codex exec resume <id> --json` resumes it. | Reads `item.completed` events whose item type is `agent_message`. The Hub supplies process-specific MCP configuration and passes the token through the environment. |
 
-On Windows, the Job Object in `agents/proctree.rs` stops the process tree at the end of the turn and limits memory per process. Before dropping in-memory activity, the runner stores duration, tool calls, steps, and tool usage in `tasks`.
+On Windows, the Job Object in `agents/proctree/win.rs` stops the process tree at the end of the turn and limits memory per process. Before dropping in-memory activity, the runner stores duration, tool calls, steps, and tool usage in `tasks`.
 
 The Hub registers the turn while holding the database lock used by permission mode changes. Codex correlates approval cards with request and item IDs within the active thread and turn. Migration v22 adds nullable `permission_requests.delivery`. A resolved request plus a completed or failed item confirms delivery. Startup marks interrupted sends unconfirmed.
 

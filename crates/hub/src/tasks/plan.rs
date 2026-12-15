@@ -281,7 +281,7 @@ fn insert_plan(conn: &Connection, room_id: i64, prepared: &[PreparedTask]) -> Re
 
 impl Hub {
     /// MCP tool `hub_tasks`: Master creates a plan consisting of one or more labelled tasks.
-    pub fn create_tasks(&self, key: &str, specs: &[TaskSpec]) -> Result<String> {
+    pub(crate) fn create_tasks(&self, key: &str, specs: &[TaskSpec]) -> Result<String> {
         let m = self.member(key)?;
         if m.flow != "labels" {
             bail!("Tasks can only be created in label-based rooms");

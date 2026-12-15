@@ -2,7 +2,7 @@
 
 pub mod api;
 pub mod auth;
-pub mod mcp;
+pub(crate) mod mcp;
 
 use std::sync::Arc;
 

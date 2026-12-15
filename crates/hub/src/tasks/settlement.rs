@@ -16,17 +16,17 @@ use crate::{
 /// Final data used to determine the agent's current working status.
 pub(crate) struct TaskTurnInput<'a> {
     /// Sliding stopped (Restart, Resume, delete from the room) or the user reopened the agent.
-    pub stopped: bool,
+    pub(crate) stopped: bool,
     /// The fault of the turn (if any).
-    pub error: Option<&'a str>,
+    pub(crate) error: Option<&'a str>,
     /// The agent also requested permission pending approval.
-    pub has_pending_permission: bool,
+    pub(crate) has_pending_permission: bool,
     /// In turn, the agent called `hub_task_update` for this very thing.
-    pub mcp_updated_this_task: bool,
-    pub woken_by_user: bool,
-    pub claude_denied: bool,
+    pub(crate) mcp_updated_this_task: bool,
+    pub(crate) woken_by_user: bool,
+    pub(crate) claude_denied: bool,
     /// The final answer of the turn.
-    pub reply: Option<&'a str>,
+    pub(crate) reply: Option<&'a str>,
 }
 
 /// How to move the work state after the turn (result of `decide_task_turn`).
@@ -395,7 +395,7 @@ impl Hub {
 
     /// When the Hub starts: bring the current `running` of Agent Strix open to `queued`,
     /// And make sure everything that `queued` hasn't got a wake-up call in the inbox has a callback.
-    pub fn reset_interrupted_tasks(&self) -> Result<usize> {
+    pub(crate) fn reset_interrupted_tasks(&self) -> Result<usize> {
         let (reset_count, woken) = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;

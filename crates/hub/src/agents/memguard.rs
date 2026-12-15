@@ -11,10 +11,10 @@ use serde::Serialize;
 use crate::hub::{Hub, member_by_id};
 
 /// Set the pause threshold, calculated as the % of free RAM; `off` or `0` is unlocked.
-pub const MIN_FREE_ENV: &str = "STRIX_MEM_MIN_FREE_PCT";
-pub const DEFAULT_MIN_FREE_PCT: u8 = 15;
+pub(crate) const MIN_FREE_ENV: &str = "STRIX_MEM_MIN_FREE_PCT";
+pub(crate) const DEFAULT_MIN_FREE_PCT: u8 = 15;
 /// Run when the empty RAM reaches this plus stop (%).
-pub const RESUME_MARGIN_PCT: u8 = 5;
+pub(crate) const RESUME_MARGIN_PCT: u8 = 5;
 /// The highest intensity received from the environmental variable, so that the running threshold can still be reached.
 const MAX_MIN_FREE_PCT: u8 = 90;
 
@@ -37,9 +37,9 @@ impl MemoryStatus {
 
 /// Pausing for lack of RAM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct MemoryPause {
-    pub free_percent: u8,
-    pub resume_percent: u8,
+pub(crate) struct MemoryPause {
+    pub(crate) free_percent: u8,
+    pub(crate) resume_percent: u8,
 }
 
 type Reader = Box<dyn Fn() -> Option<MemoryStatus> + Send>;
@@ -70,12 +70,12 @@ impl MemoryGuard {
     }
 
     /// Not on guard.
-    pub fn off() -> Self {
+    pub(crate) fn off() -> Self {
         Self::new(None, || None)
     }
 
     /// Watch the actual RAM of the machine with the threshold taken from [`MIN_FREE_ENV`].
-    pub fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         let min = parse_min_free(std::env::var(MIN_FREE_ENV).ok().as_deref());
         Self::new(min, read_memory)
     }
@@ -119,7 +119,7 @@ fn parse_min_free(value: Option<&str>) -> Option<u8> {
 
 /// The physical RAM is empty and the total of the machine.
 #[cfg(windows)]
-pub fn read_memory() -> Option<MemoryStatus> {
+pub(crate) fn read_memory() -> Option<MemoryStatus> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
     // SAFETY: MEMORYSTATUSEX consists only of integers so the integer 0 is valid; `dwLength` is set
@@ -136,7 +136,7 @@ pub fn read_memory() -> Option<MemoryStatus> {
 
 /// Another Windows system: not read, consider enough RAM.
 #[cfg(not(windows))]
-pub fn read_memory() -> Option<MemoryStatus> {
+pub(crate) fn read_memory() -> Option<MemoryStatus> {
     None
 }
 
@@ -148,7 +148,7 @@ impl Hub {
     }
 
     /// Pausing for lack of RAM returns the most recent reading.
-    pub fn memory_pause(&self) -> Option<MemoryPause> {
+    pub(crate) fn memory_pause(&self) -> Option<MemoryPause> {
         crate::lock_or_recover(&self.memory, "memory_guard").paused
     }
 

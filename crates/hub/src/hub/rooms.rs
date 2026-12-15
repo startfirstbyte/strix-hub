@@ -43,7 +43,7 @@ impl Hub {
         self.room_info(&code)
     }
 
-    pub fn room_info(&self, code: &str) -> Result<RoomInfo> {
+    pub(crate) fn room_info(&self, code: &str) -> Result<RoomInfo> {
         Self::room_info_in(&self.conn(), code)
     }
 
@@ -59,7 +59,7 @@ impl Hub {
     }
 
     /// The user renames a room. The code, and so every link to the room, stays the same.
-    pub fn rename_room(&self, code: &str, name: &str) -> Result<RoomInfo> {
+    pub(crate) fn rename_room(&self, code: &str, name: &str) -> Result<RoomInfo> {
         let name = name.trim();
         if !(1..=MAX_ROOM_NAME_CHARS).contains(&name.chars().count()) {
             bail!("A room name needs 1 to {MAX_ROOM_NAME_CHARS} characters");
@@ -88,7 +88,7 @@ impl Hub {
 
     /// The user deletes a room: delete its rows, stop its agents, then remove the uploads that
     /// only this room used. Project files, designs, and agent attachments stay on disk.
-    pub async fn delete_room(&self, code: &str) -> Result<()> {
+    pub(crate) async fn delete_room(&self, code: &str) -> Result<()> {
         let purged = self.purge_room(code)?;
         // A stopping agent may still be writing files: wait before comparing their content.
         let deadline = tokio::time::Instant::now() + TURN_EXIT_WAIT;
@@ -200,7 +200,7 @@ impl Hub {
     }
 
     /// List open rooms, with pinned rooms first and each group ordered by recency.
-    pub fn list_rooms(&self) -> Result<Vec<RoomInfo>> {
+    pub(crate) fn list_rooms(&self) -> Result<Vec<RoomInfo>> {
         let sql = RoomInfo::select_sql()
             + " WHERE r.status = 'open'
                 ORDER BY r.pinned DESC,
@@ -220,7 +220,7 @@ impl Hub {
     }
 
     /// It's the user-only API, the agent doesn't have this tool.
-    pub fn set_pinned(&self, code: &str, pinned: bool) -> Result<()> {
+    pub(crate) fn set_pinned(&self, code: &str, pinned: bool) -> Result<()> {
         let n = self.conn().execute(
             "UPDATE rooms SET pinned = ?2 WHERE code = ?1 AND status = 'open'",
             params![code, pinned],

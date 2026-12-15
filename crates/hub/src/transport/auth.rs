@@ -13,7 +13,7 @@ use axum::{
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 
-pub fn hash(token: &str) -> String {
+pub(crate) fn hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
@@ -39,11 +39,15 @@ pub fn new_token() -> String {
 }
 
 #[derive(Clone)]
-pub struct Guard {
-    pub token_hashes: Vec<String>,
+pub(crate) struct Guard {
+    pub(crate) token_hashes: Vec<String>,
 }
 
-pub async fn require_token(State(guard): State<Guard>, req: Request, next: Next) -> Response {
+pub(crate) async fn require_token(
+    State(guard): State<Guard>,
+    req: Request,
+    next: Next,
+) -> Response {
     if req.headers().contains_key(header::ORIGIN) {
         return (
             StatusCode::FORBIDDEN,

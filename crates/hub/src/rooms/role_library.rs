@@ -64,13 +64,13 @@ const LIBRARY: &[LibraryRole] = &[
 ];
 
 #[derive(Debug, Clone, Serialize)]
-pub struct LibraryRoleView {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub summary: &'static str,
-    pub instructions: &'static str,
+pub(crate) struct LibraryRoleView {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) summary: &'static str,
+    pub(crate) instructions: &'static str,
     /// There is already a homonym role (not distinguishing flowers normally, such as when calling @Name).
-    pub added: bool,
+    pub(crate) added: bool,
 }
 
 fn role_names(conn: &Connection) -> Result<Vec<String>> {
@@ -142,7 +142,7 @@ pub(crate) fn refresh_stock_instructions(conn: &Connection) -> Result<()> {
 
 impl Hub {
     /// Roles in the library, whether they're added or not.
-    pub fn role_library(&self) -> Result<Vec<LibraryRoleView>> {
+    pub(crate) fn role_library(&self) -> Result<Vec<LibraryRoleView>> {
         let names = role_names(&self.conn())?;
         Ok(LIBRARY
             .iter()
@@ -157,7 +157,7 @@ impl Hub {
     }
 
     /// Add a role from the library; decline if there's a role that matches the name.
-    pub fn add_library_role(&self, id: &str) -> Result<i64> {
+    pub(crate) fn add_library_role(&self, id: &str) -> Result<i64> {
         let Some(r) = LIBRARY.iter().find(|r| r.id == id) else {
             bail!("Role {id} does not exist in the library");
         };

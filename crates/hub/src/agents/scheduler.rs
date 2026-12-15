@@ -14,7 +14,7 @@ use tracing::Instrument;
 impl Hub {
     /// After a turn: run, delete the wake up error; crash, sleeping agent (`waiting`, round)
     /// Run it again after a while) and save the error so that the Members screen is now "Wake failed".
-    pub fn finish_agent_turn(&self, member_id: i64, error: Option<&str>) -> Result<()> {
+    pub(crate) fn finish_agent_turn(&self, member_id: i64, error: Option<&str>) -> Result<()> {
         self.conn().execute(
             "UPDATE members SET status = 'waiting', pid = NULL, last_seen_at = unixepoch(),
                     wake_error = ?2, wake_error_at = CASE WHEN ?2 IS NULL THEN NULL ELSE unixepoch() END
@@ -65,7 +65,7 @@ impl Hub {
     /// When the Hub starts, the Strix agent opens and writes "working" as the turn cut off when the Hub is off.
     /// Put back waiting for it to be reopened and the interface is not currently working forever; at the same time put the
     /// Agent Strix's `running` is opening up on `queued` and making a call back if not.
-    pub fn reset_interrupted_turns(&self) -> Result<usize> {
+    pub(crate) fn reset_interrupted_turns(&self) -> Result<usize> {
         let count = {
             let mut conn = self.conn();
             let tx = conn.transaction()?;

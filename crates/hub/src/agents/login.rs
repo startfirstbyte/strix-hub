@@ -524,13 +524,13 @@ where
 
 /// The byte string into the UTF-8 string, retaining the tail that is not enough byte for subsequent reading.
 #[derive(Debug, Default)]
-pub struct Utf8Carry {
+pub(crate) struct Utf8Carry {
     pending: Vec<u8>,
 }
 
 impl Utf8Carry {
     /// The `bytes` path into the remainder; the byte is wrong to U+FFFD, the tail is not enough to keep.
-    pub fn push(&mut self, bytes: &[u8]) -> String {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
         let mut out = String::new();
         let mut start = 0;
@@ -785,7 +785,7 @@ fn status_loop(
 
 /// `now` status indicates that there is only one new login compared to `reference`: logged in
 /// `reference` is not yet available, or `loginExpiresAt`'s deadline has changed.
-pub fn is_new_login(
+pub(crate) fn is_new_login(
     reference: &crate::agents::AuthStatus,
     now: &crate::agents::AuthStatus,
 ) -> bool {
@@ -812,195 +812,8 @@ fn last_nonempty_line(s: &str) -> Option<String> {
         .map(|l| l.chars().take(240).collect())
 }
 
-/// The result is `AnsiStripper::push`.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Stripped {
-    /// The text has the control code.
-    pub text: String,
-    /// The URI (empty) of the OSC 8 links is complete during this push.
-    pub links: Vec<String>,
-    /// The terminal receives a pointer location query (CSI 6n).
-    pub cursor_position_requested: bool,
-}
-
-/// The ANSI (CSI, OSC, ESC...) and standardize down the line, keeping the state between times
-/// `push` so that the escape chain is cut to pieces and still handled properly.
-#[derive(Debug, Default)]
-pub struct AnsiStripper {
-    /// The escape chain curves at the end of the previous push (starting with ESC).
-    pending: String,
-    /// Just met `\r`: drop `\n` immediately after to `\r\n` only one down the line.
-    skip_lf: bool,
-}
-
-/// Forcibly abandoning a chain of escapes never ends.
-const MAX_PENDING_ESCAPE: usize = 16 * 1024;
-
-impl AnsiStripper {
-    pub fn push(&mut self, s: &str) -> Stripped {
-        let mut input = std::mem::take(&mut self.pending);
-        input.push_str(s);
-        let raw = input.as_str();
-        let bytes = raw.as_bytes();
-        let mut out = Stripped::default();
-        let mut i = 0;
-
-        while i < bytes.len() {
-            if bytes[i] == 0x1b {
-                match parse_escape(raw, i) {
-                    Escape::Incomplete => {
-                        if bytes.len() - i > MAX_PENDING_ESCAPE {
-                            i = bytes.len();
-                        } else {
-                            self.pending = raw[i..].to_string();
-                            return out;
-                        }
-                    }
-                    Escape::Done { end, link } => {
-                        let seq = &raw[i..end];
-                        out.cursor_position_requested |= seq == "\x1b[6n";
-                        // ConPTY uses CSI n C to move the cursor right. Preserve that spacing
-                        // so the output does not join adjacent words.
-                        if let Some(n) = cursor_forward_cols(seq) {
-                            out.text.extend(std::iter::repeat_n(' ', n));
-                            self.skip_lf = false;
-                        }
-                        if let Some(l) = link {
-                            out.links.push(l);
-                        }
-                        i = end;
-                    }
-                }
-                continue;
-            }
-
-            let Some(ch) = raw[i..].chars().next() else {
-                break;
-            };
-            i += ch.len_utf8();
-            match ch {
-                '\r' => {
-                    out.text.push('\n');
-                    self.skip_lf = true;
-                    continue;
-                }
-                '\n' => {
-                    if !self.skip_lf {
-                        out.text.push('\n');
-                    }
-                }
-                '\t' => out.text.push(ch),
-                c if c.is_control() => {}
-                c => out.text.push(c),
-            }
-            self.skip_lf = false;
-        }
-        out
-    }
-}
-
-/// The number of columns of the right pointer shift command (`ESC [ n C`, default 1), limited to the string
-/// Strange escape doesn't give you too many clues. `None` If it wasn't for this order.
-fn cursor_forward_cols(seq: &str) -> Option<usize> {
-    let params = seq.strip_prefix("\x1b[")?.strip_suffix('C')?;
-    if params.is_empty() {
-        return Some(1);
-    }
-    if !params.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some(params.parse::<usize>().unwrap_or(1).clamp(1, 256))
-}
-
-enum Escape {
-    /// Not enough data: wait for the next push.
-    Incomplete,
-    /// Complete escape ends at `end`; `link` is URI OSC 8 if any.
-    Done { end: usize, link: Option<String> },
-}
-
-/// Analysis of an escape chain that begins at `start` (`raw[start] == ESC`).
-fn parse_escape(raw: &str, start: usize) -> Escape {
-    let bytes = raw.as_bytes();
-    let Some(&kind) = bytes.get(start + 1) else {
-        return Escape::Incomplete;
-    };
-    let body = start + 2;
-    match kind {
-        // CSI: ESC [ ... <final byte 0x40..=0x7E>
-        b'[' => match bytes[body..].iter().position(|b| (0x40..=0x7E).contains(b)) {
-            Some(p) => Escape::Done {
-                end: body + p + 1,
-                link: None,
-            },
-            None => Escape::Incomplete,
-        },
-        // OSC: ESC] ... (BEL or ST is ESC \)
-        b']' => {
-            let mut j = body;
-            while j < bytes.len() {
-                if bytes[j] == 0x07 {
-                    return osc_done(&raw[body..j], j + 1);
-                }
-                if bytes[j] == 0x1b && j + 1 < bytes.len() && bytes[j + 1] == b'\\' {
-                    return osc_done(&raw[body..j], j + 2);
-                }
-                j += 1;
-            }
-            Escape::Incomplete
-        }
-        // DCS / SOS / PM / APC: ending with ST (ESC \)
-        b'P' | b'X' | b'^' | b'_' => {
-            let mut j = body;
-            while j < bytes.len() {
-                if bytes[j] == 0x1b && j + 1 < bytes.len() && bytes[j + 1] == b'\\' {
-                    return Escape::Done {
-                        end: j + 2,
-                        link: None,
-                    };
-                }
-                j += 1;
-            }
-            Escape::Incomplete
-        }
-        // Select the character tables and similar: ESC (B... (3 bytes).
-        b'(' | b')' | b'*' | b'+' | b'#' => {
-            if body < bytes.len() {
-                // The third byte is usually ASCII; otherwise just drop the first ESC + byte.
-                let end = if bytes[body] < 0x80 { body + 1 } else { body };
-                Escape::Done { end, link: None }
-            } else {
-                Escape::Incomplete
-            }
-        }
-        // Auto is not ASCII: just remove the ESC so as not to cut between the UTF-8 characters.
-        b if b >= 0x80 => Escape::Done {
-            end: start + 1,
-            link: None,
-        },
-        // Another two-byte ESC chain.
-        _ => Escape::Done {
-            end: body,
-            link: None,
-        },
-    }
-}
-
-/// OSC `content` content; if it is OSC 8 (`8;params;URI`) take the URI without empty.
-fn osc_done(content: &str, end: usize) -> Escape {
-    let link = content
-        .strip_prefix("8;")
-        .and_then(|rest| rest.split_once(';'))
-        .map(|(_, uri)| uri.trim())
-        .filter(|uri| !uri.is_empty())
-        .map(str::to_string);
-    Escape::Done { end, link }
-}
-
-/// Remove the ANSI control code (CSI, OSC, ESC) and standardize it downstream.
-pub fn strip_ansi(raw: &str) -> String {
-    AnsiStripper::default().push(raw).text
-}
+mod terminal;
+pub(crate) use terminal::*;
 
 /// The URLs in the text are "finished" (with a white space following).
 /// No white space left behind because you could get half.
@@ -1029,7 +842,8 @@ fn extract_terminated_urls(text: &str) -> Vec<String> {
 
 /// Extract the last OAuth URL, completed, in the text (URL is located near the end of the text
 /// without any blank spaces after which it cannot be returned).
-pub fn extract_oauth_url(text: &str) -> Option<String> {
+#[cfg(test)]
+pub(crate) fn extract_oauth_url(text: &str) -> Option<String> {
     extract_terminated_urls(text)
         .into_iter()
         .rfind(|u| is_oauth_url(u))
@@ -1096,13 +910,13 @@ fn is_oauth_url(url: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoginOutcome {
+pub(crate) enum LoginOutcome {
     Success,
     Error(String),
 }
 
 /// Detect clear signals of successful or failed logins from the CLI output.
-pub fn detect_login_outcome(text: &str) -> Option<LoginOutcome> {
+pub(crate) fn detect_login_outcome(text: &str) -> Option<LoginOutcome> {
     detect_login_outcome_scoped(text, text, true)
 }
 
@@ -1146,335 +960,4 @@ fn detect_login_outcome_scoped(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strips_ansi_csi_and_osc() {
-        let raw = "\x1b[32mHello\x1b[0m \x1b]8;;https://claude.ai/oauth/authorize?code=1\x07Click\x1b]8;;\x1b\\\r\nWorld\x1b[?25l";
-        assert_eq!(strip_ansi(raw), "Hello Click\nWorld");
-    }
-
-    #[test]
-    fn ansi_stripper_handles_split_csi() {
-        let mut s = AnsiStripper::default();
-        let a = s.push("Hi \x1b[3");
-        let b = s.push("2mgreen\x1b");
-        let c = s.push("[0m!");
-        assert_eq!(format!("{}{}{}", a.text, b.text, c.text), "Hi green!");
-    }
-
-    #[test]
-    fn detects_split_cursor_position_query() {
-        let mut ansi = AnsiStripper::default();
-        assert!(!ansi.push("\x1b[6").cursor_position_requested);
-        let output = ansi.push("nReady\x1b[0m");
-        assert!(output.cursor_position_requested);
-        assert_eq!(output.text, "Ready");
-        assert!(!ansi.push("6n").cursor_position_requested);
-    }
-
-    #[test]
-    fn ansi_stripper_handles_split_osc_and_captures_link() {
-        let mut s = AnsiStripper::default();
-        let a = s.push("A\x1b]8;;https://claude.ai/oauth/auth");
-        assert_eq!(a.text, "A");
-        assert!(a.links.is_empty());
-        let b = s.push("orize?x=1\x1b");
-        assert!(b.links.is_empty());
-        let c = s.push("\\link text\x1b]8;;\x1b\\B");
-        assert_eq!(c.text, "link textB");
-        assert_eq!(c.links, vec!["https://claude.ai/oauth/authorize?x=1"]);
-    }
-
-    #[test]
-    fn ansi_stripper_captures_osc8_with_params_and_bel() {
-        let mut s = AnsiStripper::default();
-        let r = s.push("\x1b]8;id=1;https://example.com/a\x07x\x1b]8;;\x07");
-        assert_eq!(r.text, "x");
-        assert_eq!(r.links, vec!["https://example.com/a"]);
-    }
-
-    #[test]
-    fn ansi_stripper_crlf_across_pushes() {
-        let mut s = AnsiStripper::default();
-        let a = s.push("a\r");
-        let b = s.push("\nb");
-        assert_eq!(format!("{}{}", a.text, b.text), "a\nb");
-    }
-
-    #[test]
-    fn ansi_stripper_survives_escape_before_multibyte() {
-        assert_eq!(strip_ansi("\x1bé!"), "é!");
-    }
-
-    #[test]
-    fn utf8_carry_joins_split_char() {
-        let bytes = "đăng nhập ✓".as_bytes();
-        let mut c = Utf8Carry::default();
-        let mut out = String::new();
-        for b in bytes {
-            out.push_str(&c.push(std::slice::from_ref(b)));
-        }
-        assert_eq!(out, "đăng nhập ✓");
-
-        let mut c = Utf8Carry::default();
-        let mut out = c.push(&bytes[..1]);
-        out.push_str(&c.push(&bytes[1..]));
-        assert_eq!(out, "đăng nhập ✓");
-    }
-
-    #[test]
-    fn utf8_carry_replaces_invalid_bytes() {
-        let mut c = Utf8Carry::default();
-        assert_eq!(c.push(b"a\xFFb"), "a\u{FFFD}b");
-        // The curse of holding back, not U+FFFD.
-        assert_eq!(c.push(&[0xE2, 0x9C]), "");
-        assert_eq!(c.push(&[0x93]), "✓");
-    }
-
-    #[test]
-    fn extracts_claude_and_google_oauth_urls() {
-        let out = "Open this URL in your browser:\n  https://claude.ai/oauth/authorize?client_id=abc&state=xyz.\n";
-        assert_eq!(
-            extract_oauth_url(out).as_deref(),
-            Some("https://claude.ai/oauth/authorize?client_id=abc&state=xyz")
-        );
-
-        let agy_out =
-            "Visit https://accounts.google.com/o/oauth2/v2/auth?client_id=123 to sign in.";
-        assert_eq!(
-            extract_oauth_url(agy_out).as_deref(),
-            Some("https://accounts.google.com/o/oauth2/v2/auth?client_id=123")
-        );
-
-        let install = "Run irm https://antigravity.google/install.ps1 | iex";
-        assert_eq!(extract_oauth_url(install), None);
-    }
-
-    #[test]
-    fn unterminated_url_is_not_extracted() {
-        let half = "Open: https://claude.ai/oauth/authorize?client_id=abc&sta";
-        assert_eq!(extract_oauth_url(half), None);
-        let full = format!("{half}te=1\n");
-        assert_eq!(
-            extract_oauth_url(&full).as_deref(),
-            Some("https://claude.ai/oauth/authorize?client_id=abc&state=1")
-        );
-    }
-
-    #[test]
-    fn oauth_url_filter_is_narrow() {
-        assert!(!is_oauth_url("https://claude.ai/settings"));
-        assert!(!is_oauth_url("https://example.com/authentication"));
-        assert!(!is_oauth_url("https://example.com/login"));
-        assert!(!is_oauth_url(
-            "http://claude.ai/oauth/authorize?client_id=a"
-        ));
-        assert!(!is_oauth_url("https://claude.ai.evil.com/oauth/authorize"));
-        assert!(!is_oauth_url("https://claude.ai/install.sh"));
-        assert!(is_oauth_url(
-            "https://accounts.google.com/o/oauth2/v2/auth?client_id=123"
-        ));
-        assert!(is_oauth_url(
-            "https://example.com/x?client_id=1&response_type=code"
-        ));
-        assert!(!is_oauth_url("https://example.com/x?client_id=1"));
-
-        let long = format!(
-            "https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference&code_challenge={}&code_challenge_method=S256&state={}",
-            "a".repeat(43),
-            "b".repeat(43)
-        );
-        assert!(long.len() > 300);
-        assert!(is_oauth_url(&long));
-    }
-
-    #[test]
-    fn detect_code_prompt_distinguishes_optional() {
-        let detect = |s: &str| detect_code_prompt(&squash(s));
-        assert_eq!(detect("Paste code here if prompted >"), Some(true));
-        assert_eq!(
-            detect(
-                "Then paste the authorization code, or the full URL of the page, and press Enter:"
-            ),
-            Some(false)
-        );
-        assert_eq!(detect("paste code here:"), Some(false));
-        assert_eq!(detect("waiting for browser..."), None);
-        // The ConPTY sticky output is still recognizable.
-        assert_eq!(detect("Pastecodehereifprompted>"), Some(true));
-    }
-
-    #[test]
-    fn cursor_forward_becomes_spaces() {
-        assert_eq!(
-            strip_ansi("Do\x1b[1Cyou\x1b[Ctrust\x1b[3Cit"),
-            "Do you trust   it"
-        );
-        // Searching for odd numbers (not numbers) does not produce traces.
-        assert_eq!(strip_ansi("a\x1b[?1Cb"), "ab");
-        // Limit the number of markings.
-        assert_eq!(strip_ansi("\x1b[99999C").len(), 256);
-    }
-
-    #[test]
-    fn input_prompt_markers_match_glued_conpty_output() {
-        // This is the Claude TUI trusted voice box.
-        let glued = squash(
-            "Accessingworkspace:C:\\Users\\userQuicksafetycheck:Isthisaprojectyoucreated\
-             oroneyoutrust?❯No,exitYes,Itrustthisfolderentertoconfirm·esctocancel",
-        );
-        assert!(
-            INPUT_PROMPT_MARKERS
-                .iter()
-                .any(|m| contains_loose(&glued, m))
-        );
-        assert!(contains_loose(
-            &squash("PressEnterto continue"),
-            "press enter to continue"
-        ));
-        assert!(
-            !INPUT_PROMPT_MARKERS
-                .iter()
-                .any(|m| contains_loose(&squash("Opening browser to sign in…"), m))
-        );
-    }
-
-    #[test]
-    fn detects_login_success_and_error() {
-        assert_eq!(
-            detect_login_outcome("✓ Login successful! Logged in as user@example.com"),
-            Some(LoginOutcome::Success)
-        );
-        assert_eq!(
-            detect_login_outcome("Successfully authenticated with Google."),
-            Some(LoginOutcome::Success)
-        );
-        assert!(matches!(
-            detect_login_outcome("Error: Authentication failed: invalid code"),
-            Some(LoginOutcome::Error(_))
-        ));
-        assert_eq!(detect_login_outcome("Waiting for browser..."), None);
-    }
-
-    #[derive(Debug)]
-    struct MockKiller {
-        killed: Arc<AtomicBool>,
-    }
-
-    impl ChildKiller for MockKiller {
-        fn kill(&mut self) -> std::io::Result<()> {
-            self.killed.store(true, Ordering::SeqCst);
-            Ok(())
-        }
-
-        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
-            Box::new(Self {
-                killed: Arc::clone(&self.killed),
-            })
-        }
-    }
-
-    struct MockWriter {
-        dropped: Arc<AtomicBool>,
-    }
-
-    impl Write for MockWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Drop for MockWriter {
-        fn drop(&mut self) {
-            self.dropped.store(true, Ordering::SeqCst);
-        }
-    }
-
-    #[test]
-    fn poisoned_login_mutexes_still_kill_child_and_release_pty() {
-        let killed = Arc::new(AtomicBool::new(false));
-        let writer_dropped = Arc::new(AtomicBool::new(false));
-        let pair = native_pty_system()
-            .openpty(PtySize::default())
-            .expect("open test pty");
-
-        let shared = Arc::new(Shared {
-            provider: Provider::Claude,
-            spec: &CLAUDE_SPEC,
-            session: 42,
-            on_event: Arc::new(|_| {}),
-            done: AtomicBool::new(false),
-            cancelled: AtomicBool::new(false),
-            user_interacted: AtomicBool::new(false),
-            url_seen: AtomicBool::new(false),
-            needs_code_sent: AtomicBool::new(false),
-            needs_input_sent: AtomicBool::new(false),
-            tail: Mutex::new("initial".into()),
-            since_input: Mutex::new("prompt".into()),
-            outcome_tail: Mutex::new("banner".into()),
-            killer: Mutex::new(Some(Box::new(MockKiller {
-                killed: Arc::clone(&killed),
-            }))),
-            master: Mutex::new(Some(pair.master)),
-            writer: Mutex::new(Some(Box::new(MockWriter {
-                dropped: Arc::clone(&writer_dropped),
-            }))),
-        });
-
-        let poison_all = Arc::clone(&shared);
-        let handle = std::thread::spawn(move || {
-            let _k = poison_all.killer.lock().unwrap();
-            let _w = poison_all.writer.lock().unwrap();
-            let _m = poison_all.master.lock().unwrap();
-            let _t = poison_all.tail.lock().unwrap();
-            let _s = poison_all.since_input.lock().unwrap();
-            let _o = poison_all.outcome_tail.lock().unwrap();
-            panic!("poison all login session mutexes");
-        });
-        assert!(handle.join().is_err());
-        assert!(shared.killer.is_poisoned());
-        assert!(shared.writer.is_poisoned());
-        assert!(shared.master.is_poisoned());
-        assert!(shared.tail.is_poisoned());
-        assert!(shared.since_input.is_poisoned());
-        assert!(shared.outcome_tail.is_poisoned());
-
-        shared.kill_child();
-        assert!(killed.load(Ordering::SeqCst));
-        assert!(!shared.killer.is_poisoned());
-        assert!(lock_or_recover(&shared.killer, "login_killer").is_none());
-
-        shared.drop_master();
-        assert!(writer_dropped.load(Ordering::SeqCst));
-        assert!(!shared.writer.is_poisoned());
-        assert!(!shared.master.is_poisoned());
-        assert!(lock_or_recover(&shared.writer, "login_writer").is_none());
-        assert!(lock_or_recover(&shared.master, "login_master").is_none());
-
-        assert_eq!(shared.tail_snapshot(), "initial");
-        assert_eq!(
-            append_capped(&shared.tail, "login_tail", " + next"),
-            "initial + next"
-        );
-        assert!(!shared.tail.is_poisoned());
-
-        let session = LoginSession {
-            id: 42,
-            shared: Arc::clone(&shared),
-        };
-        let err = session
-            .send_input("code\n")
-            .expect_err("writer was already released");
-        assert!(err.to_string().contains("closed"));
-        assert!(!shared.since_input.is_poisoned());
-        assert!(!shared.outcome_tail.is_poisoned());
-        assert!(lock_or_recover(&shared.since_input, "login_since_input").is_empty());
-        assert!(lock_or_recover(&shared.outcome_tail, "login_outcome_tail").is_empty());
-    }
-}
+mod tests;
