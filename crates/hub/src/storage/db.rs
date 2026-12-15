@@ -11,40 +11,166 @@ pub const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 /// Current schema version, stored in `PRAGMA user_version`.
 pub const SCHEMA_VERSION: i64 = 24;
 
-/// v5 to v6: attachments, Git branches, and pull requests.
-const MIGRATE_6: &str = include_str!("../../../../db/migrations/006_git_files.sql");
-/// v6 to v7: agents launched by Strix.
-const MIGRATE_7: &str = include_str!("../../../../db/migrations/007_launched_agents.sql");
-/// v7 to v8: agent permission approvals.
-const MIGRATE_8: &str = include_str!("../../../../db/migrations/008_permissions.sql");
-/// v8 to v9: revoke bare tool permission rules, including PowerShell.
-const MIGRATE_9: &str = include_str!("../../../../db/migrations/009_revoke_bare_tool_rules.sql");
-/// v9 to v10: revoke Always Allow rules for dangerous prefixes. Rust handles deletion.
-const MIGRATE_10: &str =
-    include_str!("../../../../db/migrations/010_revoke_risky_prefix_rules.sql");
-/// v10 to v11: role-scoped Always Allow rules.
-const MIGRATE_11: &str = include_str!("../../../../db/migrations/011_role_scoped_rules.sql");
-/// v11 to v12: store wake errors separately from connection status.
-const MIGRATE_12: &str = include_str!("../../../../db/migrations/012_wake_error.sql");
-/// v12 to v13: idle terminal-window sessions sleep after listening without work.
-const MIGRATE_13: &str = include_str!("../../../../db/migrations/013_idle_window.sql");
-/// v13 to v14: remove the secretary member type and role.
-const MIGRATE_14: &str = include_str!("../../../../db/migrations/014_remove_secretary.sql");
-/// v14 to v15: add the Master role.
-const MIGRATE_15: &str = include_str!("../../../../db/migrations/015_master_role.sql");
-/// v15 to v16: add label-based task assignment (#63).
-const MIGRATE_16: &str = include_str!("../../../../db/migrations/016_labels_tasks.sql");
-/// v16 to v17: remove terminal-window agents joined by invite link and keep Strix-launched agents.
-const MIGRATE_17: &str = include_str!("../../../../db/migrations/017_drop_window_members.sql");
-/// v17 to v18: record the result message of each task (#66).
-const MIGRATE_18: &str = include_str!("../../../../db/migrations/018_task_result.sql");
-/// v18 to v19: persist the measured context window across Hub restarts.
-const MIGRATE_19: &str = include_str!("../../../../db/migrations/019_session_context_window.sql");
-const MIGRATE_20: &str = include_str!("../../../../db/migrations/020_room_permission_mode.sql");
-const MIGRATE_21: &str = include_str!("../../../../db/migrations/021_plan_follow_up.sql");
-const MIGRATE_22: &str = include_str!("../../../../db/migrations/022_permission_delivery.sql");
-const MIGRATE_23: &str = include_str!("../../../../db/migrations/023_permission_task.sql");
-const MIGRATE_24: &str = include_str!("../../../../db/migrations/024_remove_plan_mode.sql");
+/// Earliest schema version that can be upgraded in place.
+const MIN_MIGRATABLE_VERSION: i64 = 5;
+
+struct MigrationHook {
+    run: fn(&Connection) -> Result<()>,
+    error_context: &'static str,
+}
+
+struct Migration {
+    version: i64,
+    sql: &'static str,
+    /// Skip the SQL step when an older test fixture derived from `schema.sql`
+    /// already includes the column introduced by this migration.
+    skip_if_column: Option<(&'static str, &'static str)>,
+    /// Optional Rust hook that runs after the SQL transaction commits.
+    after: Option<MigrationHook>,
+}
+
+/// Ordered schema migrations from `MIN_MIGRATABLE_VERSION` through `SCHEMA_VERSION`.
+const MIGRATIONS: &[Migration] = &[
+    // v5 to v6: attachments, Git branches, and pull requests.
+    Migration {
+        version: 6,
+        sql: include_str!("../../../../db/migrations/006_git_files.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+    // v6 to v7: agents launched by Strix.
+    Migration {
+        version: 7,
+        sql: include_str!("../../../../db/migrations/007_launched_agents.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+    // v7 to v8: agent permission approvals.
+    Migration {
+        version: 8,
+        sql: include_str!("../../../../db/migrations/008_permissions.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+    // v8 to v9: revoke bare tool permission rules, including PowerShell.
+    Migration {
+        version: 9,
+        sql: include_str!("../../../../db/migrations/009_revoke_bare_tool_rules.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+    // v9 to v10: revoke Always Allow rules for dangerous prefixes. Rust handles deletion.
+    Migration {
+        version: 10,
+        sql: include_str!("../../../../db/migrations/010_revoke_risky_prefix_rules.sql"),
+        skip_if_column: None,
+        after: Some(MigrationHook {
+            run: crate::permissions::revoke_risky_prefix_rules,
+            error_context: "Could not revoke unsafe prefix permission rules",
+        }),
+    },
+    // v10 to v11: role-scoped Always Allow rules.
+    Migration {
+        version: 11,
+        sql: include_str!("../../../../db/migrations/011_role_scoped_rules.sql"),
+        skip_if_column: Some(("permission_rules", "role_id")),
+        after: None,
+    },
+    // v11 to v12: store wake errors separately from connection status.
+    Migration {
+        version: 12,
+        sql: include_str!("../../../../db/migrations/012_wake_error.sql"),
+        skip_if_column: Some(("members", "wake_error")),
+        after: None,
+    },
+    // v12 to v13: idle terminal-window sessions sleep after listening without work.
+    Migration {
+        version: 13,
+        sql: include_str!("../../../../db/migrations/013_idle_window.sql"),
+        skip_if_column: Some(("members", "slept_at")),
+        after: None,
+    },
+    // v13 to v14: remove the secretary member type and role.
+    Migration {
+        version: 14,
+        sql: include_str!("../../../../db/migrations/014_remove_secretary.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+    // v14 to v15: add the Master role.
+    Migration {
+        version: 15,
+        sql: include_str!("../../../../db/migrations/015_master_role.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+    // v15 to v16: add label-based task assignment (#63).
+    Migration {
+        version: 16,
+        sql: include_str!("../../../../db/migrations/016_labels_tasks.sql"),
+        skip_if_column: Some(("rooms", "flow")),
+        after: None,
+    },
+    // v16 to v17: remove terminal-window agents joined by invite link and keep Strix-launched agents.
+    Migration {
+        version: 17,
+        sql: include_str!("../../../../db/migrations/017_drop_window_members.sql"),
+        skip_if_column: None,
+        after: Some(MigrationHook {
+            run: crate::hub::remove_window_members,
+            error_context: "Could not remove legacy window members from their rooms",
+        }),
+    },
+    // v17 to v18: record the result message of each task (#66).
+    Migration {
+        version: 18,
+        sql: include_str!("../../../../db/migrations/018_task_result.sql"),
+        skip_if_column: Some(("tasks", "result_msg_id")),
+        after: None,
+    },
+    // v18 to v19: persist the measured context window across Hub restarts.
+    Migration {
+        version: 19,
+        sql: include_str!("../../../../db/migrations/019_session_context_window.sql"),
+        skip_if_column: Some(("members", "session_context_window")),
+        after: None,
+    },
+    // v19 to v20: store per-room permission mode.
+    Migration {
+        version: 20,
+        sql: include_str!("../../../../db/migrations/020_room_permission_mode.sql"),
+        skip_if_column: Some(("rooms", "permission_mode")),
+        after: None,
+    },
+    // v20 to v21: track pending Plan mode follow-up.
+    Migration {
+        version: 21,
+        sql: include_str!("../../../../db/migrations/021_plan_follow_up.sql"),
+        skip_if_column: Some(("rooms", "plan_follow_up_required")),
+        after: None,
+    },
+    // v21 to v22: record permission request delivery state.
+    Migration {
+        version: 22,
+        sql: include_str!("../../../../db/migrations/022_permission_delivery.sql"),
+        skip_if_column: Some(("permission_requests", "delivery")),
+        after: None,
+    },
+    // v22 to v23: associate permission requests with tasks.
+    Migration {
+        version: 23,
+        sql: include_str!("../../../../db/migrations/023_permission_task.sql"),
+        skip_if_column: Some(("permission_requests", "task_id")),
+        after: None,
+    },
+    // v23 to v24: remove Plan permission mode from existing rooms and inbox entries.
+    Migration {
+        version: 24,
+        sql: include_str!("../../../../db/migrations/024_remove_plan_mode.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+];
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
@@ -64,6 +190,40 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     )?)
 }
 
+fn apply_migration(conn: &Connection, migration: &Migration) -> Result<()> {
+    let already_applied = match migration.skip_if_column {
+        Some((table, column)) => has_column(conn, table, column)?,
+        None => false,
+    };
+    if !already_applied {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(migration.sql)
+            .with_context(|| format!("Could not upgrade the schema to v{}", migration.version))?;
+        if migration.after.is_none() {
+            tx.pragma_update(None, "user_version", migration.version)?;
+        }
+        tx.commit()
+            .with_context(|| format!("Could not upgrade the schema to v{}", migration.version))?;
+    }
+    if let Some(hook) = &migration.after {
+        (hook.run)(conn).context(hook.error_context)?;
+    }
+    if already_applied || migration.after.is_some() {
+        conn.pragma_update(None, "user_version", migration.version)?;
+    }
+    Ok(())
+}
+
+fn run_migrations(conn: &Connection, from_version: i64, to_version: i64) -> Result<()> {
+    for migration in MIGRATIONS {
+        if migration.version <= from_version || migration.version > to_version {
+            continue;
+        }
+        apply_migration(conn, migration)?;
+    }
+    Ok(())
+}
+
 fn prepare(conn: Connection) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
@@ -76,89 +236,8 @@ fn prepare(conn: Connection) -> Result<Connection> {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         seed_roles(&conn)?;
         seed_labels(&conn)?;
-    } else if (5..SCHEMA_VERSION).contains(&version) {
-        if version <= 5 {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_6};COMMIT;"))
-                .context("Could not upgrade the schema to v6")?;
-        }
-        if version <= 6 {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_7};COMMIT;"))
-                .context("Could not upgrade the schema to v7")?;
-        }
-        if version <= 7 {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_8};COMMIT;"))
-                .context("Could not upgrade the schema to v8")?;
-        }
-        if version <= 8 {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_9};COMMIT;"))
-                .context("Could not upgrade the schema to v9")?;
-        }
-        if version <= 9 {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_10};COMMIT;"))
-                .context("Could not upgrade the schema to v10")?;
-            crate::permissions::revoke_risky_prefix_rules(&conn)
-                .context("Could not revoke unsafe prefix permission rules")?;
-        }
-        // An old schema fixture built from the current schema.sql can already have this column.
-        if !has_column(&conn, "permission_rules", "role_id")? {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_11};COMMIT;"))
-                .context("Could not upgrade the schema to v11")?;
-        }
-        if !has_column(&conn, "members", "wake_error")? {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_12};COMMIT;"))
-                .context("Could not upgrade the schema to v12")?;
-        }
-        if !has_column(&conn, "members", "slept_at")? {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_13};COMMIT;"))
-                .context("Could not upgrade the schema to v13")?;
-        }
-        if version <= 13 {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_14};COMMIT;"))
-                .context("Could not upgrade the schema to v14")?;
-        }
-        if version <= 14 {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_15};COMMIT;"))
-                .context("Could not upgrade the schema to v15")?;
-        }
-        if !has_column(&conn, "rooms", "flow")? {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_16};COMMIT;"))
-                .context("Could not upgrade the schema to v16")?;
-        }
-        if version <= 16 {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_17};COMMIT;"))
-                .context("Could not upgrade the schema to v17")?;
-            crate::hub::remove_window_members(&conn)
-                .context("Could not remove legacy window members from their rooms")?;
-        }
-        if !has_column(&conn, "tasks", "result_msg_id")? {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_18};COMMIT;"))
-                .context("Could not upgrade the schema to v18")?;
-        }
-        if !has_column(&conn, "members", "session_context_window")? {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_19};COMMIT;"))
-                .context("Could not upgrade the schema to v19")?;
-        }
-        if !has_column(&conn, "rooms", "permission_mode")? {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_20};COMMIT;"))
-                .context("Could not upgrade the schema to v20")?;
-        }
-        if !has_column(&conn, "rooms", "plan_follow_up_required")? {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_21};COMMIT;"))
-                .context("Could not upgrade the schema to v21")?;
-        }
-        if !has_column(&conn, "permission_requests", "delivery")? {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_22};COMMIT;"))
-                .context("Could not upgrade the schema to v22")?;
-        }
-        if !has_column(&conn, "permission_requests", "task_id")? {
-            conn.execute_batch(MIGRATE_23)
-                .context("Could not upgrade the schema to v23")?;
-        }
-        if version <= 23 {
-            conn.execute_batch(&format!("BEGIN;{MIGRATE_24};COMMIT;"))
-                .context("Could not upgrade the schema to v24")?;
-        }
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    } else if (MIN_MIGRATABLE_VERSION..SCHEMA_VERSION).contains(&version) {
+        run_migrations(&conn, version, SCHEMA_VERSION)?;
         seed_roles(&conn)?;
         seed_labels(&conn)?;
     } else if version != SCHEMA_VERSION {
@@ -1427,5 +1506,188 @@ mod tests {
             e2.iter().any(|e| e.contains("The designated writer")),
             "{e2:?}"
         );
+    }
+
+    fn v5_baseline_schema() -> String {
+        let stripped_columns: String = SCHEMA
+            .replace("\r\n", "\n")
+            .split_inclusive('\n')
+            .filter(|line| {
+                ![
+                    "  permission_mode ",
+                    "  plan_follow_up_required ",
+                    "  flow ",
+                    "  master_member_id ",
+                    "  session_context_window ",
+                    "  git_branch ",
+                    "  effort ",
+                    "  wake_error ",
+                    "  wake_error_at ",
+                    "  idle_since ",
+                    "  slept_at ",
+                    "  task_id ",
+                ]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+            })
+            .collect();
+        let labels_start = stripped_columns.find("CREATE TABLE labels (").unwrap();
+        let notes_start = stripped_columns.find("CREATE TABLE room_notes (").unwrap();
+        let without_labels = format!(
+            "{}{}",
+            &stripped_columns[..labels_start],
+            &stripped_columns[notes_start..]
+        );
+        let attachments_start = without_labels.find("CREATE TABLE attachments (").unwrap();
+        let settings_start = without_labels.find("CREATE TABLE settings (").unwrap();
+        format!(
+            "{}{}",
+            &without_labels[..attachments_start],
+            &without_labels[settings_start..]
+        )
+    }
+
+    fn assert_schema_is_current(conn: &Connection) {
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let fk_errors: i64 = conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(fk_errors, 0);
+        for table in [
+            "attachments",
+            "room_git",
+            "room_prs",
+            "permission_requests",
+            "permission_rules",
+            "labels",
+            "member_labels",
+            "plans",
+            "tasks",
+            "task_deps",
+        ] {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or_else(|e| panic!("expected table {table} to exist: {e}"));
+        }
+        for (table, column) in [
+            ("members", "git_branch"),
+            ("members", "effort"),
+            ("members", "wake_error"),
+            ("members", "wake_error_at"),
+            ("members", "idle_since"),
+            ("members", "slept_at"),
+            ("members", "session_context_window"),
+            ("rooms", "flow"),
+            ("rooms", "master_member_id"),
+            ("rooms", "permission_mode"),
+            ("rooms", "plan_follow_up_required"),
+            ("messages", "task_id"),
+            ("tasks", "result_msg_id"),
+            ("permission_rules", "role_id"),
+            ("permission_requests", "delivery"),
+            ("permission_requests", "task_id"),
+        ] {
+            assert!(
+                has_column(conn, table, column).unwrap(),
+                "expected column {table}.{column}"
+            );
+        }
+        let roles: i64 = conn
+            .query_row("SELECT count(*) FROM roles", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(roles, ROLES.len() as i64);
+        let labels: i64 = conn
+            .query_row("SELECT count(*) FROM labels WHERE builtin = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(labels, LABELS.len() as i64);
+    }
+
+    #[test]
+    fn migration_table_is_contiguous_and_uses_no_manual_transactions() {
+        let versions: Vec<i64> = MIGRATIONS.iter().map(|m| m.version).collect();
+        let expected: Vec<i64> = ((MIN_MIGRATABLE_VERSION + 1)..=SCHEMA_VERSION).collect();
+        assert_eq!(versions, expected);
+        for migration in MIGRATIONS {
+            let upper = migration.sql.to_ascii_uppercase();
+            assert!(
+                !upper.contains("BEGIN;") && !upper.contains("COMMIT;"),
+                "migration v{} must rely on the unified runner transaction",
+                migration.version
+            );
+        }
+    }
+
+    #[test]
+    fn fresh_database_and_every_prior_schema_version_upgrade_to_current() {
+        let fresh = open_in_memory().unwrap();
+        assert_schema_is_current(&fresh);
+
+        let v5_sql = v5_baseline_schema();
+        for start_version in MIN_MIGRATABLE_VERSION..SCHEMA_VERSION {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(&v5_sql).unwrap();
+            conn.pragma_update(None, "user_version", MIN_MIGRATABLE_VERSION)
+                .unwrap();
+            run_migrations(&conn, MIN_MIGRATABLE_VERSION, start_version).unwrap();
+            let current: i64 = conn
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(current, start_version);
+
+            let upgraded = prepare(conn)
+                .unwrap_or_else(|e| panic!("upgrade from v{start_version} failed: {e:#}"));
+            assert_schema_is_current(&upgraded);
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_schema_versions() {
+        for bad_version in [MIN_MIGRATABLE_VERSION - 1, SCHEMA_VERSION + 1] {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.pragma_update(None, "user_version", bad_version)
+                .unwrap();
+            let error = prepare(conn).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("schema version {bad_version}"))
+                    && error.contains(&format!("requires {SCHEMA_VERSION}")),
+                "unexpected error for v{bad_version}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_migration_rolls_back_its_transaction_and_preserves_user_version() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY);")
+            .unwrap();
+        conn.pragma_update(None, "user_version", 99).unwrap();
+
+        let broken = Migration {
+            version: 100,
+            sql: "INSERT INTO items(id) VALUES (1); INVALID SQL STATEMENT;",
+            skip_if_column: None,
+            after: None,
+        };
+        let err = apply_migration(&conn, &broken).unwrap_err();
+        assert!(err.to_string().contains("v100"), "{err}");
+
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "partial writes must roll back");
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 99, "user_version must remain unchanged on failure");
     }
 }
