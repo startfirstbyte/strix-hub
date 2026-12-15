@@ -146,11 +146,11 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 | [`crates/hub/src/lib.rs`](../../crates/hub/src/lib.rs), [`crates/hub/src/main.rs`](../../crates/hub/src/main.rs) | `lib.rs::serve` opens the database and starts background loops. `main.rs` handles `strix` commands. Follow the relevant route or background loop. |
 | [`crates/hub/src/transport/`](../../crates/hub/src/transport/) | [api/](../../crates/hub/src/transport/api/mod.rs) receives HTTP by resource (see the [HTTP API module map](#http-api-modules)), `mcp.rs` handles tool calls, and `mod.rs` builds the router. `auth.rs` checks the token and `Origin`. For room operations, see [Permissions and Approval](../domain/permissions.md). |
 | [`crates/hub/src/storage/`](../../crates/hub/src/storage/), [`db/`](../../db/) | SQLite setup, cleanup, schema, and migrations. See [Data](#3-data) and the domain that uses the table. |
-| [`crates/hub/src/text.rs`](../../crates/hub/src/text.rs) | Shared parsing for `@` mentions, PR references, and token estimation. Read the caller to see which rule uses the result. |
+| [`crates/hub/src/text.rs`](../../crates/hub/src/text.rs), [`crates/hub/src/sync.rs`](../../crates/hub/src/sync.rs) | `text.rs` handles shared parsing for `@` mentions, PR references, and token estimation. `sync.rs` provides `lock_or_recover` for `std::sync::Mutex` poison recovery. |
 | [`src-tauri/src/`](../../src-tauri/src/) | `main.rs` starts the app. `lib.rs` bridges to the Hub and registers the Canvas protocol. [`error.rs`](../../src-tauri/src/error.rs) defines typed serializable Tauri command errors (`CommandError`). [`canvas_protocol.rs`](../../src-tauri/src/canvas_protocol.rs) decodes paths, injects the size probe, and serves artboards. `local_file.rs` reads files opened from path chips with typed `LocalFileError`. |
 | [`src/`](../../src/) | `App.tsx` and `main.tsx` assemble the UI. `lib/api.ts` calls Tauri and `stores/` manages refresh state. See [Frontend](#11-frontend-src) to find a screen. |
 | [`crates/hub/tests/`](../../crates/hub/tests/) | `e2e.rs` exercises HTTP and MCP. `agents.rs`, `login.rs`, `memguard.rs`, and `proctree.rs` cover runtime behavior. `reply.rs` tests replies and `watch.rs` tests project monitoring. Domain unit tests also live next to the Rust code. |
-| [`Cargo.toml`](../../Cargo.toml), [`package.json`](../../package.json), [`src-tauri/`](../../src-tauri/), [`.github/`](../../.github/), [`scripts/`](../../scripts/) | Workspace, dependencies, desktop configuration, GitHub workflows, and build cleanup. [`index.html`](../../index.html), [`vite.config.ts`](../../vite.config.ts), and [`tsconfig.json`](../../tsconfig.json) support frontend startup and build. |
+| [`Cargo.toml`](../../Cargo.toml), [`clippy.toml`](../../clippy.toml), [`package.json`](../../package.json), [`src-tauri/`](../../src-tauri/), [`.github/`](../../.github/), [`scripts/`](../../scripts/) | Workspace, clippy lint configuration (`unwrap_used` and `expect_used` enabled as warnings for production code and allowed in tests), dependencies, desktop configuration, GitHub workflows, and build cleanup. [`index.html`](../../index.html), [`vite.config.ts`](../../vite.config.ts), and [`tsconfig.json`](../../tsconfig.json) support frontend startup and build. |
 | [`.strix/canvas/`](../../.strix/canvas/), [`docs/`](../index.md) | Project artboards and the knowledge bundle. Agent startup files are at the repository root. |
 
 #### HTTP API Modules
@@ -296,6 +296,12 @@ Snapshot polling uses `stores/hubQueries.ts`. A post-write reload supersedes old
 ## 12. Build, Run, and Test
 
 See [desktop setup](../../README.md#desktop-app) and [test commands](../playbooks/agent-guidance.md#testing).
+
+### Poisoned Mutex and Panic Policy
+
+Production Rust code avoids `unwrap()` and `expect()`. `[workspace.lints.clippy]` in [Cargo.toml](../../Cargo.toml) sets `unwrap_used` and `expect_used` to `warn`, while [clippy.toml](../../clippy.toml) and crate-level attributes in `crates/hub/tests/` allow them in test code. The single remaining production `expect` is the Tauri application builder in [src-tauri/src/lib.rs](../../src-tauri/src/lib.rs), where desktop startup cannot continue without a window instance.
+
+All `std::sync::Mutex` locks follow one poison-recovery policy: [`lock_or_recover`](../../crates/hub/src/sync.rs) in `strix-hub` (and the matching `LoginSessions::lock` helper in [src-tauri/src/login_sessions.rs](../../src-tauri/src/login_sessions.rs)) logs a `tracing::warn!` event with only the static lock name, clears the poison flag so each panic logs once, and recovers the guard via `PoisonError::into_inner()`. A panic inside one agent turn or HTTP request must not cascade and take down the entire Hub process. Locking order and lock ownership are unchanged.
 
 ## 13. Status and Remaining Work
 
