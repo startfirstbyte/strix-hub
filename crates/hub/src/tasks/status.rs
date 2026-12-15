@@ -310,6 +310,22 @@ pub(super) fn apply(
         .execute(params_from_iter(values))?)
 }
 
+pub(super) fn insert(conn: &Connection, plan_id: i64, task: &super::PreparedTask) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            plan_id,
+            task.member_id,
+            task.label_id,
+            task.title,
+            task.brief,
+            TaskStatus::Todo
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
