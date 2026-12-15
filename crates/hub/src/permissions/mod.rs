@@ -57,7 +57,7 @@ fn always_rules(
 
 /// The user's answer to a permission request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Decision {
+enum Decision {
     Once,
     Always,
     AlwaysRole,
@@ -65,7 +65,7 @@ pub(crate) enum Decision {
 }
 
 impl Decision {
-    pub(crate) fn parse(s: &str) -> Result<Self> {
+    fn parse(s: &str) -> Result<Self> {
         match s {
             "once" => Ok(Self::Once),
             "always" => Ok(Self::Always),
@@ -97,16 +97,26 @@ impl RequestStatus {
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
-        [
-            Self::Pending,
-            Self::ApprovedOnce,
-            Self::ApprovedAlways,
-            Self::Denied,
-            Self::Expired,
-        ]
-        .into_iter()
-        .find(|v| v.as_str() == s)
+    const ALL: [Self; 5] = [
+        Self::Pending,
+        Self::ApprovedOnce,
+        Self::ApprovedAlways,
+        Self::Denied,
+        Self::Expired,
+    ];
+}
+
+impl rusqlite::types::FromSql for RequestStatus {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        let value = value.as_str()?;
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+            .ok_or_else(|| {
+                rusqlite::types::FromSqlError::Other(
+                    anyhow::anyhow!("Invalid permission request status").into(),
+                )
+            })
     }
 }
 
@@ -1422,7 +1432,7 @@ pub fn is_dangerous(tool: &str, input_or_command: &str) -> bool {
 /// The `provider` value of the rule: the same as `members.app`; the old Gemini CLI has moved to antigravity.
 fn provider_of(app: &str) -> &str {
     match app {
-        "gemini_cli" | "antigravity" => "antigravity",
+        "gemini_cli" | "antigravity" => Provider::Antigravity.app(),
         other => other,
     }
 }
@@ -1909,7 +1919,7 @@ impl Hub {
             let eligible = match self.active_permission_mode(member_id) {
                 Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
                 Some(RoomPermissionMode::Auto) => {
-                    matches!(provider, "claude_code" | "codex")
+                    [Provider::Claude.app(), Provider::Codex.app()].contains(&provider)
                         || (provider == Provider::Antigravity.app() && tool == "AntigravityCommand")
                 }
                 _ => false,
@@ -2056,7 +2066,7 @@ impl Hub {
     ) -> Result<String> {
         let m = self.member(key)?;
         let command = command.trim();
-        if m.app == "codex" {
+        if m.app == Provider::Codex.app() {
             bail!(
                 "Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn."
             );
@@ -2486,12 +2496,7 @@ impl Hub {
                             command: r.get(3)?,
                             rule: r.get(4)?,
                             dangerous: r.get::<_, i64>(5)? != 0,
-                            status: RequestStatus::parse(&r.get::<_, String>(6)?)
-                                .ok_or_else(|| rusqlite::Error::InvalidColumnType(
-                                    6,
-                                    "status".into(),
-                                    rusqlite::types::Type::Text,
-                                ))?,
+                            status: r.get(6)?,
                             stale: r.get::<_, i64>(7)? != 0,
                             project_id: r.get(8)?,
                             role_id: r.get(9)?,
@@ -3736,7 +3741,34 @@ mod tests {
         assert!(h.decide_permission(id, "once", None, None).is_err());
         assert!(h.decide_permission(id, "deny", None, None).is_err());
         assert!(h.decide_permission(9999, "once", None, None).is_err());
-        assert!(h.decide_permission(id, "invalid", None, None).is_err());
+        assert_eq!(
+            h.decide_permission(id, "invalid", None, None)
+                .unwrap_err()
+                .to_string(),
+            "Decision must be once, always, always_role, or deny"
+        );
+    }
+
+    #[test]
+    fn request_status_round_trips_and_rejects_unknown_values() {
+        let h = hub();
+        for status in RequestStatus::ALL {
+            let read: RequestStatus = h
+                .conn()
+                .query_row("SELECT ?1", [status.as_str()], |r| r.get(0))
+                .unwrap();
+            assert_eq!(read, status);
+        }
+        let error = h
+            .conn()
+            .query_row("SELECT 'bogus'", [], |r| r.get::<_, RequestStatus>(0))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid permission request status"),
+            "{error}"
+        );
     }
 
     #[test]
