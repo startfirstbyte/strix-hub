@@ -90,6 +90,25 @@ pub(super) enum Event<'a> {
     Recover,
 }
 
+impl Event<'_> {
+    /// Name for logs. Keeps notes and failure text out of log events.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Complete { .. } => "complete",
+            Self::Wait(..) => "wait",
+            Self::Block(_) => "block",
+            Self::Cancel(_) => "cancel",
+            Self::Retry => "retry",
+            Self::Fail(_) => "fail",
+            Self::PendingPermission => "pending_permission",
+            Self::Requeue => "requeue",
+            Self::Dispatch => "dispatch",
+            Self::Start => "start",
+            Self::Recover => "recover",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Write<T> {
     Keep,
@@ -224,6 +243,15 @@ pub(super) enum Target {
     Interrupted,
 }
 
+impl Target {
+    fn task_id(&self) -> Option<i64> {
+        match *self {
+            Self::Known(id, _) | Self::Task(id) | Self::Assignment(id, _) => Some(id),
+            Self::Interrupted => None,
+        }
+    }
+}
+
 // Generate guards from the same rules as single-row changes. A guarded update may
 // cover several source states only when their column effects are identical.
 fn guarded(actor: Actor, event: Event<'_>) -> Result<(String, Change<'_>)> {
@@ -305,9 +333,18 @@ pub(super) fn apply(
             values.push(REQUEST_TTL_SECS.into());
         }
     }
-    Ok(conn
+    let rows = conn
         .prepare_cached(&sql)?
-        .execute(params_from_iter(values))?)
+        .execute(params_from_iter(values))?;
+    tracing::debug!(
+        task = target.task_id(),
+        ?actor,
+        event = event.name(),
+        to = change.status.as_str(),
+        rows,
+        "Task status changed"
+    );
+    Ok(rows)
 }
 
 pub(super) fn insert(conn: &Connection, plan_id: i64, task: &super::PreparedTask) -> Result<i64> {
