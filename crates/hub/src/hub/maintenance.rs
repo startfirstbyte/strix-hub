@@ -4,7 +4,7 @@ impl Hub {
     /// Clean up old data according to the storage decision: request permission after 90 days, the inbox has been delivered
     /// After 14 days. No contact with the exchange content.`messages`).
     /// The return (license number, inbox line number) has been deleted.
-    pub fn sweep_old_data(&self) -> Result<(usize, usize)> {
+    pub(crate) fn sweep_old_data(&self) -> Result<(usize, usize)> {
         let conn = self.conn();
         let requests = conn.execute(
             "DELETE FROM permission_requests WHERE created_at < unixepoch() - ?1",

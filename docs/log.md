@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- List the [public Rust API](architecture/technical-spec.md#public-rust-api) by caller and map [file and provider modules](architecture/technical-spec.md#file-and-provider-modules) for [issue #198](https://github.com/startfirstbyte/strix/issues/198).
+
 - Document typed [HTTP API errors](architecture/technical-spec.md#5-http-api-api), typed Tauri command errors in [`src-tauri/src/`](architecture/technical-spec.md#2-repository-map), and the unified [SQLite migration runner](architecture/technical-spec.md#3-data) for [issue #156](https://github.com/startfirstbyte/strix/issues/156).
 
 - Document [CLI argument parsing and typed Hub responses](architecture/technical-spec.md#10-strix-cli) for [issue #156](https://github.com/startfirstbyte/strix/issues/156).

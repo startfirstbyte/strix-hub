@@ -17,10 +17,11 @@ macro_rules! design_kit_rule {
 pub(crate) use design_kit_rule;
 
 /// The design kit rule shared by every channel that instructs designers.
-pub const DESIGN_KIT_RULE: &str = design_kit_rule!();
+#[cfg(test)]
+pub(crate) const DESIGN_KIT_RULE: &str = design_kit_rule!();
 
 /// Kit stylesheet assumed when an artboard does not name a usable one.
-pub const DEFAULT_KIT: &str = "kit.css";
+pub(crate) const DEFAULT_KIT: &str = "kit.css";
 /// At most this many kit classes are listed in a context pack.
 const MAX_LISTED_CLASSES: usize = 300;
 /// At most this many examples are quoted per lint problem.
@@ -28,7 +29,7 @@ const MAX_SAMPLES: usize = 3;
 
 /// The kit section of a design member's context pack: the current class list. The rule itself
 /// already reaches them through their label or role instructions and the MCP instructions.
-pub fn briefing_section(project: &Path) -> String {
+pub(crate) fn briefing_section(project: &Path) -> String {
     let canvas = project.join(files::canvas_dir_name(project));
     let mut out = String::from("\n## Design kit\n");
     match files::load_kit(&canvas, DEFAULT_KIT) {
@@ -63,7 +64,7 @@ pub fn briefing_section(project: &Path) -> String {
 
 /// Class names (without the dot) used in the selectors of `css`, sorted and deduplicated.
 /// Declarations, at-rule preludes, comments, and strings are ignored.
-pub fn kit_classes(css: &str) -> Vec<String> {
+pub(crate) fn kit_classes(css: &str) -> Vec<String> {
     let mut out = BTreeSet::new();
     for (prelude, _) in css_rules(css) {
         selector_classes(&prelude, &mut out);
@@ -72,11 +73,11 @@ pub fn kit_classes(css: &str) -> Vec<String> {
 }
 
 /// Classes of a kit stylesheet by name, or why it cannot be injected.
-pub type KitLoader<'a> = dyn Fn(&str) -> Result<BTreeSet<String>, files::KitError> + 'a;
+pub(crate) type KitLoader<'a> = dyn Fn(&str) -> Result<BTreeSet<String>, files::KitError> + 'a;
 
 /// Lint one artboard against the kit rules. Returns human-readable problems, empty when clean.
 /// `load_kit` resolves the kit the artboard declares, exactly as serving would.
-pub fn lint_artboard(html: &str, load_kit: &KitLoader) -> Vec<String> {
+pub(crate) fn lint_artboard(html: &str, load_kit: &KitLoader) -> Vec<String> {
     let mut problems = vec![];
     let head = &html.as_bytes()[..html.len().min(16 * 1024)];
     let kit = match files::board_kit(head) {
@@ -139,7 +140,7 @@ pub fn lint_artboard(html: &str, load_kit: &KitLoader) -> Vec<String> {
 }
 
 /// Classes of the kit stylesheet `name` in the project's `_kit/`, validated like serving does.
-pub fn project_kit_classes(
+pub(crate) fn project_kit_classes(
     project: &Path,
     name: &str,
 ) -> Result<BTreeSet<String>, files::KitError> {
@@ -160,7 +161,7 @@ fn uses_kit_value(value: &str) -> bool {
 }
 
 /// Whether the project has a `_kit/` folder, which turns the lint on.
-pub fn has_kit(project: &Path) -> bool {
+pub(crate) fn has_kit(project: &Path) -> bool {
     project
         .join(files::canvas_dir_name(project))
         .join(KIT_DIR)

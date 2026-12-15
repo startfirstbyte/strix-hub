@@ -503,11 +503,12 @@ mod tests {
                 if path.extension().is_none_or(|ext| ext != "rs")
                     || path == root.join("tasks/status.rs")
                     || path == root.join("tasks/tests.rs")
+                    || path == root.join("storage/db/tests.rs")
                 {
                     continue;
                 }
                 let source = fs::read_to_string(&path).unwrap();
-                // Exempt test fixtures in tasks/tests.rs, storage/db.rs and hub.rs.
+                // Also exclude inline test modules from the production SQL scan.
                 let mut in_tests = false;
                 let mut production = String::new();
                 for line in source.lines() {
