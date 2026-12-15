@@ -140,9 +140,10 @@ cargo test -p strix-hub
 
 1. Start from the repository instructions and identify the affected Rust crate and its normal entry point. [Shared agent guide](../agent-guidance.md).
 2. Trace the contracts the caller relies on and check the paths where the operation can fail or repeat.
-3. Check that new state changes, boundaries, failures and blocking decisions log their identifying fields, and that no log field can carry a secret or free text.
-4. Run the format check, lints, and tests for the affected code. Review the diff and report the observed results.
-5. For a refactor, check that pure moves are in separate commits from logic changes and that the tests pass after every commit.
+3. Walk the [implementation rules](#implementation-rules) checklist against the diff and cite the rule number, such as `rule 8`, in each finding. Report the rules you checked that found nothing.
+4. Check that new state changes, boundaries, failures and blocking decisions log their identifying fields, and that no log field can carry a secret or free text.
+5. Run the format check, lints, and tests for the affected code. Review the diff and report the observed results.
+6. For a refactor, check that pure moves are in separate commits from logic changes and that the tests pass after every commit.
 
 ### Example for a Room Pin Refactor
 
