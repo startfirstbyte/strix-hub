@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Document the [task status state machine](domain/work-planning.md#task-status-changes) and its debug log for [issue #175](https://github.com/startfirstbyte/strix/issues/175). Add rules for [single-writer state](playbooks/code/rust-clean-code.md#implementation-rules) and [observable behavior](playbooks/code/rust-clean-code.md#implementation-rules) to the Rust playbook.
+
 - Document [agent turn lifecycle events and the provider silence warning](architecture/technical-spec.md#local-logs) for [issue #205](https://github.com/startfirstbyte/strix/issues/205).
 
 - Document [diagnostic context](architecture/technical-spec.md#local-logs) and [failure reporting](design/decisions.md#host-resources) for issue #201.
