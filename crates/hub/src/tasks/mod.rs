@@ -1801,6 +1801,53 @@ mod tests {
     }
 
     #[test]
+    fn update_state_rejects_invalid_input_with_the_original_messages() {
+        let state_error = "State must be done, waiting, blocked, or cancelled";
+        let waiting_error = "The waiting state requires waiting_on to be user or provider";
+        for bad in ["", "queued", "Done", "running"] {
+            assert_eq!(
+                UpdateState::parse(bad, None).unwrap_err().to_string(),
+                state_error
+            );
+        }
+        for waiting_on in [None, Some(""), Some("nobody"), Some("User")] {
+            assert_eq!(
+                UpdateState::parse("waiting", waiting_on)
+                    .unwrap_err()
+                    .to_string(),
+                waiting_error
+            );
+        }
+        assert_eq!(
+            UpdateState::parse("waiting", Some(" provider ")).unwrap(),
+            UpdateState::Waiting(WaitingOn::Provider)
+        );
+        // `waiting_on` is ignored for every other state.
+        assert_eq!(
+            UpdateState::parse("done", Some("nobody")).unwrap(),
+            UpdateState::Done
+        );
+    }
+
+    #[test]
+    fn update_task_surfaces_invalid_state_errors_before_touching_the_task() {
+        let h = hub();
+        let (_code, _, _, _, ak) = setup_room(&h);
+        assert_eq!(
+            h.update_task(&ak, 1, "queued", None, None)
+                .unwrap_err()
+                .to_string(),
+            "State must be done, waiting, blocked, or cancelled"
+        );
+        assert_eq!(
+            h.update_task(&ak, 1, "waiting", Some("nobody"), None)
+                .unwrap_err()
+                .to_string(),
+            "The waiting state requires waiting_on to be user or provider"
+        );
+    }
+
+    #[test]
     fn ask_waiting_on_follows_mentions() {
         assert_eq!(ask_waiting_on(true), WaitingOn::Provider);
         assert_eq!(ask_waiting_on(false), WaitingOn::User);
