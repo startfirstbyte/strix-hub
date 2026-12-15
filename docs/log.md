@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Map the [Hub modules](architecture/technical-spec.md#hub-modules) and update the message and turn references for [issue #196](https://github.com/startfirstbyte/strix/issues/196).
+
 - Rewrite the [Rust implementation rules](playbooks/code/rust-clean-code.md#implementation-rules) as a scannable checklist with detail bullets. Add rules for splitting by responsibility, one dispatch point per closed set, one writer for stored state, reusing helpers and reviewable refactor commits. Add branch and issue-reference checks to the [Git profile](playbooks/workflows/git-and-github-profile.md#quick-verification-checklist) and [issue](playbooks/workflows/github-issues-and-pull-requests.md#create-an-issue) playbooks.
 
 - Map the [permission modules](architecture/technical-spec.md#permission-modules) and update the [approval decision trace](domain/permissions.md#trace-an-allow-decision) for [issue #155](https://github.com/startfirstbyte/strix/issues/155).
