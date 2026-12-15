@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-16
+
+- Add lessons from the Rust refactors to the [Rust implementation rules](playbooks/code/rust-clean-code.md#implementation-rules): HTTP error classes, no production `unwrap`/`expect`, `lock_or_recover`, waiter ordering, temporary credential files and link updates after a split. Note platform-gated code in [Rust verification](playbooks/code/rust-clean-code.md#verification). Point the [migration rule](playbooks/agent-guidance.md#change-the-repository-and-update-documentation) at `MIGRATIONS` and fix the room pin example links.
+
 ## 2026-12-15
 
 - Document [permission denial events](architecture/technical-spec.md#local-logs) and [how to trace a denial](domain/permissions.md#trace-a-denial) for [issue #208](https://github.com/startfirstbyte/strix/issues/208).

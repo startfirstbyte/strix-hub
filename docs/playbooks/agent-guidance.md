@@ -36,7 +36,7 @@ When implementing or reviewing code, apply the [shared clean code rules](code/in
 Follow [Writing Documentation](workflows/writing-documentation.md) when creating, editing, or moving repository documentation.
 
 - Write repository documentation, source comments, application messages, agent prompts, and test descriptions in English. Match terms to existing UI labels, API names, and code symbols. Use multilingual test data when it exercises language handling or compatibility with stored data. Agents should answer users in the user's language.
-- For a persistent schema change, update `db/schema.sql`, add a numbered migration under `db/migrations/`, and extend `prepare` and `SCHEMA_VERSION` in `crates/hub/src/storage/db.rs`. Verify fresh databases and upgrades from existing versions.
+- For a persistent schema change, update `db/schema.sql`, add a numbered migration under `db/migrations/`, append a `Migration` entry to `MIGRATIONS` and raise `SCHEMA_VERSION` in `crates/hub/src/storage/db.rs`. Verify fresh databases and upgrades from existing versions.
 - When behavior changes, update the [design decisions](../design/decisions.md). When module boundaries or runtime flows change, update the [technical specification](../architecture/technical-spec.md). Follow the [OKF maintenance guidance](../index.md#maintaining-the-documentation) when editing the bundle.
 - Keep `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` identical and under 40 lines each, including blank lines and comments. Update all three together when startup instructions change. Put repository-wide guidance here and link to the playbook for each topic.
 

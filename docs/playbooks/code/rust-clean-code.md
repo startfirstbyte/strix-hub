@@ -82,12 +82,16 @@ Each rule is a checklist line you can scan before coding and tick before opening
 - [ ] **7. Make failures actionable.**
   - Propagate recoverable errors with `?` and add context that names the failed operation or resource.
   - Keep typed errors when callers must tell cases apart, and map errors to the existing boundary response.
-  - Reserve panics for tests and programmer invariants, and state why a production invariant holds.
+  - At the HTTP boundary, return `400` only for invalid input, `404` for a missing resource and `500` for database, storage I/O or background-task failures. Log the static error kind, not the payload. [HTTP API errors](../../architecture/technical-spec.md#5-http-api-api)
+  - Reserve panics for tests and programmer invariants, and state why a production invariant holds. Production code does not call `unwrap()` or `expect()`; the workspace lints warn on both.
+  - Acquire a `std::sync::Mutex` through `crate::lock_or_recover` so a panic in one turn or request does not poison the lock for the whole Hub. [Panic policy](../../architecture/technical-spec.md#poisoned-mutex-and-panic-policy) · [`sync.rs`](../../../crates/hub/src/sync.rs)
   - Account for every discarded error.[^error-handling]
 - [ ] **8. Keep locks, transactions and task lifetimes explicit.**
   - Release synchronous lock guards before `.await`, keep critical sections short and follow the documented lock order.
   - Move blocking work off async executor threads and give long-running work a cancellation path.
   - Use a transaction for writes that succeed together, and publish events about persisted changes after commit.
+  - For a waiter that receives a decision, register it before releasing the lock, claim it only after commit and wake the agent after releasing the connection lock. When several waiters can expire, only the last one closes the request.
+  - For a temporary file that holds configuration or credentials, build the command first, then create the file with `create_new` and mode `0600` on Unix. Hold it in a guard that deletes it on every exit path, and remove orphaned files at startup. [`TempMcpConfig`](../../architecture/technical-spec.md#6-agents-launched-by-strix-agents)
   - For retryable work, check that a repeated call cannot duplicate side effects.[^tokio-locks][^tokio-blocking] [Permissions and Approval](../../domain/permissions.md) · [Migration rules](../agent-guidance.md#change-the-repository-and-update-documentation)
 - [ ] **9. Borrow when the caller keeps ownership.**
   - Accept `&str`, `&Path` or a slice for read-only input. Take ownership for storage and moves into tasks.
@@ -114,6 +118,7 @@ Each rule is a checklist line you can scan before coding and tick before opening
   - First commit: tests that lock current behavior and pass on the base branch.
   - A `Move:` commit changes only `mod`, `use`, visibility and paths, never a function body.
   - A `Refactor:` commit changes logic. Tests pass after every commit.
+  - After moving or splitting a file, update every documentation link that pointed to a moved item, including playbook examples and the [repository map](../../architecture/technical-spec.md#2-repository-map).
 
 ## Verification
 
@@ -128,6 +133,7 @@ cargo test -p strix-hub
 - [CI](../../../.github/workflows/ci.yml) runs the format check, then Clippy with `-D warnings` and the tests for the whole workspace on Ubuntu and Windows. It runs on pull requests and pushes to `main`, with a pinned Rust version. Lint levels live in `[workspace.lints]` in the root `Cargo.toml`.
 - Check new or edited code against `rustfmt` and fix compiler and Clippy warnings in the change. If a lint exception is needed, apply it at the smallest scope and explain the reason.[^rustfmt][^clippy]
 - Give each regression case a distinct failure it can catch. Extend existing tests first and combine cases that exercise the same behavior with different inputs. Keep tests at multiple layers when each verifies a distinct contract, such as domain state and HTTP serialization. Write test names, descriptions, and diagnostics in English. Keep multilingual fixtures when they exercise Unicode or compatibility with stored data. Assert observable results and affected state, including rollback, retry, and concurrent execution where relevant.[^rust-tests] [Strix test map](../../architecture/technical-spec.md#2-repository-map).
+- Code under `#[cfg(windows)]` or `#[cfg(unix)]` is not compiled or linted on the other platform. When you edit it, read it by hand for the same rules and let the Windows CI job confirm it.
 - Record the commands and outcomes in the review handoff. Name any platform-specific check that could not run. [Shared testing instructions](../agent-guidance.md#testing).
 
 ### Review Workflow
@@ -143,12 +149,12 @@ cargo test -p strix-hub
 1. The client sends `POST /api/rooms/{code}/pin` with `pinned: true`. The HTTP handler decodes the boolean and calls `Hub::set_pinned(code, true)`. SQLite updates the matching open room and the HTTP API returns `{"ok":true}` on success.
 2. The client sends `GET /api/rooms`. `list_rooms()` reads the pinned flag and orders open rooms by pin and recency. With two open rooms and only the older room pinned, the older room appears first with `pinned: true`.
 
-See the [HTTP handler](../../../crates/hub/src/transport/api/rooms.rs) and [Hub room operations](../../../crates/hub/src/hub.rs).
+See the [HTTP handler](../../../crates/hub/src/transport/api/rooms.rs) and [Hub room operations](../../../crates/hub/src/hub/rooms.rs).
 
 | Existing suite | Setup and action | Expected result |
 | --- | --- | --- |
 | [HTTP E2E](../../../crates/hub/tests/e2e.rs) | Start the in-memory Hub, create an older and a newer room over HTTP, then pin the older room and fetch the list. | The older room is first and its JSON `pinned` field is `true`. The MCP tool list contains no pin tool. |
-| [Hub unit tests](../../../crates/hub/src/hub.rs) | Set deterministic room timestamps, then pin and unpin a room. Close another room and attempt to pin it and a missing room. | Pinning moves the room first and unpinning restores recency order. Both the closed room and missing room operations return errors. |
+| [Hub unit tests](../../../crates/hub/src/hub/tests.rs) | Set deterministic room timestamps, then pin and unpin a room. Close another room and attempt to pin it and a missing room. | Pinning moves the room first and unpinning restores recency order. Both the closed room and missing room operations return errors. |
 
 ```sh
 cargo test -p strix-hub --test e2e user_pins_a_room_through_the_api_only -- --exact
