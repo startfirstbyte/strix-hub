@@ -344,9 +344,9 @@ mod tests {
             [
                 "#!/bin/sh",
                 "d=$(dirname \"$0\")",
-                "n=1",
-                "while ! mkdir \"$d/run$n\" 2>/dev/null; do n=$((n+1)); done",
-                "cat > \"$d/run$n/prompt\"",
+                // The PID is unique, so no retry loop can skip a number or spin on a failing mkdir.
+                "mkdir \"$d/run$$\" || exit 1",
+                "cat > \"$d/run$$/prompt\"",
                 "while [ ! -f \"$d/go\" ]; do sleep 0.1; done",
                 "echo '{\"is_error\":false,\"result\":\"ok\"}'",
                 "",
@@ -365,9 +365,20 @@ mod tests {
 
     /// The warning of the false orders has run.
     fn runs(dir: &Path) -> Vec<String> {
-        (1..)
-            .map(|n| dir.join(format!("run{n}")))
-            .take_while(|p| p.is_dir())
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_dir()
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with("run"))
+            })
+            .collect();
+        dirs.sort();
+        dirs.into_iter()
             .map(|p| {
                 String::from_utf8_lossy(&std::fs::read(p.join("prompt")).unwrap_or_default()).into()
             })
