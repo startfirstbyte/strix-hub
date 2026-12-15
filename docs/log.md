@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Map the [permission modules](architecture/technical-spec.md#permission-modules) and update the [approval decision trace](domain/permissions.md#trace-an-allow-decision) for [issue #155](https://github.com/startfirstbyte/strix/issues/155).
+
 - Document the [task status state machine](domain/work-planning.md#task-status-changes) and its debug log for [issue #175](https://github.com/startfirstbyte/strix/issues/175). Add rules for [single-writer state](playbooks/code/rust-clean-code.md#implementation-rules) and [observable behavior](playbooks/code/rust-clean-code.md#implementation-rules) to the Rust playbook.
 
 - Document [agent turn lifecycle events and the provider silence warning](architecture/technical-spec.md#local-logs) for [issue #205](https://github.com/startfirstbyte/strix/issues/205).
