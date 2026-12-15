@@ -14,6 +14,8 @@ use tokio::{
     process::{Child, Command},
 };
 
+use super::diagnostics::{ObservedOutput, ProviderProcess};
+
 /// The main process is out and the job is done: wait for the output note to be read as high as this.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -377,6 +379,7 @@ pub async fn wait(
         tokio::time::sleep(timeout),
         None,
         |_| {},
+        None,
     )
     .await
 }
@@ -392,7 +395,19 @@ pub async fn wait_lines(
     on_line: impl FnMut(&[u8]),
 ) -> std::io::Result<Finished> {
     let retain = Some(Retain::new(KEEP_OTHER_BYTES));
-    wait_with(child, tree, input, timeout, retain, on_line).await
+    wait_with(child, tree, input, timeout, retain, on_line, None).await
+}
+
+pub(super) async fn wait_provider_lines(
+    child: Child,
+    tree: ProcessTree,
+    input: Vec<u8>,
+    timeout: impl Future<Output = ()>,
+    on_line: impl FnMut(&[u8]),
+    process: &mut ProviderProcess,
+) -> std::io::Result<Finished> {
+    let retain = Some(Retain::new(KEEP_OTHER_BYTES));
+    wait_with(child, tree, input, timeout, retain, on_line, Some(process)).await
 }
 
 async fn wait_with(
@@ -402,9 +417,19 @@ async fn wait_with(
     timeout: impl Future<Output = ()>,
     retain: Option<Retain>,
     on_line: impl FnMut(&[u8]),
+    process: Option<&mut ProviderProcess>,
 ) -> std::io::Result<Finished> {
     tokio::pin!(timeout);
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let pid = process.as_ref().and_then(|process| process.pid);
+    let activity = process.as_ref().map(|process| process.output.clone());
+    let stall = async {
+        if let Some(activity) = &activity {
+            activity.warn_if_silent(pid).await;
+        }
+        std::future::pending::<()>().await;
+    };
+    tokio::pin!(stall);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut pipes = Box::pin(async {
         let feed = async move {
@@ -418,8 +443,18 @@ async fn wait_with(
         };
         tokio::join!(
             feed,
-            drain(stdout, &mut out, retain, on_line),
-            drain(stderr, &mut err, None, |_| {})
+            drain(
+                stdout.map(|pipe| ObservedOutput::new(pipe, activity.as_ref())),
+                &mut out,
+                retain,
+                on_line
+            ),
+            drain(
+                stderr.map(|pipe| ObservedOutput::new(pipe, activity.as_ref())),
+                &mut err,
+                None,
+                |_| {}
+            )
         );
     });
     let mut closed = false;
@@ -428,17 +463,24 @@ async fn wait_with(
             status = child.wait() => break Some(status),
             _ = &mut pipes, if !closed => closed = true,
             _ = &mut timeout => break None,
+            _ = &mut stall => unreachable!(),
         }
     };
     // Read before you finish your job.
     let memory_note = tree.memory_limit_note();
     let Some(status) = status else {
+        if process.is_some() {
+            tracing::warn!(pid, "Provider process wait timed out");
+        }
         return Ok(Finished {
             output: None,
             memory_note,
         });
     };
     let status = status?;
+    if let Some(process) = process {
+        process.exited(status);
+    }
     let has_job = tree.has_job();
     // Closing the Windows job handle ends leftover children; elsewhere the tree has no `Drop`.
     #[cfg_attr(not(windows), allow(clippy::drop_non_drop))]
