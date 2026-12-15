@@ -207,12 +207,13 @@ impl Hub {
             .collect())
     }
 
-    /// Returns true only when this is the first denial reported in the turn.
+    /// Mark the turn for settlement and return whether its first denial still needs logging.
     pub(super) fn record_claude_denial(&self, member_id: i64) -> bool {
         if let Some(turn) =
             crate::lock_or_recover(&self.active_turns, "active_turns").get_mut(&member_id)
         {
-            return !std::mem::replace(&mut turn.claude_denied, true);
+            turn.claude_denied = true;
+            return !std::mem::replace(&mut turn.claude_denial_logged, true);
         }
         false
     }

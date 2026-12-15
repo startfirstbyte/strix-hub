@@ -24,6 +24,8 @@ mod requests;
 mod rules;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::DenialCapture;
 
 pub(crate) use full_access::FullAccessGrant;
 pub(crate) use prompt_waits::PromptWaits;

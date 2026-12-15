@@ -209,13 +209,22 @@ impl Hub {
                 .await
                 .unwrap_or_else(|e| {
                     if let Ok(m) = self.member(key) {
-                        self.log_blocked_action(DenialSource::Error, tool, m.id, m.room_id);
+                        self.log_claude_block(DenialSource::Error, tool, m.id, m.room_id);
                     } else {
                         log_denial(DenialSource::Error, tool, None, None, None, None);
                     }
                     PromptOutcome::Deny(e.to_string())
                 }),
         }
+    }
+
+    fn log_claude_block(&self, source: DenialSource, tool: &str, member: i64, room: i64) {
+        if let Some(turn) =
+            crate::lock_or_recover(&self.active_turns, "active_turns").get_mut(&member)
+        {
+            turn.claude_denial_logged = true;
+        }
+        self.log_blocked_action(source, tool, member, room);
     }
 
     pub(crate) async fn ask_permission_in_turn(
@@ -231,7 +240,7 @@ impl Hub {
             bail!("Only Claude Code agents launched by Strix can use hub_permission");
         }
         let tool = tool.trim();
-        let blocked = |source| self.log_blocked_action(source, tool, m.id, m.room_id);
+        let blocked = |source| self.log_claude_block(source, tool, m.id, m.room_id);
         if tool.is_empty() {
             bail!("Missing tool_name");
         }

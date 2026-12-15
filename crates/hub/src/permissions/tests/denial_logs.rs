@@ -2,13 +2,13 @@ use super::*;
 use std::time::Duration;
 
 const PRIVATE: &str = "private-208";
-struct Capture {
+pub(crate) struct Capture {
     file: tempfile::NamedTempFile,
     _guard: tracing::subscriber::DefaultGuard,
 }
 
 impl Capture {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         crate::keep_debug_callsites_enabled();
         let file = tempfile::NamedTempFile::new().unwrap();
         let subscriber = tracing_subscriber::fmt()
@@ -22,7 +22,7 @@ impl Capture {
         }
     }
 
-    fn check(
+    pub(crate) fn check(
         &self,
         source: &str,
         tool: &str,
@@ -193,11 +193,24 @@ async fn unidentified_does_not_echo_an_arbitrary_tool() {
 #[tokio::test]
 async fn error_keeps_known_ids_without_echoing_the_error() {
     let (h, code, member, _) = setup();
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+        .unwrap();
+    h.begin_task_turn(member, &h.turn_start(member).unwrap())
+        .unwrap();
     let capture = Capture::start();
     let result = h
         .claude_permission(Some(&key_of(&h, member)), "", &json!({"command":PRIVATE}))
         .await;
     assert!(matches!(result, PromptOutcome::Deny(_)));
+    h.add_turn_denials(
+        member,
+        &[Denial {
+            tool_name: String::new(),
+            input: json!({"command": PRIVATE}),
+        }],
+        0,
+    )
+    .unwrap();
     capture.check(
         "error",
         "unknown",
@@ -314,4 +327,30 @@ fn user_denial_of_live_provider_card_is_not_repeated_on_cleanup() {
         h.expire_provider_approvals(Some(member)).unwrap();
         capture.check("user", "Edit", Some((member, room)), Some(id), None);
     }
+}
+
+#[tokio::test]
+async fn auto_non_writer_bash_and_final_echo_log_once() {
+    let (h, code, writer, member) = setup();
+    h.set_writer(&code, Some(writer)).unwrap();
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+        .unwrap();
+    h.begin_task_turn(member, &h.turn_start(member).unwrap())
+        .unwrap();
+    let denial = bash(PRIVATE);
+    let capture = Capture::start();
+    let result = h
+        .claude_permission(Some(&key_of(&h, member)), "Bash", &denial.input)
+        .await;
+    assert!(matches!(result, PromptOutcome::Deny(_)));
+    assert!(!h.active_turns.lock().unwrap()[&member].claude_denied);
+    h.add_turn_denials(member, &[denial], 0).unwrap();
+    assert!(h.active_turns.lock().unwrap()[&member].claude_denied);
+    capture.check(
+        "write_policy",
+        "Bash",
+        Some((member, rid_of(&h, &code))),
+        None,
+        None,
+    );
 }
