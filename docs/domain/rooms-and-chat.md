@@ -7,7 +7,7 @@ status: stable
 generated: { by: codex/gpt-6, at: "2026-12-11T13:54:16Z" }
 sources:
   - id: hub
-    resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/hub.rs
+    resource: https://github.com/startfirstbyte/strix/tree/125f68e4717112136debb6f2f8b6a6fdf59110d9/crates/hub/src/hub
     title: Room, member, message, and routing logic
 ---
 
@@ -39,6 +39,6 @@ The Master coordinates the room. A `labels` room stores `master_member_id`. A `r
 - `post_with_reply_to_wakes_the_author_of_that_message` covers wake-ups from replies.
 - `muted_turn_reply_keeps_inbox_rows_and_is_atomic` covers inbox records when wake-ups are muted.
 
-See the [Hub tests](../../crates/hub/src/hub.rs).
+See the [Hub tests](../../crates/hub/src/hub/tests.rs).
 
-[^hub]: [hub.rs](../../crates/hub/src/hub.rs) writes messages, selects recipients, and maintains the inbox.
+[^hub]: [messages.rs](../../crates/hub/src/hub/messages.rs) writes messages, selects recipients, and maintains the inbox.
