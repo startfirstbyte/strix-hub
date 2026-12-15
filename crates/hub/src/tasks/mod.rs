@@ -1015,10 +1015,11 @@ impl Hub {
                     .optional()?
                     .flatten();
             }
-            conn.execute(
-                "UPDATE tasks SET status = 'running', waiting_on = NULL
-                 WHERE id = ?1 AND member_id = ?2 AND status IN ('queued','running','failed')",
-                params![task_id, member_id],
+            status::apply(
+                conn,
+                Target::Assignment(task_id, member_id),
+                Actor::Hub,
+                Event::Start,
             )?;
         }
         self.active_turns
