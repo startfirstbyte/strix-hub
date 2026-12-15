@@ -3,6 +3,8 @@
 //! exe, py...) also appears as a letter, not a run.
 
 use std::{
+    error::Error,
+    fmt,
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -15,6 +17,55 @@ use serde::Serialize;
 const TEXT_LIMIT: u64 = 2 * 1024 * 1024;
 /// The bigger picture doesn't exist.
 const IMAGE_LIMIT: u64 = 10 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum LocalFileError {
+    NotAbsolute {
+        path: String,
+    },
+    NotFound {
+        path: String,
+        source: std::io::Error,
+    },
+    ReadFailed {
+        path: String,
+        source: std::io::Error,
+    },
+    NotAFile {
+        path: String,
+    },
+    ImageTooLarge {
+        max_mb: u64,
+    },
+    BinaryFile,
+}
+
+impl fmt::Display for LocalFileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAbsolute { path } => write!(f, "Not an absolute path: {path}"),
+            Self::NotFound { path, source } => write!(f, "File not found: {path} ({source})"),
+            Self::ReadFailed { path, source } => write!(f, "Can't read {path}: {source}"),
+            Self::NotAFile { path } => write!(f, "Not a file: {path}"),
+            Self::ImageTooLarge { max_mb } => {
+                write!(f, "Image is larger than {max_mb} MB, can't preview")
+            }
+            Self::BinaryFile => f.write_str("Binary file, can't preview"),
+        }
+    }
+}
+
+impl Error for LocalFileError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::NotFound { source, .. } | Self::ReadFailed { source, .. } => Some(source),
+            Self::NotAbsolute { .. }
+            | Self::NotAFile { .. }
+            | Self::ImageTooLarge { .. }
+            | Self::BinaryFile => None,
+        }
+    }
+}
 
 /// Contains a file on the machine for display interface.
 #[derive(Debug, Serialize)]
@@ -52,26 +103,38 @@ fn read_head(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
 
 /// Reject the relative path, the folder, the unreadable file, the photo too.
 /// large and binary files (with NUL bytes in the front part).
-pub fn read_local_file(path: &str) -> Result<LocalFile, String> {
+pub fn read_local_file(path: &str) -> Result<LocalFile, LocalFileError> {
     let given = Path::new(path);
     if !given.is_absolute() {
-        return Err(format!("Not an absolute path: {path}"));
+        return Err(LocalFileError::NotAbsolute {
+            path: path.to_string(),
+        });
     }
     let real: PathBuf =
-        std::fs::canonicalize(given).map_err(|e| format!("File not found: {path} ({e})"))?;
-    let meta = std::fs::metadata(&real).map_err(|e| format!("Can't read {path}: {e}"))?;
+        std::fs::canonicalize(given).map_err(|source| LocalFileError::NotFound {
+            path: path.to_string(),
+            source,
+        })?;
+    let meta = std::fs::metadata(&real).map_err(|source| LocalFileError::ReadFailed {
+        path: path.to_string(),
+        source,
+    })?;
     if !meta.is_file() {
-        return Err(format!("Not a file: {path}"));
+        return Err(LocalFileError::NotAFile {
+            path: path.to_string(),
+        });
     }
     let shown = real.to_string_lossy().into_owned();
     if let Some(mime) = image_mime(&real) {
         if meta.len() > IMAGE_LIMIT {
-            return Err(format!(
-                "Image is larger than {} MB, can't preview",
-                IMAGE_LIMIT / 1024 / 1024
-            ));
+            return Err(LocalFileError::ImageTooLarge {
+                max_mb: IMAGE_LIMIT / 1024 / 1024,
+            });
         }
-        let bytes = read_head(&real, IMAGE_LIMIT).map_err(|e| format!("Can't read {path}: {e}"))?;
+        let bytes = read_head(&real, IMAGE_LIMIT).map_err(|source| LocalFileError::ReadFailed {
+            path: path.to_string(),
+            source,
+        })?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         return Ok(LocalFile {
             path: shown,
@@ -81,9 +144,12 @@ pub fn read_local_file(path: &str) -> Result<LocalFile, String> {
             truncated: false,
         });
     }
-    let bytes = read_head(&real, TEXT_LIMIT).map_err(|e| format!("Can't read {path}: {e}"))?;
+    let bytes = read_head(&real, TEXT_LIMIT).map_err(|source| LocalFileError::ReadFailed {
+        path: path.to_string(),
+        source,
+    })?;
     if bytes[..bytes.len().min(8192)].contains(&0) {
-        return Err("Binary file, can't preview".to_string());
+        return Err(LocalFileError::BinaryFile);
     }
     Ok(LocalFile {
         path: shown,
@@ -155,10 +221,22 @@ mod tests {
         let dir = temp_dir("bad");
         let bin = dir.join("setup.exe");
         std::fs::write(&bin, b"MZ\x00\x01binary").unwrap();
-        assert!(read_local_file(bin.to_str().unwrap()).is_err());
-        assert!(read_local_file("crates/hub/src/hub.rs").is_err());
-        assert!(read_local_file(dir.join("missing.md").to_str().unwrap()).is_err());
-        assert!(read_local_file(dir.to_str().unwrap()).is_err());
+        assert!(matches!(
+            read_local_file(bin.to_str().unwrap()),
+            Err(LocalFileError::BinaryFile)
+        ));
+        assert!(matches!(
+            read_local_file("crates/hub/src/hub.rs"),
+            Err(LocalFileError::NotAbsolute { .. })
+        ));
+        assert!(matches!(
+            read_local_file(dir.join("missing.md").to_str().unwrap()),
+            Err(LocalFileError::NotFound { .. })
+        ));
+        assert!(matches!(
+            read_local_file(dir.to_str().unwrap()),
+            Err(LocalFileError::NotAFile { .. })
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
