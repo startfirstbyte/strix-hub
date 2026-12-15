@@ -455,8 +455,19 @@ mod tests {
             .collect();
         let active_runs: Vec<i64> = hub.agent_runs.lock().unwrap().keys().copied().collect();
         let work = hub.agents_with_work().unwrap_or_default();
+        let mut entries: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| {
+                let path = e.path();
+                let prompt = std::fs::read(path.join("prompt")).map(|p| p.len());
+                format!("{}:{prompt:?}", e.file_name().to_string_lossy())
+            })
+            .collect();
+        entries.sort();
         format!(
-            "runs={}, active_runs={active_runs:?}, agents_with_work={work:?}, memory_pause={:?}, rooms={rooms:?}",
+            "dir={entries:?}, runs={}, active_runs={active_runs:?}, agents_with_work={work:?}, memory_pause={:?}, rooms={rooms:?}",
             runs(dir).len(),
             hub.memory_pause()
         )
