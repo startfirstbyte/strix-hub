@@ -24,6 +24,7 @@ test-util = []
 anyhow = "1"
 axum = "0.8"
 base64 = "0.22"
+clap.workspace = true
 dirs = "6"
 hex = "0.4"
 portable-pty = "0.9"
