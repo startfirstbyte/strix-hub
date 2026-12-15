@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod decision;
+mod denial;
+pub(crate) use denial::{DenialSource, log_denial};
 mod full_access;
 mod grants;
 mod live;

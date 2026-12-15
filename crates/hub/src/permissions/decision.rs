@@ -6,6 +6,7 @@ use super::rules::{
 };
 #[cfg(test)]
 use super::tests;
+use super::{DenialSource, log_denial};
 use super::{
     EVENT_COMMAND_CHARS, PERMISSION_SETTLE_SECS, PromptOutcome, REQUEST_TTL_SECS,
     RoomPermissionMode, notify_decision, one_line, rules_text,
@@ -120,6 +121,19 @@ struct RequestRow {
     provider_approval: bool,
     tool_name: String,
     permission_mode: Option<RoomPermissionMode>,
+}
+
+impl RequestRow {
+    fn log_denial(&self, id: i64, source: DenialSource) {
+        log_denial(
+            source,
+            &self.tool_name,
+            Some(self.member_id),
+            Some(self.room_id),
+            self.task_id,
+            Some(id),
+        );
+    }
 }
 
 fn decide_provider_action(
@@ -239,6 +253,7 @@ impl InTurnFallback {
                     })?;
                     return Err(e.into());
                 }
+                r.log_denial(id, DenialSource::Expired);
                 if let Err(e) = insert_event(
                     conn,
                     r.room_id,
@@ -711,6 +726,7 @@ impl Hub {
                         [id],
                     )?;
                     tx.commit()?;
+                    r.log_denial(id, DenialSource::Expired);
                     bail!(message);
                 }
             };
@@ -739,9 +755,14 @@ impl Hub {
 
             // Claim only after commit, while holding conn. A failed commit must
             // leave the waiter registered so the user can retry the decision.
-            if let Some(answer) = answer
-                && let Delivery::Answered = answer.deliver(self, &conn, id, &r)?
-            {
+            let delivery = answer
+                .map(|answer| answer.deliver(self, &conn, id, &r))
+                .transpose()?;
+            // Failed delivery may restore the card or expire it instead.
+            if decision == Decision::Deny {
+                r.log_denial(id, DenialSource::User);
+            }
+            if matches!(delivery, Some(Delivery::Answered)) {
                 return Ok(());
             }
             r.member_id

@@ -249,7 +249,23 @@ pub(super) async fn review_turn(
                         hub.provider_approval_id(job.member_id, tool, &summary, reason.as_deref())
                             .await
                     }
-                    None => Ok(None),
+                    None => {
+                        use crate::permissions::DenialSource;
+                        let source = if !matching {
+                            DenialSource::TurnEnded
+                        } else if !job.can_write {
+                            DenialSource::WritePolicy
+                        } else {
+                            DenialSource::NotReviewable
+                        };
+                        let tool = if method == "item/fileChange/requestApproval" {
+                            "Edit"
+                        } else {
+                            "Bash"
+                        };
+                        hub.log_blocked_action(source, tool, job.member_id, job.room_id);
+                        Ok(None)
+                    }
                 };
                 let card = decision.as_ref().ok().copied().flatten();
                 declined |= matching && card.is_none();

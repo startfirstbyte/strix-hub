@@ -207,12 +207,14 @@ impl Hub {
             .collect())
     }
 
-    pub(super) fn record_claude_denial(&self, member_id: i64) {
+    /// Returns true only when this is the first denial reported in the turn.
+    pub(super) fn record_claude_denial(&self, member_id: i64) -> bool {
         if let Some(turn) =
             crate::lock_or_recover(&self.active_turns, "active_turns").get_mut(&member_id)
         {
-            turn.claude_denied = true;
+            return !std::mem::replace(&mut turn.claude_denied, true);
         }
+        false
     }
 
     /// Time blocked from reading from turn result (`permission_denials`).
@@ -226,8 +228,22 @@ impl Hub {
     ) -> Result<Vec<i64>> {
         let mode = self.active_permission_mode(member_id);
         if mode == Some(RoomPermissionMode::Auto) {
-            if !denials.is_empty() {
-                self.record_claude_denial(member_id);
+            // The final report usually echoes live denials. Only report a
+            // provider-side block when the turn has not already recorded one.
+            if !denials.is_empty() && self.record_claude_denial(member_id) {
+                let room = member_by_id(&self.conn(), member_id)
+                    .ok()
+                    .map(|m| m.room_id);
+                for d in denials {
+                    super::log_denial(
+                        super::DenialSource::ProviderExit,
+                        &d.tool_name,
+                        Some(member_id),
+                        room,
+                        self.exec_task(member_id),
+                        None,
+                    );
+                }
             }
             return Ok(Vec::new());
         }
@@ -240,11 +256,22 @@ impl Hub {
                    AND decided_at >= ?4)",
             )?;
             let mut out = vec![];
+            let mut final_only = None;
             for d in denials {
                 let tool = d.tool_name.trim();
                 if manual && is_edit_tool(tool) {
                     // Claude may report a denial only in its final result.
-                    self.record_claude_denial(member_id);
+                    if *final_only.get_or_insert_with(|| self.record_claude_denial(member_id)) {
+                        let room = member_by_id(&conn, member_id).ok().map(|m| m.room_id);
+                        super::log_denial(
+                            super::DenialSource::ProviderExit,
+                            tool,
+                            Some(member_id),
+                            room,
+                            self.exec_task(member_id),
+                            None,
+                        );
+                    }
                     continue;
                 }
                 let command: String = command_of(tool, &d.input)
@@ -281,6 +308,7 @@ impl Hub {
         let m = self.member(key)?;
         let command = command.trim();
         if m.app == Provider::Codex.app() {
+            self.log_blocked_action(super::DenialSource::NotReviewable, tool, m.id, m.room_id);
             bail!(
                 "Strix permission cards cannot override the Codex sandbox. Stop the blocked operation and let the user know they can run it outside the agent turn."
             );
@@ -288,6 +316,7 @@ impl Hub {
         if m.app == Provider::Claude.app()
             && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Auto)
         {
+            self.log_blocked_action(super::DenialSource::NotReviewable, tool, m.id, m.room_id);
             bail!("In Auto mode, use the tool to request approval for the active action.");
         }
         if command.is_empty() {
@@ -298,6 +327,7 @@ impl Hub {
             && is_edit_tool(&tool)
             && self.active_permission_mode(m.id) == Some(RoomPermissionMode::Manual)
         {
+            self.log_blocked_action(super::DenialSource::NotReviewable, &tool, m.id, m.room_id);
             bail!("In Manual mode, use the edit tool to request approval for the active edit.");
         }
         let reason = reason.map(str::trim).filter(|r| !r.is_empty());
@@ -314,6 +344,12 @@ impl Hub {
             if let WritePolicy::StrixOnly { reason } = self.write_policy(&conn, m.room_id, m.id)? {
                 let folder = member_folder(&conn, m.id)?;
                 if !in_strix_dir(folder.as_deref(), command) {
+                    self.log_blocked_action(
+                        super::DenialSource::WritePolicy,
+                        &tool,
+                        m.id,
+                        m.room_id,
+                    );
                     bail!("{reason}");
                 }
             }
@@ -342,7 +378,8 @@ impl Hub {
     pub(crate) fn permission_requests(&self, code: &str) -> Result<Vec<PermissionRequestView>> {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
-        conn.execute(
+        super::denial::expire_requests(
+            &conn,
             "UPDATE permission_requests SET status='expired', decided_at=unixepoch()
              WHERE room_id=?1 AND status='pending' AND created_at < unixepoch() - ?2",
             params![rid, REQUEST_TTL_SECS],
