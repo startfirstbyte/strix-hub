@@ -110,4 +110,5 @@ Do not commit personal usernames, personal email addresses, tokens, or machine-s
 | Remote repository | `git remote -v` | Points to `startfirstbyte/strix` |
 | Remote authentication | `git ls-remote --heads origin` | Lists remote branches without permission errors |
 | Commit author | `git config --show-origin user.name && git config --show-origin user.email` | Resolves to the intended `startfirstbyte` identity |
+| Working branch | `git branch --show-current` | The branch you mean to change. Check it before every commit and push instead of assuming the branch the turn started on |
 | Post-command restore (agents) | `gh auth status --hostname github.com` | Previous default account is active again after the command exits |

@@ -18,7 +18,7 @@ Before running `gh` commands in this repository, switch to the `startfirstbyte` 
 2. On GitHub, choose **Issues → New issue → Engineering issue** for a bug, feature, or refactor. Use the [Release form](../../../.github/ISSUE_TEMPLATE/release.yml) for release requests.
 3. Describe the current situation, who it affects, and the desired result in **Summary**. Use **Scope** to identify what the work covers and what is outside it.
 4. For a bug, add the version or commit, relevant environment, steps, and observed result in **Reproduction**. In **Acceptance Criteria**, describe what someone should be able to observe when the work is complete.
-5. Use **Follow-ups and Open Issues** for dependencies, decisions, or work to track separately. Link an existing issue when available. Preview the body before submitting.
+5. Use **Follow-ups and Open Issues** for dependencies, decisions, or work to track separately. Link an existing issue when available. Preview the body before submitting. Refer to code by function or module name, not by line number, because lines drift. If a line is needed, name the commit it applies to.
 
 For CLI use, copy the body of the [engineering template](../../../.github/ISSUE_TEMPLATE/engineering.md) into a temporary Markdown file, leaving out the template's YAML frontmatter. Fill in the relevant rows and remove unused placeholders.
 

@@ -46,14 +46,74 @@ Apply these rules alongside the [shared clean code rules](index.md#shared-rules)
 
 ## Implementation Rules
 
-1. **Put each rule in the module that owns it.** Follow the normal entry point and reuse the existing domain operation. Keep request decoding and response mapping in HTTP, MCP, or Tauri adapters. Keep provider CLI details in the corresponding adapter. Default to private visibility and widen it only for a caller that needs it. Preserve existing request, response, storage, and provider contracts for refactors. [Strix repository map](../../architecture/technical-spec.md#2-repository-map).
-2. **Use familiar Rust conventions.** Use standard Rust casing and an exhaustive `match` when each variant needs a decision. Introduce a trait or generic when it serves a concrete caller need. Let `rustfmt` handle layout.[^rust-style][^api-naming]
-3. **Express invariants with types.** Use `Option<T>` for valid absence and `Result<T, E>` for fallible operations. Use an enum for a closed set of states and a newtype when callers could confuse values with the same representation. Decode and validate external input at its boundary, then pass the typed value into domain code. When a stored state has transition rules, decide each change in one pure function and write it in one place, then add a test that fails when other code writes the column. Preserve the existing serialized form where compatibility matters.[^api-types][^error-handling] [Task status](../../../crates/hub/src/tasks/status.rs).
-4. **Borrow when the caller keeps ownership.** Accept `&str`, `&Path`, or a slice for read-only inputs when appropriate. Take ownership for storage, moves into tasks, and other operations that need it. When adding a clone or allocation, check where ownership actually changes.[^borrowing]
-5. **Make failures actionable.** Propagate recoverable errors with `?` and add context where it identifies the failed operation or resource. Follow the module's error convention and keep typed errors when callers need to distinguish cases. Map errors to the existing boundary response. Reserve panics for tests and programmer invariants. For an invariant in production code, state why it holds where the compiler cannot prove it. Account for discarded errors and log actionable failures where they are handled.[^error-handling]
-6. **Keep locks, transactions, and task lifetimes explicit.** Release synchronous lock guards before `.await` and keep critical sections short. Follow the documented lock order. Move potentially blocking work off async executor threads and give long-running work an explicit cancellation path. Use a transaction for writes that must succeed together, and publish events that report persisted changes after commit. When changing retryable work, check whether a repeated call can duplicate side effects. Follow the shared migration rules for schema changes.[^tokio-locks][^tokio-blocking] [Permissions and Approval](../../domain/permissions.md) · [Shared agent guide](../agent-guidance.md#change-the-repository-and-update-documentation).
-7. **Make behavior observable.** Log each persisted state change, process or provider boundary, handled failure, and decision that blocks an agent, with `tracing`. Use `debug` for expected state changes, `info` for turn, process and permission decisions, and `warn` for failures the code recovers from. Put the message text first and attach the identifiers that locate the event (`room`, `member`, `task`, `request`) as fields. Log names, IDs, counts and outcomes, never tokens, commands, message bodies, notes or task titles. When a type may hold free text, log a static name instead of its `Debug` output. Cover each new event with a test that captures the output, asserts the fields, and asserts that private text is absent. Enable debug callsites first so the test stays deterministic under parallel execution. [Local logs](../../architecture/technical-spec.md#local-logs) · [Status change log test](../../../crates/hub/src/tasks/mod.rs).
-8. **Document public API contracts and unsafe code.** In new public API docs, describe applicable error, panic, and safety conditions. At each new `unsafe` block, explain how the caller or surrounding code satisfies its safety requirements.[^api-docs]
+Each rule is a checklist line you can scan before coding and tick before opening a PR. The bullets under it hold the detail and the reason. Skip the bullets when the headline is enough.
+
+### Structure and reuse
+
+- [ ] **1. Put each rule in the module that owns it.**
+  - Reuse the existing domain operation at its normal entry point.
+  - HTTP, MCP and Tauri adapters only decode requests and map responses. Provider CLI details stay in the provider adapter.
+  - Keep items private and widen visibility only for a caller that needs it.
+  - Keep request, response, storage and provider contracts unchanged in a refactor. [Repository map](../../architecture/technical-spec.md#2-repository-map)
+- [ ] **2. Split by responsibility.**
+  - Split a module that mixes responsibilities, or a function with separate load, validate, apply and notify steps, along those seams.
+  - Keep `mod.rs` as the root that re-exports names other modules use, and put tests in a sibling `tests.rs`.
+  - Run split steps inside the caller's transaction so commit and wake order do not change.
+  - Treat `clippy::too_many_lines` and `clippy::cognitive_complexity` as signals to split, not as targets. [Permission modules](../../architecture/technical-spec.md#permission-modules) · [Agent modules](../../architecture/technical-spec.md#agent-modules)
+- [ ] **3. Reuse before adding a helper.**
+  - Search the crate for a helper with the same name or purpose first.
+  - Before merging near-duplicates, compare observable behavior such as truncation length and error text. [Three `one_line` variants](../../../crates/hub/src/tasks/mod.rs)
+
+### Types and state
+
+- [ ] **4. Express invariants with types.**
+  - `Option<T>` for valid absence, `Result<T, E>` for fallible work, an enum for a closed set, a newtype for values that could be confused.
+  - Decode and validate external input at its boundary, then pass the typed value inward.
+  - Preserve the serialized form where compatibility matters.[^api-types][^error-handling]
+- [ ] **5. Choose each closed set in one place.**
+  - Decide per provider, status or decision in one dispatch surface with an exhaustive `match` and no `_` arm, so a new variant fails to compile until every case is handled.
+  - Do not repeat the same `match` in several modules. [Provider dispatch](../../../crates/hub/src/agents/providers/mod.rs)
+- [ ] **6. Give stored state one writer.**
+  - Decide each change in one pure function and write it in one place. Add a test that fails when other code writes the column.
+  - An enum that mirrors a column covers every value its `CHECK` constraint allows in `db/schema.sql`. Test that each value round-trips. [Task status](../../../crates/hub/src/tasks/status.rs)
+
+### Errors, ownership and concurrency
+
+- [ ] **7. Make failures actionable.**
+  - Propagate recoverable errors with `?` and add context that names the failed operation or resource.
+  - Keep typed errors when callers must tell cases apart, and map errors to the existing boundary response.
+  - Reserve panics for tests and programmer invariants, and state why a production invariant holds.
+  - Account for every discarded error.[^error-handling]
+- [ ] **8. Keep locks, transactions and task lifetimes explicit.**
+  - Release synchronous lock guards before `.await`, keep critical sections short and follow the documented lock order.
+  - Move blocking work off async executor threads and give long-running work a cancellation path.
+  - Use a transaction for writes that succeed together, and publish events about persisted changes after commit.
+  - For retryable work, check that a repeated call cannot duplicate side effects.[^tokio-locks][^tokio-blocking] [Permissions and Approval](../../domain/permissions.md) · [Migration rules](../agent-guidance.md#change-the-repository-and-update-documentation)
+- [ ] **9. Borrow when the caller keeps ownership.**
+  - Accept `&str`, `&Path` or a slice for read-only input. Take ownership for storage and moves into tasks.
+  - Before adding a clone, check where ownership actually changes.[^borrowing]
+- [ ] **10. Follow Rust conventions.**
+  - Standard casing, an exhaustive `match` when each variant needs a decision, and `rustfmt` for layout.
+  - Add a trait or generic only when a concrete caller needs it.[^rust-style][^api-naming]
+
+### Observability and documentation
+
+- [ ] **11. Make behavior observable.**
+  - Log each persisted state change, process or provider boundary, handled failure and blocking decision with `tracing`.
+  - Levels: `debug` for expected state changes, `info` for turn, process and permission decisions, `warn` for recovered failures.
+  - Put the message first. Attach `room`, `member`, `task` and `request` as fields.
+  - Log names, IDs, counts and outcomes. Never log tokens, commands, message bodies, notes or task titles. For a type that may hold free text, log a static name, not its `Debug` output.
+  - Test each new event: capture the output, assert the fields and the absence of private text, and enable debug callsites first so the test stays stable in parallel runs. [Local logs](../../architecture/technical-spec.md#local-logs) · [Status change log test](../../../crates/hub/src/tasks/mod.rs)
+- [ ] **12. Document public API contracts and unsafe code.**
+  - In new public API docs, describe error, panic and safety conditions.
+  - At each new `unsafe` block, explain how the caller or surrounding code meets its safety requirements.[^api-docs]
+
+### Refactoring
+
+- [ ] **13. Refactor in reviewable commits.**
+  - First commit: tests that lock current behavior and pass on the base branch.
+  - A `Move:` commit changes only `mod`, `use`, visibility and paths, never a function body.
+  - A `Refactor:` commit changes logic. Tests pass after every commit.
 
 ## Verification
 
@@ -76,6 +136,7 @@ cargo test -p strix-hub
 2. Trace the contracts the caller relies on and check the paths where the operation can fail or repeat.
 3. Check that new state changes, boundaries, failures and blocking decisions log their identifying fields, and that no log field can carry a secret or free text.
 4. Run the format check, lints, and tests for the affected code. Review the diff and report the observed results.
+5. For a refactor, check that pure moves are in separate commits from logic changes and that the tests pass after every commit.
 
 ### Example for a Room Pin Refactor
 
