@@ -108,7 +108,7 @@ impl Hub {
     // Call while holding the connection so admission cannot replace the matched turn.
     pub(super) fn cancel_task_turn(&self, member: i64, task: i64) {
         if self.exec_task(member) == Some(task)
-            && let Some(token) = self.agent_runs.lock().expect("agent runs").get(&member)
+            && let Some(token) = crate::lock_or_recover(&self.agent_runs, "agent_runs").get(&member)
         {
             token.cancel();
         }
@@ -140,13 +140,8 @@ impl Hub {
                 Event::Start,
             )?;
         }
-        self.active_turns
-            .lock()
-            .expect("active_turns")
-            .insert(member_id, active);
-        self.task_updated_in_turn
-            .lock()
-            .expect("task_updated_in_turn")
+        crate::lock_or_recover(&self.active_turns, "active_turns").insert(member_id, active);
+        crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
             .remove(&member_id);
         Ok(())
     }
@@ -226,20 +221,13 @@ impl Hub {
         reply: Option<(&str, Option<i64>)>,
         error: Option<&str>,
     ) -> Result<()> {
-        let active = self
-            .active_turns
-            .lock()
-            .expect("active_turns")
-            .remove(&member_id);
+        let active = crate::lock_or_recover(&self.active_turns, "active_turns").remove(&member_id);
         let claude_denied = active.as_ref().is_some_and(|turn| turn.claude_denied);
         // Read it. `resumed_at` Before you keep `conn` (Self-titled) resumed_at ->
         // conn, like `finish_turn_since` ). `agent_loop` I'm off the hook
         // `resumed_at` After you've finished writing it, just read it again.
         let stopped = cancelled
-            || self
-                .resumed_at
-                .lock()
-                .expect("resumed at")
+            || crate::lock_or_recover(&self.resumed_at, "resumed_at")
                 .get(&member_id)
                 .is_some_and(|t| *t >= started);
         let (reply, result_msg_id) = match reply {
@@ -251,11 +239,9 @@ impl Hub {
         {
             let conn = self.conn();
             // Take the marker while holding `conn` (conn -> marker); take it even when leaving early below.
-            let updated_task = self
-                .task_updated_in_turn
-                .lock()
-                .expect("task_updated_in_turn")
-                .remove(&member_id);
+            let updated_task =
+                crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
+                    .remove(&member_id);
             let member_meta: Option<(i64, String, String, String)> = conn
                 .query_row(
                     "SELECT m.room_id, r.flow, m.label, m.status

@@ -31,9 +31,7 @@ impl Hub {
 
     #[cfg(any(windows, test))]
     pub(crate) fn isolated_read_boundary(&self, member_id: i64) -> Option<i64> {
-        self.active_turns
-            .lock()
-            .expect("active_turns")
+        crate::lock_or_recover(&self.active_turns, "active_turns")
             .get(&member_id)
             .map(|turn| turn.inbox_mark)
     }

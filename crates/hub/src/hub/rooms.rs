@@ -120,7 +120,7 @@ impl Hub {
     /// fails its later writes: the rows are gone, and their ids are never issued again.
     fn purge_room(&self, code: &str) -> Result<PurgedRoom> {
         // Uploads and `hub_attach` hold this lock from their room lookup to their insert.
-        let _files = self.files.lock().expect("files");
+        let _files = crate::lock_or_recover(&self.files, "files");
         let conn = self.conn();
         let room: i64 = conn
             .query_row("SELECT id FROM rooms WHERE code = ?1", [code], |r| r.get(0))
@@ -175,33 +175,23 @@ impl Hub {
         for &member in &members {
             self.stop_agent(member);
             self.prompt_waits.drop_member(member);
-            exits.extend(self.turn_exits.lock().expect("turn exits").remove(&member));
+            exits.extend(crate::lock_or_recover(&self.turn_exits, "turn_exits").remove(&member));
         }
         drop(conn);
 
         for member in &members {
-            self.wakers.lock().expect("wakers").remove(member);
-            self.wake_now.lock().expect("wake now").remove(member);
-            self.resumed_at.lock().expect("resumed at").remove(member);
-            self.codex_rollouts
-                .lock()
-                .expect("codex rollouts")
-                .remove(member);
-            self.task_updated_in_turn
-                .lock()
-                .expect("task_updated_in_turn")
+            crate::lock_or_recover(&self.wakers, "wakers").remove(member);
+            crate::lock_or_recover(&self.wake_now, "wake_now").remove(member);
+            crate::lock_or_recover(&self.resumed_at, "resumed_at").remove(member);
+            crate::lock_or_recover(&self.codex_rollouts, "codex_rollouts").remove(member);
+            crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
                 .remove(member);
         }
-        self.answered_in_turn
-            .lock()
-            .expect("answered_in_turn")
+        crate::lock_or_recover(&self.answered_in_turn, "answered_in_turn")
             .retain(|id| !requests.contains(id));
-        self.canvas.lock().expect("canvas").remove(&room);
-        self.canvas_files
-            .lock()
-            .expect("canvas files")
-            .remove(&room);
-        self.git_kicked.lock().expect("git kicked").remove(&room);
+        crate::lock_or_recover(&self.canvas, "canvas").remove(&room);
+        crate::lock_or_recover(&self.canvas_files, "canvas_files").remove(&room);
+        crate::lock_or_recover(&self.git_kicked, "git_kicked").remove(&room);
         Ok(PurgedRoom {
             exits,
             uploads,
