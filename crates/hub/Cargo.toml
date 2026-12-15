@@ -59,5 +59,6 @@ windows-sys = { version = "0.61", features = [
 libc = "0.2"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 strix-hub = { path = ".", features = ["test-util"] }
 rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-reqwest"] }

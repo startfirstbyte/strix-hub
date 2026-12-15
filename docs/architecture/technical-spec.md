@@ -52,6 +52,10 @@ The [Hub CLI](../../crates/hub/src/main.rs) and [desktop app](../../src-tauri/sr
 
 Turn logs use the executing task ID when one exists, then the task inherited from a wake-up or the open task at turn start. Task dispatch logs use the assigned task, and permission decisions use the task saved with the request. Events outside a task can omit that field.
 
+At the default `info` level, look for `Agent turn started`, `Provider process spawned`, and `Agent turn finished` for the affected room, member, and task. The finish event gives the provider, outcome and elapsed time in milliseconds. A provider exit event records its PID and exit status when observed. If the process must be cleaned up before an exit is observed, the finish event shows `exit_observed=false` and leaves the exit code empty. These events record metadata only.
+
+A running provider emits one `Provider turn has no output` warning after 300 seconds without bytes on stdout or stderr. Set a positive integer `STRIX_TURN_STALL_SECS` in the Hub or desktop process environment to change the threshold. Strix reads it on first use in each process and defaults to 300 if absent or invalid. Silence can also occur during normal work or while waiting for approval. The warning leaves the provider running. The separate `STRIX_TURN_TIMEOUT_MINS` budget still defaults to 60 minutes and pauses during in-turn approval. [Turn diagnostics](../../crates/hub/src/agents/diagnostics.rs).
+
 Files rotate daily at UTC midnight on the next write. Each prefix keeps up to seven files with no byte limit. The background writer drains on guard drop. Abrupt termination or a full queue can lose events. The panic hook records the message, source location and a forced backtrace before calling the previous hook.
 
 <a name="2-cấu-trúc-repo"></a>
