@@ -203,7 +203,10 @@ async fn supervise_turn(
     report: &mut TurnReport,
 ) -> Result<Option<String>> {
     let mut clock = hub.prompt_waits.track_turn(member_id);
-    let process = report.process.as_mut().expect("provider process spawned");
+    let process = report
+        .process
+        .as_mut()
+        .context("Provider process is unavailable")?;
     let pid = process.pid;
     let activity = process.output.clone();
     let mut stderr = activity.observe(
@@ -251,8 +254,8 @@ async fn supervise_turn(
     };
     // The RPC turn may complete before the provider process exits. Preserve the existing
     // cleanup behavior and record an exit code only when it is already available.
-    let process = report.process.as_mut().expect("provider process spawned");
-    if process.status.is_none()
+    if let Some(process) = report.process.as_mut()
+        && process.status.is_none()
         && let Ok(Some(status)) = child.try_wait()
     {
         process.exited(status);
@@ -269,6 +272,41 @@ mod tests {
     use super::*;
     use crate::{agents::Provider, hub::NewRoomProvider, permissions::RoomPermissionMode};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn supervise_turn_returns_error_when_process_metadata_is_missing() {
+        let hub = Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        );
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = crate::agents::command(Path::new("cmd.exe"));
+            command.args(["/D", "/C", "exit 0"]);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = crate::agents::command(Path::new("sh"));
+            command.args(["-c", "exit 0"]);
+            command
+        };
+        command.stderr(std::process::Stdio::piped());
+        let (mut child, _tree) = proctree::spawn(&mut command).unwrap();
+        let mut report = TurnReport::default();
+        let err = supervise_turn(
+            &hub,
+            1,
+            &mut child,
+            async { Ok(None) },
+            CancellationToken::new(),
+            Duration::from_secs(1),
+            &mut report,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("Provider process is unavailable"));
+    }
 
     #[tokio::test]
     async fn provider_exit_expires_a_pending_approval() {
