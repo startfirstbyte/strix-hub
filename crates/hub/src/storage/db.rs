@@ -15,7 +15,7 @@ pub const SCHEMA_VERSION: i64 = 24;
 const MIN_MIGRATABLE_VERSION: i64 = 5;
 
 struct MigrationHook {
-    run: fn(&Connection) -> Result<()>,
+    run: fn(&rusqlite::Transaction<'_>) -> Result<()>,
     error_context: &'static str,
 }
 
@@ -25,7 +25,7 @@ struct Migration {
     /// Skip the SQL step when an older test fixture derived from `schema.sql`
     /// already includes the column introduced by this migration.
     skip_if_column: Option<(&'static str, &'static str)>,
-    /// Optional Rust hook that runs after the SQL transaction commits.
+    /// Optional Rust hook that runs inside the same transaction after the SQL step.
     after: Option<MigrationHook>,
 }
 
@@ -195,22 +195,17 @@ fn apply_migration(conn: &Connection, migration: &Migration) -> Result<()> {
         Some((table, column)) => has_column(conn, table, column)?,
         None => false,
     };
+    let tx = conn.unchecked_transaction()?;
     if !already_applied {
-        let tx = conn.unchecked_transaction()?;
         tx.execute_batch(migration.sql)
-            .with_context(|| format!("Could not upgrade the schema to v{}", migration.version))?;
-        if migration.after.is_none() {
-            tx.pragma_update(None, "user_version", migration.version)?;
-        }
-        tx.commit()
             .with_context(|| format!("Could not upgrade the schema to v{}", migration.version))?;
     }
     if let Some(hook) = &migration.after {
-        (hook.run)(conn).context(hook.error_context)?;
+        (hook.run)(&tx).context(hook.error_context)?;
     }
-    if already_applied || migration.after.is_some() {
-        conn.pragma_update(None, "user_version", migration.version)?;
-    }
+    tx.pragma_update(None, "user_version", migration.version)?;
+    tx.commit()
+        .with_context(|| format!("Could not upgrade the schema to v{}", migration.version))?;
     Ok(())
 }
 
@@ -1689,5 +1684,77 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(version, 99, "user_version must remain unchanged on failure");
+    }
+
+    #[test]
+    fn failed_v17_hook_rolls_back_sql_first_room_and_user_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v16_hook_fail.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO rooms(id, code, name, flow) VALUES
+                     (1, 'r1', 'Room 1', 'roles'),
+                     (2, 'r2', 'Room 2', 'roles');
+                 INSERT INTO members(id, room_id, app, label, session_key, status, wake_mode, launched_by_hub) VALUES
+                     (1, 1, 'claude_code', 'Window 1', 'sk_1', 'waiting', 'listen', 0),
+                     (2, 2, 'claude_code', 'Window 2', 'sk_2', 'waiting', 'listen', 0);
+                 INSERT INTO settings(key, value) VALUES ('replace:demo', '1');
+                 CREATE TRIGGER fail_second_room_member
+                     BEFORE UPDATE ON members
+                     WHEN NEW.id = 2
+                 BEGIN
+                     SELECT RAISE(ABORT, 'injected v17 hook failure');
+                 END;
+                 PRAGMA user_version = 16;",
+            )
+            .unwrap();
+        }
+
+        let err = open(&path).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("injected v17 hook failure"),
+            "expected injected hook failure, got: {err:#}"
+        );
+
+        let conn = Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 16, "user_version must remain 16 on rollback");
+
+        let setting_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM settings WHERE key = 'replace:demo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            setting_count, 1,
+            "SQL deletion from 017_drop_window_members.sql must roll back"
+        );
+
+        let statuses: Vec<(i64, String)> = conn
+            .prepare("SELECT id, status FROM members ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            statuses,
+            [(1, "waiting".to_string()), (2, "waiting".to_string())],
+            "first room updates in v17 hook must roll back with second room failure"
+        );
+
+        let event_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM messages WHERE kind = 'event'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(event_count, 0, "hook event messages must roll back");
     }
 }
