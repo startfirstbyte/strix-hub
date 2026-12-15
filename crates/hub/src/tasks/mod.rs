@@ -4,6 +4,7 @@
 //! the Master when the plan completes or is blocked.
 
 mod status;
+use status::{Actor, Event, Target, TaskStatus};
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     time::Instant,
@@ -923,7 +924,7 @@ impl Hub {
         let woken = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            let found: Option<(i64, String, i64)> = tx
+            let found: Option<(i64, TaskStatus, i64)> = tx
                 .query_row(
                     "SELECT t.member_id, t.status, p.room_id
                      FROM tasks t JOIN plans p ON p.id = t.plan_id
@@ -932,7 +933,7 @@ impl Hub {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((owner_id, current_status, task_room_id)) = found else {
+            let Some((owner_id, from, task_room_id)) = found else {
                 bail!("Task #{task_id} does not exist");
             };
             if task_room_id != m.room_id {
@@ -945,61 +946,31 @@ impl Hub {
             } else if owner_id != m.id {
                 bail!("Only the assignee can set this status");
             }
-            if current_status == "cancelled" {
-                bail!("Task #{task_id} was cancelled");
-            }
-
-            match state {
-                UpdateState::Done => {
+            let event = match state {
+                UpdateState::Done => Event::Complete {
+                    note: clean_note,
+                    result: None,
+                },
+                UpdateState::Waiting(target) => Event::Wait(target, clean_note),
+                UpdateState::Blocked => Event::Block(clean_note),
+                UpdateState::Cancelled => Event::Cancel(clean_note),
+            };
+            status::apply(&tx, Target::Known(task_id, from), Actor::Agent, event)?;
+            if state == UpdateState::Done {
+                let in_turn = self
+                    .active_turns
+                    .lock()
+                    .expect("active_turns")
+                    .contains_key(&m.id);
+                if in_turn && from != TaskStatus::Done {
                     tx.execute(
-                        "UPDATE tasks
-                         SET status = 'done', waiting_on = NULL,
-                             finished_at = COALESCE(finished_at, unixepoch()),
-                             note = COALESCE(?2, note)
-                         WHERE id = ?1",
-                        params![task_id, clean_note],
-                    )?;
-                    let in_turn = self
-                        .active_turns
-                        .lock()
-                        .expect("active_turns")
-                        .contains_key(&m.id);
-                    if in_turn && current_status != "done" {
-                        tx.execute(
-                            "INSERT OR REPLACE INTO temp.pending_results (task_id, member_id) VALUES (?1, ?2)",
-                            params![task_id, m.id],
-                        )?;
-                    }
-                }
-                UpdateState::Waiting(target) => {
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'running', waiting_on = ?2, note = COALESCE(?3, note),
-                             result_msg_id = NULL
-                         WHERE id = ?1",
-                        params![task_id, target.as_str(), clean_note],
+                        "INSERT OR REPLACE INTO temp.pending_results (task_id, member_id)
+                         VALUES (?1, ?2)",
+                        params![task_id, m.id],
                     )?;
                 }
-                UpdateState::Blocked => {
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'blocked', waiting_on = NULL, note = COALESCE(?2, note),
-                             result_msg_id = NULL
-                         WHERE id = ?1",
-                        params![task_id, clean_note],
-                    )?;
-                }
-                UpdateState::Cancelled => {
-                    tx.execute(
-                        "UPDATE tasks
-                         SET status = 'cancelled', waiting_on = NULL,
-                             finished_at = COALESCE(finished_at, unixepoch()),
-                             note = COALESCE(?2, note)
-                         WHERE id = ?1",
-                        params![task_id, clean_note],
-                    )?;
-                    cascade_cancel_dependents(&tx, m.room_id, &[task_id])?;
-                }
+            } else if state == UpdateState::Cancelled {
+                cascade_cancel_dependents(&tx, m.room_id, &[task_id])?;
             }
             if state != UpdateState::Done {
                 tx.execute(
