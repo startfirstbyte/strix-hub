@@ -1,0 +1,438 @@
+use super::session::session_rollover_limit_for;
+use super::{AgentEngine, AgentJob, MAX_PARALLEL, TICK, run_agent_turn};
+use crate::hub::{Hub, TurnStart};
+use crate::permissions::RoomPermissionMode;
+use anyhow::Result;
+use rusqlite::params;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
+
+impl Hub {
+    /// After a turn: run, delete the wake up error; crash, sleeping agent (`waiting`, round)
+    /// Run it again after a while) and save the error so that the Members screen is now "Wake failed".
+    pub fn finish_agent_turn(&self, member_id: i64, error: Option<&str>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE members SET status = 'waiting', pid = NULL, last_seen_at = unixepoch(),
+                    wake_error = ?2, wake_error_at = CASE WHEN ?2 IS NULL THEN NULL ELSE unixepoch() END
+             WHERE id = ?1 AND status != 'removed'",
+            params![member_id, error],
+        )?;
+        Ok(())
+    }
+
+    /// End of a run starting at `started`. Sliding stopped (Restart, Resume, delete from
+    /// room) or the user re-opened the agent after the start of the turn, no error, no
+    /// Keep the `resumed_at` key until the recording is complete, so the reopening doesn't get stuck.
+    /// In the middle. Back to the error (if any).
+    pub(crate) fn finish_turn_since(
+        &self,
+        member_id: i64,
+        started: Instant,
+        cancelled: bool,
+        error: Option<String>,
+    ) -> Result<Option<String>> {
+        let resumed = self.resumed_at.lock().expect("resumed at");
+        let stopped = cancelled || resumed.get(&member_id).is_some_and(|t| *t >= started);
+        let error = error.filter(|_| !stopped);
+        self.finish_agent_turn(member_id, error.as_deref())?;
+        Ok(error)
+    }
+
+    /// Revoking Full access stops the turn, so its messages must not start it again in the
+    /// room's mode and repeat partial work. Restart and Resume still redo them.
+    fn settle_stopped_full_access_turn(&self, member_id: i64, started: Instant, inbox_mark: i64) {
+        let reopened = self
+            .resumed_at
+            .lock()
+            .expect("resumed at")
+            .get(&member_id)
+            .is_some_and(|at| *at >= started);
+        if reopened {
+            return;
+        }
+        let settled = self.settle_inbox(member_id, inbox_mark).and_then(|()| {
+            self.agent_event(
+                member_id,
+                "Full access was revoked and the running turn stopped. Check for partial changes, then send a new message to continue.",
+            )
+        });
+        if let Err(e) = settled {
+            tracing::warn!(target: super::LOG_TARGET, "Agent #{member_id}: could not settle the stopped turn: {e}");
+        }
+    }
+
+    /// When the Hub starts, the Strix agent opens and writes "working" as the turn cut off when the Hub is off.
+    /// Put back waiting for it to be reopened and the interface is not currently working forever; at the same time put the
+    /// Agent Strix's `running` is opening up on `queued` and making a call back if not.
+    pub fn reset_interrupted_turns(&self) -> Result<usize> {
+        let count = {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            // Publish once, even if startup is interrupted again. Never replay external writes.
+            tx.execute(
+                "INSERT INTO messages(room_id, kind, body)
+                 SELECT m.room_id, 'event', m.label || ' was interrupted by a Hub restart. ' ||
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM permission_requests p
+                        WHERE p.member_id=m.id AND p.status='pending'
+                          AND json_extract(p.input_json, '$.provider_approval') IS NOT 1
+                          AND p.created_at >= unixepoch() - ?1
+                    ) THEN 'Check the permission card before continuing. '
+                    ELSE 'The operation outcome is unconfirmed. ' END ||
+                    'Verify external changes before any authorized retry.'
+                 FROM members m JOIN rooms r ON r.id=m.room_id
+                 WHERE m.launched_by_hub=1 AND m.status='working'
+                   AND m.app='antigravity' AND r.permission_mode='auto'",
+                [crate::permissions::REQUEST_TTL_SECS],
+            )?;
+            let count = tx.execute(
+                "UPDATE members SET status = 'waiting', pid = NULL
+                 WHERE launched_by_hub = 1 AND status = 'working'",
+                [],
+            )?;
+            tx.commit()?;
+            count
+        };
+        self.reset_interrupted_tasks()?;
+        self.expire_provider_approvals(None)?;
+        Ok(count)
+    }
+
+    /// Enter the last answer of the starting turn at `started`, unless the turn is stopped or the person
+    /// Reopened the agent after that mark.
+    pub(super) fn post_reply_since(
+        &self,
+        member_id: i64,
+        started: Instant,
+        cancelled: bool,
+        turn: &TurnStart,
+        reply: &str,
+    ) -> Result<Option<i64>> {
+        let resumed = self
+            .resumed_at
+            .lock()
+            .expect("resumed at")
+            .get(&member_id)
+            .is_some_and(|t| *t >= started);
+        if cancelled || resumed {
+            return Ok(None);
+        }
+        self.post_turn_reply(member_id, turn, reply)
+    }
+}
+
+impl Hub {
+    /// After a turn, consider the prefixed messages to be delivered, even if the agent is not.
+    /// hub_read: Avoid running around for a while.
+    pub(super) fn settle_inbox(&self, member_id: i64, upto: i64) -> Result<()> {
+        crate::tasks::settle_inbox_through(&self.conn(), member_id, upto)
+    }
+}
+
+/// Write the result one turn at the time of the retest: the failure turn is 1, 2, 4... up to 15 minutes,
+/// unless the user has reopened the agent after the start of the turn (Resume, Restart).
+pub(super) fn note_turn_done(
+    hub: &Hub,
+    cooldown: &mut HashMap<i64, (u32, Instant)>,
+    id: i64,
+    ok: bool,
+    started: Instant,
+) {
+    let resumed = hub
+        .resumed_at
+        .lock()
+        .expect("resumed at")
+        .get(&id)
+        .is_some_and(|t| *t >= started);
+    if ok || resumed {
+        cooldown.remove(&id);
+    } else {
+        let n = cooldown.get(&id).map(|c| c.0).unwrap_or(0) + 1;
+        let wait = Duration::from_secs(60 * 2u64.pow(n.saturating_sub(1).min(4)))
+            .min(Duration::from_secs(900));
+        cooldown.insert(id, (n, Instant::now() + wait));
+    }
+}
+
+/// The user has just reopened the agent (Resume, Restart): leave the waiting time to run it immediately.
+pub(super) fn apply_wake_now(hub: &Hub, cooldown: &mut HashMap<i64, (u32, Instant)>) {
+    for id in hub.wake_now.lock().expect("wake now").drain() {
+        cooldown.remove(&id);
+    }
+}
+
+/// In the labeling room, two providers with the same `Code` label do not run simultaneously at the top.
+/// A project folder to avoid overwriting each other's files.
+pub(super) fn should_defer_code_turn(job: &AgentJob, running: &HashMap<i64, (i64, bool)>) -> bool {
+    job.flow == "labels"
+        && job.can_write
+        && running
+            .iter()
+            .any(|(&mid, &(rid, is_code))| mid != job.member_id && rid == job.room_id && is_code)
+}
+
+pub(crate) async fn acquire_agent_turn<'a>(
+    hub: &Hub,
+    sem: &'a Semaphore,
+    running: &std::sync::Mutex<HashMap<i64, (i64, bool)>>,
+    member_id: i64,
+    cancel: &CancellationToken,
+) -> Result<Option<(SemaphorePermit<'a>, AgentJob, TurnStart)>> {
+    let permit = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Ok(None),
+        permit = sem.acquire() => permit?,
+    };
+    if hub.memory_low() {
+        return Ok(None);
+    }
+    // Capture the job and inbox under the same lock as mode changes and user follow-ups.
+    let conn = hub.conn();
+    let Some(mut job) = Hub::agent_job_from_db(&conn, member_id)? else {
+        return Ok(None);
+    };
+    let mut guard = running.lock().expect("running");
+    let mut turn =
+        Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
+    let permanent_writer = job.can_write;
+    if job.flow == "labels" {
+        job.can_write |= Hub::task_writer(&conn, member_id, turn.exec_task_id)?;
+    }
+    if should_defer_code_turn(&job, &guard) {
+        return Ok(None);
+    }
+    if let Err(error) =
+        Hub::roll_large_session_with_limit(&conn, &mut job, session_rollover_limit_for)
+    {
+        tracing::warn!(target: super::LOG_TARGET, "{}: could not start a new session: {error}", job.label);
+    }
+    if hub.begin_full_access_turn(&job, permanent_writer, cancel) {
+        job.permission_mode = Some(RoomPermissionMode::FullAccess);
+        turn.permission_mode = job.permission_mode;
+    }
+    if let Err(error) = hub.register_turn(&conn, member_id, &turn) {
+        hub.finish_full_access_turn(&job);
+        return Err(error);
+    }
+    guard.insert(
+        member_id,
+        (job.room_id, job.flow == "labels" && job.can_write),
+    );
+    Ok(Some((permit, job, turn)))
+}
+
+fn handle_done_turn(
+    hub: &Hub,
+    running: &std::sync::Mutex<HashMap<i64, (i64, bool)>>,
+    cooldown: &mut HashMap<i64, (u32, Instant)>,
+    (id, ok, started): (i64, Option<bool>, Instant),
+) {
+    running.lock().expect("running").remove(&id);
+    if let Some(ok) = ok {
+        note_turn_done(hub, cooldown, id, ok, started);
+    }
+}
+
+/// Agent run cycle: every two seconds to see which agent has a job, run a maximum of three rounds at a time.
+pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) {
+    let sem = Arc::new(Semaphore::new(MAX_PARALLEL));
+    let running: Arc<std::sync::Mutex<HashMap<i64, (i64, bool)>>> = Arc::default();
+    let mut cooldown: HashMap<i64, (u32, Instant)> = HashMap::new();
+    // `None`: Turn not running due to lack of RAM, uncalculated or damaged.
+    let (done_tx, mut done_rx) =
+        tokio::sync::mpsc::unbounded_channel::<(i64, Option<bool>, Instant)>();
+    loop {
+        while let Ok(done) = done_rx.try_recv() {
+            handle_done_turn(&hub, &running, &mut cooldown, done);
+        }
+        // After reading the turn result: the delayed report failure does not reset the delayed wait.
+        apply_wake_now(&hub, &mut cooldown);
+        // Lack of RAM (#22): not opening a new turn, the message remains in the inbox until the RAM is restored.
+        let low_memory = hub.memory_low();
+        let ids = hub.agents_with_work().unwrap_or_default();
+        for id in ids {
+            if running.lock().expect("running").contains_key(&id) {
+                continue;
+            }
+            if cooldown
+                .get(&id)
+                .is_some_and(|(_, until)| *until > Instant::now())
+            {
+                continue;
+            }
+            if low_memory {
+                hub.note_memory_hold_for(id);
+                continue;
+            }
+            let Ok(Some(job)) = hub.snapshot_agent_job(id) else {
+                continue;
+            };
+            {
+                let mut guard = running.lock().expect("running");
+                if should_defer_code_turn(&job, &guard) {
+                    continue;
+                }
+                // The writer is reserved only once this turn has a permit.
+                guard.insert(id, (job.room_id, false));
+            }
+            let cancel = CancellationToken::new();
+            hub.agent_runs
+                .lock()
+                .expect("agent runs")
+                .insert(id, cancel.clone());
+            let exited = CancellationToken::new();
+            hub.turn_exits
+                .lock()
+                .expect("turn exits")
+                .insert(id, exited.clone());
+            let exit_guard = exited.drop_guard();
+            let (hub, eng, sem, done) = (hub.clone(), eng.clone(), sem.clone(), done_tx.clone());
+            let running = running.clone();
+            tokio::spawn(async move {
+                // Signals the end of this task, however it ends.
+                let _exit_guard = exit_guard;
+                let started = Instant::now();
+                let (_permit, mut job, turn) = match super::acquire_agent_turn(
+                    &hub, &sem, &running, id, &cancel,
+                )
+                .await
+                {
+                    Ok(Some(turn)) => turn,
+                    Err(error) => {
+                        tracing::warn!(target: super::LOG_TARGET, "Agent #{id}: could not read turn settings: {error}");
+                        hub.agent_runs.lock().expect("agent runs").remove(&id);
+                        // The scheduler can already have stopped during Hub shutdown.
+                        let _ = done.send((id, Some(false), started));
+                        return;
+                    }
+                    Ok(None) => {
+                        hub.agent_runs.lock().expect("agent runs").remove(&id);
+                        // The scheduler can already have stopped during Hub shutdown.
+                        let _ = done.send((id, None, started));
+                        return;
+                    }
+                };
+                // Keep turn fields available when RUST_LOG is set to warn.
+                let span = tracing::warn_span!(target: super::LOG_TARGET,
+                    "agent_turn",
+                    provider = job.provider.app(),
+                    room = job.room_id,
+                    member = id,
+                    task = turn
+                        .exec_task_id
+                        .or(turn.inherited_task_id)
+                        .or(turn.task_id)
+                );
+                async {
+                    let rules_before = hub.max_rule_id().unwrap_or(i64::MAX);
+                    hub.load_turn_rules(&mut job);
+                    let cancelled = cancel.clone();
+                    let result = run_agent_turn(&hub, &eng, &job, cancel).await;
+                    hub.finish_full_access_turn(&job);
+                    // The process is over: no one gets the right answer in the middle of the turn.
+                    hub.drop_prompt_waits(id);
+                    if result.is_ok() {
+                        if let Err(error) = hub.settle_inbox(id, turn.inbox_mark) {
+                            tracing::warn!(target: super::LOG_TARGET, %error, "Could not settle agent inbox");
+                        }
+                    } else if cancelled.is_cancelled()
+                        && job.permission_mode == Some(RoomPermissionMode::FullAccess)
+                    {
+                        hub.settle_stopped_full_access_turn(id, started, turn.inbox_mark);
+                    }
+                    // Signal before change of state: interface drop the "doing" line when the message is already there.
+                    let reply = result.as_ref().ok().and_then(|o| o.as_deref()).map(|body| {
+                        let message_id = match hub.post_reply_since(
+                            id,
+                            started,
+                            cancelled.is_cancelled(),
+                            &turn,
+                            body,
+                        ) {
+                            Ok(message_id) => message_id,
+                            Err(e) => {
+                                tracing::warn!(target: super::LOG_TARGET, "{}: could not post the response: {e}", job.label);
+                                None
+                            }
+                        };
+                        (body, message_id)
+                    });
+                    // Interim approval permission for the agent to read the message (and then stop the message as instructed): call the next one.
+                    let loaded: Vec<i64> = job.turn_rules.iter().map(|r| r.id).collect();
+                    if let Err(error) = hub.notify_rules_granted_mid_turn(id, rules_before, &loaded)
+                    {
+                        tracing::warn!(target: super::LOG_TARGET, %error, "Could not notify agent of permission grants");
+                    }
+                    hub.agent_runs.lock().expect("agent runs").remove(&id);
+                    // Stopped (Restart, Resume, deleted from room) or the user reopened the agent
+                    // after the turn started: no wake-up error, no reversal of the next
+                    // turn. `resumed_at` value only holds in `finish_turn_since` (until the error is
+                    // recorded); `settle_task_turn` automatically reads `resumed_at` to see if the turn has stopped.
+                    let error = result.as_ref().err().map(|e| e.to_string());
+                    let err = match hub.finish_turn_since(
+                        id,
+                        started,
+                        cancelled.is_cancelled(),
+                        error.clone(),
+                    ) {
+                        Ok(err) => err,
+                        Err(error) => {
+                            tracing::warn!(target: super::LOG_TARGET, %error, "Could not finish agent turn");
+                            None
+                        }
+                    };
+                    if let Err(e) = hub.settle_task_turn(
+                        id,
+                        started,
+                        cancelled.is_cancelled(),
+                        &turn,
+                        reply,
+                        error.as_deref(),
+                    ) {
+                        tracing::warn!(target: super::LOG_TARGET, error = %e, "Could not settle agent task");
+                    }
+                    let ok = err.is_none();
+                    if let Some(e) = err {
+                        // Provider errors can echo prompts and command arguments.
+                        let cause = result.as_ref().err();
+                        let io_kind = cause
+                            .and_then(|error| error.downcast_ref::<std::io::Error>())
+                            .map(std::io::Error::kind);
+                        let sqlite_code = cause
+                            .and_then(|error| error.downcast_ref::<rusqlite::Error>())
+                            .and_then(rusqlite::Error::sqlite_error)
+                            .map(|error| error.extended_code);
+                        tracing::warn!(target: super::LOG_TARGET,
+                            provider = job.provider.app(),
+                            ?io_kind,
+                            sqlite_code,
+                            "Agent turn failed"
+                        );
+                        if let Err(error) =
+                            hub.agent_event(id, &format!("{} could not run: {e}", job.label))
+                        {
+                            tracing::warn!(target: super::LOG_TARGET, %error, "Could not record turn failure event");
+                        }
+                    }
+                    // The scheduler can already have stopped during Hub shutdown.
+                    let _ = done.send((id, Some(ok), started));
+                }
+                .instrument(span)
+                .await;
+            });
+        }
+        let has_running = !running.lock().expect("running").is_empty();
+        tokio::select! {
+            biased;
+            _ = ct.cancelled() => break,
+            Some(done) = done_rx.recv(), if has_running => {
+                handle_done_turn(&hub, &running, &mut cooldown, done);
+            }
+            _ = tokio::time::sleep(TICK) => {}
+        }
+    }
+}
