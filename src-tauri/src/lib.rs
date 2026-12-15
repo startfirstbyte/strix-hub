@@ -289,6 +289,29 @@ fn enable_pinch_events(app: &tauri::AppHandle) {
     }
 }
 
+fn shutdown_app<G>(stop: &CancellationToken, logging: &mut Option<G>) {
+    stop.cancel();
+    // Clear pending attempts and release the lock before canceling their PTYs.
+    for session in LOGIN_SESSIONS.drain() {
+        session.cancel();
+    }
+    // Tauri exits the process without unwinding the main stack, and startup errors exit directly.
+    drop(logging.take());
+}
+
+fn handle_startup_build_error<G, E: std::fmt::Display>(
+    error: &E,
+    stop: &CancellationToken,
+    logging: &mut Option<G>,
+) {
+    tracing::error!(
+        event = "tauri_startup_build_failed",
+        %error,
+        "Could not open the Strix window"
+    );
+    shutdown_app(stop, logging);
+}
+
 /// Running the app.
 pub fn run() {
     let mut logging = strix::logging::init_logging(&strix::data_dir(), "app.log");
@@ -297,9 +320,7 @@ pub fn run() {
         tracing::error!("Could not start the Hub: {e}");
     }
     let shutdown = Arc::new(ct);
-    // Desktop startup cannot continue without a Tauri application instance.
-    #[allow(clippy::expect_used)]
-    let app = tauri::Builder::default()
+    let app = match tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .register_asynchronous_uri_scheme_protocol("strixcanvas", |_ctx, request, responder| {
@@ -320,17 +341,17 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Could not open the Strix window");
+    {
+        Ok(app) => app,
+        Err(error) => {
+            handle_startup_build_error(&error, &shutdown, &mut logging);
+            std::process::exit(1);
+        }
+    };
     let stop = shutdown.clone();
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
-            stop.cancel();
-            // Clear pending attempts and release the lock before canceling their PTYs.
-            for session in LOGIN_SESSIONS.drain() {
-                session.cancel();
-            }
-            // Tauri exits the process without unwinding the main stack.
-            drop(logging.take());
+            shutdown_app(&stop, &mut logging);
         }
     });
 }
@@ -352,5 +373,30 @@ mod tests {
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["app"]["windows"][0]["dragDropEnabled"], false);
+    }
+
+    #[test]
+    fn startup_build_error_stops_hub_and_flushes_logging() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let ct = tokio_util::sync::CancellationToken::new();
+        let flushed = Arc::new(AtomicBool::new(false));
+        let mut logging = Some(DropFlag(Arc::clone(&flushed)));
+
+        super::handle_startup_build_error(&"window init failed", &ct, &mut logging);
+
+        assert!(ct.is_cancelled());
+        assert!(flushed.load(Ordering::SeqCst));
+        assert!(logging.is_none());
     }
 }
