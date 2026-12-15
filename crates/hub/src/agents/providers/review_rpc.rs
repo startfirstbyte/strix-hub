@@ -11,7 +11,11 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    agents::{AgentEngine, AgentJob, SaveTaskActivityGuard, proctree},
+    agents::{
+        AgentEngine, AgentJob, SaveTaskActivityGuard,
+        diagnostics::{OutputActivity, TurnReport},
+        proctree,
+    },
     hub::Hub,
 };
 
@@ -24,16 +28,18 @@ pub(super) struct Rpc {
 }
 
 impl Rpc {
-    pub(super) fn new(child: &mut Child) -> Result<Self> {
+    fn new(child: &mut Child, activity: &OutputActivity) -> Result<Self> {
         Ok(Self::from_streams(
             child
                 .stdin
                 .take()
                 .context("Provider stdin is unavailable")?,
-            child
-                .stdout
-                .take()
-                .context("Provider stdout is unavailable")?,
+            activity.observe(
+                child
+                    .stdout
+                    .take()
+                    .context("Provider stdout is unavailable")?,
+            ),
         ))
     }
 
@@ -149,6 +155,7 @@ pub(in crate::agents) async fn run(
     engine: &AgentEngine,
     job: &AgentJob,
     cancel: CancellationToken,
+    report: &mut TurnReport,
 ) -> Result<Option<String>> {
     let mut command = match job.provider {
         crate::agents::Provider::Codex => codex::review_command(job, engine)?,
@@ -157,13 +164,15 @@ pub(in crate::agents) async fn run(
         _ => bail!("No isolated approval adapter for this provider"),
     };
     let (mut child, mut tree) = proctree::spawn(&mut command)?;
+    let process = report.spawned(&child);
     let _activity = hub.begin_activity(job.member_id);
     let _save = SaveTaskActivityGuard {
         hub,
+        room_id: job.room_id,
         member_id: job.member_id,
     };
     hub.set_agent_status(job.member_id, "working", child.id())?;
-    let mut rpc = Rpc::new(&mut child)?;
+    let mut rpc = Rpc::new(&mut child, &process.output)?;
     #[cfg(windows)]
     let turn_cancel = cancel.clone();
     let turn = async {
@@ -173,7 +182,16 @@ pub(in crate::agents) async fn run(
         }
         codex::review_turn(hub, job, &mut rpc).await
     };
-    let result = supervise_turn(hub, job.member_id, &mut child, turn, cancel, engine.timeout).await;
+    let result = supervise_turn(
+        hub,
+        job.member_id,
+        &mut child,
+        turn,
+        cancel,
+        engine.timeout,
+        report,
+    )
+    .await;
     match (result, tree.memory_limit_note()) {
         (Err(error), Some(memory)) => Err(error.context(memory)),
         (result, _) => result,
@@ -187,14 +205,26 @@ async fn supervise_turn(
     turn: impl Future<Output = Result<Option<String>>>,
     cancel: CancellationToken,
     timeout: std::time::Duration,
+    report: &mut TurnReport,
 ) -> Result<Option<String>> {
     let mut clock = hub.prompt_waits.track_turn(member_id);
-    let mut stderr = child
-        .stderr
-        .take()
-        .context("Provider stderr is unavailable")?;
+    let process = report.process.as_mut().expect("provider process spawned");
+    let pid = process.pid;
+    let activity = process.output.clone();
+    let mut stderr = activity.observe(
+        child
+            .stderr
+            .take()
+            .context("Provider stderr is unavailable")?,
+    );
+    let stall = async {
+        activity.warn_if_silent(pid).await;
+        std::future::pending::<()>().await;
+    };
     let drain = async {
-        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        if let Err(error) = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await {
+            tracing::warn!(member = member_id, %error, "Could not drain provider stderr");
+        }
         std::future::pending::<()>().await;
     };
     let approval_pending = clock.wait_for_approval();
@@ -203,18 +233,35 @@ async fn supervise_turn(
             .wait()
             .await
             .context("Could not wait for provider exit")?;
+        process.exited(status);
         // The protocol loop can still receive buffered output after a normal exit.
         approval_pending.await;
         bail!("Provider exited ({status}) while waiting for approval")
     };
     let result = tokio::select! {
         biased;
-        _ = cancel.cancelled() => Err(anyhow::anyhow!("Cancelled")),
+        _ = cancel.cancelled() => {
+            report.cancelled();
+            Err(anyhow::anyhow!("Cancelled"))
+        },
         result = exited_during_approval => result,
-        _ = clock.expire_after(timeout) => Err(anyhow::anyhow!("Provider turn timed out")),
+        _ = clock.expire_after(timeout) => {
+            report.timed_out();
+            tracing::warn!(pid, timeout_secs = timeout.as_secs(), "Provider process wait timed out");
+            Err(anyhow::anyhow!("Provider turn timed out"))
+        },
         _ = drain => unreachable!(),
         result = turn => result,
+        _ = stall => unreachable!(),
     };
+    // The RPC turn may complete before the provider process exits. Preserve the existing
+    // cleanup behavior and record an exit code only when it is already available.
+    let process = report.process.as_mut().expect("provider process spawned");
+    if process.status.is_none()
+        && let Ok(Some(status)) = child.try_wait()
+    {
+        process.exited(status);
+    }
     hub.drop_prompt_waits(member_id);
     if let Err(error) = hub.expire_provider_approvals(Some(member_id)) {
         tracing::warn!("Agent #{member_id}: could not expire provider approvals: {error}");
@@ -260,6 +307,8 @@ mod tests {
             .stdin(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         let (mut child, _tree) = proctree::spawn(&mut command).unwrap();
+        let mut report = TurnReport::default();
+        report.spawned(&child);
         let mut stdin = child.stdin.take().unwrap();
         let turn = async {
             hub.ask_provider_approval(member, "Bash", "echo ready", None)
@@ -285,7 +334,8 @@ mod tests {
                     &mut child,
                     turn,
                     CancellationToken::new(),
-                    Duration::from_secs(60)
+                    Duration::from_secs(60),
+                    &mut report,
                 ),
                 provider_exit,
             )

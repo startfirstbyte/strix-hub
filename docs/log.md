@@ -1,5 +1,13 @@
 # Strix Documentation Log
 
+## 2026-12-15
+
+- Document [agent turn lifecycle events and the provider silence warning](architecture/technical-spec.md#local-logs) for [issue #205](https://github.com/startfirstbyte/strix/issues/205).
+
+- Document [diagnostic context](architecture/technical-spec.md#local-logs) and [failure reporting](design/decisions.md#host-resources) for issue #201.
+
+- Document [local logs](architecture/technical-spec.md#local-logs) and [retention](design/decisions.md#host-resources) for [issue #201](https://github.com/startfirstbyte/strix/issues/201).
+
 ## 2026-12-13
 
 - Document shared canvas kit injection (`strix:kit`, `_kit/`) in the [design canvas decisions](design/decisions.md#design-canvas), [project resources](domain/project-resources.md#canvas-artboards-and-comments), and [technical specification](architecture/technical-spec.md#8-attachments-and-canvas-roomsfilesrs). [Issue #64](https://github.com/startfirstbyte/strix/issues/64).

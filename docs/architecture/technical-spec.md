@@ -44,6 +44,20 @@ Strix is a local desktop application developed primarily for Windows. Users crea
 
 The Hub listens on `127.0.0.1:7777` by default. Set `STRIX_PORT` to change the port.[^hub-entry] If `strix serve` is already running with the same port and data-directory token, the app uses that Hub.
 
+### Local Logs
+
+The [Hub CLI](../../crates/hub/src/main.rs) and [desktop app](../../src-tauri/src/lib.rs) call [init_logging](../../crates/hub/src/logging.rs) before starting the Hub. The startup event shows the URL, data directory and log folder. Set `STRIX_HOME` to override the platform's local data directory for Strix. Look in its `logs/` subdirectory for `hub.log.YYYY-MM-DD` or `app.log.YYYY-MM-DD`.
+
+`RUST_LOG` controls both outputs and defaults to `info` when absent or invalid. Use `RUST_LOG=debug` for more detail. Stdout remains available if file setup fails. Only Strix targets go to disk, so HTTP library diagnostics stay out of the files. Keep tokens, commands and message bodies out of events and panic payloads.
+
+Turn logs use the executing task ID when one exists, then the task inherited from a wake-up or the open task at turn start. Task dispatch logs use the assigned task, and permission decisions use the task saved with the request. Events outside a task can omit that field.
+
+At the default `info` level, look for `Agent turn started`, `Provider process spawned`, and `Agent turn finished` for the affected room, member, and task. The finish event gives the provider, outcome and elapsed time in milliseconds. A provider exit event records its PID and exit status when observed. If the process must be cleaned up before an exit is observed, the finish event shows `exit_observed=false` and leaves the exit code empty. These events record metadata only.
+
+A running provider emits one `Provider turn has no output` warning after 300 seconds without bytes on stdout or stderr. Set a positive integer `STRIX_TURN_STALL_SECS` in the Hub or desktop process environment to change the threshold. Strix reads it on first use in each process and defaults to 300 if absent or invalid. Silence can also occur during normal work or while waiting for approval. The warning leaves the provider running. The separate `STRIX_TURN_TIMEOUT_MINS` budget still defaults to 60 minutes and pauses during in-turn approval. [Turn diagnostics](../../crates/hub/src/agents/diagnostics.rs).
+
+Files rotate daily at UTC midnight on the next write. Each prefix keeps up to seven files with no byte limit. The background writer drains on guard drop. Abrupt termination or a full queue can lose events. The panic hook records the message, source location and a forced backtrace before calling the previous hook.
+
 <a name="2-cấu-trúc-repo"></a>
 ## 2. Repository Map
 

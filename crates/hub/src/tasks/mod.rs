@@ -415,22 +415,34 @@ fn dispatch_ready_tasks_for(
             continue;
         }
         busy_members.insert(c.member_id);
-        status::apply(conn, Target::Task(c.id), Actor::Hub, Event::Dispatch)?;
-        let body = format!(
-            "Task #{} cho @{} ({}): {}",
-            c.id, c.member_label, c.label_name, c.title
+        let delivered = (|| {
+            status::apply(conn, Target::Task(c.id), Actor::Hub, Event::Dispatch)?;
+            let body = format!(
+                "Task #{} cho @{} ({}): {}",
+                c.id, c.member_label, c.label_name, c.title
+            );
+            let msg_id = insert_message(
+                conn,
+                room_id,
+                None,
+                "event",
+                &body,
+                None,
+                "labels",
+                Some(c.id),
+            )?;
+            deliver_assignment(conn, room_id, msg_id, c.member_id)
+        })()
+        .inspect_err(|error| {
+            tracing::warn!(room = room_id, member = c.member_id, task = c.id,
+                %error, "Could not dispatch task");
+        })?;
+        tracing::debug!(
+            room = room_id,
+            member = c.member_id,
+            task = c.id,
+            "Dispatched task"
         );
-        let msg_id = insert_message(
-            conn,
-            room_id,
-            None,
-            "event",
-            &body,
-            None,
-            "labels",
-            Some(c.id),
-        )?;
-        let delivered = deliver_assignment(conn, room_id, msg_id, c.member_id)?;
         for id in delivered {
             if !woken.contains(&id) {
                 woken.push(id);
@@ -1029,15 +1041,18 @@ impl Hub {
     }
 
     /// Record the running time, number of calls to the tool, the steps, and the last 20 tools of the turn on the opening.
-    pub(crate) fn record_turn_activity(&self, member_id: i64, turn: &TurnStart) {
-        if turn.exec_task_id.is_none() || turn.is_plan_report_only {
+    pub(crate) fn record_turn_activity(&self, room_id: i64, member_id: i64, turn: &TurnStart) {
+        let Some(exec_task_id) = turn.exec_task_id else {
+            return;
+        };
+        if turn.is_plan_report_only {
             return;
         }
         let Some(snap) = self.snapshot_activity(member_id) else {
             return;
         };
         let conn = self.conn();
-        let found: Option<(i64, String)> = conn
+        let found: rusqlite::Result<Option<(i64, String)>> = conn
             .query_row(
                 "SELECT id, tools_json FROM tasks
                  WHERE member_id = ?1 AND status IN ('queued','running','failed')
@@ -1045,11 +1060,15 @@ impl Hub {
                 [member_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()
-            .ok()
-            .flatten();
-        let Some((task_id, existing_tools_json)) = found else {
-            return;
+            .optional();
+        let (task_id, existing_tools_json) = match found {
+            Ok(Some(task)) => task,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(room = room_id, member = member_id, task = exec_task_id,
+                    %error, "Could not read task activity");
+                return;
+            }
         };
         let mut tools: Vec<DoneTool> =
             serde_json::from_str(&existing_tools_json).unwrap_or_default();
@@ -1061,23 +1080,27 @@ impl Hub {
         let tools_json = serde_json::to_string(&tools).unwrap_or_else(|_| "[]".into());
         let elapsed = snap.elapsed_secs.max(0);
         let tool_count = snap.total_tools.max(0);
-        if !snap.steps.is_empty() {
+        let stored = if !snap.steps.is_empty() {
             let steps_json = serde_json::to_string(&snap.steps).unwrap_or_else(|_| "[]".into());
-            let _ = conn.execute(
+            conn.execute(
                 "UPDATE tasks
                  SET run_seconds = run_seconds + ?2, tool_count = tool_count + ?3,
                      steps_json = ?4, tools_json = ?5
                  WHERE id = ?1",
                 params![task_id, elapsed, tool_count, steps_json, tools_json],
-            );
+            )
         } else {
-            let _ = conn.execute(
+            conn.execute(
                 "UPDATE tasks
                  SET run_seconds = run_seconds + ?2, tool_count = tool_count + ?3,
                      tools_json = ?4
                  WHERE id = ?1",
                 params![task_id, elapsed, tool_count, tools_json],
-            );
+            )
+        };
+        if let Err(error) = stored {
+            tracing::warn!(room = room_id, member = member_id, task = task_id,
+                %error, "Could not save task activity");
         }
     }
 
@@ -1789,6 +1812,51 @@ mod tests {
 
     fn setup_room(h: &Hub) -> (String, i64, String, i64, String) {
         setup_room_with_worker(h, "antigravity")
+    }
+
+    #[test]
+    fn dispatch_write_failure_logs_room_member_and_task() {
+        let h = hub();
+        let (code, _, master_key, worker, _) = setup_room(&h);
+        h.create_tasks(
+            &master_key,
+            &[spec(None, "Design", "Private task title", None)],
+        )
+        .unwrap();
+        let room = h.room_info(&code).unwrap().id;
+        let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+        let conn = h.conn();
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER reject_dispatch BEFORE UPDATE OF status ON tasks
+             WHEN NEW.status = 'queued'
+             BEGIN SELECT RAISE(ABORT, 'simulated dispatch failure'); END;",
+        )
+        .unwrap();
+
+        let capture = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(capture.reopen().unwrap())
+            .finish();
+        let error = tracing::subscriber::with_default(subscriber, || {
+            dispatch_ready_tasks_for(&conn, room, None).unwrap_err()
+        });
+        assert_eq!(error.to_string(), "simulated dispatch failure");
+        let log = std::fs::read_to_string(capture.path()).unwrap();
+        let warning = log
+            .lines()
+            .find(|line| line.contains("Could not dispatch task"))
+            .expect("dispatch warning");
+        for field in [
+            "WARN".into(),
+            format!("room={room}"),
+            format!("member={worker}"),
+            format!("task={task}"),
+        ] {
+            assert!(warning.contains(&field), "missing {field} in {warning}");
+        }
+        assert!(!log.contains("Private task title"));
     }
 
     fn setup_room_with_worker(h: &Hub, provider: &str) -> (String, i64, String, i64, String) {
@@ -3194,7 +3262,7 @@ mod tests {
                 agy,
                 br#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","content":"ok"}]}}"#,
             );
-            h.record_turn_activity(agy, &t1);
+            h.record_turn_activity(h.room_info(&room.code).unwrap().id, agy, &t1);
         }
         h.attach(&ak, "ui.html", Some("design")).unwrap();
         let file_msg = h.messages(&room.code, 0).unwrap().pop().unwrap();

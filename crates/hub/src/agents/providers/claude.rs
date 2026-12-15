@@ -341,7 +341,7 @@ fn build_command_in(
             continue;
         }
         if !crate::permissions::well_formed_rule(r) {
-            tracing::warn!(rule = r, "Ignoring a malformed rule in --allowedTools");
+            tracing::warn!("Ignoring a malformed rule in --allowedTools");
             continue;
         }
         if !allowed.contains(&r) {
