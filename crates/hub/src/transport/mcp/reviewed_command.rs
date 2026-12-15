@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 use super::CommandReq;
 #[cfg(windows)]
 use crate::agents::{execute_powershell, powershell_path};
+use crate::permissions::DenialSource;
 use crate::{agents::Provider, hub::Hub, permissions::RoomPermissionMode};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
@@ -23,7 +24,15 @@ fn writer_folder(hub: &Hub, id: i64) -> Result<PathBuf> {
                 .session
                 .as_deref()
                 .is_some_and(|s| s.starts_with("isolated:")),
-        "Requires an active standard Antigravity Auto writer"
+        {
+            hub.log_blocked_action(
+                DenialSource::WritePolicy,
+                "AntigravityCommand",
+                id,
+                job.room_id,
+            );
+            "Requires an active standard Antigravity Auto writer"
+        }
     );
     Ok(job.folder)
 }
@@ -42,7 +51,9 @@ fn scope(hub: &Hub, id: i64) -> Result<(CancellationToken, CancellationToken)> {
 
 pub(super) async fn run(hub: &Hub, request: CommandReq) -> Result<String> {
     let id = hub.member(&request.member_key)?.id;
-    let (cancelled, exited) = scope(hub, id)?;
+    let (cancelled, exited) = scope(hub, id).inspect_err(|_| {
+        hub.log_provider_block(id, "AntigravityCommand", DenialSource::TurnEnded);
+    })?;
     tokio::select! {
         biased;
         _ = cancelled.cancelled() => Err(anyhow!("Turn cancelled. Check the outcome before any further action.")),
@@ -60,7 +71,10 @@ async fn review_and_run(hub: &Hub, id: i64, script: &str) -> Result<String> {
                     || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
             })
             && !script.replace("\r\n", "\n").contains('\r'),
-        "Supply a reviewable shell command of at most {MAX_COMMAND_BYTES} bytes"
+        {
+            hub.log_provider_block(id, "AntigravityCommand", DenialSource::NotReviewable);
+            anyhow!("Supply a reviewable shell command of at most {MAX_COMMAND_BYTES} bytes")
+        }
     );
     let folder = writer_folder(hub, id)?;
     #[cfg(windows)]

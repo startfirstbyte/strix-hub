@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Document [permission denial events](architecture/technical-spec.md#local-logs) and [how to trace a denial](domain/permissions.md#trace-a-denial) for [issue #208](https://github.com/startfirstbyte/strix/issues/208).
+
 - List the [public Rust API](architecture/technical-spec.md#public-rust-api) by caller and map [file and provider modules](architecture/technical-spec.md#file-and-provider-modules) for [issue #198](https://github.com/startfirstbyte/strix/issues/198).
 
 - Document the [poisoned mutex and panic policy](architecture/technical-spec.md#poisoned-mutex-and-panic-policy) and workspace `unwrap_used`/`expect_used` lints for [issue #199](https://github.com/startfirstbyte/strix/issues/199).

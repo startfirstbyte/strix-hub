@@ -62,6 +62,8 @@ The [Hub CLI](../../crates/hub/src/main.rs) and [desktop app](../../src-tauri/sr
 
 `RUST_LOG` controls both outputs and defaults to `info` when absent or invalid. Use `RUST_LOG=debug` for more detail. Stdout remains available if file setup fails. Only Strix targets go to disk, so HTTP library diagnostics stay out of the files. Keep tokens, commands and message bodies out of events and panic payloads.
 
+At `info`, [`Permission denied`](../../crates/hub/src/permissions/denial.rs) records a fixed `tool` label (`unknown` for unrecognized names), `source` (`user`, `expired`, `write_policy`, `not_reviewable`, `turn_ended`, `unidentified`, `error` or `provider_exit`), known `member`, `room` and `task` IDs, and `request` only for an existing permission card. Commands, paths, notes and denial messages stay out of this event.
+
 Turn logs use the executing task ID when one exists, then the task inherited from a wake-up or the open task at turn start. Task dispatch logs use the assigned task, and permission decisions use the task saved with the request. Events outside a task can omit that field. Each task status change logs `Task status changed` at `debug` with the task, actor, event and target status, and never the note.
 
 At the default `info` level, look for `Agent turn started`, `Provider process spawned`, and `Agent turn finished` for the affected room, member, and task. The finish event gives the provider, outcome and elapsed time in milliseconds. A provider exit event records its PID and exit status when observed. If the process must be cleaned up before an exit is observed, the finish event shows `exit_observed=false` and leaves the exit code empty. These events record metadata only.

@@ -3193,3 +3193,5 @@ async fn multiline_command_without_rule_can_allow_once_in_turn() {
     assert_eq!(waiter.await.unwrap(), PromptOutcome::Allow);
     assert!(h.turn_rules(a).unwrap().is_empty());
 }
+
+mod denial_logs;

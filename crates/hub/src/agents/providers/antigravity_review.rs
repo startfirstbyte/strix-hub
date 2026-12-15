@@ -1,4 +1,5 @@
 //! Only the Hub applies changes requested by the isolated ACP worker.
+use crate::permissions::DenialSource;
 use crate::tasks::TaskSpec;
 use crate::{agents::AgentJob, hub::Hub, permissions::RoomPermissionMode};
 use anyhow::{Context, Result, ensure};
@@ -331,6 +332,7 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
             if job.permission_mode.is_none()
                 || hub.active_permission_mode(job.member_id) != job.permission_mode =>
         {
+            hub.log_blocked_action(DenialSource::TurnEnded, "Task", job.member_id, job.room_id);
             anyhow::bail!(Declined("Task changes require an active execution turn."));
         }
         // Task authority comes from room membership, independent of project write access.
@@ -348,11 +350,23 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
             note.as_deref(),
         )),
         _ if !job.can_write => {
+            let tool = if matches!(request, Request::Command { .. }) {
+                "Bash"
+            } else {
+                "Edit"
+            };
+            hub.log_blocked_action(DenialSource::WritePolicy, tool, job.member_id, job.room_id);
             anyhow::bail!(Declined(
                 "This turn does not allow project changes or commands."
             ));
         }
         Request::Command { .. } if job.permission_mode == Some(RoomPermissionMode::Auto) => {
+            hub.log_blocked_action(
+                DenialSource::WritePolicy,
+                "Bash",
+                job.member_id,
+                job.room_id,
+            );
             anyhow::bail!(Declined(
                 "Switch to Manual or Accept edits to approve a command."
             ));
