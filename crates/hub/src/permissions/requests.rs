@@ -204,11 +204,8 @@ impl Hub {
     }
 
     pub(super) fn record_claude_denial(&self, member_id: i64) {
-        if let Some(turn) = self
-            .active_turns
-            .lock()
-            .expect("active_turns")
-            .get_mut(&member_id)
+        if let Some(turn) =
+            crate::lock_or_recover(&self.active_turns, "active_turns").get_mut(&member_id)
         {
             turn.claude_denied = true;
         }

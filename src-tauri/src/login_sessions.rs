@@ -20,9 +20,17 @@ impl<T> LoginSessions<T> {
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<&'static str, LoginAttempt<T>>> {
-        self.attempts
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        match self.attempts.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                tracing::warn!(
+                    lock = "login_sessions",
+                    "Recovered poisoned mutex after a panic"
+                );
+                self.attempts.clear_poison();
+                poisoned.into_inner()
+            }
+        }
     }
 
     pub(super) fn begin(&self, provider: &'static str, token: Arc<()>) -> Option<T> {

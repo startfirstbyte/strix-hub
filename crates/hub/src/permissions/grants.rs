@@ -155,7 +155,7 @@ impl Hub {
             .collect::<rusqlite::Result<_>>()?;
         // The right to pay for the waiting turn is used.
         let in_turn: Vec<i64> = {
-            let mut answered = self.answered_in_turn.lock().expect("answered_in_turn");
+            let mut answered = crate::lock_or_recover(&self.answered_in_turn, "answered_in_turn");
             rows.iter()
                 .map(|(_, _, q)| *q)
                 .filter(|q| answered.remove(q))

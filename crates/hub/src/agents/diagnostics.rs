@@ -94,7 +94,7 @@ impl OutputActivity {
     }
 
     fn stop(&self) {
-        *self.0.lock().expect("provider output activity") = None;
+        *crate::lock_or_recover(&self.0, "provider_output_activity") = None;
     }
 
     pub(super) async fn warn_if_silent(&self, pid: Option<u32>) {
@@ -104,7 +104,7 @@ impl OutputActivity {
     async fn warn_after(&self, pid: Option<u32>, period: Duration) {
         loop {
             let remaining = {
-                let mut last = self.0.lock().expect("provider output activity");
+                let mut last = crate::lock_or_recover(&self.0, "provider_output_activity");
                 let Some(last_output) = *last else { return };
                 let idle = last_output.elapsed();
                 if idle >= period {
@@ -148,7 +148,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for ObservedOutput<R> {
         let polled = Pin::new(&mut self.reader).poll_read(cx, buf);
         if matches!(polled, Poll::Ready(Ok(()))) && buf.filled().len() > start {
             let monitoring = self.activity.as_ref().is_some_and(|activity| {
-                let mut last = activity.0.lock().expect("provider output activity");
+                let mut last = crate::lock_or_recover(&activity.0, "provider_output_activity");
                 if let Some(last) = last.as_mut() {
                     *last = Instant::now();
                     true
