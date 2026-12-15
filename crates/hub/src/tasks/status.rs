@@ -205,6 +205,12 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
     })
 }
 
+pub(super) fn validate_retry(id: i64, from: TaskStatus) -> Result<()> {
+    transition(from, Actor::User, Event::Retry)
+        .map(|_| ())
+        .map_err(|e| e.error(id))
+}
+
 pub(super) enum Target {
     /// State already read in this transaction. Report invalid transitions to the caller.
     Known(i64, TaskStatus),
