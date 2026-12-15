@@ -1,0 +1,366 @@
+//! Task lifecycle rules. Callers retain their transaction, authorization and notifications.
+use super::{Connection, REQUEST_TTL_SECS, Result, WaitingOn, anyhow, bail};
+use rusqlite::{
+    params_from_iter,
+    types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TaskStatus {
+    Todo,
+    Queued,
+    Running,
+    Done,
+    Blocked,
+    Failed,
+    Cancelled,
+}
+
+impl TaskStatus {
+    const ALL: [Self; 7] = [
+        Self::Todo,
+        Self::Queued,
+        Self::Running,
+        Self::Done,
+        Self::Blocked,
+        Self::Failed,
+        Self::Cancelled,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub(super) fn accepts_turn(self) -> bool {
+        matches!(self, Self::Queued | Self::Running | Self::Failed)
+    }
+}
+
+impl FromSql for TaskStatus {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let name = value.as_str()?;
+        Self::ALL
+            .into_iter()
+            .find(|s| s.as_str() == name)
+            .ok_or_else(|| FromSqlError::Other(format!("Unknown task status: {name}").into()))
+    }
+}
+
+impl ToSql for TaskStatus {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(self.as_str().into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Actor {
+    Agent,
+    Turn,
+    User,
+    Hub,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Event<'a> {
+    Complete {
+        note: Option<&'a str>,
+        result: Option<i64>,
+    },
+    Wait(WaitingOn, Option<&'a str>),
+    Block(Option<&'a str>),
+    Cancel(Option<&'a str>),
+    Retry,
+    Fail(&'a str),
+    PendingPermission,
+    Requeue,
+    Dispatch,
+    Start,
+    Recover,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Write<T> {
+    Keep,
+    Set(Option<T>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Finish {
+    Keep,
+    Clear,
+    StampIfMissing,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Change<'a> {
+    status: TaskStatus,
+    // Every status write clears waiting_on unless a wait target was supplied.
+    waiting_on: Option<WaitingOn>,
+    note: Write<&'a str>,
+    finished_at: Finish,
+    result_msg_id: Write<i64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Rejected {
+    Cancelled,
+    Already(TaskStatus),
+    CannotRetry,
+    Invalid,
+}
+
+impl Rejected {
+    fn error(self, id: i64) -> anyhow::Error {
+        match self {
+            Self::Cancelled => anyhow!("Task #{id} was cancelled"),
+            Self::Already(status) => anyhow!("Task #{id} already has status {}", status.as_str()),
+            Self::CannotRetry => anyhow!("Only failed or blocked tasks can be retried"),
+            Self::Invalid => anyhow!("Invalid transition for task #{id}"),
+        }
+    }
+}
+
+fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change<'_>, Rejected> {
+    use Actor::*;
+    use Event::*;
+    use TaskStatus::*;
+    use Write::{Keep, Set};
+    let change = |status| Change {
+        status,
+        waiting_on: None,
+        note: Keep,
+        finished_at: Finish::Keep,
+        result_msg_id: Keep,
+    };
+    let terminal = |status| Change {
+        finished_at: Finish::StampIfMissing,
+        ..change(status)
+    };
+    let optional = |note: Option<_>| if note.is_some() { Set(note) } else { Keep };
+    Ok(match (from, actor, event) {
+        (Cancelled, Agent, _) | (Cancelled, User, Complete { .. }) => {
+            return Err(Rejected::Cancelled);
+        }
+        (Done | Cancelled, User, Cancel(_)) => return Err(Rejected::Already(from)),
+        (_, Turn, _) if !from.accepts_turn() => return Err(Rejected::Invalid),
+        (_, Agent, Complete { note, .. }) => Change {
+            note: optional(note),
+            ..terminal(Done)
+        },
+        (_, Turn, Complete { note, result }) => Change {
+            note: Set(note),
+            result_msg_id: Set(result),
+            ..terminal(Done)
+        },
+        (_, User, Complete { .. }) => terminal(Done),
+        (_, Agent, Cancel(note)) => Change {
+            note: optional(note),
+            ..terminal(Cancelled)
+        },
+        (_, User, Cancel(_)) => terminal(Cancelled),
+        (Done | Cancelled, Hub, Cancel(_)) => return Err(Rejected::Invalid),
+        (_, Hub, Cancel(_)) => terminal(Cancelled),
+        (_, Agent, Wait(target, note)) => Change {
+            waiting_on: Some(target),
+            note: optional(note),
+            result_msg_id: Set(None),
+            ..change(Running)
+        },
+        (_, Agent, Block(note)) => Change {
+            note: optional(note),
+            result_msg_id: Set(None),
+            ..change(Blocked)
+        },
+        (_, Turn, Wait(target, note)) => Change {
+            waiting_on: Some(target),
+            note: Set(note),
+            ..change(Running)
+        },
+        (_, Turn, Block(note)) => Change {
+            note: Set(note),
+            ..change(Blocked)
+        },
+        (_, Turn, Fail(note)) => Change {
+            note: Set(Some(note)),
+            ..change(Failed)
+        },
+        (_, Turn, PendingPermission) => change(Running),
+        (_, Turn, Requeue) | (Todo, Hub, Dispatch) | (Running, Hub, Recover) => change(Queued),
+        (_, Hub, Start) if from.accepts_turn() => change(Running),
+        (Failed | Blocked, User, Retry) => Change {
+            note: Set(None),
+            finished_at: Finish::Clear,
+            ..change(Queued)
+        },
+        (_, User, Retry) => return Err(Rejected::CannotRetry),
+        _ => return Err(Rejected::Invalid),
+    })
+}
+
+pub(super) enum Target {
+    /// State already read in this transaction. Report invalid transitions to the caller.
+    Known(i64, TaskStatus),
+    /// Guarded operations leave ineligible rows untouched.
+    Task(i64),
+    Assignment(i64, i64),
+    Interrupted,
+}
+
+// Generate guards from the same rules as single-row changes. A guarded update may
+// cover several source states only when their column effects are identical.
+fn guarded(actor: Actor, event: Event<'_>) -> Result<(String, Change<'_>)> {
+    let mut accepted = TaskStatus::ALL.into_iter().filter_map(|from| {
+        transition(from, actor, event)
+            .ok()
+            .map(|change| (from, change))
+    });
+    let (first, change) = accepted
+        .next()
+        .ok_or_else(|| anyhow!("No eligible task states"))?;
+    let mut names = vec![format!("'{}'", first.as_str())];
+    for (from, next) in accepted {
+        if next != change {
+            bail!("Guarded transition has inconsistent column effects");
+        }
+        names.push(format!("'{}'", from.as_str()));
+    }
+    Ok((format!("status IN ({})", names.join(",")), change))
+}
+
+pub(super) fn apply(
+    conn: &Connection,
+    target: Target,
+    actor: Actor,
+    event: Event<'_>,
+) -> Result<usize> {
+    let (guard, change) = match target {
+        Target::Known(id, from) => (
+            "status = ?".to_owned(),
+            transition(from, actor, event).map_err(|e| e.error(id))?,
+        ),
+        _ => guarded(actor, event)?,
+    };
+    let mut sql = String::from("UPDATE tasks SET status = ?, waiting_on = ?");
+    let mut values: Vec<Value> = vec![
+        change.status.as_str().to_owned().into(),
+        change.waiting_on.map(|w| w.as_str().to_owned()).into(),
+    ];
+    if let Write::Set(note) = change.note {
+        sql.push_str(", note = ?");
+        values.push(note.map(str::to_owned).into());
+    }
+    if let Write::Set(result) = change.result_msg_id {
+        sql.push_str(", result_msg_id = ?");
+        values.push(result.into());
+    }
+    match change.finished_at {
+        Finish::Keep => {}
+        Finish::Clear => sql.push_str(", finished_at = NULL"),
+        Finish::StampIfMissing => {
+            sql.push_str(", finished_at = COALESCE(finished_at, unixepoch())")
+        }
+    }
+    sql.push_str(" WHERE ");
+    sql.push_str(&guard);
+    match target {
+        Target::Known(id, from) => {
+            values.push(from.as_str().to_owned().into());
+            sql.push_str(" AND id = ?");
+            values.push(id.into());
+        }
+        Target::Task(id) => {
+            sql.push_str(" AND id = ?");
+            values.push(id.into());
+        }
+        Target::Assignment(id, member) => {
+            sql.push_str(" AND id = ? AND member_id = ?");
+            values.extend([Value::from(id), Value::from(member)]);
+        }
+        Target::Interrupted => {
+            sql.push_str(" AND NOT EXISTS (
+                SELECT 1 FROM permission_requests p
+                WHERE p.task_id = tasks.id AND p.member_id = tasks.member_id
+                  AND p.provider = 'antigravity' AND p.status = 'pending'
+                  AND p.created_at >= unixepoch() - ?
+                  AND json_extract(p.input_json, '$.provider_approval') IS NOT 1
+            ) AND member_id IN (SELECT id FROM members WHERE launched_by_hub = 1 AND status != 'removed')");
+            values.push(REQUEST_TTL_SECS.into());
+        }
+    }
+    Ok(conn
+        .prepare_cached(&sql)?
+        .execute(params_from_iter(values))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Actor::*;
+    use Event::*;
+    use TaskStatus::*;
+
+    #[test]
+    fn statuses_round_trip_as_sql_text() {
+        let conn = Connection::open_in_memory().unwrap();
+        for status in TaskStatus::ALL {
+            let stored: TaskStatus = conn.query_row("SELECT ?", [status], |r| r.get(0)).unwrap();
+            assert_eq!(stored, status);
+        }
+        assert!(
+            conn.query_row("SELECT 'unknown'", [], |r| r.get::<_, TaskStatus>(0))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn transition_matrix() {
+        let done = Complete {
+            note: None,
+            result: None,
+        };
+        let active = &[Queued, Running, Failed][..];
+        let open = &[Todo, Queued, Running, Blocked, Failed][..];
+        let live = &[Todo, Queued, Running, Blocked, Failed, Done][..];
+        for (actor, event, sources, to) in [
+            (Agent, done, live, Done),
+            (Turn, done, active, Done),
+            (User, done, live, Done),
+            (Agent, Cancel(None), live, Cancelled),
+            (User, Cancel(None), open, Cancelled),
+            (Hub, Cancel(None), open, Cancelled),
+            (Agent, Wait(WaitingOn::User, None), live, Running),
+            (Turn, Wait(WaitingOn::Provider, None), active, Running),
+            (Agent, Block(None), live, Blocked),
+            (Turn, Block(None), active, Blocked),
+            (Turn, Fail("reason"), active, Failed),
+            (Turn, PendingPermission, active, Running),
+            (Turn, Requeue, active, Queued),
+            (Hub, Dispatch, &[Todo], Queued),
+            (Hub, Start, active, Running),
+            (Hub, Recover, &[Running], Queued),
+            (User, Retry, &[Failed, Blocked], Queued),
+        ] {
+            for from in TaskStatus::ALL {
+                assert_eq!(
+                    transition(from, actor, event).ok().map(|c| c.status),
+                    sources.contains(&from).then_some(to),
+                    "{from:?} {actor:?} {event:?}"
+                );
+            }
+        }
+        assert_eq!(transition(Cancelled, Agent, done), Err(Rejected::Cancelled));
+        assert_eq!(
+            transition(Done, User, Cancel(None)),
+            Err(Rejected::Already(Done))
+        );
+        assert_eq!(transition(Failed, Hub, done), Err(Rejected::Invalid));
+    }
+}
