@@ -24,6 +24,9 @@ sources:
   - id: http-api
     resource: https://github.com/startfirstbyte/strix/blob/7d19a70e30e86b4b1dfd0cf73e10d451fbf92dc0/crates/hub/src/transport/api.rs
     title: HTTP API routes
+  - id: permission-modules
+    resource: https://github.com/startfirstbyte/strix/tree/de90762a01c5bed116dd510158c8fb24af9402fa/crates/hub/src/permissions
+    title: Hub permission modules
   - id: providers
     resource: https://github.com/startfirstbyte/strix/tree/4bd679fc7d73d1505c1a018e30b255dc9eee8e9c/crates/hub/src/agents/providers
     title: Provider CLI adapters
@@ -70,9 +73,23 @@ The Cargo workspace contains [`strix-hub`](../../crates/hub/Cargo.toml) and [`st
 | [`crates/hub/src/hub.rs`](../../crates/hub/src/hub.rs) | `Hub` state, [rooms, members, messages, and inboxes](../domain/rooms-and-chat.md). Some orchestration methods call other domains. |
 | [`crates/hub/src/rooms/`](../../crates/hub/src/rooms/) | `role_library.rs` supplies [room roles](../domain/rooms-and-chat.md). `files.rs` handles [attachments and canvas](../domain/project-resources.md). |
 | [`crates/hub/src/tasks/`](../../crates/hub/src/tasks/) | [Work Planning](../domain/work-planning.md), including dependencies, dispatch, and task results. `status.rs` owns every `tasks.status` write. |
-| [`crates/hub/src/permissions/`](../../crates/hub/src/permissions/) | [Permissions and Approval](../domain/permissions.md), including write policy, permission requests, and in-turn waiters. |
+| [`crates/hub/src/permissions/`](../../crates/hub/src/permissions/) | [Permissions and Approval](../domain/permissions.md). Start with [decision.rs](../../crates/hub/src/permissions/decision.rs) for approval decisions and [policy.rs](../../crates/hub/src/permissions/policy.rs) for write access.[^permission-modules] |
 | [`crates/hub/src/agents/`](../../crates/hub/src/agents/) | [Agent Execution](../domain/agent-execution.md). [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) schedules turns. [providers/mod.rs](../../crates/hub/src/agents/providers/mod.rs) selects the adapter. See the [agent module map](#agent-modules). |
 | [`crates/hub/src/projects/`](../../crates/hub/src/projects/) | [Project Resources](../domain/project-resources.md). `git.rs` reads Git and PR information, and `watch.rs` monitors changes. |
+
+#### Permission Modules
+
+The [module root](../../crates/hub/src/permissions/mod.rs) keeps the shared types and exports used by Hub callers.
+
+| Responsibility | Source |
+| --- | --- |
+| Create, list, count and expire permission requests | [requests.rs](../../crates/hub/src/permissions/requests.rs) |
+| Suggest, validate and compare rules, including dangerous command checks | [rules.rs](../../crates/hub/src/permissions/rules.rs) |
+| List, revoke and track saved grants across turns | [grants.rs](../../crates/hub/src/permissions/grants.rs) |
+| Request approval during a turn and register waiters | [live.rs](../../crates/hub/src/permissions/live.rs) and [prompt_waits.rs](../../crates/hub/src/permissions/prompt_waits.rs) |
+| Check write access and manage Full access grants | [policy.rs](../../crates/hub/src/permissions/policy.rs) and [full_access.rs](../../crates/hub/src/permissions/full_access.rs) |
+| Commit the decision, deliver it to a waiter or wake the member | [decision.rs](../../crates/hub/src/permissions/decision.rs) |
+| Verify permission behavior and delivery order | [tests.rs](../../crates/hub/src/permissions/tests.rs) |
 
 #### Agent Modules
 
@@ -239,4 +256,5 @@ See the [design decisions](../design/decisions.md) for implementation status and
 [^storage]: [`SCHEMA_VERSION` and `prepare`](../../crates/hub/src/storage/db.rs) define database setup and upgrades.
 [^mcp]: [The MCP tools](../../crates/hub/src/transport/mcp.rs) receive requests and call the Hub.
 [^http-api]: [The HTTP API router](../../crates/hub/src/transport/api.rs) maps routes to handlers.
+[^permission-modules]: [Permission modules](../../crates/hub/src/permissions/) share the existing Hub API.
 [^providers]: [CLI adapters](../../crates/hub/src/agents/providers/) build commands, parse output, and identify sessions.
