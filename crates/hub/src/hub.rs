@@ -3,6 +3,9 @@
 //! All database writes go through this layer. MCP tools and the management API call
 //! public methods on [`Hub`].
 
+/// Log target shared by the Hub submodules, matching the target before the split.
+const LOG_TARGET: &str = module_path!();
+
 mod briefing;
 mod labels;
 mod maintenance;

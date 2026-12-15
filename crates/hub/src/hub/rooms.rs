@@ -98,15 +98,14 @@ impl Hub {
                 .await
                 .is_err()
             {
-                tracing::warn!("Room {code}: an agent turn did not stop in time, keeping uploads");
+                tracing::warn!(target: super::LOG_TARGET, "Room {code}: an agent turn did not stop in time, keeping uploads");
                 stopped = false;
                 break;
             }
         }
         for rule in &purged.agy_rules {
             if let Err(e) = crate::agents::remove_agy_rule(rule) {
-                tracing::warn!(
-                    "Could not remove rule {rule} from the Antigravity configuration: {e}"
+                tracing::warn!(target: super::LOG_TARGET, "Could not remove rule {rule} from the Antigravity configuration: {e}"
                 );
             }
         }

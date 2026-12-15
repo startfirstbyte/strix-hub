@@ -115,7 +115,7 @@ impl Hub {
         };
         self.wake(&woken);
         if let Err(e) = self.link_prs_from_text(m.room_id, body, "agent") {
-            tracing::warn!("Could not track the PR referenced in message #{id}: {e}");
+            tracing::warn!(target: super::LOG_TARGET, "Could not track the PR referenced in message #{id}: {e}");
         }
         Ok(if woken.is_empty() {
             format!("Posted #{id}. No agents were woken. Mention a role to wake it now.")
