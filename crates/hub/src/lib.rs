@@ -3,23 +3,26 @@
 pub mod agents;
 pub mod hub;
 pub mod logging;
-pub mod permissions;
+pub(crate) mod permissions;
 mod projects;
 mod rooms;
 mod storage;
 mod sync;
-pub mod tasks;
+pub(crate) mod tasks;
 pub mod text;
 mod transport;
 
 pub(crate) use sync::lock_or_recover;
 
 // Public routes for CLI, Tauri and integrated testing.
-pub use agents::{activity, cli_shim, login, memguard, proctree, runner};
+pub(crate) use agents::{activity, cli_shim};
+pub use agents::{login, memguard, proctree, runner};
 pub use projects::{git, watch};
-pub use rooms::{design_rules, files, role_library};
+pub use rooms::files;
+pub(crate) use rooms::{design_rules, role_library};
 pub use storage::db;
-pub use transport::{api, app, app_with_agent_token, auth, mcp};
+pub(crate) use transport::mcp;
+pub use transport::{api, app, app_with_agent_token, auth};
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -28,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::hub::Hub;
 
-pub const DEFAULT_PORT: u16 = 7777;
+pub(crate) const DEFAULT_PORT: u16 = 7777;
 
 /// Data directory: `STRIX_HOME`, if not then `%LOCALAPPDATA%\Strix`.
 ///

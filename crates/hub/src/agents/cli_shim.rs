@@ -16,9 +16,9 @@ const MAX_SHIM_BYTES: u64 = 16 * 1024;
 
 /// The real way to open a CLI: the program plus the arguments that are in front of the Strix arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Launch {
-    pub program: PathBuf,
-    pub prefix: Vec<OsString>,
+pub(crate) struct Launch {
+    pub(crate) program: PathBuf,
+    pub(crate) prefix: Vec<OsString>,
 }
 
 impl Launch {
@@ -42,7 +42,7 @@ struct ShimTarget {
 
 /// Windows: if `path` is the shim `.cmd`/`.bat` of npm/pnpm then return
 /// `node.exe <entry.js>` (or straight `.exe` destination file); not recognized remains `path`.
-pub fn resolve(path: &Path) -> Launch {
+pub(crate) fn resolve(path: &Path) -> Launch {
     #[cfg(not(windows))]
     {
         Launch::passthrough(path)

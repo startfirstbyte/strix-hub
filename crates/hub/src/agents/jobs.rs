@@ -38,7 +38,7 @@ impl Hub {
     }
 
     /// Open a new agent in the labeling room: each provider has only one session of operation.
-    pub fn launch_labels_agent(
+    pub(crate) fn launch_labels_agent(
         &self,
         code: &str,
         provider: Provider,
@@ -147,7 +147,7 @@ impl Hub {
     }
 
     /// Like `agents_with_work`, with another agent's cluster number being `batch_secs`.
-    pub fn agents_with_work_after(&self, batch_secs: i64) -> Result<Vec<i64>> {
+    pub(crate) fn agents_with_work_after(&self, batch_secs: i64) -> Result<Vec<i64>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT DISTINCT m.id FROM members m JOIN inbox i ON i.member_id = m.id
@@ -294,19 +294,19 @@ impl Hub {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct RoleView {
-    pub id: i64,
-    pub name: String,
-    pub icon: String,
-    pub color: Option<String>,
-    pub template: Option<String>,
-    pub instructions: String,
-    pub edited: bool,
+pub(crate) struct RoleView {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) icon: String,
+    pub(crate) color: Option<String>,
+    pub(crate) template: Option<String>,
+    pub(crate) instructions: String,
+    pub(crate) edited: bool,
 }
 
 impl Hub {
     /// The roles.
-    pub fn roles(&self) -> Result<Vec<RoleView>> {
+    pub(crate) fn roles(&self) -> Result<Vec<RoleView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, name, icon, color, template_id, instructions, edited FROM roles ORDER BY id",
@@ -328,7 +328,7 @@ impl Hub {
     }
 
     /// New role. The name is unmatched, there is no way mark (to call by @Name).
-    pub fn create_role(&self, name: &str, instructions: &str) -> Result<i64> {
+    pub(crate) fn create_role(&self, name: &str, instructions: &str) -> Result<i64> {
         let name = name.trim();
         if name.is_empty() || name.contains(char::is_whitespace) || name.chars().count() > 30 {
             bail!("Role names must be 1 to 30 characters long with no spaces");
@@ -356,7 +356,7 @@ impl Hub {
     }
 
     /// Agent receives a new copy of the next turn's context pack.
-    pub fn update_role(&self, id: i64, instructions: &str) -> Result<()> {
+    pub(crate) fn update_role(&self, id: i64, instructions: &str) -> Result<()> {
         if instructions.trim().is_empty() {
             bail!("A role must have instructions");
         }

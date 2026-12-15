@@ -2,7 +2,7 @@ use super::rooms::upsert_project;
 use super::*;
 
 impl Hub {
-    pub fn list_labels(&self) -> Result<Vec<LabelView>> {
+    pub(crate) fn list_labels(&self) -> Result<Vec<LabelView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, name, builtin, writes_code, instructions FROM labels ORDER BY builtin DESC, id ASC",
@@ -21,7 +21,7 @@ impl Hub {
         Ok(rows)
     }
 
-    pub fn create_label(&self, name: &str) -> Result<LabelView> {
+    pub(crate) fn create_label(&self, name: &str) -> Result<LabelView> {
         let trimmed = name.trim();
         if trimmed.is_empty() || trimmed.chars().count() > 30 || trimmed.contains(['\n', '\r']) {
             bail!("Label names must be 1 to 30 characters long with no line breaks");
@@ -61,7 +61,7 @@ impl Hub {
         })
     }
 
-    pub fn room_defaults(&self) -> Result<RoomDefaults> {
+    pub(crate) fn room_defaults(&self) -> Result<RoomDefaults> {
         let conn = self.conn();
         let latest: Option<(i64, String, Option<i64>)> = conn
             .query_row(
@@ -165,7 +165,7 @@ impl Hub {
         })
     }
 
-    pub fn create_labels_room(
+    pub(crate) fn create_labels_room(
         &self,
         folder: &str,
         providers: &[NewRoomProvider],
@@ -308,7 +308,7 @@ impl Hub {
         self.room_info(&code)
     }
 
-    pub fn set_master(&self, code: &str, member_id: i64) -> Result<()> {
+    pub(crate) fn set_master(&self, code: &str, member_id: i64) -> Result<()> {
         let conn = self.conn();
         let (rid, flow): (i64, String) = conn
             .query_row("SELECT id, flow FROM rooms WHERE code = ?1", [code], |r| {
@@ -340,7 +340,7 @@ impl Hub {
         Ok(())
     }
 
-    pub fn update_member_labels(
+    pub(crate) fn update_member_labels(
         &self,
         member_id: i64,
         label_ids: &[i64],

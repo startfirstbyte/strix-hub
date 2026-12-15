@@ -151,7 +151,7 @@ pub(super) fn claude_edit_summary(tool: &str, input: &Value) -> Result<String> {
 /// (`npx tsc:*`), the one-word or syntax command matches the original command, never
 /// `Bash(*)`. The empty command for the naked name, which is the naked name of the executing instrument is too wide so
 /// was rejected by `check_rule`.
-pub fn suggest_rule(tool: &str, input: &Value) -> String {
+pub(crate) fn suggest_rule(tool: &str, input: &Value) -> String {
     let tool = tool.trim();
     if is_shell_tool(tool) {
         let cmd = str_field(input, &["command"]).trim();
@@ -544,7 +544,7 @@ pub(super) fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>>
 /// Empty when the rule still contains control characters (unseparable multi-line commands), punctuation
 /// or incorrect (`check_rule` refuses): there are no rules that match this command.
 /// When the user waits, the user can still Allow once, and the rest can only Refuse.
-pub fn suggest_rules(tool: &str, input: &Value) -> Vec<String> {
+pub(crate) fn suggest_rules(tool: &str, input: &Value) -> Vec<String> {
     let rules = suggest_rules_raw(tool, input);
     if rules
         .iter()
@@ -758,7 +758,7 @@ pub(super) fn shell_inner(rule: &str) -> Option<&str> {
 ///
 /// Antigravity only allows by name, so only transfer the Bash rule of one
 /// The single command; the other rule (Edit, Write, merge command...) returns `None`.
-pub fn to_agy_rule(claude_rule: &str) -> Option<String> {
+pub(crate) fn to_agy_rule(claude_rule: &str) -> Option<String> {
     let inner = bash_inner(claude_rule)?;
     if inner.is_empty() || scan_compound(inner, cfg!(unix)) {
         return None;
@@ -938,7 +938,7 @@ fn dangerous_text(text: &str) -> bool {
 ///
 /// Get the command, or JSON parameter with `command` field.
 /// never considered dangerous by this standard.
-pub fn is_dangerous(tool: &str, input_or_command: &str) -> bool {
+pub(crate) fn is_dangerous(tool: &str, input_or_command: &str) -> bool {
     if is_edit_tool(tool.trim()) {
         return false;
     }

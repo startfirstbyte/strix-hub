@@ -22,7 +22,7 @@ pub(super) fn always_rules(
 
 impl Hub {
     /// The "always allow" rule is still in effect.
-    pub fn permission_rules(&self, project_id: i64) -> Result<Vec<PermissionRuleView>> {
+    pub(crate) fn permission_rules(&self, project_id: i64) -> Result<Vec<PermissionRuleView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT pr.id, pr.project_id, pr.provider, pr.rule, pr.scope, pr.member_id, pr.preexisting, pr.created_at,
@@ -51,7 +51,7 @@ impl Hub {
 
     /// `written` is only true when this rule is still in place
     /// In the Antigravity file and no other line needs to hold it, so the call center can remove it from the file.
-    pub fn revoke_rule(&self, id: i64) -> Result<Revoked> {
+    pub(crate) fn revoke_rule(&self, id: i64) -> Result<Revoked> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (provider, rule, preexisting, written): (String, String, bool, bool) = tx
@@ -88,7 +88,7 @@ impl Hub {
     /// Rules for the agent's next turn: the "always" rule of that room project according to the provider
     /// of the agent (both the project, or in the proper role the agent is holding), plus the "once" rule has not yet
     /// I'm using the right agent.
-    pub fn turn_rules(&self, member_id: i64) -> Result<Vec<TurnRule>> {
+    pub(crate) fn turn_rules(&self, member_id: i64) -> Result<Vec<TurnRule>> {
         let conn = self.conn();
         let (provider, project, role): (String, Option<i64>, Option<i64>) = conn
             .query_row(
@@ -123,7 +123,7 @@ impl Hub {
 
     /// Take it right before you read the rule for the turn, so that the next turn
     /// know which rules are issued during the turn (`notify_rules_granted_mid_turn`).
-    pub fn max_rule_id(&self) -> Result<i64> {
+    pub(crate) fn max_rule_id(&self) -> Result<i64> {
         Ok(self.conn().query_row(
             "SELECT COALESCE(max(id), 0) FROM permission_rules",
             [],
@@ -135,7 +135,7 @@ impl Hub {
     /// If the agent has read the "Authorized" message in the middle of the turn,hub_read
     /// And then there's no message that calls the next time, sends a new message to call.
     /// If you wake up before delivery, the next turn is already there, no more shipping.
-    pub fn notify_rules_granted_mid_turn(
+    pub(crate) fn notify_rules_granted_mid_turn(
         &self,
         member_id: i64,
         after: i64,
@@ -195,7 +195,7 @@ impl Hub {
     }
 
     /// Mark the one-time rule.
-    pub fn mark_once_used(&self, ids: &[i64]) -> Result<()> {
+    pub(crate) fn mark_once_used(&self, ids: &[i64]) -> Result<()> {
         let conn = self.conn();
         for id in ids {
             conn.execute(
@@ -208,7 +208,7 @@ impl Hub {
 
     /// Recognition of the Antigravity rule has been recorded in (or removed from) `settings.json`.
     /// `preexisting`: `Some(true)` when the rule was available before the Strix recording.
-    pub fn set_rule_written(
+    pub(crate) fn set_rule_written(
         &self,
         id: i64,
         written: bool,
@@ -223,7 +223,7 @@ impl Hub {
 
     /// Antigravity's "once" rule is also in the file (Hub shut down midway): at start
     /// Move it out of the file and `set_rule_written(id, false, None)`.
-    pub fn written_once_agy_rules(&self) -> Result<Vec<TurnRule>> {
+    pub(crate) fn written_once_agy_rules(&self) -> Result<Vec<TurnRule>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, provider, rule, scope, preexisting, written FROM permission_rules

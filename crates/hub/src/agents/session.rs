@@ -8,7 +8,8 @@ use rusqlite::params;
 use std::time::Instant;
 
 /// You're forced to open a new session when you don't know the context window.
-pub fn session_rollover_limit() -> i64 {
+#[cfg(test)]
+pub(crate) fn session_rollover_limit() -> i64 {
     session_rollover_limit_for(None)
 }
 
@@ -30,7 +31,7 @@ pub(super) fn rollover_limit_from(env: Option<&str>, window: Option<i64>) -> i64
 
 impl Hub {
     /// The size of the session is measured after one turn.
-    pub fn note_session_size(&self, member_id: i64, size: SessionSize) -> Result<()> {
+    pub(crate) fn note_session_size(&self, member_id: i64, size: SessionSize) -> Result<()> {
         let sql = match size {
             SessionSize::Exact(_) => "UPDATE members SET session_tokens = ?2 WHERE id = ?1",
             SessionSize::Grew(_) => {
@@ -60,7 +61,8 @@ impl Hub {
     /// First turn: the session is bigger. `limit` So the token goes off the old one, opens the new one.
     /// new id; Antigravity: for agy to create a new conversation) and for `hub_read` to pay the full package
     /// Context: correct the `job.session` following, pay true if the shift has changed.
-    pub fn roll_large_session(&self, job: &mut AgentJob, limit: i64) -> Result<bool> {
+    #[cfg(test)]
+    pub(crate) fn roll_large_session(&self, job: &mut AgentJob, limit: i64) -> Result<bool> {
         Self::roll_large_session_with_limit(&self.conn(), job, |_| limit)
     }
 
@@ -94,7 +96,7 @@ impl Hub {
 
 impl Hub {
     /// Stop the agent's running shift.
-    pub fn stop_agent(&self, member_id: i64) {
+    pub(crate) fn stop_agent(&self, member_id: i64) {
         self.revoke_member_full_access(member_id);
         self.clear_activity(member_id);
         if let Some(ct) = crate::lock_or_recover(&self.agent_runs, "agent_runs").remove(&member_id)
@@ -104,7 +106,7 @@ impl Hub {
     }
 
     /// For agent Strix to reopen from the beginning of the new session (Restart button on the Members screen).
-    pub fn restart_agent(&self, member_id: i64) -> Result<()> {
+    pub(crate) fn restart_agent(&self, member_id: i64) -> Result<()> {
         self.mark_resumed(member_id);
         let conn = self.conn();
         self.stop_agent(member_id);
@@ -123,7 +125,7 @@ impl Hub {
     /// I'll try again, keep the session id: the next turn is running `--resume` (Claude) or
     /// `--conversation` (Antigravity) so the agent remembers what he's doing.
     /// Only the agent that the Strix has unlocked can reopen.
-    pub fn resume_agent(&self, member_id: i64) -> Result<()> {
+    pub(crate) fn resume_agent(&self, member_id: i64) -> Result<()> {
         let (m, launched) = {
             let conn = self.conn();
             let m = member_by_id(&conn, member_id)?;

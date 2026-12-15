@@ -689,7 +689,7 @@ impl InTurnAnswer {
 impl Hub {
     /// Record a permission decision and deliver it to the active turn or wake the member.
     /// Returns an error for invalid decisions, expired requests or failed persistence or delivery.
-    pub fn decide_permission(
+    pub(crate) fn decide_permission(
         &self,
         id: i64,
         decision: &str,

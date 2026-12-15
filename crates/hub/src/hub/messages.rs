@@ -7,7 +7,7 @@ impl Hub {
         load_messages(&conn, room_id, after, i64::MAX, None, -1)
     }
 
-    pub fn handoffs(&self, code: &str) -> Result<Vec<HandoffView>> {
+    pub(crate) fn handoffs(&self, code: &str) -> Result<Vec<HandoffView>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT h.id, m.label, ro.name, h.brief, h.status FROM handoffs h JOIN rooms r ON r.id = h.room_id
@@ -43,7 +43,7 @@ impl Hub {
         Ok(id)
     }
 
-    pub fn post_user_with_attachments(
+    pub(crate) fn post_user_with_attachments(
         &self,
         code: &str,
         body: &str,
@@ -124,7 +124,8 @@ impl Hub {
         })
     }
 
-    pub fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
+    #[cfg(test)]
+    pub(crate) fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
         let m = self.member(key)?;
         if m.flow == "labels" {
             bail!("Mention @Claude, @Antigravity, or @Codex in this label-based room");
@@ -163,7 +164,7 @@ impl Hub {
         Ok(reply)
     }
 
-    pub fn decide_handoff(&self, id: i64, approve: bool) -> Result<()> {
+    pub(crate) fn decide_handoff(&self, id: i64, approve: bool) -> Result<()> {
         let woken = {
             let conn = self.conn();
             let status: String = conn
@@ -191,7 +192,7 @@ impl Hub {
 
     /// `hub_history`: Re-read the room messages, no change in the score, the inbox or whoever woke up.
     /// If `message_id` is the original text of the messages; if `after_id` is the listing of a messages page.
-    pub fn history(
+    pub(crate) fn history(
         &self,
         key: &str,
         message_id: Option<i64>,
@@ -250,7 +251,7 @@ impl Hub {
         Ok(out.trim_end().to_string())
     }
 
-    pub fn search(&self, key: &str, query: &str, limit: usize) -> Result<String> {
+    pub(crate) fn search(&self, key: &str, query: &str, limit: usize) -> Result<String> {
         let m = self.member(key)?;
         let q = text::fts_query(query);
         if q.is_empty() {
@@ -342,7 +343,7 @@ impl Hub {
         })
     }
 
-    pub fn event(&self, room_id: i64, text: &str) -> Result<()> {
+    pub(crate) fn event(&self, room_id: i64, text: &str) -> Result<()> {
         insert_event(&self.conn(), room_id, text)?;
         Ok(())
     }
@@ -517,6 +518,7 @@ pub(crate) fn deliver(
 }
 
 /// Report without waking anyone.
+#[cfg(test)]
 fn post_inner_silent(
     conn: &Connection,
     room_id: i64,

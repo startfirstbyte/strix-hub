@@ -153,7 +153,7 @@ async fn wait_in_flight(
 }
 
 impl ProviderCache {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_cli_resolver(crate::agents::find_cli)
     }
 

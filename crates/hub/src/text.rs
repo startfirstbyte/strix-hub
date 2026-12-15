@@ -3,12 +3,12 @@
 use crate::hub::MessageView;
 
 /// Rough estimate: Vietnamese has more tokens than English, so take three characters per token.
-pub fn estimate_tokens(s: &str) -> usize {
+pub(crate) fn estimate_tokens(s: &str) -> usize {
     s.chars().count().div_ceil(3)
 }
 
 /// Take the names after `@`, for example "@Coder does next" → ["Coder"].
-pub fn mentions(s: &str) -> Vec<String> {
+pub(crate) fn mentions(s: &str) -> Vec<String> {
     let mut out = vec![];
     for (i, c) in s.char_indices() {
         if c != '@' {
@@ -46,7 +46,7 @@ pub fn same_name(mention: &str, role: &str) -> bool {
 
 /// Turn the user phrase into a safe FTS5 query: each word into a cluster in a binary.
 /// FTS5 removes accents but treats `đ` and `d` as distinct, so a term starting with either matches both.
-pub fn fts_query(q: &str) -> String {
+pub(crate) fn fts_query(q: &str) -> String {
     q.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(|w| {
@@ -61,7 +61,7 @@ pub fn fts_query(q: &str) -> String {
 }
 
 /// A short line for agent: `#12 Coder: DONE 1` or `#13 Hub: ...`.
-pub fn format_message(m: &MessageView) -> String {
+pub(crate) fn format_message(m: &MessageView) -> String {
     let who = match (&m.role, m.kind.as_str()) {
         (Some(role), _) => role.clone(),
         (None, "event") => "Hub".to_string(),
@@ -92,7 +92,7 @@ pub fn format_message(m: &MessageView) -> String {
 }
 
 /// The name of the room is taken from the task: the first line, maximum 8 words and 48 characters.
-pub fn title_from_goal(goal: &str) -> String {
+pub(crate) fn title_from_goal(goal: &str) -> String {
     let line = goal
         .lines()
         .map(str::trim)
@@ -118,7 +118,7 @@ pub fn title_from_goal(goal: &str) -> String {
 
 /// PR is mentioned in the messages: link `github.com/<owner>/<repo>/pull/<n>`
 /// or `PR #<n>`, `PR#<n>`.
-pub fn pr_refs(body: &str) -> Vec<(Option<String>, i64)> {
+pub(crate) fn pr_refs(body: &str) -> Vec<(Option<String>, i64)> {
     let mut out: Vec<(Option<String>, i64)> = vec![];
     let mut push = |r: (Option<String>, i64)| {
         if r.1 > 0 && !out.contains(&r) {
