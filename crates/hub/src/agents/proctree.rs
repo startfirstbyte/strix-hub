@@ -20,10 +20,12 @@ use super::diagnostics::{ObservedOutput, ProviderProcess};
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Set the memory ceiling for each process, calculated in MB; `off` or `0` is zero.
+#[cfg(any(windows, test))]
 pub(crate) const MEM_LIMIT_ENV: &str = "STRIX_MEM_LIMIT_MB";
 
 /// Default width: wide for CLI to run with node, `cargo build`, unclogged linker,
 /// It's just blocking the abnormal process.
+#[cfg(any(windows, test))]
 pub(crate) const DEFAULT_MEM_LIMIT_MB: u64 = 8 * 1024;
 
 /// Read the value of [`MEM_LIMIT_ENV`]; `None` is not a placement.
@@ -174,7 +176,7 @@ pub struct Finished {
     pub(crate) memory_note: Option<String>,
 }
 
-/// Stdout of [`wait_lines`]: the outside lines of `init`/`result` are kept at this size maximum
+/// Stdout of [`wait_provider_lines`]: the outside lines of `init`/`result` are kept at this size maximum
 /// (Two times the old line is left at this level).
 const KEEP_OTHER_BYTES: usize = 4 * 1024 * 1024;
 
@@ -382,20 +384,6 @@ pub async fn wait(
         None,
     )
     .await
-}
-
-/// As [`wait`] for CLI prints the event NDJSON: `on_line` is called for each stdout line as soon as
-/// read, and stdout in the result only holds the event `init`/`result` and the lines are not
-/// event (maximum size [`KEEP_OTHER_BYTES`]). `on_line` must be fast: it runs intersect with the tube reading.
-pub(crate) async fn wait_lines(
-    child: Child,
-    tree: ProcessTree,
-    input: Vec<u8>,
-    timeout: impl Future<Output = ()>,
-    on_line: impl FnMut(&[u8]),
-) -> std::io::Result<Finished> {
-    let retain = Some(Retain::new(KEEP_OTHER_BYTES));
-    wait_with(child, tree, input, timeout, retain, on_line, None).await
 }
 
 pub(super) async fn wait_provider_lines(

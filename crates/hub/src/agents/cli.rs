@@ -196,6 +196,7 @@ pub(crate) enum CliProbe {
     Ready(CliInfo),
 }
 
+#[cfg(test)]
 impl CliProbe {
     pub(crate) fn info(&self) -> &CliInfo {
         match self {
@@ -245,16 +246,6 @@ pub(crate) async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe
     } else {
         CliProbe::Failed(info)
     }
-}
-
-/// Search for the CLI version (`--version`) and sort the `NotFound` / `Failed` / `Ready` state.
-pub(crate) async fn probe_cli(p: Provider) -> CliProbe {
-    probe_cli_at(p, find_cli(p)).await
-}
-
-/// Read the CLI version (`--version`), to the Connections screen and the button to refresh the model.
-pub(crate) async fn cli_info(p: Provider) -> CliInfo {
-    probe_cli(p).await.into_info()
 }
 
 pub(super) async fn version(prog: &Path) -> Option<String> {

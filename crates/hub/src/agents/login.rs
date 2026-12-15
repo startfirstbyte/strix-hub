@@ -850,6 +850,7 @@ fn extract_terminated_urls(text: &str) -> Vec<String> {
 
 /// Extract the last OAuth URL, completed, in the text (URL is located near the end of the text
 /// without any blank spaces after which it cannot be returned).
+#[cfg(test)]
 pub(crate) fn extract_oauth_url(text: &str) -> Option<String> {
     extract_terminated_urls(text)
         .into_iter()

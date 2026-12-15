@@ -182,6 +182,7 @@ pub(super) fn osc_done(content: &str, end: usize) -> Escape {
 }
 
 /// Remove the ANSI control code (CSI, OSC, ESC) and standardize it downstream.
+#[cfg(test)]
 pub(crate) fn strip_ansi(raw: &str) -> String {
     AnsiStripper::default().push(raw).text
 }

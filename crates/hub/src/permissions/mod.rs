@@ -28,7 +28,7 @@ pub(crate) use prompt_waits::PromptWaits;
 
 pub(crate) use policy::WritePolicy;
 pub(crate) use requests::{PENDING_REQUEST_FILTER, has_pending_for_task, pending_count};
-pub(crate) use rules::{is_dangerous, suggest_rule, suggest_rules, to_agy_rule};
+
 pub(crate) use rules::{revoke_risky_prefix_rules, well_formed_rule};
 
 const LOG_TARGET: &str = module_path!();

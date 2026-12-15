@@ -433,6 +433,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 /// Fingerprint of `.strix/canvas/`: name, size, and modification time of the .html artboards
 /// and of the `_kit/*.css` stylesheets injected into them.
+#[cfg(test)]
 pub(crate) fn canvas_fingerprint(folder: &Path) -> u64 {
     canvas_state(folder).0
 }

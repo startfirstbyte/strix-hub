@@ -8,6 +8,7 @@ use rusqlite::params;
 use std::time::Instant;
 
 /// You're forced to open a new session when you don't know the context window.
+#[cfg(test)]
 pub(crate) fn session_rollover_limit() -> i64 {
     session_rollover_limit_for(None)
 }
@@ -60,6 +61,7 @@ impl Hub {
     /// First turn: the session is bigger. `limit` So the token goes off the old one, opens the new one.
     /// new id; Antigravity: for agy to create a new conversation) and for `hub_read` to pay the full package
     /// Context: correct the `job.session` following, pay true if the shift has changed.
+    #[cfg(test)]
     pub(crate) fn roll_large_session(&self, job: &mut AgentJob, limit: i64) -> Result<bool> {
         Self::roll_large_session_with_limit(&self.conn(), job, |_| limit)
     }

@@ -124,6 +124,7 @@ impl Hub {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn handoff(&self, key: &str, to_role: &str, brief: &str) -> Result<String> {
         let m = self.member(key)?;
         if m.flow == "labels" {
@@ -517,6 +518,7 @@ pub(crate) fn deliver(
 }
 
 /// Report without waking anyone.
+#[cfg(test)]
 fn post_inner_silent(
     conn: &Connection,
     room_id: i64,
