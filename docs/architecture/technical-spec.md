@@ -50,7 +50,7 @@ The [Hub CLI](../../crates/hub/src/main.rs) and [desktop app](../../src-tauri/sr
 
 `RUST_LOG` controls both outputs and defaults to `info` when absent or invalid. Use `RUST_LOG=debug` for more detail. Stdout remains available if file setup fails. Only Strix targets go to disk, so HTTP library diagnostics stay out of the files. Keep tokens, commands and message bodies out of events and panic payloads.
 
-Turn logs use the executing task ID when one exists, then the task inherited from a wake-up or the open task at turn start. Task dispatch logs use the assigned task, and permission decisions use the task saved with the request. Events outside a task can omit that field.
+Turn logs use the executing task ID when one exists, then the task inherited from a wake-up or the open task at turn start. Task dispatch logs use the assigned task, and permission decisions use the task saved with the request. Events outside a task can omit that field. Each task status change logs `Task status changed` at `debug` with the task, actor, event and target status, and never the note.
 
 At the default `info` level, look for `Agent turn started`, `Provider process spawned`, and `Agent turn finished` for the affected room, member, and task. The finish event gives the provider, outcome and elapsed time in milliseconds. A provider exit event records its PID and exit status when observed. If the process must be cleaned up before an exit is observed, the finish event shows `exit_observed=false` and leaves the exit code empty. These events record metadata only.
 
@@ -69,7 +69,7 @@ The Cargo workspace contains [`strix-hub`](../../crates/hub/Cargo.toml) and [`st
 |---|---|
 | [`crates/hub/src/hub.rs`](../../crates/hub/src/hub.rs) | `Hub` state, [rooms, members, messages, and inboxes](../domain/rooms-and-chat.md). Some orchestration methods call other domains. |
 | [`crates/hub/src/rooms/`](../../crates/hub/src/rooms/) | `role_library.rs` supplies [room roles](../domain/rooms-and-chat.md). `files.rs` handles [attachments and canvas](../domain/project-resources.md). |
-| [`crates/hub/src/tasks/`](../../crates/hub/src/tasks/) | [Work Planning](../domain/work-planning.md), including dependencies, dispatch, and task results. |
+| [`crates/hub/src/tasks/`](../../crates/hub/src/tasks/) | [Work Planning](../domain/work-planning.md), including dependencies, dispatch, and task results. `status.rs` owns every `tasks.status` write. |
 | [`crates/hub/src/permissions/`](../../crates/hub/src/permissions/) | [Permissions and Approval](../domain/permissions.md), including write policy, permission requests, and in-turn waiters. |
 | [`crates/hub/src/agents/`](../../crates/hub/src/agents/) | [Agent Execution](../domain/agent-execution.md). `mod.rs` schedules turns, and `providers/` contains CLI adapters. The other modules handle activity, login, CLI shims, configuration, process trees, and memory. |
 | [`crates/hub/src/projects/`](../../crates/hub/src/projects/) | [Project Resources](../domain/project-resources.md). `git.rs` reads Git and PR information, and `watch.rs` monitors changes. |
