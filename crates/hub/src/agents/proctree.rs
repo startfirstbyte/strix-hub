@@ -408,9 +408,12 @@ async fn wait_with(
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut pipes = Box::pin(async {
         let feed = async move {
-            if let Some(mut stdin) = stdin {
-                // The command can be deleted before the reminder is complete; that error appears in the result.
-                let _ = stdin.write_all(&input).await;
+            // An early process exit can close stdin before the prompt is written.
+            if let Some(mut stdin) = stdin
+                && let Err(error) = stdin.write_all(&input).await
+                && error.kind() != std::io::ErrorKind::BrokenPipe
+            {
+                tracing::warn!(%error, "Could not write agent process input");
             }
         };
         tokio::join!(
@@ -442,6 +445,7 @@ async fn wait_with(
     drop(tree);
     if !closed {
         if has_job {
+            // Bound the final drain after the process has already exited.
             let _ = tokio::time::timeout(DRAIN_TIMEOUT, &mut pipes).await;
         } else {
             tokio::select! {
@@ -825,7 +829,9 @@ mod win {
             let assigned = match job.assign(&child) {
                 Ok(()) => true,
                 Err(e) if require_job => {
-                    let _ = child.start_kill();
+                    if let Err(error) = child.start_kill() {
+                        tracing::warn!(%error, "Could not kill unassigned suspended process");
+                    }
                     return Err(e);
                 }
                 Err(e) => {
@@ -844,7 +850,9 @@ mod win {
                 }
                 // The process is still pending, no orders have been executed: leave and reopen as usual.
                 Err(e) => {
-                    let _ = child.start_kill();
+                    if let Err(error) = child.start_kill() {
+                        tracing::warn!(%error, "Could not kill process after resume failed");
+                    }
                     if require_job {
                         return Err(e);
                     }

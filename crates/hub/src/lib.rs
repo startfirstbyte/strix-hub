@@ -38,13 +38,21 @@ pub fn data_dir() -> PathBuf {
     let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("Strix");
     let old = base.join("AgentHub");
-    if !dir.exists() && old.is_dir() && std::fs::rename(&old, &dir).is_ok() {
-        let _ = std::fs::rename(dir.join("agenthub.db"), dir.join("strix.db"));
-        for ext in ["-wal", "-shm"] {
-            let _ = std::fs::rename(
-                dir.join(format!("agenthub.db{ext}")),
-                dir.join(format!("strix.db{ext}")),
-            );
+    if !dir.exists() && old.is_dir() {
+        // The legacy directory needs to move before file logging can initialize.
+        match std::fs::rename(&old, &dir) {
+            Ok(()) => {
+                for ext in ["", "-wal", "-shm"] {
+                    let source = dir.join(format!("agenthub.db{ext}"));
+                    let target = dir.join(format!("strix.db{ext}"));
+                    if let Err(error) = std::fs::rename(&source, &target)
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        eprintln!("Could not migrate {}: {error}", source.display());
+                    }
+                }
+            }
+            Err(error) => eprintln!("Could not migrate the legacy Strix data directory: {error}"),
         }
     }
     dir
