@@ -177,6 +177,12 @@ impl From<anyhow::Error> for ApiError {
         {
             return Self::internal("task_join", error.to_string());
         }
+        if error
+            .chain()
+            .any(|cause| cause.is::<crate::files::StorageError>())
+        {
+            return Self::internal("storage", error.to_string());
+        }
         if error.chain().any(|cause| {
             cause
                 .downcast_ref::<rusqlite::Error>()
