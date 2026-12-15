@@ -1,4 +1,3 @@
-
 #[cfg(windows)]
 #[test]
 fn windows_prefers_codex_desktop_and_falls_back_to_npm() {

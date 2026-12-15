@@ -29,11 +29,11 @@ use crate::{
 };
 
 /// The tracking loop is running every now and then.
-pub const TICK: Duration = Duration::from_secs(10);
+pub(crate) const TICK: Duration = Duration::from_secs(10);
 /// Periodic PR checks when the office is operational.
-pub const PR_EVERY: Duration = Duration::from_secs(120);
+pub(crate) const PR_EVERY: Duration = Duration::from_secs(120);
 /// A room is active if it was opened or received a message within this many seconds.
-pub const ACTIVE_SECS: i64 = 3600;
+pub(crate) const ACTIVE_SECS: i64 = 3600;
 
 /// The git and gh commands are on the machine.
 #[derive(Clone, Default)]
@@ -43,7 +43,7 @@ pub struct Tools {
 }
 
 impl Tools {
-    pub fn find() -> Self {
+    pub(crate) fn find() -> Self {
         Self {
             git: std::env::var_os("STRIX_GIT")
                 .map(PathBuf::from)
@@ -59,18 +59,18 @@ impl Tools {
 pub struct PrView {
     pub repo: String,
     pub number: i64,
-    pub linked_by: String,
-    pub title: String,
-    pub url: String,
-    pub state: String,
-    pub checks: String,
-    pub failing: String,
-    pub review: String,
-    pub conflict: bool,
-    pub additions: i64,
-    pub deletions: i64,
-    pub comments: i64,
-    pub checked_at: Option<i64>,
+    pub(crate) linked_by: String,
+    pub(crate) title: String,
+    pub(crate) url: String,
+    pub(crate) state: String,
+    pub(crate) checks: String,
+    pub(crate) failing: String,
+    pub(crate) review: String,
+    pub(crate) conflict: bool,
+    pub(crate) additions: i64,
+    pub(crate) deletions: i64,
+    pub(crate) comments: i64,
+    pub(crate) checked_at: Option<i64>,
 }
 
 impl PrView {
@@ -198,7 +198,7 @@ impl Hub {
     }
 
     /// Connect the mentioned PRs in the messages (GitHub link or `PR #n`).
-    pub fn link_prs_from_text(&self, room: i64, body: &str, by: &str) -> Result<()> {
+    pub(crate) fn link_prs_from_text(&self, room: i64, body: &str, by: &str) -> Result<()> {
         let refs = text::pr_refs(body);
         if refs.is_empty() {
             return Ok(());
@@ -292,7 +292,7 @@ impl Hub {
     }
 
     /// Ask for the next round's git and PR checks, not two minutes.
-    pub fn kick_git(&self, room: i64) {
+    pub(crate) fn kick_git(&self, room: i64) {
         self.git_kicked.lock().expect("git kicked").insert(room);
         self.git_kick.notify_one();
     }
@@ -433,7 +433,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 /// Fingerprint of `.strix/canvas/`: name, size, and modification time of the .html artboards
 /// and of the `_kit/*.css` stylesheets injected into them.
-pub fn canvas_fingerprint(folder: &Path) -> u64 {
+pub(crate) fn canvas_fingerprint(folder: &Path) -> u64 {
     canvas_state(folder).0
 }
 
@@ -576,7 +576,7 @@ pub async fn check_room(
 ///
 /// Git is still saved when reading the PR error (not logged in to `gh`, offline); that error is
 /// return as a warning instead of ruining the whole renovation.
-pub async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result<Option<String>> {
+pub(crate) async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result<Option<String>> {
     let info = hub.room_info(code)?;
     let Some(folder) = info.folder else {
         bail!("The room has no project folder");
@@ -592,7 +592,7 @@ pub async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result<Option
 }
 
 /// The tracking loop runs in the background until `ct` is destroyed.
-pub async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
+pub(crate) async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
     if tools.git.is_none() {
         tracing::warn!("Git was not found. Skipping branch and PR tracking");
     } else if tools.gh.is_none() {

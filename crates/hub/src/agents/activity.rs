@@ -14,9 +14,9 @@ use serde_json::Value;
 use crate::hub::Hub;
 
 /// The number of tools is kept.
-pub const MAX_RECENT: usize = 20;
+pub(crate) const MAX_RECENT: usize = 20;
 /// The number of steps of the plan is kept.
-pub const MAX_STEPS: usize = 30;
+pub(crate) const MAX_STEPS: usize = 30;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_DETAIL_CHARS: usize = 120;
 const MAX_TOOL_CHARS: usize = 80;
@@ -41,7 +41,7 @@ const DETAIL_KEYS: [&str; 14] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StepStatus {
+pub(crate) enum StepStatus {
     Pending,
     InProgress,
     Done,
@@ -49,7 +49,7 @@ pub enum StepStatus {
 
 impl StepStatus {
     /// Use a few other spellings; unusual spellings are considered unused.
-    pub fn parse(s: &str) -> Self {
+    pub(crate) fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "in_progress" | "in-progress" | "active" => Self::InProgress,
             "done" | "completed" => Self::Done,
@@ -59,43 +59,43 @@ impl StepStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Step {
-    pub title: String,
-    pub status: StepStatus,
+pub(crate) struct Step {
+    pub(crate) title: String,
+    pub(crate) status: StepStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct CurrentTool {
-    pub tool: String,
-    pub detail: String,
-    pub started_at: i64,
+pub(crate) struct CurrentTool {
+    pub(crate) tool: String,
+    pub(crate) detail: String,
+    pub(crate) started_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DoneTool {
-    pub tool: String,
-    pub detail: String,
-    pub seconds: i64,
+pub(crate) struct DoneTool {
+    pub(crate) tool: String,
+    pub(crate) detail: String,
+    pub(crate) seconds: i64,
 }
 
 /// The return form for the interface (`MemberView.activity`).
 #[derive(Debug, Clone, Serialize)]
-pub struct Activity {
-    pub started_at: i64,
-    pub steps: Vec<Step>,
+pub(crate) struct Activity {
+    pub(crate) started_at: i64,
+    pub(crate) steps: Vec<Step>,
     /// The latest start-up is still running.
-    pub current: Option<CurrentTool>,
+    pub(crate) current: Option<CurrentTool>,
     /// The tool is done, old one.
-    pub recent: Vec<DoneTool>,
+    pub(crate) recent: Vec<DoneTool>,
 }
 
 /// It captures the progress of a turn at the time of reading.
 #[derive(Debug, Clone)]
 pub(crate) struct ActivitySnapshot {
-    pub elapsed_secs: i64,
-    pub total_tools: i64,
-    pub steps: Vec<Step>,
-    pub recent: Vec<DoneTool>,
+    pub(crate) elapsed_secs: i64,
+    pub(crate) total_tools: i64,
+    pub(crate) steps: Vec<Step>,
+    pub(crate) recent: Vec<DoneTool>,
 }
 
 #[derive(Debug)]
@@ -478,7 +478,7 @@ impl Hub {
     }
 
     /// `hub_plan` tool: agent reporting the plan of turn (title, status).
-    pub fn plan(&self, key: &str, steps: &[(String, String)]) -> Result<String> {
+    pub(crate) fn plan(&self, key: &str, steps: &[(String, String)]) -> Result<String> {
         let m = self.member(key)?;
         match self.activity.lock().expect("activity").get_mut(&m.id) {
             Some(turn) => {

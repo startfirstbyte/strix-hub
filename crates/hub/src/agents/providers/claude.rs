@@ -443,7 +443,7 @@ pub(crate) fn final_reply(stdout: &[u8]) -> Option<String> {
 /// The times the tool was denied rights in the result of Claude Code
 /// (`permission_denials`) Defender: School missing, not plate or element
 /// Strange to ignore, never spoil the turn.
-pub fn parse_denials(stdout: &[u8]) -> Vec<Denial> {
+pub(crate) fn parse_denials(stdout: &[u8]) -> Vec<Denial> {
     let Some(v) = claude_result(stdout) else {
         return Vec::new();
     };

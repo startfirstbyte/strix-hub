@@ -147,7 +147,7 @@ impl Hub {
         Ok((mid, key))
     }
 
-    pub fn member(&self, key: &str) -> Result<Member> {
+    pub(crate) fn member(&self, key: &str) -> Result<Member> {
         self.touch(key)
     }
 
@@ -253,7 +253,7 @@ impl Hub {
 
     // This is a message.
 
-    pub fn status(&self, key: &str, state: &str) -> Result<String> {
+    pub(crate) fn status(&self, key: &str, state: &str) -> Result<String> {
         let db_state = match state {
             "working" => "working",
             "waiting" | "done" => "waiting",

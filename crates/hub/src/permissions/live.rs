@@ -144,7 +144,7 @@ impl Hub {
 
     /// The agent's drop is complete: drop its rightful waits (process has escaped or stopped)
     /// Deciding to come back and then go to phase one, wake up the agent.
-    pub fn drop_prompt_waits(&self, member_id: i64) {
+    pub(crate) fn drop_prompt_waits(&self, member_id: i64) {
         self.prompt_waits.drop_member(member_id);
     }
 
@@ -176,7 +176,7 @@ impl Hub {
     /// (or paste in) the authorization card and hold the call until the user clicks, maximum `wait`.
     /// The deadline is denied, the card is still open: the next user approves, the Hub wakes up the agent as if it were already there.
     /// Paragraph one.
-    pub async fn ask_permission_in_turn(
+    pub(crate) async fn ask_permission_in_turn(
         &self,
         key: &str,
         tool: &str,

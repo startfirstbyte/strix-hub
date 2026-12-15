@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::json;
 
-pub use crate::storage::maintenance::cleanup_loop;
+pub(crate) use crate::storage::maintenance::cleanup_loop;
 
 /// The user command specifies through the environment variable, if any.
 fn claude_override(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
@@ -16,7 +16,7 @@ fn claude_override(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<P
 
 /// Find the `claude` command: the `STRIX_CLAUDE_CMD` variable (the former `STRIX_SECRETARY_CMD` name is still received),
 /// Then the path, then the path. `~/.local/bin`.
-pub fn find_claude() -> Option<PathBuf> {
+pub(crate) fn find_claude() -> Option<PathBuf> {
     if let Some(p) = claude_override(|name| std::env::var_os(name)) {
         return Some(p);
     }

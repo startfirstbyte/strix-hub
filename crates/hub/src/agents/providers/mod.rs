@@ -40,7 +40,7 @@ impl Provider {
     /// When the cache runs out, it reads the login status.
     /// Now, there's a window, and Antigravity doesn't, because running `agy` can make it open the background update process.
     /// and flipped the window on Windows.
-    pub fn reads_auth_on_cache_hit(self) -> bool {
+    pub(crate) fn reads_auth_on_cache_hit(self) -> bool {
         match self {
             Self::Claude | Self::Codex => true,
             Self::Antigravity => false,
@@ -48,7 +48,7 @@ impl Provider {
     }
 
     /// Valid level of effort of the supplier.
-    pub fn efforts(self) -> &'static [&'static str] {
+    pub(crate) fn efforts(self) -> &'static [&'static str] {
         match self {
             Self::Codex => &["low", "medium", "high", "xhigh"],
             Self::Claude | Self::Antigravity => &["low", "medium", "high", "xhigh", "max"],
@@ -57,7 +57,7 @@ impl Provider {
 }
 
 /// The model suggests a pop-up add agent, whose alias always refers to the latest version of the line.
-pub fn default_models(p: Provider) -> Vec<&'static str> {
+pub(crate) fn default_models(p: Provider) -> Vec<&'static str> {
     match p {
         Provider::Claude => vec!["sonnet", "opus", "haiku", "fable"],
         Provider::Antigravity | Provider::Codex => vec!["default"],
@@ -67,7 +67,7 @@ pub fn default_models(p: Provider) -> Vec<&'static str> {
 /// Read the login status of `p` by CLI at `prog` This is the place. `match`
 /// Antigravity returns `None`: its state is only decreasing gradually.
 /// `agy models` when the probe (see `parse_agy_models_auth`), running `agy` again will flip the window.
-pub async fn auth_status(p: Provider, prog: &Path) -> Option<AuthStatus> {
+pub(crate) async fn auth_status(p: Provider, prog: &Path) -> Option<AuthStatus> {
     match p {
         Provider::Claude => claude_auth(Some(prog.to_path_buf())).await,
         Provider::Codex => codex::auth(prog).await,
@@ -75,7 +75,7 @@ pub async fn auth_status(p: Provider, prog: &Path) -> Option<AuthStatus> {
     }
 }
 
-pub fn find_cli(p: Provider) -> Option<PathBuf> {
+pub(crate) fn find_cli(p: Provider) -> Option<PathBuf> {
     match p {
         Provider::Claude => claude::find_cli(),
         Provider::Antigravity => antigravity::find_cli(),
@@ -94,7 +94,7 @@ pub(crate) fn initial_cli_session(provider: Provider) -> Option<String> {
 impl Hub {
     /// Re-read the rule of thumb for the turn.
     /// Wait for the runway (`MAX_PARALLEL`), and the user navigation rule at that time must be present.
-    pub fn load_turn_rules(&self, job: &mut AgentJob) {
+    pub(crate) fn load_turn_rules(&self, job: &mut AgentJob) {
         // Codex exec has no adapter for Strix's per-command approval rules yet.
         if job.provider == Provider::Codex {
             return;

@@ -194,7 +194,11 @@ impl Hub {
     /// Request permission for blocking times of an agent.
     /// Each new request has a short line of events.
     /// In the room, no agent wakes up, ID the newly created requests.
-    pub fn add_permission_requests(&self, member_id: i64, denials: &[Denial]) -> Result<Vec<i64>> {
+    pub(crate) fn add_permission_requests(
+        &self,
+        member_id: i64,
+        denials: &[Denial],
+    ) -> Result<Vec<i64>> {
         Ok(self
             .add_requests(member_id, denials)?
             .into_iter()
@@ -217,7 +221,7 @@ impl Hub {
     /// Time blocked from reading from turn result (`permission_denials`).
     /// In this turn (decline immediately when Claude Code asks, or click after the question has expired)
     /// Claude Code still writes that it's blocked: don't reopen the card for it.
-    pub fn add_turn_denials(
+    pub(crate) fn add_turn_denials(
         &self,
         member_id: i64,
         denials: &[Denial],
@@ -270,7 +274,7 @@ impl Hub {
     }
 
     /// MCP tool `hub_permission_request`: agent automatically requests permission for an order or file.
-    pub fn request_permission(
+    pub(crate) fn request_permission(
         &self,
         key: &str,
         tool: &str,
@@ -338,7 +342,7 @@ impl Hub {
 
     /// The room's permission requirements, id increasing gradually (maximum 200 nearest).
     /// 24 hours marked as expiry before payment.
-    pub fn permission_requests(&self, code: &str) -> Result<Vec<PermissionRequestView>> {
+    pub(crate) fn permission_requests(&self, code: &str) -> Result<Vec<PermissionRequestView>> {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         conn.execute(
@@ -454,7 +458,7 @@ impl Hub {
     }
 
     /// The license plate number is pending approval from the room.
-    pub fn pending_permission_count(&self, room_id: i64) -> Result<i64> {
+    pub(crate) fn pending_permission_count(&self, room_id: i64) -> Result<i64> {
         super::pending_count(&self.conn(), room_id)
     }
 }

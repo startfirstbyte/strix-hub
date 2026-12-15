@@ -528,13 +528,13 @@ where
 
 /// The byte string into the UTF-8 string, retaining the tail that is not enough byte for subsequent reading.
 #[derive(Debug, Default)]
-pub struct Utf8Carry {
+pub(crate) struct Utf8Carry {
     pending: Vec<u8>,
 }
 
 impl Utf8Carry {
     /// The `bytes` path into the remainder; the byte is wrong to U+FFFD, the tail is not enough to keep.
-    pub fn push(&mut self, bytes: &[u8]) -> String {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
         let mut out = String::new();
         let mut start = 0;
@@ -793,7 +793,7 @@ fn status_loop(
 
 /// `now` status indicates that there is only one new login compared to `reference`: logged in
 /// `reference` is not yet available, or `loginExpiresAt`'s deadline has changed.
-pub fn is_new_login(
+pub(crate) fn is_new_login(
     reference: &crate::agents::AuthStatus,
     now: &crate::agents::AuthStatus,
 ) -> bool {
@@ -821,7 +821,7 @@ fn last_nonempty_line(s: &str) -> Option<String> {
 }
 
 mod terminal;
-pub use terminal::*;
+pub(crate) use terminal::*;
 
 /// The URLs in the text are "finished" (with a white space following).
 /// No white space left behind because you could get half.
@@ -850,7 +850,7 @@ fn extract_terminated_urls(text: &str) -> Vec<String> {
 
 /// Extract the last OAuth URL, completed, in the text (URL is located near the end of the text
 /// without any blank spaces after which it cannot be returned).
-pub fn extract_oauth_url(text: &str) -> Option<String> {
+pub(crate) fn extract_oauth_url(text: &str) -> Option<String> {
     extract_terminated_urls(text)
         .into_iter()
         .rfind(|u| is_oauth_url(u))
@@ -917,13 +917,13 @@ fn is_oauth_url(url: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoginOutcome {
+pub(crate) enum LoginOutcome {
     Success,
     Error(String),
 }
 
 /// Detect clear signals of successful or failed logins from the CLI output.
-pub fn detect_login_outcome(text: &str) -> Option<LoginOutcome> {
+pub(crate) fn detect_login_outcome(text: &str) -> Option<LoginOutcome> {
     detect_login_outcome_scoped(text, text, true)
 }
 

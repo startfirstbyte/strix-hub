@@ -19,33 +19,33 @@ use crate::{
 };
 
 /// The attachment file is byte maximum.
-pub const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
+pub(crate) const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 /// An artboard canvas maximum of this byte.
-pub const MAX_CANVAS_BYTES: u64 = 5 * 1024 * 1024;
+pub(crate) const MAX_CANVAS_BYTES: u64 = 5 * 1024 * 1024;
 /// The folder in the project contains files copied from outside into.
-pub const FILES_DIR: &str = ".strix/files";
+pub(crate) const FILES_DIR: &str = ".strix/files";
 /// The canvas folder in the project.
-pub const CANVAS_DIR: &str = ".strix/canvas";
+pub(crate) const CANVAS_DIR: &str = ".strix/canvas";
 /// The canvas directory of the previous version (in the project original), still reads if the project does not yet have `.strix/canvas`.
-pub const LEGACY_CANVAS_DIR: &str = "canvas";
+pub(crate) const LEGACY_CANVAS_DIR: &str = "canvas";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AttachmentView {
     pub id: i64,
-    pub message_id: Option<i64>,
-    pub from: Option<String>,
+    pub(crate) message_id: Option<i64>,
+    pub(crate) from: Option<String>,
     pub path: String,
-    pub name: String,
+    pub(crate) name: String,
     pub mime: String,
-    pub bytes: i64,
-    pub note: Option<String>,
-    pub created_at: i64,
+    pub(crate) bytes: i64,
+    pub(crate) note: Option<String>,
+    pub(crate) created_at: i64,
     /// Content hash. Clients key caches on it because a deleted attachment's ID can be reused.
-    pub sha256: String,
+    pub(crate) sha256: String,
 }
 
 mod canvas;
-pub use canvas::*;
+pub(crate) use canvas::*;
 
 /// Hex SHA-256, the form stored in `attachments.sha256`.
 pub fn sha256_bytes(bytes: &[u8]) -> String {
@@ -486,7 +486,7 @@ impl Hub {
     }
 
     /// Users upload files/pictures to the room (save to `.strix/files/` and wait to attach to the message).
-    pub fn upload_user_file(
+    pub(crate) fn upload_user_file(
         &self,
         code: &str,
         name: &str,
@@ -557,7 +557,7 @@ impl Hub {
     /// The user leaves a file that was uploaded but not sent. The file on the drive is deleted only when it is located
     /// In `.strix/files/`, the actual content was uploaded and no other recordings pointed to it.
     /// (`hub_attach` may have sent that file himself).
-    pub fn delete_unsent_file(&self, code: &str, id: i64) -> Result<()> {
+    pub(crate) fn delete_unsent_file(&self, code: &str, id: i64) -> Result<()> {
         let _files = self.files.lock().expect("files");
         let (rid, path, sha, others) = {
             let conn = self.conn();

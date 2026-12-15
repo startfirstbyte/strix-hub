@@ -8,27 +8,27 @@ use std::time::{Duration, Instant};
 
 /// Provider's CLI command and its version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CliInfo {
-    pub provider: Provider,
-    pub path: Option<String>,
-    pub version: Option<String>,
-    pub models: Vec<String>,
+pub(crate) struct CliInfo {
+    pub(crate) provider: Provider,
+    pub(crate) path: Option<String>,
+    pub(crate) version: Option<String>,
+    pub(crate) models: Vec<String>,
     /// Logged in yet; `None` when CLI does not indicate status.
-    pub logged_in: Option<bool>,
+    pub(crate) logged_in: Option<bool>,
     /// The limit of the registration session (ISO 8601) if specified by the CLI.
-    pub login_expires_at: Option<String>,
+    pub(crate) login_expires_at: Option<String>,
 }
 
 /// Login status read from `claude auth status --json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthStatus {
-    pub logged_in: bool,
-    pub expires_at: Option<String>,
+pub(crate) struct AuthStatus {
+    pub(crate) logged_in: bool,
+    pub(crate) expires_at: Option<String>,
 }
 
 /// `loggedIn` and `loginExpiresAt` are from `claude auth status --json`'s JSON.
 /// Do not read other schools (email...) so as not to keep personal information.
-pub fn parse_claude_auth_status(out: &[u8]) -> Option<AuthStatus> {
+pub(crate) fn parse_claude_auth_status(out: &[u8]) -> Option<AuthStatus> {
     let v: Value = serde_json::from_slice(out).ok()?;
     let logged_in = v.get("loggedIn")?.as_bool()?;
     let expires_at = v
@@ -43,7 +43,7 @@ pub fn parse_claude_auth_status(out: &[u8]) -> Option<AuthStatus> {
 
 /// Running `claude auth status --json` (consolidated, time-limited).
 /// Normal flow (for PTY logins) and `spawn_blocking`. Error or odd JSON is `None`.
-pub fn claude_auth_status_blocking(program: &Path, timeout: Duration) -> Option<AuthStatus> {
+pub(crate) fn claude_auth_status_blocking(program: &Path, timeout: Duration) -> Option<AuthStatus> {
     let launch = crate::cli_shim::resolve(program);
     let mut cmd = std::process::Command::new(&launch.program);
     cmd.args(&launch.prefix)
@@ -95,7 +95,7 @@ pub fn claude_auth_status_blocking(program: &Path, timeout: Duration) -> Option<
 }
 
 /// Claude Code's login status (no cache), running on the blocking stream.
-pub async fn claude_auth(program: Option<PathBuf>) -> Option<AuthStatus> {
+pub(crate) async fn claude_auth(program: Option<PathBuf>) -> Option<AuthStatus> {
     let prog = program?;
     tokio::task::spawn_blocking(move || claude_auth_status_blocking(&prog, Duration::from_secs(20)))
         .await
@@ -104,12 +104,12 @@ pub async fn claude_auth(program: Option<PathBuf>) -> Option<AuthStatus> {
 }
 
 /// Find the Antigravity CLI `agy` (see `find_cli`).
-pub fn find_agy() -> Option<PathBuf> {
+pub(crate) fn find_agy() -> Option<PathBuf> {
     find_cli(Provider::Antigravity)
 }
 
 /// Model name from `agy models`: the initials of each line look like a slug.
-pub fn parse_model_list(out: &str) -> Vec<String> {
+pub(crate) fn parse_model_list(out: &str) -> Vec<String> {
     let bullet = |c: char| matches!(c, '*' | '-' | '•' | '`' | '>');
     let mut v: Vec<String> = out
         .lines()
@@ -138,7 +138,7 @@ pub fn parse_model_list(out: &str) -> Vec<String> {
 /// - Successful with the non-empty model list => logged in (`true`).
 /// - Failure to include the login request notification => Not logged in (`false`).
 /// - Other error (network, timeout...) => `None` to not log in.
-pub fn parse_agy_models_auth(
+pub(crate) fn parse_agy_models_auth(
     success: bool,
     stdout: &[u8],
     stderr: &[u8],
@@ -187,7 +187,7 @@ pub(crate) fn command(program: &Path) -> tokio::process::Command {
 
 /// CLI results from the supplier.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CliProbe {
+pub(crate) enum CliProbe {
     /// No execution file found (`path` is `None`).
     NotFound(CliInfo),
     /// Found `path` but running `--version` failed, expired, or empty output.
@@ -197,13 +197,13 @@ pub enum CliProbe {
 }
 
 impl CliProbe {
-    pub fn info(&self) -> &CliInfo {
+    pub(crate) fn info(&self) -> &CliInfo {
         match self {
             Self::NotFound(info) | Self::Failed(info) | Self::Ready(info) => info,
         }
     }
 
-    pub fn into_info(self) -> CliInfo {
+    pub(crate) fn into_info(self) -> CliInfo {
         match self {
             Self::NotFound(info) | Self::Failed(info) | Self::Ready(info) => info,
         }
@@ -219,7 +219,7 @@ pub(super) fn parse_cli_version(stdout: &[u8]) -> Option<String> {
 }
 
 /// Search for CLI at `path` has been found (or `None` if not installed).
-pub async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe {
+pub(crate) async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe {
     let mut models: Vec<String> = default_models(p).into_iter().map(String::from).collect();
     let Some(prog) = path else {
         return CliProbe::NotFound(CliInfo {
@@ -248,12 +248,12 @@ pub async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe {
 }
 
 /// Search for the CLI version (`--version`) and sort the `NotFound` / `Failed` / `Ready` state.
-pub async fn probe_cli(p: Provider) -> CliProbe {
+pub(crate) async fn probe_cli(p: Provider) -> CliProbe {
     probe_cli_at(p, find_cli(p)).await
 }
 
 /// Read the CLI version (`--version`), to the Connections screen and the button to refresh the model.
-pub async fn cli_info(p: Provider) -> CliInfo {
+pub(crate) async fn cli_info(p: Provider) -> CliInfo {
     probe_cli(p).await.into_info()
 }
 
