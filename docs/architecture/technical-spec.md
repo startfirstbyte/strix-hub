@@ -27,6 +27,9 @@ sources:
   - id: task-modules
     resource: https://github.com/startfirstbyte/strix/tree/025b5da6feb4d9d38ff63d759f5ac5d246e0fa08/crates/hub/src/tasks
     title: Hub task planning, dispatch, and settlement modules
+  - id: hub-modules
+    resource: https://github.com/startfirstbyte/strix/tree/125f68e4717112136debb6f2f8b6a6fdf59110d9/crates/hub/src/hub
+    title: Hub modules
   - id: permission-modules
     resource: https://github.com/startfirstbyte/strix/tree/de90762a01c5bed116dd510158c8fb24af9402fa/crates/hub/src/permissions
     title: Hub permission modules
@@ -73,12 +76,27 @@ The Cargo workspace contains [`strix-hub`](../../crates/hub/Cargo.toml) and [`st
 
 | Path | What to read next |
 |---|---|
-| [`crates/hub/src/hub.rs`](../../crates/hub/src/hub.rs) | `Hub` state, [rooms, members, messages, and inboxes](../domain/rooms-and-chat.md). Some orchestration methods call other domains. |
+| [`crates/hub/src/hub.rs`](../../crates/hub/src/hub.rs) | `Hub` state, [rooms, members, messages, and inboxes](../domain/rooms-and-chat.md). See [Hub modules](#hub-modules) for the implementation. |
 | [`crates/hub/src/rooms/`](../../crates/hub/src/rooms/) | `role_library.rs` supplies [room roles](../domain/rooms-and-chat.md). `files.rs` handles [attachments and canvas](../domain/project-resources.md). |
 | [`crates/hub/src/tasks/`](../../crates/hub/src/tasks/) | [Work Planning](../domain/work-planning.md). [status.rs](../../crates/hub/src/tasks/status.rs) owns every `tasks.status` write. See the [task module map](#task-modules).[^task-modules] |
 | [`crates/hub/src/permissions/`](../../crates/hub/src/permissions/) | [Permissions and Approval](../domain/permissions.md). Start with [decision.rs](../../crates/hub/src/permissions/decision.rs) for approval decisions and [policy.rs](../../crates/hub/src/permissions/policy.rs) for write access.[^permission-modules] |
 | [`crates/hub/src/agents/`](../../crates/hub/src/agents/) | [Agent Execution](../domain/agent-execution.md). [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) schedules turns. [providers/mod.rs](../../crates/hub/src/agents/providers/mod.rs) selects the adapter. See the [agent module map](#agent-modules). |
 | [`crates/hub/src/projects/`](../../crates/hub/src/projects/) | [Project Resources](../domain/project-resources.md). `git.rs` reads Git and PR information, and `watch.rs` monitors changes. |
+
+#### Hub Modules
+
+The [module root](../../crates/hub/src/hub.rs) defines `Hub` and the view types. Callers continue to use `crate::hub`.
+
+| Responsibility | Source |
+| --- | --- |
+| Create, list, rename, pin and delete rooms and change permission modes | [`rooms.rs`](../../crates/hub/src/hub/rooms.rs) |
+| Manage labels, room defaults, Master selection and member labels | [`labels.rs`](../../crates/hub/src/hub/labels.rs) |
+| Look up members, assign roles, manage writer access and remove members | [`members.rs`](../../crates/hub/src/hub/members.rs) |
+| Post and deliver messages, process handoffs and search history | [`messages.rs`](../../crates/hub/src/hub/messages.rs) |
+| Build and acknowledge context packs and localize attachment paths | [`briefing.rs`](../../crates/hub/src/hub/briefing.rs) |
+| Capture wake context, route turn replies and link plans | [`turns.rs`](../../crates/hub/src/hub/turns.rs) |
+| Sweep expired retention windows for permission requests and delivered inbox rows | [`maintenance.rs`](../../crates/hub/src/hub/maintenance.rs) |
+| Exercise Hub behavior across modules | [`tests.rs`](../../crates/hub/src/hub/tests.rs) |
 
 #### Permission Modules
 
@@ -172,7 +190,7 @@ The main tables are `projects`, `rooms`, `members`, `roles`, `labels`, `member_l
 
 The seeded roles are Architect, Coder, Reviewer, Tester, Designer, and Master. A room has at most one Master, identified by `template_id = 'master'` in the role-based flow.
 
-The room list reads open rooms, project fields, and each room's count of unexpired pending permission requests in a single SQLite statement. Room detail uses the same projection. [Room summary queries](../../crates/hub/src/hub.rs).
+The room list reads open rooms, project fields, and each room's count of unexpired pending permission requests in a single SQLite statement. Room detail uses the same projection. [Room summary queries](../../crates/hub/src/hub/rooms.rs).
 
 <a name="4-giao-thức-mcp-mcp"></a>
 ## 4. MCP Protocol (`/mcp`)

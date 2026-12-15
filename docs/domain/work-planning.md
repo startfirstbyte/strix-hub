@@ -21,7 +21,7 @@ Only the Master of a `labels` room creates a `Plan`. A `Task` is a unit of work 
 
 ## Turn Completion and Task Results
 
-The Hub captures an open task for context. It sets `exec_task_id` only when a wake message references that task or when the task awaits the user and a user message wakes its assignee. In the latter case any user message to that provider counts as an answer. Only execution turns automatically change task status. During an editing turn the assignee can write even without the Code label, subject to the room permission mode. A permission decision carries the task ID into the next wake. [Turn capture](../../crates/hub/src/hub.rs) · [Write policy](../../crates/hub/src/permissions/mod.rs).
+The Hub captures an open task for context. It sets `exec_task_id` only when a wake message references that task or when the task awaits the user and a user message wakes its assignee. In the latter case any user message to that provider counts as an answer. Only execution turns automatically change task status. During an editing turn the assignee can write even without the Code label, subject to the room permission mode. A permission decision carries the task ID into the next wake. [Turn capture](../../crates/hub/src/hub/turns.rs) · [Write policy](../../crates/hub/src/permissions/mod.rs).
 
 A turn with a user chat wake preserves the existing wait state and requires an explicit `hub_task_update` to change the outcome, even when a task assignment arrives in the same batch. Task-only turns can still infer completion from the final reply.[^tasks]
 
