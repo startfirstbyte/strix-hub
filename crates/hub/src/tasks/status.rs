@@ -39,7 +39,11 @@ impl TaskStatus {
         }
     }
 
-    pub(super) fn accepts_turn(self) -> bool {
+    pub(super) fn turn_source(self) -> Option<Self> {
+        self.accepts_turn().then_some(self)
+    }
+
+    fn accepts_turn(self) -> bool {
         matches!(self, Self::Queued | Self::Running | Self::Failed)
     }
 }
