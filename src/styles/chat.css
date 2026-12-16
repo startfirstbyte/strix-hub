@@ -34,6 +34,7 @@ body.resizing iframe { pointer-events: none !important; }
 .me { align-self: flex-end; max-width: 72%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .me .bubble { background: var(--accent-soft); border-radius: 16px 16px 4px 16px; padding: 8px 14px; }
 .me .bubble { max-width: 100%; min-width: 0; }
+.msg-body { white-space: pre-wrap; word-break: break-word; }
 .me.with-table { width: min(86%, 740px); max-width: 86%; }
 .room.split .me.with-table { width: 100%; max-width: 100%; }
 .me.with-table .bubble { width: 100%; }

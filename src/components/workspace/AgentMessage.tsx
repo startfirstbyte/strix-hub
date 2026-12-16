@@ -1,8 +1,8 @@
-import { useMemo, useReducer, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { Tokens } from "marked";
 import { splitStatus, type FileRef, type ReplyStatus } from "../../lib/reply";
 import { blocks, CopyButton, inline, OpenFileContext, RawToggle } from "./MessageMarkdown";
-import { messageTokens, messageView } from "./messageView";
+import { messageTokens } from "./messageView";
 
 const STATUS_LABEL: Record<ReplyStatus, string> = {
   done: "Done", ask: "Ask", blocked: "Blocked", plan: "Plan", wip: "WIP",
@@ -17,8 +17,7 @@ export default function AgentMessage({ meta, timestamp, body, onOpenFile, childr
   onOpenFile?: (f: FileRef) => void;
   children?: ReactNode;
 }) {
-  const [view, dispatch] = useReducer(messageView, "formatted");
-  const raw = view === "raw";
+  const [raw, setRaw] = useState(false);
   const parsed = useMemo(() => {
     const { status, rest } = splitStatus(body);
     const tokens = messageTokens(rest);
@@ -51,7 +50,7 @@ export default function AgentMessage({ meta, timestamp, body, onOpenFile, childr
       <div className="meta reply-footer">
         {hasBody && (
           <span className="msg-actions">
-            <RawToggle raw={raw} onToggle={() => dispatch("toggleRaw")} />
+            <RawToggle raw={raw} onToggle={() => setRaw((value) => !value)} />
             <CopyButton text={body} />
           </span>
         )}
