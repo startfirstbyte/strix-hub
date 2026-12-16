@@ -9,6 +9,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { hub, type RoomDetail, type RoomInfo } from "./lib/api";
 import { useHubQuery } from "./stores/hubQueries";
 import { setUiRoute } from "./lib/uiErrors";
+import { noProviderConnected } from "./lib/providers";
+import { providerCatalogOptions } from "./stores/providerCatalog";
 
 export type View = { kind: "lobby"; folder?: string } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
 
@@ -19,8 +21,11 @@ export default function App() {
   const [roomHeader, setRoomHeader] = useState<HTMLDivElement | null>(null);
   // The route is set before the new view renders, so a crash in that render is reported under it.
   const showView = (next: View) => {
-    setUiRoute(next.kind);
-    setView(next);
+    // A new room is useless without a connected provider, so send the user to sign in first.
+    const catalog = client.getQueryData(providerCatalogOptions.queryKey);
+    const target: View = next.kind === "lobby" && catalog && noProviderConnected(catalog) ? { kind: "connections" } : next;
+    setUiRoute(target.kind);
+    setView(target);
   };
   const rooms = useHubQuery(["rooms"], hub.rooms, 5000);
   // Wait for the room list before pruning drafts for closed rooms.
