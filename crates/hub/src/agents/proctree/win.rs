@@ -82,12 +82,12 @@ fn check(ok: i32) -> io::Result<()> {
 
 impl Job {
     pub(super) fn new(limit_mb: Option<u64>) -> io::Result<Self> {
-        // Security: unnamed job creation, default attribute; return handle is ours.
+        // SAFETY: null attributes and a null name are allowed. The call reads no other memory.
         let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         if raw.is_null() {
             return Err(io::Error::last_os_error());
         }
-        // `raw` is valid and no one else owns it.
+        // SAFETY: `raw` was just opened and checked, and nothing else owns or closes it.
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
 
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -131,7 +131,7 @@ impl Job {
         let process = child
             .raw_handle()
             .ok_or_else(|| io::Error::other("Process has exited"))?;
-        // Both hands are still alive during the call.
+        // SAFETY: `self` and `child` keep both handles open during the call.
         check(unsafe { AssignProcessToJobObject(self.handle.as_raw_handle(), process) })
     }
 
@@ -171,11 +171,11 @@ fn process_image_name(pid: u32) -> Option<String> {
     if raw.is_null() {
         return None;
     }
-    // `raw` is valid and no one else owns it.
+    // SAFETY: `raw` was just opened and checked, and nothing else owns or closes it.
     let proc = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
-    // `buf` is enough for `len` element `u16`.
+    // SAFETY: `proc` is open, and `buf` holds the `len` UTF-16 units the call may write.
     let ok =
         unsafe { QueryFullProcessImageNameW(proc.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len) };
     if ok == 0 {
@@ -195,20 +195,21 @@ fn visible_console_pids(pids: &[u32]) -> HashSet<u32> {
         found: HashSet<u32>,
     }
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
-        // `lparam` refers to `State` who lives during the `EnumWindows` call.
+        // SAFETY: `lparam` is the pointer passed to `EnumWindows` below. `state` outlives that
+        // call, and nothing else uses it meanwhile.
         let state = unsafe { &mut *(lparam as *mut State) };
-        // `hwnd` is validly transmitted by `EnumWindows`.
+        // SAFETY: the call only reads the window that `hwnd` names and accepts a stale handle.
         if unsafe { IsWindowVisible(hwnd) } == 0 {
             return 1;
         }
         let mut pid = 0u32;
-        // `pid` is valid.
+        // SAFETY: `pid` is a live `u32` the call may write. A stale `hwnd` is accepted.
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
         if !state.wanted.contains(&pid) {
             return 1;
         }
         let mut cls = [0u16; 64];
-        // `cls` is enough for `cls.len()` element `u16`.
+        // SAFETY: `cls` holds the `cls.len()` UTF-16 units the call may write.
         let n = unsafe { GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32) };
         if n > 0 && String::from_utf16_lossy(&cls[..n as usize]) == "ConsoleWindowClass" {
             state.found.insert(pid);
@@ -219,7 +220,7 @@ fn visible_console_pids(pids: &[u32]) -> HashSet<u32> {
         wanted: pids.iter().copied().collect(),
         found: HashSet::new(),
     };
-    // `state` lives until `EnumWindows` returns.
+    // SAFETY: `visit` has the required signature, and `state` lives until `EnumWindows` returns.
     unsafe { EnumWindows(Some(visit), (&raw mut state) as LPARAM) };
     state.found
 }
@@ -246,40 +247,49 @@ fn watch(port: &OwnedHandle, shared: &Shared) {
         if ok != 0 {
             // With the job announcements, `overlapped` has a PID, not a pointer.
             let pid = overlapped as usize as u32;
-            match message {
-                JOB_OBJECT_MSG_NEW_PROCESS => {
-                    let name = process_image_name(pid).unwrap_or_else(|| "<exited>".into());
-                    tracing::debug!(pid, %name, "New process in the Job Object");
-                    live.insert(pid, name);
-                }
-                JOB_OBJECT_MSG_EXIT_PROCESS | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS => {
-                    live.remove(&pid);
-                }
-                JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT => {
-                    shared.memory_hit.store(true, Ordering::Relaxed);
-                }
-                _ => {}
-            }
+            record_job_message(message, pid, shared, &mut live);
         }
-        if !live.is_empty() {
-            let pids: Vec<u32> = live.keys().copied().collect();
-            for pid in visible_console_pids(&pids) {
-                if flagged.insert(pid) {
-                    let name = live.get(&pid).map(String::as_str).unwrap_or("?");
-                    tracing::debug!(pid, name, "Process has a visible console window");
-                }
+        report_console_windows(&live, &mut flagged);
+    }
+}
+
+fn record_job_message(message: u32, pid: u32, shared: &Shared, live: &mut HashMap<u32, String>) {
+    match message {
+        JOB_OBJECT_MSG_NEW_PROCESS => {
+            let name = process_image_name(pid).unwrap_or_else(|| "<exited>".into());
+            tracing::debug!(pid, %name, "New process in the Job Object");
+            live.insert(pid, name);
+        }
+        JOB_OBJECT_MSG_EXIT_PROCESS | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS => {
+            live.remove(&pid);
+        }
+        JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT => {
+            shared.memory_hit.store(true, Ordering::Relaxed);
+        }
+        _ => {}
+    }
+}
+
+/// Log each process once when its console window becomes visible.
+fn report_console_windows(live: &HashMap<u32, String>, flagged: &mut HashSet<u32>) {
+    if !live.is_empty() {
+        let pids: Vec<u32> = live.keys().copied().collect();
+        for pid in visible_console_pids(&pids) {
+            if flagged.insert(pid) {
+                let name = live.get(&pid).map(String::as_str).unwrap_or("?");
+                tracing::debug!(pid, name, "Process has a visible console window");
             }
         }
     }
 }
 
 fn notify_port(job: &OwnedHandle) -> io::Result<OwnedHandle> {
-    // Create a new port, no files attached.
+    // SAFETY: an invalid file handle and a null port ask for a new port with no file attached.
     let raw = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, ptr::null_mut(), 0, 1) };
     if raw.is_null() {
         return Err(io::Error::last_os_error());
     }
-    // `raw` is valid and no one else owns it.
+    // SAFETY: `raw` was just opened and checked, and nothing else owns or closes it.
     let port = unsafe { OwnedHandle::from_raw_handle(raw) };
     let link = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
         CompletionKey: ptr::null_mut(),
@@ -300,33 +310,33 @@ fn notify_port(job: &OwnedHandle) -> io::Result<OwnedHandle> {
 /// To run a modest process in the suspended state. `std` does not release the handle of
 /// The mainstream should find the current in the pid.
 fn resume(pid: u32) -> io::Result<()> {
-    // SUREFITY: take the flow list; the return handle belongs to me.
+    // SAFETY: the call takes plain values and returns a new handle or an invalid one.
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if raw == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
-    // `raw` is valid and no one else owns it.
+    // SAFETY: `raw` was just opened and checked, and nothing else owns or closes it.
     let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut entry = THREADENTRY32 {
         dwSize: size_of::<THREADENTRY32>() as u32,
         ..Default::default()
     };
     let mut resumed = false;
-    // `entry.dwSize` has it right.
+    // SAFETY: `snapshot` is open, and `entry.dwSize` is set to the size of `entry`.
     let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
     while more != 0 {
         if entry.th32OwnerProcessID == pid {
             // SAFETY: open the stream with id; return handle (if any) belongs to me.
             let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
             if !thread.is_null() {
-                // `thread` is valid and no one else owns it.
+                // SAFETY: `thread` was just opened and checked, and nothing else owns or closes it.
                 let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
-                // The handle is THREAD_SUSPEND_RESUME.
+                // SAFETY: `thread` is open with the THREAD_SUSPEND_RESUME right the call needs.
                 let before = unsafe { ResumeThread(thread.as_raw_handle()) };
                 resumed |= before != u32::MAX && before > 0;
             }
         }
-        // Security: as above.
+        // SAFETY: `snapshot` is open, and `entry.dwSize` is still set.
         more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
     }
     if resumed {
@@ -352,45 +362,61 @@ pub(super) fn spawn(
             None
         }
     };
-    if let Some(job) = job {
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
-        let mut child = cmd.spawn()?;
-        let assigned = match job.assign(&child) {
-            Ok(()) => true,
-            Err(e) if require_job => {
-                if let Err(error) = child.start_kill() {
-                    tracing::warn!(%error, "Could not kill unassigned suspended process");
-                }
-                return Err(e);
-            }
-            Err(e) => {
-                tracing::warn!("Could not assign the process to the Job Object: {e}");
-                false
-            }
-        };
-        let started = match child.id() {
-            Some(pid) => resume(pid),
-            None => Err(io::Error::other("Process has exited")),
-        };
-        match started {
-            Ok(()) => {
-                let job = assigned.then_some(job);
-                return Ok((child, ProcessTree { job }));
-            }
-            // The process is still pending, no orders have been executed: leave and reopen as usual.
-            Err(e) => {
-                if let Err(error) = child.start_kill() {
-                    tracing::warn!(%error, "Could not kill process after resume failed");
-                }
-                if require_job {
-                    return Err(e);
-                }
-                tracing::warn!(
-                    "Could not resume the process. Relaunching without a Job Object: {e}"
-                );
-            }
-        }
+    if let Some(job) = job
+        && let Some(launched) = spawn_in_job(cmd, job, require_job)?
+    {
+        return Ok(launched);
     }
     cmd.creation_flags(CREATE_NO_WINDOW);
     Ok((cmd.spawn()?, ProcessTree { job: None }))
+}
+
+/// Start the process suspended, put it in the job and resume it. `None` means it could not resume
+/// and was killed, so the caller may launch it again without a job.
+fn spawn_in_job(
+    cmd: &mut Command,
+    job: Job,
+    require_job: bool,
+) -> io::Result<Option<(Child, ProcessTree)>> {
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    let mut child = cmd.spawn()?;
+    let assigned = assign_or_kill(&job, &mut child, require_job)?;
+    let started = match child.id() {
+        Some(pid) => resume(pid),
+        None => Err(io::Error::other("Process has exited")),
+    };
+    match started {
+        Ok(()) => {
+            let job = assigned.then_some(job);
+            Ok(Some((child, ProcessTree { job })))
+        }
+        // The process is still pending, no orders have been executed: leave and reopen as usual.
+        Err(e) => {
+            if let Err(error) = child.start_kill() {
+                tracing::warn!(%error, "Could not kill process after resume failed");
+            }
+            if require_job {
+                return Err(e);
+            }
+            tracing::warn!("Could not resume the process. Relaunching without a Job Object: {e}");
+            Ok(None)
+        }
+    }
+}
+
+/// Return whether the process is in the job. If the job is required, a failure kills the process.
+fn assign_or_kill(job: &Job, child: &mut Child, require_job: bool) -> io::Result<bool> {
+    match job.assign(child) {
+        Ok(()) => Ok(true),
+        Err(e) if require_job => {
+            if let Err(error) = child.start_kill() {
+                tracing::warn!(%error, "Could not kill unassigned suspended process");
+            }
+            Err(e)
+        }
+        Err(e) => {
+            tracing::warn!("Could not assign the process to the Job Object: {e}");
+            Ok(false)
+        }
+    }
 }
