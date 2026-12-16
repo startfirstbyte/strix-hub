@@ -4,8 +4,10 @@
 //! the Master when the plan completes or is blocked.
 
 mod actions;
+mod assignment;
 mod dispatch;
 mod plan;
+pub(crate) mod quota;
 mod settlement;
 mod stage_history;
 mod status;

@@ -416,6 +416,12 @@ impl Hub {
             }
 
             let tx = conn.unchecked_transaction()?;
+            if !stopped
+                && member_status != "removed"
+                && let Some(error) = error
+            {
+                super::quota::record_failure(&tx, room_id, member_id, error)?;
+            }
             finalize_pending_results(&tx, member_id, stopped, error, reply, result_msg_id)?;
             if member_status != "removed"
                 && let Some(turn_task_id) = turn.exec_task_id

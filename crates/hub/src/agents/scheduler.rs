@@ -256,6 +256,15 @@ pub(crate) async fn acquire_agent_turn<'a>(
     let Some(mut job) = Hub::agent_job_from_db(&conn, member_id)? else {
         return Ok(None);
     };
+    let quota_active = conn.query_row(
+        "SELECT COALESCE(quota_until > unixepoch(), 0) FROM members WHERE id = ?1",
+        [member_id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if quota_active {
+        record_member_wait(&conn, member_id, WaitReason::Quota);
+        return Ok(None);
+    }
     let mut turn =
         Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
     turn.access = label_turn_access(&conn, &job, &turn)?;
@@ -320,6 +329,9 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
         }
         // After reading the turn result: the delayed report failure does not reset the delayed wait.
         apply_wake_now(&hub, &mut cooldown);
+        if let Err(error) = hub.dispatch_expired_quotas() {
+            tracing::warn!(target: super::LOG_TARGET, %error, "Could not dispatch after quota reset");
+        }
         // Lack of RAM (#22): not opening a new turn, the message remains in the inbox until the RAM is restored.
         let low_memory = hub.memory_low();
         let ids = hub.agents_with_work().unwrap_or_default();

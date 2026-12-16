@@ -33,6 +33,7 @@ impl WaitReason {
                 "quota exceeded",
                 "quota reached",
                 "usage limit",
+                "usage_limit_reached",
                 "rate limit exceeded",
                 "rate_limit_exceeded",
                 "hit your limit",

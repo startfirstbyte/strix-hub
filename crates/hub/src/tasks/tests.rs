@@ -1950,7 +1950,7 @@ fn attach_and_provider_selection_and_limit_and_activity_work() {
     .unwrap();
     h.dispatch_for_test(&room.code);
     let plans = h.room_tasks(&room.code).unwrap();
-    assert_eq!(plans[0].tasks[1].member_id, agy);
+    assert_eq!(plans[0].tasks[1].member_id, claude);
 
     // Antigravity runs the task 1, records the activity and sends the attachment file -> install task_id = 1.
     std::fs::write(proj.path().join("ui.html"), "<div>ok</div>").unwrap();
@@ -1991,7 +1991,7 @@ fn attach_and_provider_selection_and_limit_and_activity_work() {
     assert_eq!(view1.tools[0].tool, "Write");
 
     // The 2 receipts depend on the #1+ file attached in the briefing.
-    let brief2 = h.read(&ak).unwrap();
+    let brief2 = h.read(&ck).unwrap();
     assert!(
         brief2.contains("- Depends on #1 (Design): Design the UI"),
         "{brief2}"
@@ -2795,4 +2795,204 @@ fn settle_task_turn_consumes_marker_on_non_labels_return_and_deduplicates_requeu
         .unwrap();
     assert_eq!(task_status(&h, 1), "queued");
     assert_eq!(resume_count(), 1);
+}
+
+#[test]
+fn assignment_prefers_available_label_holders_and_balances_a_batch() {
+    let h = hub();
+    let (room, master, key, worker, _) = setup_room_with_worker(&h, "codex");
+    h.update_member_labels(worker, &[label_id(&h, "Code")], None, None)
+        .unwrap();
+    let tasks = [
+        spec(None, "Code", "First", None),
+        spec(None, "Code", "Second", None),
+    ];
+    h.create_tasks(&key, &tasks).unwrap();
+    assert_eq!(task_members(&h), vec![worker, master]);
+    h.conn()
+        .execute(
+            "UPDATE members SET quota_until = unixepoch() + 3600 WHERE id = ?1",
+            [worker],
+        )
+        .unwrap();
+    h.create_tasks(&key, &[spec(None, "Code", "Third", None)])
+        .unwrap();
+    assert_eq!(task_members(&h), vec![worker, master, master]);
+    h.dispatch_for_test(&room);
+    assert_eq!(task_members(&h), vec![master, master, master]);
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_eq!(task_status(&h, 2), "todo");
+}
+
+fn task_members(h: &Hub) -> Vec<i64> {
+    h.conn()
+        .prepare("SELECT member_id FROM tasks ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn review_prefers_a_different_author_even_for_forward_dependencies() {
+    let h = hub();
+    let (_, master, key, worker, _) = setup_room_with_worker(&h, "codex");
+    let review = label_id(&h, "Code review");
+    h.update_member_labels(master, &[review], None, None)
+        .unwrap();
+    h.update_member_labels(worker, &[review], None, None)
+        .unwrap();
+    h.create_tasks(
+        &key,
+        &[
+            spec(None, "Code review", "Review", Some(vec!["code"])),
+            TaskSpec {
+                provider: Some("claude".into()),
+                ..spec(None, "Code", "Other work", None)
+            },
+            TaskSpec {
+                provider: Some("codex".into()),
+                ..spec(Some("code"), "Code", "Implement", None)
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(task_members(&h), vec![master, master, worker]);
+}
+
+#[tokio::test]
+async fn pinned_task_moves_only_on_quota_and_dispatched_task_stays_put() {
+    let h = hub();
+    let (room, master, key, worker, _) = setup_room_with_worker(&h, "codex");
+    h.update_member_labels(worker, &[label_id(&h, "Code")], None, None)
+        .unwrap();
+    let task = |title| TaskSpec {
+        provider: Some("codex".into()),
+        ..spec(None, "Code", title, None)
+    };
+    h.create_tasks(&key, &[task("Already dispatched"), task("Pinned")])
+        .unwrap();
+    h.dispatch_for_test(&room);
+    assert_eq!(task_members(&h), vec![worker, worker]);
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_eq!(task_status(&h, 2), "todo");
+    h.conn()
+        .execute(
+            "UPDATE members SET quota_until = unixepoch() + 3600 WHERE id = ?1",
+            [worker],
+        )
+        .unwrap();
+    h.dispatch_for_test(&room);
+    h.dispatch_for_test(&room);
+    assert_eq!(task_members(&h), vec![worker, master]);
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_eq!(task_status(&h, 2), "queued");
+    assert!(
+        crate::agents::acquire_agent_turn(
+            &h,
+            &tokio::sync::Semaphore::new(1),
+            &std::sync::Mutex::default(),
+            worker,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    let events = h.messages(&room, 0).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.body.contains("Task #2 moved from @Codex to @Claude"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn pending_task_waits_for_quota_and_dispatches_at_expiry() {
+    let h = hub();
+    let (room, _, key, worker, _) = setup_room_with_worker(&h, "codex");
+    h.create_tasks(&key, &[spec(None, "Design", "Wait for reset", None)])
+        .unwrap();
+    h.conn()
+        .execute(
+            "UPDATE members SET quota_until = unixepoch() + 3600 WHERE id = ?1",
+            [worker],
+        )
+        .unwrap();
+    h.dispatch_for_test(&room);
+    assert_eq!(task_status(&h, 1), "todo");
+    assert_stages(&h, 1, &[("plan", None), ("wait", Some("quota"))]);
+    h.conn()
+        .execute(
+            "UPDATE members SET quota_until = unixepoch() - 1 WHERE id = ?1",
+            [worker],
+        )
+        .unwrap();
+    h.dispatch_expired_quotas().unwrap();
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_eq!(task_members(&h), vec![worker]);
+}
+
+#[test]
+fn provider_quota_failures_persist_only_a_reported_future_reset() {
+    for (provider, message, resets) in [
+        (
+            "codex",
+            "Usage limit reached. Try again in 3600 seconds.",
+            true,
+        ),
+        ("claude", "You've hit your limit · resets in 2 hours", true),
+        (
+            "antigravity",
+            "Individual quota reached. Resets in 26h",
+            true,
+        ),
+        ("codex", "Quota exceeded", false),
+        ("codex", "Timed out. Try again in 3600 seconds.", false),
+    ] {
+        let h = hub();
+        let (_, master, _, worker, _) = if provider == "claude" {
+            setup_room_with_worker(&h, "codex")
+        } else {
+            setup_room_with_worker(&h, provider)
+        };
+        let member = if provider == "claude" { master } else { worker };
+        let turn = h.turn_start(member).unwrap();
+        h.settle_task_turn(member, Instant::now(), false, &turn, None, Some(message))
+            .unwrap();
+        let future: bool = h
+            .conn()
+            .query_row(
+                "SELECT COALESCE(quota_until > unixepoch(), 0) FROM members WHERE id = ?1",
+                [member],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(future, resets, "{provider}: {message}");
+    }
+}
+
+#[test]
+fn automatic_todo_moves_to_an_idle_label_holder_when_its_assignee_is_busy() {
+    let h = hub();
+    let (room, master, key, worker, _) = setup_room_with_worker(&h, "codex");
+    h.create_tasks(
+        &key,
+        &[
+            spec(None, "Design", "First", None),
+            spec(None, "Design", "Second", None),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&room);
+    assert_eq!(task_members(&h), vec![worker, worker]);
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_eq!(task_status(&h, 2), "todo");
+    h.update_member_labels(master, &[label_id(&h, "Design")], None, None)
+        .unwrap();
+    assert_eq!(task_members(&h), vec![worker, master]);
+    assert_eq!(task_status(&h, 2), "queued");
 }

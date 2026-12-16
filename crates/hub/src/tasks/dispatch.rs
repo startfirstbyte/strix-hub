@@ -3,10 +3,11 @@ use std::collections::HashSet;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::assignment;
 use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target};
 use super::{PLAN_REPORT_PREFIX, one_line};
-use crate::hub::{deliver, insert_message};
+use crate::hub::{Hub, deliver, insert_event, insert_message};
 
 /// Destroying the unfinished business line (`status NOT IN ('done','cancelled')`) depends on the business in `seeds`.
 pub(super) fn cascade_cancel_dependents(
@@ -99,51 +100,115 @@ pub(crate) fn pending_result_for_member(conn: &Connection, member_id: i64) -> Re
         .optional()?)
 }
 
-struct Candidate {
+struct PendingTask {
     id: i64,
     member_id: i64,
+    label_id: i64,
     label_name: String,
     title: String,
-    member_label: String,
-    member_status: String,
-    observer: bool,
-    launched: bool,
+    pinned: bool,
     has_unfinished_dependency: bool,
 }
 
-fn dispatch_candidates(conn: &Connection, room_id: i64) -> Result<Vec<Candidate>> {
+fn dispatch_candidates(conn: &Connection, room_id: i64) -> Result<Vec<PendingTask>> {
     Ok(conn
         .prepare(
-            "SELECT t.id, t.member_id, l.name, t.title,
-                    m.label, m.status, m.observer, m.launched_by_hub,
+            "SELECT t.id, t.member_id, t.label_id, l.name, t.title, t.provider_pinned,
                     EXISTS(
                         SELECT 1 FROM task_deps d JOIN tasks dep ON dep.id = d.depends_on
                         WHERE d.task_id = t.id
                           AND (dep.status != 'done' OR dep.id IN (SELECT task_id FROM temp.pending_results))
                     )
-             FROM tasks t
-             JOIN plans p ON p.id = t.plan_id
-             JOIN members m ON m.id = t.member_id
+             FROM tasks t JOIN plans p ON p.id = t.plan_id
              JOIN labels l ON l.id = t.label_id
-             WHERE p.room_id = ?1
-               AND t.status = 'todo'
-               AND m.status != 'removed'
-             ORDER BY t.id ASC",
+             WHERE p.room_id = ?1 AND t.status = 'todo'
+             ORDER BY t.id",
         )?
         .query_map([room_id], |r| {
-            Ok(Candidate {
+            Ok(PendingTask {
                 id: r.get(0)?,
                 member_id: r.get(1)?,
-                label_name: r.get(2)?,
-                title: r.get(3)?,
-                member_label: r.get(4)?,
-                member_status: r.get(5)?,
-                observer: r.get::<_, i64>(6)? != 0,
-                launched: r.get::<_, i64>(7)? != 0,
-                has_unfinished_dependency: r.get(8)?,
+                label_id: r.get(2)?,
+                label_name: r.get(3)?,
+                title: r.get(4)?,
+                pinned: r.get(5)?,
+                has_unfinished_dependency: r.get(6)?,
             })
         })?
         .collect::<Result<_, _>>()?)
+}
+
+fn rebalance_task(
+    conn: &Connection,
+    room_id: i64,
+    task: &PendingTask,
+    members: &mut [assignment::Candidate],
+    current: usize,
+) -> Result<usize> {
+    let from = &members[current];
+    if !from.out_of_quota && (task.pinned || !from.busy) {
+        return Ok(current);
+    }
+    let authors = if assignment::is_review(&task.label_name) {
+        assignment::dependency_authors(conn, task.id)?
+    } else {
+        HashSet::new()
+    };
+    let Some((index, replacement)) = members
+        .iter()
+        .enumerate()
+        .filter(|(_, member)| {
+            !member.busy && !member.out_of_quota && member.labels.contains(&task.label_id)
+        })
+        .min_by_key(|(_, member)| assignment::rank(member, &authors))
+    else {
+        return Ok(current);
+    };
+
+    conn.execute(
+        "UPDATE tasks SET member_id = ?1 WHERE id = ?2 AND status = 'todo' AND member_id = ?3",
+        params![replacement.id, task.id, from.id],
+    )?;
+    if task.pinned {
+        insert_event(
+            conn,
+            room_id,
+            &format!(
+                "Task #{} moved from @{} to @{} because the pinned provider reached its usage limit.",
+                task.id, from.label, replacement.label
+            ),
+        )?;
+    }
+    tracing::info!(target: super::LOG_TARGET, room = room_id, task = task.id,
+        previous_member = from.id, member = replacement.id, pinned = task.pinned,
+        "Reassigned task before dispatch");
+    members[current].open_tasks -= 1;
+    members[index].open_tasks += 1;
+    Ok(index)
+}
+
+fn dispatch_task(
+    conn: &Connection,
+    room_id: i64,
+    task: &PendingTask,
+    member: &assignment::Candidate,
+) -> Result<Vec<i64>> {
+    status::apply(conn, Target::Task(task.id), Actor::Hub, Event::Dispatch)?;
+    let body = format!(
+        "Task #{} cho @{} ({}): {}",
+        task.id, member.label, task.label_name, task.title
+    );
+    let msg_id = insert_message(
+        conn,
+        room_id,
+        None,
+        "event",
+        &body,
+        None,
+        "labels",
+        Some(task.id),
+    )?;
+    deliver_assignment(conn, room_id, msg_id, member.id)
 }
 
 pub(super) fn dispatch_ready_tasks_for(
@@ -151,62 +216,41 @@ pub(super) fn dispatch_ready_tasks_for(
     room_id: i64,
     just_settled: Option<i64>,
 ) -> Result<Vec<i64>> {
-    let mut busy_members: HashSet<i64> = conn
-        .prepare(
-            "SELECT DISTINCT t.member_id FROM tasks t
-             JOIN plans p ON p.id = t.plan_id
-             WHERE p.room_id = ?1 AND t.status IN ('queued', 'running', 'failed')",
-        )?
-        .query_map([room_id], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-
-    let candidates = dispatch_candidates(conn, room_id)?;
-
+    let tasks = dispatch_candidates(conn, room_id)?;
+    if tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut members = assignment::load_candidates(conn, room_id, just_settled)?;
     let mut woken = Vec::new();
-    for c in candidates {
-        if c.observer {
+    for task in tasks {
+        if task.has_unfinished_dependency {
+            stage_history::record(conn, task.id, Stage::Wait(Some(WaitReason::Dependency)));
             continue;
         }
-        if c.has_unfinished_dependency {
-            stage_history::record(conn, c.id, Stage::Wait(Some(WaitReason::Dependency)));
+        let Some(current) = members
+            .iter()
+            .position(|member| member.id == task.member_id)
+        else {
+            continue;
+        };
+        let index = rebalance_task(conn, room_id, &task, &mut members, current)?;
+        let member = &mut members[index];
+        if member.out_of_quota {
+            stage_history::record(conn, task.id, Stage::Wait(Some(WaitReason::Quota)));
             continue;
         }
-        if busy_members.contains(&c.member_id)
-            || (c.launched && c.member_status == "working" && just_settled != Some(c.member_id))
-        {
-            stage_history::record(conn, c.id, Stage::Wait(Some(WaitReason::ProviderBusy)));
+        if member.busy {
+            stage_history::record(conn, task.id, Stage::Wait(Some(WaitReason::ProviderBusy)));
             continue;
         }
-        busy_members.insert(c.member_id);
-        let delivered = (|| {
-            status::apply(conn, Target::Task(c.id), Actor::Hub, Event::Dispatch)?;
-            let body = format!(
-                "Task #{} cho @{} ({}): {}",
-                c.id, c.member_label, c.label_name, c.title
-            );
-            let msg_id = insert_message(
-                conn,
-                room_id,
-                None,
-                "event",
-                &body,
-                None,
-                "labels",
-                Some(c.id),
-            )?;
-            deliver_assignment(conn, room_id, msg_id, c.member_id)
-        })()
-        .inspect_err(|error| {
-            tracing::warn!(target: super::LOG_TARGET, room = room_id, member = c.member_id, task = c.id,
-                %error, "Could not dispatch task");
+
+        let delivered = dispatch_task(conn, room_id, &task, member).inspect_err(|error| {
+            tracing::warn!(target: super::LOG_TARGET, room = room_id, member = member.id,
+                task = task.id, %error, "Could not dispatch task");
         })?;
-        tracing::debug!(
-            target: super::LOG_TARGET,
-            room = room_id,
-            member = c.member_id,
-            task = c.id,
-            "Dispatched task"
-        );
+        tracing::debug!(target: super::LOG_TARGET, room = room_id, member = member.id,
+            task = task.id, "Dispatched task");
+        member.busy = true;
         for id in delivered {
             if !woken.contains(&id) {
                 woken.push(id);
@@ -214,6 +258,43 @@ pub(super) fn dispatch_ready_tasks_for(
         }
     }
     Ok(woken)
+}
+
+impl Hub {
+    /// Recheck pending assignments when a provider quota expires.
+    pub(crate) fn dispatch_expired_quotas(&self) -> Result<()> {
+        let mut woken = Vec::new();
+        {
+            let conn = self.conn();
+            let now: i64 = conn.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+            let rooms: Vec<(i64, bool)> = conn
+                .prepare(
+                    "SELECT DISTINCT r.id, r.status = 'open' AND r.flow = 'labels'
+                     FROM members m JOIN rooms r ON r.id = m.room_id
+                     WHERE m.quota_until <= ?1",
+                )?
+                .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            if rooms.is_empty() {
+                return Ok(());
+            }
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "UPDATE members SET quota_until = NULL WHERE quota_until <= ?1",
+                [now],
+            )?;
+            for (room, open_labels_room) in rooms {
+                if open_labels_room {
+                    woken.extend(dispatch_and_report(&tx, room)?);
+                }
+            }
+            tx.commit()?;
+        }
+        if !woken.is_empty() {
+            self.wake(&woken);
+        }
+        Ok(())
+    }
 }
 
 /// Check for unreported plans: if there's an interruption or everything's over
@@ -347,7 +428,7 @@ pub(crate) fn on_member_removed(
     dispatch_and_report(conn, room_id)
 }
 
-/// Exchange member tags: the `todo` assignments to label members have just been removed to `blocked`.
+/// Retry dispatch after a member’s labels change.
 pub(crate) fn on_member_labels_changed(
     conn: &Connection,
     room_id: i64,

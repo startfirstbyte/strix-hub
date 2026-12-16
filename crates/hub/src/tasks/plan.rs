@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{MAX_OPEN_TASKS, TaskSpec, status};
+use super::{MAX_OPEN_TASKS, TaskSpec, assignment, status};
 use crate::{agents::Provider, hub::Hub, text};
 
 #[derive(Clone)]
@@ -13,7 +13,8 @@ enum DepTarget {
 }
 
 pub(super) struct PreparedTask {
-    pub(super) member_id: i64,
+    pub(super) pinned_member: Option<i64>,
+    review: bool,
     pub(super) label_id: i64,
     ref_tag: String,
     pub(super) title: String,
@@ -38,20 +39,6 @@ fn has_cycle(deps: &[Vec<usize>]) -> bool {
     (0..deps.len()).any(|i| state[i] == 0 && visit(i, deps, &mut state))
 }
 
-/// Active (non-observer) members of the room, accompanied by holding labels.
-struct TaskCandidate {
-    id: i64,
-    provider: Option<Provider>,
-    is_master: bool,
-    label_ids: Vec<i64>,
-}
-
-/// Room data needed to sort out a job creation process: labels and candidate members.
-struct TaskRoom {
-    labels: Vec<(i64, String)>,
-    members: Vec<TaskCandidate>,
-}
-
 /// Number of unfinished business (`done`/`cancelled` not counted) in the room.
 fn count_open_tasks(conn: &Connection, room_id: i64) -> Result<usize> {
     let n: i64 = conn.query_row(
@@ -63,80 +50,77 @@ fn count_open_tasks(conn: &Connection, room_id: i64) -> Result<usize> {
     Ok(n as usize)
 }
 
-/// Step 1: upload the labels and the candidate members (tick their labels, one query for the whole room).
-fn load_task_room(conn: &Connection, room_id: i64) -> Result<TaskRoom> {
-    let labels: Vec<(i64, String)> = conn
-        .prepare("SELECT id, name FROM labels ORDER BY id ASC")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-
-    let mut members: Vec<TaskCandidate> = conn
-        .prepare(
-            "SELECT mb.id, mb.app, r.master_member_id IS mb.id
-             FROM members mb JOIN rooms r ON r.id = mb.room_id
-             WHERE mb.room_id = ?1 AND mb.status != 'removed' AND mb.observer = 0
-             ORDER BY mb.id ASC",
-        )?
-        .query_map([room_id], |r| {
-            Ok(TaskCandidate {
-                id: r.get(0)?,
-                provider: Provider::parse(&r.get::<_, String>(1)?).ok(),
-                is_master: r.get(2)?,
-                label_ids: Vec::new(),
-            })
-        })?
-        .collect::<Result<_, _>>()?;
-
-    let member_labels: Vec<(i64, i64)> = conn
-        .prepare(
-            "SELECT ml.member_id, ml.label_id FROM member_labels ml
-             JOIN members mb ON mb.id = ml.member_id
-             WHERE mb.room_id = ?1 AND mb.status != 'removed' AND mb.observer = 0",
-        )?
-        .query_map([room_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    for (member_id, label_id) in member_labels {
-        if let Some(c) = members.iter_mut().find(|c| c.id == member_id) {
-            c.label_ids.push(label_id);
-        }
-    }
-    Ok(TaskRoom { labels, members })
+fn select_pinned_member(
+    members: &[assignment::Candidate],
+    label_id: i64,
+    provider: &str,
+) -> Result<i64> {
+    let wanted = Provider::parse(provider)?;
+    members
+        .iter()
+        .filter(|member| member.provider == Some(wanted))
+        .min_by_key(|member| (!member.labels.contains(&label_id), member.id))
+        .map(|member| member.id)
+        .ok_or_else(|| anyhow!("{provider} is not an active member of this room"))
 }
 
-fn select_task_member(room: &TaskRoom, label_id: i64, provider_opt: Option<&str>) -> Result<i64> {
-    if let Some(p_str) = provider_opt {
-        let wanted = Provider::parse(p_str)?;
-        let of_provider = || room.members.iter().filter(|c| c.provider == Some(wanted));
-        return of_provider()
-            .find(|c| c.label_ids.contains(&label_id))
-            .or_else(|| of_provider().next())
-            .map(|c| c.id)
-            .ok_or_else(|| anyhow!("{p_str} is not an active member of this room"));
+fn assign_tasks(
+    conn: &Connection,
+    tasks: &[PreparedTask],
+    members: &mut [assignment::Candidate],
+) -> Result<Vec<i64>> {
+    let mut assigned: Vec<_> = tasks.iter().map(|task| task.pinned_member).collect();
+    for id in assigned.iter().flatten() {
+        if let Some(member) = members.iter_mut().find(|member| member.id == *id) {
+            member.open_tasks += 1;
+        }
     }
-    let matches: Vec<&TaskCandidate> = room
-        .members
-        .iter()
-        .filter(|c| c.label_ids.contains(&label_id))
-        .collect();
-    if matches.is_empty() {
-        room.members
+    let mut stmt = conn.prepare("SELECT member_id FROM tasks WHERE id = ?1")?;
+    while assigned.iter().any(Option::is_none) {
+        let (index, task) = tasks
             .iter()
-            .find(|c| !c.is_master)
-            .or_else(|| room.members.first())
-            .map(|c| c.id)
-            .ok_or_else(|| anyhow!("No active member in this room"))
-    } else {
-        Ok(matches
-            .iter()
-            .find(|c| !c.is_master)
-            .unwrap_or(&matches[0])
-            .id)
+            .enumerate()
+            .find(|(index, task)| {
+                assigned[*index].is_none()
+                    && task.deps.iter().all(|dep| match dep {
+                        DepTarget::InBatch(index) => assigned[*index].is_some(),
+                        DepTarget::Existing(_) => true,
+                    })
+            })
+            .ok_or_else(|| anyhow!("Cannot assign tasks with a dependency cycle"))?;
+
+        let mut authors = HashSet::new();
+        if task.review {
+            for dep in &task.deps {
+                match dep {
+                    DepTarget::InBatch(index) => authors.extend(assigned[*index]),
+                    DepTarget::Existing(id) => {
+                        authors.insert(stmt.query_row([id], |r| r.get(0))?);
+                    }
+                }
+            }
+        }
+
+        // Preserve the existing fallback for labels that nobody in the room holds.
+        let has_label_holder = members.iter().any(|m| m.labels.contains(&task.label_id));
+        let member = members
+            .iter_mut()
+            .filter(|m| !has_label_holder || m.labels.contains(&task.label_id))
+            .min_by_key(|m| (m.out_of_quota, assignment::rank(m, &authors)))
+            .ok_or_else(|| anyhow!("No active member in this room"))?;
+        assigned[index] = Some(member.id);
+        member.open_tasks += 1;
     }
+    assigned
+        .into_iter()
+        .map(|id| id.ok_or_else(|| anyhow!("Task has no assignee")))
+        .collect()
 }
 
 fn prepare_task_specs(
     specs: &[TaskSpec],
-    room: &TaskRoom,
+    labels: &[(i64, String)],
+    members: &[assignment::Candidate],
 ) -> Result<(Vec<PreparedTask>, HashMap<String, usize>)> {
     // Slide 1: title, ref, label, person (message in order of work).
     let mut ref_to_idx: HashMap<String, usize> = HashMap::new();
@@ -158,8 +142,7 @@ fn prepare_task_specs(
         }
 
         let raw_label = spec.label.trim();
-        let Some((label_id, label_name)) = room
-            .labels
+        let Some((label_id, label_name)) = labels
             .iter()
             .find(|(_, name)| text::same_name(raw_label, name))
             .cloned()
@@ -172,10 +155,13 @@ fn prepare_task_specs(
             .as_deref()
             .map(str::trim)
             .filter(|p| !p.is_empty());
-        let member_id = select_task_member(room, label_id, provider_opt)?;
+        let pinned_member = provider_opt
+            .map(|provider| select_pinned_member(members, label_id, provider))
+            .transpose()?;
 
         prepared.push(PreparedTask {
-            member_id,
+            pinned_member,
+            review: assignment::is_review(&label_name),
             label_id,
             ref_tag: ref_opt.unwrap_or(&label_name).to_string(),
             title: title.to_string(),
@@ -256,9 +242,13 @@ fn prepare_tasks(
     conn: &Connection,
     room_id: i64,
     specs: &[TaskSpec],
-    room: &TaskRoom,
+    members: &[assignment::Candidate],
 ) -> Result<Vec<PreparedTask>> {
-    let (mut prepared, ref_to_idx) = prepare_task_specs(specs, room)?;
+    let labels = conn
+        .prepare("SELECT id, name FROM labels ORDER BY id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let (mut prepared, ref_to_idx) = prepare_task_specs(specs, &labels, members)?;
     let batch_edges = resolve_task_dependencies(conn, room_id, specs, &ref_to_idx, &mut prepared)?;
     // Just check the edge of the cycle: the existing one exists, so there's no going back to the new one.
     if has_cycle(&batch_edges) {
@@ -269,14 +259,19 @@ fn prepare_tasks(
 
 /// Step 3: A transaction records the plans, tasks and dependencies and commits.
 /// If the transaction is rollback, the DB remains unchanged.
-fn insert_plan(conn: &Connection, room_id: i64, prepared: &[PreparedTask]) -> Result<String> {
+fn insert_plan(
+    conn: &Connection,
+    room_id: i64,
+    prepared: &[PreparedTask],
+    assigned: Vec<i64>,
+) -> Result<String> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("INSERT INTO plans(room_id) VALUES (?1)", [room_id])?;
     let plan_id = tx.last_insert_rowid();
     let mut task_ids = Vec::with_capacity(prepared.len());
     let mut summary_parts = Vec::with_capacity(prepared.len());
-    for p in prepared {
-        let tid = status::insert(&tx, plan_id, p)?;
+    for (p, member_id) in prepared.iter().zip(assigned) {
+        let tid = status::insert(&tx, plan_id, p, member_id)?;
         task_ids.push(tid);
         summary_parts.push(format!("#{tid} ({})", p.ref_tag));
     }
@@ -319,8 +314,9 @@ impl Hub {
                 "The room has {open_count} unfinished tasks. At most {MAX_OPEN_TASKS} can be open at a time"
             );
         }
-        let room = load_task_room(&conn, m.room_id)?;
-        let prepared = prepare_tasks(&conn, m.room_id, specs, &room)?;
-        insert_plan(&conn, m.room_id, &prepared)
+        let mut members = assignment::load_candidates(&conn, m.room_id, None)?;
+        let prepared = prepare_tasks(&conn, m.room_id, specs, &members)?;
+        let assigned = assign_tasks(&conn, &prepared, &mut members)?;
+        insert_plan(&conn, m.room_id, &prepared, assigned)
     }
 }

@@ -158,7 +158,8 @@ impl Hub {
                AND m.status IN ('waiting','offline') AND r.status = 'open'
                AND i.wake = 1 AND i.delivered_at IS NULL
                AND (msg.member_id IS NULL OR msg.created_at <= unixepoch() - ?1)
-               AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())",
+               AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())
+               AND (m.quota_until IS NULL OR m.quota_until <= unixepoch())",
         )?;
         let ready = stmt
             .query_map([batch_secs], |r| r.get(0))?
@@ -261,7 +262,8 @@ fn record_message_batch(conn: &rusqlite::Connection, batch_secs: i64, ready: &[i
                AND m.status IN ('waiting','offline') AND r.status = 'open'
                AND i.wake = 1 AND i.delivered_at IS NULL
                AND msg.member_id IS NOT NULL AND msg.created_at > unixepoch() - ?1
-               AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())",
+               AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())
+               AND (m.quota_until IS NULL OR m.quota_until <= unixepoch())",
         )?
         .query_map([batch_secs], |r| r.get(0))?
         .collect::<Result<_, _>>()?;

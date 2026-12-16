@@ -171,10 +171,12 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 | Responsibility | Source |
 | --- | --- |
 | Validate plans, detect dependency cycles, and insert tasks (`create_tasks`) | [plan.rs](../../crates/hub/src/tasks/plan.rs) |
-| Dispatch ready tasks, cascade cancellations, report plan outcomes, and handle member hooks | [dispatch.rs](../../crates/hub/src/tasks/dispatch.rs) |
+| Rank task assignees by label, quota, load, and dependency author | [assignment.rs](../../crates/hub/src/tasks/assignment.rs) |
+| Dispatch ready tasks, rebalance pending assignments, cascade cancellations, and report plan outcomes | [dispatch.rs](../../crates/hub/src/tasks/dispatch.rs) |
 | Track turn activity, decide turn outcomes, settle replies, and recover interrupted tasks | [settlement.rs](../../crates/hub/src/tasks/settlement.rs) |
 | Handle agent updates, room task views, and user task actions | [actions.rs](../../crates/hub/src/tasks/actions.rs) |
 | Enforce task status transitions and own every `tasks.status` write | [status.rs](../../crates/hub/src/tasks/status.rs) |
+| Interpret provider-reported quota reset times | [quota.rs](../../crates/hub/src/tasks/quota.rs) |
 | Append stage and reason changes to `task_stage_history` | [stage_history.rs](../../crates/hub/src/tasks/stage_history.rs) |
 | Verify plan validation, dependency dispatch, settlement, and recovery | [tests.rs](../../crates/hub/src/tasks/tests.rs) |
 

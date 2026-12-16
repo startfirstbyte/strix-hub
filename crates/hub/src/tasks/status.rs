@@ -399,17 +399,19 @@ pub(super) fn insert(
     conn: &Connection,
     plan_id: i64,
     task: &super::plan::PreparedTask,
+    member_id: i64,
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status, provider_pinned)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         rusqlite::params![
             plan_id,
-            task.member_id,
+            member_id,
             task.label_id,
             task.title,
             task.brief,
-            TaskStatus::Todo
+            TaskStatus::Todo,
+            task.pinned_member.is_some()
         ],
     )?;
     let task_id = conn.last_insert_rowid();

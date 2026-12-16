@@ -65,6 +65,43 @@ fn schema_applies_and_seeds_labels() {
 }
 
 #[test]
+fn migrates_v25_preserving_existing_assignments_without_inventing_quotas() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    seed_labels(&conn).unwrap();
+    conn.execute_batch(
+        "DROP INDEX idx_members_quota;
+         ALTER TABLE members DROP COLUMN quota_until;
+         ALTER TABLE tasks DROP COLUMN provider_pinned;
+         INSERT INTO rooms(id, code, name, flow) VALUES (1, 'old', 'Old room', 'labels');
+         INSERT INTO members(id, room_id, app, label, session_key)
+             VALUES (1, 1, 'codex', 'Coder', 'old');
+         INSERT INTO plans(id, room_id) VALUES (1, 1);
+         INSERT INTO tasks(id, plan_id, member_id, label_id, title)
+             SELECT 1, 1, 1, id, 'Existing work' FROM labels WHERE name = 'Code';
+         PRAGMA user_version = 25;",
+    )
+    .unwrap();
+    let conn = prepare(conn).unwrap();
+    assert_schema_is_current(&conn);
+    let stored = conn
+        .query_row(
+            "SELECT t.member_id, t.provider_pinned, m.quota_until
+         FROM tasks t JOIN members m ON m.id = t.member_id WHERE t.id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(stored, (1, true, None));
+}
+
+#[test]
 fn migrates_v24_without_inventing_history_for_existing_tasks() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
