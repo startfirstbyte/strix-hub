@@ -3,6 +3,7 @@ import { roleColor, timeOf, type Attachment, type Message, type PermissionReques
 import { ProviderBadge } from "../../../lib/icons";
 import type { FileRef } from "../../../lib/reply";
 import { type buildChatTimeline, PERM_VERB } from "../chatTimeline";
+import UserMessage from "../UserMessage";
 import AgentMessage from "../AgentMessage";
 import MessageAttachments, { attachmentsOf } from "./MessageAttachments";
 
@@ -48,13 +49,9 @@ function MessageContent({ m, files, onOpenFile, onOpenPath }: MessageProps) {
   const atts = attachmentsOf(m, files);
   if (isMine(m)) {
     return (
-      <div className="me">
-        <div className="bubble">
-          {m.body.trim() && <div className="msg-body">{m.body}</div>}
-          <MessageAttachments items={atts} onOpen={onOpenFile} />
-        </div>
-        <div className="meta">{timeOf(m.created_at)}</div>
-      </div>
+      <UserMessage body={m.body} timestamp={timeOf(m.created_at)} onOpenFile={onOpenPath}>
+        <MessageAttachments items={atts} onOpen={onOpenFile} />
+      </UserMessage>
     );
   }
   return (
