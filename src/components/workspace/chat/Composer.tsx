@@ -6,6 +6,7 @@ import PermissionModeMenu, { type PermissionModeMenuProps } from "../PermissionM
 import AttachmentStrip from "./AttachmentStrip";
 import MentionSuggestions from "./MentionSuggestions";
 import type { useAttachments } from "./useAttachments";
+import { useComposerDock } from "./useComposerDock";
 import { useMentions } from "./useMentions";
 
 function composerPlaceholder({
@@ -65,6 +66,8 @@ export default function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const mounted = useRef(true);
+  const dockRef = useRef<HTMLDivElement>(null);
+  useComposerDock(dockRef, inputRef, text);
 
   function edit(value: string) {
     setText(value);
@@ -120,7 +123,7 @@ export default function Composer({
   const placeholder = composerPlaceholder({ isLabels, compact, master });
 
   return (
-    <div className="composer">
+    <div className="composer" ref={dockRef}>
       {error && (
         <p className="err small" role="alert" style={{ margin: "0 0 6px" }}>
           {error}{" "}
@@ -143,7 +146,6 @@ export default function Composer({
           {message}
         </p>
       ))}
-      <AttachmentStrip pending={pending} sending={sending} onRetry={retryPending} onRemove={removePending} />
       <MentionSuggestions
         suggestOpen={mentions.suggestOpen}
         suggestMatches={mentions.suggestMatches}
@@ -156,6 +158,7 @@ export default function Composer({
         onSelectChip={mentions.insertChipMention}
       />
       <form
+        className="chat-composer"
         onSubmit={(e) => {
           e.preventDefault();
           void send();
@@ -173,22 +176,13 @@ export default function Composer({
             e.target.value = "";
           }}
         />
-        <button
-          type="button"
-          className="btn icon-btn"
-          aria-label="Attach files"
-          title={hasFolder === false ? "Room has no project folder" : "Attach files (or paste/drop)"}
-          onClick={() => fileInput.current?.click()}
-        >
-          {Icon.paperclip(18)}
-        </button>
+        <AttachmentStrip pending={pending} sending={sending} onRetry={retryPending} onRemove={removePending} />
         <label htmlFor="msg" className="sr">
           Message
         </label>
         <textarea
           ref={inputRef}
           id="msg"
-          className="field"
           rows={1}
           value={text}
           placeholder={placeholder}
@@ -210,15 +204,28 @@ export default function Composer({
             }
           }}
         />
-        {permissionMode && <PermissionModeMenu {...permissionMode} />}
-        <button
-          className="pri icon-btn"
-          style={{ padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-          aria-label="Send"
-          disabled={sending || hasUploading || permissionMode?.saving || (!text.trim() && readyFiles.length === 0)}
-        >
-          {Icon.send()}
-        </button>
+        <div className="composer-actions">
+          <button
+            type="button"
+            className="composer-attach"
+            aria-label="Attach files"
+            title={hasFolder === false ? "Room has no project folder" : "Attach files (or paste/drop)"}
+            onClick={() => fileInput.current?.click()}
+          >
+            {Icon.plus(16)}
+          </button>
+          <div className="composer-submit">
+            {permissionMode && <PermissionModeMenu {...permissionMode} />}
+            <button
+              className="composer-send"
+              aria-label="Send"
+              title="Send"
+              disabled={sending || hasUploading || permissionMode?.saving || (!text.trim() && readyFiles.length === 0)}
+            >
+              {Icon.arrowUp(15)}
+            </button>
+          </div>
+        </div>
       </form>
       {permissionMode?.error ? (
         <div className="composer-hint err" role="alert">
@@ -227,8 +234,13 @@ export default function Composer({
       ) : (
         permissionMode?.working && <div className="composer-hint">Permission mode changes apply to the next turn.</div>
       )}
-      {isLabels && master && !compact && (
-        <div className="composer-hint">Without @, your message goes to {master.label} (Master).</div>
+      {!compact && (
+        <div className="composer-hint composer-keys">
+          <span>
+            <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for a new line
+          </span>
+          {isLabels && master && <span>Without @, your message goes to {master.label} (Master).</span>}
+        </div>
       )}
     </div>
   );
