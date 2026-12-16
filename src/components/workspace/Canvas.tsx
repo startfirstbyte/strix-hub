@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { canvasUrl, hub, type Member } from "../../lib/api";
 import { Icon } from "../../lib/icons";
@@ -60,9 +60,9 @@ export default function CanvasPanel(props: {
   const [flash, setFlash] = useState<{ message: string } | null>(null);
   const commentSubmission = useSubmission();
   const askSubmission = useSubmission();
-  const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
 
-  const pages = canvas.data?.pages ?? [];
+  const pages = useMemo(() => canvas.data?.pages ?? [], [canvas.data?.pages]);
   const current = pages.find((p) => p.name === page) ?? pages[0];
   const version = canvas.data?.version ?? props.version;
   const available = current?.boards ?? [];
@@ -70,11 +70,12 @@ export default function CanvasPanel(props: {
 
   // Pin the initial page so a newly added page earlier in the list cannot steal selection.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- pins the first page once the canvas has loaded.
     if (!page && pages[0]) setPage(pages[0].name);
   }, [page, pages]);
 
   const {
-    vp, setVp, areaRef, boardsRef, touched, live, fullscreen, setFullscreen, fit, zoomBy, groups, sizeOf,
+    vp, setVp, areaRef, boardsRef, touchedRef, live, fullscreen, setFullscreen, fit, zoomBy, groups, sizeOf,
   } = useCanvasViewport(boards, current?.name, view, one, tool);
 
   function say(msg: string) {
@@ -136,7 +137,7 @@ export default function CanvasPanel(props: {
               {pages.map((p) => (
                 <button key={p.name} className="btn" role="menuitemradio" aria-checked={p.name === current?.name}
                   onClick={() => {
-                    touched.current = false;
+                    touchedRef.current = false;
                     setPage(p.name);
                     setOne(null);
                     setDraft(null);
@@ -154,12 +155,12 @@ export default function CanvasPanel(props: {
           )}
         </div>
         <div className="seg" role="group" aria-label="View">
-          <button aria-pressed={view === "grid"} onClick={() => { touched.current = false; setView("grid"); }}>All</button>
-          <button aria-pressed={view === "one"} onClick={() => { touched.current = false; setView("one"); }}>One</button>
+          <button aria-pressed={view === "grid"} onClick={() => { touchedRef.current = false; setView("grid"); }}>All</button>
+          <button aria-pressed={view === "one"} onClick={() => { touchedRef.current = false; setView("one"); }}>One</button>
         </div>
         {view === "one" && current && (
           <select className="field" style={{ width: "auto", padding: "6px 10px" }} value={one ?? current.boards[0]?.file ?? ""}
-            onChange={(e) => { touched.current = false; setOne(e.target.value); }} aria-label="Artboard">
+            onChange={(e) => { touchedRef.current = false; setOne(e.target.value); }} aria-label="Artboard">
             {current.boards.map((b) => <option key={b.file}>{b.file}</option>)}
           </select>
         )}
@@ -186,10 +187,11 @@ export default function CanvasPanel(props: {
         <button className="btn icon-btn" aria-label="Close canvas" title="Close canvas" onClick={props.onClose}>{Icon.x()}</button>
       </div>
       <div className="canvas-area" ref={areaRef}
-        style={{ cursor: tool === "pan" ? (drag.current ? "grabbing" : "grab") : undefined }}
-        onPointerDown={(e) => { if (tool === "pan") { touched.current = true; drag.current = { x: e.clientX, y: e.clientY, px: vp.x, py: vp.y }; (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } }}
-        onPointerMove={(e) => { const d = drag.current; if (d) setVp((v) => ({ ...v, x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y })); }}
-        onPointerUp={() => { drag.current = null; }}>
+        // eslint-disable-next-line react-hooks/refs -- the grabbing cursor follows the drag as panning re-renders.
+        style={{ cursor: tool === "pan" ? (dragRef.current ? "grabbing" : "grab") : undefined }}
+        onPointerDown={(e) => { if (tool === "pan") { touchedRef.current = true; dragRef.current = { x: e.clientX, y: e.clientY, px: vp.x, py: vp.y }; (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } }}
+        onPointerMove={(e) => { const d = dragRef.current; if (d) setVp((v) => ({ ...v, x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y })); }}
+        onPointerUp={() => { dragRef.current = null; }}>
         {!current ? (
           <div className="empty">
             <p>No designs yet.</p>

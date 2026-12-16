@@ -94,6 +94,7 @@ export default function LabelPicker({
     return foldedQuery
       ? candidates.filter((l) => foldText(l.name).includes(foldedQuery))
       : candidates;
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- React Compiler is not enabled, so the manual memo applies as written.
   }, [allLabels, selectedSet, foldedQuery]);
 
   const canCreate =
@@ -108,6 +109,7 @@ export default function LabelPicker({
   const activeOptId = clampedIndex >= 0 ? `${listboxId}-opt-${clampedIndex}` : undefined;
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a disabled picker must stay closed once re-enabled.
     if (disabled) setOpen(false);
   }, [disabled]);
 
