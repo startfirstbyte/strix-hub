@@ -362,7 +362,7 @@
         <div class="me" data-msg="u2">
           <div class="bubble">
             <div class="md-reply" data-formatted="u2">
-              <p>Cập nhật thêm yêu cầu mapping 4 vùng nhiệt độ và luồng validate này giúp tôi nhé (hiển thị luôn bảng &amp; graph ngay trong tin tôi gửi để tôi tự check lại):</p>
+              <p>Cập nhật thêm yêu cầu mapping 4 vùng nhiệt độ này giúp tôi nhé (hiển thị luôn bảng ngay trong tin tôi gửi để tôi tự check lại):</p>
 
               <div class="md-frame" data-expand-source="user-table" data-expand-kind="table" data-expand-provider="user" data-expand-title="You · Table · 5 columns × 4 rows — Temperature Zone Rules">
                 <div class="md-frame-head">
@@ -424,59 +424,8 @@
                 </div>
               </div>
 
-              <div class="md-frame" data-expand-source="user-graph" data-expand-kind="graph" data-expand-provider="user" data-expand-title="You · Flowchart · Validation Flow Before Save">
-                <div class="md-frame-head">
-                  <span class="md-frame-title">Mermaid Flowchart · 4 steps (760 × 176)</span>
-                  <span>Scroll or expand</span>
-                  <span class="md-frame-actions">
-                    <button type="button" class="mini-act" data-open-expand="user-graph" title="Open your graph in wide popup">
-                      <svg aria-hidden="true" fill="none" height="13" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="13"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"></path></svg>
-                      <span>Expand</span>
-                    </button>
-                  </span>
-                </div>
-                <div class="md-graph-scroll">
-                  <svg class="md-graph-svg" width="760" height="176" viewBox="0 0 760 176" role="img" aria-label="User sent validation flowchart">
-                    <defs>
-                      <marker id="u-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--warn)"></path>
-                      </marker>
-                      <marker id="u-arr-acc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--accent)"></path>
-                      </marker>
-                    </defs>
-                    <rect x="6" y="6" width="748" height="164" rx="10" fill="var(--ground)" stroke="var(--line)"></rect>
-                    <rect x="22" y="54" width="144" height="68" rx="8" fill="var(--surface)" stroke="var(--line)"></rect>
-                    <text x="94" y="84" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--ink)">Receive Input</text>
-                    <text x="94" y="102" text-anchor="middle" font-size="11" fill="var(--muted)">temperatureIds[]</text>
-
-                    <line x1="166" y1="88" x2="206" y2="88" stroke="var(--accent)" stroke-width="1.75" marker-end="url(#u-arr-acc)"></line>
-
-                    <rect x="208" y="54" width="152" height="68" rx="8" fill="var(--surface)" stroke="var(--accent)"></rect>
-                    <text x="284" y="84" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--ink)">Validate Zones</text>
-                    <text x="284" y="102" text-anchor="middle" font-size="11" fill="var(--ink-2)">Dedup &amp; check IDs</text>
-
-                    <path d="M 360 74 C 384 74, 384 44, 408 44" fill="none" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#u-arr-acc)"></path>
-                    <path d="M 360 102 C 384 102, 384 132, 408 132" fill="none" stroke="var(--warn)" stroke-width="1.5" marker-end="url(#u-arr)"></path>
-
-                    <rect x="410" y="20" width="154" height="48" rx="8" fill="var(--accent-soft)" stroke="var(--accent)"></rect>
-                    <text x="487" y="42" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">Valid → Persist</text>
-                    <text x="487" y="58" text-anchor="middle" font-size="11" fill="var(--ink-2)">Update join table</text>
-
-                    <rect x="410" y="108" width="154" height="48" rx="8" fill="var(--warn-bg)" stroke="var(--warn)"></rect>
-                    <text x="487" y="130" text-anchor="middle" font-size="12" font-weight="600" fill="var(--warn)">Invalid → 400</text>
-                    <text x="487" y="146" text-anchor="middle" font-size="11" fill="var(--ink-2)">Return field error</text>
-
-                    <line x1="564" y1="44" x2="602" y2="44" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#u-arr-acc)"></line>
-
-                    <rect x="604" y="20" width="134" height="48" rx="8" fill="var(--surface)" stroke="var(--line)"></rect>
-                    <text x="671" y="42" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">Reindex</text>
-                    <text x="671" y="58" text-anchor="middle" font-size="11" fill="var(--muted)">searchProduct</text>
-                  </svg>
-                </div>
-              </div>
             </div>
-            <pre class="mono small" data-raw="u2" hidden>Cập nhật thêm yêu cầu mapping 4 vùng nhiệt độ và luồng validate này giúp tôi nhé:
+            <pre class="mono small" data-raw="u2" hidden>Cập nhật thêm yêu cầu mapping 4 vùng nhiệt độ này giúp tôi nhé:
 
 | Zone | Code | Default | Search Filter | Validation Note |
 | --- | --- | --- | --- | --- |
@@ -484,13 +433,7 @@
 | Chilled | CHILLED | No | EXISTS | Requires refrigerated carrier flag |
 | Frozen | FROZEN | No | EXISTS | Cannot mix with AMBIENT in same cart |
 | Unassigned | NONE | No | NOT EXISTS | Legacy products created before migration |
-
-```mermaid
-flowchart LR
-  A[Receive Input] --> B[Validate Zones]
-  B -->|Valid| C[Persist] --> E[Reindex searchProduct]
-  B -->|Invalid| D[400 Field Error]
-```</pre>
+</pre>
           </div>
           <div class="msg-foot">
             <button type="button" class="mini-act" data-raw-toggle="u2" aria-pressed="false" title="Show raw text">Raw</button>
