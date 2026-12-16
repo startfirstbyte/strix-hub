@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
 import { Icon, ProviderBadge } from "../../lib/icons";
 
+/** Put focus back on a row whose button is about to be disabled or removed. */
+export function focusRow(inside: Element) {
+  inside.closest(".prov-item")?.querySelector<HTMLButtonElement>(".prov-line")?.focus();
+}
+
 /** One provider in the room menu: a summary row that opens its settings in place. */
 export default function ProviderItem(props: {
   app: string;

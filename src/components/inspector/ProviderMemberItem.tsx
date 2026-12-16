@@ -3,7 +3,7 @@ import { Icon } from "../../lib/icons";
 import { PROVIDERS } from "../../lib/providers";
 import LabelPicker from "../providers/LabelPicker";
 import ModelEffortControls from "./ModelEffortControls";
-import ProviderItem from "./ProviderItem";
+import ProviderItem, { focusRow } from "./ProviderItem";
 import type { useProviderChanges } from "./useProviderChanges";
 
 const EFFORT_SUFFIX = /^(.+)-(low|medium|high|xhigh|max)$/;
@@ -32,7 +32,9 @@ function memberSummary(m: Member): string {
   const labels = names.length === 0
     ? "No labels"
     : names.slice(0, 2).join(" · ") + (names.length > 2 ? ` +${names.length - 2}` : "");
-  const model = m.model ? (EFFORT_SUFFIX.exec(m.model)?.[1] ?? m.model) : "Default model";
+  // agy puts the effort in the model name; a Codex name such as "…-codex-max" is the model itself.
+  const family = m.app === "codex" ? undefined : EFFORT_SUFFIX.exec(m.model ?? "")?.[1];
+  const model = family ?? m.model ?? "Default model";
   return `${labels} · ${model}`;
 }
 
@@ -47,7 +49,7 @@ export default function ProviderMemberItem(props: {
   changes: ReturnType<typeof useProviderChanges>;
   open: boolean;
   onToggle: () => void;
-  onRemoved: () => void;
+  onLeaving: () => void;
 }) {
   const { room, member, changes, open } = props;
   const { busy, run } = changes;
@@ -104,13 +106,20 @@ export default function ProviderMemberItem(props: {
       <div className="prov-actions">
         {!member.master && (
           <button type="button" className="btn-sm" disabled={busy || member.observer}
-            onClick={() => run(() => hub.setMaster(room.code, member.id))}>
+            onClick={(e) => {
+              focusRow(e.currentTarget);
+              run(() => hub.setMaster(room.code, member.id));
+            }}>
             {Icon.star(13)}
             Make Master
           </button>
         )}
         {showResume && (
-          <button type="button" className="btn-sm" disabled={busy} onClick={() => run(() => hub.resume(member.id))}>
+          <button type="button" className="btn-sm" disabled={busy}
+            onClick={(e) => {
+              focusRow(e.currentTarget);
+              run(() => hub.resume(member.id));
+            }}>
             {Icon.play(13)}
             Resume
           </button>
@@ -118,19 +127,20 @@ export default function ProviderMemberItem(props: {
         {member.launched && (
           // Icon only next to Resume, so that the row does not wrap.
           <button type="button" className="btn-sm" disabled={busy} aria-label="Restart" title="Restart"
-            onClick={() => run(() => hub.restart(member.id))}>
+            onClick={(e) => {
+              focusRow(e.currentTarget);
+              run(() => hub.restart(member.id));
+            }}>
             {Icon.refresh(13)}
             {!showResume && "Restart"}
           </button>
         )}
         <span className="grow" />
         <button type="button" className="btn-sm is-danger" disabled={busy}
-          onClick={() =>
-            run(async () => {
-              await hub.remove(member.id);
-              props.onRemoved();
-            })
-          }>
+          onClick={() => {
+            props.onLeaving();
+            run(() => hub.remove(member.id));
+          }}>
           Remove
         </button>
       </div>

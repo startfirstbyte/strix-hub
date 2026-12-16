@@ -108,6 +108,24 @@ test("opens with compact or wide classes, explains an empty list and resets when
     await press("Escape");
     assert.equal(input(), null);
 
+    // In the compact menu Enter turns a label on, and leaves one that is already on alone.
+    const enterToggled = [];
+    const reviews = ["Design review", "Testing"].map((name, i) => ({
+      id: i + 20, name, builtin: true, writes_code: false, instructions: "",
+    }));
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(LabelPicker, {
+      key: "enter", allLabels: reviews, selectedIds: [20], providerName: "Claude", compact: true,
+      onToggle: (id) => enterToggled.push(id), onLabelCreated() {},
+    }))));
+    await click();
+    await press("Enter");
+    assert.deepEqual(enterToggled, []);
+    assert.equal(input(), null);
+    await click();
+    await type("test");
+    await press("Enter");
+    assert.deepEqual(enterToggled, [21]);
+
     // Creating a label: one request at a time, errors stay in the popover, success selects and closes it.
     const requests = [];
     t.mock.method(hub, "createLabel", (name) => {

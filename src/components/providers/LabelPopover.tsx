@@ -102,7 +102,21 @@ export default function LabelPopover({
 
   const [position, setPosition] = useState<CSSProperties>();
   useLayoutEffect(() => {
-    if (compact && anchorRef.current) setPosition(menuPosition(anchorRef.current.getBoundingClientRect()));
+    const anchor = anchorRef.current;
+    if (!compact || !anchor) return;
+    const place = () => setPosition(menuPosition(anchor.getBoundingClientRect()));
+    place();
+    window.addEventListener("resize", place);
+    document.addEventListener("scroll", place, true);
+    // A room update can grow a row above the anchor, which resizes the surrounding menu.
+    const around = anchor.closest(".prov-pop");
+    const observer = around && typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : null;
+    if (around) observer?.observe(around);
+    return () => {
+      window.removeEventListener("resize", place);
+      document.removeEventListener("scroll", place, true);
+      observer?.disconnect();
+    };
   }, [compact, anchorRef]);
 
   useEffect(() => {
@@ -128,7 +142,9 @@ export default function LabelPopover({
     if (e.key === "Enter" && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (clampedIndex >= 0 && clampedIndex < suggestions.length) {
-        onChoose(suggestions[clampedIndex]);
+        const label = suggestions[clampedIndex];
+        if (compact && selectedSet.has(label.id)) onClose();
+        else onChoose(label);
       } else if (canCreate && (clampedIndex === suggestions.length || optionCount === 1)) {
         create();
       }

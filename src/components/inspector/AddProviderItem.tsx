@@ -4,7 +4,7 @@ import { Icon } from "../../lib/icons";
 import type { PROVIDERS } from "../../lib/providers";
 import LabelPicker from "../providers/LabelPicker";
 import ModelEffortControls from "./ModelEffortControls";
-import ProviderItem from "./ProviderItem";
+import ProviderItem, { focusRow } from "./ProviderItem";
 import type { useProviderChanges } from "./useProviderChanges";
 
 const EMPTY_DRAFT = { labelIds: [] as number[], model: "", effort: "" };
@@ -20,7 +20,7 @@ export default function AddProviderItem(props: {
   changes: ReturnType<typeof useProviderChanges>;
   open: boolean;
   onToggle: () => void;
-  onAdded: () => void;
+  onLeaving: () => void;
 }) {
   const { room, provider, cli, changes, open } = props;
   const { busy, run } = changes;
@@ -75,20 +75,22 @@ export default function AddProviderItem(props: {
 
       <div className="prov-actions">
         <span className="grow" />
-        <button type="button" className="btn-sm" onClick={props.onToggle}>
+        <button type="button" className="btn-sm"
+          onClick={(e) => {
+            focusRow(e.currentTarget);
+            setDraft(EMPTY_DRAFT);
+            props.onToggle();
+          }}>
           Cancel
         </button>
         <button
           type="button"
           className="pri-sm"
           disabled={busy || cliMissing || !room.folder}
-          onClick={() =>
-            run(async () => {
-              await hub.launchLabelsAgent(room.code, provider.id, draft.labelIds, draft.model || null, draft.effort || null);
-              setDraft(EMPTY_DRAFT);
-              props.onAdded();
-            })
-          }
+          onClick={() => {
+            props.onLeaving();
+            run(() => hub.launchLabelsAgent(room.code, provider.id, draft.labelIds, draft.model || null, draft.effort || null));
+          }}
         >
           Add {provider.title}
         </button>
