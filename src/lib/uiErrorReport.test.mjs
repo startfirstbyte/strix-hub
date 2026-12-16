@@ -2,8 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  createLimiter, createReporter, describeError, MAX_MESSAGE_CHARS, MAX_REASON_CHARS, MAX_STACK_CHARS,
-  redact, truncate,
+  createLimiter, createReporter, describeError, isBrowserNotice, MAX_MESSAGE_CHARS, MAX_REASON_CHARS,
+  MAX_STACK_CHARS, redact, truncate,
 } from "./uiErrorReport.ts";
 
 test("redacts tokens, keys, data URLs and long secrets", () => {
@@ -31,11 +31,39 @@ test("redacts long quoted text and JSON parser input but keeps short names", () 
   for (const quote of ['"', "'", "`"]) {
     assert.equal(redact(`got ${quote}${body}${quote}`), `got ${quote}[redacted]${quote}`);
   }
-  assert.equal(redact(`"a" then "${body}"`), '"a" then "[redacted]"');
+  assert.equal(redact(`"a" then "${body}"`), '"[redacted]"');
   assert.equal(
     redact(`Unexpected token 'h', "hi "Bob""... is not valid JSON`),
     `Unexpected token 'h', "[redacted]" is not valid JSON`,
   );
+  assert.equal(redact("can't read the user's 'id'"), "can't read the user's 'id'");
+});
+
+test("does not trust quote pairs when a mark is stray or the text was cut", () => {
+  const body = "please deploy the billing service tonight";
+  for (const quote of ['"', "'", "`"]) {
+    for (const text of [`5${quote} screen then ${quote}${body}${quote}`, `got ${quote}${body}`]) {
+      assert.ok(!redact(text).includes(body), `${text} -> ${redact(text)}`);
+    }
+  }
+  const frame = "\n    at send (http://tauri.localhost/assets/index.js:1:20)";
+  assert.equal(redact(`got "${body}${frame}`), `got "[redacted]${frame}`);
+
+  const long = `got "${"private words ".repeat(2000)}"`;
+  for (const report of [describeError(long, "lobby"), describeError(new Error(long), "lobby")]) {
+    assert.ok(!`${report.message}${report.stack}`.includes("private"), report.message);
+  }
+});
+
+test("redacts every line of a data URL but keeps the stack frames", () => {
+  const frame = "\n    at send (http://tauri.localhost/assets/index.js:1:20)";
+  const svg = "data:image/svg+xml,<svg>\n<text>private</text></svg>";
+  assert.equal(redact(`bad ${svg}${frame}`), `bad data:[redacted]${frame}`);
+});
+
+test("recognizes harmless browser notices", () => {
+  assert.equal(isBrowserNotice("ResizeObserver loop completed with undelivered notifications."), true);
+  assert.equal(isBrowserNotice("Uncaught TypeError: x is not a function"), false);
 });
 
 test("keeps stack frames readable", () => {
