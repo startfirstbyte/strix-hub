@@ -288,3 +288,25 @@ test("only user messages use bubbles and provider controls follow the reply", as
   await act(async () => button("Raw").click());
   assert.equal(replies[0].querySelector(".reply-raw").textContent, "**hello**");
 });
+
+test("both senders render safe Markdown tables and only table users get a raw toggle", async (t) => {
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  const body = "<script>alert(1)</script>\n\n| A | B |\n|---|---|\n| <img src=x onerror=alert(1)> | **bold** |";
+  await act(async () => read.resolve(["You", "You", "Claude"].map((from, id) => ({
+    id: id + 1, from, kind: "chat", role: null, created_at: id + 1, body: id ? body : "short",
+  }))));
+  assert.equal(document.querySelector(".me:not(.with-table) button"), null);
+  assert.equal(document.querySelectorAll(".md-frame table strong").length, 2);
+  assert.equal(document.querySelector(".me img, .me script"), null);
+  const user = document.querySelector(".me.with-table");
+  assert.match(user.textContent, /<script>alert/);
+  assert.match(user.textContent, /<img src=x/);
+  assert.match(user.textContent, /2 columns × 1 row/);
+  await act(async () => user.querySelector(".meta button").click());
+  assert.equal(user.querySelector("pre").textContent, body);
+  assert.equal(user.querySelector("table"), null);
+  await act(async () => user.querySelector(".meta button").click());
+  assert.ok(user.querySelector("table"));
+});

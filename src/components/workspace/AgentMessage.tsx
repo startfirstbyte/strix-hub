@@ -1,7 +1,8 @@
-import { useMemo, useState, type ReactNode } from "react";
-import { marked, type Tokens } from "marked";
+import { useMemo, useReducer, type ReactNode } from "react";
+import type { Tokens } from "marked";
 import { splitStatus, type FileRef, type ReplyStatus } from "../../lib/reply";
-import { blocks, CopyButton, inline, OpenFileContext } from "./MessageMarkdown";
+import { blocks, CopyButton, inline, OpenFileContext, RawToggle } from "./MessageMarkdown";
+import { messageTokens, messageView } from "./messageView";
 
 const STATUS_LABEL: Record<ReplyStatus, string> = {
   done: "Done", ask: "Ask", blocked: "Blocked", plan: "Plan", wip: "WIP",
@@ -16,10 +17,11 @@ export default function AgentMessage({ meta, timestamp, body, onOpenFile, childr
   onOpenFile?: (f: FileRef) => void;
   children?: ReactNode;
 }) {
-  const [raw, setRaw] = useState(false);
+  const [view, dispatch] = useReducer(messageView, "formatted");
+  const raw = view === "raw";
   const parsed = useMemo(() => {
     const { status, rest } = splitStatus(body);
-    const tokens = marked.lexer(rest, { gfm: true, breaks: true }).filter((t) => t.type !== "space");
+    const tokens = messageTokens(rest);
     // The first paragraph is the quotation next to the badge.
     const lead = status && tokens[0]?.type === "paragraph" ? (tokens.shift() as Tokens.Paragraph) : null;
     return { status, lead, tokens };
@@ -49,10 +51,7 @@ export default function AgentMessage({ meta, timestamp, body, onOpenFile, childr
       <div className="meta reply-footer">
         {hasBody && (
           <span className="msg-actions">
-            <button className="mini-act" aria-pressed={raw} title={raw ? "Show formatted reply" : "Show raw text"}
-              onClick={() => setRaw((r) => !r)}>
-              {raw ? "Formatted" : "Raw"}
-            </button>
+            <RawToggle raw={raw} onToggle={() => dispatch("toggleRaw")} />
             <CopyButton text={body} />
           </span>
         )}

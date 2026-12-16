@@ -1,25 +1,40 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
-import { type MarkedToken, type Token, type Tokens } from "marked";
+import { createContext, useContext, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import type { MarkedToken, Token, Tokens } from "marked";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Icon } from "../../lib/icons";
 import { linkTarget, type FileRef } from "../../lib/reply";
+import ExpandDialog from "./ExpandDialog";
+import { messageView } from "./messageView";
 
-// Agent response is Markdown (#67). Do not use dangerouslySetInnerHTML: take the token from `marked.lexer`
-// and set it straight to the React element, so the HTML in the
-// message appears only as a word and all links go through `linkTarget` (http/https/file only).
-
-/** The copy has the temporary "Copied" response. */
-export function CopyButton({ text, label = "Copy", className = "mini-act" }: { text: string; label?: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
+export function RawToggle({ raw, onToggle }: { raw: boolean; onToggle: () => void }) {
   return (
-    <button className={className} title="Copy to clipboard"
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
-      }}>
-      {copied ? Icon.check(14) : Icon.copy(14)}{copied ? "Copied" : label}
+    <button type="button" className="mini-act" aria-pressed={raw}
+      title={raw ? "Show formatted reply" : "Show raw text"} onClick={onToggle}>
+      {raw ? "Formatted" : "Raw"}
+    </button>
+  );
+}
+
+export function CopyButton({ text }: { text: string }) {
+  const [label, setLabel] = useState("Copy");
+  useEffect(() => {
+    if (label === "Copy") return;
+    const timer = setTimeout(() => setLabel("Copy"), 1500);
+    return () => clearTimeout(timer);
+  }, [label]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setLabel("Copied");
+    } catch {
+      setLabel("Copy failed");
+    }
+  }
+
+  return (
+    <button type="button" className="mini-act" title="Copy to clipboard" aria-live="polite" onClick={copy}>
+      {label === "Copied" ? Icon.check(14) : Icon.copy(14)}{label}
     </button>
   );
 }
@@ -68,6 +83,7 @@ function renderLink(href: string, tokens: Token[] | undefined, text: string, key
   return <span key={key}>{children}</span>;
 }
 
+// Render HTML tokens as React text and route links through linkTarget.
 export function inline(tokens: Token[] | undefined): ReactNode[] {
   return (tokens ?? []).map((tok, i) => {
     const t = tok as MarkedToken;
@@ -101,13 +117,14 @@ export function inline(tokens: Token[] | undefined): ReactNode[] {
   });
 }
 
+// Dispatch diagram languages here when a graph renderer is available.
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const label = (lang ?? "").trim().split(/\s+/)[0];
   return (
     <div className="code-block">
       <div className="cb-head">
         <span className="cb-lang mono">{label || "text"}</span>
-        <CopyButton text={code} className="mini-act" />
+        <CopyButton text={code} />
       </div>
       <pre className="mono"><code>{code}</code></pre>
     </div>
@@ -121,6 +138,38 @@ function listItem(item: Tokens.ListItem, i: number): ReactNode {
 function cell(c: Tokens.TableCell, i: number, header: boolean): ReactNode {
   const style = c.align ? { textAlign: c.align } : undefined;
   return header ? <th key={i} style={style}>{inline(c.tokens)}</th> : <td key={i} style={style}>{inline(c.tokens)}</td>;
+}
+
+function TableFrame({ table }: { table: Tokens.Table }) {
+  const [view, dispatch] = useReducer(messageView, "formatted");
+  const trigger = useRef<HTMLButtonElement>(null);
+  const columns = table.header.length;
+  const rows = table.rows.length;
+  const title = `Table · ${columns} column${columns === 1 ? "" : "s"} × ${rows} row${rows === 1 ? "" : "s"}`;
+  const content = (
+    <div className="md-table" role="region" aria-label={title} tabIndex={0}>
+      <table>
+        <thead><tr>{table.header.map((c, j) => cell(c, j, true))}</tr></thead>
+        <tbody>{table.rows.map((r, j) => <tr key={j}>{r.map((c, k) => cell(c, k, false))}</tr>)}</tbody>
+      </table>
+    </div>
+  );
+  return (
+    <div className="md-frame">
+      <div className="md-frame-head">
+        <span>{title}</span>
+        <CopyButton text={table.raw} />
+        <button type="button" className="mini-act" ref={trigger} aria-haspopup="dialog"
+          onClick={() => { trigger.current?.focus(); dispatch("expand"); }}>Expand</button>
+      </div>
+      {content}
+      {view === "expanded" && (
+        <ExpandDialog title={title} actions={<CopyButton text={table.raw} />} onClose={() => dispatch("close")}>
+          {content}
+        </ExpandDialog>
+      )}
+    </div>
+  );
 }
 
 /** `tight`: Compact list entry, the `text` block is now straight line instead of complete. */
@@ -150,14 +199,7 @@ export function blocks(tokens: Token[], tight = false): ReactNode[] {
           : <ul key={i}>{items}</ul>;
       }
       case "table":
-        return (
-          <div key={i} className="md-table">
-            <table>
-              <thead><tr>{t.header.map((c, j) => cell(c, j, true))}</tr></thead>
-              <tbody>{t.rows.map((r, j) => <tr key={j}>{r.map((c, k) => cell(c, k, false))}</tr>)}</tbody>
-            </table>
-          </div>
-        );
+        return <TableFrame key={i} table={t} />;
       case "hr":
         return <hr key={i} />;
       case "checkbox":
