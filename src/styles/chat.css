@@ -23,6 +23,9 @@ body.resizing iframe { pointer-events: none !important; }
 * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .timeline { padding: 20px 32px; display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: calc(980px + 64px); margin-inline: auto; }
 .room.split .timeline { padding: 16px 20px; max-width: calc(980px + 40px); }
+/* Virtualized rows. No native scroll anchoring here: the virtualizer already corrects the position. */
+.timeline-rows { position: relative; flex: none; overflow-anchor: none; }
+.timeline-row { position: absolute; left: 0; right: 0; display: flex; flex-direction: column; gap: 14px; }
 .chat-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .drop-overlay {
   position: absolute; inset: 12px; z-index: 15; border-radius: 14px;

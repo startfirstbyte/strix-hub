@@ -10,9 +10,24 @@ import { createServer } from "vite";
 const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
 document.oninput = null;
 window.HTMLElement.prototype.scrollIntoView = () => {};
+// linkedom has no layout. The virtualized timeline needs a viewport and row heights to mount rows.
+const VIEWPORT_HEIGHT = 800;
+const ROW_HEIGHT = 40;
+let viewportHeight = VIEWPORT_HEIGHT;
+Object.defineProperties(window.HTMLElement.prototype, {
+  offsetHeight: { configurable: true, get: () => ROW_HEIGHT },
+  offsetWidth: { configurable: true, get: () => 600 },
+  clientWidth: { configurable: true, get: () => 600 },
+  // Tests that drive scrolling overwrite this on the scroller.
+  clientHeight: {
+    configurable: true,
+    get() { return viewportHeight; },
+    set(value) { Object.defineProperty(this, "clientHeight", { configurable: true, writable: true, value }); },
+  },
+});
 const globals = {
   window, document, IS_REACT_ACT_ENVIRONMENT: true,
-  ResizeObserver: class { observe() {} disconnect() {} },
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
 };
 const previous = new Map();
@@ -114,6 +129,7 @@ test("timeline growth follows the bottom until the reader scrolls up", async (t)
     observe(element) {
       if (element.classList.contains("timeline")) resize = this.callback;
     }
+    unobserve() {}
     disconnect() {}
   };
   await renderChat(t);
@@ -376,7 +392,53 @@ test("a diagram in a user message stays code and is never drawn", async (t) => {
   assert.equal(user.querySelectorAll(".md-frame").length, 1);
 });
 
+const longHistory = () => Array.from({ length: 1000 }, (_, i) => ({
+  id: i + 1, kind: "chat", from: "Claude", role: null, body: `**DONE** message ${i + 1}.`, reply_to: null, created_at: i + 1,
+}));
+
+/** Scrolls the chat and lets the virtualizer react, as a browser does after moving `scrollTop`. */
+async function scrollTo(top) {
+  const scroll = document.querySelector(".chat-shell .scroll");
+  Object.assign(scroll, { scrollHeight: 54_000, clientHeight: VIEWPORT_HEIGHT, scrollTop: top });
+  await act(async () => scroll.dispatchEvent(new window.Event("scroll", { bubbles: true })));
+}
+
+const rowNumbers = () => Array.from(document.querySelectorAll(".timeline-row"), (row) => Number(row.dataset.index) + 1);
+
+test("a long chat mounts only the rows near the viewport", async (t) => {
+  const history = longHistory();
+  t.mock.method(hub, "messages", async (_code, after) => history.filter((m) => m.id > after));
+  await renderChat(t);
+
+  await scrollTo(27_000);
+  const middle = rowNumbers();
+  assert.ok(middle.length > 0 && middle.length < 50, `mounted ${middle.length} rows`);
+  // Rows not seen yet have an estimated height, so only check that this is the middle of the history.
+  assert.ok(middle[0] > 100 && middle.at(-1) < 900, `rows ${middle[0]}-${middle.at(-1)}`);
+
+  await scrollTo(200_000);
+  assert.ok(rowNumbers().includes(1000));
+  assert.ok(!rowNumbers().includes(middle[0]));
+});
+
+test("a row the reader used keeps its state after scrolling away", async (t) => {
+  const history = longHistory();
+  t.mock.method(hub, "messages", async (_code, after) => history.filter((m) => m.id > after));
+  await renderChat(t);
+
+  await scrollTo(0);
+  await act(async () => document.querySelector('[data-index="0"] [aria-pressed]').click());
+  assert.ok(document.querySelector('[data-index="0"] .reply-raw'));
+
+  await scrollTo(27_000);
+  assert.ok(document.querySelector('[data-index="0"] .reply-raw'), "the used row was unmounted");
+  assert.equal(document.querySelector('[data-index="1"]'), null);
+});
+
 test("a long chat renders a message again only when that message changes", async (t) => {
+  // Tall enough to mount every row, so this measures memoization rather than virtualization.
+  viewportHeight = 100_000;
+  t.after(() => { viewportHeight = VIEWPORT_HEIGHT; });
   const message = (id) => ({
     id, kind: "chat", from: id % 2 ? "You" : "Claude", role: null, body: `**DONE** message ${id}`,
     reply_to: null, created_at: id,

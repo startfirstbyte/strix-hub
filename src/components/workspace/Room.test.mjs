@@ -16,7 +16,7 @@ test("permission mode preserves drafts on failure and confirms a successful retr
   ]);
   const globals = {
     window, document, IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
@@ -147,7 +147,7 @@ test("Room portals controls into the shared header and resets expanded Canvas on
     window,
     document,
     IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     getComputedStyle: () => ({ minWidth: "320px" }),
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
@@ -256,7 +256,7 @@ test("Labels room renders compact breadcrumb header and the provider menu", asyn
     window,
     document,
     IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     getComputedStyle: () => ({ minWidth: "320px" }),
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
@@ -535,7 +535,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
     window,
     document,
     IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     getComputedStyle: () => ({ minWidth: "320px" }),
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
@@ -736,7 +736,7 @@ test("Room confirms Full access for all eligible writers, handles grant errors, 
     setItem: (key, value) => storage.set(key, String(value)),
     removeItem: (key) => storage.delete(key),
   };
-  class ResizeObserver { observe() {} disconnect() {} }
+  class ResizeObserver { observe() {} unobserve() {} disconnect() {} }
   for (const [name, value] of Object.entries({ window, document, localStorage, ResizeObserver, IS_REACT_ACT_ENVIRONMENT: true })) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
