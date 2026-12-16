@@ -515,6 +515,10 @@ pub(super) fn split_compound(cmd: &str, powershell: bool) -> Option<Vec<String>>
     if let Some(seg) = segs.last_mut() {
         push_word(seg, &mut word);
     }
+    finalize_compound_segments(segs, powershell)
+}
+
+fn finalize_compound_segments(segs: Vec<Vec<String>>, powershell: bool) -> Option<Vec<String>> {
     let mut out = vec![];
     for seg in segs {
         let mut kept: Vec<String> = vec![];
