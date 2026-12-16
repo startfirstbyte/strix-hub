@@ -234,14 +234,6 @@ export default function Composer({
       ) : (
         permissionMode?.working && <div className="composer-hint">Permission mode changes apply to the next turn.</div>
       )}
-      {!compact && (
-        <div className="composer-hint composer-keys">
-          <span>
-            <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for a new line
-          </span>
-          {isLabels && master && <span>Without @, your message goes to {master.label} (Master).</span>}
-        </div>
-      )}
     </div>
   );
 }
