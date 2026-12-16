@@ -1782,3 +1782,87 @@ fn bold_turn_keyword_requires_closing_marks_and_a_boundary() {
     assert!(!starts_with_keyword("**ASK: proceed?", "ASK"));
     assert!(!starts_with_keyword("**ASK**ING", "ASK"));
 }
+
+fn room_provider(provider: &str, master: bool, label_ids: Vec<i64>) -> NewRoomProvider {
+    NewRoomProvider {
+        provider: provider.into(),
+        master,
+        label_ids,
+        model: None,
+        effort: None,
+    }
+}
+
+#[test]
+fn create_labels_room_reports_the_first_problem_and_writes_nothing() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap();
+    let before = row_counts(&h);
+    let claude = |master| room_provider("claude", master, vec![]);
+    let cases = [
+        (" ", vec![], "Choose a project folder"),
+        (folder, vec![], "Select one to three providers"),
+        // A repeated provider is reported before a second Master.
+        (
+            folder,
+            vec![claude(true), claude(true)],
+            "Select each provider at most once per room",
+        ),
+        (
+            folder,
+            vec![claude(true), room_provider("codex", true, vec![999])],
+            "Each room can have only one Master",
+        ),
+        // The label is checked after the room row is inserted, so this must roll back.
+        (
+            folder,
+            vec![claude(true), room_provider("codex", false, vec![999])],
+            "Label #999 does not exist",
+        ),
+    ];
+    for (folder, providers, expected) in cases {
+        let error = h.create_labels_room(folder, &providers).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(row_counts(&h), before, "{expected}");
+    }
+}
+
+#[test]
+fn create_labels_room_defaults_the_master_and_announces_each_provider() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let (code, design) = (label_id(&h, "Code"), label_id(&h, "Design"));
+    let room = h
+        .create_labels_room(
+            dir.path().to_str().unwrap(),
+            &[
+                room_provider("claude", false, vec![design, code, design]),
+                room_provider("codex", false, vec![]),
+                room_provider("antigravity", false, vec![code]),
+            ],
+        )
+        .unwrap();
+    let masters: Vec<String> = h
+        .members(&room.code)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.master)
+        .map(|m| m.label)
+        .collect();
+    assert_eq!(masters, ["Claude"]);
+    let events: Vec<String> = h
+        .messages(&room.code, 0)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.body)
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "Strix launched Claude (Design, Code; Master).",
+            "Strix launched Codex.",
+            "Strix launched Antigravity (Code).",
+        ]
+    );
+}

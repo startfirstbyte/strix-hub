@@ -152,6 +152,75 @@ async fn wait_in_flight(
     }
 }
 
+/// Whether a request waits for a running probe or starts one.
+enum ProbeRole {
+    Wait(tokio::sync::watch::Receiver<Option<crate::agents::CliInfo>>),
+    Lead {
+        flight_id: u64,
+        tx: tokio::sync::watch::Sender<Option<crate::agents::CliInfo>>,
+    },
+}
+
+fn cached_info(
+    slot: &Mutex<ProviderSlot>,
+    path: &str,
+    ttl: std::time::Duration,
+) -> Option<crate::agents::CliInfo> {
+    let guard = crate::lock_or_recover(slot, "provider_cache");
+    guard
+        .cached
+        .as_ref()
+        .filter(|c| c.path == path && c.at.elapsed() < ttl)
+        .map(|c| c.info.clone())
+}
+
+/// Update the cache with a finished probe and end its flight. A probe that a newer flight
+/// replaced changes neither.
+fn store_probe(
+    slot: &Mutex<ProviderSlot>,
+    flight_id: u64,
+    refresh: ProviderRefresh,
+    expected_path: Option<&str>,
+    probe_res: &crate::agents::CliProbe,
+) -> crate::agents::CliInfo {
+    use crate::agents::CliProbe;
+
+    let mut guard = crate::lock_or_recover(slot, "provider_cache");
+    let is_current = guard.in_flight.as_ref().is_some_and(|f| f.id == flight_id);
+    let info = match probe_res {
+        CliProbe::Ready(info) => {
+            if is_current
+                && let Some(ref probed_path) = info.path
+                && expected_path == Some(probed_path.as_str())
+            {
+                guard.cached = Some(CachedEntry {
+                    at: std::time::Instant::now(),
+                    path: probed_path.clone(),
+                    info: info.clone(),
+                });
+            }
+            info.clone()
+        }
+        CliProbe::NotFound(info) | CliProbe::Failed(info) => {
+            if is_current
+                && (refresh != ProviderRefresh::Cached
+                    || expected_path.is_none()
+                    || guard
+                        .cached
+                        .as_ref()
+                        .is_some_and(|c| Some(c.path.as_str()) == expected_path))
+            {
+                guard.cached = None;
+            }
+            info.clone()
+        }
+    };
+    if is_current {
+        guard.in_flight = None;
+    }
+    info
+}
+
 impl ProviderCache {
     pub(crate) fn new() -> Self {
         Self::with_cli_resolver(crate::agents::find_cli)
@@ -176,6 +245,37 @@ impl ProviderCache {
             crate::agents::Provider::Codex => &self.slots[2],
             crate::agents::Provider::Claude => &self.slots[0],
             crate::agents::Provider::Antigravity => &self.slots[1],
+        }
+    }
+
+    fn join_or_lead(
+        &self,
+        slot: &Mutex<ProviderSlot>,
+        path: &Option<String>,
+        refresh: ProviderRefresh,
+    ) -> ProbeRole {
+        let mut guard = crate::lock_or_recover(slot, "provider_cache");
+        // Supersede only waits for another Supersede flight with the same path (the two requests to
+        // approach each other after logging in); the flight usually may have read the old state.
+        let joinable = guard
+            .in_flight
+            .as_ref()
+            .filter(|f| f.path == *path && (refresh != ProviderRefresh::Supersede || f.supersede));
+        if let Some(existing) = joinable {
+            ProbeRole::Wait(existing.rx.clone())
+        } else {
+            if refresh == ProviderRefresh::Supersede {
+                guard.cached = None;
+            }
+            let (tx, rx) = tokio::sync::watch::channel(None);
+            let flight_id = self.next_flight_id.fetch_add(1, Ordering::Relaxed);
+            guard.in_flight = Some(InFlightEntry {
+                id: flight_id,
+                path: path.clone(),
+                supersede: refresh == ProviderRefresh::Supersede,
+                rx,
+            });
+            ProbeRole::Lead { flight_id, tx }
         }
     }
 
@@ -213,8 +313,6 @@ impl ProviderCache {
         A: FnMut(std::path::PathBuf) -> AFut,
         AFut: std::future::Future<Output = Option<crate::agents::AuthStatus>>,
     {
-        use crate::agents::CliProbe;
-
         let slot = self.slot(p);
         loop {
             let path = find_path(p);
@@ -223,14 +321,7 @@ impl ProviderCache {
             if refresh == ProviderRefresh::Cached
                 && let Some(ref current_path) = path
             {
-                let hit = {
-                    let guard = crate::lock_or_recover(slot, "provider_cache");
-                    guard
-                        .cached
-                        .as_ref()
-                        .filter(|c| &c.path == current_path && c.at.elapsed() < ttl)
-                        .map(|c| c.info.clone())
-                };
+                let hit = cached_info(slot, current_path, ttl);
                 if let Some(mut info) = hit {
                     // Cache-free login status: users can both log in/log out of the app.
                     // Read-only with the light-readable provider, do not run back `agy` (avoid flash windows).
@@ -244,48 +335,15 @@ impl ProviderCache {
             }
 
             // 2. Complete the requirements with `path`, except when the check must start after registration.
-            enum Action {
-                Wait(tokio::sync::watch::Receiver<Option<crate::agents::CliInfo>>),
-                Lead {
-                    flight_id: u64,
-                    tx: tokio::sync::watch::Sender<Option<crate::agents::CliInfo>>,
-                },
-            }
-
-            let action = {
-                let mut guard = crate::lock_or_recover(slot, "provider_cache");
-                // Supersede only waits for another Supersede flight with the same path (the two requests to
-                // approach each other after logging in); the flight usually may have read the old state.
-                let joinable = guard.in_flight.as_ref().filter(|f| {
-                    f.path == path && (refresh != ProviderRefresh::Supersede || f.supersede)
-                });
-                if let Some(existing) = joinable {
-                    Action::Wait(existing.rx.clone())
-                } else {
-                    if refresh == ProviderRefresh::Supersede {
-                        guard.cached = None;
-                    }
-                    let (tx, rx) = tokio::sync::watch::channel(None);
-                    let flight_id = self.next_flight_id.fetch_add(1, Ordering::Relaxed);
-                    guard.in_flight = Some(InFlightEntry {
-                        id: flight_id,
-                        path: path.clone(),
-                        supersede: refresh == ProviderRefresh::Supersede,
-                        rx,
-                    });
-                    Action::Lead { flight_id, tx }
-                }
-            };
-
-            match action {
-                Action::Wait(mut rx) => {
+            match self.join_or_lead(slot, &path, refresh) {
+                ProbeRole::Wait(mut rx) => {
                     if let Some(info) = wait_in_flight(&mut rx).await {
                         return info;
                     }
                     // The lead slider is panicked or canceled before the result is sent: return to the loop.
                     continue;
                 }
-                Action::Lead { flight_id, tx } => {
+                ProbeRole::Lead { flight_id, tx } => {
                     let fut = probe(p, path.clone());
                     let slot_arc = Arc::clone(slot);
                     let expected_path = path.clone();
@@ -297,42 +355,13 @@ impl ProviderCache {
                             completed: false,
                         };
                         let probe_res = fut.await;
-                        let info = {
-                            let mut guard = crate::lock_or_recover(&slot_arc, "provider_cache");
-                            let is_current =
-                                guard.in_flight.as_ref().is_some_and(|f| f.id == flight_id);
-                            let info = match &probe_res {
-                                CliProbe::Ready(info) => {
-                                    if is_current
-                                        && let Some(ref probed_path) = info.path
-                                        && expected_path.as_deref() == Some(probed_path.as_str())
-                                    {
-                                        guard.cached = Some(CachedEntry {
-                                            at: std::time::Instant::now(),
-                                            path: probed_path.clone(),
-                                            info: info.clone(),
-                                        });
-                                    }
-                                    info.clone()
-                                }
-                                CliProbe::NotFound(info) | CliProbe::Failed(info) => {
-                                    if is_current
-                                        && (refresh != ProviderRefresh::Cached
-                                            || expected_path.is_none()
-                                            || guard.cached.as_ref().is_some_and(|c| {
-                                                Some(c.path.as_str()) == expected_path.as_deref()
-                                            }))
-                                    {
-                                        guard.cached = None;
-                                    }
-                                    info.clone()
-                                }
-                            };
-                            if is_current {
-                                guard.in_flight = None;
-                            }
-                            info
-                        };
+                        let info = store_probe(
+                            &slot_arc,
+                            flight_id,
+                            refresh,
+                            expected_path.as_deref(),
+                            &probe_res,
+                        );
                         // No update is needed if all refresh waiters have left.
                         let _ = in_flight_guard.tx.send(Some(info.clone()));
                         in_flight_guard.completed = true;
