@@ -3194,5 +3194,247 @@ async fn multiline_command_without_rule_can_allow_once_in_turn() {
     assert!(h.turn_rules(a).unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn rule_free_timeout_as_last_waiter_expires_card_posts_event_and_logs_once() {
+    let (h, code, a, _) = setup();
+    let key = key_of(&h, a);
+    let input = json!({"command": "cd src && {\nprintf 'private-208'\n}"});
+    let capture = DenialCapture::start();
+    let outcome = h
+        .ask_permission_in_turn(&key, "Bash", &input, std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, PromptOutcome::Deny(ref msg) if msg.contains("cannot be saved as a rule, so the request is closed")),
+        "{outcome:?}"
+    );
+    let req = h.permission_requests(&code).unwrap().pop().unwrap();
+    assert_eq!(req.status, "expired");
+    assert!(req.rule.trim().is_empty());
+    let event_count: i64 = h
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE kind = 'event' AND body LIKE '%could not be saved as a rule%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(event_count, 1);
+    capture.check(
+        "expired",
+        "Bash",
+        Some((a, rid_of(&h, &code))),
+        Some(req.id),
+        None,
+    );
+}
+
+#[tokio::test]
+async fn manual_edit_summary_error_denies_logs_once_and_marks_turn_denied() {
+    let (h, code, member, _) = setup();
+    h.set_writer(&code, Some(member)).unwrap();
+    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+        .unwrap();
+    h.begin_task_turn(member, &h.turn_start(member).unwrap())
+        .unwrap();
+    let input = json!({"file_path": "C:/code/perm/private-208.rs"});
+    let capture = DenialCapture::start();
+    let outcome = h
+        .ask_permission_in_turn(
+            &key_of(&h, member),
+            "Edit",
+            &input,
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(outcome, PromptOutcome::Deny(_)), "{outcome:?}");
+    assert!(h.permission_requests(&code).unwrap().is_empty());
+    assert!(h.active_turns.lock().unwrap()[&member].claude_denied);
+    assert!(h.active_turns.lock().unwrap()[&member].claude_denial_logged);
+    // An end-of-turn echo must not emit a duplicate denial event.
+    h.add_turn_denials(
+        member,
+        &[Denial {
+            tool_name: "Edit".into(),
+            input,
+        }],
+        0,
+    )
+    .unwrap();
+    capture.check(
+        "error",
+        "Edit",
+        Some((member, rid_of(&h, &code))),
+        None,
+        None,
+    );
+}
+
+#[tokio::test]
+async fn live_approval_rechecks_write_policy_after_user_allows() {
+    let (h, code, member, other) = setup();
+    let h = std::sync::Arc::new(h);
+    h.set_writer(&code, Some(member)).unwrap();
+    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+        .unwrap();
+    h.begin_task_turn(member, &h.turn_start(member).unwrap())
+        .unwrap();
+    let key = key_of(&h, member);
+    let input = json!({
+        "file_path": "C:/code/perm/private-208.txt",
+        "old_string": "before",
+        "new_string": "after"
+    });
+    let capture = DenialCapture::start();
+    let waiter = {
+        let (h, key, input) = (h.clone(), key.clone(), input.clone());
+        tokio::spawn(async move {
+            h.ask_permission_in_turn(&key, "Edit", &input, std::time::Duration::from_secs(5))
+                .await
+                .unwrap()
+        })
+    };
+    let id = pending_card(&h, member).await;
+    // Approve while member is writer, then revoke write access before the waiter resumes.
+    h.decide_permission(id, "once", None, None).unwrap();
+    h.set_writer(&code, Some(other)).unwrap();
+    let outcome = waiter.await.unwrap();
+    assert!(
+        matches!(outcome, PromptOutcome::Deny(ref msg) if msg.contains("Only ")),
+        "{outcome:?}"
+    );
+    assert!(h.active_turns.lock().unwrap()[&member].claude_denied);
+    capture.check(
+        "write_policy",
+        "Edit",
+        Some((member, rid_of(&h, &code))),
+        Some(id),
+        None,
+    );
+}
+
+#[test]
+fn add_requests_in_handles_empty_input_all_covered_compound_and_large_payload() {
+    let (h, code, a, _) = setup();
+    assert!(h.add_permission_requests(a, &[]).unwrap().is_empty());
+    assert!(
+        h.add_permission_requests(
+            a,
+            &[Denial {
+                tool_name: "   ".into(),
+                input: json!({"command": "ls"}),
+            }],
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert!(h.permission_requests(&code).unwrap().is_empty());
+
+    // When every segment of a compound command is already covered by an always rule,
+    // keep all suggested rules so the card is not reduced to an empty rule string.
+    let pre1 = h.add_permission_requests(a, &[bash("cargo test")]).unwrap()[0];
+    h.decide_permission(pre1, "always", Some("Bash(cargo test:*)"), None)
+        .unwrap();
+    let pre2 = h.add_permission_requests(a, &[bash("grep x f")]).unwrap()[0];
+    h.decide_permission(pre2, "always", Some("Bash(grep:*)"), None)
+        .unwrap();
+    let covered_id = h
+        .add_permission_requests(a, &[bash("cargo test -p x | grep ok")])
+        .unwrap()[0];
+    let covered_view = h
+        .permission_requests(&code)
+        .unwrap()
+        .into_iter()
+        .find(|v| v.id == covered_id)
+        .unwrap();
+    assert_eq!(covered_view.rule, "Bash(cargo test:*)\nBash(grep ok:*)");
+
+    // Oversized input JSON is stored as `{"truncated":true}` without failing card creation.
+    let oversized = Denial {
+        tool_name: "Bash".into(),
+        input: json!({
+            "command": "echo hi",
+            "extra": "x".repeat(MAX_INPUT_JSON_BYTES + 128),
+        }),
+    };
+    let trunc_id = h.add_permission_requests(a, &[oversized]).unwrap()[0];
+    let stored_json: String = h
+        .conn()
+        .query_row(
+            "SELECT input_json FROM permission_requests WHERE id = ?1",
+            [trunc_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_json, r#"{"truncated":true}"#);
+}
+
+#[test]
+fn permission_requests_caps_at_max_listed_in_ascending_order_and_scopes_role_rules() {
+    let (h, code, a, b) = setup();
+    // Create a role-scoped always rule for member `a` (Coder), not member `b` (Reviewer).
+    let seed = h.add_permission_requests(a, &[bash("git status")]).unwrap()[0];
+    h.decide_permission(seed, "always_role", None, None)
+        .unwrap();
+    h.conn()
+        .execute(
+            "UPDATE permission_rules SET created_at = created_at - 30",
+            [],
+        )
+        .unwrap();
+
+    let card_a = h
+        .add_permission_requests(a, &[bash("git status --short")])
+        .unwrap()[0];
+    let card_b = h
+        .add_permission_requests(b, &[bash("git status --short")])
+        .unwrap()[0];
+    let views = h.permission_requests(&code).unwrap();
+    let view_a = views.iter().find(|v| v.id == card_a).unwrap();
+    let view_b = views.iter().find(|v| v.id == card_b).unwrap();
+    assert_eq!(view_a.already_allowed, vec!["Bash(git status:*)"]);
+    assert!(view_b.already_allowed.is_empty());
+
+    // Insert enough cards to exceed MAX_LISTED (200) and verify only the newest 200 return in ascending order.
+    let extra = (0..205)
+        .map(|i| bash(&format!("echo item-{i}")))
+        .collect::<Vec<_>>();
+    let created_ids = h.add_permission_requests(a, &extra).unwrap();
+    let listed = h.permission_requests(&code).unwrap();
+    assert_eq!(listed.len(), MAX_LISTED as usize);
+    let expected_ids: Vec<i64> = created_ids[created_ids.len() - MAX_LISTED as usize..].to_vec();
+    let actual_ids: Vec<i64> = listed.iter().map(|v| v.id).collect();
+    assert_eq!(actual_ids, expected_ids);
+}
+
+#[test]
+fn split_compound_edge_cases_in_quotes_and_empty_segments() {
+    // Double-quoted command substitution, backticks, and backslash escapes return None.
+    for cmd in [
+        r#"echo "a \" b" && ls"#,
+        r#"echo "a \\ b" && ls"#,
+        r#"echo "$(id)" && ls"#,
+        r#"echo "`id`" && ls"#,
+    ] {
+        assert!(split_compound(cmd, false).is_none(), "bash: {cmd}");
+        assert!(split_compound(cmd, true).is_none(), "powershell: {cmd}");
+    }
+    // Single quotes preserve metacharacters literally without splitting.
+    assert_eq!(
+        split_compound("echo 'a && $(id) `x`' | wc -l", false),
+        Some(vec!["echo 'a && $(id) `x`'".into(), "wc -l".into()])
+    );
+    assert_eq!(
+        split_compound("Write-Output 'a ; b' && Get-Date", true),
+        Some(vec!["Write-Output 'a ; b'".into(), "Get-Date".into()])
+    );
+    // Empty, separator-only, and redirect-only inputs produce None.
+    for cmd in ["", "   ", "; && ||", "> out.txt", "2>&1"] {
+        assert!(split_compound(cmd, false).is_none(), "bash: {cmd}");
+        assert!(split_compound(cmd, true).is_none(), "powershell: {cmd}");
+    }
+}
+
 mod denial_logs;
 pub(crate) use denial_logs::Capture as DenialCapture;
