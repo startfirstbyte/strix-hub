@@ -1,6 +1,13 @@
 //! Run the actual Hub over a temporary port, connect the two agents via MCP Streamable HTTP,
 //! The user controls through the API like the `strix` command would.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "a test may panic, lock directly and run one long scenario"
+)]
 
 use std::sync::Arc;
 

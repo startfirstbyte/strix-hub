@@ -23,12 +23,12 @@ type TimelineProps = Pick<ChatProps,
   plans: readonly PlanView[] | null;
   hideTaskMessages: boolean;
   reloadTasks: () => Promise<boolean>;
-  stick: RefObject<boolean>;
+  stickRef: RefObject<boolean>;
   onError: (error: string | null) => void;
 };
 
 export default function Timeline(props: TimelineProps) {
-  const { messages, permissions: perms, plans, hideTaskMessages, stick, onError: setError } = props;
+  const { messages, permissions: perms, plans, hideTaskMessages, stickRef, onError: setError } = props;
   const [decidingHandoffs, setDecidingHandoffs] = useState<ReadonlySet<number>>(() => new Set());
   const bottom = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -54,8 +54,8 @@ export default function Timeline(props: TimelineProps) {
   );
 
   useEffect(() => {
-    if (stick.current) bottom.current?.scrollIntoView({ block: "end" });
-  }, [items.length, visiblePlans.length, pendingPerms.length, working.length]);
+    if (stickRef.current) bottom.current?.scrollIntoView({ block: "end" });
+  }, [items.length, visiblePlans.length, pendingPerms.length, working.length, stickRef]);
 
   // Content is high where the number of items is unchanged (progress card, list opening, photo uploading finished):
   // is at the end is kept at the end, is reading at the top is not touched.
@@ -63,11 +63,11 @@ export default function Timeline(props: TimelineProps) {
     if (!timeline.current) return;
     const observer = new ResizeObserver(() => {
       const el = scroller.current;
-      if (el && stick.current) el.scrollTop = el.scrollHeight;
+      if (el && stickRef.current) el.scrollTop = el.scrollHeight;
     });
     observer.observe(timeline.current);
     return () => observer.disconnect();
-  }, []);
+  }, [stickRef]);
 
   /** False once this timeline is gone, so a late result must be ignored. */
   const isActive = () => mounted.current;
@@ -144,7 +144,7 @@ export default function Timeline(props: TimelineProps) {
 
   return (
     <div className="scroll" ref={scroller}
-      onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+      onScroll={(e) => { const el = e.currentTarget; stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
       <div className="timeline" ref={timeline}>
         <TimelineStatus loading={props.loading} failed={props.failed} empty={isEmpty}
           isLabels={props.isLabels} master={props.master} />

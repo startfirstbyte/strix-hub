@@ -47,11 +47,13 @@ export function useMentions({
     el.setSelectionRange(pos, pos);
   }, [text, cursor, inputRef]);
 
+  const mentionStart = mention?.start ?? null;
   useEffect(() => {
-    if (dismissedStart !== null && (!mention || mention.start !== dismissedStart)) {
+    if (dismissedStart !== null && mentionStart !== dismissedStart) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- forgets an Escape once the caret leaves that mention.
       setDismissedStart(null);
     }
-  }, [dismissedStart, mention?.start]);
+  }, [dismissedStart, mentionStart]);
 
   function applyMention(start: number, end: number, label: string, prefixSpace = false) {
     const beforeHead = text.slice(0, start);

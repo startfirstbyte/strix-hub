@@ -34,10 +34,12 @@ export default function FileViewer({ file, local, onClose }: { file?: Attachment
   const key = file ? `a${file.id}` : `l${local?.path}`;
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- clears the previous file before loading the next one.
     setData(null);
     setError(null);
     const load: Promise<Loaded> = file ? hub.file(file.id) : hub.localFile(local!.path);
     load.then(setData).catch((e) => setError(String(e)));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` identifies the file; `file` and `local` get new objects on re-render.
   }, [key]);
 
   const name = file?.name ?? local?.name ?? "";

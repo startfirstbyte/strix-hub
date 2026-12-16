@@ -1101,6 +1101,97 @@ fn labels_room_routing_and_turn_replies() {
 }
 
 #[test]
+fn briefing_orders_master_sections_and_then_shows_only_new_messages() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let room = h
+        .create_labels_room(
+            dir.path().to_str().unwrap(),
+            &[
+                NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![label_id(&h, "Code"), label_id(&h, "Planning")],
+                    model: None,
+                    effort: None,
+                },
+                NewRoomProvider {
+                    provider: "codex".into(),
+                    master: false,
+                    label_ids: vec![label_id(&h, "Testing")],
+                    model: None,
+                    effort: None,
+                },
+            ],
+        )
+        .unwrap();
+    let master = h
+        .members(&room.code)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.label == "Claude")
+        .unwrap();
+    let key = member_key_of(&h, master.id);
+    h.post_user(&room.code, "First request").unwrap();
+    let full = h.read(&key).unwrap();
+    let mut remaining = full.as_str();
+    for section in [
+        "ROOM ",
+        "You: Claude (Master), labels: Planning, Code",
+        "Code write access: enabled",
+        "Other members: Codex: Testing",
+        "## Your label instructions",
+        "### Planning",
+        "### Code",
+        "## Master responsibilities",
+        "## New messages",
+        "User: First request",
+    ] {
+        remaining = remaining
+            .split_once(section)
+            .unwrap_or_else(|| panic!("Missing or out of order: {section}\n{full}"))
+            .1;
+    }
+    assert_eq!(h.read(&key).unwrap(), "No new messages.");
+    let id = h.post_user(&room.code, "Next request").unwrap();
+    assert_eq!(
+        h.read(&key).unwrap(),
+        format!("\n## New messages (1)\n#{id} User: Next request")
+    );
+}
+
+#[test]
+fn isolated_briefing_acknowledges_only_messages_through_turn_start() {
+    let h = hub();
+    let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (key, member) = seat(&h, &code, "Coder");
+    h.conn()
+        .execute(
+            "UPDATE members SET cli_session_id='isolated:test' WHERE id=?1",
+            [member],
+        )
+        .unwrap();
+    let first = h.post_user(&code, "Inside boundary").unwrap();
+    h.begin_task_turn(member, &h.turn_start(member).unwrap())
+        .unwrap();
+    let later = h.post_user(&code, "After boundary").unwrap();
+    let preview = h.preview_isolated_briefing(&key).unwrap();
+    assert!(
+        preview
+            .text
+            .contains(&format!("#{first} User: Inside boundary"))
+    );
+    assert!(!preview.text.contains("After boundary"));
+    h.acknowledge_isolated_briefing(member, "isolated:test", &preview)
+        .unwrap();
+    assert_eq!(h.member(&key).unwrap().read_upto, Some(first));
+    assert_eq!(
+        h.read(&key).unwrap(),
+        format!("\n## New messages (1)\n#{later} User: After boundary")
+    );
+}
+
+#[test]
 fn briefing_adds_design_kit_only_for_design_members() {
     let h = hub();
     let dir = tempfile::tempdir().unwrap();
@@ -1690,4 +1781,88 @@ fn bold_turn_keyword_requires_closing_marks_and_a_boundary() {
     assert!(starts_with_keyword(" **ASK**: proceed?", "ASK"));
     assert!(!starts_with_keyword("**ASK: proceed?", "ASK"));
     assert!(!starts_with_keyword("**ASK**ING", "ASK"));
+}
+
+fn room_provider(provider: &str, master: bool, label_ids: Vec<i64>) -> NewRoomProvider {
+    NewRoomProvider {
+        provider: provider.into(),
+        master,
+        label_ids,
+        model: None,
+        effort: None,
+    }
+}
+
+#[test]
+fn create_labels_room_reports_the_first_problem_and_writes_nothing() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap();
+    let before = row_counts(&h);
+    let claude = |master| room_provider("claude", master, vec![]);
+    let cases = [
+        (" ", vec![], "Choose a project folder"),
+        (folder, vec![], "Select one to three providers"),
+        // A repeated provider is reported before a second Master.
+        (
+            folder,
+            vec![claude(true), claude(true)],
+            "Select each provider at most once per room",
+        ),
+        (
+            folder,
+            vec![claude(true), room_provider("codex", true, vec![999])],
+            "Each room can have only one Master",
+        ),
+        // The label is checked after the room row is inserted, so this must roll back.
+        (
+            folder,
+            vec![claude(true), room_provider("codex", false, vec![999])],
+            "Label #999 does not exist",
+        ),
+    ];
+    for (folder, providers, expected) in cases {
+        let error = h.create_labels_room(folder, &providers).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(row_counts(&h), before, "{expected}");
+    }
+}
+
+#[test]
+fn create_labels_room_defaults_the_master_and_announces_each_provider() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let (code, design) = (label_id(&h, "Code"), label_id(&h, "Design"));
+    let room = h
+        .create_labels_room(
+            dir.path().to_str().unwrap(),
+            &[
+                room_provider("claude", false, vec![design, code, design]),
+                room_provider("codex", false, vec![]),
+                room_provider("antigravity", false, vec![code]),
+            ],
+        )
+        .unwrap();
+    let masters: Vec<String> = h
+        .members(&room.code)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.master)
+        .map(|m| m.label)
+        .collect();
+    assert_eq!(masters, ["Claude"]);
+    let events: Vec<String> = h
+        .messages(&room.code, 0)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.body)
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "Strix launched Claude (Design, Code; Master).",
+            "Strix launched Codex.",
+            "Strix launched Antigravity (Code).",
+        ]
+    );
 }

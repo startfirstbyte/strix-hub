@@ -5,7 +5,7 @@
 
 export type ReplyStatus = "done" | "ask" | "blocked" | "plan" | "wip";
 
-const STATUS_RE = /^\s*(\*\*)?(DONE|ASK|BLOCKED|PLAN|WIP)\1(?=$|[\s—–:\-])(?:\s*[—–:\-]\s*|\s+|$)/;
+const STATUS_RE = /^\s*(\*\*)?(DONE|ASK|BLOCKED|PLAN|WIP)\1(?=$|[\s—–:-])(?:\s*[—–:-]\s*|\s+|$)/;
 
 /** Split the status prefix from a reply (`DONE — ...`, `ASK: ...`, `**BLOCKED** ...`). */
 export function splitStatus(body: string): { status: ReplyStatus | null; rest: string } {
@@ -86,6 +86,7 @@ function fileFromUrl(url: URL): FileRef | null {
 }
 
 /** The self-control and white space are ignored by the browser when reading the scheme. */
+// eslint-disable-next-line no-control-regex -- matching control characters is the point.
 const CONTROL = /[\u0000-\u0020\u007f]/g;
 
 /**
@@ -96,7 +97,7 @@ export function linkTarget(href: string | null | undefined): LinkTarget {
   const raw = (href ?? "").trim();
   if (!raw) return { kind: "none" };
   const compact = raw.replace(CONTROL, "");
-  const scheme = /^([A-Za-z][A-Za-z0-9+.\-]*):/.exec(compact);
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(compact);
   // `C:\...` or `C:/...` is a Windows drive, not a `c:` scheme.
   if (scheme && !WIN_DRIVE.test(compact)) {
     let url: URL;

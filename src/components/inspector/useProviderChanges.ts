@@ -23,9 +23,10 @@ export function useProviderChanges(
 
   useEffect(() => {
     active.current = true;
+    const queue = queuedWrites.current;
     return () => {
       active.current = false;
-      queuedWrites.current.length = 0;
+      queue.length = 0;
     };
   }, []);
 

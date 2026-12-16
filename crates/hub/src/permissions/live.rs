@@ -2,7 +2,7 @@ use super::grants::always_rules;
 use super::policy::{
     WritePolicy, edit_path, in_strix_dir, is_edit_tool, member_folder, rel_to_folder,
 };
-use super::prompt_waits::Expiry;
+use super::prompt_waits::{Expiry, PromptReceiver};
 use super::requests::add_requests_in;
 use super::rules::{claude_edit_summary, command_of, is_dangerous, rule_covered, suggest_rules};
 use super::{
@@ -11,7 +11,7 @@ use super::{
 };
 use super::{DenialSource, denial::expire_requests, log_denial};
 use crate::agents::Provider;
-use crate::hub::{Hub, insert_event, member_by_id, next_id};
+use crate::hub::{Hub, Member, insert_event, member_by_id, next_id};
 use anyhow::{Result, bail};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -240,100 +240,19 @@ impl Hub {
             bail!("Only Claude Code agents launched by Strix can use hub_permission");
         }
         let tool = tool.trim();
-        let blocked = |source| self.log_claude_block(source, tool, m.id, m.room_id);
         if tool.is_empty() {
             bail!("Missing tool_name");
         }
-        // Not allowed to edit the project file: agents are only edited in `.strix/`, Hub decides.
-        if is_edit_tool(tool) {
-            let conn = self.conn();
-            match self.write_policy(&conn, m.room_id, m.id)? {
-                WritePolicy::StrixOnly { reason } => {
-                    let folder = member_folder(&conn, m.id)?;
-                    return Ok(if in_strix_dir(folder.as_deref(), edit_path(input)) {
-                        PromptOutcome::Allow
-                    } else {
-                        if matches!(
-                            mode,
-                            Some(RoomPermissionMode::Manual | RoomPermissionMode::Auto)
-                        ) {
-                            self.record_claude_denial(m.id);
-                        }
-                        blocked(DenialSource::WritePolicy);
-                        PromptOutcome::Deny(reason)
-                    });
-                }
-                WritePolicy::Full => {
-                    // Just selected as a writer (or code label) when the turn is running
-                    // (open while not authorized should be asked to edit every time): edit
-                    // in the project directory is always given, as `acceptEdits` in the next turn.
-                    if mode.is_none() && self.is_review_writer(&conn, m.room_id, m.id)? {
-                        let folder = member_folder(&conn, m.id)?;
-                        if rel_to_folder(folder.as_deref(), edit_path(input)).is_some() {
-                            return Ok(PromptOutcome::Allow);
-                        }
-                    }
-                }
-            }
-        }
-        if mode == Some(RoomPermissionMode::Auto)
-            && !is_edit_tool(tool)
-            && let WritePolicy::StrixOnly { reason } =
-                self.write_policy(&self.conn(), m.room_id, m.id)?
-        {
-            blocked(DenialSource::WritePolicy);
-            return Ok(PromptOutcome::Deny(reason));
+        if let Some(outcome) = self.check_in_turn_write_policy(&m, mode, tool, input)? {
+            return Ok(outcome);
         }
         if mode == Some(RoomPermissionMode::Auto)
             || (mode == Some(RoomPermissionMode::Manual) && is_edit_tool(tool))
         {
-            let summary = if is_edit_tool(tool) {
-                claude_edit_summary(tool, input)
-            } else if let Some(command) = input["command"].as_str() {
-                Ok(command.to_owned())
-            } else {
-                Ok(input.to_string())
-            };
-            let (mut outcome, request) = match summary {
-                Ok(summary) => {
-                    let reason = input
-                        .get("reason")
-                        .or_else(|| input.get("description"))
-                        .and_then(Value::as_str);
-                    self.ask_live_approval(m.id, tool, &summary, reason, wait)
-                        .await?
-                }
-                Err(error) => {
-                    blocked(DenialSource::Error);
-                    (PromptOutcome::Deny(error.to_string()), None)
-                }
-            };
-            if outcome == PromptOutcome::Allow
-                && let WritePolicy::StrixOnly { reason } =
-                    self.write_policy(&self.conn(), m.room_id, m.id)?
-            {
-                log_denial(
-                    DenialSource::WritePolicy,
-                    tool,
-                    Some(m.id),
-                    Some(m.room_id),
-                    self.exec_task(m.id),
-                    request,
-                );
-                outcome = PromptOutcome::Deny(reason);
-            }
-            if matches!(outcome, PromptOutcome::Deny(_)) {
-                self.record_claude_denial(m.id);
-            }
-            return Ok(outcome);
+            return self.ask_live_in_turn(&m, tool, input, wait).await;
         }
-        let command = command_of(tool, input);
-        if !is_dangerous(tool, &command) {
-            let allowed = always_rules(&self.conn(), m.room_id, Provider::Claude.app(), m.role_id)?;
-            let rules = suggest_rules(tool, input);
-            if !rules.is_empty() && rules.iter().all(|r| rule_covered(&allowed, r)) {
-                return Ok(PromptOutcome::Allow);
-            }
+        if self.is_covered_by_always_rule(&m, tool, input)? {
+            return Ok(PromptOutcome::Allow);
         }
         let denial = Denial {
             tool_name: tool.to_string(),
@@ -358,31 +277,165 @@ impl Hub {
         if let Ok(Ok(Some(v))) = got {
             return Ok(v);
         }
-        let fallback = |conn: &rusqlite::Connection| {
-            // A stale-card sweep or a concurrent decision may already own
-            // this outcome. Log only a timeout that leaves the card pending.
-            if let Ok(task) = conn.query_row(
-                "SELECT task_id FROM permission_requests WHERE id=?1 AND status='pending'",
-                [id],
-                |row| row.get(0),
-            ) {
-                log_denial(
-                    DenialSource::Expired,
-                    tool,
-                    Some(m.id),
-                    Some(m.room_id),
-                    task,
-                    Some(id),
-                );
+        self.resolve_prompt_timeout(&m, id, tool, wait, got.is_ok(), rx)
+            .await
+    }
+
+    fn check_in_turn_write_policy(
+        &self,
+        m: &Member,
+        mode: Option<RoomPermissionMode>,
+        tool: &str,
+        input: &Value,
+    ) -> Result<Option<PromptOutcome>> {
+        // Not allowed to edit the project file: agents are only edited in `.strix/`, Hub decides.
+        if is_edit_tool(tool) {
+            let conn = self.conn();
+            match self.write_policy(&conn, m.room_id, m.id)? {
+                WritePolicy::StrixOnly { reason } => {
+                    let folder = member_folder(&conn, m.id)?;
+                    return Ok(Some(if in_strix_dir(folder.as_deref(), edit_path(input)) {
+                        PromptOutcome::Allow
+                    } else {
+                        if matches!(
+                            mode,
+                            Some(RoomPermissionMode::Manual | RoomPermissionMode::Auto)
+                        ) {
+                            self.record_claude_denial(m.id);
+                        }
+                        self.log_claude_block(DenialSource::WritePolicy, tool, m.id, m.room_id);
+                        PromptOutcome::Deny(reason)
+                    }));
+                }
+                WritePolicy::Full => {
+                    // Just selected as a writer (or code label) when the turn is running
+                    // (open while not authorized should be asked to edit every time): edit
+                    // in the project directory is always given, as `acceptEdits` in the next turn.
+                    if mode.is_none() && self.is_review_writer(&conn, m.room_id, m.id)? {
+                        let folder = member_folder(&conn, m.id)?;
+                        if rel_to_folder(folder.as_deref(), edit_path(input)).is_some() {
+                            return Ok(Some(PromptOutcome::Allow));
+                        }
+                    }
+                }
             }
-            PromptOutcome::Deny(format!(
-                "The user has not approved permission request #{id} within {} minutes. The request is still open. Call hub_status(done) and end this turn before retrying. Strix will wake you if approved.",
-                wait.as_secs().div_ceil(60)
-            ))
+        }
+        if mode == Some(RoomPermissionMode::Auto)
+            && !is_edit_tool(tool)
+            && let WritePolicy::StrixOnly { reason } =
+                self.write_policy(&self.conn(), m.room_id, m.id)?
+        {
+            self.log_claude_block(DenialSource::WritePolicy, tool, m.id, m.room_id);
+            return Ok(Some(PromptOutcome::Deny(reason)));
+        }
+        Ok(None)
+    }
+
+    async fn ask_live_in_turn(
+        &self,
+        m: &Member,
+        tool: &str,
+        input: &Value,
+        wait: std::time::Duration,
+    ) -> Result<PromptOutcome> {
+        let summary = if is_edit_tool(tool) {
+            claude_edit_summary(tool, input)
+        } else if let Some(command) = input["command"].as_str() {
+            Ok(command.to_owned())
+        } else {
+            Ok(input.to_string())
         };
-        if got.is_ok() {
+        let (mut outcome, request) = match summary {
+            Ok(summary) => {
+                let reason = input
+                    .get("reason")
+                    .or_else(|| input.get("description"))
+                    .and_then(Value::as_str);
+                self.ask_live_approval(m.id, tool, &summary, reason, wait)
+                    .await?
+            }
+            Err(error) => {
+                self.log_claude_block(DenialSource::Error, tool, m.id, m.room_id);
+                (PromptOutcome::Deny(error.to_string()), None)
+            }
+        };
+        if outcome == PromptOutcome::Allow
+            && let WritePolicy::StrixOnly { reason } =
+                self.write_policy(&self.conn(), m.room_id, m.id)?
+        {
+            log_denial(
+                DenialSource::WritePolicy,
+                tool,
+                Some(m.id),
+                Some(m.room_id),
+                self.exec_task(m.id),
+                request,
+            );
+            outcome = PromptOutcome::Deny(reason);
+        }
+        if matches!(outcome, PromptOutcome::Deny(_)) {
+            self.record_claude_denial(m.id);
+        }
+        Ok(outcome)
+    }
+
+    fn is_covered_by_always_rule(&self, m: &Member, tool: &str, input: &Value) -> Result<bool> {
+        let command = command_of(tool, input);
+        if is_dangerous(tool, &command) {
+            return Ok(false);
+        }
+        let allowed = always_rules(&self.conn(), m.room_id, Provider::Claude.app(), m.role_id)?;
+        let rules = suggest_rules(tool, input);
+        Ok(!rules.is_empty() && rules.iter().all(|r| rule_covered(&allowed, r)))
+    }
+
+    fn pending_timeout_fallback(
+        conn: &rusqlite::Connection,
+        m: &Member,
+        id: i64,
+        tool: &str,
+        wait: std::time::Duration,
+    ) -> PromptOutcome {
+        // A stale-card sweep or a concurrent decision may already own
+        // this outcome. Log only a timeout that leaves the card pending.
+        if let Ok(task) = conn.query_row(
+            "SELECT task_id FROM permission_requests WHERE id=?1 AND status='pending'",
+            [id],
+            |row| row.get(0),
+        ) {
+            log_denial(
+                DenialSource::Expired,
+                tool,
+                Some(m.id),
+                Some(m.room_id),
+                task,
+                Some(id),
+            );
+        }
+        PromptOutcome::Deny(format!(
+            "The user has not approved permission request #{id} within {} minutes. The request is still open. Call hub_status(done) and end this turn before retrying. Strix will wake you if approved.",
+            wait.as_secs().div_ceil(60)
+        ))
+    }
+
+    async fn resolve_prompt_timeout(
+        &self,
+        m: &Member,
+        id: i64,
+        tool: &str,
+        wait: std::time::Duration,
+        waiter_closed: bool,
+        rx: PromptReceiver,
+    ) -> Result<PromptOutcome> {
+        if waiter_closed {
             // The decision received this pending but not sent (write error): treated as overdue.
-            return Ok(fallback(&self.conn()));
+            return Ok(Self::pending_timeout_fallback(
+                &self.conn(),
+                m,
+                id,
+                tool,
+                wait,
+            ));
         }
         // It's too late to register this wait. The decision has been made where to
         // wait, it's coming: wait for the knot. And the other wait with the card,
@@ -395,7 +448,15 @@ impl Hub {
                     return Ok(decision);
                 }
             }
-            Expiry::Others => return Ok(fallback(&self.conn())),
+            Expiry::Others => {
+                return Ok(Self::pending_timeout_fallback(
+                    &self.conn(),
+                    m,
+                    id,
+                    tool,
+                    wait,
+                ));
+            }
             Expiry::Last => {}
         }
         // The rule-free card is only approved while the user is waiting: close the card and tell the agent
@@ -405,7 +466,7 @@ impl Hub {
             // The next time you ask about this card is after the unlocking above
             // (connection is required so we're waiting to release): the card is waiting, unlocked.
             if self.prompt_waits.has_live_waiter(id) {
-                return Ok(fallback(&conn));
+                return Ok(Self::pending_timeout_fallback(&conn, m, id, tool, wait));
             }
             let n = expire_requests(
                 &conn,
@@ -430,6 +491,12 @@ impl Hub {
                 wait.as_secs().div_ceil(60)
             )));
         }
-        Ok(fallback(&self.conn()))
+        Ok(Self::pending_timeout_fallback(
+            &self.conn(),
+            m,
+            id,
+            tool,
+            wait,
+        ))
     }
 }

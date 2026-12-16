@@ -490,17 +490,11 @@ fn lint_changed_artboards(folder: &Path, changed: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Check a room: git of the project directory and of each agent, PR if it's deadline, canvas.
-pub async fn check_room(
-    hub: &Hub,
-    tools: &Tools,
-    room: &ActiveRoom,
-    force_prs: bool,
-) -> Result<bool> {
-    let folder = room.folder.clone();
+/// Update the canvas version and report design kit problems in changed artboards.
+async fn check_canvas(hub: &Hub, room: &ActiveRoom) -> Result<()> {
     let scan = CANVAS_SCAN.fetch_add(1, Ordering::Relaxed);
     let (fp, files) = tokio::task::spawn_blocking({
-        let f = folder.clone();
+        let f = room.folder.clone();
         move || canvas_state(&f)
     })
     .await?;
@@ -509,7 +503,7 @@ pub async fn check_room(
     if !changed.is_empty() {
         // The kit lint is advisory: a failure must not skip the git and PR checks below.
         let reports = tokio::task::spawn_blocking({
-            let f = folder.clone();
+            let f = room.folder.clone();
             move || lint_changed_artboards(&f, &changed)
         })
         .await
@@ -523,20 +517,32 @@ pub async fn check_room(
             }
         }
     }
+    Ok(())
+}
+
+/// Check a room: git of the project directory and of each agent, PR if it's deadline, canvas.
+pub async fn check_room(
+    hub: &Hub,
+    tools: &Tools,
+    room: &ActiveRoom,
+    force_prs: bool,
+) -> Result<bool> {
+    let folder = &room.folder;
+    check_canvas(hub, room).await?;
 
     let Some(gitp) = &tools.git else {
         return Ok(false);
     };
-    let Some(status) = git::status(gitp, &folder).await else {
+    let Some(status) = git::status(gitp, folder).await else {
         return Ok(false);
     };
     let (known_repo, _) = hub.room_repo(room.id)?;
     let repo = match known_repo {
         Some(r) => Some(r),
-        None => git::github_repo(gitp, &folder).await,
+        None => git::github_repo(gitp, folder).await,
     };
     let moved = hub.save_git(room.id, &status, repo.as_deref())?;
-    for (member, dir) in hub.member_folders(room.id, &folder)? {
+    for (member, dir) in hub.member_folders(room.id, folder)? {
         let b = git::status(gitp, &dir).await.and_then(|s| s.branch);
         hub.set_member_branch(member, b.as_deref())?;
     }
@@ -547,11 +553,23 @@ pub async fn check_room(
     if !(force_prs || moved) {
         return Ok(false);
     }
+    check_prs(hub, gh, room, &repo, status.branch.as_deref()).await?;
+    Ok(true)
+}
+
+/// Link the pull requests of the current branch, then refresh the other linked ones.
+async fn check_prs(
+    hub: &Hub,
+    gh: &Path,
+    room: &ActiveRoom,
+    repo: &str,
+    branch: Option<&str>,
+) -> Result<()> {
     let mut seen: Vec<i64> = vec![];
-    if let Some(branch) = &status.branch {
-        for p in git::prs_for_branch(gh, &folder, &repo, branch).await? {
+    if let Some(branch) = branch {
+        for p in git::prs_for_branch(gh, &room.folder, repo, branch).await? {
             seen.push(p.number);
-            hub.save_pr(room.id, &repo, &p, "branch")?;
+            hub.save_pr(room.id, repo, &p, "branch")?;
         }
     }
     for v in hub.room_prs(room.id)? {
@@ -561,14 +579,14 @@ pub async fn check_room(
         {
             continue;
         }
-        match git::pr(gh, &folder, &v.repo, v.number).await {
+        match git::pr(gh, &room.folder, &v.repo, v.number).await {
             Ok(p) => {
                 hub.save_pr(room.id, &v.repo, &p, &v.linked_by)?;
             }
             Err(e) => tracing::debug!("Could not read PR {}#{}: {e}", v.repo, v.number),
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Just get a room. `strix env --refresh`The button is refreshed.
@@ -590,16 +608,16 @@ pub(crate) async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result
         .map(|e| e.to_string()))
 }
 
-/// The tracking loop runs in the background until `ct` is destroyed.
-pub(crate) async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
-    if tools.git.is_none() {
-        tracing::warn!("Git was not found. Skipping branch and PR tracking");
-    } else if tools.gh.is_none() {
-        tracing::info!("The GitHub CLI was not found. Skipping PR status");
-    }
-    let mut last_pr: HashMap<i64, Instant> = HashMap::new();
-    let mut warned: HashMap<i64, String> = HashMap::new();
-    loop {
+/// What the loop remembers about each room between rounds.
+#[derive(Default)]
+struct WatchState {
+    last_pr: HashMap<i64, Instant>,
+    /// The last logged error, so a failure that repeats in the next round is not logged again.
+    warned: HashMap<i64, String>,
+}
+
+impl WatchState {
+    async fn check_active_rooms(&mut self, hub: &Hub, tools: &Tools) {
         let rooms = match hub.active_rooms() {
             Ok(r) => r,
             Err(e) => {
@@ -611,27 +629,45 @@ pub(crate) async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToke
             .drain()
             .collect();
         for room in &rooms {
-            let due = last_pr
-                .get(&room.id)
-                .is_none_or(|t| t.elapsed() >= PR_EVERY);
-            let force = due || kicked.contains(&room.id);
-            match check_room(&hub, &tools, room, force).await {
-                Ok(checked) => {
-                    if checked {
-                        last_pr.insert(room.id, Instant::now());
-                    }
-                    warned.remove(&room.id);
+            self.check(hub, tools, room, kicked.contains(&room.id))
+                .await;
+        }
+    }
+
+    async fn check(&mut self, hub: &Hub, tools: &Tools, room: &ActiveRoom, kicked: bool) {
+        let due = self
+            .last_pr
+            .get(&room.id)
+            .is_none_or(|t| t.elapsed() >= PR_EVERY);
+        match check_room(hub, tools, room, due || kicked).await {
+            Ok(checked) => {
+                if checked {
+                    self.last_pr.insert(room.id, Instant::now());
                 }
-                Err(e) => {
-                    let msg = e.to_string();
-                    if warned.get(&room.id) != Some(&msg) {
-                        tracing::warn!("Could not watch room {}: {msg}", room.id);
-                        warned.insert(room.id, msg);
-                    }
-                    last_pr.insert(room.id, Instant::now());
+                self.warned.remove(&room.id);
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if self.warned.get(&room.id) != Some(&msg) {
+                    tracing::warn!("Could not watch room {}: {msg}", room.id);
+                    self.warned.insert(room.id, msg);
                 }
+                self.last_pr.insert(room.id, Instant::now());
             }
         }
+    }
+}
+
+/// The tracking loop runs in the background until `ct` is destroyed.
+pub(crate) async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
+    if tools.git.is_none() {
+        tracing::warn!("Git was not found. Skipping branch and PR tracking");
+    } else if tools.gh.is_none() {
+        tracing::info!("The GitHub CLI was not found. Skipping PR status");
+    }
+    let mut state = WatchState::default();
+    loop {
+        state.check_active_rooms(&hub, &tools).await;
         tokio::select! {
             _ = ct.cancelled() => break,
             _ = tokio::time::sleep(TICK) => {}
@@ -734,6 +770,99 @@ mod tests {
         assert_eq!(scan().0, ["home/Late.html"]);
         assert!(hub.note_canvas_files(7, older, stale).is_empty());
         assert_eq!(scan(), (vec![], vec![]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watch_loop_checks_prs_when_due_or_kicked_and_skips_repeated_warnings() {
+        use std::os::unix::fs::PermissionsExt;
+        use tracing::instrument::WithSubscriber;
+
+        crate::keep_debug_callsites_enabled();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        // Git reports a branch. The GitHub CLI logs each call, then fails.
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let calls = dir.path().join("calls");
+        let git = script(
+            "git",
+            "case \"$*\" in *status*) printf '# branch.oid abc\\n# branch.head main\\n' ;; *) exit 1 ;; esac",
+        );
+        let gh = script(
+            "gh",
+            &format!(
+                "echo call >> '{}'; echo offline >&2; exit 1",
+                calls.display()
+            ),
+        );
+        let count = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let room = hub
+            .create_room("", "Watch", Some(project.to_str().unwrap()), "review")
+            .unwrap();
+        hub.save_git(
+            room.id,
+            &GitStatus {
+                branch: Some("main".into()),
+                ..Default::default()
+            },
+            Some("owner/repo"),
+        )
+        .unwrap();
+
+        let capture = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(capture.reopen().unwrap())
+            .finish();
+        let cancel = CancellationToken::new();
+        let tools = Tools {
+            git: Some(git),
+            gh: Some(gh),
+        };
+        let looped = watch_loop(hub.clone(), tools, cancel.clone()).with_subscriber(subscriber);
+        let wait_for = |calls: usize| async move {
+            while count() < calls {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(looped, async {
+                wait_for(1).await;
+                // A second failure in a row is not logged again.
+                hub.kick_git(room.id);
+                wait_for(2).await;
+                // A wake without a kicked room skips the PR check. That round succeeds, so the
+                // next failure is logged again.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                hub.git_kick.notify_one();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert_eq!(count(), 2);
+                hub.kick_git(room.id);
+                wait_for(3).await;
+                cancel.cancel();
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(count(), 3);
+        assert!(hub.git_kicked.lock().unwrap().is_empty());
+        let log = std::fs::read_to_string(capture.path()).unwrap();
+        assert_eq!(log.matches("Could not watch room").count(), 2, "{log}");
     }
 
     #[test]

@@ -1,0 +1,33 @@
+import { useMemo, useState, type ReactNode } from "react";
+import type { FileRef } from "../../lib/reply";
+import { blocks, OpenFileContext, RawToggle } from "./MessageMarkdown";
+import { hasTable, messageTokens } from "./messageView";
+
+export default function UserMessage({ body, timestamp, onOpenFile, children }: {
+  body: string;
+  timestamp: string;
+  onOpenFile: (file: FileRef) => void;
+  children: ReactNode;
+}) {
+  const { tokens, wide } = useMemo(() => {
+    const tokens = messageTokens(body);
+    return { tokens, wide: hasTable(tokens) };
+  }, [body]);
+  const [raw, setRaw] = useState(false);
+  return (
+    <div className={wide ? "me with-table" : "me"}>
+      <div className="bubble">
+        {wide ? (
+          <OpenFileContext.Provider value={onOpenFile}>
+            {raw ? <pre className="mono reply-raw">{body}</pre> : <div className="md-reply">{blocks(tokens)}</div>}
+          </OpenFileContext.Provider>
+        ) : body.trim() && <div className="msg-body">{body}</div>}
+        {children}
+      </div>
+      <div className="meta">
+        {wide && <RawToggle raw={raw} onToggle={() => setRaw((value) => !value)} />}
+        {timestamp}
+      </div>
+    </div>
+  );
+}

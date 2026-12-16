@@ -45,6 +45,7 @@ export default function EnvPopover(props: {
       setMsg(String(e));
     }
   }, [projectId]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- loads Hub rules; only the no-project reset is synchronous.
   useEffect(() => { void loadRules(); }, [loadRules]);
 
   async function revoke(id: number) {

@@ -1,0 +1,833 @@
+<!doctype html>
+<html lang="vi" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x960">
+<title>Strix — Room · Flat Provider Chat</title>
+</head>
+<body class="room-preview compact-room flat-chat">
+<!-- strix-sidebar {"active":"Refactor UI","groups":{"Pinned":["Refactor UI","Fix webhook retry"],"strix":["Chat layout redesign","Update Connections"],"shop-api":["Add Apple Pay"]},"pending":{"Fix webhook retry":1}} -->
+<header class="app-header" data-tauri-drag-region=""><button class="btn icon-btn-sm nav-toggle" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><rect x="2" y="3.5" width="20" height="17" rx="3"></rect><path d="M7 9v6"></path></svg></button><div class="header-content" data-tauri-drag-region=""></div><div class="window-controls"><button class="win-btn" aria-label="Minimize" title="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"></path></svg></button><button class="win-btn" aria-label="Maximize" title="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z" data-restore="M3 3V1h8v8H9 M1 3h8v8H1Z"></path></svg></button><button class="win-btn is-close" aria-label="Close" title="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"></path></svg></button></div></header><nav class="nav chat-sidebar" aria-label="Rooms">
+<div class="nav-actions"><button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
+<div class="nav-groups">
+<div class="nav-group"><button class="nav-project" aria-expanded="true">Pinned<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Refactor UI" aria-label="Refactor UI" aria-current="page"><span class="nav-title"><span>Refactor UI</span></span></button><button class="nav-pin" aria-label="Unpin Refactor UI" title="Unpin Refactor UI" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Fix webhook retry" aria-label="Fix webhook retry, 1 waiting for permission"><span class="nav-title"><span>Fix webhook retry</span><span class="badge">1</span></span></button><button class="nav-pin" aria-label="Unpin Fix webhook retry" title="Unpin Fix webhook retry" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">strix<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Chat layout redesign" aria-label="Chat layout redesign"><span class="nav-title"><span>Chat layout redesign</span></span></button><button class="nav-pin" aria-label="Pin Chat layout redesign" title="Pin Chat layout redesign" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Update Connections" aria-label="Update Connections"><span class="nav-title"><span>Update Connections</span></span></button><button class="nav-pin" aria-label="Pin Update Connections" title="Pin Update Connections" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">shop-api<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Add Apple Pay" aria-label="Add Apple Pay"><span class="nav-title"><span>Add Apple Pay</span></span></button><button class="nav-pin" aria-label="Pin Add Apple Pay" title="Pin Add Apple Pay" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
+<div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
+<!-- /strix-sidebar -->
+<main>
+<header class="room-head">
+  <div class="room-crumb">
+    <span class="crumb-folder" title="strix">strix</span>
+    <span class="crumb-sep" aria-hidden="true">/</span>
+    <h1 class="crumb-title" title="Refactor UI">Refactor UI</h1>
+  </div>
+  <div class="header-add"></div>
+  <div class="header-providers" role="group" aria-label="Providers in this room">
+    <button type="button" class="compact-pill" aria-expanded="false" title="Antigravity ★ · Claude · Codex">
+      Providers <span class="provider-count">3</span>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+    </button>
+  </div>
+  <div class="head-actions">
+    <button type="button" class="btn icon-btn-sm" aria-label="Environment and changes: main" title="main">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 5-6 4-12 8"></path></svg>
+      <span class="dot-sm"></span>
+    </button>
+    <button type="button" id="canvas-toggle" class="btn icon-btn-sm" aria-pressed="false" aria-label="Open canvas" title="Open canvas">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M14 4v16"></path><path d="M17 8h1M17 11h1"></path></svg>
+    </button>
+  </div>
+</header>
+
+<section aria-label="Room" class="room">
+  <div class="chat-shell">
+    <div class="scroll" id="chat-scroll">
+      <div class="timeline" id="chat-timeline">
+
+        <div class="me">
+          <div class="bubble"><div class="msg-body">Tiến hành implement 3 issue này luôn đi, kèm bảng đối chiếu chi tiết và sơ đồ luồng xử lý.</div></div>
+          <div class="meta">10:00 AM</div>
+        </div>
+
+        <article class="them" data-msg="m1">
+          <div class="msg-head">
+            <span class="prov-badge c-claude" title="Claude">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg>
+            </span>
+            <b class="c-claude">Claude</b>
+          </div>
+          <div class="act-trace">
+            <button type="button" class="act-trace-btn" data-toggle-trace="t1" aria-expanded="false">
+              <span>Ran 2 commands, ran a subagent, loaded tools</span>
+              <span class="act-trace-chev" aria-hidden="true">›</span>
+            </button>
+            <ul class="act-trace-list" id="t1" hidden>
+              <li><b>read_file</b><span>docs/playbooks/code/typescript-clean-code.md</span></li>
+              <li><b>run_command</b><span>git status &amp;&amp; npm test</span></li>
+              <li><b>subagent</b><span>makeshop-planner — lập kế hoạch 3 issue</span></li>
+            </ul>
+          </div>
+          <div class="msg-content" data-body-wrap="m1">
+            <div class="md-reply" data-formatted="m1">
+              <p>Tôi đã đọc xong các rule của workspace (Phase B, domain kiến trúc, contract GraphQL, codegen) và tổng hợp bảng đối chiếu toàn bộ các hạng mục bên dưới. Bảng rộng và dài hơn khung chat có thể cuộn ngang/dọc ngay tại chỗ (header giữ cố định) hoặc bấm <strong>Expand</strong> để mở popup rộng hơn.</p>
+
+              <div class="md-frame" data-expand-source="table-matrix" data-expand-kind="table" data-expand-provider="claude" data-expand-title="Table · 8 columns × 9 rows — Issue Implementation Matrix">
+                <div class="md-frame-head">
+                  <span class="md-frame-title">Table · 8 columns × 9 rows</span>
+                  <span>Scroll or expand</span>
+                  <span class="md-frame-actions">
+                    <button type="button" class="mini-act" data-copy-text="| Issue | Wave | Area | Target Files | Contract | Migration | Risk | Verification |" title="Copy table">
+                      <svg aria-hidden="true" fill="none" height="13" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="13"><rect height="12" rx="2" width="12" x="8" y="8"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg>
+                      <span>Copy</span>
+                    </button>
+                    <button type="button" class="mini-act" data-open-expand="table-matrix" title="Open table in wide popup">
+                      <svg aria-hidden="true" fill="none" height="13" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="13"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"></path></svg>
+                      <span>Expand</span>
+                    </button>
+                  </span>
+                </div>
+                <div class="md-table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Issue</th>
+                        <th>Wave</th>
+                        <th>Module / Domain</th>
+                        <th>Target Files</th>
+                        <th>API / Schema Contract</th>
+                        <th>Migration / Compatibility</th>
+                        <th>Risk Level</th>
+                        <th>Verification &amp; Owner</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td><code class="inline-code">#4079</code></td>
+                        <td>Wave 1</td>
+                        <td>Product Write Path</td>
+                        <td><code class="inline-code">src/resolvers/productMutation.ts</code></td>
+                        <td>Map <code class="inline-code">temperatureIds</code> on create &amp; update</td>
+                        <td>Optional array, preserves legacy single-zone payloads</td>
+                        <td>Medium</td>
+                        <td>Unit + GraphQL snapshot (Claude)</td>
+                      </tr>
+                      <tr>
+                        <td><code class="inline-code">#4080</code></td>
+                        <td>Wave 2</td>
+                        <td>Product Search Query</td>
+                        <td><code class="inline-code">src/queries/searchProduct.ts</code></td>
+                        <td>Return zone names with <code class="inline-code">EXISTS</code> / <code class="inline-code">NOT EXISTS</code></td>
+                        <td>Depends on <code class="inline-code">#4079</code> index &amp; join table</td>
+                        <td>High</td>
+                        <td>SQL explain + integration suite (Codex)</td>
+                      </tr>
+                      <tr>
+                        <td><code class="inline-code">#4081</code></td>
+                        <td>Parallel</td>
+                        <td>Codegen &amp; Type Safety</td>
+                        <td><code class="inline-code">src/generated/graphql.ts</code></td>
+                        <td>Strict non-null union guards across all mutations</td>
+                        <td>Zero runtime impact; CI build gate</td>
+                        <td>Low</td>
+                        <td><code class="inline-code">npm run codegen &amp;&amp; npm test</code> (Antigravity)</td>
+                      </tr>
+                      <tr>
+                        <td><code class="inline-code">#219</code></td>
+                        <td>Wave 1</td>
+                        <td>Frontend CI &amp; Error Capture</td>
+                        <td><code class="inline-code">.github/workflows/ci.yml</code></td>
+                        <td>Forward unhandled UI errors to Hub log endpoint</td>
+                        <td>Additive route; safe for older desktop builds</td>
+                        <td>Low</td>
+                        <td>CI matrix + Vitest/Node test (Claude)</td>
+                      </tr>
+                      <tr>
+                        <td><code class="inline-code">#220</code></td>
+                        <td>Wave 2</td>
+                        <td>ESLint &amp; API Split</td>
+                        <td><code class="inline-code">src/lib/api/*.ts</code></td>
+                        <td>Split 511-line adapter by resource with barrel re-export</td>
+                        <td>Pure <code class="inline-code">Move:</code> commit first, no payload change</td>
+                        <td>Low</td>
+                        <td><code class="inline-code">eslint</code> + <code class="inline-code">npm run build</code> (Codex)</td>
+                      </tr>
+                      <tr>
+                        <td><code class="inline-code">#224</code></td>
+                        <td>Wave 1</td>
+                        <td>Flat Provider Chat Layout</td>
+                        <td><code class="inline-code">src/styles/chat.css</code>, <code class="inline-code">AgentMessage.tsx</code></td>
+                        <td>Keep user bubble; unbox provider replies to full column</td>
+                        <td>CSS &amp; markup only; no Hub schema changes</td>
+                        <td>Low</td>
+                        <td>Desktop smoke check (Morning/Night/Split)</td>
+                      </tr>
+                      <tr>
+                        <td><code class="inline-code">#225</code></td>
+                        <td>Wave 1</td>
+                        <td>Overflow Table &amp; Graph Viewer</td>
+                        <td><code class="inline-code">src/components/workspace/chat/ExpandModal.tsx</code></td>
+                        <td>Sticky scroll wrapper + wide modal with zoom controls</td>
+                        <td>Keyboard <code class="inline-code">Esc</code>, focus return, no external deps</td>
+                        <td>Medium</td>
+                        <td>Narrow 320px + Split 420px + Full width</td>
+                      </tr>
+                      <tr>
+                        <td><code class="inline-code">#226</code></td>
+                        <td>Wave 1</td>
+                        <td>Provider Identity Badges</td>
+                        <td><code class="inline-code">src/lib/icons.tsx</code>, <code class="inline-code">TimelineItem.tsx</code></td>
+                        <td>Inline SVG brand marks inheriting <code class="inline-code">.c-claude/.c-agy/.c-codex</code></td>
+                        <td>Fallback badge for custom/unknown providers</td>
+                        <td>Low</td>
+                        <td>Contrast audit in Night Mist &amp; Morning Mist</td>
+                      </tr>
+                      <tr>
+                        <td><code class="inline-code">#227</code></td>
+                        <td>Wave 2</td>
+                        <td>Jump-to-Bottom &amp; Activity Trace</td>
+                        <td><code class="inline-code">src/components/workspace/chat/Timeline.tsx</code></td>
+                        <td>Collapsible tool summary + scroll-away floating button</td>
+                        <td>Preserves existing <code class="inline-code">stick.current</code> auto-scroll</td>
+                        <td>Low</td>
+                        <td><code class="inline-code">ChatStates.test.mjs</code> regression cases</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <p>Khi bạn duyệt xong plan và giao diện bảng cuộn/popup này, tôi sẽ giao tiếp phần implement theo từng wave trong worktree riêng.</p>
+            </div>
+            <pre class="mono small" data-raw="m1" hidden>| Issue | Wave | Module | Target Files |
+| --- | --- | --- | --- |
+| #4079 | Wave 1 | Product Write Path | src/resolvers/productMutation.ts |
+| #4080 | Wave 2 | Product Search Query | src/queries/searchProduct.ts |
+| #4081 | Parallel | Codegen &amp; Type Safety | src/generated/graphql.ts |</pre>
+          </div>
+          <div class="msg-foot">
+            <button type="button" class="mini-act" data-copy="m1" title="Copy to clipboard">
+              <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="14"><rect height="12" rx="2" width="12" x="8" y="8"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg>
+              <span>Copy</span>
+            </button>
+            <button type="button" class="mini-act" data-raw-toggle="m1" aria-pressed="false" title="Show raw text">Raw</button>
+            <span class="msg-foot-time">10:01 AM</span>
+          </div>
+        </article>
+
+        <article class="them" data-msg="m2">
+          <div class="msg-head">
+            <span class="prov-badge c-agy" title="Antigravity">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19L12 5l7 14"/><path d="M8.5 14.5c2.2-1.4 4.8-1.4 7 0"/><circle cx="12" cy="4" r="1.2" fill="currentColor" stroke="none"/></svg>
+            </span>
+            <b class="c-agy">Antigravity</b>
+            <span class="muted">Master</span>
+          </div>
+          <div class="act-trace">
+            <button type="button" class="act-trace-btn" data-toggle-trace="t2" aria-expanded="false">
+              <span>Report from subagent · Plan 4温度帯 &amp; Room Flow Graph</span>
+              <span class="act-trace-chev" aria-hidden="true">›</span>
+            </button>
+            <ul class="act-trace-list" id="t2" hidden>
+              <li><b>graph</b><span>Rendered 6-stage architecture diagram (1120 × 390)</span></li>
+              <li><b>popup</b><span>Attached zoom controls (− / 100% / + / Fit) &amp; Esc close</span></li>
+            </ul>
+          </div>
+          <div class="msg-content" data-body-wrap="m2">
+            <div class="status-row">
+              <span class="badge-status st-done">Done</span>
+              <div class="lead">Với graph hoặc sơ đồ rộng/cao, khung hiển thị giữ nguyên tỉ lệ chữ dễ đọc, cho cuộn ngang/dọc ngay trong chat và có nút <strong>Expand</strong> bật popup phóng to kèm zoom.</div>
+            </div>
+            <div class="md-reply" data-formatted="m2">
+
+              <div class="md-frame" data-expand-source="graph-flow" data-expand-kind="graph" data-expand-provider="agy" data-expand-title="Flowchart · Multi-Provider Turn, Permission &amp; UI Render Pipeline">
+                <div class="md-frame-head">
+                  <span class="md-frame-title">Flowchart · 6 stages (1120 × 390)</span>
+                  <span>Scroll or expand to zoom</span>
+                  <span class="md-frame-actions">
+                    <button type="button" class="mini-act" data-open-expand="graph-flow" title="Open graph in wide popup with zoom">
+                      <svg aria-hidden="true" fill="none" height="13" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="13"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"></path></svg>
+                      <span>Expand</span>
+                    </button>
+                  </span>
+                </div>
+                <div class="md-graph-scroll">
+                  <svg class="md-graph-svg" width="1120" height="390" viewBox="0 0 1120 390" role="img" aria-label="Multi-provider turn and rendering pipeline diagram">
+                    <defs>
+                      <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--muted)"></path>
+                      </marker>
+                      <marker id="arr-acc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                        <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--accent)"></path>
+                      </marker>
+                    </defs>
+
+                    <rect x="8" y="8" width="1104" height="374" rx="12" fill="var(--ground)" stroke="var(--line)"></rect>
+                    <text x="24" y="34" font-size="12" font-weight="600" fill="var(--muted)">STRIX ROOM PIPELINE · USER INPUT → HUB ROUTING → MULTI-PROVIDER EXECUTION → FLAT TIMELINE UI</text>
+
+                    <!-- Stage 1: User -->
+                    <rect x="24" y="138" width="144" height="84" rx="10" fill="var(--accent-soft)" stroke="var(--accent)"></rect>
+                    <text x="96" y="172" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ink)">User Prompt</text>
+                    <text x="96" y="192" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">Composer + @mention</text>
+                    <text x="96" y="208" text-anchor="middle" font-size="11" fill="var(--muted)">Right chat bubble</text>
+
+                    <line x1="168" y1="180" x2="210" y2="180" stroke="var(--accent)" stroke-width="1.75" marker-end="url(#arr-acc)"></line>
+
+                    <!-- Stage 2: Hub Router -->
+                    <rect x="212" y="122" width="166" height="116" rx="10" fill="var(--surface)" stroke="var(--line)"></rect>
+                    <text x="295" y="152" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ink)">Hub Dispatcher</text>
+                    <text x="295" y="172" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">SQLite commit</text>
+                    <text x="295" y="190" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">Task state machine</text>
+                    <text x="295" y="210" text-anchor="middle" font-size="11" fill="var(--muted)">Wake target provider(s)</text>
+
+                    <!-- Branch lines to 3 providers -->
+                    <path d="M 378 155 C 408 155, 408 92, 438 92" fill="none" stroke="var(--claude)" stroke-width="1.75" marker-end="url(#arr)"></path>
+                    <line x1="378" y1="180" x2="438" y2="180" stroke="var(--agy)" stroke-width="1.75" marker-end="url(#arr)"></line>
+                    <path d="M 378 205 C 408 205, 408 268, 438 268" fill="none" stroke="var(--codex)" stroke-width="1.75" marker-end="url(#arr)"></path>
+
+                    <!-- Stage 3: Providers -->
+                    <rect x="440" y="58" width="174" height="68" rx="10" fill="var(--surface)" stroke="var(--claude)"></rect>
+                    <circle cx="460" cy="84" r="5" fill="var(--claude)"></circle>
+                    <text x="472" y="88" font-size="13" font-weight="600" fill="var(--claude)">Claude</text>
+                    <text x="454" y="108" font-size="11.5" fill="var(--ink-2)">Planning · Code review</text>
+
+                    <rect x="440" y="146" width="174" height="68" rx="10" fill="var(--surface)" stroke="var(--agy)"></rect>
+                    <circle cx="460" cy="172" r="5" fill="var(--agy)"></circle>
+                    <text x="472" y="176" font-size="13" font-weight="600" fill="var(--agy)">Antigravity ★</text>
+                    <text x="454" y="196" font-size="11.5" fill="var(--ink-2)">Master · Design · Code</text>
+
+                    <rect x="440" y="234" width="174" height="68" rx="10" fill="var(--surface)" stroke="var(--codex)"></rect>
+                    <circle cx="460" cy="260" r="5" fill="var(--codex)"></circle>
+                    <text x="472" y="264" font-size="13" font-weight="600" fill="var(--codex)">Codex</text>
+                    <text x="454" y="284" font-size="11.5" fill="var(--ink-2)">Code · Testing</text>
+
+                    <!-- Stage 4: Permission / Activity Gate -->
+                    <path d="M 614 92 C 644 92, 644 155, 674 155" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)"></path>
+                    <line x1="614" y1="180" x2="674" y2="180" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)"></line>
+                    <path d="M 614 268 C 644 268, 644 205, 674 205" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)"></path>
+
+                    <rect x="676" y="114" width="176" height="132" rx="10" fill="var(--warn-bg)" stroke="var(--warn)"></rect>
+                    <text x="764" y="142" text-anchor="middle" font-size="13" font-weight="600" fill="var(--warn)">Permission &amp; Trace</text>
+                    <text x="764" y="164" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">Auto / Full access check</text>
+                    <text x="764" y="184" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">Collapsible tool trace</text>
+                    <text x="764" y="204" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">Denial log + audit fields</text>
+                    <text x="764" y="228" text-anchor="middle" font-size="11" fill="var(--muted)">Single writer per turn</text>
+
+                    <line x1="852" y1="180" x2="896" y2="180" stroke="var(--accent)" stroke-width="1.75" marker-end="url(#arr-acc)"></line>
+
+                    <!-- Stage 5: Flat Chat Renderer -->
+                    <rect x="898" y="68" width="194" height="224" rx="10" fill="var(--surface)" stroke="var(--accent)"></rect>
+                    <text x="995" y="96" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ink)">Flat Timeline UI</text>
+                    <rect x="914" y="110" width="162" height="36" rx="7" fill="var(--sunk)" stroke="var(--line)"></rect>
+                    <text x="995" y="132" text-anchor="middle" font-size="11.5" fill="var(--ink)">Provider Logo + Prose</text>
+                    <rect x="914" y="156" width="162" height="44" rx="7" fill="var(--sunk)" stroke="var(--line)"></rect>
+                    <text x="995" y="175" text-anchor="middle" font-size="11.5" fill="var(--ink)">Wide Table / Graph</text>
+                    <text x="995" y="191" text-anchor="middle" font-size="11" fill="var(--accent)">Scroll + Expand Popup</text>
+                    <rect x="914" y="210" width="162" height="36" rx="7" fill="var(--sunk)" stroke="var(--line)"></rect>
+                    <text x="995" y="232" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">Footer: Copy · Raw · Time</text>
+                    <text x="995" y="272" text-anchor="middle" font-size="11" fill="var(--muted)">100% column width</text>
+
+                    <!-- Feedback arrow back to user -->
+                    <path d="M 995 292 L 995 344 L 96 344 L 96 226" fill="none" stroke="var(--muted)" stroke-dasharray="5 4" stroke-width="1.5" marker-end="url(#arr)"></path>
+                    <text x="545" y="335" text-anchor="middle" font-size="11.5" fill="var(--muted)">Expand popup modal for dense tables &amp; diagrams · Jump-to-bottom button when scrolled up</text>
+                  </svg>
+                </div>
+              </div>
+
+              <div class="msg-attachments">
+                <button class="card-file" type="button">
+                  <span class="soft"><svg aria-hidden="true" fill="none" height="18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="18"><path d="M6 3h9l4 4v14H6z"></path><path d="M14 3v5h5"></path><path d="M9 13h6M9 17h6"></path></svg></span>
+                  <span class="grow"><span style="display: block; font-weight: 500;">chat-layout-spec.md</span><span class="small muted">4.1 KB · docs/design/chat-layout-spec.md</span></span>
+                </button>
+              </div>
+            </div>
+            <pre class="mono small" data-raw="m2" hidden>DONE — Với graph hoặc sơ đồ rộng/cao, khung hiển thị giữ nguyên tỉ lệ chữ dễ đọc, cho cuộn ngang/dọc ngay trong chat và có nút Expand bật popup phóng to kèm zoom.</pre>
+          </div>
+          <div class="msg-foot">
+            <button type="button" class="mini-act" data-copy="m2" title="Copy to clipboard">
+              <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="14"><rect height="12" rx="2" width="12" x="8" y="8"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg>
+              <span>Copy</span>
+            </button>
+            <button type="button" class="mini-act" data-raw-toggle="m2" aria-pressed="false" title="Show raw text">Raw</button>
+            <span class="msg-foot-time">10:04 AM</span>
+          </div>
+        </article>
+
+        <div class="me" data-msg="u2">
+          <div class="bubble">
+            <div class="md-reply" data-formatted="u2">
+              <p>Cập nhật thêm yêu cầu mapping 4 vùng nhiệt độ này giúp tôi nhé (hiển thị luôn bảng ngay trong tin tôi gửi để tôi tự check lại):</p>
+
+              <div class="md-frame" data-expand-source="user-table" data-expand-kind="table" data-expand-provider="user" data-expand-title="You · Table · 5 columns × 4 rows — Temperature Zone Rules">
+                <div class="md-frame-head">
+                  <span class="md-frame-title">Table · 5 columns × 4 rows</span>
+                  <span>Scroll or expand</span>
+                  <span class="md-frame-actions">
+                    <button type="button" class="mini-act" data-copy-text="| Zone | Code | Default | Search Filter | Notes |" title="Copy table">
+                      <svg aria-hidden="true" fill="none" height="13" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="13"><rect height="12" rx="2" width="12" x="8" y="8"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg>
+                      <span>Copy</span>
+                    </button>
+                    <button type="button" class="mini-act" data-open-expand="user-table" title="Open your table in wide popup">
+                      <svg aria-hidden="true" fill="none" height="13" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="13"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"></path></svg>
+                      <span>Expand</span>
+                    </button>
+                  </span>
+                </div>
+                <div class="md-table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Zone</th>
+                        <th>Code</th>
+                        <th>Default</th>
+                        <th>Search Filter</th>
+                        <th>Validation Note</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>Room Temp</td>
+                        <td><code class="inline-code">AMBIENT</code></td>
+                        <td>Yes</td>
+                        <td><code class="inline-code">EXISTS</code></td>
+                        <td>Fallback when <code class="inline-code">temperatureIds</code> is omitted</td>
+                      </tr>
+                      <tr>
+                        <td>Chilled</td>
+                        <td><code class="inline-code">CHILLED</code></td>
+                        <td>No</td>
+                        <td><code class="inline-code">EXISTS</code></td>
+                        <td>Requires refrigerated carrier flag</td>
+                      </tr>
+                      <tr>
+                        <td>Frozen</td>
+                        <td><code class="inline-code">FROZEN</code></td>
+                        <td>No</td>
+                        <td><code class="inline-code">EXISTS</code></td>
+                        <td>Cannot mix with <code class="inline-code">AMBIENT</code> in same cart</td>
+                      </tr>
+                      <tr>
+                        <td>Unassigned</td>
+                        <td><code class="inline-code">NONE</code></td>
+                        <td>No</td>
+                        <td><code class="inline-code">NOT EXISTS</code></td>
+                        <td>Legacy products created before migration</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+            </div>
+            <pre class="mono small" data-raw="u2" hidden>Cập nhật thêm yêu cầu mapping 4 vùng nhiệt độ này giúp tôi nhé:
+
+| Zone | Code | Default | Search Filter | Validation Note |
+| --- | --- | --- | --- | --- |
+| Room Temp | AMBIENT | Yes | EXISTS | Fallback when temperatureIds is omitted |
+| Chilled | CHILLED | No | EXISTS | Requires refrigerated carrier flag |
+| Frozen | FROZEN | No | EXISTS | Cannot mix with AMBIENT in same cart |
+| Unassigned | NONE | No | NOT EXISTS | Legacy products created before migration |
+</pre>
+          </div>
+          <div class="msg-foot">
+            <button type="button" class="mini-act" data-raw-toggle="u2" aria-pressed="false" title="Show raw text">Raw</button>
+            <button type="button" class="mini-act" data-copy="u2" title="Copy to clipboard">
+              <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="14"><rect height="12" rx="2" width="12" x="8" y="8"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg>
+              <span>Copy</span>
+            </button>
+            <span class="msg-foot-time">10:06 AM</span>
+          </div>
+        </div>
+
+        <article class="them" data-msg="m3">
+          <div class="msg-head">
+            <span class="prov-badge c-codex" title="Codex">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/><path d="M12 3v6.4M19.5 7.3L14.2 10.7M19.5 16.7l-5.3-3.4M12 21v-6.4M4.5 16.7l5.3-3.4M4.5 7.3l5.3 3.4"/></svg>
+            </span>
+            <b class="c-codex">Codex</b>
+          </div>
+          <div class="msg-content" data-body-wrap="m3">
+            <div class="status-row">
+              <span class="badge-status st-ask">Ask</span>
+              <div class="lead">Logo nhận diện từng provider đã gắn ở đầu mỗi phản hồi, bảng và graph rộng đều cuộn mượt ngay trong chat hoặc phóng to thành popup.</div>
+            </div>
+            <div class="md-reply" data-formatted="m3">
+              <p>Bạn nhấn <strong>Expand</strong> trên bảng hoặc sơ đồ ở trên (hoặc dùng nút <strong>Popup: Table / Graph</strong> ở thanh Preview phía dưới) để xem thử cửa sổ phóng to, kể cả khi đang bật <strong>Split Canvas</strong>.</p>
+            </div>
+            <pre class="mono small" data-raw="m3" hidden>ASK — Logo nhận diện từng provider đã gắn ở đầu mỗi phản hồi, bảng và graph rộng đều cuộn mượt ngay trong chat hoặc phóng to thành popup.</pre>
+          </div>
+          <div class="msg-foot">
+            <button type="button" class="mini-act" data-copy="m3" title="Copy to clipboard">
+              <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="14"><rect height="12" rx="2" width="12" x="8" y="8"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg>
+              <span>Copy</span>
+            </button>
+            <button type="button" class="mini-act" data-raw-toggle="m3" aria-pressed="false" title="Show raw text">Raw</button>
+            <span class="msg-foot-time">10:07 AM</span>
+          </div>
+        </article>
+
+      </div>
+    </div>
+
+    <button type="button" class="jump-bottom" id="jump-bottom" aria-label="Scroll to latest message" title="Scroll to latest message">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+    </button>
+
+    <div class="composer">
+      <div aria-label="Mention a provider" class="suggest-bar" hidden>
+        <button class="sug-chip" type="button"><span class="pdot c-agy"></span>@Antigravity</button>
+        <button class="sug-chip" type="button"><span class="pdot c-claude"></span>@Claude</button>
+        <button class="sug-chip" type="button"><span class="pdot c-codex"></span>@Codex</button>
+      </div>
+      <form>
+        <input class="sr" multiple tabindex="-1" type="file">
+        <button aria-label="Attach files" class="btn icon-btn" title="Attach files (or paste/drop)" type="button">
+          <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="18"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
+        </button>
+        <label class="sr" for="msg">Message</label>
+        <textarea class="field" id="msg" placeholder="Message Antigravity (Master), or @Claude / @Codex" rows="1"></textarea>
+        <div class="permission-mode">
+          <button aria-expanded="false" aria-haspopup="menu" aria-label="Permission mode: Auto" class="btn small permission-mode-trigger" type="button">Auto<span aria-hidden="true">⌄</span></button>
+        </div>
+        <button aria-label="Send" class="pri icon-btn" disabled type="submit">
+          <svg aria-hidden="true" fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="20"><path d="M4 12l16-8-6 16-2-7z"></path></svg>
+        </button>
+      </form>
+      <div class="composer-hint">Without @, your message goes to Antigravity (Master).</div>
+    </div>
+  </div>
+  <div class="preview-bar" id="preview-bar"></div>
+</section>
+
+<div aria-label="Resize chat" aria-orientation="vertical" aria-valuemax="794" aria-valuemin="320" aria-valuenow="420" class="splitter" role="separator" tabindex="0" title="Drag to resize, double-click to reset" hidden></div>
+
+<section aria-label="Canvas" class="canvas" hidden>
+  <div class="canvas-bar">
+    <button aria-expanded="false" aria-haspopup="menu" class="btn" style="font-weight: 500;">Room<svg aria-hidden="true" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="14"><path d="m6 9 6 6 6-6"></path></svg></button>
+    <div aria-label="View" class="seg" role="group"><button aria-pressed="true">All</button><button aria-pressed="false">One</button></div>
+    <span class="grow"></span>
+    <button aria-label="Close canvas" class="btn icon-btn" title="Close canvas"><svg aria-hidden="true" fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="20"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+  </div>
+  <div class="canvas-area">
+    <div class="boards">
+      <div class="board-group">
+        <div class="group-title">Room <span>1</span></div>
+        <div class="board-grid" style="grid-template-columns: repeat(1, max-content);">
+          <div class="board-item">
+            <div class="board-label" style="width: 360px; font-size: 16px;"><b>FlatProviderChat</b><span class="muted">1440×960</span><span class="grow"></span></div>
+            <div class="board-wrap">
+              <svg aria-label="Flat provider chat wireframe" class="checkout board" height="320" role="img" viewBox="0 0 360 320" width="360">
+                <rect fill="var(--surface)" height="320" width="360"></rect>
+                <rect fill="var(--accent-soft)" height="28" rx="var(--r-lg)" width="170" x="174" y="20"></rect>
+                <rect fill="var(--sunk)" height="12" rx="var(--r-sm)" width="140" x="16" y="64"></rect>
+                <rect fill="var(--ground)" height="74" rx="var(--r)" stroke="var(--line)" width="328" x="16" y="86"></rect>
+                <rect fill="var(--ground)" height="74" rx="var(--r)" stroke="var(--line)" width="328" x="16" y="172"></rect>
+                <rect fill="var(--accent-soft)" height="24" rx="var(--r-lg)" width="148" x="196" y="260"></rect>
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<div class="scrim" id="expand-scrim" hidden>
+  <div class="expand-dialog" role="dialog" aria-modal="true" aria-labelledby="expand-title">
+    <div class="expand-head">
+      <span id="expand-badge"></span>
+      <h2 class="cut" id="expand-title">Preview</h2>
+      <div class="seg-sm" id="expand-zoom-controls" hidden>
+        <button type="button" data-zoom="out" aria-label="Zoom out">−</button>
+        <button type="button" data-zoom="fit" id="expand-zoom-label" title="Reset zoom">100%</button>
+        <button type="button" data-zoom="in" aria-label="Zoom in">+</button>
+      </div>
+      <button type="button" class="mini-act" id="expand-copy-btn" hidden>Copy</button>
+      <button type="button" class="btn icon-btn-sm" id="expand-close" aria-label="Close popup" title="Close (Esc)">
+        <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="16"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+      </button>
+    </div>
+    <div class="expand-body" id="expand-body"></div>
+  </div>
+</div>
+
+<script>
+const STATE = {
+  theme: "night",
+  flat: true,
+  split: false,
+  expandId: null,
+  expandZoom: 1
+};
+
+const BADGES = {
+  user: '<span class="user-badge" title="You"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>',
+  claude: '<span class="prov-badge c-claude"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg></span>',
+  agy: '<span class="prov-badge c-agy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19L12 5l7 14"/><path d="M8.5 14.5c2.2-1.4 4.8-1.4 7 0"/><circle cx="12" cy="4" r="1.2" fill="currentColor" stroke="none"/></svg></span>',
+  codex: '<span class="prov-badge c-codex"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/><path d="M12 3v6.4M19.5 7.3L14.2 10.7M19.5 16.7l-5.3-3.4M12 21v-6.4M4.5 16.7l5.3-3.4M4.5 7.3l5.3 3.4"/></svg></span>'
+};
+
+const room = document.querySelector(".room");
+const canvas = document.querySelector(".canvas");
+const divider = document.querySelector(".splitter");
+const toggleBtn = document.getElementById("canvas-toggle");
+const scrollEl = document.getElementById("chat-scroll");
+const jumpBtn = document.getElementById("jump-bottom");
+const boards = document.querySelector(".boards");
+const expandScrim = document.getElementById("expand-scrim");
+const expandBadge = document.getElementById("expand-badge");
+const expandTitle = document.getElementById("expand-title");
+const expandBody = document.getElementById("expand-body");
+const expandZoomControls = document.getElementById("expand-zoom-controls");
+const expandZoomLabel = document.getElementById("expand-zoom-label");
+const expandCopyBtn = document.getElementById("expand-copy-btn");
+
+function fitBoards() {
+  const area = document.querySelector(".canvas-area");
+  if (!area || !area.clientWidth || !boards) return;
+  const scale = Math.min(area.clientWidth / boards.offsetWidth, (area.clientHeight - 64) / boards.offsetHeight, 1);
+  boards.style.transform = "translateX(" + Math.max(0, (area.clientWidth - boards.offsetWidth * scale) / 2) + "px) scale(" + scale + ")";
+}
+if (typeof ResizeObserver !== "undefined") new ResizeObserver(fitBoards).observe(document.querySelector(".canvas-area"));
+
+function syncJumpButton() {
+  const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+  jumpBtn.hidden = distance < 24;
+}
+
+function applyExpandZoom() {
+  const inner = expandBody.querySelector(".expand-stage-inner");
+  if (inner) inner.style.transform = "scale(" + STATE.expandZoom + ")";
+  expandZoomLabel.textContent = Math.round(STATE.expandZoom * 100) + "%";
+}
+
+function openExpand(id) {
+  const src = document.querySelector('[data-expand-source="' + id + '"]');
+  if (!src) return;
+  const kind = src.dataset.expandKind;
+  STATE.expandId = id;
+  STATE.expandZoom = 1;
+  expandBadge.innerHTML = BADGES[src.dataset.expandProvider] || "";
+  expandTitle.textContent = src.dataset.expandTitle || "Expanded view";
+  expandBody.innerHTML = "";
+
+  if (kind === "table") {
+    expandZoomControls.hidden = true;
+    expandCopyBtn.hidden = false;
+    const tableScroll = src.querySelector(".md-table-scroll");
+    if (tableScroll) expandBody.append(tableScroll.cloneNode(true));
+  } else {
+    expandZoomControls.hidden = false;
+    expandCopyBtn.hidden = true;
+    const svg = src.querySelector("svg.md-graph-svg");
+    const stage = document.createElement("div");
+    stage.className = "expand-stage";
+    const inner = document.createElement("div");
+    inner.className = "expand-stage-inner";
+    if (svg) inner.append(svg.cloneNode(true));
+    stage.append(inner);
+    expandBody.append(stage);
+    applyExpandZoom();
+  }
+
+  expandScrim.hidden = false;
+  applyState();
+}
+
+function closeExpand() {
+  STATE.expandId = null;
+  expandScrim.hidden = true;
+  applyState();
+}
+
+function applyState() {
+  if (STATE.theme === "night") document.documentElement.dataset.theme = "night";
+  else delete document.documentElement.dataset.theme;
+
+  document.body.classList.toggle("flat-chat", STATE.flat);
+  for (const wrap of document.querySelectorAll("[data-body-wrap]")) {
+    wrap.classList.toggle("msg-content", STATE.flat);
+    wrap.classList.toggle("bubble", !STATE.flat);
+    wrap.classList.toggle("reply-card", !STATE.flat);
+  }
+
+  canvas.hidden = !STATE.split;
+  divider.hidden = !STATE.split;
+  room.classList.toggle("split", STATE.split);
+  toggleBtn.setAttribute("aria-pressed", String(STATE.split));
+  toggleBtn.title = STATE.split ? "Close canvas" : "Open canvas";
+  document.querySelector(".suggest-bar").hidden = !STATE.split;
+  document.querySelector(".composer-hint").hidden = STATE.split;
+
+  document.getElementById("preview-bar").innerHTML =
+    '<span>Preview:</span>' +
+    '<div class="seg-sm"><button type="button" data-preview="flat" aria-pressed="' + STATE.flat + '">Flat provider (New)</button><button type="button" data-preview="bubble" aria-pressed="' + (!STATE.flat) + '">Bubble (Current)</button></div>' +
+    '<div class="seg-sm"><button type="button" data-preview="night" aria-pressed="' + (STATE.theme === "night") + '">Night Mist</button><button type="button" data-preview="mist" aria-pressed="' + (STATE.theme === "mist") + '">Morning Mist</button></div>' +
+    '<div class="seg-sm"><button type="button" data-preview="full" aria-pressed="' + (!STATE.split) + '">Full chat</button><button type="button" data-preview="split" aria-pressed="' + STATE.split + '">Split Canvas</button></div>' +
+    '<div class="seg-sm"><button type="button" data-open-expand="table-matrix" aria-pressed="' + (STATE.expandId === "table-matrix") + '">Popup: Table</button><button type="button" data-open-expand="graph-flow" aria-pressed="' + (STATE.expandId === "graph-flow") + '">Popup: Graph</button></div>';
+
+  fitBoards();
+  syncJumpButton();
+}
+
+document.addEventListener("click", (e) => {
+  const pb = e.target.closest("[data-preview]");
+  if (pb) {
+    const k = pb.dataset.preview;
+    if (k === "night" || k === "mist") STATE.theme = k;
+    if (k === "flat" || k === "bubble") STATE.flat = k === "flat";
+    if (k === "full" || k === "split") STATE.split = k === "split";
+    applyState();
+    return;
+  }
+
+  const expandBtn = e.target.closest("[data-open-expand]");
+  if (expandBtn) {
+    openExpand(expandBtn.dataset.openExpand);
+    return;
+  }
+
+  if (e.target === expandScrim || e.target.closest("#expand-close")) {
+    closeExpand();
+    return;
+  }
+
+  const zoomBtn = e.target.closest("[data-zoom]");
+  if (zoomBtn) {
+    const z = zoomBtn.dataset.zoom;
+    if (z === "in") STATE.expandZoom = Math.min(2, +(STATE.expandZoom + 0.15).toFixed(2));
+    else if (z === "out") STATE.expandZoom = Math.max(0.6, +(STATE.expandZoom - 0.15).toFixed(2));
+    else STATE.expandZoom = 1;
+    applyExpandZoom();
+    return;
+  }
+
+  if (e.target.closest("#expand-copy-btn")) {
+    const prev = expandCopyBtn.textContent;
+    expandCopyBtn.textContent = "Copied";
+    setTimeout(() => { expandCopyBtn.textContent = prev; }, 1200);
+    return;
+  }
+
+  const traceBtn = e.target.closest("[data-toggle-trace]");
+  if (traceBtn) {
+    const list = document.getElementById(traceBtn.dataset.toggleTrace);
+    const expanded = traceBtn.getAttribute("aria-expanded") === "true";
+    traceBtn.setAttribute("aria-expanded", String(!expanded));
+    if (list) list.hidden = expanded;
+    syncJumpButton();
+    return;
+  }
+
+  const rawBtn = e.target.closest("[data-raw-toggle]");
+  if (rawBtn) {
+    const id = rawBtn.dataset.rawToggle;
+    const next = rawBtn.getAttribute("aria-pressed") !== "true";
+    rawBtn.setAttribute("aria-pressed", String(next));
+    rawBtn.textContent = next ? "Formatted" : "Raw";
+    const fmt = document.querySelector('[data-formatted="' + id + '"]');
+    const raw = document.querySelector('[data-raw="' + id + '"]');
+    if (fmt) fmt.hidden = next;
+    if (raw) raw.hidden = !next;
+    return;
+  }
+
+  const copyBtn = e.target.closest("[data-copy], [data-copy-text]");
+  if (copyBtn) {
+    const label = copyBtn.querySelector("span") || copyBtn;
+    const prev = label.textContent;
+    label.textContent = "Copied";
+    setTimeout(() => { label.textContent = prev; }, 1200);
+    return;
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !expandScrim.hidden) closeExpand();
+});
+
+toggleBtn.onclick = () => { STATE.split = !STATE.split; applyState(); };
+document.querySelector('.canvas-bar [aria-label="Close canvas"]').onclick = () => { STATE.split = false; applyState(); };
+jumpBtn.onclick = () => { scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" }); };
+scrollEl.addEventListener("scroll", syncJumpButton);
+document.querySelector("form")?.addEventListener("submit", (e) => e.preventDefault());
+
+applyState();
+</script>
+<script data-strix-sidebar>
+document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
+  const divider = nav.nextElementSibling;
+  const header = nav.previousElementSibling;
+  const toggle = header.querySelector(".nav-toggle");
+  const shell = nav.parentElement;
+  const body = document.createElement("div");
+  body.className = "app-body";
+  shell.classList.add("app-shell");
+  while (header.nextElementSibling) body.append(header.nextElementSibling);
+  shell.append(body);
+  const roomHeader = divider.nextElementSibling?.querySelector(":scope > header:first-child");
+  if (roomHeader) header.querySelector(".header-content").append(roomHeader);
+  const projects = nav.querySelector(".nav-groups");
+  const groups = [...projects.children];
+  let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
+  if (!pinned) {
+    pinned = groups[0].cloneNode(false);
+    const title = groups[0].firstElementChild.cloneNode(true);
+    title.firstChild.textContent = "Pinned";
+    pinned.append(title);
+    projects.prepend(pinned);
+    groups.unshift(pinned);
+  }
+  const project = groups.find(group => group !== pinned);
+  for (const group of groups) {
+    const header = group.firstElementChild;
+    header.onclick = () => header.ariaExpanded = String(header.ariaExpanded !== "true");
+    for (const row of group.querySelectorAll(".nav-row")) {
+      const pin = row.querySelector(".nav-pin");
+      const name = row.querySelector(".nav-item").title;
+      const home = group === pinned ? project : group;
+      pin.onclick = () => {
+        const adding = pin.ariaPressed !== "true";
+        const target = adding ? pinned : home;
+        target.append(row);
+        target.firstElementChild.ariaExpanded = "true";
+        pin.ariaPressed = String(adding);
+        pin.title = (adding ? "Unpin " : "Pin ") + name;
+        pin.setAttribute("aria-label", pin.title);
+        pin.focus();
+      };
+    }
+  }
+  toggle.onclick = () => {
+    nav.inert = !nav.inert;
+    toggle.setAttribute("aria-expanded", String(!nav.inert));
+    toggle.title = nav.inert ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+  };
+  function resize(width) {
+    const max = Math.max(180, Math.min(420, nav.parentElement.clientWidth - (nav.closest("[data-sidebar-demo]") ? 7 : 327)));
+    const size = Math.round(Math.max(180, Math.min(max, width)));
+    nav.style.setProperty("--sidebar-width", size + "px");
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", size);
+  }
+  if (nav.offsetWidth) resize(272);
+  let start;
+  divider.onpointerdown = event => { start = event.clientX - nav.offsetWidth; divider.setPointerCapture(event.pointerId); };
+  divider.onpointermove = event => { if (divider.hasPointerCapture(event.pointerId)) resize(event.clientX - start); };
+  divider.ondblclick = () => resize(272);
+  divider.onkeydown = event => {
+    if (event.key === "ArrowLeft") resize(nav.offsetWidth - 16);
+    if (event.key === "ArrowRight") resize(nav.offsetWidth + 16);
+  };
+});
+</script>
+</body>
+</html>

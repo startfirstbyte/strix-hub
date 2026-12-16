@@ -1,6 +1,13 @@
 //! Attachments, canvas, git branches and PR: run with real git repo in the folder
 //! Temporary and a fake `gh` command.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "a test may panic, lock directly and run one long scenario"
+)]
 
 use std::sync::Arc;
 #[cfg(unix)]
@@ -281,8 +288,18 @@ async fn reads_git_branch_and_prs_with_gh() {
     let v0 = hub.canvas_version(room.id);
     std::fs::create_dir_all(p.join(".strix/canvas/checkout")).unwrap();
     std::fs::write(p.join(".strix/canvas/checkout/Main.html"), "<p>x</p>").unwrap();
-    watch::check_room(&hub, &tools, &active, false)
+    std::fs::write(&log, "").unwrap();
+    let checked = watch::check_room(&hub, &tools, &active, false)
         .await
         .unwrap();
     assert_eq!(hub.canvas_version(room.id), v0 + 1);
+    // The branch did not move, so an unforced round leaves PRs alone.
+    assert!(!checked);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+    // Without git only the canvas is checked.
+    assert!(
+        !watch::check_room(&hub, &Tools::default(), &active, true)
+            .await
+            .unwrap()
+    );
 }

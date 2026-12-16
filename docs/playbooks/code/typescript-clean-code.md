@@ -38,7 +38,7 @@ Each rule is a checklist line you can scan before coding and tick before opening
 - [ ] **1. Name things by their role.**
   - `PascalCase` for React components and types, `camelCase` for functions, variables and props, `UPPER_SNAKE_CASE` for module constants such as `INITIAL_LOGIN`.
   - Start custom hooks with `use`, callback props with `on`, and event handlers with an action name such as `submitCode`.
-  - Keep existing field names where they are part of a serialized contract. [Provider sign-in](../../../src/components/workspace/providerLogin.ts) · [Hub API](../../../src/lib/api.ts)
+  - Keep existing field names where they are part of a serialized contract. [Provider sign-in](../../../src/components/workspace/providerLogin.ts) · [Hub API modules](../../../src/lib/api/members.ts)
 - [ ] **2. Follow the file and import conventions.**
   - Use `.tsx` for files that contain JSX and `.ts` for the rest. Match the main component's name in its file name.
   - Use two spaces, double quotes for ordinary strings and semicolons in new code. Follow the surrounding layout and limit formatting edits to the change.
@@ -53,16 +53,16 @@ Each rule is a checklist line you can scan before coding and tick before opening
   - Let TypeScript infer simple local values. Type props, shared payloads and function boundaries where the annotation clarifies the contract, and reuse existing types such as `Provider` and `RoomInfo`.
   - Use a discriminated union for states that need different data, and handle every variant when branching on it.[^ts-narrowing] [Sign-in state](../../../src/components/workspace/providerLogin.ts)
 - [ ] **5. Mirror each closed set of the Hub once.**
-  - A union such as `RoomPermissionMode` or `PermissionDecision` mirrors the Rust enum behind it. Keep one definition in `src/lib/api.ts` and import it.
+  - A union such as `RoomPermissionMode` or `PermissionDecision` mirrors the Rust enum behind it. Keep one definition in the matching module under `src/lib/api/` and import it from `src/lib/api.ts`.
   - Branch on it with an exhaustive `switch` that ends in a `never` check, so a new Hub value fails the type check until every case is handled.
-  - Mark values the Hub still reads but no longer offers as legacy, and keep them out of new choices. `RoomPermissionMode` still lists `manual` and `accept_edits` for rooms created before the Auto and Full access modes. [Hub API](../../../src/lib/api.ts)
+  - Mark values the Hub still reads but no longer offers as legacy, and keep them out of new choices. `RoomPermissionMode` still lists `manual` and `accept_edits` for rooms created before the Auto and Full access modes. [Permission API](../../../src/lib/api/permissions.ts)
 - [ ] **6. Validate untrusted input at its boundary.**
   - Use `unknown` for untyped input and narrow it before use. Prefer explicit null checks to non-null assertions.
   - Keep type assertions narrow and explain the invariant they rely on. `invoke<T>` and annotations are compile-time contracts only.
 - [ ] **7. Call the Hub through the typed adapter.**
-  - Reuse the typed `hub` methods in `src/lib/api.ts`. Keep endpoint paths, argument serialization and identifier encoding in that adapter.
+  - Reuse the typed `hub` methods exported by `src/lib/api.ts`. Keep endpoint paths, argument serialization and identifier encoding in the resource modules of `src/lib/api/`.
   - Compare every changed payload with its Rust command or Hub route.
-  - Preserve the difference between an omitted field, an explicit `null`, and values such as `false`, `0` and `""`. For example, `updateMemberLabels` sends `null` when a caller clears a value and omits fields that are `undefined`. [Hub API](../../../src/lib/api.ts) · [Tauri bridge](../../../src-tauri/src/lib.rs)
+  - Preserve the difference between an omitted field, an explicit `null`, and values such as `false`, `0` and `""`. For example, `updateMemberLabels` sends `null` when a caller clears a value and omits fields that are `undefined`. [Member API](../../../src/lib/api/members.ts) · [Tauri bridge](../../../src-tauri/src/lib.rs)
 
 ### React components and state
 
@@ -110,9 +110,11 @@ Run these checks from the repository root when changing frontend code.
 ```sh
 npm run build
 npm test
+npm run lint
 ```
 
-- `npm run build` runs the TypeScript check and Vite production build. Keep the strict compiler options in [tsconfig.json](../../../tsconfig.json) in effect. `npm test` runs the existing Node tests in `src/**/*.test.mjs`. [Package scripts](../../../package.json).
+- `npm run build` runs the TypeScript check and Vite production build. To check types alone, use `npm run typecheck`, which runs TypeScript 7. A bare `npx tsc` runs the TypeScript 6 package that lint needs. Keep the strict compiler options in [tsconfig.json](../../../tsconfig.json) in effect. `npm test` runs the existing Node tests in `src/**/*.test.mjs`. [Package scripts](../../../package.json).
+- `npm run lint` runs ESLint with the TypeScript and `react-hooks` rules and fails on warnings. It checks correctness only, not formatting. Fix what it reports, or disable one line and give the reason after `--`. The `.mjs` tests are linted too. [ESLint configuration](../../../eslint.config.js).
 - Extend the nearest existing test when changing a reducer or pure helper. Assert a visible result or state transition and exercise a failure path when it has distinct behavior. For changes that rely on Tauri, supplement unit tests with an affected desktop scenario through the UI. Report which checks were run and their outcomes.
 
 ### Review Workflow
@@ -121,7 +123,7 @@ npm test
 2. Trace the data the component reads and the Hub call it makes. Check the loading, failure and empty states, and the paths where the call can fail or repeat.
 3. Walk the [implementation rules](#implementation-rules) checklist against the diff and cite the rule number, such as `rule 11`, in each finding. Report the rules you checked that found nothing.
 4. Check that new closed sets mirror their Hub enum once and that every branch on them is exhaustive.
-5. Run `npm run build` and `npm test`, review the diff and report the observed results.
+5. Run `npm run build`, `npm test` and `npm run lint`, review the diff and report the observed results.
 6. For a refactor, check that pure moves are in separate commits from logic changes and that the build and tests pass after every commit.
 
 ### Example for a Provider Sign-in Change
