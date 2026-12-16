@@ -283,8 +283,6 @@ body.resizing iframe { pointer-events: none !important; }
 .composer-attach:hover { background: var(--sunk); color: var(--ink); }
 .composer-send { background: var(--accent); color: var(--on-accent); }
 .composer-send:disabled { background: var(--sunk); color: var(--muted); cursor: default; }
-.composer-hint.composer-keys { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 12px; }
-.composer-keys kbd { font-family: "JetBrains Mono", ui-monospace, monospace; }
 .jump-bottom {
   /* Below the composer's layer, so the permission menu covers it. */
   position: absolute; left: 50%; bottom: var(--dock-height, 80px); transform: translateX(-50%); z-index: 4;
