@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { hub, type Attachment, type Handoff, type Member, type PermissionRequest } from "../../lib/api";
+import { hub, type Attachment, type Handoff, type Member, type PermissionRequest, type QueuedRequest } from "../../lib/api";
 import { useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
 import CanvasPanel from "./Canvas";
@@ -16,6 +16,7 @@ import { usePermissionMode } from "./room/usePermissionMode";
 
 const EMPTY_MEMBERS: Member[] = [];
 const EMPTY_HANDOFFS: Handoff[] = [];
+const EMPTY_QUEUED: QueuedRequest[] = [];
 const EMPTY_FILES: Attachment[] = [];
 const EMPTY_PERMISSIONS: PermissionRequest[] = [];
 
@@ -176,6 +177,7 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
           compact={canvasMounted} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
           permissionMode={permissionModeProps}
           loadErrors={chatLoadErrors}
+          queued={room.data?.queued ?? EMPTY_QUEUED}
           permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
           onChatEvent={handleChatEvent}
           onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={openCanvas} />

@@ -2527,3 +2527,41 @@ fn agy_turn_rules_child() {
         .count();
     assert_eq!(failures, 1);
 }
+
+#[test]
+fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    );
+    let room = hub
+        .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
+        .unwrap();
+    let id = hub
+        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .unwrap();
+    let key = hub.agent_job(id).unwrap().unwrap().key;
+    hub.post_user(&room.code, "status?\nsecond line").unwrap();
+    // Not waiting on anything yet: the scheduler is about to start it.
+    assert!(hub.queued_requests(&room.code).unwrap().is_empty());
+
+    hub.note_queued_turn(id, "Claude");
+    let queued = hub.queued_requests(&room.code).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(
+        (queued[0].reason, queued[0].preview.as_str()),
+        ("busy", "status?")
+    );
+
+    let later = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 60;
+    crate::lock_or_recover(&hub.retry_until, "retry_until").insert(id, later);
+    assert_eq!(hub.queued_requests(&room.code).unwrap()[0].reason, "retry");
+
+    hub.read(&key).unwrap();
+    assert!(hub.queued_requests(&room.code).unwrap().is_empty());
+}
