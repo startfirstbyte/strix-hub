@@ -608,16 +608,16 @@ pub(crate) async fn refresh_room(hub: &Hub, tools: &Tools, code: &str) -> Result
         .map(|e| e.to_string()))
 }
 
-/// The tracking loop runs in the background until `ct` is destroyed.
-pub(crate) async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
-    if tools.git.is_none() {
-        tracing::warn!("Git was not found. Skipping branch and PR tracking");
-    } else if tools.gh.is_none() {
-        tracing::info!("The GitHub CLI was not found. Skipping PR status");
-    }
-    let mut last_pr: HashMap<i64, Instant> = HashMap::new();
-    let mut warned: HashMap<i64, String> = HashMap::new();
-    loop {
+/// What the loop remembers about each room between rounds.
+#[derive(Default)]
+struct WatchState {
+    last_pr: HashMap<i64, Instant>,
+    /// The last logged error, so a failure that repeats in the next round is not logged again.
+    warned: HashMap<i64, String>,
+}
+
+impl WatchState {
+    async fn check_active_rooms(&mut self, hub: &Hub, tools: &Tools) {
         let rooms = match hub.active_rooms() {
             Ok(r) => r,
             Err(e) => {
@@ -629,27 +629,45 @@ pub(crate) async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToke
             .drain()
             .collect();
         for room in &rooms {
-            let due = last_pr
-                .get(&room.id)
-                .is_none_or(|t| t.elapsed() >= PR_EVERY);
-            let force = due || kicked.contains(&room.id);
-            match check_room(&hub, &tools, room, force).await {
-                Ok(checked) => {
-                    if checked {
-                        last_pr.insert(room.id, Instant::now());
-                    }
-                    warned.remove(&room.id);
+            self.check(hub, tools, room, kicked.contains(&room.id))
+                .await;
+        }
+    }
+
+    async fn check(&mut self, hub: &Hub, tools: &Tools, room: &ActiveRoom, kicked: bool) {
+        let due = self
+            .last_pr
+            .get(&room.id)
+            .is_none_or(|t| t.elapsed() >= PR_EVERY);
+        match check_room(hub, tools, room, due || kicked).await {
+            Ok(checked) => {
+                if checked {
+                    self.last_pr.insert(room.id, Instant::now());
                 }
-                Err(e) => {
-                    let msg = e.to_string();
-                    if warned.get(&room.id) != Some(&msg) {
-                        tracing::warn!("Could not watch room {}: {msg}", room.id);
-                        warned.insert(room.id, msg);
-                    }
-                    last_pr.insert(room.id, Instant::now());
+                self.warned.remove(&room.id);
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if self.warned.get(&room.id) != Some(&msg) {
+                    tracing::warn!("Could not watch room {}: {msg}", room.id);
+                    self.warned.insert(room.id, msg);
                 }
+                self.last_pr.insert(room.id, Instant::now());
             }
         }
+    }
+}
+
+/// The tracking loop runs in the background until `ct` is destroyed.
+pub(crate) async fn watch_loop(hub: Arc<Hub>, tools: Tools, ct: CancellationToken) {
+    if tools.git.is_none() {
+        tracing::warn!("Git was not found. Skipping branch and PR tracking");
+    } else if tools.gh.is_none() {
+        tracing::info!("The GitHub CLI was not found. Skipping PR status");
+    }
+    let mut state = WatchState::default();
+    loop {
+        state.check_active_rooms(&hub, &tools).await;
         tokio::select! {
             _ = ct.cancelled() => break,
             _ = tokio::time::sleep(TICK) => {}
