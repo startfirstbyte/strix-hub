@@ -451,7 +451,7 @@ pub(crate) fn mentioned(mentions: &[String], rm: &RoomMember) -> bool {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "one parameter per `messages` column"
+    reason = "the arguments are independent inputs for one `messages` row"
 )]
 pub(crate) fn insert_message(
     conn: &Connection,

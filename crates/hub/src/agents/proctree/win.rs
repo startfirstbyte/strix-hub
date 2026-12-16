@@ -375,8 +375,9 @@ pub(super) fn spawn(
     Ok((cmd.spawn()?, ProcessTree { job: None }))
 }
 
-/// Start the process suspended, put it in the job and resume it. `None` means it could not resume
-/// and was killed, so the caller may launch it again without a job.
+/// Start the process suspended, put it in the job and resume it. `None` means it could not resume.
+/// The suspended process is then asked to stop, which may fail with only a warning, and the caller
+/// may launch it again without a job.
 fn spawn_in_job(
     cmd: &mut Command,
     job: Job,
@@ -408,7 +409,8 @@ fn spawn_in_job(
     }
 }
 
-/// Return whether the process is in the job. If the job is required, a failure kills the process.
+/// Return whether the process is in the job. If the job is required, a failure asks the
+/// process to stop and returns the error.
 fn assign_or_kill(job: &Job, child: &mut Child, require_job: bool) -> io::Result<bool> {
     match job.assign(child) {
         Ok(()) => Ok(true),
