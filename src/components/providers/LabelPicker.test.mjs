@@ -48,7 +48,7 @@ test("opens with compact or wide classes, explains an empty list and resets when
   });
 
   try {
-    for (const [compact, closed, popover] of [[false, "lab add", /^label-pop/], [true, "lab-sm is-add", /^label-inline$/]]) {
+    for (const [compact, closed, popover] of [[false, "lab add", /^label-pop/], [true, "lab-sm is-add", /^lab-menu$/]]) {
       await render(compact);
       assert.equal(add().getAttribute("class"), closed);
       await click();
@@ -65,6 +65,23 @@ test("opens with compact or wide classes, explains an empty list and resets when
       assert.equal(empty(), "Type a name to create a new label.");
       await click();
     }
+
+    // A compact picker keeps the four default labels on the row and lists the rest, checked when chosen, in its menu.
+    const all = ["Planning", "Code", "Design", "Design review", "Code review", "Testing"].map((name, i) => ({
+      id: i + 1, name, builtin: true, writes_code: name === "Code", instructions: "",
+    }));
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(LabelPicker, {
+      key: "pinned", allLabels: all, selectedIds: [6], providerName: "Claude", compact: true,
+      onToggle() {}, onLabelCreated() {},
+    }))));
+    const chips = () => Array.from(document.querySelectorAll(".lab-sm[aria-pressed]"), (b) => b.textContent);
+    assert.deepEqual(chips(), ["Planning", "Code", "Design", "Code review", "Testing"]);
+    await click();
+    assert.deepEqual(
+      Array.from(document.querySelectorAll("[role='option']"), (o) => [o.textContent, o.getAttribute("aria-checked")]),
+      [["Design review", "false"], ["Testing", "true"]],
+    );
+    await click();
 
     // Arrow keys move through the saved labels, Enter chooses one and Escape closes the popover.
     const toggled = [];

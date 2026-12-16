@@ -72,11 +72,120 @@ export default function ModelEffortControls(props: {
   }
 
   const compact = Boolean(props.compact);
+  const levels = familyEfforts.length > 0
+    // Effort lies in the model name: each level is a real variation of this line.
+    ? familyEfforts.map((id) => ({ id, label: EFFORT_LABEL[id] ?? id }))
+    // Model not carrying level in name (including Default of agy): select separate effort, Hub transmitting `--effort`.
+    : [{ id: "", label: "Default" }, ...EFFORTS[props.provider]];
+  const activeLevel = familyEfforts.length > 0 ? (modelEffort ?? "") : (props.effort ?? "");
+
+  function pickEffort(next: string) {
+    if (familyEfforts.length > 0) props.onChange(`${family}-${next}`, null);
+    else props.onChange(props.model, next || null);
+  }
+
+  const modelControl = showInput ? (
+    <input
+      id={selectId}
+      className={compact ? "field field-sm grow" : "field grow"}
+      style={compact ? undefined : { padding: "6px 10px" }}
+      aria-label={compact ? "Model" : undefined}
+      placeholder="Default (Codex CLI)"
+      value={modelDraft ?? props.model ?? ""}
+      disabled={props.disabled}
+      onChange={(e) => {
+        const value = e.target.value;
+        if (props.commitModelOnBlur) {
+          setModelDraft(value);
+        } else {
+          props.onChange(value || null, props.effort);
+        }
+      }}
+      onBlur={() => {
+        if (modelDraft === null) return;
+        setModelDraft(null);
+        const model = modelDraft.trim() || null;
+        if (model !== props.model) props.onChange(model, props.effort);
+      }}
+      onKeyDown={(e) => {
+        if (props.commitModelOnBlur && e.key === "Enter" && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  ) : (
+    <select
+      id={selectId}
+      className={compact ? "field field-sm grow" : "field grow"}
+      style={compact ? undefined : { padding: "6px 10px" }}
+      aria-label={compact ? "Model" : undefined}
+      value={family}
+      disabled={props.disabled}
+      onChange={(e) => {
+        if (isCodex && e.target.selectedOptions[0].dataset.custom) {
+          setCustomCodex(true);
+          return;
+        }
+        pickFamily(e.target.value);
+      }}
+    >
+      <option value="">{compact ? "Default model" : isCodex ? "Default (Codex CLI)" : "Default"}</option>
+      {order.map((m) => (
+        <option key={m} value={m}>
+          {m}
+        </option>
+      ))}
+      {hasCustomModel && <option value={family}>{family}</option>}
+      {isCodex && <option data-custom="true">Custom…</option>}
+    </select>
+  );
+
+  const listButton = showInput && cliModels.length > 0 && (
+    <button type="button" className={compact ? "btn-sm" : "btn"} disabled={props.disabled} onClick={() => setCustomCodex(false)}>
+      List
+    </button>
+  );
+
+  const refreshButton = (
+    <button
+      type="button"
+      className={compact ? "btn icon-btn-sm" : "btn icon-btn"}
+      aria-label="Refresh models"
+      title={props.cli?.version ? `${props.cli.version}` : "Refresh models"}
+      disabled={props.refreshing || props.disabled}
+      onClick={props.onRefresh}
+    >
+      {Icon.refresh(compact ? 14 : 18)}
+    </button>
+  );
+
+  if (compact) {
+    return (
+      <div className="prov-selects">
+        {modelControl}
+        {listButton}
+        <select
+          className="field field-sm prov-effort"
+          aria-label="Effort"
+          value={activeLevel}
+          disabled={props.disabled}
+          onChange={(e) => pickEffort(e.target.value)}
+        >
+          {/* A family can be set without a level, which none of its options stands for. */}
+          {familyEfforts.length > 0 && !modelEffort && <option value="">Effort</option>}
+          {levels.map((level) => (
+            <option key={level.id} value={level.id}>Effort: {level.label}</option>
+          ))}
+        </select>
+        {refreshButton}
+      </div>
+    );
+  }
 
   return (
     <div
-      className={compact ? "prov-pop-grid" : undefined}
-      style={compact ? undefined : {
+      style={{
         display: "grid",
         gridTemplateColumns: `${props.labelWidth ?? 64}px minmax(0, 1fr)`,
         alignItems: "center",
@@ -84,119 +193,29 @@ export default function ModelEffortControls(props: {
         columnGap: 12,
       }}
     >
-      <label className={compact ? "muted" : "small muted"} htmlFor={selectId}>
+      <label className="small muted" htmlFor={selectId}>
         Model
       </label>
       <div className="row" style={{ gap: 6 }}>
-        {showInput ? (
-          <input
-            id={selectId}
-            className={compact ? "field field-sm grow" : "field grow"}
-            style={compact ? undefined : { padding: "6px 10px" }}
-            placeholder="Default (Codex CLI)"
-            value={modelDraft ?? props.model ?? ""}
-            disabled={props.disabled}
-            onChange={(e) => {
-              const value = e.target.value;
-              if (props.commitModelOnBlur) {
-                setModelDraft(value);
-              } else {
-                props.onChange(value || null, props.effort);
-              }
-            }}
-            onBlur={() => {
-              if (modelDraft === null) return;
-              setModelDraft(null);
-              const model = modelDraft.trim() || null;
-              if (model !== props.model) props.onChange(model, props.effort);
-            }}
-            onKeyDown={(e) => {
-              if (props.commitModelOnBlur && e.key === "Enter" && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                e.currentTarget.blur();
-              }
-            }}
-          />
-        ) : <select
-          id={selectId}
-          className={compact ? "field field-sm grow" : "field grow"}
-          style={compact ? undefined : { padding: "6px 10px" }}
-          value={family}
-          disabled={props.disabled}
-          onChange={(e) => {
-            if (isCodex && e.target.selectedOptions[0].dataset.custom) {
-              setCustomCodex(true);
-              return;
-            }
-            pickFamily(e.target.value);
-          }}
-        >
-          <option value="">{isCodex ? "Default (Codex CLI)" : "Default"}</option>
-          {order.map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-          {hasCustomModel && <option value={family}>{family}</option>}
-          {isCodex && <option data-custom="true">Custom…</option>}
-        </select>}
-        {showInput && cliModels.length > 0 && (
-          <button type="button" className={compact ? "btn-sm" : "btn"} disabled={props.disabled} onClick={() => setCustomCodex(false)}>
-            List
-          </button>
-        )}
-        <button
-          type="button"
-          className={compact ? "btn icon-btn-sm" : "btn icon-btn"}
-          aria-label="Refresh models"
-          title={props.cli?.version ? `${props.cli.version}` : "Refresh models"}
-          disabled={props.refreshing || props.disabled}
-          onClick={props.onRefresh}
-        >
-          {Icon.refresh(compact ? 14 : 18)}
-        </button>
+        {modelControl}
+        {listButton}
+        {refreshButton}
       </div>
 
-      <span className={compact ? "muted" : "small muted"}>Effort</span>
-      {familyEfforts.length > 0 ? (
-        // Effort lies in the model name: each knot is a real variation of this line.
-        <div className={compact ? "seg-sm" : "seg"} role="group" aria-label="Effort" style={compact ? undefined : { flexWrap: "wrap" }}>
-          {familyEfforts.map((e) => (
-            <button
-              key={e}
-              type="button"
-              aria-pressed={modelEffort === e}
-              disabled={props.disabled}
-              onClick={() => props.onChange(`${family}-${e}`, null)}
-            >
-              {EFFORT_LABEL[e] ?? e}
-            </button>
-          ))}
-        </div>
-      ) : (
-        // Model not carrying level in name (including Default of agy): select separate effort, Hub transmitting `--effort`.
-        <div className={compact ? "seg-sm" : "seg"} role="group" aria-label="Effort" style={compact ? undefined : { flexWrap: "wrap" }}>
+      <span className="small muted">Effort</span>
+      <div className="seg" role="group" aria-label="Effort" style={{ flexWrap: "wrap" }}>
+        {levels.map((level) => (
           <button
+            key={level.id}
             type="button"
-            aria-pressed={!props.effort}
+            aria-pressed={activeLevel === level.id}
             disabled={props.disabled}
-            onClick={() => props.onChange(props.model, null)}
+            onClick={() => pickEffort(level.id)}
           >
-            Default
+            {level.label}
           </button>
-          {EFFORTS[props.provider].map((e) => (
-            <button
-              key={e.id}
-              type="button"
-              aria-pressed={props.effort === e.id}
-              disabled={props.disabled}
-              onClick={() => props.onChange(props.model, e.id)}
-            >
-              {e.label}
-            </button>
-          ))}
-        </div>
-      )}
+        ))}
+      </div>
     </div>
   );
 }

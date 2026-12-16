@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { foldText, sameLabelName, type Label } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
@@ -40,20 +40,33 @@ function emptyListMessage(name: string): string {
 }
 
 function popoverClass(compact: boolean, alignLeft: boolean): string {
-  if (compact) return "label-inline";
+  if (compact) return "lab-menu";
   return alignLeft ? "label-pop align-left" : "label-pop";
+}
+
+const MENU_HEIGHT = 260;
+
+/** Fixed coordinates under the anchor, or above it near the window's end, so the scrolling menu around it never clips the list. */
+function menuPosition(anchor: DOMRect): CSSProperties {
+  const below = window.innerHeight - anchor.bottom;
+  const left = Math.max(8, Math.min(anchor.left, window.innerWidth - 216));
+  return below < MENU_HEIGHT && anchor.top > below
+    ? { left, bottom: window.innerHeight - anchor.top + 4 }
+    : { left, top: anchor.bottom + 4 };
 }
 
 /** Search, choose or create a label. Mounted only while open, so each opening starts with an empty search. */
 export default function LabelPopover({
-  allLabels, selectedSet, providerName, compact, alignLeft, creating, error, inputRef,
+  allLabels, candidates, selectedSet, providerName, compact, alignLeft, anchorRef, creating, error, inputRef,
   onClearError, onClose, onChoose, onCreate,
 }: {
   allLabels: Label[];
+  candidates: Label[];
   selectedSet: ReadonlySet<number>;
   providerName: string;
   compact: boolean;
   alignLeft: boolean;
+  anchorRef: RefObject<HTMLButtonElement | null>;
   creating: boolean;
   error: string | null;
   inputRef: RefObject<HTMLInputElement | null>;
@@ -72,12 +85,9 @@ export default function LabelPopover({
   const foldedQuery = foldText(trimmed);
 
   const suggestions = useMemo(() => {
-    const candidates = allLabels.filter((l) => !l.builtin && !selectedSet.has(l.id));
-    return foldedQuery
-      ? candidates.filter((l) => foldText(l.name).includes(foldedQuery))
-      : candidates;
+    return foldedQuery ? candidates.filter((l) => foldText(l.name).includes(foldedQuery)) : candidates;
   // eslint-disable-next-line react-hooks/preserve-manual-memoization -- React Compiler is not enabled, so the manual memo applies as written.
-  }, [allLabels, selectedSet, foldedQuery]);
+  }, [candidates, foldedQuery]);
 
   const canCreate =
     trimmed.length >= 1 &&
@@ -89,6 +99,11 @@ export default function LabelPopover({
   const optionCount = suggestions.length + (canCreate ? 1 : 0);
   const clampedIndex = optionCount === 0 ? -1 : Math.min(Math.max(activeIndex, 0), optionCount - 1);
   const activeOptId = clampedIndex >= 0 ? `${listboxId}-opt-${clampedIndex}` : undefined;
+
+  const [position, setPosition] = useState<CSSProperties>();
+  useLayoutEffect(() => {
+    if (compact && anchorRef.current) setPosition(menuPosition(anchorRef.current.getBoundingClientRect()));
+  }, [compact, anchorRef]);
 
   useEffect(() => {
     if (clampedIndex < 0) return;
@@ -123,6 +138,7 @@ export default function LabelPopover({
   return (
     <div
       className={className}
+      style={position}
       role="dialog"
       aria-label={`Add label to ${providerName}`}
       onKeyDown={(e) => {
@@ -141,7 +157,7 @@ export default function LabelPopover({
         aria-controls={listboxId}
         aria-activedescendant={activeOptId}
         aria-label="Label name"
-        placeholder="Search or create label…"
+        placeholder={compact ? "Find or create…" : "Search or create label…"}
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);
@@ -151,7 +167,7 @@ export default function LabelPopover({
         onKeyDown={handleInputKeyDown}
       />
       <div id={listboxId} role="listbox" aria-label="Labels">
-        {suggestions.length > 0 && <h2>Saved labels</h2>}
+        {!compact && suggestions.length > 0 && <h2>Saved labels</h2>}
         {suggestions.map((l, i) => (
           <button
             key={l.id}
@@ -163,13 +179,15 @@ export default function LabelPopover({
             className="label-opt"
             role="option"
             aria-selected={clampedIndex === i}
+            aria-checked={compact ? selectedSet.has(l.id) : undefined}
             onMouseEnter={() => setActiveIndex(i)}
             onClick={() => onChoose(l)}
           >
+            {compact && <span className="lab-check">{selectedSet.has(l.id) && Icon.check(12)}</span>}
             <span>{renderHighlighted(l.name, foldedQuery)}</span>
           </button>
         ))}
-        {suggestions.length > 0 && canCreate && <hr />}
+        {!compact && suggestions.length > 0 && canCreate && <hr />}
         {canCreate && (
           <button
             id={`${listboxId}-opt-${suggestions.length}`}
