@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { hub, type Message, type PermissionDecision, type PlanView, type Member } from "../../../lib/api";
+import { Icon } from "../../../lib/icons";
 import AgentActivity from "../AgentActivity";
 import TaskBlock from "../TaskBlock";
 import type { ChatProps } from "../Chat";
@@ -34,6 +35,7 @@ export default function Timeline(props: TimelineProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
+  const [away, setAway] = useState(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -65,7 +67,8 @@ export default function Timeline(props: TimelineProps) {
       const el = scroller.current;
       if (el && stickRef.current) el.scrollTop = el.scrollHeight;
     });
-    observer.observe(timeline.current);
+    // Border box: the bottom padding changes with the floating composer's height.
+    observer.observe(timeline.current, { box: "border-box" });
     return () => observer.disconnect();
   }, [stickRef]);
 
@@ -143,8 +146,13 @@ export default function Timeline(props: TimelineProps) {
     : items.length === 0;
 
   return (
+    <>
     <div className="scroll" ref={scroller}
-      onScroll={(e) => { const el = e.currentTarget; stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        setAway(!stickRef.current);
+      }}>
       <div className="timeline" ref={timeline}>
         <TimelineStatus loading={props.loading} failed={props.failed} empty={isEmpty}
           isLabels={props.isLabels} master={props.master} />
@@ -161,5 +169,12 @@ export default function Timeline(props: TimelineProps) {
         <div ref={bottom} />
       </div>
     </div>
+    {away && (
+      <button type="button" className="jump-bottom" aria-label="Jump to latest" title="Jump to latest"
+        onClick={() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }}>
+        {Icon.chevronDown(16)}
+      </button>
+    )}
+    </>
   );
 }
