@@ -27,6 +27,7 @@ test("opens with compact or wide classes, explains an empty list and resets when
   t.after(() => server.close());
   const { default: LabelPicker } = await server.ssrLoadModule("/src/components/providers/LabelPicker.tsx");
   const { createRoot } = await import("react-dom/client");
+  const { hub } = await server.ssrLoadModule("/src/lib/api.ts");
   const root = createRoot(document.getElementById("root"));
   const client = new QueryClient();
   const labels = [{ id: 1, name: "Code", builtin: true, writes_code: true, instructions: "" }];
@@ -89,6 +90,53 @@ test("opens with compact or wide classes, explains an empty list and resets when
     await click();
     await press("Escape");
     assert.equal(input(), null);
+
+    // Creating a label: one request at a time, errors stay in the popover, success selects and closes it.
+    const requests = [];
+    t.mock.method(hub, "createLabel", (name) => {
+      const request = Promise.withResolvers();
+      requests.push({ name, ...request });
+      return request.promise;
+    });
+    const created = [];
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(LabelPicker, {
+      key: "create", allLabels: labels, selectedIds: [], providerName: "Claude",
+      onToggle() {}, onLabelCreated: (label) => created.push(label.name),
+    }))));
+    const createButton = () => document.querySelector("[role='option']");
+    const label = (name) => ({ id: 10 + requests.length, name, builtin: false, writes_code: false, instructions: "" });
+    const alert = () => document.querySelector("[role='alert']")?.textContent;
+
+    await click();
+    await type("  Ops  ");
+    await act(async () => createButton().click());
+    await press("Enter");
+    assert.deepEqual(requests.map((r) => r.name), ["Ops"]);
+    assert.equal(createButton().textContent, 'Creating "Ops"…');
+    await act(async () => requests[0].reject(new Error("Hub is down")));
+    assert.equal(alert(), "Error: Hub is down");
+    await type("Ops!");
+    assert.equal(alert(), undefined);
+
+    await press("Enter");
+    await act(async () => requests[1].resolve(label("Ops!")));
+    assert.deepEqual(created, ["Ops!"]);
+    assert.equal(input(), null);
+
+    // A request from an earlier opening must not close or mark a popover opened since.
+    for (const settle of ["resolve", "reject"]) {
+      await click();
+      await type(`Slow ${settle}`);
+      await press("Enter");
+      await press("Escape");
+      await click();
+      await type("next");
+      await act(async () => requests.at(-1)[settle](settle === "resolve" ? label("Slow resolve") : new Error("late")));
+      assert.equal(input()?.value, "next", settle);
+      assert.equal(alert(), undefined, settle);
+      await press("Escape");
+    }
+    assert.deepEqual(created, ["Ops!", "Slow resolve"]);
   } finally {
     await act(async () => root.unmount());
     client.clear();

@@ -39,6 +39,8 @@ export default function LabelPicker({
   const wrapRef = useRef<HTMLDivElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Changes on each opening, so a late create result leaves a popover opened since then alone.
+  const openingRef = useRef(0);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const chips = useMemo(
@@ -80,6 +82,7 @@ export default function LabelPicker({
 
   function openPopover() {
     if (disabled) return;
+    openingRef.current += 1;
     setError(null);
     setOpen(true);
   }
@@ -96,14 +99,16 @@ export default function LabelPicker({
   }
 
   async function handleCreate(name: string) {
+    const opening = openingRef.current;
     setCreating(true);
     setError(null);
     try {
       const created = await hub.createLabel(name);
       rememberLabel(client, created);
       onLabelCreated(created);
-      closePopover(true);
+      if (openingRef.current === opening) closePopover(true);
     } catch (err) {
+      if (openingRef.current !== opening) return;
       setError(String(err));
       inputRef.current?.focus();
     } finally {

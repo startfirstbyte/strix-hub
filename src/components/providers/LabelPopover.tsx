@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type R
 import { foldText, sameLabelName, type Label } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
-/** The first joint was created in search of a Vietnamese/English mark, keeping the original mark. */
+/** Mark the first match of the folded query. Matching ignores case and diacritics; the name keeps its own. */
 function renderHighlighted(name: string, foldedQuery: string): ReactNode {
   if (!foldedQuery) return name;
   const spans: { start: number; end: number; ch: string }[] = [];
