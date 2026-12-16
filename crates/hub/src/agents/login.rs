@@ -385,25 +385,9 @@ pub fn start_login_with<F>(
 where
     F: Fn(LoginEvent) + Send + Sync + 'static,
 {
-    // Login status mark takes advantage of CLI startup, so that the mark does not
-    // contain a missed login or refresh token that occurs during CLI startup. `STATUS_PROBE_TIMEOUT`
-    // , so the async call needs to run this function on the blocking stream.
     let spec = provider.login_spec();
-    let status_poll = match (spec.poll_claude_auth, opts.status_poll) {
-        (true, Some(every)) => {
-            match crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT) {
-                Some(baseline) => Some((baseline, every)),
-                None => {
-                    tracing::debug!(
-                        "Could not read Claude authentication status. Using CLI output"
-                    );
-                    None
-                }
-            }
-        }
-        _ => None,
-    };
-
+    // Capture the baseline before the CLI can update authentication state.
+    let status_poll = login_status_baseline(program, spec, opts);
     let launch = crate::cli_shim::resolve(program);
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -416,20 +400,7 @@ where
         })
         .context("Could not create a pseudo-terminal")?;
 
-    let mut cmd = CommandBuilder::new(&launch.program);
-    for arg in &launch.prefix {
-        cmd.arg(arg);
-    }
-    cmd.args(spec.args);
-    for (k, v) in spec.env {
-        cmd.env(k, v);
-    }
-    cmd.env("TERM", "xterm-256color");
-    // Run in the home directory so that CLI doesn't ask "trust" a random project directory.
-    if let Some(home) = dirs::home_dir() {
-        cmd.cwd(home);
-    }
-
+    let cmd = login_command(&launch, spec);
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -520,6 +491,44 @@ where
 
     // If there is an error above, `session_handle` is dropped and `cancel` clears the process.
     Ok(session_handle)
+}
+
+fn login_status_baseline(
+    program: &Path,
+    spec: &LoginSpec,
+    opts: LoginOptions,
+) -> Option<(crate::agents::AuthStatus, Duration)> {
+    match (spec.poll_claude_auth, opts.status_poll) {
+        (true, Some(every)) => {
+            match crate::agents::claude_auth_status_blocking(program, STATUS_PROBE_TIMEOUT) {
+                Some(baseline) => Some((baseline, every)),
+                None => {
+                    tracing::debug!(
+                        "Could not read Claude authentication status. Using CLI output"
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+fn login_command(launch: &crate::cli_shim::Launch, spec: &LoginSpec) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(&launch.program);
+    for arg in &launch.prefix {
+        cmd.arg(arg);
+    }
+    cmd.args(spec.args);
+    for (k, v) in spec.env {
+        cmd.env(k, v);
+    }
+    cmd.env("TERM", "xterm-256color");
+    // Run in the home directory so that CLI doesn't ask "trust" a random project directory.
+    if let Some(home) = dirs::home_dir() {
+        cmd.cwd(home);
+    }
+    cmd
 }
 
 /// The byte string into the UTF-8 string, retaining the tail that is not enough byte for subsequent reading.
