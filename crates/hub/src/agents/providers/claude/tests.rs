@@ -568,3 +568,15 @@ fn claude_allowed_tools_include_approved_rules() {
         );
     }
 }
+
+#[test]
+fn full_access_requires_a_writer_even_before_cli_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut job = job_in(dir.path(), None);
+    job.permission_mode = Some(RoomPermissionMode::FullAccess);
+    job.can_write = false;
+    let mut eng = engine_in(dir.path());
+    eng.claude = None;
+    let err = build_command_in(&job, &eng, None, test_mcp()).unwrap_err();
+    assert_eq!(err.to_string(), "Full access requires a writer");
+}
