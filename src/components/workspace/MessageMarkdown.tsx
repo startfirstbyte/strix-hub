@@ -1,10 +1,9 @@
-import { createContext, useContext, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { MarkedToken, Token, Tokens } from "marked";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Icon } from "../../lib/icons";
 import { linkTarget, type FileRef } from "../../lib/reply";
 import ExpandDialog from "./ExpandDialog";
-import { messageView } from "./messageView";
 
 export function RawToggle({ raw, onToggle }: { raw: boolean; onToggle: () => void }) {
   return (
@@ -141,7 +140,7 @@ function cell(c: Tokens.TableCell, i: number, header: boolean): ReactNode {
 }
 
 function TableFrame({ table }: { table: Tokens.Table }) {
-  const [view, dispatch] = useReducer(messageView, "formatted");
+  const [expanded, setExpanded] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const columns = table.header.length;
   const rows = table.rows.length;
@@ -160,11 +159,15 @@ function TableFrame({ table }: { table: Tokens.Table }) {
         <span>{title}</span>
         <CopyButton text={table.raw} />
         <button type="button" className="mini-act" ref={trigger} aria-haspopup="dialog"
-          onClick={() => { trigger.current?.focus(); dispatch("expand"); }}>Expand</button>
+          onClick={() => {
+            // WebKit may skip focus on click. Give the dialog a trigger to restore focus to.
+            trigger.current?.focus();
+            setExpanded(true);
+          }}>Expand</button>
       </div>
       {content}
-      {view === "expanded" && (
-        <ExpandDialog title={title} actions={<CopyButton text={table.raw} />} onClose={() => dispatch("close")}>
+      {expanded && (
+        <ExpandDialog title={title} actions={<CopyButton text={table.raw} />} onClose={() => setExpanded(false)}>
           {content}
         </ExpandDialog>
       )}

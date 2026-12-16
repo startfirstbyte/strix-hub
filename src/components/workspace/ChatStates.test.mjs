@@ -310,3 +310,43 @@ test("both senders render safe Markdown tables and only table users get a raw to
   await act(async () => user.querySelector(".meta button").click());
   assert.ok(user.querySelector("table"));
 });
+
+test("user messages without tables preserve literal Markdown, whitespace and links", async (t) => {
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  const body = "# Heading\n\n1. *literal*  [link](https://x.y)\n  end";
+  await act(async () => read.resolve(["You", "Codex"].map((from, id) => ({
+    id: id + 1, from, kind: "chat", role: null, created_at: id + 1, body,
+  }))));
+  const user = document.querySelector(".me");
+  assert.equal(user.querySelector(".msg-body")?.textContent, body);
+  assert.equal(user.querySelector("button, a, em, ol, h1, .md-reply"), null);
+  assert.ok(document.querySelector(".them h1"));
+  assert.ok(document.querySelector(".them ol .md-link"));
+});
+
+test("expanding and closing a table leaves the message formatted", async (t) => {
+  // Linkedom lacks the native dialog API.
+  const createElement = document.createElement.bind(document);
+  t.mock.method(document, "createElement", (name, ...args) => {
+    const element = createElement(name, ...args);
+    if (name === "dialog") {
+      element.showModal = () => element.setAttribute("open", "");
+      element.close = () => element.removeAttribute("open");
+    }
+    return element;
+  });
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  await act(async () => read.resolve([{
+    id: 1, from: "You", kind: "chat", role: null, created_at: 1, body: "| A | B |\n|---|---|\n| a | b |",
+  }]));
+  await act(async () => button("Expand").click());
+  assert.ok(document.querySelector("dialog[open] table"));
+  await act(async () => button("Close").click());
+  assert.equal(document.querySelector("dialog"), null);
+  assert.ok(document.querySelector(".me table"));
+  assert.equal(button("Raw").getAttribute("aria-pressed"), "false");
+});
