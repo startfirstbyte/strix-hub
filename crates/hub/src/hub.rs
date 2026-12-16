@@ -268,6 +268,7 @@ pub struct MessageView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MemberView {
+    #[cfg(test)]
     #[serde(skip)]
     pub(crate) isolated: bool,
     pub id: i64,

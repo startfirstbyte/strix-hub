@@ -3,14 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="strix:kit" content="kit.css">
-<meta name="strix:size" content="1040x420">
+<meta name="strix:size" content="1040x780">
 <title>Strix — Chat composer</title>
 <link rel="stylesheet" href="kit.css">
 <style>
   body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 100vh; }
-  .preview { display: grid; align-content: start; gap: var(--sp-4); padding: var(--sp-6); background: var(--ground); }
+  .preview { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--sp-3); padding: var(--sp-6); background: var(--ground); }
   .preview + .preview { border-inline-start: 1px solid var(--line); }
-  .preview-output { display: block; margin-top: var(--sp-2); overflow-wrap: anywhere; }
+  .state { margin: var(--sp-3) 0 0; }
+  .state.with-menu { margin-bottom: calc(var(--sp-8) * 4); }
   @media (max-width: 640px) {
     body { grid-template-columns: minmax(0, 1fr); }
     .preview + .preview { border-inline-start: 0; border-block-start: 1px solid var(--line); }
@@ -22,36 +23,75 @@
 <section class="preview" data-preview data-theme="night"><h1>Night Mist</h1></section>
 <template id="composer-preview">
   <div class="composer">
-    <form class="chat-composer">
+    <form class="chat-composer chat-composer-inline">
       <input type="file" multiple hidden>
-      <textarea class="field" aria-label="Message" placeholder="Write a message or @mention…" rows="1"></textarea>
+      <ul class="chat-composer-files" aria-label="Attachments"></ul>
+      <textarea aria-label="Message" placeholder="Message or @mention…" rows="1"></textarea>
       <div class="row chat-composer-actions">
-        <div class="row">
-          <button type="button" class="btn icon-btn" aria-label="Attach files" title="Attach files">
-            <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="18"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-          </button>
-          <span class="muted small">Default: Antigravity</span>
-        </div>
+        <button type="button" class="btn icon-btn chat-composer-attach" aria-label="Attach files" title="Attach files">
+          <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-width="1.75" viewBox="0 0 24 24" width="16"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
         <div class="row chat-composer-submit">
-          <button type="button" class="btn small permission-mode-trigger" aria-label="Permission mode: Auto" disabled>Auto <span aria-hidden="true">⌄</span></button>
-          <button type="submit" class="pri icon-btn" aria-label="Send" disabled>
-            <svg aria-hidden="true" fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="20"><path d="M4 12l16-8-6 16-2-7z"/></svg>
+          <div class="chat-composer-permission">
+            <button type="button" class="chat-composer-permission-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="Permission mode: Auto" data-mode="auto">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/></svg>
+              <span>Auto</span>
+              <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 9 7 7 7-7"/></svg>
+            </button>
+            <div class="chat-composer-permission-menu" role="menu" aria-label="Permission mode" hidden>
+              <button type="button" role="menuitemradio" aria-checked="true" data-mode="auto"><span>Auto</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg><small>Edits run; risky actions are reviewed.</small></button>
+              <button type="button" role="menuitemradio" aria-checked="false" data-mode="full_access"><span>Full access</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg><small>All writers run with the fewest limits.</small></button>
+            </div>
+          </div>
+          <button type="submit" class="pri icon-btn" aria-label="Send" title="Send" disabled>
+            <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" viewBox="0 0 24 24" width="15"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
           </button>
         </div>
       </div>
     </form>
-    <output class="preview-output muted small" aria-live="polite"></output>
+    <div class="chat-composer-hint">
+      <span><kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for a new line</span>
+      <output aria-live="polite"></output>
+    </div>
   </div>
 </template>
 <script>
   const template = document.getElementById("composer-preview");
-  for (const preview of document.querySelectorAll("[data-preview]")) {
-    preview.append(template.content.cloneNode(true));
-    const form = preview.querySelector("form");
+
+  function addComposer(preview, label, text, names) {
+    const heading = document.createElement("p");
+    heading.className = "state muted small";
+    heading.textContent = label;
+    const composer = template.content.firstElementChild.cloneNode(true);
+    preview.append(heading, composer);
+
+    const form = composer.querySelector("form");
     const draft = form.querySelector("textarea");
     const send = form.querySelector("[type=submit]");
-    const files = form.querySelector("[type=file]");
-    const output = preview.querySelector("output");
+    const picker = form.querySelector("[type=file]");
+    const list = form.querySelector(".chat-composer-files");
+    const output = composer.querySelector("output");
+    let attached = [...names];
+
+    function renderFiles() {
+      list.replaceChildren(...attached.map((name, index) => {
+        const item = document.createElement("li");
+        item.className = "chat-composer-file";
+        const title = document.createElement("span");
+        title.textContent = name;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "Remove " + name);
+        remove.innerHTML = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+        remove.addEventListener("click", () => {
+          attached.splice(index, 1);
+          renderFiles();
+          draft.focus();
+        });
+        item.append(title, remove);
+        return item;
+      }));
+    }
 
     function resizeDraft() {
       draft.style.height = "auto";
@@ -66,19 +106,77 @@
       event.preventDefault();
       if (!send.disabled) form.requestSubmit();
     });
-    form.querySelector('[aria-label="Attach files"]').addEventListener("click", () => files.click());
-    files.addEventListener("change", () => {
-      output.textContent = Array.from(files.files, file => file.name).join(", ");
+    form.querySelector(".chat-composer-attach").addEventListener("click", () => picker.click());
+    picker.addEventListener("change", () => {
+      attached.push(...Array.from(picker.files, file => file.name));
+      picker.value = "";
+      renderFiles();
     });
     form.addEventListener("submit", event => {
       event.preventDefault();
       if (!draft.value.trim()) return;
-      form.reset();
+      draft.value = "";
+      attached = [];
+      renderFiles();
       resizeDraft();
       output.textContent = "Demo message sent.";
       draft.focus();
     });
+
+    const trigger = form.querySelector(".chat-composer-permission-trigger");
+    const menu = form.querySelector(".chat-composer-permission-menu");
+    const options = [...menu.querySelectorAll("button")];
+
+    function setMenu(open) {
+      menu.hidden = !open;
+      trigger.setAttribute("aria-expanded", String(open));
+    }
+
+    function setMode(mode) {
+      for (const option of options) option.setAttribute("aria-checked", String(option.dataset.mode === mode));
+      const name = options.find(option => option.dataset.mode === mode).querySelector("span").textContent;
+      trigger.dataset.mode = mode;
+      trigger.querySelector("span").textContent = name;
+      trigger.setAttribute("aria-label", "Permission mode: " + name);
+    }
+
+    trigger.addEventListener("click", () => {
+      setMenu(menu.hidden);
+      if (!menu.hidden) options.find(option => option.getAttribute("aria-checked") === "true").focus();
+    });
+    for (const option of options) {
+      option.addEventListener("click", () => {
+        setMode(option.dataset.mode);
+        setMenu(false);
+        trigger.focus();
+      });
+    }
+    menu.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        setMenu(false);
+        trigger.focus();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        options[(options.indexOf(document.activeElement) + 1) % options.length].focus();
+      }
+    });
+    document.addEventListener("click", event => {
+      if (!trigger.parentElement.contains(event.target)) setMenu(false);
+    });
+
+    draft.value = text;
+    renderFiles();
     resizeDraft();
+    return { heading, setMode, setMenu };
+  }
+
+  for (const preview of document.querySelectorAll("[data-preview]")) {
+    addComposer(preview, "Empty", "", []);
+    addComposer(preview, "Draft with attachments", "@Codex review the new composer layout.\nCheck spacing in both themes.", ["composer-notes.md", "screenshot.png"]);
+    const demo = addComposer(preview, "Permission menu open · Full access", "", []);
+    demo.heading.classList.add("with-menu");
+    demo.setMode("full_access");
+    demo.setMenu(true);
   }
 </script>
 </body>
