@@ -141,41 +141,47 @@ pub(super) fn write_agy_rules(hub: &Hub, job: &AgentJob) -> Vec<WrittenRule> {
     let mut reported = false;
     for tr in rules {
         match add_agy_rule(&tr.rule) {
-            Ok(pre) => {
-                // The pre-recorded rules of Strix kept the pre-existing flags intact.
-                let (stored, pre) = if tr.written {
-                    (None, tr.preexisting)
-                } else {
-                    (Some(pre), pre)
-                };
-                if let Err(e) = hub.set_rule_written(tr.id, true, stored) {
-                    tracing::warn!(target: super::LOG_TARGET, rule_id = tr.id, %e, "Could not record rule");
-                }
-                written.push(WrittenRule {
-                    id: tr.id,
-                    rule: tr.rule.clone(),
-                    once: tr.scope == "once",
-                    preexisting: pre,
-                });
-            }
+            Ok(preexisting) => written.push(record_written_rule(hub, tr, preexisting)),
             Err(e) => {
                 tracing::warn!(target: super::LOG_TARGET, rule_id = tr.id, %e, "Could not write rule");
                 if !reported {
                     reported = true;
-                    if let Err(error) = hub.agent_event(
-                        job.member_id,
-                        &format!(
-                            "Could not add the permission rule for {} to the Antigravity configuration: {e}",
-                            job.label
-                        ),
-                    ) {
-                        tracing::warn!(target: super::LOG_TARGET, rule_id = tr.id, %error, "Could not record rule failure event");
-                    }
+                    report_rule_failure(hub, job, tr.id, &e);
                 }
             }
         }
     }
     written
+}
+
+fn record_written_rule(hub: &Hub, tr: &TurnRule, preexisting: bool) -> WrittenRule {
+    // The pre-recorded rules of Strix kept the pre-existing flags intact.
+    let (stored, preexisting) = if tr.written {
+        (None, tr.preexisting)
+    } else {
+        (Some(preexisting), preexisting)
+    };
+    if let Err(e) = hub.set_rule_written(tr.id, true, stored) {
+        tracing::warn!(target: super::LOG_TARGET, rule_id = tr.id, %e, "Could not record rule");
+    }
+    WrittenRule {
+        id: tr.id,
+        rule: tr.rule.clone(),
+        once: tr.scope == "once",
+        preexisting,
+    }
+}
+
+fn report_rule_failure(hub: &Hub, job: &AgentJob, rule_id: i64, e: &anyhow::Error) {
+    if let Err(error) = hub.agent_event(
+        job.member_id,
+        &format!(
+            "Could not add the permission rule for {} to the Antigravity configuration: {e}",
+            job.label
+        ),
+    ) {
+        tracing::warn!(target: super::LOG_TARGET, rule_id, %error, "Could not record rule failure event");
+    }
 }
 
 /// After the turn (all branches exit): remove the "once" rule written by Strix, then mark
@@ -194,22 +200,30 @@ pub(super) fn release_turn_rules(
             tracing::warn!(target: super::LOG_TARGET, rule_id = w.id, %e, "Could not remove rule");
             continue;
         }
-        if let Err(e) = hub.set_rule_written(w.id, false, None) {
-            tracing::warn!(target: super::LOG_TARGET, rule_id = w.id, %e, "Could not record rule removal");
-        }
+        record_rule_removal(hub, w.id);
     }
     if started {
-        let once: Vec<i64> = job
-            .turn_rules
-            .iter()
-            .filter(|r| r.scope == "once")
-            .map(|r| r.id)
-            .collect();
-        if !once.is_empty()
-            && let Err(e) = hub.mark_once_used(&once)
-        {
-            tracing::warn!(target: super::LOG_TARGET, "{}: could not mark the rule as used: {e}", job.label);
-        }
+        use_up_once_rules(hub, job);
+    }
+}
+
+fn record_rule_removal(hub: &Hub, rule_id: i64) {
+    if let Err(e) = hub.set_rule_written(rule_id, false, None) {
+        tracing::warn!(target: super::LOG_TARGET, rule_id, %e, "Could not record rule removal");
+    }
+}
+
+fn use_up_once_rules(hub: &Hub, job: &AgentJob) {
+    let once: Vec<i64> = job
+        .turn_rules
+        .iter()
+        .filter(|r| r.scope == "once")
+        .map(|r| r.id)
+        .collect();
+    if !once.is_empty()
+        && let Err(e) = hub.mark_once_used(&once)
+    {
+        tracing::warn!(target: super::LOG_TARGET, "{}: could not mark the rule as used: {e}", job.label);
     }
 }
 
@@ -286,19 +300,22 @@ pub(crate) fn cleanup_once_agy_rules(hub: &Hub) {
         }
     };
     for r in rules {
-        // The interrupted process may already have used its grant. Consume it
-        // before clearing the recovery marker, even for preexisting settings.
-        if let Err(e) = hub.mark_once_used(&[r.id]) {
-            tracing::warn!(target: super::LOG_TARGET, "Could not retire Antigravity grant {}: {e}", r.id);
-        }
-        if !r.preexisting
-            && let Err(e) = remove_agy_rule(&r.rule)
-        {
-            tracing::warn!(target: super::LOG_TARGET, rule_id = r.id, %e, "Could not remove leftover Antigravity rule");
-            continue;
-        }
-        if let Err(e) = hub.set_rule_written(r.id, false, None) {
-            tracing::warn!(target: super::LOG_TARGET, rule_id = r.id, %e, "Could not record rule removal");
-        }
+        cleanup_once_rule(hub, &r);
     }
+}
+
+fn cleanup_once_rule(hub: &Hub, r: &TurnRule) {
+    // The interrupted process may already have used its grant. Consume it
+    // before clearing the recovery marker, even for preexisting settings.
+    if let Err(e) = hub.mark_once_used(&[r.id]) {
+        tracing::warn!(target: super::LOG_TARGET, "Could not retire Antigravity grant {}: {e}", r.id);
+    }
+    if !r.preexisting
+        && let Err(e) = remove_agy_rule(&r.rule)
+    {
+        // Keep written=1 for the next start to clear.
+        tracing::warn!(target: super::LOG_TARGET, rule_id = r.id, %e, "Could not remove leftover Antigravity rule");
+        return;
+    }
+    record_rule_removal(hub, r.id);
 }

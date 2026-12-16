@@ -2297,3 +2297,189 @@ async fn cancelled_scheduler_drains_immediate_wakes_before_shutdown() {
     assert!(hub.wake_now.lock().unwrap().is_empty());
     assert!(hub.agent_runs.lock().unwrap().is_empty());
 }
+
+#[test]
+fn agent_job_reads_labels_and_roles_from_the_room_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let label = |name: &str| {
+        let labels = hub.list_labels().unwrap();
+        labels.into_iter().find(|l| l.name == name).unwrap().id
+    };
+    let provider = |provider: &str, master, label_ids| crate::hub::NewRoomProvider {
+        provider: provider.into(),
+        master,
+        label_ids,
+        model: None,
+        effort: None,
+    };
+    let room = hub
+        .create_labels_room(
+            dir.path().to_str().unwrap(),
+            &[
+                provider("claude", false, vec![label("Design")]),
+                provider("codex", true, vec![label("Code"), label("Planning")]),
+            ],
+        )
+        .unwrap();
+    let members = hub.members(&room.code).unwrap();
+    let id_of = |label: &str| members.iter().find(|m| m.label == label).unwrap().id;
+    let job = |id| hub.snapshot_agent_job(id).unwrap();
+
+    let master = job(id_of("Codex")).unwrap();
+    // Labels follow the label table, not the order they were assigned.
+    assert_eq!(master.labels, ["Planning", "Code"]);
+    assert_eq!(master.role, "Codex");
+    assert!(master.is_master && master.can_write);
+    let member = job(id_of("Claude")).unwrap();
+    assert_eq!(member.labels, ["Design"]);
+    assert!(!member.is_master && !member.can_write);
+
+    let roles = hub
+        .create_room("", "Roles", Some(dir.path().to_str().unwrap()), "review")
+        .unwrap();
+    let architect = hub
+        .launch_agent(&roles.code, Provider::Claude, "Architect", None, None)
+        .unwrap();
+    let architect_job = job(architect).unwrap();
+    assert!(architect_job.labels.is_empty());
+    assert_eq!(architect_job.role, "Architect");
+    assert!(architect_job.can_write);
+    hub.conn()
+        .execute(
+            "UPDATE members SET role_id = NULL WHERE id = ?1",
+            [architect],
+        )
+        .unwrap();
+    assert_eq!(job(architect).unwrap().role, "Observer");
+    hub.conn()
+        .execute(
+            "UPDATE members SET status = 'removed' WHERE id = ?1",
+            [architect],
+        )
+        .unwrap();
+    assert!(job(architect).is_none());
+    assert!(job(i64::MAX).is_none());
+}
+
+/// The parent test leaves this file in the temporary home it creates.
+#[cfg(unix)]
+const AGY_TEST_HOME_MARKER: &str = "strix-agy-rules-test-home";
+
+/// Run the test binary again with its own HOME: the rules go to the settings file there.
+#[cfg(unix)]
+#[test]
+fn agy_turn_rules_follow_the_settings_file() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(AGY_TEST_HOME_MARKER), "").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "agents::tests::agy_turn_rules_child"])
+        .env("HOME", home.path())
+        .env("STRIX_AGY_RULES_TEST", home.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    // The child returned early if it never wrote the settings file.
+    assert!(home.path().join(".gemini/antigravity-cli").is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_turn_rules_child() {
+    use super::agy_config::{cleanup_once_agy_rules, write_agy_rules};
+    use crate::permissions::Denial;
+    let Some(test_home) = std::env::var_os("STRIX_AGY_RULES_TEST") else {
+        return;
+    };
+    // This test overwrites the settings file. A variable set by hand must never reach the
+    // user's own file, so accept only the home that the parent test created.
+    let home = dirs::home_dir().unwrap();
+    assert_eq!(home, Path::new(&test_home), "HOME is not the test home");
+    assert!(
+        home.join(AGY_TEST_HOME_MARKER).is_file(),
+        "HOME was not created by the parent test"
+    );
+    let settings = home.join(".gemini/antigravity-cli/settings.json");
+    assert!(!settings.exists(), "the test home is already in use");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let allowed = || -> Vec<String> {
+        let text = std::fs::read_to_string(&settings).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        serde_json::from_value(value["permissions"]["allow"].clone()).unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let room = hub
+        .create_room("", "Rules", Some(dir.path().to_str().unwrap()), "review")
+        .unwrap();
+    let id = hub
+        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .unwrap();
+    let grant = |command: &str, scope: &str| {
+        let denial = Denial {
+            tool_name: "Bash".into(),
+            input: json!({"command": command}),
+        };
+        let request = hub.add_permission_requests(id, &[denial]).unwrap()[0];
+        hub.decide_permission(request, scope, None, None).unwrap();
+        let rules = hub.turn_rules(id).unwrap();
+        rules.iter().max_by_key(|r| r.id).unwrap().rule.clone()
+    };
+    let load = || {
+        let mut job = hub.agent_job(id).unwrap().unwrap();
+        hub.load_turn_rules(&mut job);
+        job
+    };
+    let once = grant("npx tsc", "once");
+    let user_owned = grant("cargo test", "once");
+    let always = grant("git add .", "always");
+    let seed = json!({"permissions": {"allow": [&user_owned]}});
+    std::fs::write(&settings, seed.to_string()).unwrap();
+
+    // "Always" rules are written first.
+    let job = load();
+    assert_eq!(job.turn_rules.len(), 3);
+    let written = write_agy_rules(&hub, &job);
+    assert_eq!(written.len(), 3);
+    assert_eq!(allowed(), [&user_owned, &always, &once].map(String::clone));
+    assert_eq!(hub.written_once_agy_rules().unwrap().len(), 2);
+
+    // A turn that never started keeps its one-time grants but still cleans the file.
+    release_turn_rules(&hub, &job, &written, false);
+    assert_eq!(allowed(), [&user_owned, &always].map(String::clone));
+    assert!(hub.written_once_agy_rules().unwrap().is_empty());
+    assert_eq!(hub.turn_rules(id).unwrap().len(), 3);
+
+    // A rule that cannot be removed stays marked as written, and its grant is still used up.
+    let job = load();
+    let written = write_agy_rules(&hub, &job);
+    std::fs::write(&settings, "not json").unwrap();
+    release_turn_rules(&hub, &job, &written, true);
+    let left = hub.written_once_agy_rules().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].rule, once);
+    assert_eq!(hub.turn_rules(id).unwrap().len(), 1);
+
+    // Startup cleanup keeps the marker until the file can be edited again.
+    cleanup_once_agy_rules(&hub);
+    assert_eq!(hub.written_once_agy_rules().unwrap().len(), 1);
+    let seed = json!({"permissions": {"allow": [&user_owned, &always, &once]}});
+    std::fs::write(&settings, seed.to_string()).unwrap();
+    cleanup_once_agy_rules(&hub);
+    assert!(hub.written_once_agy_rules().unwrap().is_empty());
+    assert_eq!(allowed(), [&user_owned, &always].map(String::clone));
+
+    // Several failures in one turn produce one room event.
+    grant("npx tsc", "once");
+    std::fs::write(&settings, "not json").unwrap();
+    let job = load();
+    assert_eq!(job.turn_rules.len(), 2);
+    assert!(write_agy_rules(&hub, &job).is_empty());
+    let failures = hub
+        .messages(&room.code, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.body.contains("Could not add the permission rule for"))
+        .count();
+    assert_eq!(failures, 1);
+}

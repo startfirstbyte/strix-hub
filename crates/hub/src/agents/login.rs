@@ -360,6 +360,9 @@ impl Drop for LoginSession {
 /// - With `claude`: run `claude auth login` (no TUI, no trusted dialog box).
 /// - With `agy`: run `agy acp --login` with `SSH_CONNECTION=1` to print the OAuth URL and wait for the code to paste, without turning on TUI or opening the matching tab itself.
 /// - With `codex`: running `codex login`.
+///
+/// This call blocks: Claude sign-in first reads the current login status, for up to
+/// `STATUS_PROBE_TIMEOUT`. Run it on a blocking thread from async code.
 pub fn start_login<F>(provider: Provider, session: u64, on_event: F) -> Result<LoginSession>
 where
     F: Fn(LoginEvent) + Send + Sync + 'static,
