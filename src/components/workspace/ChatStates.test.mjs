@@ -266,3 +266,99 @@ test("deletes the saved copy when a file is removed during or after its upload",
   await remove("late.txt");
   assert.deepEqual(deletedIds(), [11, 12]);
 });
+
+test("only user messages use bubbles and provider controls follow the reply", async (t) => {
+  const names = ["You", "Claude", "Antigravity", "Codex", "Unknown"];
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  await act(async () => read.resolve(names.map((from, id) => ({
+    id: id + 1, from, kind: "chat", role: null, created_at: id + 1, body: "**hello**",
+  }))));
+  assert.ok(document.querySelector(".me .bubble"));
+  assert.equal(document.querySelector(".them .bubble"), null);
+  const replies = [...document.querySelectorAll(".them")];
+  assert.deepEqual(replies.map((r) => r.querySelector(".prov-badge").className.trim()),
+    ["prov-badge c-claude", "prov-badge c-agy", "prov-badge c-codex", "prov-badge"]);
+  for (const reply of replies) {
+    assert.ok(reply.querySelector(".prov-badge svg"));
+    const footer = reply.querySelector(".reply-content + .reply-footer");
+    assert.match(footer.textContent, /Raw.*Copy.*\d/);
+  }
+  await act(async () => button("Raw").click());
+  assert.equal(replies[0].querySelector(".reply-raw").textContent, "**hello**");
+});
+
+test("both senders render safe Markdown tables and only table users get a raw toggle", async (t) => {
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  const body = "<script>alert(1)</script>\n\n| A | B |\n|---|---|\n| <img src=x onerror=alert(1)> | **bold** |";
+  await act(async () => read.resolve(["You", "You", "Claude"].map((from, id) => ({
+    id: id + 1, from, kind: "chat", role: null, created_at: id + 1, body: id ? body : "short",
+  }))));
+  assert.equal(document.querySelector(".me:not(.with-table) button"), null);
+  assert.equal(document.querySelectorAll(".md-frame table strong").length, 2);
+  assert.equal(document.querySelector(".me img, .me script"), null);
+  const user = document.querySelector(".me.with-table");
+  assert.match(user.textContent, /<script>alert/);
+  assert.match(user.textContent, /<img src=x/);
+  assert.match(user.textContent, /2 columns × 1 row/);
+  await act(async () => user.querySelector(".meta button").click());
+  assert.equal(user.querySelector("pre").textContent, body);
+  assert.equal(user.querySelector("table"), null);
+  await act(async () => user.querySelector(".meta button").click());
+  assert.ok(user.querySelector("table"));
+});
+
+test("user messages without tables preserve literal Markdown, whitespace and links", async (t) => {
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  const body = "# Heading\n\n1. *literal*  [link](https://x.y)\n  end";
+  await act(async () => read.resolve(["You", "Codex"].map((from, id) => ({
+    id: id + 1, from, kind: "chat", role: null, created_at: id + 1, body,
+  }))));
+  const user = document.querySelector(".me");
+  assert.equal(user.querySelector(".msg-body")?.textContent, body);
+  assert.equal(user.querySelector("button, a, em, ol, h1, .md-reply"), null);
+  assert.ok(document.querySelector(".them h1"));
+  assert.ok(document.querySelector(".them ol .md-link"));
+});
+
+test("expanding and closing a table leaves the message formatted", async (t) => {
+  // Linkedom lacks the native dialog API.
+  const createElement = document.createElement.bind(document);
+  t.mock.method(document, "createElement", (name, ...args) => {
+    const element = createElement(name, ...args);
+    if (name === "dialog") {
+      element.showModal = () => element.setAttribute("open", "");
+      element.close = () => element.removeAttribute("open");
+    }
+    return element;
+  });
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  await act(async () => read.resolve([{
+    id: 1, from: "You", kind: "chat", role: null, created_at: 1, body: "| A | B |\n|---|---|\n| a | b |",
+  }]));
+  await act(async () => button("Expand").click());
+  assert.ok(document.querySelector("dialog[open] table"));
+  await act(async () => button("Close").click());
+  assert.equal(document.querySelector("dialog"), null);
+  assert.ok(document.querySelector(".me table"));
+  assert.equal(button("Raw").getAttribute("aria-pressed"), "false");
+});
+
+test("a diagram in a user message stays code and is never drawn", async (t) => {
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  const body = "| A | B |\n|---|---|\n| x | y |\n\n```mermaid\nflowchart LR\n  A --> B\n```";
+  await act(async () => read.resolve([{ id: 1, from: "You", kind: "chat", role: null, created_at: 1, body }]));
+  const user = document.querySelector(".me.with-table");
+  assert.equal(user.querySelector(".md-graph"), null);
+  assert.match(user.querySelector(".code-block").textContent, /flowchart LR/);
+  assert.equal(user.querySelectorAll(".md-frame").length, 1);
+});

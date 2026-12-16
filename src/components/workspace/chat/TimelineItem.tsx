@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import { roleColor, timeOf, type Attachment, type Message, type PermissionRequest, type PlanView } from "../../../lib/api";
+import { ProviderBadge } from "../../../lib/icons";
 import type { FileRef } from "../../../lib/reply";
 import { type buildChatTimeline, PERM_VERB } from "../chatTimeline";
+import UserMessage from "../UserMessage";
 import AgentMessage from "../AgentMessage";
 import MessageAttachments, { attachmentsOf } from "./MessageAttachments";
 
@@ -47,20 +49,16 @@ function MessageContent({ m, files, onOpenFile, onOpenPath }: MessageProps) {
   const atts = attachmentsOf(m, files);
   if (isMine(m)) {
     return (
-      <div className="me">
-        <div className="bubble">
-          {m.body.trim() && <div className="msg-body">{m.body}</div>}
-          <MessageAttachments items={atts} onOpen={onOpenFile} />
-        </div>
-        <div className="meta">{timeOf(m.created_at)}</div>
-      </div>
+      <UserMessage body={m.body} timestamp={timeOf(m.created_at)} onOpenFile={onOpenPath}>
+        <MessageAttachments items={atts} onOpen={onOpenFile} />
+      </UserMessage>
     );
   }
   return (
-    <AgentMessage body={m.body} onOpenFile={onOpenPath} meta={<>
+    <AgentMessage body={m.body} timestamp={timeOf(m.created_at)} onOpenFile={onOpenPath} meta={<>
+      <ProviderBadge name={m.from} />
       <b style={{ color: roleColor(m.role) }}>{m.role ?? m.from}</b>
       {m.role && <span>{m.from}</span>}
-      <span>{timeOf(m.created_at)}</span>
     </>}>
       <MessageAttachments items={atts} onOpen={onOpenFile} />
     </AgentMessage>
