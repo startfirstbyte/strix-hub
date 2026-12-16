@@ -64,6 +64,31 @@ test("opens with compact or wide classes, explains an empty list and resets when
       assert.equal(empty(), "Type a name to create a new label.");
       await click();
     }
+
+    // Arrow keys move through the saved labels, Enter chooses one and Escape closes the popover.
+    const toggled = [];
+    const saved = ["Docs", "Deploy"].map((name, i) => ({
+      id: i + 2, name, builtin: false, writes_code: false, instructions: "",
+    }));
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(LabelPicker, {
+      key: "keys", allLabels: [...labels, ...saved], selectedIds: [], providerName: "Claude",
+      onToggle: (id) => toggled.push(id), onLabelCreated() {},
+    }))));
+    const press = (key) => act(async () => {
+      input().dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key }));
+    });
+    await click();
+    await press("ArrowDown");
+    await press("Enter");
+    assert.deepEqual(toggled, [3]);
+    assert.equal(input(), null);
+    await click();
+    await press("ArrowUp");
+    await press("Enter");
+    assert.deepEqual(toggled, [3, 3]);
+    await click();
+    await press("Escape");
+    assert.equal(input(), null);
   } finally {
     await act(async () => root.unmount());
     client.clear();

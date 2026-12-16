@@ -24,6 +24,93 @@ function agyRuleOf(rule: string): string | null {
   return meta.test(first) ? null : `command(${first})`;
 }
 
+type EditableRule = { rule: string; agy_rule: string | null; orig: string; on: boolean };
+
+/** Uncorrected rule: use the Antigravity Hub to calculate; corrected: recount by the input cell. */
+const agyOf = (r: EditableRule) => (r.rule === r.orig ? r.agy_rule ?? null : agyRuleOf(r.rule));
+
+/** Why the request offers no rule to edit. */
+function NoRuleExplanation({ p, denyOnly, noRule, onceNoRule }: {
+  p: PermissionRequest;
+  denyOnly: boolean | undefined;
+  noRule: boolean;
+  onceNoRule: boolean | undefined;
+}) {
+  return (
+    <p className="small muted" style={{ margin: 0 }}>
+      {explanation()}
+    </p>
+  );
+
+  function explanation() {
+    if (p.provider_approval && p.dangerous) {
+      return "Strix blocks approval of risky provider actions. Deny this request and ask for a safer approach.";
+    }
+    if (p.provider_approval) return "Approval applies to this action during the current turn.";
+    if (onceNoRule) return "This command can't be saved as a rule (multi-line or comma), but you can allow this one run.";
+    return (
+      <>
+        {noRule && !denyOnly && "This command can't be matched by a rule safely (multi-line or comma). "}
+        Run it yourself in a terminal if you trust it.
+      </>
+    );
+  }
+}
+
+/** The proposed rules, each one selectable and editable, with the notes that apply to them. */
+function RuleEditor({ p, rules, agy, onPatch }: {
+  p: PermissionRequest;
+  rules: EditableRule[];
+  agy: boolean;
+  onPatch: (i: number, change: Partial<EditableRule>) => void;
+}) {
+  const many = rules.length > 1;
+  return (
+    <>
+      <div className="small muted">
+        {many ? "Rules (one per command; untick any you don't want to grant)" : "Rule"}
+      </div>
+      {rules.map((r, i) => (
+        <div key={i} className="row" style={{ alignItems: "center", gap: 6 }}>
+          {many && (
+            <input
+              type="checkbox"
+              checked={r.on}
+              aria-label={`Grant ${r.rule}`}
+              onChange={(e) => onPatch(i, { on: e.target.checked })}
+            />
+          )}
+          <input
+            className="field mono"
+            style={{ flex: 1 }}
+            aria-label={many ? `Rule ${i + 1}` : "Rule"}
+            value={r.rule}
+            disabled={!r.on}
+            onChange={(e) => onPatch(i, { rule: e.target.value })}
+          />
+          {agy && r.rule.trim() && !agyOf(r) && (
+            <span className="small err" title="Antigravity can only store command(<name>) rules">Not supported by Antigravity</span>
+          )}
+        </div>
+      ))}
+      {agy && rules.some((r) => r.on && agyOf(r)) && (
+        <div className="small muted">
+          Will be saved as <span className="mono">{[...new Set(rules.filter((r) => r.on).map(agyOf).filter(Boolean))].join(", ")}</span> · applies to all Antigravity sessions on this computer
+        </div>
+      )}
+      {p.already_allowed.length > 0 && (
+        <div className="small err">
+          Already allowed in this project before this request, yet the command was still blocked:{" "}
+          <span className="mono">{p.already_allowed.join(", ")}</span>. Either it was approved while that turn was already running, or the rule is not taking effect (allowing it again won't help).
+        </div>
+      )}
+      {p.once_only && (
+        <div className="small muted">This command can't be split safely (loop or substitution), so it can only be allowed once.</div>
+      )}
+    </>
+  );
+}
+
 /**
  * License card: the merge command is divided into multiple rules, each one selecting and modifying cells;
  * The user chooses the rules they want to grant and then clicks Allow once / Always / Deny.
@@ -34,14 +121,12 @@ export default function PermissionCard(props: {
 }) {
   const { p } = props;
   const agy = p.provider === "antigravity";
-  const [rules, setRules] = useState(() => {
+  const [rules, setRules] = useState<EditableRule[]>(() => {
     const opts = p.rules.length ? p.rules : [{ rule: p.rule, agy_rule: p.agy_rule }];
     // Antigravity only saves the rule with the transition: when there are more rules, drop pre-selection.
     // rules that cannot be converted. The user can still edit them, for example to `command(<name>)`.
     return opts.map((o) => ({ ...o, orig: o.rule, on: !agy || opts.length === 1 || !!o.agy_rule }));
   });
-  // Uncorrected rule: use the Antigravity Hub to calculate; corrected: recount by the input cell.
-  const agyOf = (r: (typeof rules)[number]) => (r.rule === r.orig ? r.agy_rule ?? null : agyRuleOf(r.rule));
   // Multi-line commands are inseparable: no rules match it (the rules do not contain down the line).
   const noRule = !p.rules.length && !p.rule.trim();
   const [note, setNote] = useState("");
@@ -51,9 +136,8 @@ export default function PermissionCard(props: {
   // There are no rules, but Claude is waiting in line for the Hub to run this time.
   const onceNoRule = noRule && p.in_turn && (!agy || p.provider_approval) && !p.dangerous;
   const chosen = rules.filter((r) => r.on && r.rule.trim()).map((r) => r.rule.trim());
-  const many = rules.length > 1;
 
-  function patch(i: number, change: Partial<(typeof rules)[number]>) {
+  function patch(i: number, change: Partial<EditableRule>) {
     setRules((rs) => rs.map((r, j) => (j === i ? { ...r, ...change } : r)));
   }
 
@@ -73,61 +157,9 @@ export default function PermissionCard(props: {
       <pre className="perm-cmd mono">{p.command}</pre>
       {p.reason && <p className="perm-reason">{p.reason}</p>}
       {denyOnly || noRule ? (
-        <p className="small muted" style={{ margin: 0 }}>
-          {p.provider_approval && p.dangerous
-            ? "Strix blocks approval of risky provider actions. Deny this request and ask for a safer approach."
-            : p.provider_approval
-            ? "Approval applies to this action during the current turn."
-            : onceNoRule
-            ? "This command can't be saved as a rule (multi-line or comma), but you can allow this one run."
-            : <>
-                {noRule && !denyOnly && "This command can't be matched by a rule safely (multi-line or comma). "}
-                Run it yourself in a terminal if you trust it.
-              </>}
-        </p>
+        <NoRuleExplanation p={p} denyOnly={denyOnly} noRule={noRule} onceNoRule={onceNoRule} />
       ) : (
-        <>
-          <div className="small muted">
-            {many ? "Rules (one per command; untick any you don't want to grant)" : "Rule"}
-          </div>
-          {rules.map((r, i) => (
-            <div key={i} className="row" style={{ alignItems: "center", gap: 6 }}>
-              {many && (
-                <input
-                  type="checkbox"
-                  checked={r.on}
-                  aria-label={`Grant ${r.rule}`}
-                  onChange={(e) => patch(i, { on: e.target.checked })}
-                />
-              )}
-              <input
-                className="field mono"
-                style={{ flex: 1 }}
-                aria-label={many ? `Rule ${i + 1}` : "Rule"}
-                value={r.rule}
-                disabled={!r.on}
-                onChange={(e) => patch(i, { rule: e.target.value })}
-              />
-              {agy && r.rule.trim() && !agyOf(r) && (
-                <span className="small err" title="Antigravity can only store command(<name>) rules">Not supported by Antigravity</span>
-              )}
-            </div>
-          ))}
-          {agy && rules.some((r) => r.on && agyOf(r)) && (
-            <div className="small muted">
-              Will be saved as <span className="mono">{[...new Set(rules.filter((r) => r.on).map(agyOf).filter(Boolean))].join(", ")}</span> · applies to all Antigravity sessions on this computer
-            </div>
-          )}
-          {p.already_allowed.length > 0 && (
-            <div className="small err">
-              Already allowed in this project before this request, yet the command was still blocked:{" "}
-              <span className="mono">{p.already_allowed.join(", ")}</span>. Either it was approved while that turn was already running, or the rule is not taking effect (allowing it again won't help).
-            </div>
-          )}
-          {p.once_only && (
-            <div className="small muted">This command can't be split safely (loop or substitution), so it can only be allowed once.</div>
-          )}
-        </>
+        <RuleEditor p={p} rules={rules} agy={agy} onPatch={patch} />
       )}
       <label className="sr" htmlFor={`perm-note-${p.id}`}>Reason for denying (optional)</label>
       <input id={`perm-note-${p.id}`} className="field" placeholder="Reason for denying (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
