@@ -122,7 +122,8 @@ fn windows_managed_policy() -> Result<bool> {
     let value: Vec<u16> = "Settings\0".encode_utf16().collect();
     for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         let mut size = 0;
-        // The key and value are NUL-terminated, and a null data buffer queries only the size.
+        // SAFETY: the key and value are NUL-terminated and outlive the call. A null data buffer
+        // asks only for the size, which is written to `size`.
         let status = unsafe {
             RegGetValueW(
                 root,

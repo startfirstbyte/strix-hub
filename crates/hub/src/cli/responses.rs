@@ -2,198 +2,198 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Room {
-    pub code: String,
-    pub name: String,
-    pub project: Option<String>,
-    pub mode: String,
-    pub flow: Option<String>,
+pub(crate) struct Room {
+    pub(crate) code: String,
+    pub(crate) name: String,
+    pub(crate) project: Option<String>,
+    pub(crate) mode: String,
+    pub(crate) flow: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Details {
-    pub room: Option<Room>,
-    pub members: Vec<Member>,
-    pub handoffs: Vec<Handoff>,
+pub(crate) struct Details {
+    pub(crate) room: Option<Room>,
+    pub(crate) members: Vec<Member>,
+    pub(crate) handoffs: Vec<Handoff>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Member {
-    pub id: i64,
-    pub label: String,
-    pub asleep: bool,
-    pub status: String,
-    pub labels: Vec<Label>,
-    pub master: bool,
-    pub role: Option<String>,
-    pub branch: Option<String>,
+pub(crate) struct Member {
+    pub(crate) id: i64,
+    pub(crate) label: String,
+    pub(crate) asleep: bool,
+    pub(crate) status: String,
+    pub(crate) labels: Vec<Label>,
+    pub(crate) master: bool,
+    pub(crate) role: Option<String>,
+    pub(crate) branch: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Handoff {
-    pub status: String,
-    pub id: i64,
-    pub from: Option<String>,
-    pub to_role: String,
-    pub brief: String,
+pub(crate) struct Handoff {
+    pub(crate) status: String,
+    pub(crate) id: i64,
+    pub(crate) from: Option<String>,
+    pub(crate) to_role: String,
+    pub(crate) brief: String,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Posted {
-    pub id: i64,
+pub(crate) struct Posted {
+    pub(crate) id: i64,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Label {
-    pub id: i64,
-    pub name: String,
-    pub writes_code: bool,
-    pub builtin: Option<bool>,
+pub(crate) struct Label {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) writes_code: bool,
+    pub(crate) builtin: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Permission {
-    pub status: String,
-    pub id: i64,
-    pub from: Option<String>,
-    pub role: Option<String>,
-    pub command: String,
-    pub dangerous: bool,
-    pub rule: String,
+pub(crate) struct Permission {
+    pub(crate) status: String,
+    pub(crate) id: i64,
+    pub(crate) from: Option<String>,
+    pub(crate) role: Option<String>,
+    pub(crate) command: String,
+    pub(crate) dangerous: bool,
+    pub(crate) rule: String,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Linked {
-    pub linked: String,
+pub(crate) struct Linked {
+    pub(crate) linked: String,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct File {
-    pub id: i64,
-    pub path: String,
-    pub bytes: i64,
-    pub from: Option<String>,
+pub(crate) struct File {
+    pub(crate) id: i64,
+    pub(crate) path: String,
+    pub(crate) bytes: i64,
+    pub(crate) from: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Canvas {
-    pub pages: Vec<Page>,
+pub(crate) struct Canvas {
+    pub(crate) pages: Vec<Page>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Page {
-    pub name: String,
-    pub boards: Vec<Board>,
+pub(crate) struct Page {
+    pub(crate) name: String,
+    pub(crate) boards: Vec<Board>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Board {
-    pub file: String,
+pub(crate) struct Board {
+    pub(crate) file: String,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Environment {
-    pub warning: Option<String>,
-    pub folder: Option<String>,
-    pub git: Option<Git>,
-    pub agents_connected: i64,
-    pub agents: i64,
-    pub context: Context,
-    pub members: Vec<Member>,
-    pub prs: Vec<PullRequest>,
+pub(crate) struct Environment {
+    pub(crate) warning: Option<String>,
+    pub(crate) folder: Option<String>,
+    pub(crate) git: Option<Git>,
+    pub(crate) agents_connected: i64,
+    pub(crate) agents: i64,
+    pub(crate) context: Context,
+    pub(crate) members: Vec<Member>,
+    pub(crate) prs: Vec<PullRequest>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Git {
-    pub branch: Option<String>,
-    pub ahead: i64,
-    pub behind: i64,
-    pub dirty: i64,
-    pub repo: Option<String>,
+pub(crate) struct Git {
+    pub(crate) branch: Option<String>,
+    pub(crate) ahead: i64,
+    pub(crate) behind: i64,
+    pub(crate) dirty: i64,
+    pub(crate) repo: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Context {
-    pub used: i64,
-    pub budget: i64,
+pub(crate) struct Context {
+    pub(crate) used: i64,
+    pub(crate) budget: i64,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct PullRequest {
-    pub checks: String,
-    pub failing: String,
-    pub number: i64,
-    pub state: String,
-    pub title: String,
-    pub additions: i64,
-    pub deletions: i64,
-    pub review: String,
-    pub conflict: bool,
+pub(crate) struct PullRequest {
+    pub(crate) checks: String,
+    pub(crate) failing: String,
+    pub(crate) number: i64,
+    pub(crate) state: String,
+    pub(crate) title: String,
+    pub(crate) additions: i64,
+    pub(crate) deletions: i64,
+    pub(crate) review: String,
+    pub(crate) conflict: bool,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Message {
-    pub id: i64,
-    pub role: Option<String>,
-    pub kind: String,
-    pub from: String,
-    pub body: String,
+pub(crate) struct Message {
+    pub(crate) id: i64,
+    pub(crate) role: Option<String>,
+    pub(crate) kind: String,
+    pub(crate) from: String,
+    pub(crate) body: String,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Defaults {
-    pub providers: Vec<Provider>,
+pub(crate) struct Defaults {
+    pub(crate) providers: Vec<Provider>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-pub struct Provider {
-    pub enabled: bool,
+pub(crate) struct Provider {
+    pub(crate) enabled: bool,
     // Forward provider settings that the CLI does not interpret.
     #[serde(flatten)]
-    pub extra: serde_json::Map<String, serde_json::Value>,
+    pub(crate) extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Plan {
-    pub id: i64,
-    pub tasks: Vec<Task>,
+pub(crate) struct Plan {
+    pub(crate) id: i64,
+    pub(crate) tasks: Vec<Task>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Task {
-    pub id: i64,
-    pub state: String,
-    pub provider: String,
-    pub label: String,
-    pub title: String,
-    pub waiting_for: Option<String>,
-    pub run_seconds: i64,
-    pub tool_count: i64,
-    pub note: Option<String>,
+pub(crate) struct Task {
+    pub(crate) id: i64,
+    pub(crate) state: String,
+    pub(crate) provider: String,
+    pub(crate) label: String,
+    pub(crate) title: String,
+    pub(crate) waiting_for: Option<String>,
+    pub(crate) run_seconds: i64,
+    pub(crate) tool_count: i64,
+    pub(crate) note: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Failure {
-    pub error: Option<String>,
+pub(crate) struct Failure {
+    pub(crate) error: Option<String>,
 }

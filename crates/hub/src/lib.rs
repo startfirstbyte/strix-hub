@@ -1,4 +1,14 @@
 //! Strix: Local MCP server for multiple agent sessions meeting in one room.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        clippy::match_wildcard_for_single_variants,
+        clippy::disallowed_methods,
+        reason = "a test may run one long scenario, match one case and lock directly"
+    )
+)]
 
 pub mod agents;
 pub mod hub;
@@ -37,6 +47,10 @@ pub(crate) const DEFAULT_PORT: u16 = 7777;
 ///
 /// The old version called Agent Hub is stored in `%LOCALAPPDATA%\AgentHub`: if only the old folder
 /// Then change its name to `agenthub.db`, to keep room and tokens.
+#[expect(
+    clippy::print_stderr,
+    reason = "the data directory holds the logs, so this runs before logging starts"
+)]
 pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("STRIX_HOME") {
         return PathBuf::from(p);

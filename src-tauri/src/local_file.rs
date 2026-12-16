@@ -19,7 +19,7 @@ const TEXT_LIMIT: u64 = 2 * 1024 * 1024;
 const IMAGE_LIMIT: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug)]
-pub enum LocalFileError {
+pub(crate) enum LocalFileError {
     NotAbsolute {
         path: String,
     },
@@ -69,16 +69,16 @@ impl Error for LocalFileError {
 
 /// Contains a file on the machine for display interface.
 #[derive(Debug, Serialize)]
-pub struct LocalFile {
+pub(crate) struct LocalFile {
     /// It's the real path.
-    pub path: String,
-    pub mime: String,
+    pub(crate) path: String,
+    pub(crate) mime: String,
     /// The content is in the form of text, if any.
-    pub text: Option<String>,
+    pub(crate) text: Option<String>,
     /// `data:` URL, if it is a photo.
-    pub data_url: Option<String>,
+    pub(crate) data_url: Option<String>,
     /// The line was cut because the file is longer than `TEXT_LIMIT`.
-    pub truncated: bool,
+    pub(crate) truncated: bool,
 }
 
 /// The image is available in `<img>`. No SVG: SVG is a document that can contain a script.
@@ -103,7 +103,7 @@ fn read_head(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
 
 /// Reject the relative path, the folder, the unreadable file, the photo too.
 /// large and binary files (with NUL bytes in the front part).
-pub fn read_local_file(path: &str) -> Result<LocalFile, LocalFileError> {
+pub(crate) fn read_local_file(path: &str) -> Result<LocalFile, LocalFileError> {
     let given = Path::new(path);
     if !given.is_absolute() {
         return Err(LocalFileError::NotAbsolute {

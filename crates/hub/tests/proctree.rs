@@ -1,7 +1,14 @@
 //! The finish (time or success) must turn off the entire process tree, even if the
 //! The command is opened through the `.cmd` shim and then the rest of the process is started.
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "a test may panic, lock directly and run one long scenario"
+)]
 
 use std::{
     path::Path,
