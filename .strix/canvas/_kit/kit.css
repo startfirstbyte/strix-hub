@@ -896,3 +896,19 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .prov-body .lab-anchor .lab-sm.is-add { min-width: 26px; justify-content: center; }
 .prov-body .prov-pop-labs.lab-anchor { gap: 3px; }
 .prov-body .lab-anchor .lab-sm.is-add { min-width: 22px; width: 22px; padding-inline: 0; }
+
+/* Project folder chip (New room) */
+.lobby { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 32px; overflow-y: auto; }
+.composer-big { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 16px; }
+.composer-big h1 { font-size: 28px; font-weight: 600; margin: 0; text-align: center; }
+.folder-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 260px; padding: 6px 10px; border: 0; border-radius: var(--r); background: none; color: var(--ink-2); font: inherit; cursor: pointer; }
+.folder-chip:hover:not(:disabled), .folder-chip[aria-expanded="true"] { background: var(--sunk); color: var(--ink); }
+.folder-chip:disabled { opacity: .5; cursor: default; }
+/* Compact sidebar: smaller type and tighter rows. */
+.chat-sidebar { padding: 12px 8px; gap: 10px; font-size: 14px; }
+.chat-sidebar .nav-actions .btn { min-height: 32px; padding: 4px 10px; font-size: 14px; }
+.nav-group:has(.nav-row) ~ .nav-group { margin-top: 8px; }
+.nav-row { min-height: 30px; }
+.nav-item { padding: 5px 10px; font-size: 14px; }
+.nav-project { min-height: 26px; padding: 3px 10px; font-size: 11px; }
+.nav-pin { padding: 4px; }
