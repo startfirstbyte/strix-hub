@@ -2,7 +2,7 @@ use super::grants::always_rules;
 use super::policy::{
     WritePolicy, edit_path, in_strix_dir, is_edit_tool, member_folder, rel_to_folder,
 };
-use super::prompt_waits::Expiry;
+use super::prompt_waits::{Expiry, PromptReceiver};
 use super::requests::add_requests_in;
 use super::rules::{claude_edit_summary, command_of, is_dangerous, rule_covered, suggest_rules};
 use super::{
@@ -425,7 +425,7 @@ impl Hub {
         tool: &str,
         wait: std::time::Duration,
         waiter_closed: bool,
-        rx: tokio::sync::watch::Receiver<Option<PromptOutcome>>,
+        rx: PromptReceiver,
     ) -> Result<PromptOutcome> {
         if waiter_closed {
             // The decision received this pending but not sent (write error): treated as overdue.

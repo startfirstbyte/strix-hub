@@ -615,6 +615,8 @@ async fn spawn_failure_removes_mcp_config() {
 async fn provider_lifecycle_logs_outcomes_and_exit_codes_without_output() {
     use tracing::instrument::WithSubscriber;
 
+    crate::keep_debug_callsites_enabled();
+
     for (script, outcome, exit_code) in [
         (
             r#"echo '{"type":"result","is_error":false,"result":"private-result-canary"}'"#,
@@ -2245,4 +2247,53 @@ fn final_reply_dispatch_selects_the_provider_format() {
             "{provider:?}"
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_claude_turn_still_records_denials() {
+    let data = tempfile::tempdir().unwrap();
+    let proj = tempfile::tempdir().unwrap();
+    let cli = fake_claude_reading_mcp(
+        data.path(),
+        r#"echo '{"type":"result","is_error":true,"result":"turn failed","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"npm test"}}]}'
+exit 1"#,
+    );
+    let (hub, eng, job) =
+        mcp_turn_setup(data.path(), proj.path(), Some(cli), Duration::from_secs(30));
+    let err = run_agent_turn(&hub, &eng, &job, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("turn failed"), "{err}");
+    let cards = hub.permission_requests(&job.room_code).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].command, "npm test");
+    assert_eq!(cards[0].status, "pending");
+}
+
+#[tokio::test]
+async fn cancelled_scheduler_drains_immediate_wakes_before_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = std::sync::Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://localhost",
+    ));
+    hub.wake_now.lock().unwrap().insert(42);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let engine = AgentEngine {
+        claude: None,
+        codex: None,
+        antigravity: None,
+        claude_mcp: dir.path().join("mcp.json"),
+        timeout: Duration::from_secs(30),
+    };
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        agent_loop(hub.clone(), engine, cancel),
+    )
+    .await
+    .unwrap();
+    assert!(hub.wake_now.lock().unwrap().is_empty());
+    assert!(hub.agent_runs.lock().unwrap().is_empty());
 }

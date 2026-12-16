@@ -626,6 +626,27 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
                 .reply(&open_turn["id"], json!({"turn":{"id":"turn-1"}}))
                 .await
                 .unwrap();
+            for (thread, turn) in [("other", "turn-1"), ("thread-1", "other")] {
+                let capture = crate::permissions::DenialCapture::start();
+                fixture.write(json!({"id":"stale","method":"item/commandExecution/requestApproval","params":{
+                    "threadId":thread,"turnId":turn,"itemId":"stale",
+                    "command":"echo private-208","cwd":project.path()
+                }})).await.unwrap();
+                let denied = fixture.recv().await.unwrap();
+                assert_eq!(denied["id"], "stale");
+                assert_eq!(denied["result"]["decision"], "decline");
+                assert_eq!(
+                    hub.permission_requests(&room.code).unwrap().len(),
+                    card_count
+                );
+                capture.check(
+                    "turn_ended",
+                    "Bash",
+                    Some((member, room.id)),
+                    None,
+                    hub.exec_task(member),
+                );
+            }
             let request = if manual {
                 let diff = if oversized_edit {
                     format!("-original\n+{}", "é".repeat(10_001))
@@ -765,6 +786,7 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
             if manual {
                 let text = reply.as_deref().unwrap();
                 assert!(text.contains("The edit was denied."));
+                assert_eq!(text, "BLOCKED: Codex action declined. The edit was denied.");
                 hub.settle_task_turn(
                     member,
                     std::time::Instant::now(),
