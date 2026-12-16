@@ -64,6 +64,80 @@ fn normalize_tool(tool: &str, provider: &str) -> String {
     }
 }
 
+struct RequestCandidate<'a> {
+    tool: &'a str,
+    command: &'a str,
+    rule: &'a str,
+    input_json: &'a str,
+    dangerous: bool,
+}
+
+fn suggested_rule_text(provider: &str, allowed: &[String], tool: &str, input: &Value) -> String {
+    let mut rules = suggest_rules(tool, input);
+    if rules.len() > 1 {
+        let agy = provider == Provider::Antigravity.app();
+        let fresh: Vec<String> = rules
+            .iter()
+            .filter(|r| {
+                let have = if agy {
+                    to_agy_rule(r)
+                } else {
+                    Some(r.to_string())
+                };
+                !have.is_some_and(|h| rule_covered(allowed, &h))
+            })
+            .cloned()
+            .collect();
+        // All of the clips are allowed but still blocked: keep enough for the user to see.
+        if !fresh.is_empty() {
+            rules = fresh;
+        }
+    }
+    rules.join("\n")
+}
+
+fn find_or_merge_same_rule(
+    tx: &Connection,
+    member_id: i64,
+    task_id: Option<i64>,
+    candidate: &RequestCandidate<'_>,
+) -> Result<Option<i64>> {
+    if candidate.rule.is_empty() {
+        return Ok(None);
+    }
+    // The other command is that the same rule (`git add a` then
+    // `git add -- a` ): one card is enough, approve it and both run together.
+    let same_rule: Option<(i64, bool)> = tx
+        .query_row(
+            "SELECT id, dangerous FROM permission_requests
+             WHERE member_id=?1 AND tool_name=?2 AND rule=?3 AND status='pending' AND task_id IS ?5
+               AND created_at >= unixepoch() - ?4
+             ORDER BY id LIMIT 1",
+            params![
+                member_id,
+                candidate.tool,
+                candidate.rule,
+                REQUEST_TTL_SECS,
+                task_id
+            ],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+        )
+        .optional()?;
+    let Some((id, was_dangerous)) = same_rule else {
+        return Ok(None);
+    };
+    // A hazard command is added to the regular card: the card must carry that command
+    // and a red warning, otherwise the user approves Always without knowing which command will run.
+    if candidate.dangerous && !was_dangerous {
+        tx.execute(
+            "UPDATE permission_requests SET dangerous=1, command=?1, input_json=?2
+             WHERE id=?3",
+            params![candidate.command, candidate.input_json, id],
+        )?;
+    }
+    Ok(Some(id))
+}
+
 /// The recording part of `Hub::add_requests`, running on a connection due to the call place holding: `ask_permission_in_turn`
 /// keep connected through the waiting list registration step (see `PromptWaits`).
 pub(super) fn add_requests_in(
@@ -117,63 +191,27 @@ pub(super) fn add_requests_in(
             ids.push((id, false));
             continue;
         }
-        let mut rules = suggest_rules(tool, &d.input);
-        if rules.len() > 1 {
-            let agy = provider == Provider::Antigravity.app();
-            let fresh: Vec<String> = rules
-                .iter()
-                .filter(|r| {
-                    let have = if agy {
-                        to_agy_rule(r)
-                    } else {
-                        Some(r.to_string())
-                    };
-                    !have.is_some_and(|h| rule_covered(&allowed, &h))
-                })
-                .cloned()
-                .collect();
-            // All of the clips are allowed but still blocked: keep enough for the user to see.
-            if !fresh.is_empty() {
-                rules = fresh;
-            }
-        }
-        let rule = rules.join("\n");
+        let rule = suggested_rule_text(&provider, &allowed, tool, &d.input);
         let dangerous = is_dangerous(tool, &command);
         let mut input_json = serde_json::to_string(&d.input)?;
         if input_json.len() > MAX_INPUT_JSON_BYTES {
             input_json = json!({"truncated": true}).to_string();
         }
-        // The other command is that the same rule (`git add a` then
-        // `git add -- a` ): one card is enough, approve it and both run together.
-        if !rule.is_empty() {
-            let same_rule: Option<(i64, bool)> = tx
-                .query_row(
-                    "SELECT id, dangerous FROM permission_requests
-                     WHERE member_id=?1 AND tool_name=?2 AND rule=?3 AND status='pending' AND task_id IS ?5
-                       AND created_at >= unixepoch() - ?4
-                     ORDER BY id LIMIT 1",
-                    params![member_id, tool, rule, REQUEST_TTL_SECS,task_id],
-                    |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
-                )
-                .optional()?;
-            if let Some((id, was_dangerous)) = same_rule {
-                // A hazard command is added to the regular card: the card must carry that command
-                // and a red warning, otherwise the user approves Always without knowing which command will run.
-                if dangerous && !was_dangerous {
-                    tx.execute(
-                        "UPDATE permission_requests SET dangerous=1, command=?1, input_json=?2
-                         WHERE id=?3",
-                        params![command, input_json, id],
-                    )?;
-                }
-                ids.push((id, false));
-                continue;
-            }
+        let candidate = RequestCandidate {
+            tool,
+            command: &command,
+            rule: &rule,
+            input_json: &input_json,
+            dangerous,
+        };
+        if let Some(id) = find_or_merge_same_rule(&tx, member_id, task_id, &candidate)? {
+            ids.push((id, false));
+            continue;
         }
         tx.execute(
             "INSERT INTO permission_requests(id, room_id, member_id, provider, tool_name, input_json, command, rule, dangerous, task_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![next_id(&tx, "permission_requests")?, m.room_id, member_id, provider, tool, input_json, command, rule, dangerous as i64,task_id],
+            params![next_id(&tx, "permission_requests")?, m.room_id, member_id, provider, tool, input_json, command, rule, dangerous as i64, task_id],
         )?;
         ids.push((tx.last_insert_rowid(), true));
         insert_event(
@@ -373,7 +411,143 @@ impl Hub {
             ),
         }
     }
+}
 
+struct AlwaysRuleSnapshot {
+    rule: String,
+    created_at: i64,
+    role_id: Option<i64>,
+}
+
+struct RoomAlwaysRules {
+    claude: Vec<AlwaysRuleSnapshot>,
+    agy: Vec<AlwaysRuleSnapshot>,
+}
+
+impl RoomAlwaysRules {
+    fn load(conn: &Connection, rid: i64) -> Result<Self> {
+        Ok(Self {
+            claude: load_provider_always_rules(conn, rid, Provider::Claude)?,
+            agy: load_provider_always_rules(conn, rid, Provider::Antigravity)?,
+        })
+    }
+
+    fn covered_before(
+        &self,
+        rules: &[RuleOption],
+        agy: bool,
+        created_at: i64,
+        role_id: Option<i64>,
+    ) -> Vec<String> {
+        let active: Vec<String> = if agy { &self.agy } else { &self.claude }
+            .iter()
+            .filter(|entry| {
+                entry.created_at < created_at
+                    && (entry.role_id.is_none() || entry.role_id == role_id)
+            })
+            .map(|entry| entry.rule.clone())
+            .collect();
+        rules
+            .iter()
+            .filter(|o| {
+                if agy {
+                    o.agy_rule
+                        .as_deref()
+                        .is_some_and(|a| rule_covered(&active, a))
+                } else {
+                    rule_covered(&active, &o.rule)
+                }
+            })
+            .map(|o| o.rule.clone())
+            .collect()
+    }
+}
+
+fn load_provider_always_rules(
+    conn: &Connection,
+    rid: i64,
+    provider: Provider,
+) -> Result<Vec<AlwaysRuleSnapshot>> {
+    // Always rule comes with the creation: only the rule that precedes the card is a "yes but no" sign.
+    // role caps: the rule of thumb counts for the agent's card holding that role.
+    Ok(conn
+        .prepare(
+            "SELECT pr.rule, pr.created_at, pr.role_id FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
+             WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
+        )?
+        .query_map(params![rid, provider.app()], |r| {
+            Ok(AlwaysRuleSnapshot {
+                rule: r.get(0)?,
+                created_at: r.get(1)?,
+                role_id: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn request_view_from_row(
+    r: &rusqlite::Row<'_>,
+    prompt_waits: &super::PromptWaits,
+    always: &RoomAlwaysRules,
+) -> rusqlite::Result<PermissionRequestView> {
+    let provider: String = r.get(4)?;
+    let rule: String = r.get(7)?;
+    let input_json: String = r.get(14)?;
+    let input = serde_json::from_str::<Value>(&input_json).unwrap_or_default();
+    let provider_approval = input["provider_approval"].as_bool() == Some(true);
+    let reason = input
+        .get("reason")
+        .or_else(|| input.get("description"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let agy = provider == Provider::Antigravity.app();
+    let rules: Vec<RuleOption> = rules_of(&rule)
+        .into_iter()
+        .map(|x| RuleOption {
+            agy_rule: if agy { to_agy_rule(&x) } else { None },
+            rule: x,
+        })
+        .collect();
+    let agy_list: Vec<&str> = rules.iter().filter_map(|o| o.agy_rule.as_deref()).collect();
+    let agy_rule = (!agy_list.is_empty()).then(|| agy_list.join(", "));
+    let once_only = rules.iter().any(|o| literal_compound(&o.rule));
+    let status: String = r.get(9)?;
+    let created_at: i64 = r.get(11)?;
+    let role_id: Option<i64> = r.get(13)?;
+    let already_allowed = if status == "pending" {
+        always.covered_before(&rules, agy, created_at, role_id)
+    } else {
+        vec![]
+    };
+    let id: i64 = r.get(0)?;
+    Ok(PermissionRequestView {
+        id,
+        in_turn: status == "pending" && prompt_waits.has_live_waiter(id),
+        member_id: r.get(1)?,
+        from: r.get(2)?,
+        role: r.get(3)?,
+        provider,
+        tool_name: r.get(5)?,
+        command: r.get(6)?,
+        reason,
+        rule,
+        agy_rule,
+        rules,
+        dangerous: r.get::<_, i64>(8)? != 0,
+        once_only,
+        provider_approval,
+        delivery: r.get(15)?,
+        already_allowed,
+        status,
+        note: r.get(10)?,
+        created_at,
+        decided_at: r.get(12)?,
+    })
+}
+
+impl Hub {
     /// The room's permission requirements, id increasing gradually (maximum 200 nearest).
     /// 24 hours marked as expiry before payment.
     pub(crate) fn permission_requests(&self, code: &str) -> Result<Vec<PermissionRequestView>> {
@@ -385,20 +559,7 @@ impl Hub {
              WHERE room_id=?1 AND status='pending' AND created_at < unixepoch() - ?2",
             params![rid, REQUEST_TTL_SECS],
         )?;
-        // Always rule comes with the creation: only the rule that precedes the card is a "yes but no" sign.
-        // role caps: the rule of thumb counts for the agent's card holding that role.
-        type Allowed = Vec<(String, i64, Option<i64>)>;
-        let allowed = |provider: Provider| -> Result<Allowed> {
-            Ok(conn
-                .prepare(
-                    "SELECT pr.rule, pr.created_at, pr.role_id FROM permission_rules pr JOIN rooms rm ON rm.project_id = pr.project_id
-                     WHERE rm.id = ?1 AND pr.provider = ?2 AND pr.scope = 'always'",
-                )?
-                .query_map(params![rid, provider.app()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<rusqlite::Result<_>>()?)
-        };
-        let (allowed_claude, allowed_agy) =
-            (allowed(Provider::Claude)?, allowed(Provider::Antigravity)?);
+        let always = RoomAlwaysRules::load(&conn, rid)?;
         let mut stmt = conn.prepare(
             "SELECT * FROM (
                SELECT pr.id, pr.member_id, m.label, ro.name, pr.provider, pr.tool_name, pr.command, pr.rule,
@@ -409,84 +570,7 @@ impl Hub {
         )?;
         let rows = stmt
             .query_map(params![rid, MAX_LISTED], |r| {
-                let provider: String = r.get(4)?;
-                let rule: String = r.get(7)?;
-                let input_json: String = r.get(14)?;
-                let input = serde_json::from_str::<Value>(&input_json).unwrap_or_default();
-                let provider_approval = input["provider_approval"].as_bool() == Some(true);
-                let reason = input
-                    .get("reason")
-                    .or_else(|| input.get("description"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let agy = provider == Provider::Antigravity.app();
-                let rules: Vec<RuleOption> = rules_of(&rule)
-                    .into_iter()
-                    .map(|x| RuleOption {
-                        agy_rule: if agy { to_agy_rule(&x) } else { None },
-                        rule: x,
-                    })
-                    .collect();
-                let agy_list: Vec<&str> =
-                    rules.iter().filter_map(|o| o.agy_rule.as_deref()).collect();
-                let agy_rule = (!agy_list.is_empty()).then(|| agy_list.join(", "));
-                let once_only = rules.iter().any(|o| literal_compound(&o.rule));
-                let status: String = r.get(9)?;
-                let created_at: i64 = r.get(11)?;
-                let role_id: Option<i64> = r.get(13)?;
-                let before = |list: &Allowed| -> Vec<String> {
-                    list.iter()
-                        .filter(|(_, at, role)| {
-                            *at < created_at && (role.is_none() || *role == role_id)
-                        })
-                        .map(|(x, _, _)| x.clone())
-                        .collect()
-                };
-                let already_allowed: Vec<String> = if status == "pending" {
-                    let (allowed_claude, allowed_agy) =
-                        (before(&allowed_claude), before(&allowed_agy));
-                    rules
-                        .iter()
-                        .filter(|o| {
-                            if agy {
-                                o.agy_rule
-                                    .as_deref()
-                                    .is_some_and(|a| rule_covered(&allowed_agy, a))
-                            } else {
-                                rule_covered(&allowed_claude, &o.rule)
-                            }
-                        })
-                        .map(|o| o.rule.clone())
-                        .collect()
-                } else {
-                    vec![]
-                };
-                let id: i64 = r.get(0)?;
-                Ok(PermissionRequestView {
-                    id,
-                    in_turn: status == "pending" && self.prompt_waits.has_live_waiter(id),
-                    member_id: r.get(1)?,
-                    from: r.get(2)?,
-                    role: r.get(3)?,
-                    provider,
-                    tool_name: r.get(5)?,
-                    command: r.get(6)?,
-                    reason,
-                    rule,
-                    agy_rule,
-                    rules,
-                    dangerous: r.get::<_, i64>(8)? != 0,
-                    once_only,
-                    provider_approval,
-                    delivery: r.get(15)?,
-                    already_allowed,
-                    status,
-                    note: r.get(10)?,
-                    created_at,
-                    decided_at: r.get(12)?,
-                })
+                request_view_from_row(r, &self.prompt_waits, &always)
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
