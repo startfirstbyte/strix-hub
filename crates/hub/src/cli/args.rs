@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
     disable_help_subcommand = true,
     subcommand_required = true
 )]
-pub enum Command {
+pub(crate) enum Command {
     Serve,
     Help,
     #[command(subcommand)]
@@ -88,29 +88,29 @@ pub enum Command {
 }
 
 #[derive(Clone, clap::ValueEnum)]
-pub enum Scope {
+pub(crate) enum Scope {
     Once,
     Always,
     Role,
 }
 
 #[derive(Subcommand)]
-pub enum Room {
+pub(crate) enum Room {
     #[command(args_override_self = true)]
     New(RoomNewArgs),
 }
 
 #[derive(clap::Args)]
-pub struct RoomNewArgs {
+pub(crate) struct RoomNewArgs {
     #[arg(long)]
-    pub team: bool,
+    pub(crate) team: bool,
     #[arg(long)]
-    pub auto: bool,
+    pub(crate) auto: bool,
     #[arg(long, allow_hyphen_values = true)]
-    pub name: Option<Option<String>>,
+    pub(crate) name: Option<Option<String>>,
     #[arg(long, allow_hyphen_values = true)]
-    pub folder: Option<Option<String>>,
-    pub goal: Vec<String>,
+    pub(crate) folder: Option<Option<String>>,
+    pub(crate) goal: Vec<String>,
 }
 
 // The old CLI treats "--" and unknown flags as literal text. Only room new,
@@ -171,7 +171,7 @@ fn compatibility_args(args: &mut Vec<String>) {
     }
 }
 
-pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
+pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
     let mut args: Vec<_> = args.into_iter().collect();
     match args.as_slice() {
         [] => return Ok(Command::Serve),

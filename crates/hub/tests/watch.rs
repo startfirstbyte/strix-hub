@@ -1,6 +1,13 @@
 //! Attachments, canvas, git branches and PR: run with real git repo in the folder
 //! Temporary and a fake `gh` command.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "a test may panic, lock directly and run one long scenario"
+)]
 
 use std::sync::Arc;
 #[cfg(unix)]

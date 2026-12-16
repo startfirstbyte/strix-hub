@@ -248,6 +248,7 @@ async fn supervise_turn(
             tracing::warn!(pid, timeout_secs = timeout.as_secs(), "Provider process wait timed out");
             Err(anyhow::anyhow!("Provider turn timed out"))
         },
+        // `drain` and `stall` end in `pending()`, so they never complete.
         _ = drain => unreachable!(),
         result = turn => result,
         _ = stall => unreachable!(),

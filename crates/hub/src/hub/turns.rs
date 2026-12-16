@@ -326,7 +326,6 @@ pub(crate) struct TurnStart {
     pub(crate) woken_by_user: bool,
     pub(crate) is_plan_report_only: bool,
     /// Open task seen at turn start; only `exec_task_id` drives state and write access.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) task_id: Option<i64>,
     pub(crate) exec_task_id: Option<i64>,
     pub(crate) inherited_task_id: Option<i64>,
