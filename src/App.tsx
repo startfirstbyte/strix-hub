@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import Nav, { AppHeader } from "./components/navigator/Nav";
+import AppHeader from "./components/navigator/AppHeader";
+import Nav from "./components/navigator/Nav";
 import { pruneDrafts } from "./components/workspace/chatDrafts";
 import Lobby from "./components/workspace/Lobby";
 import Room from "./components/workspace/Room";

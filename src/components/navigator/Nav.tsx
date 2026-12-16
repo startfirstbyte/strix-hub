@@ -1,75 +1,10 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { View } from "../../App";
 import type { RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 import Splitter from "../shared/Splitter";
 import RoomActions, { type RoomHandlers } from "./RoomActions";
-
-function WindowControls({ preview }: { preview: boolean }) {
-  const [appWindow] = useState(() => preview ? null : getCurrentWindow());
-  const nativeFullscreen = !!appWindow && /Macintosh/.test(navigator.userAgent);
-  const [expanded, setExpanded] = useState(false);
-  async function toggleWindow() {
-    if (!appWindow) return;
-    if (nativeFullscreen) {
-      await appWindow.setFullscreen(!(await appWindow.isFullscreen()));
-    } else {
-      await appWindow.toggleMaximize();
-    }
-  }
-
-  useEffect(() => {
-    if (!appWindow) return;
-    let active = true;
-    const refresh = async () => {
-      const next = nativeFullscreen ? await appWindow.isFullscreen() : await appWindow.isMaximized();
-      if (active) setExpanded(next);
-    };
-    const unlisten = appWindow.onResized(refresh);
-    void refresh();
-    return () => {
-      active = false;
-      void unlisten.then(stop => stop());
-    };
-  }, [appWindow, nativeFullscreen]);
-
-  const restoreIcon = "M3 3V1h8v8H9 M1 3h8v8H1Z";
-  const maximizeIcon = "M1 1h10v10H1Z";
-  const toggle = nativeFullscreen
-    ? (expanded ? "Exit Full Screen" : "Enter Full Screen")
-    : (expanded ? "Restore" : "Maximize");
-  return <div className="window-controls">
-    <button className="win-btn" aria-label="Minimize" title="Minimize" onClick={() => appWindow?.minimize()}>
-      <svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10" /></svg>
-    </button>
-    <button className="win-btn" aria-label={toggle} title={toggle} onClick={toggleWindow}>
-      <svg aria-hidden="true" viewBox="0 0 12 12">
-        <path d={expanded ? restoreIcon : maximizeIcon} data-restore={preview ? restoreIcon : undefined} />
-      </svg>
-    </button>
-    <button className="win-btn is-close" aria-label="Close" title="Close" onClick={() => appWindow?.close()}>
-      <svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11" /></svg>
-    </button>
-  </div>;
-}
-
-export function AppHeader({ open, onToggle, roomHeader, previewWindow = false }: {
-  open: boolean;
-  onToggle: () => void;
-  previewWindow?: boolean;
-  roomHeader?: (element: HTMLDivElement | null) => void;
-}) {
-  const label = open ? "Collapse sidebar" : "Expand sidebar";
-  return <header className="app-header" data-tauri-drag-region="">
-    <button className="btn icon-btn-sm nav-toggle" aria-expanded={open} aria-label={label}
-      title={label} onClick={onToggle}>{Icon.sidebar(16)}</button>
-    <div className="header-content" ref={roomHeader} data-tauri-drag-region="" />
-    {(previewWindow || (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window)) &&
-      <WindowControls preview={previewWindow} />}
-  </header>;
-}
 
 export default function Nav(props: RoomHandlers & {
   open: boolean;
