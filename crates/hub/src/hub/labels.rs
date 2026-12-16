@@ -342,7 +342,6 @@ impl Hub {
         insert_event(&tx, m.room_id, &event)?;
         let woken = crate::tasks::on_member_labels_changed(&tx, m.room_id, member_id, &unique_ids)?;
         tx.commit()?;
-        self.revoke_ineligible_full_access(&conn, m.room_id)?;
         drop(conn);
         self.wake(&woken);
         Ok(())

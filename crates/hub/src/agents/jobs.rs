@@ -3,6 +3,7 @@ use crate::hub::{
     Hub, MASTER_TEMPLATE, check_single_master, insert_event, next_id, random_code, room_id,
 };
 use crate::permissions::RoomPermissionMode;
+use crate::tasks::{WaitReason, record_member_wait};
 use anyhow::{Result, bail};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -149,7 +150,7 @@ impl Hub {
     /// Like `agents_with_work`, with another agent's cluster number being `batch_secs`.
     pub(crate) fn agents_with_work_after(&self, batch_secs: i64) -> Result<Vec<i64>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT DISTINCT m.id FROM members m JOIN inbox i ON i.member_id = m.id
              JOIN messages msg ON msg.id = i.message_id
              JOIN rooms r ON r.id = m.room_id
@@ -159,19 +160,27 @@ impl Hub {
                AND (msg.member_id IS NULL OR msg.created_at <= unixepoch() - ?1)
                AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())",
         )?;
-        let ids = stmt
+        let ready = stmt
             .query_map([batch_secs], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        Ok(ids)
+            .collect::<Result<Vec<_>, _>>()?;
+        if record_message_batch(&conn, batch_secs, &ready).is_err() {
+            tracing::warn!(target: super::LOG_TARGET, "Could not observe batched task messages");
+        }
+        Ok(ready)
     }
 
     pub fn agent_job(&self, member_id: i64) -> Result<Option<AgentJob>> {
-        let Some(mut job) = self.snapshot_agent_job(member_id)? else {
-            return Ok(None);
+        let mut job = {
+            let conn = self.conn();
+            let Some(mut job) = Self::agent_job_from_db(&conn, member_id)? else {
+                return Ok(None);
+            };
+            if let Some(access) = self.active_turn_access(member_id) {
+                job.can_write = self.label_writer(&conn, member_id)?;
+                job.turn_access = Some(access);
+            }
+            job
         };
-        if job.flow == "labels" {
-            job.can_write |= self.active_task_writer(&self.conn(), member_id)?;
-        }
         self.load_turn_rules(&mut job);
         Ok(Some(job))
     }
@@ -180,7 +189,7 @@ impl Hub {
         Self::agent_job_from_db(&self.conn(), member_id)
     }
 
-    pub(super) fn agent_job_from_db(
+    pub(crate) fn agent_job_from_db(
         conn: &rusqlite::Connection,
         member_id: i64,
     ) -> Result<Option<AgentJob>> {
@@ -232,11 +241,34 @@ impl Hub {
             folder: PathBuf::from(row.folder),
             mode: row.mode,
             permission_mode: row.permission_mode,
+            turn_access: None,
             can_write,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
         }))
     }
+}
+
+fn record_message_batch(conn: &rusqlite::Connection, batch_secs: i64, ready: &[i64]) -> Result<()> {
+    let members: Vec<i64> = conn
+        .prepare_cached(
+            "SELECT DISTINCT m.id FROM tasks t JOIN members m ON m.id = t.member_id
+             JOIN inbox i ON i.member_id = m.id
+             JOIN messages msg ON msg.id = i.message_id
+             JOIN rooms r ON r.id = m.room_id
+             WHERE t.status IN ('queued','running','failed')
+               AND m.launched_by_hub = 1 AND m.app IN ('claude_code','antigravity','gemini_cli','codex')
+               AND m.status IN ('waiting','offline') AND r.status = 'open'
+               AND i.wake = 1 AND i.delivered_at IS NULL
+               AND msg.member_id IS NOT NULL AND msg.created_at > unixepoch() - ?1
+               AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())",
+        )?
+        .query_map([batch_secs], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for member in members.into_iter().filter(|member| !ready.contains(member)) {
+        record_member_wait(conn, member, WaitReason::MessageBatch);
+    }
+    Ok(())
 }
 
 struct JobRow {

@@ -799,6 +799,7 @@ async fn codex_approvals_in_a_mixed_room_survive_a_mode_change_and_resume() {
                 let plans = hub.room_tasks(&room.code).unwrap();
                 assert_eq!(plans[0].tasks[0].state, "blocked");
                 assert_eq!(plans[0].tasks[1].state, "waiting_dep");
+                hub.task_action(plans[0].tasks[0].id, "retry").unwrap();
             } else {
                 assert!(reply.is_none());
             }

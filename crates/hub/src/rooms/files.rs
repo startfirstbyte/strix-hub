@@ -449,6 +449,9 @@ impl Hub {
         let pending = if src.starts_with(&project) {
             PendingAttachment::existing(src)
         } else {
+            if self.active_turn_access(m.id) == Some(crate::agents::TurnAccess::Read) {
+                bail!("Read turns can only attach existing project files");
+            }
             copy_into_project(&src, &project, &sha)?
         };
         let stored = &pending.path;

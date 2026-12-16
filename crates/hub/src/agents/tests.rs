@@ -17,35 +17,65 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
-#[test]
-fn full_access_requires_a_code_label_in_label_rooms() {
+#[tokio::test]
+async fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
-    let code_label = hub
-        .list_labels()
-        .unwrap()
-        .into_iter()
-        .find(|label| label.name == "Code")
-        .unwrap()
-        .id;
     let room = hub
         .create_labels_room(
             dir.path().to_str().unwrap(),
-            &[crate::hub::NewRoomProvider {
-                provider: "codex".into(),
-                master: true,
-                label_ids: vec![code_label],
-                model: None,
-                effort: None,
-            }],
+            &[
+                crate::hub::NewRoomProvider {
+                    provider: "codex".into(),
+                    master: true,
+                    label_ids: vec![],
+                    model: None,
+                    effort: None,
+                },
+                crate::hub::NewRoomProvider {
+                    provider: "claude".into(),
+                    master: false,
+                    label_ids: vec![],
+                    model: None,
+                    effort: None,
+                },
+            ],
         )
         .unwrap();
-    let writer = hub.members(&room.code).unwrap()[0].id;
+    let members = hub.members(&room.code).unwrap();
+    let codex = members.iter().find(|m| m.app == "codex").unwrap().id;
+    let claude = members.iter().find(|m| m.app == "claude_code").unwrap().id;
     hub.grant_full_access(&room.code).unwrap();
-    assert!(hub.room_full_access_state(&room.code).unwrap().1.active);
-    hub.update_member_labels(writer, &[], None, None).unwrap();
-    assert!(!hub.room_full_access_state(&room.code).unwrap().1.active);
-    assert!(hub.grant_full_access(&room.code).is_err());
+    let state = hub.room_full_access_state(&room.code).unwrap().1;
+    assert!(state.active);
+    assert_eq!(state.eligible_member_ids, vec![codex, claude]);
+    hub.post_user(&room.code, "@Codex make the first edit")
+        .unwrap();
+    hub.post_user(&room.code, "@Claude make the second edit")
+        .unwrap();
+    let sem = Semaphore::new(2);
+    let running = std::sync::Mutex::default();
+    let cancel = CancellationToken::new();
+    let (_permit, job, turn) = acquire_agent_turn(&hub, &sem, &running, codex, &cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(turn.woken_by_user);
+    assert_eq!(turn.exec_task_id, None);
+    assert_eq!(job.turn_access, Some(TurnAccess::Write));
+    assert!(job.can_write);
+    assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
+    assert_eq!(
+        hub.write_policy(&hub.conn(), room.id, codex).unwrap(),
+        crate::permissions::WritePolicy::Full
+    );
+    assert!(running.lock().unwrap()[&codex].1);
+    assert!(
+        acquire_agent_turn(&hub, &sem, &running, claude, &CancellationToken::new())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -87,7 +117,7 @@ async fn full_access_applies_to_all_eligible_writers_in_the_room() {
                 crate::hub::NewRoomProvider {
                     provider: "codex".into(),
                     master: false,
-                    label_ids: vec![review_label],
+                    label_ids: vec![code_label, review_label],
                     model: None,
                     effort: None,
                 },
@@ -101,11 +131,19 @@ async fn full_access_applies_to_all_eligible_writers_in_the_room() {
     hub.grant_full_access(&room.code).unwrap();
     let state = hub.room_full_access_state(&room.code).unwrap().1;
     assert!(state.active);
-    assert_eq!(state.eligible_member_ids, vec![agy, claude]);
+    assert_eq!(state.eligible_member_ids, vec![agy, claude, codex]);
+    let master = hub.agent_job(agy).unwrap().unwrap().key;
+    let specs = serde_json::from_value::<Vec<crate::tasks::TaskSpec>>(json!([
+        {"label":"Code","provider":"antigravity","title":"First write"},
+        {"label":"Code","provider":"claude","title":"Second write"}
+    ]))
+    .unwrap();
+    hub.create_tasks(&master, &specs).unwrap();
+    hub.dispatch_for_test(&room.code);
 
     let sem = Semaphore::new(3);
     let running = std::sync::Mutex::new(HashMap::new());
-    // Non-writer stays on the room's base mode (Auto).
+    // A turn with neither a user chat wake nor a task stays in the base room mode.
     {
         let (_, job, turn) =
             acquire_agent_turn(&hub, &sem, &running, codex, &CancellationToken::new())
@@ -114,6 +152,9 @@ async fn full_access_applies_to_all_eligible_writers_in_the_room() {
                 .unwrap();
         assert_eq!(job.permission_mode, Some(RoomPermissionMode::Auto));
         assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Auto));
+        assert_eq!(job.turn_access, Some(TurnAccess::Read));
+        assert!(!job.can_write);
+        assert!(!running.lock().unwrap()[&codex].1);
     }
     // Both eligible writers receive FullAccess in the same room.
     for writer in [agy, claude] {
@@ -125,6 +166,14 @@ async fn full_access_applies_to_all_eligible_writers_in_the_room() {
         assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
         assert_eq!(turn.permission_mode, Some(RoomPermissionMode::FullAccess));
         assert!(hub.with_full_access_turn(&job, || Ok(())).is_ok());
+        if writer == agy {
+            assert!(
+                acquire_agent_turn(&hub, &sem, &running, claude, &cancel)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
         hub.finish_full_access_turn(&job);
         running.lock().unwrap().remove(&writer);
     }
@@ -273,6 +322,13 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
         }
         if labels {
             hub.update_member_labels(member, &[], None, None).unwrap();
+            let master = hub.agent_job(other).unwrap().unwrap().key;
+            let tasks = serde_json::from_value::<Vec<crate::tasks::TaskSpec>>(json!([
+                {"label":"Code review","provider":"codex","title":"Review queued changes"}
+            ]))
+            .unwrap();
+            hub.create_tasks(&master, &tasks).unwrap();
+            hub.dispatch_for_test(&room.code);
         } else {
             hub.set_writer(&room.code, Some(other)).unwrap();
         }
@@ -291,6 +347,7 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
         assert_eq!(job.permission_mode, turn.permission_mode);
         assert_eq!(turn.inbox_mark, follow_up);
         assert!(turn.woken_by_user);
+        assert_eq!(turn.exec_task_id, labels.then_some(1));
         assert!(!job.can_write);
         let command = build_command(&job, &engine, &engine.claude_mcp).unwrap();
         let args: Vec<_> = command.as_std().get_args().collect();
@@ -312,10 +369,10 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
             hub.update_member_labels(member, &[code_label], None, None)
                 .unwrap();
             drop(held);
-            assert!(
-                waiting.await.unwrap().is_none(),
-                "A new writer must wait for the active writer"
-            );
+            let (_, job, _) = waiting.await.unwrap().unwrap();
+            assert_eq!(job.turn_access, Some(TurnAccess::Read));
+            assert!(!job.can_write);
+            assert!(!running.lock().unwrap()[&member].1);
         }
     }
 }
@@ -1375,6 +1432,7 @@ fn non_writers_cannot_edit_on_their_own() {
         folder: dir.path().to_path_buf(),
         mode: "review".into(),
         permission_mode: None,
+        turn_access: None,
         can_write: false,
         turn_rules: Vec::new(),
         claude_rules: Vec::new(),
@@ -1565,6 +1623,7 @@ fn prompt_test_job() -> AgentJob {
         folder: PathBuf::new(),
         mode: "review".into(),
         permission_mode: None,
+        turn_access: None,
         can_write: true,
         turn_rules: Vec::new(),
         claude_rules: Vec::new(),
@@ -2096,7 +2155,8 @@ fn labels_room_agent_job_and_build_command() {
     assert!(claude_prompt.contains("@Claude"), "{claude_prompt}");
     assert!(claude_prompt.contains("@Antigravity"), "{claude_prompt}");
     assert!(
-        claude_prompt.contains("during a turn for a Code task assigned to you"),
+        claude_prompt
+            .contains("Project writes require a write-enabled task or a direct user chat turn"),
         "{claude_prompt}"
     );
     assert!(claude_prompt.contains("hub_tasks"), "{claude_prompt}");
@@ -2217,13 +2277,22 @@ fn should_defer_code_turn_serializes_same_room_only() {
         folder: PathBuf::from("."),
         mode: "review".into(),
         permission_mode: None,
+        turn_access: (flow == "labels").then_some(if can_write {
+            TurnAccess::Write
+        } else {
+            TurnAccess::Read
+        }),
         can_write,
         turn_rules: Vec::new(),
         claude_rules: Vec::new(),
     };
     let claude_code_r1 = make(1, 10, "labels", true);
     let agy_code_r1 = make(2, 10, "labels", true);
-    let agy_non_code_r1 = make(3, 10, "labels", false);
+    let claude_read_r1 = make(3, 10, "labels", false);
+    let codex_read_r1 = AgentJob {
+        provider: Provider::Codex,
+        ..claude_read_r1.clone()
+    };
     let agy_code_r2 = make(4, 20, "labels", true);
     let roles_writer_r1 = make(5, 10, "roles", true);
 
@@ -2232,7 +2301,8 @@ fn should_defer_code_turn_serializes_same_room_only() {
 
     assert!(!should_defer_code_turn(&claude_code_r1, &running));
     assert!(should_defer_code_turn(&agy_code_r1, &running));
-    assert!(!should_defer_code_turn(&agy_non_code_r1, &running));
+    assert!(should_defer_code_turn(&claude_read_r1, &running));
+    assert!(!should_defer_code_turn(&codex_read_r1, &running));
     assert!(!should_defer_code_turn(&agy_code_r2, &running));
     assert!(!should_defer_code_turn(&roles_writer_r1, &running));
 

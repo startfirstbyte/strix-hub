@@ -10,3 +10,4 @@ Use this index to distinguish recorded decisions and their implementation status
 ## Draft Proposals
 
 - [Skill Management Proposal](skill-management-proposal.md) describes adding, enabling, and disabling skills for Claude Code and Antigravity.
+- [Parallel Provider Execution Proposal](parallel-provider-execution-proposal.md) describes the logical architecture for measuring task waits and running independent provider work in parallel ([#232](https://github.com/startfirstbyte/strix/issues/232)).

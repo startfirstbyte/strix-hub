@@ -2,6 +2,7 @@ use super::session::session_rollover_limit_for;
 use super::{AgentEngine, AgentJob, MAX_PARALLEL, TICK, run_agent_turn};
 use crate::hub::{Hub, TurnStart};
 use crate::permissions::RoomPermissionMode;
+use crate::tasks::{WaitReason, record_member_wait, record_task_wait};
 use anyhow::Result;
 use rusqlite::params;
 use std::collections::HashMap;
@@ -189,14 +190,49 @@ pub(super) fn apply_wake_now(hub: &Hub, cooldown: &mut HashMap<i64, (u32, Instan
     }
 }
 
-/// In the labeling room, two providers with the same `Code` label do not run simultaneously at the top.
-/// A project folder to avoid overwriting each other's files.
 pub(super) fn should_defer_code_turn(job: &AgentJob, running: &HashMap<i64, (i64, bool)>) -> bool {
-    job.flow == "labels"
-        && job.can_write
+    requires_writer_lock(job)
         && running
             .iter()
-            .any(|(&mid, &(rid, is_code))| mid != job.member_id && rid == job.room_id && is_code)
+            .any(|(&mid, &(rid, locked))| mid != job.member_id && rid == job.room_id && locked)
+}
+
+fn requires_writer_lock(job: &AgentJob) -> bool {
+    job.turn_access
+        .is_some_and(|access| access.requires_writer_lock(job.provider))
+}
+
+pub(crate) fn label_turn_access(
+    conn: &rusqlite::Connection,
+    job: &AgentJob,
+    turn: &TurnStart,
+) -> Result<Option<super::TurnAccess>> {
+    use super::TurnAccess;
+    if job.flow != "labels" {
+        return Ok(None);
+    }
+    let Some(task) = turn.exec_task_id else {
+        return Ok(Some(if turn.woken_by_user {
+            TurnAccess::Write
+        } else {
+            TurnAccess::Read
+        }));
+    };
+    let writes = conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM tasks t JOIN labels l ON l.id = t.label_id
+            WHERE t.id = ?1 AND t.member_id = ?2
+              AND t.status IN ('queued','running','failed')
+              AND (l.writes_code = 1 OR (l.builtin = 1 AND l.name IN ('Testing','Design')))
+        )",
+        params![task, job.member_id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    Ok(Some(if writes {
+        TurnAccess::Write
+    } else {
+        TurnAccess::Read
+    }))
 }
 
 pub(crate) async fn acquire_agent_turn<'a>(
@@ -212,6 +248,7 @@ pub(crate) async fn acquire_agent_turn<'a>(
         permit = sem.acquire() => permit?,
     };
     if hub.memory_low() {
+        record_member_wait(&hub.conn(), member_id, WaitReason::Memory);
         return Ok(None);
     }
     // Capture the job and inbox under the same lock as mode changes and user follow-ups.
@@ -219,14 +256,21 @@ pub(crate) async fn acquire_agent_turn<'a>(
     let Some(mut job) = Hub::agent_job_from_db(&conn, member_id)? else {
         return Ok(None);
     };
-    let mut guard = crate::lock_or_recover(running, "running");
     let mut turn =
         Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
-    let permanent_writer = job.can_write;
-    if job.flow == "labels" {
-        job.can_write |= Hub::task_writer(&conn, member_id, turn.exec_task_id)?;
+    turn.access = label_turn_access(&conn, &job, &turn)?;
+    if let Some(access) = turn.access {
+        job.can_write = access.can_write();
+        job.turn_access = Some(access);
     }
+    let mut guard = crate::lock_or_recover(running, "running");
     if should_defer_code_turn(&job, &guard) {
+        if let Some(task) = turn.exec_task_id {
+            record_task_wait(&conn, task, WaitReason::WriterLock);
+        }
+        drop(guard);
+        drop(conn);
+        hub.note_queued_turn(member_id, &job.label);
         return Ok(None);
     }
     if let Err(error) =
@@ -234,7 +278,7 @@ pub(crate) async fn acquire_agent_turn<'a>(
     {
         tracing::warn!(target: super::LOG_TARGET, "{}: could not start a new session: {error}", job.label);
     }
-    if hub.begin_full_access_turn(&job, permanent_writer, cancel) {
+    if hub.begin_full_access_turn(&job, cancel) {
         job.permission_mode = Some(RoomPermissionMode::FullAccess);
         turn.permission_mode = job.permission_mode;
     }
@@ -242,10 +286,9 @@ pub(crate) async fn acquire_agent_turn<'a>(
         hub.finish_full_access_turn(&job);
         return Err(error);
     }
-    guard.insert(
-        member_id,
-        (job.room_id, job.flow == "labels" && job.can_write),
-    );
+    guard.insert(member_id, (job.room_id, requires_writer_lock(&job)));
+    drop(guard);
+    crate::lock_or_recover(&hub.queued_notice, "queued_notice").remove(&member_id);
     Ok(Some((permit, job, turn)))
 }
 
@@ -316,23 +359,15 @@ fn reserve_turn(
         return false;
     }
     if low_memory {
+        record_member_wait(&hub.conn(), id, WaitReason::Memory);
         hub.note_memory_hold_for(id);
         return false;
     }
     let Ok(Some(job)) = hub.snapshot_agent_job(id) else {
         return false;
     };
-    {
-        let mut guard = crate::lock_or_recover(running, "running");
-        if should_defer_code_turn(&job, &guard) {
-            drop(guard);
-            hub.note_queued_turn(id, &job.label);
-            return false;
-        }
-        // The writer is reserved only once this turn has a permit.
-        guard.insert(id, (job.room_id, false));
-    }
-    crate::lock_or_recover(&hub.queued_notice, "queued_notice").remove(&id);
+    // The inbox and access decision are captured after obtaining a permit.
+    crate::lock_or_recover(running, "running").insert(id, (job.room_id, false));
     true
 }
 
