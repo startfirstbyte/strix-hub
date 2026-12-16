@@ -1061,19 +1061,26 @@ fn interrupted_turns_are_reset_on_start() {
     let id = hub
         .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
         .unwrap();
+    let key = hub.agent_job(id).unwrap().unwrap().key;
+    hub.post_user(&room.code, "status?").unwrap();
+    hub.read(&key).unwrap();
     hub.set_agent_status(id, "working", Some(1)).unwrap();
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 1);
     assert_eq!(hub.members(&room.code).unwrap()[0].status, "waiting");
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 0);
-    let notices = hub
-        .messages(&room.code, 0)
-        .unwrap()
-        .into_iter()
-        .filter(|m| {
-            m.body.contains("interrupted by a Hub restart") && m.body.contains("send it again")
-        })
-        .count();
-    assert_eq!(notices, 1);
+    let notices = || {
+        hub.messages(&room.code, 0)
+            .unwrap()
+            .iter()
+            .filter(|m| m.body.contains("Send it again to retry"))
+            .count()
+    };
+    assert_eq!(notices(), 1);
+    // Nothing unanswered (the agent replied): no notice.
+    hub.post_agent(&key, "on it", None).unwrap();
+    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    hub.reset_interrupted_turns().unwrap();
+    assert_eq!(notices(), 1);
 }
 
 #[test]
@@ -1093,7 +1100,7 @@ fn queued_turn_notice_posts_once_per_wait() {
         hub.messages(&room.code, 0)
             .unwrap()
             .iter()
-            .filter(|m| m.body.contains("is queued"))
+            .filter(|m| m.body.contains("is waiting: another agent"))
             .count()
     };
     hub.note_queued_turn(id, "Claude");

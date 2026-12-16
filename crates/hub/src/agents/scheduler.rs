@@ -86,16 +86,22 @@ impl Hub {
                    AND m.app='antigravity' AND r.permission_mode='auto'",
                 [crate::permissions::REQUEST_TTL_SECS],
             )?;
-            // Everyone else: the turn may have read a message and died before answering, so tell
-            // the user to resend instead of leaving the question silently unanswered.
+            // Everyone else: only when the user's latest message was read by the turn but never
+            // answered. Still-unread messages restart on their own, so they need no notice.
             tx.execute(
                 "INSERT INTO messages(room_id, kind, body)
-                 SELECT m.room_id, 'event', m.label || ' was interrupted by a Hub restart. ' ||
-                    'Messages still waiting will be handled automatically. ' ||
-                    'If your last message got no reply, send it again.'
+                 SELECT m.room_id, 'event', m.label || ' was interrupted by a Hub restart before ' ||
+                    'replying to your last message. Send it again to retry.'
                  FROM members m JOIN rooms r ON r.id=m.room_id
                  WHERE m.launched_by_hub=1 AND m.status='working'
-                   AND NOT (m.app='antigravity' AND r.permission_mode='auto')",
+                   AND NOT (m.app='antigravity' AND r.permission_mode='auto')
+                   AND EXISTS (
+                        SELECT 1 FROM inbox i
+                        WHERE i.member_id=m.id AND i.delivered_at IS NOT NULL
+                          AND i.message_id = (SELECT max(u.id) FROM messages u
+                                WHERE u.room_id=m.room_id AND u.member_id IS NULL AND u.kind='chat')
+                          AND NOT EXISTS (SELECT 1 FROM messages a
+                                WHERE a.member_id=m.id AND a.id > i.message_id))",
                 [],
             )?;
             let count = tx.execute(
@@ -118,7 +124,7 @@ impl Hub {
             return;
         }
         let text = format!(
-            "{label} is queued: another agent is editing the project. Your message is saved and {label} will reply when that turn ends. No need to resend."
+            "{label} is waiting: another agent is editing the project. Pending requests are saved and run when that turn ends. No need to resend."
         );
         if let Err(e) = self.agent_event(member_id, &text) {
             crate::lock_or_recover(&self.queued_notice, "queued_notice").remove(&member_id);
@@ -274,6 +280,8 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
         // Lack of RAM (#22): not opening a new turn, the message remains in the inbox until the RAM is restored.
         let low_memory = hub.memory_low();
         let ids = hub.agents_with_work().unwrap_or_default();
+        // An agent that stopped waiting (stopped, removed, nothing pending) may be told again later.
+        crate::lock_or_recover(&hub.queued_notice, "queued_notice").retain(|id| ids.contains(id));
         for id in ids {
             if reserve_turn(&hub, &running, &cooldown, low_memory, id) {
                 spawn_scheduled_turn(&hub, &eng, &sem, &running, &done_tx, id);
