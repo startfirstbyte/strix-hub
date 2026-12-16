@@ -3,7 +3,9 @@ import type { MarkedToken, Token, Tokens } from "marked";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Icon } from "../../lib/icons";
 import { linkTarget, type FileRef } from "../../lib/reply";
+import { canRenderGraph, isMermaidLang } from "../../lib/mermaid";
 import ExpandDialog from "./ExpandDialog";
+import GraphBlock from "./GraphBlock";
 
 export function RawToggle({ raw, onToggle }: { raw: boolean; onToggle: () => void }) {
   return (
@@ -116,18 +118,27 @@ export function inline(tokens: Token[] | undefined): ReactNode[] {
   });
 }
 
-// Dispatch diagram languages here when a graph renderer is available.
-function CodeBlock({ code, lang }: { code: string; lang?: string }) {
+/** Diagrams are drawn only in provider replies. User messages show diagram source as code. */
+export const GraphContext = createContext(false);
+
+function CodeBlock({ code, lang, note }: { code: string; lang?: string; note?: string }) {
   const label = (lang ?? "").trim().split(/\s+/)[0];
   return (
     <div className="code-block">
       <div className="cb-head">
         <span className="cb-lang mono">{label || "text"}</span>
+        {note && <span className="cb-note">{note}</span>}
         <CopyButton text={code} />
       </div>
       <pre className="mono"><code>{code}</code></pre>
     </div>
   );
+}
+
+function CodeOrGraph({ code, lang }: { code: string; lang?: string }) {
+  const graphs = useContext(GraphContext);
+  if (!graphs || !isMermaidLang(lang) || !canRenderGraph(code)) return <CodeBlock code={code} lang={lang} />;
+  return <GraphBlock code={code} fallback={(note) => <CodeBlock code={code} lang={lang} note={note} />} />;
 }
 
 function listItem(item: Tokens.ListItem, i: number): ReactNode {
@@ -192,7 +203,7 @@ export function blocks(tokens: Token[], tight = false): ReactNode[] {
         return <H key={i} className="md-h">{inline(t.tokens)}</H>;
       }
       case "code":
-        return <CodeBlock key={i} code={t.text} lang={t.lang} />;
+        return <CodeOrGraph key={i} code={t.text} lang={t.lang} />;
       case "blockquote":
         return <blockquote key={i}>{blocks(t.tokens)}</blockquote>;
       case "list": {

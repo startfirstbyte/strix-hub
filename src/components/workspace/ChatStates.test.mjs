@@ -350,3 +350,15 @@ test("expanding and closing a table leaves the message formatted", async (t) => 
   assert.ok(document.querySelector(".me table"));
   assert.equal(button("Raw").getAttribute("aria-pressed"), "false");
 });
+
+test("a diagram in a user message stays code and is never drawn", async (t) => {
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  const body = "| A | B |\n|---|---|\n| x | y |\n\n```mermaid\nflowchart LR\n  A --> B\n```";
+  await act(async () => read.resolve([{ id: 1, from: "You", kind: "chat", role: null, created_at: 1, body }]));
+  const user = document.querySelector(".me.with-table");
+  assert.equal(user.querySelector(".md-graph"), null);
+  assert.match(user.querySelector(".code-block").textContent, /flowchart LR/);
+  assert.equal(user.querySelectorAll(".md-frame").length, 1);
+});
