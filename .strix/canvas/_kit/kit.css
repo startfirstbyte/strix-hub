@@ -904,3 +904,11 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .folder-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 260px; padding: 6px 10px; border: 0; border-radius: var(--r); background: none; color: var(--ink-2); font: inherit; cursor: pointer; }
 .folder-chip:hover:not(:disabled), .folder-chip[aria-expanded="true"] { background: var(--sunk); color: var(--ink); }
 .folder-chip:disabled { opacity: .5; cursor: default; }
+/* Compact sidebar: smaller type and tighter rows. */
+.chat-sidebar { padding: 12px 8px; gap: 10px; font-size: 14px; }
+.chat-sidebar .nav-actions .btn { min-height: 32px; padding: 4px 10px; font-size: 14px; }
+.nav-group:has(.nav-row) ~ .nav-group { margin-top: 8px; }
+.nav-row { min-height: 30px; }
+.nav-item { padding: 5px 10px; font-size: 14px; }
+.nav-project { min-height: 26px; padding: 3px 10px; font-size: 11px; }
+.nav-pin { padding: 4px; }
