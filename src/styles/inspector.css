@@ -177,3 +177,8 @@
   .usage-head .is-spinning svg { animation: usage-spin 1s linear infinite; }
   @keyframes usage-spin { to { transform: rotate(360deg); } }
 }
+
+/* Saved requests that have not started yet, above the composer. */
+.queued-strip { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); padding: 0 4px; margin: 0 auto 6px; width: 100%; max-width: 980px; min-width: 0; }
+.queued-tag { flex: none; border-radius: 999px; padding: 1px 8px; background: var(--warn-bg); color: var(--warn); }
+.queued-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

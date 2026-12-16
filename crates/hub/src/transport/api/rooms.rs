@@ -69,6 +69,7 @@ pub(super) async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) ->
             .into_iter().collect::<std::collections::HashMap<_, _>>(),
         "members": members,
         "handoffs": h.handoffs(&code)?,
+        "queued": h.queued_requests(&code)?,
         // null = enough RAM; the value is that Strix is pausing to open the new turn.
         "memory_pause": h.memory_pause(),
     })))

@@ -12,6 +12,23 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// A saved user request that has not started yet, with the reason it waits.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct QueuedRequest {
+    pub(crate) member_id: i64,
+    pub(crate) label: String,
+    pub(crate) reason: &'static str,
+    pub(crate) message_id: i64,
+    pub(crate) preview: String,
+}
+
 impl Hub {
     /// After a turn: run, delete the wake up error; crash, sleeping agent (`waiting`, round)
     /// Run it again after a while) and save the error so that the Members screen is now "Wake failed".
@@ -133,6 +150,66 @@ impl Hub {
         }
     }
 
+    /// User requests that are saved but not running: the agent waits behind another writer
+    /// (`busy`) or for a retry after a failed turn (`retry`). Shown above the composer.
+    pub(crate) fn queued_requests(&self, code: &str) -> Result<Vec<QueuedRequest>> {
+        let busy = crate::lock_or_recover(&self.queued_notice, "queued_notice").clone();
+        let now = unix_now();
+        let retry = {
+            let mut map = crate::lock_or_recover(&self.retry_until, "retry_until");
+            map.retain(|_, until| *until > now);
+            map.clone()
+        };
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT m.id, m.label, msg.id, msg.body
+             FROM members m JOIN rooms r ON r.id = m.room_id
+             JOIN inbox i ON i.member_id = m.id JOIN messages msg ON msg.id = i.message_id
+             WHERE r.code = ?1 AND r.status = 'open' AND m.launched_by_hub = 1
+               AND m.status IN ('waiting','offline') AND i.wake = 1 AND i.delivered_at IS NULL
+               AND msg.member_id IS NULL AND msg.kind = 'chat'
+               AND msg.id = (SELECT max(i2.message_id) FROM inbox i2 JOIN messages m2 ON m2.id = i2.message_id
+                             WHERE i2.member_id = m.id AND i2.wake = 1 AND i2.delivered_at IS NULL
+                               AND m2.member_id IS NULL AND m2.kind = 'chat')
+             ORDER BY m.id",
+        )?;
+        let rows = stmt.query_map([code], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = vec![];
+        for row in rows {
+            let (member_id, label, message_id, body) = row?;
+            let reason = if retry.get(&member_id).is_some_and(|until| *until > now) {
+                "retry"
+            } else if busy.contains(&member_id) {
+                "busy"
+            } else {
+                continue;
+            };
+            let preview = body
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or_default()
+                .chars()
+                .take(120)
+                .collect();
+            out.push(QueuedRequest {
+                member_id,
+                label,
+                reason,
+                message_id,
+                preview,
+            });
+        }
+        Ok(out)
+    }
+
     /// Enter the last answer of the starting turn at `started`, unless the turn is stopped or the person
     /// Reopened the agent after that mark.
     pub(super) fn post_reply_since(
@@ -175,11 +252,14 @@ pub(super) fn note_turn_done(
         .is_some_and(|t| *t >= started);
     if ok || resumed {
         cooldown.remove(&id);
+        crate::lock_or_recover(&hub.retry_until, "retry_until").remove(&id);
     } else {
         let n = cooldown.get(&id).map(|c| c.0).unwrap_or(0) + 1;
         let wait = Duration::from_secs(60 * 2u64.pow(n.saturating_sub(1).min(4)))
             .min(Duration::from_secs(900));
         cooldown.insert(id, (n, Instant::now() + wait));
+        let until = unix_now() + wait.as_secs() as i64;
+        crate::lock_or_recover(&hub.retry_until, "retry_until").insert(id, until);
     }
 }
 
@@ -187,6 +267,7 @@ pub(super) fn note_turn_done(
 pub(super) fn apply_wake_now(hub: &Hub, cooldown: &mut HashMap<i64, (u32, Instant)>) {
     for id in crate::lock_or_recover(&hub.wake_now, "wake_now").drain() {
         cooldown.remove(&id);
+        crate::lock_or_recover(&hub.retry_until, "retry_until").remove(&id);
     }
 }
 

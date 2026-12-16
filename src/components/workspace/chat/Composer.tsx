@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { hub, type Member } from "../../../lib/api";
+import { hub, type Member, type QueuedRequest } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { clearSentDraft, loadDraft, saveDraft } from "../chatDrafts";
 import PermissionModeMenu, { type PermissionModeMenuProps } from "../PermissionModeMenu";
 import AttachmentStrip from "./AttachmentStrip";
 import MentionSuggestions from "./MentionSuggestions";
 import type { useAttachments } from "./useAttachments";
+import { queuedLine } from "./queuedStrip";
 import { useComposerDock } from "./useComposerDock";
 import { useMentions } from "./useMentions";
+
+const MAX_QUEUED_ROWS = 3;
 
 function composerPlaceholder({
   isLabels,
@@ -44,6 +47,7 @@ export default function Composer({
   permissionMode,
   error,
   loadErrors,
+  queued,
   attachments,
   onError,
   onSent,
@@ -57,6 +61,7 @@ export default function Composer({
   permissionMode?: PermissionModeMenuProps & { isSaving: () => boolean };
   error: string | null;
   loadErrors: string[];
+  queued: readonly QueuedRequest[];
   attachments: ReturnType<typeof useAttachments>;
   onError: (message: string | null) => void;
   onSent: (hasAttachments: boolean) => void;
@@ -146,6 +151,22 @@ export default function Composer({
           {message}
         </p>
       ))}
+      {queued.length > 0 && (
+        <div className="queued-list" role="status">
+          {queued.slice(0, MAX_QUEUED_ROWS).map((request) => {
+            const { tag, text: line } = queuedLine(request);
+            return (
+              <div key={request.member_id} className="queued-strip">
+                <span className="queued-tag">{tag}</span>
+                <span className="queued-text">{line}</span>
+              </div>
+            );
+          })}
+          {queued.length > MAX_QUEUED_ROWS && (
+            <div className="queued-strip">+{queued.length - MAX_QUEUED_ROWS} more queued</div>
+          )}
+        </div>
+      )}
       <MentionSuggestions
         suggestOpen={mentions.suggestOpen}
         suggestMatches={mentions.suggestMatches}

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { hub, type Attachment, type Handoff, type Member, type PermissionRequest } from "../../lib/api";
+import { hub, type Attachment, type Handoff, type Member, type PermissionRequest, type QueuedRequest } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { useHubQuery } from "../../stores/hubQueries";
 import { type PermissionModeMenuProps } from "./PermissionModeMenu";
@@ -23,6 +23,8 @@ export type ChatProps = {
   permissions: PermissionRequest[];
   /** Room data that failed to refresh, so cards and requests on screen may be missing or stale. */
   loadErrors?: readonly string[];
+  /** Saved requests that have not started yet. */
+  queued?: readonly QueuedRequest[];
   onPermissionDecided: () => Promise<boolean>;
   compact?: boolean;
   hasFolder?: boolean;
@@ -100,6 +102,7 @@ export default function Chat(props: ChatProps) {
         permissionMode={props.permissionMode}
         error={error}
         loadErrors={loadErrors}
+        queued={props.queued ?? []}
         attachments={attachments}
         onError={setError}
         onSent={(hasAttachments) => {
