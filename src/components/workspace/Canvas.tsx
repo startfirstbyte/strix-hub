@@ -61,6 +61,12 @@ export default function CanvasPanel(props: {
   const commentSubmission = useSubmission();
   const askSubmission = useSubmission();
   const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  // Mirrors `dragRef` for the cursor, which must change even when the pointer does not move.
+  const [dragging, setDragging] = useState(false);
+  function endDrag() {
+    dragRef.current = null;
+    setDragging(false);
+  }
 
   const pages = useMemo(() => canvas.data?.pages ?? [], [canvas.data?.pages]);
   const current = pages.find((p) => p.name === page) ?? pages[0];
@@ -187,11 +193,11 @@ export default function CanvasPanel(props: {
         <button className="btn icon-btn" aria-label="Close canvas" title="Close canvas" onClick={props.onClose}>{Icon.x()}</button>
       </div>
       <div className="canvas-area" ref={areaRef}
-        // eslint-disable-next-line react-hooks/refs -- the grabbing cursor follows the drag as panning re-renders.
-        style={{ cursor: tool === "pan" ? (dragRef.current ? "grabbing" : "grab") : undefined }}
-        onPointerDown={(e) => { if (tool === "pan") { touchedRef.current = true; dragRef.current = { x: e.clientX, y: e.clientY, px: vp.x, py: vp.y }; (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } }}
+        style={{ cursor: tool === "pan" ? (dragging ? "grabbing" : "grab") : undefined }}
+        onPointerDown={(e) => { if (tool === "pan") { touchedRef.current = true; dragRef.current = { x: e.clientX, y: e.clientY, px: vp.x, py: vp.y }; setDragging(true); (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } }}
         onPointerMove={(e) => { const d = dragRef.current; if (d) setVp((v) => ({ ...v, x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y })); }}
-        onPointerUp={() => { dragRef.current = null; }}>
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}>
         {!current ? (
           <div className="empty">
             <p>No designs yet.</p>

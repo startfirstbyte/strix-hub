@@ -100,6 +100,18 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
     await act(async () => dispatch(area, "wheel", { deltaX: 10, deltaY: 10 }));
     assert.notEqual(transform(), initial);
 
+    // The pan cursor follows the drag without a move, and a cancelled pointer ends the drag.
+    await act(async () => button("Pan").click());
+    for (const end of ["pointerup", "pointercancel"]) {
+      await act(async () => dispatch(area, "pointerdown", { clientX: 0, clientY: 0, pointerId: 1 }));
+      assert.match(area.getAttribute("style"), /grabbing/);
+      await act(async () => dispatch(area, end, { pointerId: 1 }));
+      assert.doesNotMatch(area.getAttribute("style"), /grabbing/);
+      const released = transform();
+      await act(async () => dispatch(area, "pointermove", { clientX: 50, clientY: 50 }));
+      assert.equal(transform(), released);
+    }
+
     await act(async () => button("Ask Designer").click());
     await act(async () => enterText(ask(), "Initial request"));
     await act(async () => dispatch(ask(), "keydown", { key: "Escape" }));

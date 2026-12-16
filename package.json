@@ -3,9 +3,13 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "dev": "vite",
-    "build": "node node_modules/typescript7/bin/tsc --noEmit && vite build",
+    "typecheck": "node node_modules/typescript7/bin/tsc --noEmit",
+    "build": "npm run typecheck && vite build",
     "lint": "eslint . --max-warnings 0",
     "test": "node --test \"src/**/*.test.mjs\"",
     "tauri": "tauri"

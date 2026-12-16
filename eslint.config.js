@@ -23,8 +23,12 @@ export default defineConfig(
     languageOptions: { globals: globals.browser },
   },
   {
-    // `node --test` files; they also set up browser globals for the code under test.
     files: ["**/*.mjs"],
-    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+    languageOptions: { globals: globals.node },
+  },
+  {
+    // `node --test` files also set up browser globals for the code under test.
+    files: ["src/**/*.test.mjs"],
+    languageOptions: { globals: globals.browser },
   },
 );
