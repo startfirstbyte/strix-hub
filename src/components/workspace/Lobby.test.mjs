@@ -167,3 +167,25 @@ test("opening a room sends the typed task as its first message", async (t) => {
   assert.deepEqual(said.mock.calls[0].arguments, ["abcd", "add Apple Pay"]);
   assert.deepEqual(opened, ["abcd"]);
 });
+
+test("a task that fails to send is kept as a draft in the new room", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "providers", async () => [claudeCli]);
+  t.mock.method(hub, "labels", async () => labels);
+  t.mock.method(hub, "roomDefaults", async () => team("claude", "Old"));
+  t.mock.method(localStorage, "getItem", () => JSON.stringify(["/work/shop"]));
+  t.mock.method(hub, "createLabelsRoom", async () => ({ code: "wxyz" }));
+  t.mock.method(hub, "say", async () => { throw new Error("hub hiccup"); });
+  const saved = [];
+  t.mock.method(localStorage, "setItem", (key, value) => saved.push([key, value]));
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+
+  const box = document.querySelector("textarea");
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value").set.call(box, "add Apple Pay");
+  await act(async () => box.dispatchEvent(new window.Event("input", { bubbles: true })));
+  await act(async () => openButton().dispatchEvent(new window.Event("click", { bubbles: true })));
+
+  assert.deepEqual(opened, ["wxyz"]);
+  assert.ok(saved.some(([, value]) => String(value).includes("add Apple Pay")), "the task is stored as a draft");
+});

@@ -5,6 +5,7 @@ import { Icon } from "../../lib/icons";
 import { indexProviders, PROVIDERS } from "../../lib/providers";
 import { labelListOptions } from "../../stores/libraryQueries";
 import { providerCatalogOptions } from "../../stores/providerCatalog";
+import { saveDraft } from "./chatDrafts";
 import FolderPicker, { recentFolders, rememberFolder } from "./lobby/FolderPicker";
 import { resolveRoomProviders } from "./lobby/roomProviders";
 
@@ -59,8 +60,8 @@ export default function Lobby({ onCreated, request }: {
       const room = await hub.createLabelsRoom(cleanFolder, team);
       rememberFolder(cleanFolder);
       const text = task.trim();
-      // The room exists either way: a failed first message must not leave the user in the Lobby.
-      if (text) await hub.say(room.code, text).catch(() => undefined);
+      // The room exists either way. A task that could not be sent waits in the room's composer.
+      if (text) await hub.say(room.code, text).catch(() => saveDraft(room.code, text));
       onCreated(room);
     } catch (e) {
       setError(String(e));
@@ -92,6 +93,8 @@ export default function Lobby({ onCreated, request }: {
             onKeyDown={(e) => {
               if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
               e.preventDefault();
+              // Enter opens a room only for a task; the button still opens an empty one.
+              if (!task.trim()) return;
               void create();
             }}
           />
