@@ -1065,6 +1065,43 @@ fn interrupted_turns_are_reset_on_start() {
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 1);
     assert_eq!(hub.members(&room.code).unwrap()[0].status, "waiting");
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 0);
+    let notices = hub
+        .messages(&room.code, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|m| {
+            m.body.contains("interrupted by a Hub restart") && m.body.contains("send it again")
+        })
+        .count();
+    assert_eq!(notices, 1);
+}
+
+#[test]
+fn queued_turn_notice_posts_once_per_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    );
+    let room = hub
+        .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
+        .unwrap();
+    let id = hub
+        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .unwrap();
+    let count = || {
+        hub.messages(&room.code, 0)
+            .unwrap()
+            .iter()
+            .filter(|m| m.body.contains("is queued"))
+            .count()
+    };
+    hub.note_queued_turn(id, "Claude");
+    hub.note_queued_turn(id, "Claude");
+    assert_eq!(count(), 1);
+    crate::lock_or_recover(&hub.queued_notice, "queued_notice").remove(&id);
+    hub.note_queued_turn(id, "Claude");
+    assert_eq!(count(), 2);
 }
 
 #[test]
