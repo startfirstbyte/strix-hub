@@ -559,7 +559,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
   let members = [
     {
       id: 10, label: "Codex", app: "codex", role: null, status: "waiting", observer: false,
-      launched: true, model: "gpt-5.4", effort: "high", wake_error: null, writer: true,
+      launched: true, model: "gpt-5.1-codex-max", effort: "high", wake_error: null, writer: true,
       asleep: false, master: true, labels: [labels[0], labels[1]],
     },
   ];
@@ -664,6 +664,24 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
     await sendEsc(focusedEl);
     assert.equal(menu().querySelector(".lab-menu"), null);
     assert.ok(menu());
+
+    // A Codex name ending in an effort word is the model itself.
+    assert.equal(row("Codex").querySelector(".prov-line-sub").textContent, "Planning · Code · gpt-5.1-codex-max");
+
+    // Cancel drops the draft and keeps focus on the row, so Escape still works.
+    const codeChip = () => Array.from(menu().querySelectorAll(".lab-sm[aria-pressed]")).find((b) => b.textContent === "Code");
+    await act(async () => codeChip().click());
+    assert.equal(codeChip().getAttribute("aria-pressed"), "true");
+    await act(async () => button("Cancel").click());
+    assert.equal(focusedEl, row("Claude"));
+    await act(async () => row("Claude").click());
+    assert.equal(codeChip().getAttribute("aria-pressed"), "false");
+
+    // Escape closes even when focus has fallen out of the menu.
+    await sendEsc(document.body);
+    assert.equal(menu(), null);
+    await act(async () => trigger().click());
+    await act(async () => row("Claude").click());
 
     // 4. Adding and removing keep focus in the menu, whose row is replaced.
     await act(async () => button("Add Claude").click());

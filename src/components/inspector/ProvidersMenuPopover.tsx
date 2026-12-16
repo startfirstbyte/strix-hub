@@ -34,11 +34,22 @@ export default function ProvidersMenuPopover(props: {
     setOpenKey((cur) => (cur === key ? null : key));
   }
 
-  /** The row that held focus is about to go away, so keep focus in the dialog for Escape. */
-  function settle() {
-    setOpenKey(null);
+  /** The row that holds focus is about to go away, so keep focus in the dialog. */
+  function focusDialog() {
     dialogRef.current?.focus();
   }
+
+  // On the document, so Escape still closes after a control that held focus was disabled or removed.
+  // A nested popover stops the event or prevents its default before it gets here.
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      onClose(true);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   return (
     <>
@@ -50,12 +61,6 @@ export default function ProvidersMenuPopover(props: {
         className="prov-pop prov-menu"
         role="dialog"
         aria-label="Room providers"
-        onKeyDown={(e) => {
-          if (e.key === "Escape" && !e.defaultPrevented) {
-            e.preventDefault();
-            onClose(true);
-          }
-        }}
       >
         {members.map((member) => (
           <ProviderMemberItem
@@ -70,7 +75,7 @@ export default function ProvidersMenuPopover(props: {
             changes={changes}
             open={openKey === `member-${member.id}`}
             onToggle={() => toggle(`member-${member.id}`)}
-            onRemoved={settle}
+            onLeaving={focusDialog}
           />
         ))}
         {missing.map((provider) => (
@@ -85,7 +90,7 @@ export default function ProvidersMenuPopover(props: {
             changes={changes}
             open={openKey === provider.id}
             onToggle={() => toggle(provider.id)}
-            onAdded={settle}
+            onLeaving={focusDialog}
           />
         ))}
 
