@@ -4,20 +4,23 @@ import { Icon, ProviderBadge } from "../../../lib/icons";
 import { PROVIDERS } from "../../../lib/providers";
 import ProvidersMenuPopover from "../../inspector/ProvidersMenuPopover";
 import type { useProviderChanges } from "../../inspector/useProviderChanges";
+import type { HeaderPopover } from "./headerPopover";
+import UsageButton from "./UsageButton";
 
 export type ProviderMenuButtonProps = {
   info: RoomDetail["room"] | undefined;
   activeAgents: Member[];
   waitingPermissionIds: Set<number>;
   providerChanges: ReturnType<typeof useProviderChanges>;
-  popover: boolean;
-  setPopover: Dispatch<SetStateAction<boolean>>;
-  setEnvOpen: (open: boolean) => void;
+  open: HeaderPopover | null;
+  setOpen: Dispatch<SetStateAction<HeaderPopover | null>>;
+  onOpenConnections: () => void;
 };
 
 /** The header button of a label room: a stack of its providers that opens the provider menu. */
 export default function ProviderMenuButton(props: ProviderMenuButtonProps) {
-  const { info, activeAgents, waitingPermissionIds, providerChanges, popover, setPopover, setEnvOpen } = props;
+  const { info, activeAgents, waitingPermissionIds, providerChanges, open, setOpen, onOpenConnections } = props;
+  const popover = open === "providers";
   const buttonRef = useRef<HTMLButtonElement>(null);
   const missing = PROVIDERS.filter((meta) => !activeAgents.some((m) => m.app === meta.app));
   const failed = activeAgents.some((m) => m.wake_error && m.status !== "working");
@@ -31,7 +34,7 @@ export default function ProviderMenuButton(props: ProviderMenuButtonProps) {
   ].filter(Boolean).join(". ");
 
   function close(returnFocus = false) {
-    setPopover(false);
+    setOpen(null);
     if (returnFocus) queueMicrotask(() => buttonRef.current?.focus());
   }
 
@@ -45,10 +48,7 @@ export default function ProviderMenuButton(props: ProviderMenuButtonProps) {
         aria-expanded={popover}
         aria-label={label}
         title={label}
-        onClick={() => {
-          setEnvOpen(false);
-          setPopover((cur) => !cur);
-        }}
+        onClick={() => setOpen((current) => (current === "providers" ? null : "providers"))}
       >
         {activeAgents.map((m) => (
           <span key={m.id} className="prov-stack-item">
@@ -59,6 +59,7 @@ export default function ProviderMenuButton(props: ProviderMenuButtonProps) {
         {Icon.chevronDown(12)}
         {(failed || waiting) && <span className={failed ? "dot-sm is-err" : "dot-sm"} />}
       </button>
+      <UsageButton open={open === "usage"} setOpen={setOpen} onOpenConnections={onOpenConnections} />
       {popover && info && (
         <ProvidersMenuPopover
           room={info}

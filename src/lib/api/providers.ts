@@ -21,6 +21,30 @@ export interface CliInfo {
   login_expires_at: string | null;
 }
 
+export interface UsageWindow {
+  window_minutes: number;
+  used_percent: number;
+  /** Unix seconds. */
+  resets_at: number | null;
+}
+
+/** Windows that share one quota, such as a model family. */
+export interface UsageGroup {
+  name: string | null;
+  note: string | null;
+  windows: UsageWindow[];
+}
+
+export interface ProviderUsage {
+  provider: Provider;
+  status: "ok" | "stale" | "not_installed" | "signed_out" | "unavailable";
+  plan: string | null;
+  groups: UsageGroup[];
+  /** Unix seconds at which `groups` was read. */
+  checked_at: number;
+  message: string | null;
+}
+
 export const EFFORTS: Record<Provider, { id: string; label: string }[]> = {
   codex: [
     { id: "low", label: "Low" },
@@ -54,6 +78,9 @@ export const providersApi = {
   /** The PTY log-in session is running. */
   cancelLogin: (provider: Provider) => invoke<void>("cancel_login", { provider }),
   providers: (refresh = false) => call<CliInfo[]>("GET", `/providers${refresh ? "?refresh=1" : ""}`),
+  /** Account limits from the provider's CLI; `refresh` skips the Hub's cache. */
+  providerUsage: (provider: Provider, refresh = false) =>
+    call<ProviderUsage>("GET", `/providers/${enc(provider)}/usage${refresh ? "?refresh=1" : ""}`),
   /** The probe is back to a provider. */
   refreshProvider: (provider: Provider) => call<CliInfo>("POST", `/providers/${enc(provider)}/refresh`),
 };

@@ -253,6 +253,7 @@ The desktop UI uses the Tauri `api` command because the Hub rejects requests con
 - **Files** use `GET` or `POST /api/rooms/{code}/files`, `DELETE /api/rooms/{code}/files/{id}`, and `GET /api/files/{id}`. The upload handler uses the Tokio blocking thread pool for Base64 decoding, hashing, filesystem writes, and SQLite storage.
 - **Canvas** uses `GET /api/rooms/{code}/canvas`, `POST /api/rooms/{code}/canvas/comments`, and `GET /api/rooms/{code}/canvas/{page}/{file}`.
 - **Agents** launch through `POST /api/rooms/{code}/agents`. List providers with `GET /api/providers`. Member actions use `POST /api/members/{id}/restart`, `POST /api/members/{id}/resume`, `POST /api/members/{id}/role`, and `POST /api/members/{id}/remove`.
+- **Usage limits** use `GET /api/providers/{provider}/usage`; `?refresh=1` skips the cache. The reply holds `status` (`ok`, `stale`, `not_installed`, `signed_out`, or `unavailable`), `plan`, `groups` of `windows` (`window_minutes`, `used_percent`, `resets_at` in Unix seconds), `checked_at`, and `message`. The adapters live in [`agents/usage/`](../../crates/hub/src/agents/usage/).
 - **Roles** use `GET` or `POST /api/roles` and `POST /api/roles/{id}`.
 - **Handoff approvals** use `POST /api/handoffs/{id}`.
 - **Tasks** use `GET /api/rooms/{code}/tasks` and `POST /api/tasks/{id}`.

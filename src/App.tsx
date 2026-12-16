@@ -67,7 +67,8 @@ export default function App() {
               }}
             />
           )}
-          {view.kind === "room" && <Room header={roomHeader} key={view.code} code={view.code} onOpenRoles={() => showView({ kind: "roles" })} />}
+          {view.kind === "room" && <Room header={roomHeader} key={view.code} code={view.code} onOpenRoles={() => showView({ kind: "roles" })}
+            onOpenConnections={() => showView({ kind: "connections" })} />}
           {view.kind === "connections" && <Connections />}
           {view.kind === "roles" && <Roles />}
         </main>
