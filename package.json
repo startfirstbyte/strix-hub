@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "node node_modules/typescript7/bin/tsc --noEmit && vite build",
+    "lint": "eslint . --max-warnings 0",
     "test": "node --test \"src/**/*.test.mjs\"",
     "tauri": "tauri"
   },
@@ -22,12 +23,18 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@tauri-apps/cli": "^2.13.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
     "linkedom": "^0.18.15",
-    "typescript": "^7.0.2",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript-eslint": "^8.76.0",
+    "typescript7": "npm:typescript@^7.0.2",
     "vite": "^8.4.1"
   }
 }
