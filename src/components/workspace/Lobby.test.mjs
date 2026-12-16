@@ -39,11 +39,22 @@ after(async () => {
   }
 });
 
-const defaultsFrom = (name) => ({ from_room: { name }, providers: [] });
+const claudeCli = { provider: "claude", path: "/bin/claude", logged_in: true, models: [] };
+const codexCli = { provider: "codex", path: "/bin/codex", logged_in: true, models: [] };
+const labels = [{ id: 1, name: "Code", builtin: true, writes_code: true, instructions: "" }];
+const team = (provider, name) => ({
+  from_room: { name },
+  providers: [{ provider, enabled: true, master: true, label_ids: [1], model: null, effort: null }],
+});
 const text = () => document.getElementById("root").textContent;
-const openButton = () => Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Open room");
+const openButton = () => document.querySelector('button[aria-label="Open room"]');
+const newClient = (t) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  t.after(() => client.clear());
+  return client;
+};
 
-async function mountLobby(t, client) {
+async function mountLobby(t, client, onCreated = () => {}) {
   const root = createRoot(document.getElementById("root"));
   let mounted = true;
   const unmount = async () => {
@@ -52,17 +63,16 @@ async function mountLobby(t, client) {
   };
   t.after(unmount);
   await act(async () => root.render(createElement(QueryClientProvider, { client },
-    createElement(Lobby, { onCreated() {} }),
+    createElement(Lobby, { onCreated }),
   )));
   return unmount;
 }
 
-test("each project shortcut selects its folder again and keeps the provider draft", async (t) => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  t.after(() => client.clear());
-  t.mock.method(hub, "providers", async () => []);
-  t.mock.method(hub, "labels", async () => []);
-  t.mock.method(hub, "roomDefaults", async () => ({ from_room: null, providers: [] }));
+test("each project shortcut selects its folder again", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "providers", async () => [claudeCli]);
+  t.mock.method(hub, "labels", async () => labels);
+  t.mock.method(hub, "roomDefaults", async () => team("claude", "Old room"));
   t.mock.method(localStorage, "getItem", () => JSON.stringify(["/work/recent", "/work/other"]));
   const root = createRoot(document.getElementById("root"));
   t.after(() => act(async () => root.unmount()));
@@ -71,17 +81,10 @@ test("each project shortcut selects its folder again and keeps the provider draf
   )));
   const click = (element) => act(async () => element.dispatchEvent(new window.Event("click", { bubbles: true })));
   const selected = () => document.querySelector(".folder-btn .mono").textContent;
-  const switchedOn = () => Array.from(document.querySelectorAll('[role="switch"], input[type="checkbox"]'),
-    (control) => control.getAttribute("aria-checked") ?? String(control.checked));
 
   const first = { folder: "/work/shop" };
   await open(first);
   assert.equal(selected(), "/work/shop");
-
-  const initial = switchedOn();
-  await click(document.querySelector('[role="switch"], input[type="checkbox"]'));
-  const draft = switchedOn();
-  assert.notDeepEqual(draft, initial);
   await click(document.querySelector(".folder-btn"));
   await click(document.querySelector('[role="dialog"] [title="/work/other"]'));
   await open(first);
@@ -89,43 +92,39 @@ test("each project shortcut selects its folder again and keeps the provider draf
 
   await open({ folder: "/work/shop" });
   assert.equal(selected(), "/work/shop");
-  assert.deepEqual(switchedOn(), draft);
-
   await open({});
   assert.equal(selected(), "/work/shop", "New room without a project keeps the current folder");
 });
 
-test("reopening waits for fresh defaults instead of building the form from the cache", async (t) => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  t.after(() => client.clear());
-  t.mock.method(hub, "providers", async () => []);
-  t.mock.method(hub, "labels", async () => []);
+test("reopening waits for the fresh team instead of using the cache", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "providers", async () => [claudeCli, codexCli]);
+  t.mock.method(hub, "labels", async () => labels);
   const second = Promise.withResolvers();
   let reads = 0;
-  t.mock.method(hub, "roomDefaults", () => (++reads === 1 ? Promise.resolve(defaultsFrom("Old room")) : second.promise));
+  t.mock.method(hub, "roomDefaults", () => (++reads === 1 ? Promise.resolve(team("claude", "Old")) : second.promise));
 
   const unmount = await mountLobby(t, client);
-  assert.match(text(), /From your last room: Old room/);
+  assert.match(text(), /With Claude/);
   await unmount();
 
   await mountLobby(t, client);
-  assert.match(text(), /Loading providers and labels…/);
-  assert.doesNotMatch(text(), /Old room/);
+  assert.match(text(), /Loading…/);
+  assert.doesNotMatch(text(), /With Claude/);
   assert.equal(openButton().disabled, true);
 
-  await act(async () => second.resolve(defaultsFrom("New room name")));
-  assert.match(text(), /From your last room: New room name/);
+  await act(async () => second.resolve(team("codex", "New")));
+  assert.match(text(), /With Codex/);
 });
 
-test("a failed first load offers Retry and then shows the form", async (t) => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  t.after(() => client.clear());
-  t.mock.method(hub, "providers", async () => []);
-  t.mock.method(hub, "labels", async () => []);
+test("a failed first load offers Retry and then shows the team", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "providers", async () => [claudeCli]);
+  t.mock.method(hub, "labels", async () => labels);
   let reads = 0;
   t.mock.method(hub, "roomDefaults", async () => {
     if (++reads === 1) throw new Error("Hub is down");
-    return defaultsFrom("Recovered");
+    return team("claude", "Recovered");
   });
 
   await mountLobby(t, client);
@@ -133,5 +132,38 @@ test("a failed first load offers Retry and then shows the form", async (t) => {
   const retry = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Retry");
   await act(async () => retry.dispatchEvent(new window.Event("click", { bubbles: true })));
   assert.doesNotMatch(text(), /Hub is down/);
-  assert.match(text(), /From your last room: Recovered/);
+  assert.match(text(), /With Claude/);
+});
+
+test("with no connected provider the room cannot be opened", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "providers", async () => []);
+  t.mock.method(hub, "labels", async () => labels);
+  t.mock.method(hub, "roomDefaults", async () => team("claude", "Old"));
+  await mountLobby(t, client);
+  assert.match(text(), /No provider is connected/);
+  assert.equal(openButton().disabled, true);
+});
+
+test("opening a room sends the typed task as its first message", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "providers", async () => [claudeCli]);
+  t.mock.method(hub, "labels", async () => labels);
+  t.mock.method(hub, "roomDefaults", async () => team("claude", "Old"));
+  t.mock.method(localStorage, "getItem", () => JSON.stringify(["/work/shop"]));
+  const created = t.mock.method(hub, "createLabelsRoom", async () => ({ code: "abcd" }));
+  const said = t.mock.method(hub, "say", async () => ({}));
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+
+  const box = document.querySelector("textarea");
+  // React tracks the value itself, so set it through the prototype setter.
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value").set.call(box, "add Apple Pay");
+  await act(async () => box.dispatchEvent(new window.Event("input", { bubbles: true })));
+  await act(async () => openButton().dispatchEvent(new window.Event("click", { bubbles: true })));
+
+  assert.equal(created.mock.calls[0].arguments[0], "/work/shop");
+  assert.equal(created.mock.calls[0].arguments[1][0].provider, "claude");
+  assert.deepEqual(said.mock.calls[0].arguments, ["abcd", "add Apple Pay"]);
+  assert.deepEqual(opened, ["abcd"]);
 });
