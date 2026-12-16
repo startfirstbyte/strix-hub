@@ -1,4 +1,5 @@
 use super::rules::str_field;
+use crate::agents::TurnAccess;
 use crate::hub::Hub;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -66,7 +67,7 @@ pub(super) fn member_folder(conn: &Connection, member_id: i64) -> Result<Option<
 }
 
 /// Whether a label member is allowed to modify the project code (`writes_code = 1`).
-pub(crate) fn has_writes_code_label(conn: &Connection, member_id: i64) -> Result<bool> {
+fn has_writes_code_label(conn: &Connection, member_id: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(
             SELECT 1 FROM member_labels ml
@@ -86,24 +87,22 @@ impl Hub {
     }
 
     pub(crate) fn label_writer(&self, conn: &Connection, member: i64) -> Result<bool> {
-        if self
-            .active_turn_access(member)
-            .is_some_and(|access| !access.can_write())
-        {
-            return Ok(false);
-        }
-        if let Some(task) = self.exec_task(member) {
-            let running = conn.query_row(
+        let turn = {
+            let turns = crate::lock_or_recover(&self.active_turns, "active_turns");
+            turns
+                .get(&member)
+                .map(|turn| (turn.access, turn.exec_task_id))
+        };
+        match turn {
+            Some((Some(TurnAccess::Write), Some(task))) => Ok(conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM tasks
                  WHERE id = ?1 AND member_id = ?2 AND status = 'running' AND waiting_on IS NULL)",
                 params![task, member],
-                |row| row.get::<_, bool>(0),
-            )?;
-            if !running {
-                return Ok(false);
-            }
+                |row| row.get(0),
+            )?),
+            Some((Some(_), _)) => Ok(false),
+            Some((None, _)) | None => has_writes_code_label(conn, member),
         }
-        has_writes_code_label(conn, member)
     }
 
     /// Label rooms narrow write capability for each turn. Role rooms use the selected writer.
@@ -178,5 +177,5 @@ fn not_writer_message(writer: &str) -> String {
 
 /// Refusal when the agent in the labeling room intends to edit a file other than `.strix/`.
 pub(super) fn not_code_label_message() -> String {
-    "Project writes require the Code label and a write turn.".to_string()
+    "Project writes require an active task that grants write access. You can still write canvas files and attachments in .strix/ when the provider allows it.".to_string()
 }

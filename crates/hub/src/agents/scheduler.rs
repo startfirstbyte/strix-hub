@@ -192,9 +192,7 @@ pub(crate) fn label_turn_access(
         |row| row.get::<_, bool>(0),
     )?;
     Ok(Some(if writes {
-        TurnAccess::Write {
-            can_write: job.can_write,
-        }
+        TurnAccess::Write
     } else {
         TurnAccess::Read
     }))

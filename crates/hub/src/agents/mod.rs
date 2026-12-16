@@ -136,20 +136,18 @@ pub enum Provider {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TurnAccess {
     Read,
-    Write { can_write: bool },
+    Write,
 }
 
 impl TurnAccess {
     pub(crate) fn can_write(self) -> bool {
-        matches!(self, Self::Write { can_write: true })
+        matches!(self, Self::Write)
     }
 
     pub(super) fn requires_writer_lock(self, provider: Provider) -> bool {
         match (self, provider) {
             (Self::Read, Provider::Codex) => false,
-            (Self::Read, Provider::Claude | Provider::Antigravity) | (Self::Write { .. }, _) => {
-                true
-            }
+            (Self::Read, Provider::Claude | Provider::Antigravity) | (Self::Write, _) => true,
         }
     }
 }
@@ -174,7 +172,7 @@ pub struct AgentJob {
     pub(crate) mode: String,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
     pub(crate) turn_access: Option<TurnAccess>,
-    /// The member capability when loaded, narrowed to effective access at admission.
+    /// The initial member capability, replaced with task access at labels-room admission.
     pub(crate) can_write: bool,
     /// The authorization rule has been approved for this turn.
     pub(crate) turn_rules: Vec<TurnRule>,

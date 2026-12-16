@@ -591,31 +591,58 @@ async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
 }
 
 #[tokio::test]
-async fn testing_and_design_take_the_lock_and_code_assignment_cannot_grant_capability() {
-    for label in ["Code", "Testing", "Design"] {
+async fn task_label_controls_write_access_for_member_without_code_label() {
+    for (label, access) in [
+        ("Code", crate::agents::TurnAccess::Write),
+        ("Testing", crate::agents::TurnAccess::Write),
+        ("Design", crate::agents::TurnAccess::Write),
+        ("Code review", crate::agents::TurnAccess::Read),
+    ] {
         let h = hub();
         let (room, master, key, worker, _) = setup_room_with_worker(&h, "codex");
+        assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
         let task = TaskSpec {
             provider: Some("codex".into()),
             ..spec(None, label, "Work", None)
         };
         h.create_tasks(&key, &[task]).unwrap();
         h.dispatch_for_test(&room);
+        h.grant_full_access(&room).unwrap();
         let sem = tokio::sync::Semaphore::new(2);
         let room_id = h.room_info(&room).unwrap().id;
         let running =
             std::sync::Mutex::new(std::collections::HashMap::from([(master, (room_id, true))]));
         let cancel = tokio_util::sync::CancellationToken::new();
         let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &cancel);
-        assert!(admit().await.unwrap().is_none(), "{label} must wait");
-        running.lock().unwrap().clear();
+        if access.can_write() {
+            assert!(admit().await.unwrap().is_none(), "{label} must wait");
+            running.lock().unwrap().clear();
+        }
         let (_permit, job, _) = admit().await.unwrap().unwrap();
+        assert_eq!(job.turn_access, Some(access), "{label}");
+        assert_eq!(running.lock().unwrap()[&worker].1, access.can_write());
+        assert_eq!(job.can_write, access.can_write());
         assert_eq!(
-            job.turn_access,
-            Some(crate::agents::TurnAccess::Write { can_write: false })
+            h.agent_job(worker).unwrap().unwrap().can_write,
+            job.can_write
         );
-        assert!(running.lock().unwrap()[&worker].1);
-        assert!(!job.can_write, "{label} must preserve member capability");
+        assert_eq!(
+            h.members(&room)
+                .unwrap()
+                .into_iter()
+                .find(|m| m.id == worker)
+                .unwrap()
+                .writer,
+            job.can_write
+        );
+        assert_eq!(
+            job.permission_mode,
+            Some(if access.can_write() {
+                crate::permissions::RoomPermissionMode::FullAccess
+            } else {
+                crate::permissions::RoomPermissionMode::Auto
+            })
+        );
     }
 }
 
@@ -631,10 +658,7 @@ fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
             let (room, _, worker, key) = assigned_worker(&h, label);
             let turn = h.turn_start(worker).unwrap();
             h.begin_task_turn(worker, &turn).unwrap();
-            assert_eq!(
-                h.agent_job(worker).unwrap().unwrap().can_write,
-                label == "Code"
-            );
+            assert!(h.agent_job(worker).unwrap().unwrap().can_write);
             h.read(&key).unwrap();
             h.settle_task_turn(
                 worker,
@@ -677,10 +701,7 @@ fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
             let next = h.turn_start(worker).unwrap();
             assert_eq!(next.exec_task_id, resumes.then_some(1));
             h.begin_task_turn(worker, &next).unwrap();
-            assert_eq!(
-                h.agent_job(worker).unwrap().unwrap().can_write,
-                resumes && label == "Code"
-            );
+            assert_eq!(h.agent_job(worker).unwrap().unwrap().can_write, resumes);
             h.read(&key).unwrap();
             h.settle_task_turn(
                 worker,
@@ -780,7 +801,7 @@ fn user_wake_resumes_task_after_its_permission_request_expires() {
 #[test]
 fn waiting_inside_the_turn_ends_the_write_grant() {
     let h = hub();
-    let (_, _, worker, key) = assigned_worker(&h, "Code");
+    let (_, _, worker, key) = assigned_worker(&h, "Testing");
     let turn = h.turn_start(worker).unwrap();
     assert_eq!(turn.exec_task_id, Some(1));
     h.begin_task_turn(worker, &turn).unwrap();
@@ -898,7 +919,7 @@ async fn manual_writer_policy_denial_keeps_dependents_waiting() {
     check_manual_denial(
         serde_json::json!({"file_path":"ui.txt","content":"change"}),
         false,
-        "Testing",
+        "Code review",
     )
     .await;
 }
@@ -912,7 +933,10 @@ async fn check_manual_denial(input: serde_json::Value, expect_card: bool, label:
     h.create_tasks(
         &key,
         &[
-            spec(Some("code"), label, "Implement", None),
+            TaskSpec {
+                provider: Some("claude".into()),
+                ..spec(Some("code"), label, "Implement", None)
+            },
             spec(None, "Design", "Review", Some(vec!["code"])),
         ],
     )
@@ -921,10 +945,6 @@ async fn check_manual_denial(input: serde_json::Value, expect_card: bool, label:
     let turn = h.turn_start(master).unwrap();
     h.begin_task_turn(master, &turn).unwrap();
     h.read(&key).unwrap();
-    if label == "Testing" {
-        h.update_member_labels(master, &[label_id(&h, "Testing")], None, None)
-            .unwrap();
-    }
     let request =
         h.ask_permission_in_turn(&key, "Write", &input, std::time::Duration::from_secs(2));
     let deny = async {

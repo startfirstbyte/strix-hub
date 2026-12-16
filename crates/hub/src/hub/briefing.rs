@@ -395,9 +395,7 @@ fn append_label_context(hub: &Hub, conn: &Connection, m: &Member, out: &mut Stri
     }
     append_other_members_labels(conn, m, out)?;
     if labels.is_empty() {
-        out.push_str(
-            "\nYou have no labels yet. Wait for the user to assign a label or ask them to do so.\n",
-        );
+        out.push_str("\nYou have no labels yet. Follow any task the Hub assigns to you.\n");
     } else {
         let with_instr: Vec<&FullLabel> = labels
             .iter()
