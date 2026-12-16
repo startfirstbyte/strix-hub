@@ -1,7 +1,4 @@
-use super::agy_config::{
-    add_agy_rule_at, cleanup_once_agy_rules, release_turn_rules, remove_agy_rule_at,
-    write_agy_rules,
-};
+use super::agy_config::{add_agy_rule_at, release_turn_rules, remove_agy_rule_at};
 use super::cli::parse_cli_version;
 use super::prompts::RESPONSE_GUIDANCE;
 use super::providers::{build_command, final_reply};
@@ -2384,6 +2381,7 @@ fn agy_turn_rules_follow_the_settings_file() {
 #[cfg(unix)]
 #[test]
 fn agy_turn_rules_child() {
+    use super::agy_config::{cleanup_once_agy_rules, write_agy_rules};
     use crate::permissions::Denial;
     if std::env::var_os("STRIX_AGY_RULES_TEST").is_none() {
         return;
