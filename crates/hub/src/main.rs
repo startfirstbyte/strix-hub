@@ -1,4 +1,8 @@
 //! The `strix` CLI starts the Hub and manages rooms from the terminal.
+#![allow(
+    clippy::print_stdout,
+    reason = "the terminal is the interface of the CLI"
+)]
 
 #[path = "cli/args.rs"]
 mod args;

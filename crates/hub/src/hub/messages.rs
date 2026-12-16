@@ -449,7 +449,10 @@ pub(crate) fn mentioned(mentions: &[String], rm: &RoomMember) -> bool {
         .is_some_and(|r| mentions.iter().any(|m| text::same_name(m, r)))
 }
 
-#[allow(clippy::too_many_arguments)] // One parameter per `messages` column.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one parameter per `messages` column"
+)]
 pub(crate) fn insert_message(
     conn: &Connection,
     room_id: i64,
