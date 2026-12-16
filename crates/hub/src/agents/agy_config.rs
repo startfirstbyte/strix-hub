@@ -300,19 +300,22 @@ pub(crate) fn cleanup_once_agy_rules(hub: &Hub) {
         }
     };
     for r in rules {
-        // The interrupted process may already have used its grant. Consume it
-        // before clearing the recovery marker, even for preexisting settings.
-        if let Err(e) = hub.mark_once_used(&[r.id]) {
-            tracing::warn!(target: super::LOG_TARGET, "Could not retire Antigravity grant {}: {e}", r.id);
-        }
-        if !r.preexisting
-            && let Err(e) = remove_agy_rule(&r.rule)
-        {
-            tracing::warn!(target: super::LOG_TARGET, rule_id = r.id, %e, "Could not remove leftover Antigravity rule");
-            continue;
-        }
-        if let Err(e) = hub.set_rule_written(r.id, false, None) {
-            tracing::warn!(target: super::LOG_TARGET, rule_id = r.id, %e, "Could not record rule removal");
-        }
+        cleanup_once_rule(hub, &r);
     }
+}
+
+fn cleanup_once_rule(hub: &Hub, r: &TurnRule) {
+    // The interrupted process may already have used its grant. Consume it
+    // before clearing the recovery marker, even for preexisting settings.
+    if let Err(e) = hub.mark_once_used(&[r.id]) {
+        tracing::warn!(target: super::LOG_TARGET, "Could not retire Antigravity grant {}: {e}", r.id);
+    }
+    if !r.preexisting
+        && let Err(e) = remove_agy_rule(&r.rule)
+    {
+        // Keep written=1 for the next start to clear.
+        tracing::warn!(target: super::LOG_TARGET, rule_id = r.id, %e, "Could not remove leftover Antigravity rule");
+        return;
+    }
+    record_rule_removal(hub, r.id);
 }
