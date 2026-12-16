@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1120x840">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strix — Conversation</title>
+<link rel="stylesheet" href="../_kit/kit.css">
+<style>
+  [hidden] { display: none !important; }
+  body { height: 100dvh; overflow: hidden; background: var(--ground); }
+  main { height: 100%; display: flex; flex-direction: column; }
+  .lane { width: min(100%, 820px); margin-inline: auto; padding-inline: var(--sp-6); }
+  header, footer { flex: none; background: var(--surface); }
+  header { border-bottom: 1px solid var(--line); }
+  header .lane { padding-block: var(--sp-4); }
+  header h1 { font-size: var(--fs-lg); }
+  .find-trigger { white-space: nowrap; }
+  #search { padding-top: 0; }
+  #search input { min-width: 0; }
+  #count { min-inline-size: 8ch; text-align: end; white-space: nowrap; }
+  .history { position: relative; flex: 1; min-height: 0; background: var(--sunk); }
+  #scroll { height: 100%; overflow-y: auto; overscroll-behavior: contain; }
+  #thread { display: flex; flex-direction: column; gap: var(--sp-5); padding-block: var(--sp-6) var(--sp-8); }
+  .day { display: flex; align-items: center; gap: var(--sp-3); }
+  .day::before, .day::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+  article[data-result] { outline: 2px solid var(--accent); outline-offset: var(--sp-1); border-radius: var(--r); }
+  #latest { bottom: var(--sp-3); width: max-content; padding-inline: var(--sp-4); font-size: var(--fs-sm); }
+  footer { border-top: 1px solid var(--line); padding-block: var(--sp-3) var(--sp-4); }
+  #composer { background: var(--ground); padding: var(--sp-3); }
+  #message { display: block; width: 100%; min-height: 48px; max-height: min(170px, 25dvh); resize: none; }
+  .actions { flex-wrap: wrap; justify-content: space-between; }
+  .actions > :last-child { margin-inline-start: auto; }
+  .actions label { gap: var(--sp-1); }
+  .actions select { width: auto; max-width: 100%; }
+  #attachments { flex-wrap: wrap; max-height: 20dvh; overflow: auto; }
+  #attachments button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .icon { flex: none; width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.75; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  @media (max-width: 520px) {
+    .lane { padding-inline: var(--sp-3); }
+    header .lane { padding-block: var(--sp-3); }
+    #search { padding-top: 0; }
+    .find-trigger kbd { display: none; }
+    #thread { gap: var(--sp-4); }
+  }
+  @media (max-width: 360px) {
+    #search { display: grid; grid-template-columns: 1fr repeat(3, auto); }
+    #query { grid-column: 1 / -1; }
+    #count { text-align: start; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="lane row">
+      <div class="grow"><span class="muted xs">strix / Rooms</span><h1>Hello</h1></div>
+      <button class="btn find-trigger" id="find" type="button" aria-controls="search" aria-expanded="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+        Find <kbd class="muted xs">Ctrl+F</kbd>
+      </button>
+    </div>
+    <div class="lane row" id="search" role="search" hidden>
+      <input class="field sm grow" id="query" type="search" aria-label="Find messages" placeholder="Find messages" autocomplete="off">
+      <span class="xs muted" id="count" role="status"></span>
+      <button class="btn" id="previous" type="button" aria-label="Previous match" disabled>↑</button>
+      <button class="btn" id="next" type="button" aria-label="Next match" disabled>↓</button>
+      <button class="btn" id="close" type="button" aria-label="Close search">×</button>
+    </div>
+  </header>
+
+  <section class="history" aria-label="Conversation">
+    <div id="scroll" tabindex="0" aria-label="Message history">
+      <div class="lane" id="thread"></div>
+    </div>
+    <button class="jump-bottom" id="latest" type="button" hidden>↓ Latest</button>
+    <span id="arrival" class="sr" role="status"></span>
+  </section>
+
+  <footer>
+    <div class="lane">
+      <form class="card col" id="composer">
+        <label class="sr" for="message">Message</label>
+        <textarea class="field" id="message" rows="1" placeholder="Write a message…" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
+        <input id="files" type="file" hidden multiple>
+        <div class="row" id="attachments" aria-label="Attachments" hidden></div>
+        <div class="row actions">
+          <div class="row">
+            <button class="btn-sm" id="attach" type="button" aria-label="Attach files">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m20 11-8 8a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/></svg>
+            </button>
+            <label class="row xs muted"><span>To</span>
+              <select class="field sm" id="recipient">
+                <option>Codex (Master)</option><option>Claude</option><option>Antigravity</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <label class="sr" for="mode">Permission mode</label>
+            <select class="field sm" id="mode"><option>Auto</option><option>Full access</option></select>
+            <button class="pri-sm" id="send" type="submit" title="Send (Ctrl+Enter)" disabled>Send</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </footer>
+</main>
+
+<template id="message-template">
+  <article class="me">
+    <div class="msg-head"><b>You</b><time></time></div>
+    <div class="bubble small"></div>
+  </article>
+</template>
+<template id="provider-message-template">
+  <article class="provider-reply">
+    <div class="msg-head"><b></b></div>
+    <div class="msg-content"><div class="md-reply"><p></p></div></div>
+    <div class="msg-foot"><time class="msg-foot-time"></time></div>
+  </article>
+</template>
+<script>
+  const get = (id) => document.getElementById(id);
+  const scroll = get("scroll");
+  const thread = get("thread");
+  const latest = get("latest");
+  const search = get("search");
+  const query = get("query");
+  const message = get("message");
+  const composer = get("composer");
+  const send = get("send");
+  const files = get("files");
+  const attachments = get("attachments");
+  const sampleGroups = [
+    ["Yesterday", [
+      ["You", "14:03", "The first draft of the room layout is ready. Can you check how it holds up with a long session?"],
+      ["Codex", "14:08", "I tested the long conversation with task updates and several attachments. The composer remains available while the message history scrolls."],
+      ["Claude", "14:17", "The search control should stay in the room header so you can open it from anywhere in the history."],
+      ["You", "14:22", "Keep the room permission mode available by the send button."],
+      ["Codex", "14:25", "Agreed. Keep the destination next to the attachment action and leave the writing area as a single, uninterrupted field."],
+      ["You", "15:01", "A draft can get long too. It should grow while I type and scroll inside the input once it reaches its limit."],
+      ["Claude", "15:19", "I’ll cover keyboard input as part of the review, including the search field and multiline drafts."],
+    ]],
+    ["Today", [
+      ["You", "09:04", "Can we make it easier to get back to the latest message after reading earlier replies?"],
+      ["Codex", "09:06", "Yes. The Latest button appears as soon as you scroll away from the bottom. If a new reply arrives while you’re reading, the button shows the unread count and your position stays put."],
+      ["Claude", "09:15", "Search should show one result at a time and let you go directly to the previous or next match. Closing it should leave you at the result you were reading."],
+      ["You", "09:18", "That covers my main workflow. I also want to see who receives the message without reading a separate line below the box."],
+      ["Codex", "09:21", "The To field now shows Codex (Master) by default. Choose a different recipient in the same row, or type a longer message to try the expanding editor."],
+    ]],
+  ];
+  const providerBadges = {
+    Claude: '<span class="prov-badge c-claude"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg></span>',
+    Antigravity: '<span class="prov-badge c-agy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19L12 5l7 14"/><path d="M8.5 14.5c2.2-1.4 4.8-1.4 7 0"/><circle cx="12" cy="4" r="1.2" fill="currentColor" stroke="none"/></svg></span>',
+    Codex: '<span class="prov-badge c-codex"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/><path d="M12 3v6.4M19.5 7.3L14.2 10.7M19.5 16.7l-5.3-3.4M12 21v-6.4M4.5 16.7l5.3-3.4M4.5 7.3l5.3 3.4"/></svg></span>',
+  };
+  let pinned = true;
+  let unread = 0;
+  let matches = [];
+  let active = -1;
+  let selectedFiles = [];
+
+  function appendMessage(sender, time, text) {
+    const isUser = sender === "You";
+    const template = get(isUser ? "message-template" : "provider-message-template");
+    const item = template.content.firstElementChild.cloneNode(true);
+    if (!isUser) {
+      const heading = item.querySelector(".msg-head");
+      heading.insertAdjacentHTML("afterbegin", providerBadges[sender]);
+      const label = heading.querySelector("b");
+      label.className = heading.querySelector(".prov-badge").classList[1];
+      label.textContent = sender;
+    }
+    item.querySelector("time").textContent = time;
+    item.querySelector(isUser ? ".bubble" : ".md-reply p").textContent = text;
+    thread.append(item);
+  }
+
+  for (const [day, messages] of sampleGroups) {
+    const separator = document.createElement("div");
+    separator.className = "day xs muted";
+    separator.textContent = day;
+    thread.append(separator);
+    messages.forEach((entry) => appendMessage(...entry));
+  }
+
+  function updateLatest() {
+    latest.hidden = pinned;
+    latest.textContent = unread ? "↓ " + unread + (unread === 1 ? " new message" : " new messages") : "↓ Latest";
+  }
+
+  function goToLatest() {
+    pinned = true;
+    unread = 0;
+    get("arrival").textContent = "";
+    scroll.scrollTop = scroll.scrollHeight;
+    updateLatest();
+  }
+
+  function updateScrollPosition() {
+    pinned = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 12;
+    if (pinned && unread) {
+      unread = 0;
+      get("arrival").textContent = "";
+    }
+    updateLatest();
+  }
+
+  scroll.addEventListener("scroll", updateScrollPosition);
+  latest.addEventListener("click", () => {
+    goToLatest();
+    scroll.focus({ preventScroll: true });
+  });
+
+  function refreshResults(center = false, keepCurrent = false) {
+    const current = matches[active];
+    current?.removeAttribute("data-result");
+    const term = query.value.trim().toLocaleLowerCase();
+    matches = term
+      ? [...thread.querySelectorAll("article")].filter((item) => item.textContent.toLocaleLowerCase().includes(term))
+      : [];
+    const retained = keepCurrent ? matches.indexOf(current) : -1;
+    active = retained >= 0 ? retained : matches.length - 1;
+    showMatch(center);
+  }
+
+  function showMatch(center) {
+    thread.querySelector("[data-result]")?.removeAttribute("data-result");
+    const item = matches[active];
+    get("count").textContent = item ? (active + 1) + " / " + matches.length : query.value.trim() ? "0 results" : "";
+    get("previous").disabled = matches.length < 2;
+    get("next").disabled = matches.length < 2;
+    if (!item) return;
+    item.setAttribute("data-result", "");
+    if (center) {
+      item.scrollIntoView({ block: "center" });
+      updateScrollPosition();
+    }
+  }
+
+  function stepMatch(direction) {
+    if (!matches.length) return;
+    active = (active + direction + matches.length) % matches.length;
+    showMatch(true);
+  }
+
+  function toggleSearch(open) {
+    search.hidden = !open;
+    get("find").setAttribute("aria-expanded", String(open));
+    if (open) {
+      query.focus();
+      query.select();
+    } else {
+      query.value = "";
+      refreshResults();
+      get("find").focus();
+    }
+  }
+
+  get("find").addEventListener("click", () => toggleSearch(search.hidden));
+  get("close").addEventListener("click", () => toggleSearch(false));
+  get("previous").addEventListener("click", () => stepMatch(-1));
+  get("next").addEventListener("click", () => stepMatch(1));
+  query.addEventListener("input", () => refreshResults(true));
+  document.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      toggleSearch(true);
+    } else if (event.key === "Escape" && !search.hidden && search.contains(document.activeElement)) {
+      event.preventDefault();
+      toggleSearch(false);
+    } else if (event.target === query && event.key === "Enter") {
+      event.preventDefault();
+      stepMatch(event.shiftKey ? -1 : 1);
+    } else if (event.target === message && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      if (!send.disabled) composer.requestSubmit();
+    }
+  });
+
+  function updateDraft() {
+    message.style.height = "auto";
+    message.style.height = message.scrollHeight + "px";
+    send.disabled = !message.value.trim() && !selectedFiles.length;
+  }
+
+  function showAttachments() {
+    attachments.replaceChildren();
+    selectedFiles.forEach((file, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn-sm";
+      button.textContent = file.name + " ×";
+      button.setAttribute("aria-label", "Remove " + file.name);
+      button.addEventListener("click", () => {
+        selectedFiles.splice(index, 1);
+        showAttachments();
+        (attachments.children[index] || attachments.lastElementChild || get("attach")).focus();
+      });
+      attachments.append(button);
+    });
+    attachments.hidden = !selectedFiles.length;
+    updateDraft();
+  }
+
+  message.addEventListener("input", updateDraft);
+  get("attach").addEventListener("click", () => files.click());
+  files.addEventListener("change", () => {
+    selectedFiles.push(...files.files);
+    files.value = "";
+    showAttachments();
+  });
+
+  const now = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  composer.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (send.disabled) return;
+    const to = get("recipient").value;
+    const body = [message.value.trim(), ...selectedFiles.map((file) => "Attachment: " + file.name)].filter(Boolean).join("\n");
+    appendMessage("You", now(), body);
+    message.value = "";
+    selectedFiles = [];
+    showAttachments();
+    refreshResults(false, true);
+    goToLatest();
+    message.focus();
+    setTimeout(() => {
+      const wasPinned = pinned;
+      appendMessage(to.split(" (")[0], now(), "Demo reply — received your message.");
+      refreshResults(false, true);
+      if (wasPinned) goToLatest();
+      else {
+        unread++;
+        updateLatest();
+        get("arrival").textContent = latest.textContent.slice(2);
+      }
+    }, 2500);
+  });
+
+  updateDraft();
+  document.fonts.ready.then(() => {
+    goToLatest();
+    new ResizeObserver(() => { if (pinned) goToLatest(); }).observe(scroll);
+  });
+</script>
+</body>
+</html>

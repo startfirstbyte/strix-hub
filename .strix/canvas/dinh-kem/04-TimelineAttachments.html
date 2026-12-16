@@ -24,7 +24,6 @@ html,body{height:100%}
 
 .dk-me .dk-bubble{white-space:normal;padding:10px 14px;display:flex;flex-direction:column;gap:8px}
 
-.dk-them .dk-bubble{white-space:normal;padding:10px 16px}
 
 .att-grid{display:flex;flex-wrap:wrap;gap:8px}
 .img-card{
@@ -154,10 +153,13 @@ html,body{height:100%}
           <div class="meta">14:23 · Image only</div>
         </div>
 
-        <div class="them dk-them">
-          <div class="meta"><b style="color:var(--coder)">Coder</b><span>Claude Code 4</span><span>14:24</span></div>
-          <div class="bubble dk-bubble">Received both screenshots and <span class="mono">.strix/uploads/webview-console.log</span>. Looking at the toolbar overflow now.</div>
-        </div>
+        <article class="provider-reply">
+          <div class="msg-head"><span class="prov-badge c-claude" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg>
+            </span><b style="color:var(--coder)">Coder</b><span>Claude Code 4</span></div>
+          <div class="msg-content"><div class="md-reply"><p>Received both screenshots and <span class="mono">.strix/uploads/webview-console.log</span>. Looking at the toolbar overflow now.</p></div></div>
+          <div class="msg-foot"><time class="msg-foot-time">14:24</time></div>
+        </article>
       </div>
     </div>
 

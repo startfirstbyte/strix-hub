@@ -24,7 +24,6 @@ html,body{height:100%}
 
 .dk-me .dk-bubble{white-space:normal;padding:10px 14px}
 
-.dk-them .dk-bubble{white-space:normal;padding:10px 16px}
 
 .composer-wrap{padding:8px 36px 24px;border-top:1px solid var(--line);opacity:.38}
 .composer{max-width:920px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
@@ -92,10 +91,13 @@ html,body{height:100%}
           <div class="bubble dk-bubble">Can we verify the toolbar alignment bug?</div>
           <div class="meta">14:18</div>
         </div>
-        <div class="them dk-them">
-          <div class="meta"><b style="color:var(--arch)">Master</b><span>Claude Code 3</span><span>14:18</span></div>
-          <div class="bubble dk-bubble">Sure — attach the screenshots and log here so Coder and Designer can inspect them.</div>
-        </div>
+        <article class="provider-reply">
+          <div class="msg-head"><span class="prov-badge c-claude" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg>
+            </span><b style="color:var(--arch)">Master</b><span>Claude Code 3</span></div>
+          <div class="msg-content"><div class="md-reply"><p>Sure — attach the screenshots and log here so Coder and Designer can inspect them.</p></div></div>
+          <div class="msg-foot"><time class="msg-foot-time">14:18</time></div>
+        </article>
       </div>
 
       <div class="composer-wrap" aria-hidden="true">

@@ -22,7 +22,6 @@ html,body{height:100%}
 .scroll{flex:1;min-height:0;overflow-y:auto}
 .dk-timeline{padding:24px 36px;gap:16px;max-width:920px;margin:0 auto}
 
-.dk-them .dk-bubble{white-space:normal;padding:10px 16px}
 
 .composer-wrap{padding:10px 36px 24px;border-top:1px solid var(--line)}
 .composer{max-width:920px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
@@ -79,10 +78,13 @@ html,body{height:100%}
 
     <div class="scroll">
       <div class="timeline dk-timeline">
-        <div class="them dk-them">
-          <div class="meta"><b style="color:var(--arch)">Master</b><span>Claude Code 3</span><span>14:25</span></div>
-          <div class="bubble dk-bubble">Share the repro clip or trace file and we'll look into the flicker.</div>
-        </div>
+        <article class="provider-reply">
+          <div class="msg-head"><span class="prov-badge c-claude" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg>
+            </span><b style="color:var(--arch)">Master</b><span>Claude Code 3</span></div>
+          <div class="msg-content"><div class="md-reply"><p>Share the repro clip or trace file and we'll look into the flicker.</p></div></div>
+          <div class="msg-foot"><time class="msg-foot-time">14:25</time></div>
+        </article>
       </div>
     </div>
 

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1040x420">
+<title>Strix — Chat composer</title>
+<link rel="stylesheet" href="kit.css">
+<style>
+  body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 100vh; }
+  .preview { display: grid; align-content: start; gap: var(--sp-4); padding: var(--sp-6); background: var(--ground); }
+  .preview + .preview { border-inline-start: 1px solid var(--line); }
+  .preview-output { display: block; margin-top: var(--sp-2); overflow-wrap: anywhere; }
+  @media (max-width: 640px) {
+    body { grid-template-columns: minmax(0, 1fr); }
+    .preview + .preview { border-inline-start: 0; border-block-start: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<section class="preview" data-preview><h1>Morning Mist</h1></section>
+<section class="preview" data-preview data-theme="night"><h1>Night Mist</h1></section>
+<template id="composer-preview">
+  <div class="composer">
+    <form class="chat-composer">
+      <input type="file" multiple hidden>
+      <textarea class="field" aria-label="Message" placeholder="Write a message or @mention…" rows="1"></textarea>
+      <div class="row chat-composer-actions">
+        <div class="row">
+          <button type="button" class="btn icon-btn" aria-label="Attach files" title="Attach files">
+            <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="18"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <span class="muted small">Default: Antigravity</span>
+        </div>
+        <div class="row chat-composer-submit">
+          <button type="button" class="btn small permission-mode-trigger" aria-label="Permission mode: Auto" disabled>Auto <span aria-hidden="true">⌄</span></button>
+          <button type="submit" class="pri icon-btn" aria-label="Send" disabled>
+            <svg aria-hidden="true" fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="20"><path d="M4 12l16-8-6 16-2-7z"/></svg>
+          </button>
+        </div>
+      </div>
+    </form>
+    <output class="preview-output muted small" aria-live="polite"></output>
+  </div>
+</template>
+<script>
+  const template = document.getElementById("composer-preview");
+  for (const preview of document.querySelectorAll("[data-preview]")) {
+    preview.append(template.content.cloneNode(true));
+    const form = preview.querySelector("form");
+    const draft = form.querySelector("textarea");
+    const send = form.querySelector("[type=submit]");
+    const files = form.querySelector("[type=file]");
+    const output = preview.querySelector("output");
+
+    function resizeDraft() {
+      draft.style.height = "auto";
+      const border = draft.offsetHeight - draft.clientHeight;
+      draft.style.height = (draft.scrollHeight + border) + "px";
+      send.disabled = !draft.value.trim();
+    }
+
+    draft.addEventListener("input", resizeDraft);
+    draft.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+      event.preventDefault();
+      if (!send.disabled) form.requestSubmit();
+    });
+    form.querySelector('[aria-label="Attach files"]').addEventListener("click", () => files.click());
+    files.addEventListener("change", () => {
+      output.textContent = Array.from(files.files, file => file.name).join(", ");
+    });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!draft.value.trim()) return;
+      form.reset();
+      resizeDraft();
+      output.textContent = "Demo message sent.";
+      draft.focus();
+    });
+    resizeDraft();
+  }
+</script>
+</body>
+</html>
