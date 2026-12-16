@@ -1,0 +1,98 @@
+import { useState } from "react";
+import { hub, type CliInfo, type Label, type RoomInfo } from "../../lib/api";
+import { Icon } from "../../lib/icons";
+import type { PROVIDERS } from "../../lib/providers";
+import LabelPicker from "../providers/LabelPicker";
+import ModelEffortControls from "./ModelEffortControls";
+import ProviderItem from "./ProviderItem";
+import type { useProviderChanges } from "./useProviderChanges";
+
+const EMPTY_DRAFT = { labelIds: [] as number[], model: "", effort: "" };
+
+/** A provider that is not in the room yet. The draft stays while the menu is open. */
+export default function AddProviderItem(props: {
+  room: RoomInfo;
+  provider: (typeof PROVIDERS)[number];
+  allLabels: Label[];
+  cli: CliInfo | undefined;
+  refreshing: boolean;
+  onRefreshModels: () => void;
+  changes: ReturnType<typeof useProviderChanges>;
+  open: boolean;
+  onToggle: () => void;
+  onAdded: () => void;
+}) {
+  const { room, provider, cli, changes, open } = props;
+  const { busy, run } = changes;
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const cliMissing = Boolean(cli && !cli.path);
+
+  function toggleLabel(id: number) {
+    setDraft((cur) => ({
+      ...cur,
+      labelIds: cur.labelIds.includes(id) ? cur.labelIds.filter((item) => item !== id) : [...cur.labelIds, id],
+    }));
+  }
+
+  return (
+    <ProviderItem
+      app={provider.app}
+      name={provider.title}
+      summary="Not in this room"
+      missing
+      open={open}
+      onToggle={props.onToggle}
+      status={!open && <span className="prov-add">{Icon.plus(12)}Add</span>}
+    >
+      <LabelPicker
+        compact
+        allLabels={props.allLabels}
+        selectedIds={draft.labelIds}
+        providerName={provider.title}
+        disabled={busy}
+        onToggle={toggleLabel}
+        onLabelCreated={(label) =>
+          setDraft((cur) => (cur.labelIds.includes(label.id) ? cur : { ...cur, labelIds: [...cur.labelIds, label.id] }))
+        }
+      />
+
+      {cli?.path && (
+        <ModelEffortControls
+          compact
+          provider={provider.id}
+          model={draft.model || null}
+          effort={draft.effort || null}
+          cli={cli}
+          refreshing={props.refreshing}
+          disabled={busy}
+          onRefresh={props.onRefreshModels}
+          onChange={(model, effort) => setDraft((cur) => ({ ...cur, model: model ?? "", effort: effort ?? "" }))}
+        />
+      )}
+
+      {cliMissing && <p className="xs err">{provider.missingMessage}</p>}
+      {!room.folder && <p className="xs err">This room has no project folder, so agents can&apos;t work here.</p>}
+
+      <div className="prov-actions">
+        <span className="grow" />
+        <button type="button" className="btn-sm" onClick={props.onToggle}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="pri-sm"
+          disabled={busy || cliMissing || !room.folder}
+          onClick={() =>
+            run(async () => {
+              await hub.launchLabelsAgent(room.code, provider.id, draft.labelIds, draft.model || null, draft.effort || null);
+              setDraft(EMPTY_DRAFT);
+              props.onAdded();
+            })
+          }
+        >
+          Add {provider.title}
+        </button>
+      </div>
+    </ProviderItem>
+  );
+}

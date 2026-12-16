@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x960">
+<meta name="strix:group" content="Usage">
+<title>Strix — Room · Usage</title>
+</head>
+<body class="room-preview compact-room flat-chat">
+<!-- strix-sidebar {"active":"Payment redesign","groups":{"Pinned":["Payment redesign","Fix webhook retry"],"api-server":["Add Apple Pay","Clean up payment logs"],"sample-app":["Security review"],"strix":["Chat sidebar","Update Connections"]},"pending":{"Fix webhook retry":1}} -->
+<header class="app-header" data-tauri-drag-region=""><button class="btn icon-btn-sm nav-toggle" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><rect x="2" y="3.5" width="20" height="17" rx="3"></rect><path d="M7 9v6"></path></svg></button><div class="header-content" data-tauri-drag-region=""></div><div class="window-controls"><button class="win-btn" aria-label="Minimize" title="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"></path></svg></button><button class="win-btn" aria-label="Maximize" title="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z" data-restore="M3 3V1h8v8H9 M1 3h8v8H1Z"></path></svg></button><button class="win-btn is-close" aria-label="Close" title="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"></path></svg></button></div></header><nav class="nav chat-sidebar" aria-label="Rooms">
+<div class="nav-actions"><button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
+<div class="nav-groups">
+<div class="nav-group"><button class="nav-project" aria-expanded="true">Pinned<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Payment redesign" aria-label="Payment redesign" aria-current="page"><span class="nav-title"><span>Payment redesign</span></span></button><button class="nav-pin" aria-label="Unpin Payment redesign" title="Unpin Payment redesign" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Fix webhook retry" aria-label="Fix webhook retry, 1 waiting for permission"><span class="nav-title"><span>Fix webhook retry</span><span class="badge">1</span></span></button><button class="nav-pin" aria-label="Unpin Fix webhook retry" title="Unpin Fix webhook retry" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">api-server<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Add Apple Pay" aria-label="Add Apple Pay"><span class="nav-title"><span>Add Apple Pay</span></span></button><button class="nav-pin" aria-label="Pin Add Apple Pay" title="Pin Add Apple Pay" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Clean up payment logs" aria-label="Clean up payment logs"><span class="nav-title"><span>Clean up payment logs</span></span></button><button class="nav-pin" aria-label="Pin Clean up payment logs" title="Pin Clean up payment logs" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">sample-app<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Security review" aria-label="Security review"><span class="nav-title"><span>Security review</span></span></button><button class="nav-pin" aria-label="Pin Security review" title="Pin Security review" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">strix<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Chat sidebar" aria-label="Chat sidebar"><span class="nav-title"><span>Chat sidebar</span></span></button><button class="nav-pin" aria-label="Pin Chat sidebar" title="Pin Chat sidebar" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Update Connections" aria-label="Update Connections"><span class="nav-title"><span>Update Connections</span></span></button><button class="nav-pin" aria-label="Pin Update Connections" title="Pin Update Connections" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
+<div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
+<!-- /strix-sidebar -->
+<main>
+<header class="room-head">
+  <div class="room-crumb"><span class="crumb-folder">api-server</span><span class="crumb-sep" aria-hidden="true">/</span><h1 class="crumb-title">Payment redesign</h1></div>
+  <div class="header-add"></div>
+  <div class="header-providers" role="group" aria-label="Providers in this room" style="gap: var(--sp-1); align-items: center;">
+    <button type="button" class="compact-pill prov-stack" aria-haspopup="dialog" aria-expanded="false" aria-label="Providers: Claude (Master), Codex, Antigravity" title="Providers: Claude (Master), Codex, Antigravity" style="position:relative"><span class="prov-stack-item"><span class="prov-badge c-claude" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg></span></span><span class="prov-stack-item"><span class="prov-badge c-codex" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></svg></span></span><span class="prov-stack-item"><span class="prov-badge c-agy" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19L12 5l7 14"/><path d="M8.5 14.5c2.2-1.4 4.8-1.4 7 0"/></svg></span></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+    <button type="button" class="btn icon-btn-sm" id="usage-toggle" aria-haspopup="dialog" aria-expanded="true" aria-pressed="true" aria-label="Usage, a limit is reached" title="Usage · Antigravity Gemini limit reached"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0"></path><path d="m12 14 4-5"></path></svg><span class="dot-sm is-err"></span></button>
+    <div class="prov-pop usage-pop" role="dialog" aria-label="Provider usage" id="usage-pop"><div class="usage-head"><span class="prov-pop-title">Usage</span><span class="usage-note" data-updated>Updated 6:17 PM</span><button type="button" class="btn icon-btn-sm" data-refresh aria-label="Refresh usage" title="Refresh usage"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"></path><path d="M20 4v7h-7"></path></svg></button></div><div class="usage-provider" role="group" aria-label="Claude"><div class="usage-name"><span class="pdot-sm c-claude"></span>Claude<span class="usage-meta">Subscription</span></div><div class="usage-row "><span>5 hours</span><span class="meter" role="meter" aria-label="5 hours limit used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="46"><i style="width:46%"></i></span><span class="usage-value">46% used</span><span class="usage-reset">Resets 8:10 PM · in 1h 53m</span></div><div class="usage-row "><span>Week</span><span class="meter" role="meter" aria-label="Week limit used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="66"><i style="width:66%"></i></span><span class="usage-value">66% used</span><span class="usage-reset">Resets Sun, Dec 20, 1:00 AM</span></div></div><div class="usage-provider" role="group" aria-label="Codex"><div class="usage-name"><span class="pdot-sm c-codex"></span>Codex<span class="usage-meta">Plus</span></div><div class="usage-row "><span>5 hours</span><span class="meter" role="meter" aria-label="5 hours limit used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i style="width:0%"></i></span><span class="usage-value">0% used</span><span class="usage-reset">Resets 11:17 PM · in 5h</span></div><div class="usage-row "><span>Week</span><span class="meter" role="meter" aria-label="Week limit used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="23"><i style="width:23%"></i></span><span class="usage-value">23% used</span><span class="usage-reset">Resets Wed, Dec 23, 7:22 AM</span></div></div><div class="usage-provider" role="group" aria-label="Antigravity"><div class="usage-name"><span class="pdot-sm c-agy"></span>Antigravity<span class="usage-meta"></span></div><div class="usage-group">Gemini models</div><div class="usage-row is-err"><span>Week</span><span class="meter" role="meter" aria-label="Week limit used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><i style="width:100%"></i></span><span class="usage-value">100% used</span><span class="usage-reset">Limit reached · resets Sun, Dec 20, 2:51 PM</span></div><div class="usage-note">No 5-hour window reported as active.</div><div class="usage-group">Claude and GPT models</div><div class="usage-row "><span>5 hours</span><span class="meter" role="meter" aria-label="5 hours limit used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i style="width:0%"></i></span><span class="usage-value">0% used</span></div><div class="usage-row "><span>Week</span><span class="meter" role="meter" aria-label="Week limit used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i style="width:0%"></i></span><span class="usage-value">0% used</span></div></div></div>
+  </div>
+  <div class="head-actions">
+    <button type="button" class="btn icon-btn-sm" aria-label="Environment and changes"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"></circle><circle cx="6" cy="19" r="2"></circle><circle cx="18" cy="7" r="2"></circle><path d="M6 7v10M18 9c0 5-6 4-12 8"></path></svg></button>
+    <button type="button" class="btn icon-btn-sm" aria-label="Open canvas"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M14 4v16"></path><path d="M17 8h1M17 11h1"></path></svg></button>
+  </div>
+</header>
+<section aria-label="Room" class="room">
+  <div class="chat-shell">
+    <div class="scroll"><div class="timeline">
+      <div class="me"><div class="bubble"><div class="msg-body">Can we simplify the payment screen on mobile?</div></div><div class="meta">6:05 PM</div></div>
+      <article class="provider-reply"><div class="msg-head"><span class="prov-badge c-codex" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/></svg></span><b class="c-codex">Codex</b></div><div class="msg-content"><div class="status-row"><span class="badge-status st-plan">Plan</span><div class="lead">I’ll check where the total disappears and ask Claude to review the layout.</div></div></div><div class="msg-foot"><time class="msg-foot-time">6:06 PM</time></div></article>
+      <article class="provider-reply"><div class="msg-head"><span class="prov-badge c-claude" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg></span><b class="c-claude">Claude</b></div><div class="msg-content"><div class="status-row"><span class="badge-status st-done">Done</span><div class="lead">The current form pushes the total below the fold on small screens.</div></div></div><div class="msg-foot"><time class="msg-foot-time">6:09 PM</time></div></article>
+    </div></div>
+    <div class="composer"><form class="chat-composer chat-composer-inline">
+      <input type="file" multiple hidden>
+      <ul class="chat-composer-files" aria-label="Attachments"></ul>
+      <textarea aria-label="Message" placeholder="Message or @mention…" rows="1"></textarea>
+      <div class="row chat-composer-actions">
+        <button type="button" class="btn icon-btn chat-composer-attach" aria-label="Attach files" title="Attach files">
+          <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-width="1.75" viewBox="0 0 24 24" width="16"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <div class="row chat-composer-submit">
+          <div class="chat-composer-permission">
+            <button type="button" class="chat-composer-permission-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="Permission mode: Auto" data-mode="auto">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/></svg>
+              <span>Auto</span>
+              <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 9 7 7 7-7"/></svg>
+            </button>
+            <div class="chat-composer-permission-menu" role="menu" aria-label="Permission mode" hidden>
+              <button type="button" role="menuitemradio" aria-checked="true" data-mode="auto"><span>Auto</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg><small>Edits run; risky actions are reviewed.</small></button>
+              <button type="button" role="menuitemradio" aria-checked="false" data-mode="full_access"><span>Full access</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg><small>All writers run with the fewest limits.</small></button>
+            </div>
+          </div>
+          <button type="submit" class="pri icon-btn" aria-label="Send" title="Send" disabled>
+            <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" viewBox="0 0 24 24" width="15"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+          </button>
+        </div>
+      </div>
+    </form><div class="chat-composer-hint">
+      <span><kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for a new line</span>
+      <output aria-live="polite"></output>
+    </div></div>
+  </div>
+</section>
+</main>
+<script>
+if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.theme = "night";
+(() => {
+  const t = document.getElementById("usage-toggle"), p = document.getElementById("usage-pop");
+  const show = on => { p.hidden = !on; p.style.display = on ? "" : "none"; t.ariaExpanded = t.ariaPressed = String(on); };
+  t.onclick = () => show(p.hidden);
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && !p.hidden) { show(false); t.focus(); } });
+  document.addEventListener("click", e => { if (!p.hidden && !p.contains(e.target) && !t.contains(e.target)) show(false); });
+  const r = p.querySelector("[data-refresh]"), u = p.querySelector("[data-updated]");
+  r.onclick = () => { r.classList.add("is-spinning"); u.textContent = "Refreshing…"; setTimeout(() => { r.classList.remove("is-spinning"); u.textContent = "Updated just now"; }, 1400); };
+})();
+</script>
+<script data-strix-sidebar>
+document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
+  const divider = nav.nextElementSibling;
+  const header = nav.previousElementSibling;
+  const toggle = header.querySelector(".nav-toggle");
+  const shell = nav.parentElement;
+  const body = document.createElement("div");
+  body.className = "app-body";
+  shell.classList.add("app-shell");
+  while (header.nextElementSibling) body.append(header.nextElementSibling);
+  shell.append(body);
+  const roomHeader = divider.nextElementSibling?.querySelector(":scope > header:first-child");
+  if (roomHeader) header.querySelector(".header-content").append(roomHeader);
+  const projects = nav.querySelector(".nav-groups");
+  const groups = [...projects.children];
+  let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
+  if (!pinned) {
+    pinned = groups[0].cloneNode(false);
+    const title = groups[0].firstElementChild.cloneNode(true);
+    title.firstChild.textContent = "Pinned";
+    pinned.append(title);
+    projects.prepend(pinned);
+    groups.unshift(pinned);
+  }
+  const project = groups.find(group => group !== pinned);
+  for (const group of groups) {
+    const header = group.firstElementChild;
+    header.onclick = () => header.ariaExpanded = String(header.ariaExpanded !== "true");
+    for (const row of group.querySelectorAll(".nav-row")) {
+      const pin = row.querySelector(".nav-pin");
+      const name = row.querySelector(".nav-item").title;
+      const home = group === pinned ? project : group;
+      pin.onclick = () => {
+        const adding = pin.ariaPressed !== "true";
+        const target = adding ? pinned : home;
+        target.append(row);
+        target.firstElementChild.ariaExpanded = "true";
+        pin.ariaPressed = String(adding);
+        pin.title = (adding ? "Unpin " : "Pin ") + name;
+        pin.setAttribute("aria-label", pin.title);
+        pin.focus();
+      };
+    }
+  }
+
+  toggle.onclick = () => {
+    nav.inert = !nav.inert;
+    toggle.setAttribute("aria-expanded", String(!nav.inert));
+    toggle.title = nav.inert ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+  };
+
+  function resize(width) {
+    const max = Math.max(180, Math.min(420, nav.parentElement.clientWidth - (nav.closest("[data-sidebar-demo]") ? 7 : 327)));
+    const size = Math.round(Math.max(180, Math.min(max, width)));
+    nav.style.setProperty("--sidebar-width", size + "px");
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", size);
+  }
+  if (nav.offsetWidth) resize(272);
+  let start;
+  divider.onpointerdown = event => {
+    start = event.clientX - nav.offsetWidth;
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = event => {
+    if (divider.hasPointerCapture(event.pointerId)) resize(event.clientX - start);
+  };
+  divider.ondblclick = () => resize(272);
+  divider.onkeydown = event => {
+    if (event.key === "ArrowLeft") resize(nav.offsetWidth - 16);
+    if (event.key === "ArrowRight") resize(nav.offsetWidth + 16);
+  };
+});
+document.querySelectorAll(".window-controls").forEach(function bindWindowPreview(controls) {
+  const header = controls.closest(".app-header") ?? controls;
+  const icon = header.querySelector("path[data-restore]");
+  const button = icon.closest("button");
+  const maximizeIcon = icon.getAttribute("d");
+  function setMaximized(maximized) {
+    button.title = maximized ? "Restore" : "Maximize";
+    button.setAttribute("aria-label", button.title);
+    icon.setAttribute("d", maximized ? icon.dataset.restore : maximizeIcon);
+    header.dispatchEvent(new CustomEvent("window-preview", { bubbles: true, detail: maximized }));
+  }
+  function toggle() {
+    setMaximized(button.title === "Maximize");
+  }
+  button.addEventListener("click", toggle);
+  header.addEventListener("dblclick", event => {
+    if (event.target.matches("[data-tauri-drag-region]") || event.target.closest(".room-crumb") &&
+        !event.target.closest("button, a, input, [role=button], .chip")) toggle();
+  });
+  if (!document.querySelector('[data-preview="win-normal"]')) return;
+  document.addEventListener("click", event => {
+    const choice = event.target.closest('[data-preview="win-normal"], [data-preview="win-max"]');
+    if (choice) setMaximized(choice.dataset.preview === "win-max");
+  });
+});
+</script>
+</body>
+</html>

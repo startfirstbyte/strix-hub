@@ -10,7 +10,7 @@ import AddAgent from "../inspector/AddAgent";
 import { useProviderChanges } from "../inspector/useProviderChanges";
 import FileViewer from "../inspector/FileViewer";
 import type { FileRef } from "../../lib/reply";
-import RoomHeader, { type HeaderPopover } from "./room/RoomHeader";
+import RoomHeader from "./room/RoomHeader";
 import { usePermissionMode } from "./room/usePermissionMode";
 
 const EMPTY_MEMBERS: Member[] = [];
@@ -27,7 +27,7 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
   const [canvasFull, setCanvasFull] = useState(false);
   const [chatWidth, setChatWidth] = useChatWidth();
   const [envOpen, setEnvOpen] = useState(false);
-  const [headerPopover, setHeaderPopover] = useState<HeaderPopover>(null);
+  const [headerPopover, setHeaderPopover] = useState(false);
   const [dialog, setDialog] = useState<null | "members" | "invite">(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);

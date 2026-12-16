@@ -21,6 +21,10 @@ export interface LabelPickerProps {
   onLabelCreated: (label: Label) => void;
 }
 
+/** Built-in labels that a compact picker always shows. The rest wait in its menu. */
+const PINNED_LABELS = ["Planning", "Code", "Design", "Code review"];
+const isPinned = (label: Label) => label.builtin && PINNED_LABELS.includes(label.name);
+
 export default function LabelPicker({
   allLabels,
   selectedIds,
@@ -43,12 +47,17 @@ export default function LabelPicker({
   const openingRef = useRef(0);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const chips = useMemo(
-    () => [
-      ...allLabels.filter((l) => l.builtin),
-      ...allLabels.filter((l) => !l.builtin && selectedSet.has(l.id)),
-    ],
-    [allLabels, selectedSet],
+  const chips = useMemo(() => {
+    const always = compact ? isPinned : (l: Label) => l.builtin;
+    return [
+      ...allLabels.filter(always),
+      ...allLabels.filter((l) => !always(l) && selectedSet.has(l.id)),
+    ];
+  }, [allLabels, selectedSet, compact]);
+  // The compact menu is a checklist of everything off the row; the wide popover offers what is not chosen yet.
+  const candidates = useMemo(
+    () => allLabels.filter((l) => (compact ? !isPinned(l) : !l.builtin && !selectedSet.has(l.id))),
+    [allLabels, selectedSet, compact],
   );
 
   useEffect(() => {
@@ -119,10 +128,12 @@ export default function LabelPicker({
   const popover = open && (
     <LabelPopover
       allLabels={allLabels}
+      candidates={candidates}
       selectedSet={selectedSet}
       providerName={providerName}
       compact={compact}
       alignLeft={alignLeft}
+      anchorRef={addBtnRef}
       creating={creating}
       error={error}
       inputRef={inputRef}
@@ -140,6 +151,8 @@ export default function LabelPicker({
       type="button"
       className={open ? `${addClass} open` : addClass}
       aria-haspopup="dialog"
+      aria-label={compact ? `More labels for ${providerName}` : undefined}
+      title={compact ? "More labels" : undefined}
       aria-expanded={open}
       disabled={disabled}
       onClick={() => {
@@ -148,12 +161,12 @@ export default function LabelPicker({
       }}
     >
       {Icon.plus(compact ? 12 : 14)}
-      {compact ? "Add" : "Add label"}
+      {!compact && "Add label"}
     </button>
   );
 
   return (
-    <div ref={compact ? wrapRef : undefined} className={compact ? "prov-pop-sec" : undefined}>
+    <div ref={compact ? wrapRef : undefined}>
       <div className={compact ? "prov-pop-labs" : "labels-row"}>
         {chips.map((l) => {
           const selected = selectedSet.has(l.id);
@@ -167,7 +180,7 @@ export default function LabelPicker({
               title={l.instructions || undefined}
               onClick={() => onToggle(l.id)}
             >
-              {selected && <span className="tick">{Icon.check(compact ? 12 : 14)}</span>}
+              {selected && !compact && <span className="tick">{Icon.check(14)}</span>}
               {l.name}
               {l.writes_code && Icon.edit(compact ? 11 : 14)}
             </button>
