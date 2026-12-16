@@ -131,6 +131,48 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
     await act(async () => placeComment(20));
     assert.equal(comment().value, "Keep this comment");
     assert.match(comment().closest("form").textContent, /index\.html, at 20,10/);
+
+    // Topic groups come first, each in one row; a topic named "Desktop" stays apart from the device group.
+    const board = (file, group = null, width = 100) => ({ file, width, height: 100, group });
+    const boards = [
+      board("A.html", "Part 10"), board("B.html", "Part 2"), board("C.html", "Part 2"),
+      board("D.html", "Desktop"), board("E.html", null, 1440), board("index.html"),
+    ];
+    const titles = () => [...document.querySelectorAll(".group-title")].map((node) => node.textContent);
+    await act(async () => button("Select").click());
+    await act(async () => client.setQueryData(key, { version: 3, pages: [{ name: "Home", boards }] }));
+    assert.deepEqual(titles(), ["Desktop 1", "Part 2 2", "Part 10 1", "Desktop 1", "Mobile 1"]);
+    assert.match(document.querySelectorAll(".board-grid")[1].getAttribute("style"), /repeat\(2, max-content\)/);
+
+    // The list starts hidden in a narrow window and shows every board, also in One view.
+    assert.equal(document.querySelector(".board-list"), null);
+    await act(async () => button("Artboard list").click());
+    assert.equal(button("Artboard list").getAttribute("aria-pressed"), "true");
+    const current = () => document.querySelector('.board-list [aria-current="true"]').textContent;
+    assert.equal(document.querySelectorAll(".board-list button").length, boards.length);
+
+    // Picking a board selects it for Run and centers it, and a later refresh does not fit it away.
+    const sizes = { offsetWidth: 200, offsetHeight: 100, offsetLeft: 1000, offsetTop: 500 };
+    for (const [name, value] of Object.entries(sizes)) {
+      Object.defineProperty(window.HTMLElement.prototype, name, { configurable: true, value });
+    }
+    await act(async () => button("C").click());
+    assert.equal(current(), "C");
+    assert.equal(button("Run").getAttribute("title"), "Run C.html: try it interactively");
+    // 800x600 area less the 64 px toolbar, at 100%.
+    const centered = "translate(-700px, -282px) scale(1)";
+    assert.equal(transform(), centered);
+    await act(async () => client.setQueryData(key, {
+      version: 4, pages: [{ name: "Home", boards: boards.map((b) => ({ ...b, group: "All" })) }],
+    }));
+    assert.deepEqual(titles(), ["All 6"]);
+    assert.equal(transform(), centered);
+
+    await act(async () => button("One").click());
+    assert.equal(document.querySelectorAll(".board-list button").length, boards.length);
+    await act(async () => button("E").click());
+    assert.equal(current(), "E");
+    assert.deepEqual([...document.querySelectorAll("iframe.board")].map((f) => f.dataset.file), ["E.html"]);
   } finally {
     await act(async () => root.unmount());
     client.clear();
