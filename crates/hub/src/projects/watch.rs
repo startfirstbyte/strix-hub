@@ -490,17 +490,11 @@ fn lint_changed_artboards(folder: &Path, changed: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Check a room: git of the project directory and of each agent, PR if it's deadline, canvas.
-pub async fn check_room(
-    hub: &Hub,
-    tools: &Tools,
-    room: &ActiveRoom,
-    force_prs: bool,
-) -> Result<bool> {
-    let folder = room.folder.clone();
+/// Update the canvas version and report design kit problems in changed artboards.
+async fn check_canvas(hub: &Hub, room: &ActiveRoom) -> Result<()> {
     let scan = CANVAS_SCAN.fetch_add(1, Ordering::Relaxed);
     let (fp, files) = tokio::task::spawn_blocking({
-        let f = folder.clone();
+        let f = room.folder.clone();
         move || canvas_state(&f)
     })
     .await?;
@@ -509,7 +503,7 @@ pub async fn check_room(
     if !changed.is_empty() {
         // The kit lint is advisory: a failure must not skip the git and PR checks below.
         let reports = tokio::task::spawn_blocking({
-            let f = folder.clone();
+            let f = room.folder.clone();
             move || lint_changed_artboards(&f, &changed)
         })
         .await
@@ -523,20 +517,32 @@ pub async fn check_room(
             }
         }
     }
+    Ok(())
+}
+
+/// Check a room: git of the project directory and of each agent, PR if it's deadline, canvas.
+pub async fn check_room(
+    hub: &Hub,
+    tools: &Tools,
+    room: &ActiveRoom,
+    force_prs: bool,
+) -> Result<bool> {
+    let folder = &room.folder;
+    check_canvas(hub, room).await?;
 
     let Some(gitp) = &tools.git else {
         return Ok(false);
     };
-    let Some(status) = git::status(gitp, &folder).await else {
+    let Some(status) = git::status(gitp, folder).await else {
         return Ok(false);
     };
     let (known_repo, _) = hub.room_repo(room.id)?;
     let repo = match known_repo {
         Some(r) => Some(r),
-        None => git::github_repo(gitp, &folder).await,
+        None => git::github_repo(gitp, folder).await,
     };
     let moved = hub.save_git(room.id, &status, repo.as_deref())?;
-    for (member, dir) in hub.member_folders(room.id, &folder)? {
+    for (member, dir) in hub.member_folders(room.id, folder)? {
         let b = git::status(gitp, &dir).await.and_then(|s| s.branch);
         hub.set_member_branch(member, b.as_deref())?;
     }
@@ -547,11 +553,23 @@ pub async fn check_room(
     if !(force_prs || moved) {
         return Ok(false);
     }
+    check_prs(hub, gh, room, &repo, status.branch.as_deref()).await?;
+    Ok(true)
+}
+
+/// Link the pull requests of the current branch, then refresh the other linked ones.
+async fn check_prs(
+    hub: &Hub,
+    gh: &Path,
+    room: &ActiveRoom,
+    repo: &str,
+    branch: Option<&str>,
+) -> Result<()> {
     let mut seen: Vec<i64> = vec![];
-    if let Some(branch) = &status.branch {
-        for p in git::prs_for_branch(gh, &folder, &repo, branch).await? {
+    if let Some(branch) = branch {
+        for p in git::prs_for_branch(gh, &room.folder, repo, branch).await? {
             seen.push(p.number);
-            hub.save_pr(room.id, &repo, &p, "branch")?;
+            hub.save_pr(room.id, repo, &p, "branch")?;
         }
     }
     for v in hub.room_prs(room.id)? {
@@ -561,14 +579,14 @@ pub async fn check_room(
         {
             continue;
         }
-        match git::pr(gh, &folder, &v.repo, v.number).await {
+        match git::pr(gh, &room.folder, &v.repo, v.number).await {
             Ok(p) => {
                 hub.save_pr(room.id, &v.repo, &p, &v.linked_by)?;
             }
             Err(e) => tracing::debug!("Could not read PR {}#{}: {e}", v.repo, v.number),
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Just get a room. `strix env --refresh`The button is refreshed.
