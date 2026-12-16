@@ -7,7 +7,7 @@ Browse the architecture, design decisions, and development guides in the [Strix 
 <a name="ứng-dụng-desktop"></a>
 ## Desktop App
 
-On Windows, install Node.js 20 or later, [Rust](https://rustup.rs), Visual Studio Build Tools (Desktop development with C++), WebView2, and `git`. Install `gh` to track pull requests.
+On Windows, install Node.js 22.18 or later, [Rust](https://rustup.rs), Visual Studio Build Tools (Desktop development with C++), WebView2, and `git`. Install `gh` to track pull requests.
 
 ```powershell
 npm install

@@ -6,6 +6,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
+/* global document -- `bindWindowPreview` and `bindSidebar` are serialized into artboards and run in the browser. */
+
 function bindWindowPreview(controls) {
   const header = controls.closest(".app-header") ?? controls;
   const icon = header.querySelector("path[data-restore]");

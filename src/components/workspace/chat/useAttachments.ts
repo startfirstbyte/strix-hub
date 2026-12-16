@@ -112,6 +112,7 @@ export function useAttachments({
         discardAll();
       });
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- unmount cleanup only; the chat is remounted per room, so `code` is fixed.
   }, []);
 
   async function uploadItem(item: UploadingFile) {

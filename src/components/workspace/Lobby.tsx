@@ -81,7 +81,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
   const fresh = queries.every((query) => query.isFetchedAfterMount && query.isSuccess && !query.isFetching);
 
   const clis = catalogQuery.data ?? EMPTY_PROVIDERS;
-  const allLabels = labelsQuery.data ?? [];
+  const allLabels = useMemo(() => labelsQuery.data ?? [], [labelsQuery.data]);
   // Once the draft exists, a failed background refetch must not replace the working form.
   const failed = selection === null ? queries.find((query) => query.isError && !query.isFetching) : undefined;
   const loadError = failed ? String(failed.error) : null;
@@ -91,6 +91,7 @@ export default function Lobby({ onCreated }: { onCreated: (r: RoomInfo) => void 
   // Initialize the form draft once when server state arrives; never overwrite user edits on refetch.
   useEffect(() => {
     if (selection !== null || !fresh || !defaultsQuery.data || !catalogQuery.data) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- seeds the editable draft once from server data.
     setSelection(buildInitialProviders(defaultsQuery.data, catalogQuery.data));
   }, [selection, fresh, defaultsQuery.data, catalogQuery.data]);
 

@@ -524,6 +524,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ma
   let focusedEl = null;
   const origFocus = window.HTMLElement.prototype.focus;
   window.HTMLElement.prototype.focus = function focus() {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- the focus stub records the element it was called on.
     focusedEl = this;
     return origFocus?.apply(this, arguments);
   };

@@ -37,6 +37,7 @@ function AttachmentImage({ file }: { file: Attachment }) {
   useEffect(() => {
     const cached = IMAGE_CACHE.get(key);
     if (cached) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- shows a thumbnail cached since the first render.
       setSrc(cached);
       return;
     }
