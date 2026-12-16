@@ -30,7 +30,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
 - Use hub_history to read omitted or truncated messages.
 - In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Members use hub_task_update to report done, waiting, or blocked. The Master can also report cancelled.
 - Send files such as images, documents, or designs by path with hub_attach. Keep file contents out of room messages.
-- For UI designs, write self-contained HTML to .strix/canvas/<page>/<Name>.html in the project folder. Keep scripts and fonts local. Report DONE with the path. Declare the artboard size at the top with <meta name=\"strix:size\" content=\"1440x1024\"> (width x height in pixels). Without it, filenames containing mobile or phone use 390x844 and others use 1440x900. The canvas groups artboards as Desktop, Tablet, or Mobile by width.
+- For UI designs, write self-contained HTML to .strix/canvas/<page>/<Name>.html in the project folder. Keep scripts and fonts local. Report DONE with the path. Declare the artboard size at the top with <meta name=\"strix:size\" content=\"1440x1024\"> (width x height in pixels). Without it, filenames containing mobile or phone use 390x844 and others use 1440x900. To group artboards by topic, add <meta name=\"strix:group\" content=\"Header\">; the canvas puts each named group in its own row and groups the others as Desktop, Tablet, or Mobile by width.
 - ",
     crate::design_rules::design_kit_rule!(),
     "

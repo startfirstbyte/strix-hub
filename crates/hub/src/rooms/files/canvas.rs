@@ -14,6 +14,8 @@ pub(crate) const KIT_DIR: &str = "_kit";
 pub(crate) const MAX_KIT_BYTES: u64 = 1024 * 1024;
 /// Meta name an artboard uses to declare its kit stylesheet.
 pub(super) const KIT_META: &str = "strix:kit";
+/// Longest topic group name, in characters.
+pub(super) const MAX_GROUP_CHARS: usize = 60;
 /// Roles receive comments on canvas when the user does not select roles.
 pub(crate) const DEFAULT_CANVAS_ROLE: &str = "Designer";
 
@@ -27,6 +29,8 @@ pub(crate) struct CanvasFile {
     /// to `None` and a self-dimensional interface by file name.
     pub(crate) width: Option<u32>,
     pub(crate) height: Option<u32>,
+    /// Topic group declared in `<meta name="strix:group" content="Header">`.
+    pub(crate) group: Option<String>,
 }
 
 /// The first byte number of the artboard file is scanned for `<meta name="strix:size">`.
@@ -46,6 +50,16 @@ pub(crate) fn board_kit(head: &[u8]) -> Option<String> {
     find_meta(head, KIT_META, |tag| {
         let value = unquote(attr_value(tag, "content")?).trim();
         (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
+/// Read `<meta name="strix:group" content="Header">` with the same scanning rules as
+/// [`board_size`]. Names longer than [`MAX_GROUP_CHARS`] are cut on a character boundary.
+pub(crate) fn board_group(head: &[u8]) -> Option<String> {
+    find_meta(head, "strix:group", |tag| {
+        let value = unquote(attr_value(tag, "content")?).trim();
+        let name: String = value.chars().take(MAX_GROUP_CHARS).collect();
+        (!name.is_empty()).then(|| name.trim_end().to_string())
     })
 }
 
@@ -207,13 +221,15 @@ pub(crate) fn canvas_pages(folder: &Path) -> Vec<(String, Vec<CanvasFile>)> {
             if let Ok(meta) = f.metadata()
                 && meta.is_file()
             {
-                let size = board_size(&read_head(&f.path()));
+                let head = read_head(&f.path());
+                let size = board_size(&head);
                 files.push(CanvasFile {
                     file,
                     bytes: meta.len(),
                     modified: modified_secs(&meta),
                     width: size.map(|s| s.0),
                     height: size.map(|s| s.1),
+                    group: board_group(&head),
                 });
             }
         }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CanvasBoard } from "../../../lib/api";
+import { groupBoards } from "./groupBoards";
 
 export type Tool = "select" | "pan" | "comment";
 
@@ -10,13 +11,6 @@ const MOBILE = { w: 390, h: 844 };
 // Separate camelCase/PascalCase ("LoginMobile" -> "Mobile Login") before searching for the keyword.
 const defaultSize = (file: string) => (MOBILE_NAME.test(file.replace(/([a-z])([A-Z])/g, "$1 $2")) ? MOBILE : DESKTOP);
 
-type Kind = "Desktop" | "Tablet" | "Mobile";
-const KINDS: Kind[] = ["Desktop", "Tablet", "Mobile"];
-function kindOf(width: number): Kind {
-  if (width <= 600) return "Mobile";
-  if (width <= 1100) return "Tablet";
-  return "Desktop";
-}
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 4;
 /** Every time you press a button or a +/- key, you change the ratio. */
@@ -26,11 +20,19 @@ const FIT_BOTTOM = 64;
 /** The canvas area is so narrow that the zoom cluster is on the toolbar (see styles/canvas.css), leaving both. */
 const ZOOM_STACK_WIDTH = 680;
 const FIT_BOTTOM_STACKED = 128;
+/** Screen pixels kept around a single artboard when centering it. */
+const FOCUS_PADDING = 24;
 
 /** Limit self-measured heights, avoid content using vh units as a perpetual iframe. */
 const MAX_AUTO_H = 4000;
 
 const clampScale = (s: number) => Math.max(MIN_SCALE, Math.min(MAX_SCALE, s));
+
+/** The part of the canvas area not covered by the floating toolbar and zoom cluster. */
+function visibleSize(area: HTMLElement) {
+  const w = area.clientWidth;
+  return { w, h: area.clientHeight - (w <= ZOOM_STACK_WIDTH ? FIT_BOTTOM_STACKED : FIT_BOTTOM) };
+}
 
 /** Change the ratio to `next` so that the point (cx, cy) in the canvas area is still below the pointer. */
 function zoomAt(v: { s: number; x: number; y: number }, next: number, cx: number, cy: number) {
@@ -64,14 +66,29 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
     const area = areaRef.current;
     const layer = boardsRef.current;
     if (!area || !layer) return;
-    const aw = area.clientWidth;
-    const ah = area.clientHeight - (aw <= ZOOM_STACK_WIDTH ? FIT_BOTTOM_STACKED : FIT_BOTTOM);
+    const { w: aw, h: ah } = visibleSize(area);
     const bw = layer.offsetWidth;
     const bh = layer.offsetHeight;
     if (aw <= 0 || ah <= 0 || !bw || !bh) return;
     const s = Math.max(MIN_SCALE, Math.min(1, aw / bw, ah / bh));
     touchedRef.current = false;
     setVp({ s, x: (aw - bw * s) / 2, y: Math.max(0, (ah - bh * s) / 2) });
+  }, []);
+
+  /** Center one artboard, fully visible at no more than 100%, and keep auto-fit from undoing it. */
+  const focusBoard = useCallback((file: string) => {
+    const area = areaRef.current;
+    const frame = Array.from(boardsRef.current?.querySelectorAll<HTMLIFrameElement>("iframe.board") ?? [])
+      .find((f) => f.dataset.file === file);
+    // Nothing between `.board-item` and `.boards` is positioned, so these offsets are in the unscaled layer.
+    const item = frame?.closest<HTMLElement>(".board-item");
+    if (!area || !item) return;
+    const { w: aw, h: ah } = visibleSize(area);
+    const { offsetLeft: left, offsetTop: top, offsetWidth: w, offsetHeight: h } = item;
+    if (aw <= 0 || ah <= 0 || !w || !h) return;
+    const s = clampScale(Math.min(1, (aw - 2 * FOCUS_PADDING) / w, (ah - 2 * FOCUS_PADDING) / h));
+    touchedRef.current = true;
+    setVp({ s, x: (aw - w * s) / 2 - left * s, y: (ah - h * s) / 2 - top * s });
   }, []);
 
   /** Zoom by button/key: around the center of the canvas. */
@@ -128,9 +145,8 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
     const base = defaultSize(b.file);
     return { w: base.w, h: Math.max(base.h, auto[`${page}/${b.file}`] ?? 0) };
   };
-  // Artboard tables by screen type (Desktop/Tablet/Mobile), each group arranging the grid near the square.
-  const groups = KINDS.map((kind) => ({ kind, items: boards.filter((b) => kindOf(sizeOf(b).w) === kind) })).filter((g) => g.items.length > 0);
-  const sig = boards.map((b) => `${b.file}:${sizeOf(b).w}x${sizeOf(b).h}`).join("|");
+  const groups = groupBoards(boards, (b) => sizeOf(b).w);
+  const sig = boards.map((b) => `${b.file}:${sizeOf(b).w}x${sizeOf(b).h}:${b.group ?? ""}`).join("|");
 
   // Change the page/view/tool and lock the entire screen.
   useEffect(() => {
@@ -223,5 +239,5 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
     return () => window.removeEventListener("message", onMessage);
   }, [wheelZoom, zoomKey]);
 
-  return { vp, setVp, areaRef, boardsRef, touchedRef, live, fullscreen, setFullscreen, fit, zoomBy, groups, sizeOf };
+  return { vp, setVp, areaRef, boardsRef, touchedRef, live, fullscreen, setFullscreen, fit, focusBoard, zoomBy, groups, sizeOf };
 }
