@@ -198,15 +198,6 @@ export default function AgentMessage({ meta, body, onOpenFile, children }: {
     <div className="them">
       <div className="meta">
         {meta}
-        {hasBody && (
-          <span className="msg-actions">
-            <button className="mini-act" aria-pressed={raw} title={raw ? "Show formatted reply" : "Show raw text"}
-              onClick={() => setRaw((r) => !r)}>
-              {raw ? "Formatted" : "Raw"}
-            </button>
-            <CopyButton text={body} />
-          </span>
-        )}
       </div>
       <div className={hasBody ? "bubble reply-card" : "bubble"}>
         {hasBody && (raw ? <pre className="mono reply-raw">{body}</pre> : (
@@ -221,6 +212,17 @@ export default function AgentMessage({ meta, body, onOpenFile, children }: {
           </>
         ))}
         {children}
+      </div>
+      <div className="meta">
+        {hasBody && (
+          <span className="msg-actions">
+            <button className="mini-act" aria-pressed={raw} title={raw ? "Show formatted reply" : "Show raw text"}
+              onClick={() => setRaw((r) => !r)}>
+              {raw ? "Formatted" : "Raw"}
+            </button>
+            <CopyButton text={body} />
+          </span>
+        )}
       </div>
     </div>
     </OpenFileContext.Provider>
