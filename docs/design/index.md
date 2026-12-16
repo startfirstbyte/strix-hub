@@ -5,6 +5,7 @@ Use this index to distinguish recorded decisions and their implementation status
 ## Decision Record
 
 - [Design Decisions](decisions.md) tracks product and architecture decisions, their implementation status, and remaining limits.
+- [Screen Transition](view-transition.md) specifies the animation between top-level screens.
 
 ## Draft Proposals
 

@@ -85,6 +85,8 @@ pub struct Hub {
     pub(crate) agent_runs: Mutex<HashMap<i64, tokio_util::sync::CancellationToken>>,
     /// The agent has just been reopened by the user: the agent loop has given up its waiting time.
     pub(crate) wake_now: Mutex<std::collections::HashSet<i64>>,
+    /// Agents whose queued-turn notice is already in the room, so it posts once per wait.
+    pub(crate) queued_notice: Mutex<std::collections::HashSet<i64>>,
     /// The most recent user resumption (resume, restart) of each agent: first start turn
     /// If this mark breaks, it won't fail, it won't turn back.
     pub(crate) resumed_at: Mutex<HashMap<i64, std::time::Instant>>,
@@ -319,6 +321,7 @@ impl Hub {
             git_kick: Notify::new(),
             agent_runs: Mutex::new(HashMap::new()),
             wake_now: Mutex::new(Default::default()),
+            queued_notice: Mutex::new(Default::default()),
             resumed_at: Mutex::new(HashMap::new()),
             prompt_waits: Default::default(),
             codex_rollouts: Default::default(),

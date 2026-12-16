@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { hub, type RoomInfo } from "../../lib/api";
+import { MAX_ATTACHMENT_BYTES } from "./chat/useAttachments";
 import { Icon } from "../../lib/icons";
 import { indexProviders, PROVIDERS } from "../../lib/providers";
 import { labelListOptions } from "../../stores/libraryQueries";
@@ -19,6 +20,42 @@ export default function Lobby({ onCreated, request }: {
   const [task, setTask] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Pasted images wait here: a room has to exist before a file can be uploaded to it.
+  const [files, setFiles] = useState<{ id: string; file: File; url: string }[]>([]);
+  const filesRef = useRef(files);
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
+  useEffect(() => () => filesRef.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
+  // A failed send keeps the room and the uploads, so a retry does not create a second room or upload twice.
+  const pendingRoom = useRef<{ room: RoomInfo; uploaded: Map<string, number> } | null>(null);
+
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const pasted = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
+    if (!pasted.length) return;
+    if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+    const images = pasted.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
+    if (images.length < pasted.length) setError("An image over 25 MB was not added.");
+    setFiles((old) => [
+      ...old,
+      ...images.map((file) => ({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, file, url: URL.createObjectURL(file) })),
+    ]);
+  }
+
+  function removeFile(id: string) {
+    filesRef.current.filter((f) => f.id === id).forEach((f) => URL.revokeObjectURL(f.url));
+    setFiles((old) => old.filter((f) => f.id !== id));
+  }
+
+  async function toBase64(file: File): Promise<string> {
+    const url = await new Promise<string>((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+    return url.slice(url.indexOf(",") + 1);
+  }
 
   // Adjusted during render, so a second project shortcut selects its folder.
   if (request !== appliedRequest) {
@@ -57,11 +94,25 @@ export default function Lobby({ onCreated, request }: {
     setBusy(true);
     setError(null);
     try {
-      const room = await hub.createLabelsRoom(cleanFolder, team);
-      rememberFolder(cleanFolder);
+      if (!pendingRoom.current) {
+        const created = await hub.createLabelsRoom(cleanFolder, team);
+        rememberFolder(cleanFolder);
+        pendingRoom.current = { room: created, uploaded: new Map() };
+      }
+      const { room, uploaded } = pendingRoom.current;
       const text = task.trim();
-      // The room exists either way. A task that could not be sent waits in the room's composer.
-      if (text) await hub.say(room.code, text).catch(() => saveDraft(room.code, text));
+      // Upload one at a time; an upload that fails stops here and the images stay in the Lobby for a retry.
+      for (const [i, f] of files.entries()) {
+        if (uploaded.has(f.id)) continue;
+        const ext = f.file.type.split("/")[1]?.replace("svg+xml", "svg") || "png";
+        const up = await hub.uploadFile(room.code, `pasted-${Date.now()}-${i + 1}.${ext}`, f.file.type, await toBase64(f.file));
+        uploaded.set(f.id, up.id);
+      }
+      const ids = files.map((f) => uploaded.get(f.id)).filter((id): id is number => id !== undefined);
+      if (ids.length > 0) await hub.say(room.code, text, ids);
+      // Without images, a task that could not be sent waits in the room's composer.
+      else if (text) await hub.say(room.code, text).catch(() => saveDraft(room.code, text));
+      pendingRoom.current = null;
       onCreated(room);
     } catch (e) {
       setError(String(e));
@@ -89,14 +140,25 @@ export default function Lobby({ onCreated, request }: {
             value={task}
             disabled={busy}
             onChange={(e) => setTask(e.target.value)}
+            onPaste={onPaste}
             onKeyDown={(e) => {
               if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
               e.preventDefault();
               // Enter opens a room only for a task; the button still opens an empty one.
-              if (!task.trim()) return;
+              if (!task.trim() && files.length === 0) return;
               void create();
             }}
           />
+          {files.length > 0 && (
+            <div className="lobby-files" aria-label="Pasted images">
+              {files.map((f) => (
+                <span key={f.id} className="lobby-file">
+                  <img src={f.url} alt="" />
+                  <button type="button" aria-label="Remove image" disabled={busy} onClick={() => removeFile(f.id)}>×</button>
+                </span>
+              ))}
+            </div>
+          )}
           <div className="row" style={{ gap: 4 }}>
             <FolderPicker folder={folder} busy={busy} onSelect={setFolder} onError={setError} />
             <span className="small muted grow" style={{ paddingLeft: 6 }}>

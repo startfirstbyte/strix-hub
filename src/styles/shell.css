@@ -72,3 +72,12 @@
 .nav-item { padding: 5px 10px; font-size: 14px; }
 .nav-project { min-height: 26px; padding: 3px 10px; font-size: 11px; }
 .nav-pin { padding: 4px; }
+
+/* Screen change: the main area cross-fades and the new screen rises slightly. See docs/design/view-transition.md. */
+@media (prefers-reduced-motion: no-preference) {
+  .main { view-transition-name: main-view; }
+  ::view-transition-old(main-view) { animation: 160ms ease-out both view-out; }
+  ::view-transition-new(main-view) { animation: 260ms cubic-bezier(.2, .8, .2, 1) 60ms both view-in; }
+  @keyframes view-out { to { opacity: 0; transform: translateY(-6px) scale(.99); } }
+  @keyframes view-in { from { opacity: 0; transform: translateY(10px); } }
+}
