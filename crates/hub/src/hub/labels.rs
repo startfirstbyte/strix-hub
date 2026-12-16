@@ -174,54 +174,7 @@ impl Hub {
         if folder.is_empty() {
             bail!("Choose a project folder");
         }
-        if providers.is_empty() || providers.len() > 3 {
-            bail!("Select one to three providers");
-        }
-        struct ParsedProvider {
-            provider: crate::agents::Provider,
-            master: bool,
-            label_ids: Vec<i64>,
-            model: Option<String>,
-            effort: Option<String>,
-        }
-        let mut parsed = Vec::with_capacity(providers.len());
-        let mut master_count = 0usize;
-        for item in providers {
-            let provider = crate::agents::Provider::parse(&item.provider)?;
-            if parsed
-                .iter()
-                .any(|p: &ParsedProvider| p.provider == provider)
-            {
-                bail!("Select each provider at most once per room");
-            }
-            if item.master {
-                master_count += 1;
-            }
-            let (model, effort) = crate::agents::normalize_provider_opts(
-                provider,
-                item.model.as_deref(),
-                item.effort.as_deref(),
-            )?;
-            let mut label_ids = Vec::with_capacity(item.label_ids.len());
-            for &lid in &item.label_ids {
-                if !label_ids.contains(&lid) {
-                    label_ids.push(lid);
-                }
-            }
-            parsed.push(ParsedProvider {
-                provider,
-                master: item.master,
-                label_ids,
-                model,
-                effort,
-            });
-        }
-        if master_count > 1 {
-            bail!("Each room can have only one Master");
-        }
-        if master_count == 0 {
-            parsed[0].master = true;
-        }
+        let parsed = parse_room_providers(providers)?;
 
         let code = {
             let conn = self.conn();
@@ -245,58 +198,13 @@ impl Hub {
             )?;
             let rid = tx.last_insert_rowid();
 
-            let mut label_names: HashMap<i64, String> = HashMap::new();
-            for item in &parsed {
-                for &lid in &item.label_ids {
-                    if let std::collections::hash_map::Entry::Vacant(e) = label_names.entry(lid) {
-                        let name: String = tx
-                            .query_row("SELECT name FROM labels WHERE id = ?1", [lid], |r| r.get(0))
-                            .optional()?
-                            .ok_or_else(|| anyhow!("Label #{lid} does not exist"))?;
-                        e.insert(name);
-                    }
-                }
-            }
-
+            let label_names = load_label_names(&tx, &parsed)?;
             let mut master_member_id: Option<i64> = None;
             for item in &parsed {
-                let app = item.provider.app();
-                let label = provider_display(app);
-                let key = format!("mk_{}", random_code(10));
-                let session = crate::agents::initial_cli_session(item.provider);
-                tx.execute(
-                    "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
-                    params![next_id(&tx, "members")?, rid, app, label, item.model, item.effort, folder, key, session],
-                )?;
-                let mid = tx.last_insert_rowid();
-                for &lid in &item.label_ids {
-                    tx.execute(
-                        "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
-                        params![mid, lid],
-                    )?;
-                }
+                let mid = insert_room_provider(&tx, rid, folder, item, &label_names)?;
                 if item.master {
                     master_member_id = Some(mid);
                 }
-                let names: Vec<&str> = item
-                    .label_ids
-                    .iter()
-                    .filter_map(|id| label_names.get(id).map(String::as_str))
-                    .collect();
-                let mut parts = Vec::new();
-                if !names.is_empty() {
-                    parts.push(names.join(", "));
-                }
-                if item.master {
-                    parts.push("Master".to_string());
-                }
-                let event = if parts.is_empty() {
-                    format!("Strix launched {label}.")
-                } else {
-                    format!("Strix launched {label} ({}).", parts.join("; "))
-                };
-                insert_event(&tx, rid, &event)?;
             }
             tx.execute(
                 "UPDATE rooms SET master_member_id = ?1 WHERE id = ?2",
@@ -439,4 +347,122 @@ impl Hub {
         self.wake(&woken);
         Ok(())
     }
+}
+
+struct ParsedProvider {
+    provider: crate::agents::Provider,
+    master: bool,
+    label_ids: Vec<i64>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+/// Check the request and pick the Master. The database is not read here.
+fn parse_room_providers(providers: &[NewRoomProvider]) -> Result<Vec<ParsedProvider>> {
+    if providers.is_empty() || providers.len() > 3 {
+        bail!("Select one to three providers");
+    }
+    let mut parsed = Vec::with_capacity(providers.len());
+    let mut master_count = 0usize;
+    for item in providers {
+        let provider = crate::agents::Provider::parse(&item.provider)?;
+        if parsed
+            .iter()
+            .any(|p: &ParsedProvider| p.provider == provider)
+        {
+            bail!("Select each provider at most once per room");
+        }
+        if item.master {
+            master_count += 1;
+        }
+        let (model, effort) = crate::agents::normalize_provider_opts(
+            provider,
+            item.model.as_deref(),
+            item.effort.as_deref(),
+        )?;
+        let mut label_ids = Vec::with_capacity(item.label_ids.len());
+        for &lid in &item.label_ids {
+            if !label_ids.contains(&lid) {
+                label_ids.push(lid);
+            }
+        }
+        parsed.push(ParsedProvider {
+            provider,
+            master: item.master,
+            label_ids,
+            model,
+            effort,
+        });
+    }
+    if master_count > 1 {
+        bail!("Each room can have only one Master");
+    }
+    if master_count == 0 {
+        parsed[0].master = true;
+    }
+    Ok(parsed)
+}
+
+fn load_label_names(
+    conn: &Connection,
+    providers: &[ParsedProvider],
+) -> Result<HashMap<i64, String>> {
+    let mut label_names: HashMap<i64, String> = HashMap::new();
+    for item in providers {
+        for &lid in &item.label_ids {
+            if let std::collections::hash_map::Entry::Vacant(e) = label_names.entry(lid) {
+                let name: String = conn
+                    .query_row("SELECT name FROM labels WHERE id = ?1", [lid], |r| r.get(0))
+                    .optional()?
+                    .ok_or_else(|| anyhow!("Label #{lid} does not exist"))?;
+                e.insert(name);
+            }
+        }
+    }
+    Ok(label_names)
+}
+
+/// Add one provider to the room with its labels and launch event. Return the member ID.
+fn insert_room_provider(
+    conn: &Connection,
+    rid: i64,
+    folder: &str,
+    item: &ParsedProvider,
+    label_names: &HashMap<i64, String>,
+) -> Result<i64> {
+    let app = item.provider.app();
+    let label = provider_display(app);
+    let key = format!("mk_{}", random_code(10));
+    let session = crate::agents::initial_cli_session(item.provider);
+    conn.execute(
+        "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, role_id, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
+        params![next_id(conn, "members")?, rid, app, label, item.model, item.effort, folder, key, session],
+    )?;
+    let mid = conn.last_insert_rowid();
+    for &lid in &item.label_ids {
+        conn.execute(
+            "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
+            params![mid, lid],
+        )?;
+    }
+    let names: Vec<&str> = item
+        .label_ids
+        .iter()
+        .filter_map(|id| label_names.get(id).map(String::as_str))
+        .collect();
+    let mut parts = Vec::new();
+    if !names.is_empty() {
+        parts.push(names.join(", "));
+    }
+    if item.master {
+        parts.push("Master".to_string());
+    }
+    let event = if parts.is_empty() {
+        format!("Strix launched {label}.")
+    } else {
+        format!("Strix launched {label} ({}).", parts.join("; "))
+    };
+    insert_event(conn, rid, &event)?;
+    Ok(mid)
 }
