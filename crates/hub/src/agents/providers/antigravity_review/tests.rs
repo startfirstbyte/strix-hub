@@ -620,7 +620,13 @@ async fn isolated_acp_live() {
 
 #[test]
 fn quota_notices_fail_without_interpreting_prose_as_actions() {
-    assert!(parse_action("\u{26a0} Individual quota reached. Resets in 26h").is_err());
+    let failure = parse_action("\u{26a0} Individual quota reached. Resets in 26h")
+        .err()
+        .unwrap();
+    assert_eq!(
+        failure.to_string(),
+        "Antigravity quota reached. Resets in 93600s."
+    );
     assert!(matches!(parse_action("done"), Ok(Request::Answer { .. })));
     assert!(matches!(
         parse_action("Example: {\"action\":\"delete\",\"path\":\"note.txt\"}"),

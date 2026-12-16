@@ -19,7 +19,7 @@ Facts below come from `main` at `bc6e745`. Behavior that was not run is marked *
 | Show why each task waits and how long each stage takes. | A new dashboard. |
 | Let read-only turns run beside a write turn. | Two writers in one working tree. |
 | Give a task to an idle member that holds the label. | Several members for one provider. |
-| Keep a task from sticking to a provider that is out of quota. | Moving a task that already started. |
+| Keep work moving after a provider reaches its usage limit. | Moving a started task for reasons other than quota. |
 
 ## 2. Current Logic
 
@@ -140,14 +140,16 @@ When a task has no explicit provider:
 
 Rebalancing:
 
-- Only a task in `todo` can move. A task that was dispatched keeps its member.
+- A task moves from `todo`. After an execution turn ends on a usage limit, the Hub returns its task to `todo` for reassignment.
 - A `todo` task moves when its member is busy or out of quota and another member with the label is free.
 - An explicit provider chosen by the Master is a pin. It moves only when the pinned member is out of quota, and the move is recorded as an event the Master can see.
+- After quota ends a turn, the Hub looks for an idle replacement with the label and uses the normal ranking. If no replacement holds the label, the Hub considers other members. If suitable replacements are busy, the task waits for one to become free. The Hub clears the former assignee's task wake and records the handoff in the room. The replacement gets a fresh assignment with instructions to review existing changes.
 
 ### 3.6 Quota
 
 - Classify a failed turn as quota when the provider reports a usage limit. Store `quota_until` on the member when the provider gives a reset time.
 - Assignment and rebalancing read `quota_until`. Dispatch does not start new work for that member before it.
+- If no replacement is available, the task can resume after a known reset. With no reported reset and no replacement left to try, the Hub allows one backed-off retry before waiting for manual recovery or an eligible replacement. A previous quota failure keeps a member out of the replacement pool until a reported reset or manual recovery.
 - **Unverified:** the quota error format of each provider. Classification must be tested per provider.
 
 ## 4. Invariants
@@ -157,7 +159,7 @@ Rebalancing:
 | I1 | At most one `Write` turn runs per room working tree. |
 | I2 | A `Read` turn cannot modify files in the working tree. |
 | I3 | `turn_access` is computed once per turn and shared by scheduler and provider. |
-| I4 | A started task never changes member. |
+| I4 | A started task changes member only after its execution turn ends on a usage limit. |
 | I5 | A task never starts before all its dependencies are `done`. |
 | I6 | Wait records never change a scheduling decision. |
 
@@ -188,7 +190,7 @@ Out of scope here and tracked separately:
 | Wait record | Each reason is written once, with the right stage times. |
 | Assignment | A task without a provider goes to an idle member holding the label. |
 | Assignment | A review goes to a member who is not the author. |
-| Rebalance | A `todo` task moves when its member is out of quota. A running task does not move. |
+| Rebalance | After an executing turn hits quota, hand off its task to another member or wait and dispatch again after a quota reset. Preserve dependency order. |
 
 ## 7. Open Questions
 
@@ -196,5 +198,4 @@ Out of scope here and tracked separately:
 | --- | --- |
 | Can each provider express a read-only shell allowlist? | Decides whether step 2 ships for all providers together. |
 | Does the lock attribute belong on the label or the task? | Affects how `Testing` and `Design` are treated. |
-| Should an explicit provider pin yield on quota? | Changes the Master's control over assignment. |
 | How long must wait records be kept? | Affects storage growth. |

@@ -91,12 +91,14 @@ CREATE TABLE members (
   effort      TEXT,                         -- Effort selected when Strix launched the agent
   wake_error  TEXT,                         -- Most recent turn failure for a Strix-launched agent. NULL if the latest turn succeeded.
   wake_error_at INTEGER,
+  quota_until INTEGER,                      -- Provider-reported reset in Unix seconds
   idle_since  INTEGER,                      -- Legacy terminal-window session field
   slept_at    INTEGER,                      -- Legacy terminal-window session field
   joined_at   INTEGER NOT NULL DEFAULT (unixepoch()),
   UNIQUE (room_id, session_key)
 );
 CREATE INDEX idx_members_room ON members(room_id, status);
+CREATE INDEX idx_members_quota ON members(quota_until) WHERE quota_until IS NOT NULL;
 
 CREATE TABLE messages (
   id          INTEGER PRIMARY KEY,
@@ -167,6 +169,7 @@ CREATE TABLE tasks (
   label_id    INTEGER NOT NULL REFERENCES labels(id),
   title       TEXT NOT NULL,
   brief       TEXT NOT NULL DEFAULT '',
+  provider_pinned INTEGER NOT NULL DEFAULT 1 CHECK (provider_pinned IN (0, 1)),
   status      TEXT NOT NULL DEFAULT 'todo'
               CHECK (status IN ('todo','queued','running','done','blocked','failed','cancelled')),
   waiting_on  TEXT CHECK (waiting_on IN ('user','provider')),
@@ -181,6 +184,13 @@ CREATE TABLE tasks (
 );
 CREATE INDEX idx_tasks_plan ON tasks(plan_id, id);
 CREATE INDEX idx_tasks_member ON tasks(member_id, status);
+
+CREATE TABLE task_quota_failures (
+  task_id         INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  member_id       INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  unknown_resets  INTEGER NOT NULL CHECK (unknown_resets BETWEEN 0 AND 2),
+  PRIMARY KEY (task_id, member_id)
+);
 
 CREATE TABLE task_stage_history (
   id      INTEGER PRIMARY KEY,
