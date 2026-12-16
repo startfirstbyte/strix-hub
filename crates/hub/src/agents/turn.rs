@@ -173,6 +173,19 @@ async fn run_spawned(
         r = proctree::wait_provider_lines(child, tree, input, clock.expire_after(eng.timeout), on_line, process) => r?,
     };
     drop(clock);
+    let (out, memory) = completed_output(done, eng, report)?;
+    save_turn_denials(hub, job, &out.stdout, turn_started);
+    let (error, session) =
+        parse_output(job.provider, out.status.success(), &out.stdout, &out.stderr);
+    save_session_details(hub, job, session, &out.stdout)?;
+    provider_reply(job, &out, error, memory)
+}
+
+fn completed_output(
+    done: proctree::Finished,
+    eng: &AgentEngine,
+    report: &mut TurnReport,
+) -> Result<(std::process::Output, Option<String>)> {
     let memory = done.memory_note;
     let Some(out) = done.output else {
         report.timed_out();
@@ -187,8 +200,12 @@ async fn run_spawned(
             None => bail!("Turn stopped after the {mins}-minute timeout"),
         }
     };
+    Ok((out, memory))
+}
+
+fn save_turn_denials(hub: &Hub, job: &AgentJob, stdout: &[u8], turn_started: i64) {
     // The command is denied permission to become a request for the user to approve, even when the turn is successful.
-    let denials = job.provider.denials(&out.stdout);
+    let denials = job.provider.denials(stdout);
     if !denials.is_empty()
         && let Err(e) = hub.add_turn_denials(job.member_id, &denials, turn_started)
     {
@@ -197,12 +214,18 @@ async fn run_spawned(
             job.label
         );
     }
-    let (error, session) =
-        parse_output(job.provider, out.status.success(), &out.stdout, &out.stderr);
+}
+
+fn save_session_details(
+    hub: &Hub,
+    job: &AgentJob,
+    session: Option<String>,
+    stdout: &[u8],
+) -> Result<()> {
     if let Some(s) = session {
         hub.set_agent_session(job.member_id, &s)?;
     }
-    if let Some(window) = job.provider.context_window(&out.stdout)
+    if let Some(window) = job.provider.context_window(stdout)
         && let Err(e) = hub.conn().execute(
             "UPDATE members SET session_context_window = ?2
              WHERE id = ?1 AND model IS ?3 AND cli_session_id IS ?4",
@@ -211,11 +234,20 @@ async fn run_spawned(
     {
         tracing::warn!(target: super::LOG_TARGET, "{}: could not save the context window: {e}", job.label);
     }
-    if let Some(size) = session_size(hub, job, &out.stdout)
+    if let Some(size) = session_size(hub, job, stdout)
         && let Err(e) = hub.note_session_size(job.member_id, size)
     {
         tracing::warn!(target: super::LOG_TARGET, "{}: could not save the session size: {e}", job.label);
     }
+    Ok(())
+}
+
+fn provider_reply(
+    job: &AgentJob,
+    out: &std::process::Output,
+    error: Option<String>,
+    memory: Option<String>,
+) -> Result<Option<String>> {
     if error.is_some() {
         tracing::warn!(target: super::LOG_TARGET, exit_code = ?out.status.code(), "Provider returned a turn error");
     }
