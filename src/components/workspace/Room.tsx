@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { hub, type Attachment, type Handoff, type Member, type PermissionRequest } from "../../lib/api";
 import { useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
@@ -130,6 +130,29 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
     return <div className="empty"><p className="err">{room.error}</p></div>;
   }
 
+  const permissionModeProps = info ? {
+    value: selectedMode,
+    baseMode: room.data?.base_permission_mode,
+    fullAccessSession: room.data?.full_access_session,
+    fullAccessWriters,
+    limits: modeLimits,
+    saving: permissionMode.saving,
+    notices: room.data?.permission_mode_notices,
+    working: activeAgents.some((member) => member.status === "working"),
+    error: permissionMode.error ?? selectedModeError,
+    onSelect: permissionMode.change,
+    onGrantFullAccess: permissionMode.grantFullAccess,
+    onRevokeFullAccess: permissionMode.revokeFullAccess,
+    isSaving: permissionMode.isSaving,
+  } : undefined;
+  const chatLoadErrors = [
+    ...(permissions.error ? [`Could not load permission requests: ${permissions.error}`] : []),
+    ...(room.error ? [`Could not refresh the room: ${room.error}`] : []),
+    ...(files.error ? [`Could not load files: ${files.error}`] : []),
+  ];
+  let chatPaneStyle: CSSProperties | undefined;
+  if (canvasMounted) chatPaneStyle = canvasFull ? { display: "none" } : { flexBasis: chatWidth };
+
   return (
     <>
       {header && createPortal(
@@ -140,7 +163,7 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
           onOpenDialog={setDialog} onOpenRoles={onOpenRoles} />, header
       )}
       <section ref={chatPane} className={canvasMounted ? "room split" : "room"} aria-label="Room"
-        style={canvasMounted ? (canvasFull ? { display: "none" } : { flexBasis: chatWidth }) : undefined}>
+        style={chatPaneStyle}>
         {lowMemory && (
           <div className="strip small" role="status" style={{ margin: "0 32px 8px" }}>
             Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
@@ -148,26 +171,8 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
         )}
         <Chat key={code} code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
           compact={canvasMounted} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
-          permissionMode={info ? {
-            value: selectedMode,
-            baseMode: room.data?.base_permission_mode,
-            fullAccessSession: room.data?.full_access_session,
-            fullAccessWriters,
-            limits: modeLimits,
-            saving: permissionMode.saving,
-            notices: room.data?.permission_mode_notices,
-            working: activeAgents.some((member) => member.status === "working"),
-            error: permissionMode.error ?? selectedModeError,
-            onSelect: permissionMode.change,
-            onGrantFullAccess: permissionMode.grantFullAccess,
-            onRevokeFullAccess: permissionMode.revokeFullAccess,
-            isSaving: permissionMode.isSaving,
-          } : undefined}
-          loadErrors={[
-            ...(permissions.error ? [`Could not load permission requests: ${permissions.error}`] : []),
-            ...(room.error ? [`Could not refresh the room: ${room.error}`] : []),
-            ...(files.error ? [`Could not load files: ${files.error}`] : []),
-          ]}
+          permissionMode={permissionModeProps}
+          loadErrors={chatLoadErrors}
           permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
           onChatEvent={handleChatEvent}
           onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={openCanvas} />
