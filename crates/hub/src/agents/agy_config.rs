@@ -200,22 +200,30 @@ pub(super) fn release_turn_rules(
             tracing::warn!(target: super::LOG_TARGET, rule_id = w.id, %e, "Could not remove rule");
             continue;
         }
-        if let Err(e) = hub.set_rule_written(w.id, false, None) {
-            tracing::warn!(target: super::LOG_TARGET, rule_id = w.id, %e, "Could not record rule removal");
-        }
+        record_rule_removal(hub, w.id);
     }
     if started {
-        let once: Vec<i64> = job
-            .turn_rules
-            .iter()
-            .filter(|r| r.scope == "once")
-            .map(|r| r.id)
-            .collect();
-        if !once.is_empty()
-            && let Err(e) = hub.mark_once_used(&once)
-        {
-            tracing::warn!(target: super::LOG_TARGET, "{}: could not mark the rule as used: {e}", job.label);
-        }
+        use_up_once_rules(hub, job);
+    }
+}
+
+fn record_rule_removal(hub: &Hub, rule_id: i64) {
+    if let Err(e) = hub.set_rule_written(rule_id, false, None) {
+        tracing::warn!(target: super::LOG_TARGET, rule_id, %e, "Could not record rule removal");
+    }
+}
+
+fn use_up_once_rules(hub: &Hub, job: &AgentJob) {
+    let once: Vec<i64> = job
+        .turn_rules
+        .iter()
+        .filter(|r| r.scope == "once")
+        .map(|r| r.id)
+        .collect();
+    if !once.is_empty()
+        && let Err(e) = hub.mark_once_used(&once)
+    {
+        tracing::warn!(target: super::LOG_TARGET, "{}: could not mark the rule as used: {e}", job.label);
     }
 }
 
