@@ -97,7 +97,8 @@ impl Job {
             info.ProcessMemoryLimit =
                 usize::try_from(mb.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
         }
-        // SAFETY: `info` is the exact type and size of the information layer set.
+        // SAFETY: the job handle is open, and `info` is a live value of the type and size that
+        // this information class requires.
         check(unsafe {
             SetInformationJobObject(
                 handle.as_raw_handle(),
@@ -147,7 +148,8 @@ impl Job {
         let mut hit = false;
         loop {
             let (mut message, mut key, mut overlapped) = (0u32, 0usize, ptr::null_mut());
-            // SAFETY: three turns valid; waiting time is 0.
+            // SAFETY: `port` is open, and the three out-pointers refer to live locals that the
+            // call may write.
             let ok = unsafe {
                 GetQueuedCompletionStatus(
                     port.as_raw_handle(),
@@ -166,7 +168,7 @@ impl Job {
 }
 
 fn process_image_name(pid: u32) -> Option<String> {
-    // SAFETY: open the process to read the exe path only.
+    // SAFETY: the call takes plain values and returns a new handle or null.
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if raw.is_null() {
         return None;
@@ -234,7 +236,8 @@ fn watch(port: &OwnedHandle, shared: &Shared) {
     let mut flagged: HashSet<u32> = HashSet::new();
     while !shared.stop.load(Ordering::Relaxed) {
         let (mut message, mut key, mut overlapped) = (0u32, 0usize, ptr::null_mut());
-        // SAFETY: three turns valid; wait up to 50 ms to check the stop sign.
+        // SAFETY: `port` is open, and the three out-pointers refer to live locals that the call
+        // may write. The short timeout lets the loop check `stop`.
         let ok = unsafe {
             GetQueuedCompletionStatus(
                 port.as_raw_handle(),
@@ -295,7 +298,8 @@ fn notify_port(job: &OwnedHandle) -> io::Result<OwnedHandle> {
         CompletionKey: ptr::null_mut(),
         CompletionPort: port.as_raw_handle(),
     };
-    // SAFETY: `link` is the exact type and size of the information layer set.
+    // SAFETY: the job handle is open, and `link` is a live value of the type and size that this
+    // information class requires.
     check(unsafe {
         SetInformationJobObject(
             job.as_raw_handle(),
@@ -326,7 +330,7 @@ fn resume(pid: u32) -> io::Result<()> {
     let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
     while more != 0 {
         if entry.th32OwnerProcessID == pid {
-            // SAFETY: open the stream with id; return handle (if any) belongs to me.
+            // SAFETY: the call takes plain values and returns a new handle or null.
             let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
             if !thread.is_null() {
                 // SAFETY: `thread` was just opened and checked, and nothing else owns or closes it.

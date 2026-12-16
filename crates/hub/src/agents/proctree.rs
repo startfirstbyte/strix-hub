@@ -454,6 +454,7 @@ async fn wait_with(
             status = child.wait() => break Some(status),
             _ = &mut pipes, if !closed => closed = true,
             _ = &mut timeout => break None,
+            // `stall` ends in `pending()`, so it never completes.
             _ = &mut stall => unreachable!(),
         }
     };

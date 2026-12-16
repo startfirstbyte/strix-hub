@@ -59,7 +59,7 @@ Each rule is a checklist line you can scan before coding and tick before opening
   - Split a module that mixes responsibilities, or a function with separate load, validate, apply and notify steps, along those seams.
   - Keep `mod.rs` as the root that re-exports names other modules use, and put tests in a sibling `tests.rs`.
   - Run split steps inside the caller's transaction so commit and wake order do not change.
-  - CI fails on a production function over 100 lines or a cognitive complexity of 25. Split it along a real seam. If no seam exists, keep it whole with `#[expect(..., reason = "...")]` instead of moving lines into a helper that has no purpose of its own. [Permission modules](../../architecture/technical-spec.md#permission-modules) · [Agent modules](../../architecture/technical-spec.md#agent-modules)
+  - CI fails on a production function over 100 lines or with a cognitive complexity over 25. Split it along a real seam. If no seam exists, keep it whole with `#[expect(..., reason = "...")]` instead of moving lines into a helper that has no purpose of its own. [Permission modules](../../architecture/technical-spec.md#permission-modules) · [Agent modules](../../architecture/technical-spec.md#agent-modules)
 - [ ] **3. Reuse before adding a helper.**
   - Search the crate for a helper with the same name or purpose first.
   - Before merging near-duplicates, compare observable behavior such as truncation length and error text. [Three `one_line` variants](../../../crates/hub/src/tasks/mod.rs)
@@ -151,6 +151,8 @@ The lint levels are in [`Cargo.toml`](../../../Cargo.toml), and the disallowed m
 | 12 | `undocumented_unsafe_blocks`, `missing_safety_doc` | Whether the stated safety reason is true |
 | Exceptions | `allow_attributes_without_reason` | Whether the reason still holds |
 
+- CI lints on Ubuntu and Windows. Code for macOS only, such as `#[cfg(target_os = "macos")]`, is linted only when someone runs Clippy on a Mac.
+- `clippy::unreachable` misses a bare `=> unreachable!(),` arm in `tokio::select!`. State the invariant in a comment there.
 - Tests may panic, print, lock directly and run long scenarios. `lib.rs` and the files in `crates/hub/tests/` declare those exceptions.
 - Prefer `#[expect]` to `#[allow]`, because it warns once the exception is no longer needed.
 - Before adding a lint, count its violations on Linux or macOS and on Windows. Leave it out if most of them are correct code. `wildcard_enum_match_arm`, for example, mostly flags matches on `serde_json::Value` and other external enums.

@@ -149,7 +149,7 @@ mod windows {
             head: JOBOBJECT_BASIC_PROCESS_ID_LIST,
             rest: [usize; 15],
         }
-        // SAFETY: only include integers, the integer zero being the valid value.
+        // SAFETY: `List` holds only integers, and zero is a valid value for each.
         let mut list: List = unsafe { std::mem::zeroed() };
         // SAFETY: the job handle is open, and `list` is a writable buffer of the given size.
         let ok = unsafe {
@@ -281,7 +281,7 @@ mod windows {
         let handles: Vec<OwnedHandle> = members
             .iter()
             .map(|pid| {
-                // SAFETY: open the process in pid, just wait for it to come out.
+                // SAFETY: the call takes plain values and returns a new handle or null.
                 let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, *pid) };
                 assert!(!h.is_null(), "Could not open process {pid}");
                 // SAFETY: `h` was just opened and checked, and nothing else owns or closes it.
