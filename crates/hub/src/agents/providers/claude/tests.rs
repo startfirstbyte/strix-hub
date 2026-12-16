@@ -34,6 +34,7 @@ fn job_in(dir: &Path, session: Option<&str>) -> AgentJob {
         folder: dir.to_path_buf(),
         mode: "review".into(),
         permission_mode: None,
+        turn_access: None,
         can_write: true,
         turn_rules: Vec::new(),
         claude_rules: Vec::new(),
@@ -57,6 +58,39 @@ fn write_transcript(projects: &Path, session: &str, body: &str) -> PathBuf {
     let path = proj.join(format!("{session}.jsonl"));
     std::fs::write(&path, body).unwrap();
     path
+}
+
+#[test]
+fn labels_read_turn_exposes_only_read_tools_in_each_base_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    let mut job = job_in(dir.path(), None);
+    job.flow = "labels".into();
+    job.turn_access = Some(crate::agents::TurnAccess::Read);
+    job.can_write = false;
+    job.mode = "auto".into();
+    job.claude_rules = vec!["Bash(git diff *)".into(), "Write(.strix/**)".into()];
+    for mode in [
+        None,
+        Some(RoomPermissionMode::Auto),
+        Some(RoomPermissionMode::Manual),
+        Some(RoomPermissionMode::AcceptEdits),
+    ] {
+        job.permission_mode = mode;
+        let args = args_of(
+            &build_command_in(&job, &engine_in(dir.path()), Some(&projects), test_mcp()).unwrap(),
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--tools", "Read,Grep,Glob"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--permission-mode", "default"])
+        );
+        assert!(args.iter().any(|arg| arg == "--restricted"));
+        assert!(job.claude_rules.iter().all(|rule| !args.contains(rule)));
+    }
 }
 
 #[test]
@@ -456,6 +490,7 @@ fn claude_turn_asks_hub_for_permission_with_member_header() {
         folder: dir.path().to_path_buf(),
         mode: "review".into(),
         permission_mode: None,
+        turn_access: None,
         can_write: true,
         turn_rules: Vec::new(),
         claude_rules: Vec::new(),
@@ -534,6 +569,7 @@ fn claude_allowed_tools_include_approved_rules() {
         folder: dir.path().to_path_buf(),
         mode: "review".into(),
         permission_mode: None,
+        turn_access: None,
         can_write: true,
         turn_rules: Vec::new(),
         claude_rules: Vec::new(),

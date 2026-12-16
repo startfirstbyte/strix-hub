@@ -170,7 +170,7 @@ impl Hub {
     }
 
     /// The GitHub repository and the branch, if you know what I mean.
-    fn room_repo(&self, room: i64) -> Result<(Option<String>, Option<String>)> {
+    pub(crate) fn room_repo(&self, room: i64) -> Result<(Option<String>, Option<String>)> {
         Ok(self
             .conn()
             .query_row(

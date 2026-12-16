@@ -178,6 +178,10 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 | Append stage and reason changes to `task_stage_history` | [stage_history.rs](../../crates/hub/src/tasks/stage_history.rs) |
 | Verify plan validation, dependency dispatch, settlement, and recovery | [tests.rs](../../crates/hub/src/tasks/tests.rs) |
 
+At admission, the scheduler captures the executing task and classifies label turns as read or write. The captured access selects the writer lock and provides the upper bound on project write permission and Full access. The provider receives the same decision through the agent job. A read-only Codex turn uses the restricted profile with the read-only sandbox, networking disabled, escalation set to `never`, and only the Strix MCP server enabled.
+
+The [`hub_review_diff` tool](../../crates/hub/src/transport/mcp/review_diff.rs) accepts a working tree, commit SHA, or pull request number. It invokes a fixed Git or GitHub CLI operation in the room project and caps output at 64 KiB. Pull requests use a uniquely linked repository first, then the room's tracked GitHub repository, then a recognized GitHub origin. The Hub uses its local GitHub CLI credentials for that operation.
+
 Task stage history starts at task creation (`plan`). A task awaiting a user answer enters `clarify`, scheduler delays enter `wait`, and task turn admission enters `run`. Each record uses an epoch timestamp in milliseconds. Order rows by `id` to break timestamp ties and subtract consecutive timestamps to measure intervals. For a completed or cancelled task, calculate the last interval at the second resolution of `tasks.finished_at`. Existing tasks begin recording at their next observed transition. Task deletion cascades to its history.
 
 ### Entry Points, Shared Layers, and Tests

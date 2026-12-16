@@ -294,18 +294,22 @@ impl Hub {
             match self.write_policy(&conn, m.room_id, m.id)? {
                 WritePolicy::StrixOnly { reason } => {
                     let folder = member_folder(&conn, m.id)?;
-                    return Ok(Some(if in_strix_dir(folder.as_deref(), edit_path(input)) {
-                        PromptOutcome::Allow
-                    } else {
-                        if matches!(
-                            mode,
-                            Some(RoomPermissionMode::Manual | RoomPermissionMode::Auto)
-                        ) {
-                            self.record_claude_denial(m.id);
-                        }
-                        self.log_claude_block(DenialSource::WritePolicy, tool, m.id, m.room_id);
-                        PromptOutcome::Deny(reason)
-                    }));
+                    return Ok(Some(
+                        if self.active_turn_access(m.id) != Some(crate::agents::TurnAccess::Read)
+                            && in_strix_dir(folder.as_deref(), edit_path(input))
+                        {
+                            PromptOutcome::Allow
+                        } else {
+                            if matches!(
+                                mode,
+                                Some(RoomPermissionMode::Manual | RoomPermissionMode::Auto)
+                            ) {
+                                self.record_claude_denial(m.id);
+                            }
+                            self.log_claude_block(DenialSource::WritePolicy, tool, m.id, m.room_id);
+                            PromptOutcome::Deny(reason)
+                        },
+                    ));
                 }
                 WritePolicy::Full => {
                     // Just selected as a writer (or code label) when the turn is running

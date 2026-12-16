@@ -103,7 +103,12 @@ impl Hub {
     /// And if it's not just a reading of the plan report, then take the opening to `running`.
     #[cfg(test)]
     pub(crate) fn begin_task_turn(&self, member_id: i64, turn: &TurnStart) -> Result<()> {
-        self.register_turn(&self.conn(), member_id, turn)
+        let conn = self.conn();
+        let mut turn = turn.clone();
+        if let Some(job) = Hub::agent_job_from_db(&conn, member_id)? {
+            turn.access = crate::agents::label_turn_access(&conn, &job, turn.exec_task_id)?;
+        }
+        self.register_turn(&conn, member_id, &turn)
     }
 
     // Call while holding the connection so admission cannot replace the matched turn.

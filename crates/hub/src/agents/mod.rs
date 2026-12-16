@@ -24,6 +24,8 @@ pub(crate) use providers::initial_cli_session;
 pub(crate) use providers::{auth_status, default_models, find_cli};
 pub(crate) use scheduler::acquire_agent_turn;
 pub use scheduler::agent_loop;
+#[cfg(test)]
+pub(crate) use scheduler::label_turn_access;
 use serde::Serialize;
 use serde_json::Value;
 #[cfg(test)]
@@ -130,6 +132,28 @@ pub enum Provider {
     Codex,
 }
 
+/// Access for a labels-room turn, captured at admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnAccess {
+    Read,
+    Write { can_write: bool },
+}
+
+impl TurnAccess {
+    pub(crate) fn can_write(self) -> bool {
+        matches!(self, Self::Write { can_write: true })
+    }
+
+    pub(super) fn requires_writer_lock(self, provider: Provider) -> bool {
+        match (self, provider) {
+            (Self::Read, Provider::Codex) => false,
+            (Self::Read, Provider::Claude | Provider::Antigravity) | (Self::Write { .. }, _) => {
+                true
+            }
+        }
+    }
+}
+
 /// One-on-one information needs to run.
 #[derive(Debug, Clone)]
 pub struct AgentJob {
@@ -149,12 +173,23 @@ pub struct AgentJob {
     pub(crate) folder: PathBuf,
     pub(crate) mode: String,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
-    /// Fixed file: The room has not selected the writer, or this agent is the writer (or has Code label).
+    pub(crate) turn_access: Option<TurnAccess>,
+    /// The member capability when loaded, narrowed to effective access at admission.
     pub(crate) can_write: bool,
     /// The authorization rule has been approved for this turn.
     pub(crate) turn_rules: Vec<TurnRule>,
     /// The Claude-type rule (`Bash(npx tsc:*)`) is transmitted to `--allowedTools`.
     pub(crate) claude_rules: Vec<String>,
+}
+
+impl AgentJob {
+    pub(super) fn has_restricted_label_access(&self) -> bool {
+        self.turn_access.is_some() && !self.can_write
+    }
+
+    pub(super) fn is_label_read_turn(&self) -> bool {
+        self.turn_access == Some(TurnAccess::Read)
+    }
 }
 
 /// General configuration for the agents.
