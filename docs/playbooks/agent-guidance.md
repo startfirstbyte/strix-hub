@@ -68,9 +68,10 @@ The `crates/hub/tests/agents.rs` suite runs on Unix because it uses shell script
 ```sh
 npm run build
 npm test
+npm run lint
 ```
 
-`npm run build` type-checks TypeScript and builds the frontend. `npm test` runs the frontend unit tests. See [TypeScript verification](code/typescript-clean-code.md#verification) for affected desktop scenarios.
+`npm run build` type-checks TypeScript and builds the frontend. `npm test` runs the frontend unit tests. `npm run lint` runs ESLint. See [TypeScript verification](code/typescript-clean-code.md#verification) for affected desktop scenarios.
 
 ### Documentation
 
