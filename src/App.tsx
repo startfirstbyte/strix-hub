@@ -10,7 +10,7 @@ import { hub, type RoomDetail, type RoomInfo } from "./lib/api";
 import { useHubQuery } from "./stores/hubQueries";
 import { setUiRoute } from "./lib/uiErrors";
 import { noProviderConnected } from "./lib/providers";
-import { providerCatalogOptions } from "./stores/providerCatalog";
+import { fetchProviderCatalog, providerCatalogOptions } from "./stores/providerCatalog";
 
 export type View = { kind: "lobby"; folder?: string } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
 
@@ -20,12 +20,20 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [roomHeader, setRoomHeader] = useState<HTMLDivElement | null>(null);
   // The route is set before the new view renders, so a crash in that render is reported under it.
+  const open = (next: View) => {
+    setUiRoute(next.kind);
+    setView(next);
+  };
   const showView = (next: View) => {
+    if (next.kind !== "lobby") return open(next);
     // A new room is useless without a connected provider, so send the user to sign in first.
-    const catalog = client.getQueryData(providerCatalogOptions.queryKey);
-    const target: View = next.kind === "lobby" && catalog && noProviderConnected(catalog) ? { kind: "connections" } : next;
-    setUiRoute(target.kind);
-    setView(target);
+    // Read a fresh catalog so a sign-in made outside the app counts; if the read fails, open the Lobby.
+    const cached = client.getQueryData(providerCatalogOptions.queryKey);
+    if (cached && !noProviderConnected(cached)) return open(next);
+    fetchProviderCatalog(client).then(
+      (catalog) => open(noProviderConnected(catalog) ? { kind: "connections" } : next),
+      () => open(next),
+    );
   };
   const rooms = useHubQuery(["rooms"], hub.rooms, 5000);
   // Wait for the room list before pruning drafts for closed rooms.
