@@ -543,3 +543,16 @@ exit 0"#
     let evs = collect_until_done(&rx, Duration::from_secs(5));
     assert_eq!(done_of(&evs), (true, None));
 }
+
+#[test]
+fn login_cli_receives_the_wide_terminal_and_session_id() {
+    let (_dir, session, rx) = start(
+        Provider::Codex,
+        r#"test "$TERM" = xterm-256color && test "$(stty size)" = "30 512" || exit 3
+echo "Successfully logged in""#,
+        opts(),
+    );
+    assert_eq!(session.id(), SESSION);
+    let events = collect_until_done(&rx, Duration::from_secs(10));
+    assert!(done_of(&events).0, "{events:?}");
+}
