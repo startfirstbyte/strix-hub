@@ -19,6 +19,10 @@ impl<T> LoginSessions<T> {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`lock_or_recover` is private to strix-hub, and this recovers the same way"
+    )]
     fn lock(&self) -> MutexGuard<'_, HashMap<&'static str, LoginAttempt<T>>> {
         match self.attempts.lock() {
             Ok(guard) => guard,

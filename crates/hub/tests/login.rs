@@ -1,6 +1,13 @@
 //! Test the PTY login session with a fake CLI (shell script).
 #![cfg(unix)]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "a test may panic, lock directly and run one long scenario"
+)]
 
 use std::{
     os::unix::fs::PermissionsExt,
