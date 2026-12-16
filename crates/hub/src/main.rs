@@ -1,4 +1,8 @@
 //! The `strix` CLI starts the Hub and manages rooms from the terminal.
+#![expect(
+    clippy::print_stdout,
+    reason = "the terminal is the interface of the CLI"
+)]
 
 #[path = "cli/args.rs"]
 mod args;
@@ -49,67 +53,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Room(args::Room::New(args)) => room_new(args),
-        Command::Rooms => {
-            for r in call::<Vec<Room>>("GET", "/rooms", None)? {
-                println!(
-                    "{}  {}  {}",
-                    r.code,
-                    r.name,
-                    r.project.as_deref().unwrap_or("")
-                );
-            }
-            Ok(())
-        }
-        Command::Show { code } => {
-            let r: Details = call("GET", &format!("/rooms/{code}"), None)?;
-            let room = r.room.unwrap_or_default();
-            let flow = room.flow.as_deref().unwrap_or("roles");
-            if flow == "labels" {
-                println!("{} ({}, {})", room.name, room.mode, flow);
-            } else {
-                println!("{} ({})", room.name, room.mode);
-            }
-            for m in r.members {
-                let status = if m.asleep {
-                    "sleeping (you can close the window)"
-                } else {
-                    status_vi(m.status.as_str())
-                };
-                let label_names: Vec<_> = m.labels.iter().map(|l| l.name.as_str()).collect();
-                let master_tag = if m.master { " (Master)" } else { "" };
-                if flow == "labels" || !label_names.is_empty() {
-                    let labels_text = if label_names.is_empty() {
-                        "none".to_string()
-                    } else {
-                        label_names.join(", ")
-                    };
-                    println!(
-                        "  #{} {}{}  labels: {}  {}",
-                        m.id, m.label, master_tag, labels_text, status
-                    );
-                } else {
-                    println!(
-                        "  #{} {}  vai: {}  {}",
-                        m.id,
-                        m.label,
-                        m.role.as_deref().unwrap_or("none"),
-                        status
-                    );
-                }
-            }
-            for h in r.handoffs {
-                if h.status == "proposed" {
-                    println!(
-                        "  Pending approval #{}: {} assigned to {}: {}",
-                        h.id,
-                        h.from.as_deref().unwrap_or("?"),
-                        h.to_role,
-                        h.brief
-                    );
-                }
-            }
-            Ok(())
-        }
+        Command::Rooms => rooms(),
+        Command::Show { code } => show(&code),
         Command::Tasks { code } => {
             let plans: Vec<Plan> = call("GET", &format!("/rooms/{code}/tasks"), None)?;
             print!("{}", format_tasks(&plans));
@@ -125,67 +70,18 @@ fn main() -> Result<()> {
             println!("Posted to room #{}", r.id);
             Ok(())
         }
-        Command::Labels => {
-            for l in call::<Vec<Label>>("GET", "/labels", None)? {
-                let code_tag = if l.writes_code { " [Code]" } else { "" };
-                let custom_tag = if l.builtin == Some(false) {
-                    " (custom)"
-                } else {
-                    ""
-                };
-                println!("#{} {}{}{}", l.id, l.name, code_tag, custom_tag);
-            }
-            Ok(())
-        }
-        Command::Label { id, labels } => {
-            let member_id: i64 = id.parse()?;
-            let raw = labels.join(" ");
-            let parts = split_label_names(&raw);
-            let mut label_ids = Vec::new();
-            if !parts.is_empty() {
-                let all_labels = call::<Vec<Label>>("GET", "/labels", None)?;
-                for part in parts {
-                    let lid = all_labels
-                        .iter()
-                        .find(|l| strix::text::same_name(part, &l.name))
-                        .map(|l| l.id)
-                        .ok_or_else(|| anyhow!("Label \"{part}\" does not exist"))?;
-                    if !label_ids.contains(&lid) {
-                        label_ids.push(lid);
-                    }
-                }
-            }
-            call::<serde::de::IgnoredAny>(
-                "POST",
-                &format!("/members/{member_id}/labels"),
-                Some(json!({"label_ids": label_ids})),
-            )?;
-            println!("ok");
-            Ok(())
-        }
+        Command::Labels => labels(),
+        Command::Label { id, labels } => label(&id, &labels),
         Command::Master { code, id } => {
             let member_id: i64 = id.parse()?;
-            call::<serde::de::IgnoredAny>(
-                "POST",
+            post(
                 &format!("/rooms/{code}/master"),
-                Some(json!({"member_id": member_id})),
-            )?;
-            println!("ok");
-            Ok(())
+                json!({"member_id": member_id}),
+            )
         }
         Command::Role { id, role } => {
-            let role = if role == "quan-sat" {
-                Value::Null
-            } else {
-                json!(role)
-            };
-            call::<serde::de::IgnoredAny>(
-                "POST",
-                &format!("/members/{id}/role"),
-                Some(json!({"role": role})),
-            )?;
-            println!("ok");
-            Ok(())
+            let role = (role != "quan-sat").then_some(role);
+            post(&format!("/members/{id}/role"), json!({"role": role}))
         }
         Command::Remove { id } => {
             call::<serde::de::IgnoredAny>("POST", &format!("/members/{id}/remove"), None)?;
@@ -197,67 +93,31 @@ fn main() -> Result<()> {
                 "none" => None,
                 id => Some(id.parse()?),
             };
-            call::<serde::de::IgnoredAny>(
-                "POST",
+            post(
                 &format!("/rooms/{code}/writer"),
-                Some(json!({"member_id": member})),
-            )?;
-            println!("ok");
-            Ok(())
+                json!({"member_id": member}),
+            )
         }
         Command::Approve { id } => handoff(&id, true),
         Command::Decline { id } => handoff(&id, false),
-        Command::Perms { code } => {
-            let list: Vec<Permission> = call("GET", &format!("/rooms/{code}/permissions"), None)?;
-            let mut n = 0;
-            for p in list {
-                if p.status != "pending" {
-                    continue;
-                }
-                n += 1;
-                println!(
-                    "#{} {} ({}): {}{}\n    rule: {}",
-                    p.id,
-                    p.from.as_deref().unwrap_or("?"),
-                    p.role.as_deref().unwrap_or("no role assigned"),
-                    p.command,
-                    if p.dangerous {
-                        "  [UNSAFE: allow once only]"
-                    } else {
-                        ""
-                    },
-                    // The combined order is split: multiple rules, one line at a time.
-                    p.rule.replace('\n', ", ")
-                );
-            }
-            if n == 0 {
-                println!("No pending permission requests");
-            }
-            Ok(())
-        }
+        Command::Perms { code } => perms(&code),
         Command::Allow { id, scope, rule } => {
             let scope = match scope {
                 Scope::Once => "once",
                 Scope::Always => "always",
                 Scope::Role => "always_role",
             };
-            call::<serde::de::IgnoredAny>(
-                "POST",
+            post(
                 &format!("/permissions/{id}"),
-                Some(json!({"decision": scope, "rule": rule})),
-            )?;
-            println!("ok");
-            Ok(())
+                json!({"decision": scope, "rule": rule}),
+            )
         }
         Command::Deny { id, words } => {
             let note = words.join(" ");
-            call::<serde::de::IgnoredAny>(
-                "POST",
+            post(
                 &format!("/permissions/{id}"),
-                Some(json!({"decision": "deny", "note": (!note.is_empty()).then_some(note)})),
-            )?;
-            println!("ok");
-            Ok(())
+                json!({"decision": "deny", "note": (!note.is_empty()).then_some(note)}),
+            )
         }
         Command::Env { code, refresh } => {
             let e: Environment = if refresh {
@@ -280,37 +140,171 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Files { code } => {
-            for f in call::<Vec<File>>("GET", &format!("/rooms/{code}/files"), None)? {
-                println!(
-                    "#{}  {}  {} byte  {}",
-                    f.id,
-                    f.path,
-                    f.bytes,
-                    f.from.as_deref().unwrap_or("")
-                );
-            }
-            Ok(())
-        }
-        Command::Canvas { code } => {
-            let c: Canvas = call("GET", &format!("/rooms/{code}/canvas"), None)?;
-            for p in c.pages {
-                let boards: Vec<_> = p.boards.iter().map(|b| b.file.as_str()).collect();
-                println!("{}: {}", p.name, boards.join(", "));
-            }
-            Ok(())
-        }
+        Command::Files { code } => files(&code),
+        Command::Canvas { code } => canvas(&code),
     }
 }
 
-fn handoff(id: &str, approve: bool) -> Result<()> {
-    call::<serde::de::IgnoredAny>(
-        "POST",
-        &format!("/handoffs/{id}"),
-        Some(json!({"approve":approve})),
-    )?;
+/// Send a change whose response has nothing to show.
+fn post(path: &str, body: Value) -> Result<()> {
+    call::<serde::de::IgnoredAny>("POST", path, Some(body))?;
     println!("ok");
     Ok(())
+}
+
+fn rooms() -> Result<()> {
+    for r in call::<Vec<Room>>("GET", "/rooms", None)? {
+        println!(
+            "{}  {}  {}",
+            r.code,
+            r.name,
+            r.project.as_deref().unwrap_or("")
+        );
+    }
+    Ok(())
+}
+
+fn show(code: &str) -> Result<()> {
+    let r: Details = call("GET", &format!("/rooms/{code}"), None)?;
+    let room = r.room.unwrap_or_default();
+    let flow = room.flow.as_deref().unwrap_or("roles");
+    if flow == "labels" {
+        println!("{} ({}, {})", room.name, room.mode, flow);
+    } else {
+        println!("{} ({})", room.name, room.mode);
+    }
+    for m in r.members {
+        let status = if m.asleep {
+            "sleeping (you can close the window)"
+        } else {
+            status_vi(m.status.as_str())
+        };
+        let label_names: Vec<_> = m.labels.iter().map(|l| l.name.as_str()).collect();
+        let master_tag = if m.master { " (Master)" } else { "" };
+        if flow == "labels" || !label_names.is_empty() {
+            let labels_text = if label_names.is_empty() {
+                "none".to_string()
+            } else {
+                label_names.join(", ")
+            };
+            println!(
+                "  #{} {}{}  labels: {}  {}",
+                m.id, m.label, master_tag, labels_text, status
+            );
+        } else {
+            println!(
+                "  #{} {}  vai: {}  {}",
+                m.id,
+                m.label,
+                m.role.as_deref().unwrap_or("none"),
+                status
+            );
+        }
+    }
+    for h in r.handoffs {
+        if h.status == "proposed" {
+            println!(
+                "  Pending approval #{}: {} assigned to {}: {}",
+                h.id,
+                h.from.as_deref().unwrap_or("?"),
+                h.to_role,
+                h.brief
+            );
+        }
+    }
+    Ok(())
+}
+
+fn labels() -> Result<()> {
+    for l in call::<Vec<Label>>("GET", "/labels", None)? {
+        let code_tag = if l.writes_code { " [Code]" } else { "" };
+        let custom_tag = if l.builtin == Some(false) {
+            " (custom)"
+        } else {
+            ""
+        };
+        println!("#{} {}{}{}", l.id, l.name, code_tag, custom_tag);
+    }
+    Ok(())
+}
+
+fn label(id: &str, labels: &[String]) -> Result<()> {
+    let member_id: i64 = id.parse()?;
+    let raw = labels.join(" ");
+    let parts = split_label_names(&raw);
+    let mut label_ids = Vec::new();
+    if !parts.is_empty() {
+        let all_labels = call::<Vec<Label>>("GET", "/labels", None)?;
+        for part in parts {
+            let lid = all_labels
+                .iter()
+                .find(|l| strix::text::same_name(part, &l.name))
+                .map(|l| l.id)
+                .ok_or_else(|| anyhow!("Label \"{part}\" does not exist"))?;
+            if !label_ids.contains(&lid) {
+                label_ids.push(lid);
+            }
+        }
+    }
+    post(
+        &format!("/members/{member_id}/labels"),
+        json!({"label_ids": label_ids}),
+    )
+}
+
+fn perms(code: &str) -> Result<()> {
+    let list: Vec<Permission> = call("GET", &format!("/rooms/{code}/permissions"), None)?;
+    let mut n = 0;
+    for p in list {
+        if p.status != "pending" {
+            continue;
+        }
+        n += 1;
+        println!(
+            "#{} {} ({}): {}{}\n    rule: {}",
+            p.id,
+            p.from.as_deref().unwrap_or("?"),
+            p.role.as_deref().unwrap_or("no role assigned"),
+            p.command,
+            if p.dangerous {
+                "  [UNSAFE: allow once only]"
+            } else {
+                ""
+            },
+            // The combined order is split: multiple rules, one line at a time.
+            p.rule.replace('\n', ", ")
+        );
+    }
+    if n == 0 {
+        println!("No pending permission requests");
+    }
+    Ok(())
+}
+
+fn files(code: &str) -> Result<()> {
+    for f in call::<Vec<File>>("GET", &format!("/rooms/{code}/files"), None)? {
+        println!(
+            "#{}  {}  {} byte  {}",
+            f.id,
+            f.path,
+            f.bytes,
+            f.from.as_deref().unwrap_or("")
+        );
+    }
+    Ok(())
+}
+
+fn canvas(code: &str) -> Result<()> {
+    let c: Canvas = call("GET", &format!("/rooms/{code}/canvas"), None)?;
+    for p in c.pages {
+        let boards: Vec<_> = p.boards.iter().map(|b| b.file.as_str()).collect();
+        println!("{}: {}", p.name, boards.join(", "));
+    }
+    Ok(())
+}
+
+fn handoff(id: &str, approve: bool) -> Result<()> {
+    post(&format!("/handoffs/{id}"), json!({"approve":approve}))
 }
 
 fn print_env(e: &Environment) {

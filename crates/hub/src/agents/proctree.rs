@@ -454,6 +454,7 @@ async fn wait_with(
             status = child.wait() => break Some(status),
             _ = &mut pipes, if !closed => closed = true,
             _ = &mut timeout => break None,
+            // `stall` ends in `pending()`, so it never completes.
             _ = &mut stall => unreachable!(),
         }
     };
@@ -474,7 +475,10 @@ async fn wait_with(
     }
     let has_job = tree.has_job();
     // Closing the Windows job handle ends leftover children; elsewhere the tree has no `Drop`.
-    #[cfg_attr(not(windows), allow(clippy::drop_non_drop))]
+    #[cfg_attr(
+        not(windows),
+        expect(clippy::drop_non_drop, reason = "only the Windows tree has a `Drop`")
+    )]
     drop(tree);
     if !closed {
         if has_job {

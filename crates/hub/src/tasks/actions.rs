@@ -374,6 +374,10 @@ impl Hub {
                     dispatch_and_report(&tx, room_id)?
                 }
                 "done" => dispatch_and_report(&tx, room_id)?,
+                #[expect(
+                    clippy::unreachable,
+                    reason = "the first match rejects every other action"
+                )]
                 _ => unreachable!(),
             };
             tx.commit()?;

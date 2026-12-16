@@ -1,2 +1,9 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-methods = [
+    { path = "std::sync::Mutex::lock", reason = "use `lock_or_recover`, so a panic does not poison the lock for the whole Hub" },
+]

@@ -46,7 +46,7 @@ Apply these rules alongside the [shared clean code rules](index.md#shared-rules)
 
 ## Implementation Rules
 
-Each rule is a checklist line you can scan before coding and tick before opening a PR. The bullets under it hold the detail and the reason. Skip the bullets when the headline is enough.
+Each rule is a checklist line you can scan before coding and tick before opening a PR. The bullets under it hold the detail and the reason. Skip the bullets when the headline is enough. Clippy checks part of some rules, and CI fails on a violation. See [Lint Coverage](#lint-coverage) for what it checks and what review still has to cover.
 
 ### Structure and reuse
 
@@ -59,7 +59,7 @@ Each rule is a checklist line you can scan before coding and tick before opening
   - Split a module that mixes responsibilities, or a function with separate load, validate, apply and notify steps, along those seams.
   - Keep `mod.rs` as the root that re-exports names other modules use, and put tests in a sibling `tests.rs`.
   - Run split steps inside the caller's transaction so commit and wake order do not change.
-  - Treat `clippy::too_many_lines` and `clippy::cognitive_complexity` as signals to split, not as targets. [Permission modules](../../architecture/technical-spec.md#permission-modules) · [Agent modules](../../architecture/technical-spec.md#agent-modules)
+  - CI fails on a production function over 100 lines or with a cognitive complexity over 25. Split it along a real seam. If no seam exists, keep it whole with `#[expect(..., reason = "...")]` instead of moving lines into a helper that has no purpose of its own. [Permission modules](../../architecture/technical-spec.md#permission-modules) · [Agent modules](../../architecture/technical-spec.md#agent-modules)
 - [ ] **3. Reuse before adding a helper.**
   - Search the crate for a helper with the same name or purpose first.
   - Before merging near-duplicates, compare observable behavior such as truncation length and error text. [Three `one_line` variants](../../../crates/hub/src/tasks/mod.rs)
@@ -83,7 +83,7 @@ Each rule is a checklist line you can scan before coding and tick before opening
   - Propagate recoverable errors with `?` and add context that names the failed operation or resource.
   - Keep typed errors when callers must tell cases apart, and map errors to the existing boundary response.
   - At the HTTP boundary, return `400` only for invalid input, `404` for a missing resource and `500` for database, storage I/O or background-task failures. Log the static error kind, not the payload. [HTTP API errors](../../architecture/technical-spec.md#5-http-api-api)
-  - Reserve panics for tests and programmer invariants, and state why a production invariant holds. Production code does not call `unwrap()` or `expect()`; the workspace lints warn on both.
+  - Reserve panics for tests and programmer invariants, and state why a production invariant holds. Production code does not call `unwrap()` or `expect()`.
   - Acquire a `std::sync::Mutex` through `crate::lock_or_recover` so a panic in one turn or request does not poison the lock for the whole Hub. [Panic policy](../../architecture/technical-spec.md#poisoned-mutex-and-panic-policy) · [`sync.rs`](../../../crates/hub/src/sync.rs)
   - Account for every discarded error.[^error-handling]
 - [ ] **8. Keep locks, transactions and task lifetimes explicit.**
@@ -135,6 +135,27 @@ cargo test -p strix-hub
 - Give each regression case a distinct failure it can catch. Extend existing tests first and combine cases that exercise the same behavior with different inputs. Keep tests at multiple layers when each verifies a distinct contract, such as domain state and HTTP serialization. Write test names, descriptions, and diagnostics in English. Keep multilingual fixtures when they exercise Unicode or compatibility with stored data. Assert observable results and affected state, including rollback, retry, and concurrent execution where relevant.[^rust-tests] [Strix test map](../../architecture/technical-spec.md#2-repository-map).
 - Code under `#[cfg(windows)]` or `#[cfg(unix)]` is not compiled or linted on the other platform. When you edit it, read it by hand for the same rules and let the Windows CI job confirm it.
 - Record the commands and outcomes in the review handoff. Name any platform-specific check that could not run. [Shared testing instructions](../agent-guidance.md#testing).
+
+### Lint Coverage
+
+The lint levels are in [`Cargo.toml`](../../../Cargo.toml), and the disallowed methods and test settings are in [`clippy.toml`](../../../clippy.toml). Review covers the other rules and the last column.
+
+| Rule | Lints | Still needs review |
+| --- | --- | --- |
+| 1 | `unreachable_pub` | Whether the rule lives in the right module |
+| 2 | `too_many_lines`, `cognitive_complexity` | Whether each helper has its own responsibility |
+| 5 | `match_wildcard_for_single_variants` | A `_` arm that hides several variants |
+| 7 | `unwrap_used`, `expect_used`, `panic`, `unreachable`, `todo`, `unimplemented`, `unused_result_ok`, `disallowed_methods` for `Mutex::lock` | Error context, HTTP status and why a discarded error is safe |
+| 8 | `await_holding_lock` | Lock order, transactions, cancellation and retries |
+| 11 | `print_stdout`, `print_stderr`, `dbg_macro` | Missing events and private text in log fields |
+| 12 | `undocumented_unsafe_blocks`, `missing_safety_doc` | Whether the stated safety reason is true |
+| Exceptions | `allow_attributes_without_reason` | Whether the reason still holds |
+
+- CI lints on Ubuntu and Windows. Code for macOS only, such as `#[cfg(target_os = "macos")]`, is linted only when someone runs Clippy on a Mac.
+- `clippy::unreachable` misses a bare `=> unreachable!(),` arm in `tokio::select!`. State the invariant in a comment there.
+- Tests may panic, print, lock directly and run long scenarios. `lib.rs` and the files in `crates/hub/tests/` declare those exceptions.
+- Prefer `#[expect]` to `#[allow]`, because it warns once the exception is no longer needed.
+- Before adding a lint, count its violations on Linux or macOS and on Windows. Leave it out if most of them are correct code. `wildcard_enum_match_arm`, for example, mostly flags matches on `serde_json::Value` and other external enums.
 
 ### Review Workflow
 
