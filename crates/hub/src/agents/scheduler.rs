@@ -86,6 +86,18 @@ impl Hub {
                    AND m.app='antigravity' AND r.permission_mode='auto'",
                 [crate::permissions::REQUEST_TTL_SECS],
             )?;
+            // Everyone else: the turn may have read a message and died before answering, so tell
+            // the user to resend instead of leaving the question silently unanswered.
+            tx.execute(
+                "INSERT INTO messages(room_id, kind, body)
+                 SELECT m.room_id, 'event', m.label || ' was interrupted by a Hub restart. ' ||
+                    'Messages still waiting will be handled automatically. ' ||
+                    'If your last message got no reply, send it again.'
+                 FROM members m JOIN rooms r ON r.id=m.room_id
+                 WHERE m.launched_by_hub=1 AND m.status='working'
+                   AND NOT (m.app='antigravity' AND r.permission_mode='auto')",
+                [],
+            )?;
             let count = tx.execute(
                 "UPDATE members SET status = 'waiting', pid = NULL
                  WHERE launched_by_hub = 1 AND status = 'working'",
@@ -97,6 +109,21 @@ impl Hub {
         self.reset_interrupted_tasks()?;
         self.expire_provider_approvals(None)?;
         Ok(count)
+    }
+
+    /// Tell the room once that an agent's turn waits behind another writer, so the user knows
+    /// the message was received and need not be resent.
+    pub(crate) fn note_queued_turn(&self, member_id: i64, label: &str) {
+        if !crate::lock_or_recover(&self.queued_notice, "queued_notice").insert(member_id) {
+            return;
+        }
+        let text = format!(
+            "{label} is queued: another agent is editing the project. Your message is saved and {label} will reply when that turn ends. No need to resend."
+        );
+        if let Err(e) = self.agent_event(member_id, &text) {
+            crate::lock_or_recover(&self.queued_notice, "queued_notice").remove(&member_id);
+            tracing::warn!(target: super::LOG_TARGET, "Could not post the queued notice: {e}");
+        }
     }
 
     /// Enter the last answer of the starting turn at `started`, unless the turn is stopped or the person
@@ -290,11 +317,14 @@ fn reserve_turn(
     {
         let mut guard = crate::lock_or_recover(running, "running");
         if should_defer_code_turn(&job, &guard) {
+            drop(guard);
+            hub.note_queued_turn(id, &job.label);
             return false;
         }
         // The writer is reserved only once this turn has a permit.
         guard.insert(id, (job.room_id, false));
     }
+    crate::lock_or_recover(&hub.queued_notice, "queued_notice").remove(&id);
     true
 }
 
