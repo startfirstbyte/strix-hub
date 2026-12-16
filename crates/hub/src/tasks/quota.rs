@@ -24,6 +24,33 @@ pub(super) fn record_failure(
     Ok(())
 }
 
+/// Clear a member's quota after manual recovery and recheck work held by it.
+pub(crate) fn clear_after_recovery(
+    conn: &Connection,
+    room_id: i64,
+    member_id: i64,
+) -> Result<Vec<i64>> {
+    let cleared = conn.execute(
+        "UPDATE members SET quota_until = NULL WHERE id = ?1 AND quota_until IS NOT NULL",
+        [member_id],
+    )?;
+    if cleared == 0 {
+        return Ok(Vec::new());
+    }
+    tracing::debug!(target: super::LOG_TARGET, room = room_id, member = member_id,
+        "Cleared provider quota after manual recovery");
+    let open_labels_room: bool = conn.query_row(
+        "SELECT status = 'open' AND flow = 'labels' FROM rooms WHERE id = ?1",
+        [room_id],
+        |row| row.get(0),
+    )?;
+    if open_labels_room {
+        super::dispatch::dispatch_and_report(conn, room_id)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
 /// Read a provider-reported reset in Unix seconds from a classified failure.
 fn reset_at(error: &str, now: DateTime<Local>) -> Option<i64> {
     WaitReason::from_failure(error)?;
@@ -42,7 +69,7 @@ fn absolute_reset(error: &str, now: DateTime<Local>) -> Option<i64> {
         .iter()
         .find_map(|marker| error.split_once(marker))?
         .1
-        .lines()
+        .split(['\n', '·'])
         .next()?
         .trim()
         .trim_end_matches('.');
@@ -84,6 +111,30 @@ pub(crate) fn relative_seconds(mut duration: &str) -> Option<i64> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn reads_reset_from_claude_quota_notice() {
+        let now = Local.with_ymd_and_hms(2026, 12, 16, 22, 0, 0).unwrap();
+        let reset = Local.with_ymd_and_hms(2026, 12, 17, 0, 20, 0).unwrap();
+        assert_eq!(
+            reset_at(
+                "Claude could not run: You've hit your 5-hour limit · resets 12:20am (Asia/Saigon) · out of usage credits",
+                now,
+            ),
+            Some(reset.timestamp())
+        );
+        for notice in [
+            "You've hit your 5-hour limit · resets 12:20am · Contact support",
+            "You've hit your weekly limit · resets 12:20am",
+            "Out of usage credits · resets 12:20am",
+        ] {
+            assert_eq!(reset_at(notice, now), Some(reset.timestamp()), "{notice}");
+        }
+        assert_eq!(
+            reset_at("You hit your retry button · resets 12:20am", now),
+            None
+        );
+    }
 
     #[test]
     fn reads_relative_and_absolute_resets_from_limit_failures() {

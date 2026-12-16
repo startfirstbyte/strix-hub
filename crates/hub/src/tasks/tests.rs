@@ -2937,6 +2937,38 @@ fn pending_task_waits_for_quota_and_dispatches_at_expiry() {
 }
 
 #[test]
+fn manual_agent_recovery_clears_quota_and_dispatches_waiting_tasks() {
+    for recover in [Hub::resume_agent, Hub::restart_agent] {
+        let h = hub();
+        let (room, _, key, worker, _) = setup_room_with_worker(&h, "codex");
+        h.create_tasks(&key, &[spec(None, "Design", "Wait for reset", None)])
+            .unwrap();
+        h.conn()
+            .execute(
+                "UPDATE members SET quota_until = unixepoch() + 3600 WHERE id = ?1",
+                [worker],
+            )
+            .unwrap();
+        h.dispatch_for_test(&room);
+        assert_eq!(task_status(&h, 1), "todo");
+
+        recover(&h, worker).unwrap();
+
+        let quota_until: Option<i64> = h
+            .conn()
+            .query_row(
+                "SELECT quota_until FROM members WHERE id = ?1",
+                [worker],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(quota_until, None);
+        assert_eq!(task_status(&h, 1), "queued");
+        assert_eq!(task_members(&h), vec![worker]);
+    }
+}
+
+#[test]
 fn provider_quota_failures_persist_only_a_reported_future_reset() {
     for (provider, message, resets) in [
         (
@@ -2944,7 +2976,11 @@ fn provider_quota_failures_persist_only_a_reported_future_reset() {
             "Usage limit reached. Try again in 3600 seconds.",
             true,
         ),
-        ("claude", "You've hit your limit · resets in 2 hours", true),
+        (
+            "claude",
+            "Claude could not run: You've hit your 5-hour limit · resets 12:20am (Asia/Saigon) · out of usage credits",
+            true,
+        ),
         (
             "antigravity",
             "Individual quota reached. Resets in 26h",

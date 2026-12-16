@@ -380,13 +380,6 @@ impl Hub {
     ) -> Result<()> {
         let active = crate::lock_or_recover(&self.active_turns, "active_turns").remove(&member_id);
         let claude_denied = active.as_ref().is_some_and(|turn| turn.claude_denied);
-        // Read it. `resumed_at` Before you keep `conn` (Self-titled) resumed_at ->
-        // conn, like `finish_turn_since` ). `agent_loop` I'm off the hook
-        // `resumed_at` After you've finished writing it, just read it again.
-        let stopped = cancelled
-            || crate::lock_or_recover(&self.resumed_at, "resumed_at")
-                .get(&member_id)
-                .is_some_and(|t| *t >= started);
         let (reply, result_msg_id) = match reply {
             Some((body, id)) => (Some(body), id),
             None => (None, None),
@@ -394,6 +387,10 @@ impl Hub {
 
         let mut woken = Vec::new();
         {
+            // Hold resumed_at before conn, as in finish_turn_since, so a stale
+            // failure cannot restore quota after a manual recovery clears it.
+            let resumed = crate::lock_or_recover(&self.resumed_at, "resumed_at");
+            let stopped = cancelled || resumed.get(&member_id).is_some_and(|t| *t >= started);
             let conn = self.conn();
             // Take the marker while holding `conn` (conn -> marker); take it even when leaving early below.
             let updated_task =

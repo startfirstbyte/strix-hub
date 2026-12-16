@@ -25,7 +25,7 @@ For an automatic assignment, the Hub considers active members who hold the task 
 
 When dependencies are complete, a `todo` task may move from a busy or quota-limited assignee to a free member with the task label. An explicit provider pin yields only during its provider's known quota window, and the Hub records the move in a room event. A dispatched task keeps its assignee. The migration treats older assignments as pinned because the earlier schema did not record how the assignee was chosen.
 
-When a provider failure reports a recognized future reset, the Hub stores it in `members.quota_until` as Unix seconds. Assignment, dispatch, and turn admission respect that window. The scheduler checks for expired windows and revisits pending tasks. A quota failure without a recognized reset still records the wait reason and follows the existing failure and retry behavior. [Assignment](../../crates/hub/src/tasks/assignment.rs) · [Dispatch](../../crates/hub/src/tasks/dispatch.rs).
+When a provider failure reports a recognized future reset, the Hub stores it in `members.quota_until` as Unix seconds. Assignment, dispatch, and turn admission respect that window. The scheduler checks for expired windows and revisits pending tasks. **Resume** and **Restart** clear the member's quota window and recheck pending tasks immediately. A quota failure without a recognized reset still records the wait reason and follows the existing failure and retry behavior. [Assignment](../../crates/hub/src/tasks/assignment.rs) · [Dispatch](../../crates/hub/src/tasks/dispatch.rs).
 
 ## Turn Completion and Task Results
 

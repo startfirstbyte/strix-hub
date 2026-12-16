@@ -3,6 +3,7 @@ use super::{
     initial_cli_session,
 };
 use crate::hub::{Hub, insert_event, member_by_id};
+use crate::tasks::quota;
 use anyhow::{Result, bail};
 use rusqlite::params;
 use std::time::Instant;
@@ -108,9 +109,16 @@ impl Hub {
     /// For agent Strix to reopen from the beginning of the new session (Restart button on the Members screen).
     pub(crate) fn restart_agent(&self, member_id: i64) -> Result<()> {
         self.mark_resumed(member_id);
-        let conn = self.conn();
-        self.stop_agent(member_id);
-        restart_in(&conn, member_id)
+        let woken = {
+            let conn = self.conn();
+            self.stop_agent(member_id);
+            let tx = conn.unchecked_transaction()?;
+            let woken = restart_in(&tx, member_id)?;
+            tx.commit()?;
+            woken
+        };
+        self.wake(&woken);
+        Ok(())
     }
 
     /// When the user has just reopened the agent: the agent loop takes the time to wait, and the capture takes place.
@@ -148,7 +156,8 @@ impl Hub {
         self.stop_agent(member_id);
         self.mark_resumed(member_id);
         let conn = self.conn();
-        let n = conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        let n = tx.execute(
             "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
              WHERE id = ?1 AND status != 'removed'",
             [member_id],
@@ -156,7 +165,7 @@ impl Hub {
         if n == 0 {
             bail!("{} has left the room", m.label);
         }
-        let session: Option<String> = conn.query_row(
+        let session: Option<String> = tx.query_row(
             "SELECT cli_session_id FROM members WHERE id = ?1",
             [member_id],
             |r| r.get(0),
@@ -169,20 +178,24 @@ impl Hub {
                 m.label
             )
         };
-        let msg = insert_event(&conn, m.room_id, &text)?;
+        let msg = insert_event(&tx, m.room_id, &text)?;
         // Wake up the agent with this line, let it run
         // a turn and keep going even when there's no messages waiting.
-        conn.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
             params![member_id, msg],
         )?;
+        let woken = quota::clear_after_recovery(&tx, m.room_id, member_id)?;
+        tx.commit()?;
+        drop(conn);
+        self.wake(&woken);
         Ok(())
     }
 }
 
 /// Restart's DB recording: new session, debug and waiting schedule.
 /// (or no turn at all).
-fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
+fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     let m = member_by_id(conn, member_id)?;
     let app: String =
         conn.query_row("SELECT app FROM members WHERE id = ?1", [member_id], |r| {
@@ -202,7 +215,11 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
         m.room_id,
         &format!("{} restarted with a new session.", m.label),
     )?;
-    Ok(())
+    if n > 0 {
+        quota::clear_after_recovery(conn, m.room_id, member_id)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 /// Set new session for the agent: new session id (or empty), recount the session size, and turn
