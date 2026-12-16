@@ -8,6 +8,7 @@ import Roles from "./components/workspace/Roles";
 import { useQueryClient } from "@tanstack/react-query";
 import { hub, type RoomDetail, type RoomInfo } from "./lib/api";
 import { useHubQuery } from "./stores/hubQueries";
+import { setUiRoute } from "./lib/uiErrors";
 
 export type View = { kind: "lobby" } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
 
@@ -16,6 +17,13 @@ export default function App() {
   const [view, setView] = useState<View>({ kind: "lobby" });
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [roomHeader, setRoomHeader] = useState<HTMLDivElement | null>(null);
+  // The route is set before the new view renders, so a crash in that render is reported under it.
+  const showView = (next: View) => {
+    setUiRoute(next.kind);
+    setView(next);
+  };
+  // Covers view changes that do not go through `showView`, such as deleting the open room.
+  useEffect(() => setUiRoute(view.kind), [view.kind]);
   const rooms = useHubQuery(["rooms"], hub.rooms, 5000);
   // Wait for the room list before pruning drafts for closed rooms.
   const openCodes = rooms.data?.map((r) => r.code).join(",");
@@ -26,7 +34,7 @@ export default function App() {
     <div className="app">
       <AppHeader open={sidebarOpen} onToggle={() => setSidebarOpen(open => !open)} roomHeader={setRoomHeader} />
       <div className="app-body">
-        <Nav open={sidebarOpen} rooms={rooms.data ?? []} error={rooms.error} view={view} onView={setView}
+        <Nav open={sidebarOpen} rooms={rooms.data ?? []} error={rooms.error} view={view} onView={showView}
           onRename={async (code, name) => {
             const updated = await hub.renameRoom(code, name);
             const detail = ["room", code, "detail"];
@@ -51,11 +59,11 @@ export default function App() {
             <Lobby
               onCreated={(r) => {
                 void rooms.reload();
-                setView({ kind: "room", code: r.code });
+                showView({ kind: "room", code: r.code });
               }}
             />
           )}
-          {view.kind === "room" && <Room header={roomHeader} key={view.code} code={view.code} onOpenRoles={() => setView({ kind: "roles" })} />}
+          {view.kind === "room" && <Room header={roomHeader} key={view.code} code={view.code} onOpenRoles={() => showView({ kind: "roles" })} />}
           {view.kind === "connections" && <Connections />}
           {view.kind === "roles" && <Roles />}
         </main>

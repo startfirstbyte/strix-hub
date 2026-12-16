@@ -1,5 +1,6 @@
 // Call the Hub via the Tauri `api` command.
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import type { UiErrorReport } from "./uiErrorReport";
 
 export type Mode = "review" | "auto";
 export type RoomPermissionMode = "auto" | "manual" | "accept_edits" | "full_access";
@@ -376,6 +377,8 @@ function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown
 const enc = encodeURIComponent;
 
 export const hub = {
+  /** Write a redacted UI error to the desktop log (see `lib/uiErrors.ts`). */
+  logUiError: (report: UiErrorReport) => invoke<void>("log_ui_error", { ...report }),
   rooms: () => call<RoomInfo[]>("GET", "/rooms"),
   createRoom: (goal: string, folder: string | null, mode: Mode) =>
     call<RoomInfo>("POST", "/rooms", { goal, folder, mode }),
