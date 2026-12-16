@@ -103,13 +103,41 @@ fn load_task_room(conn: &Connection, room_id: i64) -> Result<TaskRoom> {
     Ok(TaskRoom { labels, members })
 }
 
-/// Step 2: Check the workflow and break down the employee, dependency; don't write anything into the DB.
-fn prepare_tasks(
-    conn: &Connection,
-    room_id: i64,
+fn select_task_member(room: &TaskRoom, label_id: i64, provider_opt: Option<&str>) -> Result<i64> {
+    if let Some(p_str) = provider_opt {
+        let wanted = Provider::parse(p_str)?;
+        let of_provider = || room.members.iter().filter(|c| c.provider == Some(wanted));
+        return of_provider()
+            .find(|c| c.label_ids.contains(&label_id))
+            .or_else(|| of_provider().next())
+            .map(|c| c.id)
+            .ok_or_else(|| anyhow!("{p_str} is not an active member of this room"));
+    }
+    let matches: Vec<&TaskCandidate> = room
+        .members
+        .iter()
+        .filter(|c| c.label_ids.contains(&label_id))
+        .collect();
+    if matches.is_empty() {
+        room.members
+            .iter()
+            .find(|c| !c.is_master)
+            .or_else(|| room.members.first())
+            .map(|c| c.id)
+            .ok_or_else(|| anyhow!("No active member in this room"))
+    } else {
+        Ok(matches
+            .iter()
+            .find(|c| !c.is_master)
+            .unwrap_or(&matches[0])
+            .id)
+    }
+}
+
+fn prepare_task_specs(
     specs: &[TaskSpec],
     room: &TaskRoom,
-) -> Result<Vec<PreparedTask>> {
+) -> Result<(Vec<PreparedTask>, HashMap<String, usize>)> {
     // Slide 1: title, ref, label, person (message in order of work).
     let mut ref_to_idx: HashMap<String, usize> = HashMap::new();
     let mut prepared: Vec<PreparedTask> = Vec::with_capacity(specs.len());
@@ -144,35 +172,7 @@ fn prepare_tasks(
             .as_deref()
             .map(str::trim)
             .filter(|p| !p.is_empty());
-        let member_id = if let Some(p_str) = provider_opt {
-            let wanted = Provider::parse(p_str)?;
-            let of_provider = || room.members.iter().filter(|c| c.provider == Some(wanted));
-            of_provider()
-                .find(|c| c.label_ids.contains(&label_id))
-                .or_else(|| of_provider().next())
-                .map(|c| c.id)
-                .ok_or_else(|| anyhow!("{p_str} is not an active member of this room"))?
-        } else {
-            let matches: Vec<&TaskCandidate> = room
-                .members
-                .iter()
-                .filter(|c| c.label_ids.contains(&label_id))
-                .collect();
-            if matches.is_empty() {
-                room.members
-                    .iter()
-                    .find(|c| !c.is_master)
-                    .or_else(|| room.members.first())
-                    .map(|c| c.id)
-                    .ok_or_else(|| anyhow!("No active member in this room"))?
-            } else {
-                matches
-                    .iter()
-                    .find(|c| !c.is_master)
-                    .unwrap_or(&matches[0])
-                    .id
-            }
-        };
+        let member_id = select_task_member(room, label_id, provider_opt)?;
 
         prepared.push(PreparedTask {
             member_id,
@@ -188,7 +188,16 @@ fn prepare_tasks(
             deps: Vec::new(),
         });
     }
+    Ok((prepared, ref_to_idx))
+}
 
+fn resolve_task_dependencies(
+    conn: &Connection,
+    room_id: i64,
+    specs: &[TaskSpec],
+    ref_to_idx: &HashMap<String, usize>,
+    prepared: &mut [PreparedTask],
+) -> Result<Vec<Vec<usize>>> {
     // `ref` is in the preferred range over `#N`/`N` of availability.
     let mut batch_edges: Vec<Vec<usize>> = vec![Vec::new(); specs.len()];
     // Availability status is tracked by ID (None = Not in the room), each ID tracked once.
@@ -239,8 +248,18 @@ fn prepare_tasks(
             }
         }
     }
-    drop(existing_stmt);
+    Ok(batch_edges)
+}
 
+/// Step 2: Check the workflow and break down the employee, dependency; don't write anything into the DB.
+fn prepare_tasks(
+    conn: &Connection,
+    room_id: i64,
+    specs: &[TaskSpec],
+    room: &TaskRoom,
+) -> Result<Vec<PreparedTask>> {
+    let (mut prepared, ref_to_idx) = prepare_task_specs(specs, room)?;
+    let batch_edges = resolve_task_dependencies(conn, room_id, specs, &ref_to_idx, &mut prepared)?;
     // Just check the edge of the cycle: the existing one exists, so there's no going back to the new one.
     if has_cycle(&batch_edges) {
         bail!("The task list contains a dependency cycle");
