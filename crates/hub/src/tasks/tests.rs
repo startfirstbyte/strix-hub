@@ -357,6 +357,124 @@ fn assigned_worker(h: &Hub, label: &str) -> (String, i64, i64, String) {
     (room, master, worker, wk)
 }
 
+fn stage_history(h: &Hub, task: i64) -> Vec<(String, Option<String>)> {
+    let conn = h.conn();
+    let rows: Vec<(String, Option<String>, i64)> = conn
+        .prepare("SELECT stage, reason, at FROM task_stage_history WHERE task_id = ? ORDER BY id")
+        .unwrap()
+        .query_map([task], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(rows.iter().all(|r| r.2 > 0));
+    assert!(rows.windows(2).all(|pair| pair[0].2 <= pair[1].2));
+    rows.into_iter()
+        .map(|(stage, reason, _)| (stage, reason))
+        .collect()
+}
+
+fn assert_stages(h: &Hub, task: i64, expected: &[(&str, Option<&str>)]) {
+    let history = stage_history(h, task);
+    let actual: Vec<_> = history
+        .iter()
+        .map(|(stage, reason)| (stage.as_str(), reason.as_deref()))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn task_dispatch_observes_dependency_then_busy_provider_once_per_change() {
+    let h = hub();
+    let (room, _, master, _, worker) = setup_room(&h);
+    h.create_tasks(
+        &master,
+        &[
+            spec(Some("first"), "Design", "First", None),
+            spec(None, "Design", "Already ready", None),
+            spec(None, "Design", "Dependent", Some(vec!["first"])),
+        ],
+    )
+    .unwrap();
+
+    h.dispatch_for_test(&room);
+    h.dispatch_for_test(&room);
+    assert_stages(&h, 2, &[("plan", None), ("wait", Some("provider_busy"))]);
+    assert_stages(&h, 3, &[("plan", None), ("wait", Some("dependency"))]);
+
+    h.update_task(&worker, 1, "done", None, None).unwrap();
+    h.dispatch_for_test(&room);
+    assert_eq!(task_status(&h, 2), "queued");
+    assert_eq!(task_status(&h, 3), "todo");
+    assert_stages(
+        &h,
+        3,
+        &[
+            ("plan", None),
+            ("wait", Some("dependency")),
+            ("wait", Some("provider_busy")),
+        ],
+    );
+}
+
+#[test]
+fn a_history_failure_does_not_block_task_dispatch() {
+    let h = hub();
+    let (room, _, master, _, _) = setup_room(&h);
+    h.conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_history BEFORE INSERT ON task_stage_history
+         BEGIN SELECT RAISE(ABORT, 'simulated history failure'); END;",
+        )
+        .unwrap();
+    h.create_tasks(&master, &[spec(None, "Design", "Work", None)])
+        .unwrap();
+    h.dispatch_for_test(&room);
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_stages(&h, 1, &[]);
+}
+
+#[tokio::test]
+async fn task_records_memory_wait_and_quota_failure() {
+    use crate::agents::memguard::{MemoryGuard, MemoryStatus};
+    let h = hub();
+    let (_, _, worker, _) = assigned_worker(&h, "Code");
+    h.guard_memory(MemoryGuard::new(Some(15), || {
+        Some(MemoryStatus {
+            available: 5,
+            total: 100,
+        })
+    }));
+    let sem = tokio::sync::Semaphore::new(1);
+    let running = std::sync::Mutex::default();
+    let token = tokio_util::sync::CancellationToken::new();
+    let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &token);
+    assert!(admit().await.unwrap().is_none());
+    assert!(admit().await.unwrap().is_none());
+    h.guard_memory(MemoryGuard::off());
+    let (_permit, _, turn) = admit().await.unwrap().unwrap();
+    h.settle_task_turn(
+        worker,
+        Instant::now(),
+        false,
+        &turn,
+        None,
+        Some("You’ve hit your limit"),
+    )
+    .unwrap();
+    assert_eq!(task_status(&h, 1), "failed");
+    assert_stages(
+        &h,
+        1,
+        &[
+            ("plan", None),
+            ("wait", None),
+            ("wait", Some("memory")),
+            ("run", None),
+            ("wait", Some("quota")),
+        ],
+    );
+}
+
 #[tokio::test]
 async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cancel() {
     let h = hub();
@@ -369,7 +487,17 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
     running.lock().unwrap().insert(master, (rid, true));
     let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &token);
     assert!(admit().await.unwrap().is_none());
+    assert!(admit().await.unwrap().is_none());
     assert_eq!(task_status(&h, 1), "queued");
+    assert_stages(
+        &h,
+        1,
+        &[
+            ("plan", None),
+            ("wait", None),
+            ("wait", Some("writer_lock")),
+        ],
+    );
     running.lock().unwrap().clear();
     let (_permit, job, turn) = admit().await.unwrap().unwrap();
     assert_eq!(turn.exec_task_id, Some(1));
@@ -444,6 +572,18 @@ fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
                     .unwrap()
             };
             let before = state();
+            if resumes {
+                assert_stages(
+                    &h,
+                    1,
+                    &[
+                        ("plan", None),
+                        ("wait", None),
+                        ("run", None),
+                        ("clarify", None),
+                    ],
+                );
+            }
             h.post_user(&room, "@Codex blue").unwrap();
             let next = h.turn_start(worker).unwrap();
             assert_eq!(next.exec_task_id, resumes.then_some(1));
@@ -498,8 +638,25 @@ fn provider_reply_resumes_task_waiting_on_provider() {
         .unwrap();
     h.post_agent(&member_key(&h, master), "@Codex use v2", None)
         .unwrap();
+    assert!(!h.agents_with_work().unwrap().contains(&worker));
+    assert!(!h.agents_with_work().unwrap().contains(&worker));
+    assert!(h.agents_with_work_after(0).unwrap().contains(&worker));
+    let resumed = h.turn_start(worker).unwrap();
+    assert_eq!(resumed.exec_task_id, Some(1));
+    h.begin_task_turn(worker, &resumed).unwrap();
+    assert_stages(
+        &h,
+        1,
+        &[
+            ("plan", None),
+            ("wait", None),
+            ("run", None),
+            ("wait", None),
+            ("wait", Some("message_batch")),
+            ("run", None),
+        ],
+    );
     assert!(h.room_tasks(&room).is_ok());
-    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
 }
 
 #[test]

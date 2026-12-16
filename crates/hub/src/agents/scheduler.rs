@@ -2,6 +2,7 @@ use super::session::session_rollover_limit_for;
 use super::{AgentEngine, AgentJob, MAX_PARALLEL, TICK, run_agent_turn};
 use crate::hub::{Hub, TurnStart};
 use crate::permissions::RoomPermissionMode;
+use crate::tasks::{WaitReason, record_member_wait, record_task_wait};
 use anyhow::Result;
 use rusqlite::params;
 use std::collections::HashMap;
@@ -179,6 +180,7 @@ pub(crate) async fn acquire_agent_turn<'a>(
         permit = sem.acquire() => permit?,
     };
     if hub.memory_low() {
+        record_member_wait(&hub.conn(), member_id, WaitReason::Memory);
         return Ok(None);
     }
     // Capture the job and inbox under the same lock as mode changes and user follow-ups.
@@ -194,6 +196,9 @@ pub(crate) async fn acquire_agent_turn<'a>(
         job.can_write |= Hub::task_writer(&conn, member_id, turn.exec_task_id)?;
     }
     if should_defer_code_turn(&job, &guard) {
+        if let Some(task) = turn.exec_task_id {
+            record_task_wait(&conn, task, WaitReason::WriterLock);
+        }
         return Ok(None);
     }
     if let Err(error) =
@@ -281,6 +286,7 @@ fn reserve_turn(
         return false;
     }
     if low_memory {
+        record_member_wait(&hub.conn(), id, WaitReason::Memory);
         hub.note_memory_hold_for(id);
         return false;
     }
@@ -290,6 +296,8 @@ fn reserve_turn(
     {
         let mut guard = crate::lock_or_recover(running, "running");
         if should_defer_code_turn(&job, &guard) {
+            drop(guard);
+            record_member_wait(&hub.conn(), id, WaitReason::WriterLock);
             return false;
         }
         // The writer is reserved only once this turn has a permit.

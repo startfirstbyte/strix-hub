@@ -1,5 +1,6 @@
 //! Task lifecycle rules. Callers retain their transaction, authorization and notifications.
 use super::WaitingOn;
+use super::stage_history::{self, Stage, WaitReason};
 use crate::permissions::REQUEST_TTL_SECS;
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{
@@ -84,7 +85,7 @@ pub(super) enum Event<'a> {
     Block(Option<&'a str>),
     Cancel(Option<&'a str>),
     Retry,
-    Fail(&'a str),
+    Fail(&'a str, Option<WaitReason>),
     PendingPermission,
     Requeue,
     Dispatch,
@@ -101,7 +102,7 @@ impl Event<'_> {
             Self::Block(_) => "block",
             Self::Cancel(_) => "cancel",
             Self::Retry => "retry",
-            Self::Fail(_) => "fail",
+            Self::Fail(..) => "fail",
             Self::PendingPermission => "pending_permission",
             Self::Requeue => "requeue",
             Self::Dispatch => "dispatch",
@@ -213,7 +214,7 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
             note: Set(note),
             ..change(Blocked)
         },
-        (_, Turn, Fail(note)) => Change {
+        (_, Turn, Fail(note, _)) => Change {
             note: Set(Some(note)),
             ..change(Failed)
         },
@@ -335,9 +336,21 @@ pub(super) fn apply(
             values.push(REQUEST_TTL_SECS.into());
         }
     }
-    let rows = conn
-        .prepare_cached(&sql)?
-        .execute(params_from_iter(values))?;
+    let stage = observed_stage(event);
+    let rows = match (target.task_id(), stage) {
+        (None, Some(stage)) => apply_bulk_stage(conn, sql, values, stage)?,
+        (task_id, stage) => {
+            let rows = conn
+                .prepare_cached(&sql)?
+                .execute(params_from_iter(values))?;
+            if rows > 0
+                && let Some((task_id, stage)) = task_id.zip(stage)
+            {
+                stage_history::record(conn, task_id, stage);
+            }
+            rows
+        }
+    };
     tracing::debug!(
         task = target.task_id(),
         ?actor,
@@ -347,6 +360,39 @@ pub(super) fn apply(
         "Task status changed"
     );
     Ok(rows)
+}
+
+fn apply_bulk_stage(
+    conn: &Connection,
+    mut sql: String,
+    values: Vec<Value>,
+    stage: Stage,
+) -> Result<usize> {
+    sql.push_str(" RETURNING id");
+    let ids: Vec<i64> = conn
+        .prepare_cached(&sql)?
+        .query_map(params_from_iter(values), |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for &id in &ids {
+        stage_history::record(conn, id, stage);
+    }
+    Ok(ids.len())
+}
+
+fn observed_stage(event: Event<'_>) -> Option<Stage> {
+    match event {
+        Event::Start => Some(Stage::Run),
+        Event::Wait(WaitingOn::User, _) => Some(Stage::Clarify),
+        Event::Fail(_, reason) => Some(Stage::Wait(reason)),
+        Event::Dispatch
+        | Event::Wait(WaitingOn::Provider, _)
+        | Event::Block(_)
+        | Event::Retry
+        | Event::PendingPermission
+        | Event::Requeue
+        | Event::Recover => Some(Stage::Wait(None)),
+        Event::Complete { .. } | Event::Cancel(_) => None,
+    }
 }
 
 pub(super) fn insert(
@@ -366,7 +412,9 @@ pub(super) fn insert(
             TaskStatus::Todo
         ],
     )?;
-    Ok(conn.last_insert_rowid())
+    let task_id = conn.last_insert_rowid();
+    stage_history::record(conn, task_id, Stage::Plan);
+    Ok(task_id)
 }
 
 #[cfg(test)]
@@ -409,7 +457,7 @@ mod tests {
             (Turn, Wait(WaitingOn::Provider, None), active, Running),
             (Agent, Block(None), live, Blocked),
             (Turn, Block(None), active, Blocked),
-            (Turn, Fail("reason"), active, Failed),
+            (Turn, Fail("reason", None), active, Failed),
             (Turn, PendingPermission, active, Running),
             (Turn, Requeue, active, Queued),
             (Hub, Dispatch, &[Todo], Queued),

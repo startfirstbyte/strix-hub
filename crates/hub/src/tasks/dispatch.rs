@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target};
 use super::{PLAN_REPORT_PREFIX, one_line};
 use crate::hub::{deliver, insert_message};
@@ -98,6 +99,53 @@ pub(crate) fn pending_result_for_member(conn: &Connection, member_id: i64) -> Re
         .optional()?)
 }
 
+struct Candidate {
+    id: i64,
+    member_id: i64,
+    label_name: String,
+    title: String,
+    member_label: String,
+    member_status: String,
+    observer: bool,
+    launched: bool,
+    has_unfinished_dependency: bool,
+}
+
+fn dispatch_candidates(conn: &Connection, room_id: i64) -> Result<Vec<Candidate>> {
+    Ok(conn
+        .prepare(
+            "SELECT t.id, t.member_id, l.name, t.title,
+                    m.label, m.status, m.observer, m.launched_by_hub,
+                    EXISTS(
+                        SELECT 1 FROM task_deps d JOIN tasks dep ON dep.id = d.depends_on
+                        WHERE d.task_id = t.id
+                          AND (dep.status != 'done' OR dep.id IN (SELECT task_id FROM temp.pending_results))
+                    )
+             FROM tasks t
+             JOIN plans p ON p.id = t.plan_id
+             JOIN members m ON m.id = t.member_id
+             JOIN labels l ON l.id = t.label_id
+             WHERE p.room_id = ?1
+               AND t.status = 'todo'
+               AND m.status != 'removed'
+             ORDER BY t.id ASC",
+        )?
+        .query_map([room_id], |r| {
+            Ok(Candidate {
+                id: r.get(0)?,
+                member_id: r.get(1)?,
+                label_name: r.get(2)?,
+                title: r.get(3)?,
+                member_label: r.get(4)?,
+                member_status: r.get(5)?,
+                observer: r.get::<_, i64>(6)? != 0,
+                launched: r.get::<_, i64>(7)? != 0,
+                has_unfinished_dependency: r.get(8)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
 pub(super) fn dispatch_ready_tasks_for(
     conn: &Connection,
     room_id: i64,
@@ -112,58 +160,21 @@ pub(super) fn dispatch_ready_tasks_for(
         .query_map([room_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
 
-    struct Candidate {
-        id: i64,
-        member_id: i64,
-        label_name: String,
-        title: String,
-        member_label: String,
-        member_status: String,
-        observer: bool,
-        launched: bool,
-    }
-
-    let candidates: Vec<Candidate> = conn
-        .prepare(
-            "SELECT t.id, t.member_id, l.name, t.title,
-                    m.label, m.status, m.observer, m.launched_by_hub
-             FROM tasks t
-             JOIN plans p ON p.id = t.plan_id
-             JOIN members m ON m.id = t.member_id
-             JOIN labels l ON l.id = t.label_id
-             WHERE p.room_id = ?1
-               AND t.status = 'todo'
-               AND m.status != 'removed'
-               AND NOT EXISTS(
-                   SELECT 1 FROM task_deps d JOIN tasks dep ON dep.id = d.depends_on
-                   WHERE d.task_id = t.id
-                     AND (dep.status != 'done' OR dep.id IN (SELECT task_id FROM temp.pending_results))
-               )
-             ORDER BY t.id ASC",
-        )?
-        .query_map([room_id], |r| {
-            Ok(Candidate {
-                id: r.get(0)?,
-                member_id: r.get(1)?,
-                label_name: r.get(2)?,
-                title: r.get(3)?,
-                member_label: r.get(4)?,
-                member_status: r.get(5)?,
-                observer: r.get::<_, i64>(6)? != 0,
-                launched: r.get::<_, i64>(7)? != 0,
-            })
-        })?
-        .collect::<Result<_, _>>()?;
+    let candidates = dispatch_candidates(conn, room_id)?;
 
     let mut woken = Vec::new();
     for c in candidates {
         if c.observer {
             continue;
         }
-        if c.launched && c.member_status == "working" && just_settled != Some(c.member_id) {
+        if c.has_unfinished_dependency {
+            stage_history::record(conn, c.id, Stage::Wait(Some(WaitReason::Dependency)));
             continue;
         }
-        if busy_members.contains(&c.member_id) {
+        if busy_members.contains(&c.member_id)
+            || (c.launched && c.member_status == "working" && just_settled != Some(c.member_id))
+        {
+            stage_history::record(conn, c.id, Stage::Wait(Some(WaitReason::ProviderBusy)));
             continue;
         }
         busy_members.insert(c.member_id);
