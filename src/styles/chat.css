@@ -34,18 +34,17 @@ body.resizing iframe { pointer-events: none !important; }
 .me { align-self: flex-end; max-width: 72%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .me .bubble { background: var(--accent-soft); border-radius: 16px 16px 4px 16px; padding: 8px 14px; }
 .msg-body { white-space: pre-wrap; word-break: break-word; }
-.them { align-self: flex-start; max-width: 80%; display: flex; flex-direction: column; gap: 4px; }
-.them .bubble { background: var(--ground); border-radius: 16px 16px 16px 4px; padding: 8px 14px; }
+.them { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .meta { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: baseline; }
 .meta b { font-weight: 600; }
-/* Markdown-type agent response (#67). min-width: 0 for code, tables and chips not pushed
-   The chat frame (320 ⁇ 420px when paired with Canvas) is overflowing. */
-.them { min-width: 0; }
-.them:has(.reply-card) { width: 80%; max-width: 76ch; }
-.room.split .them:has(.reply-card) { width: 100%; max-width: 100%; }
-.them .meta { flex-wrap: wrap; row-gap: 0; }
-.them .meta > * { white-space: nowrap; }
-.msg-actions { margin-left: auto; display: inline-flex; gap: 2px; opacity: .7; }
+.them .meta { align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
+.prov-badge {
+  width: 22px; height: 22px; border-radius: 6px; flex: none; display: inline-grid; place-items: center;
+  background: color-mix(in srgb, currentColor 14%, var(--surface));
+  border: 1px solid color-mix(in srgb, currentColor 28%, var(--line));
+}
+.reply-footer { font-size: 12px; }
+.msg-actions { display: inline-flex; gap: 2px; opacity: .85; }
 .them:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
 .mini-act {
   border: 1px solid transparent; background: none; color: var(--muted); border-radius: 6px;
@@ -53,7 +52,7 @@ body.resizing iframe { pointer-events: none !important; }
 }
 .mini-act:hover { background: var(--sunk); color: var(--ink); border-color: var(--line); }
 .mini-act[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); }
-.them .bubble.reply-card { min-width: 0; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+.reply-content { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .reply-raw { font-size: 13.5px; line-height: 1.6; }
 .status-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .status-row.has-body { padding-bottom: 10px; border-bottom: 1px solid var(--line); }

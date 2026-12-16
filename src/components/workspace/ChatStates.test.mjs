@@ -266,3 +266,25 @@ test("deletes the saved copy when a file is removed during or after its upload",
   await remove("late.txt");
   assert.deepEqual(deletedIds(), [11, 12]);
 });
+
+test("only user messages use bubbles and provider controls follow the reply", async (t) => {
+  const names = ["You", "Claude", "Antigravity", "Codex", "Unknown"];
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  await act(async () => read.resolve(names.map((from, id) => ({
+    id: id + 1, from, kind: "chat", role: null, created_at: id + 1, body: "**hello**",
+  }))));
+  assert.ok(document.querySelector(".me .bubble"));
+  assert.equal(document.querySelector(".them .bubble"), null);
+  const replies = [...document.querySelectorAll(".them")];
+  assert.deepEqual(replies.map((r) => r.querySelector(".prov-badge").className.trim()),
+    ["prov-badge c-claude", "prov-badge c-agy", "prov-badge c-codex", "prov-badge"]);
+  for (const reply of replies) {
+    assert.ok(reply.querySelector(".prov-badge svg"));
+    const footer = reply.querySelector(".reply-content + .reply-footer");
+    assert.match(footer.textContent, /Raw.*Copy.*\d/);
+  }
+  await act(async () => button("Raw").click());
+  assert.equal(replies[0].querySelector(".reply-raw").textContent, "**hello**");
+});

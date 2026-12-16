@@ -175,9 +175,10 @@ function blocks(tokens: Token[], tight = false): ReactNode[] {
   });
 }
 
-/** Agent's messages in the timeline: the meta rows have Copy and Raw/Formatted, the contact is Markdown. */
-export default function AgentMessage({ meta, body, onOpenFile, children }: {
+/** Provider reply with Markdown content and actions below the message. */
+export default function AgentMessage({ meta, timestamp, body, onOpenFile, children }: {
   meta: ReactNode;
+  timestamp: string;
   body: string;
   /** Click on the chip file: open the viewframe. Otherwise the chip won't click. */
   onOpenFile?: (f: FileRef) => void;
@@ -199,7 +200,7 @@ export default function AgentMessage({ meta, body, onOpenFile, children }: {
       <div className="meta">
         {meta}
       </div>
-      <div className={hasBody ? "bubble reply-card" : "bubble"}>
+      <div className="reply-content">
         {hasBody && (raw ? <pre className="mono reply-raw">{body}</pre> : (
           <>
             {parsed.status && (
@@ -213,7 +214,7 @@ export default function AgentMessage({ meta, body, onOpenFile, children }: {
         ))}
         {children}
       </div>
-      <div className="meta">
+      <div className="meta reply-footer">
         {hasBody && (
           <span className="msg-actions">
             <button className="mini-act" aria-pressed={raw} title={raw ? "Show formatted reply" : "Show raw text"}
@@ -223,6 +224,7 @@ export default function AgentMessage({ meta, body, onOpenFile, children }: {
             <CopyButton text={body} />
           </span>
         )}
+        <span>{timestamp}</span>
       </div>
     </div>
     </OpenFileContext.Provider>
