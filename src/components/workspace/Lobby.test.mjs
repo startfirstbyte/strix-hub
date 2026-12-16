@@ -57,6 +57,44 @@ async function mountLobby(t, client) {
   return unmount;
 }
 
+test("each project shortcut selects its folder again and keeps the provider draft", async (t) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  t.after(() => client.clear());
+  t.mock.method(hub, "providers", async () => []);
+  t.mock.method(hub, "labels", async () => []);
+  t.mock.method(hub, "roomDefaults", async () => ({ from_room: null, providers: [] }));
+  t.mock.method(localStorage, "getItem", () => JSON.stringify(["/work/recent", "/work/other"]));
+  const root = createRoot(document.getElementById("root"));
+  t.after(() => act(async () => root.unmount()));
+  const open = (request) => act(async () => root.render(createElement(QueryClientProvider, { client },
+    createElement(Lobby, { onCreated() {}, request }),
+  )));
+  const click = (element) => act(async () => element.dispatchEvent(new window.Event("click", { bubbles: true })));
+  const selected = () => document.querySelector(".folder-btn .mono").textContent;
+  const switchedOn = () => Array.from(document.querySelectorAll('[role="switch"], input[type="checkbox"]'),
+    (control) => control.getAttribute("aria-checked") ?? String(control.checked));
+
+  const first = { folder: "/work/shop" };
+  await open(first);
+  assert.equal(selected(), "/work/shop");
+
+  const initial = switchedOn();
+  await click(document.querySelector('[role="switch"], input[type="checkbox"]'));
+  const draft = switchedOn();
+  assert.notDeepEqual(draft, initial);
+  await click(document.querySelector(".folder-btn"));
+  await click(document.querySelector('[role="dialog"] [title="/work/other"]'));
+  await open(first);
+  assert.equal(selected(), "/work/other", "a re-render of the same navigation keeps the chosen folder");
+
+  await open({ folder: "/work/shop" });
+  assert.equal(selected(), "/work/shop");
+  assert.deepEqual(switchedOn(), draft);
+
+  await open({});
+  assert.equal(selected(), "/work/shop", "New room without a project keeps the current folder");
+});
+
 test("reopening waits for fresh defaults instead of building the form from the cache", async (t) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   t.after(() => client.clear());
