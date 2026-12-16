@@ -142,8 +142,48 @@ fn dispatch_candidates(conn: &Connection, room_id: i64) -> Result<Vec<PendingTas
         .collect::<Result<_, _>>()?)
 }
 
+/// Say once per wait, since the last assignment, that nobody can take a quota-limited task.
+fn note_quota_wait(
+    conn: &Connection,
+    room_id: i64,
+    task_id: i64,
+    holder: &assignment::Candidate,
+) -> Result<()> {
+    let prefix = format!("Task #{task_id} is waiting for quota:");
+    let noted: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE task_id = ?1 AND body LIKE ?2 || '%'
+           AND id > COALESCE((SELECT max(id) FROM messages
+                              WHERE task_id = ?1 AND body LIKE 'Task #' || ?1 || ' cho @%'), 0))",
+        params![task_id, prefix],
+        |row| row.get(0),
+    )?;
+    if noted {
+        return Ok(());
+    }
+    let next = if holder.out_of_quota {
+        format!("It runs again when the quota of @{} resets.", holder.label)
+    } else {
+        format!(
+            "The quota reset time of @{} is unknown. Resume or Restart a member, or add one.",
+            holder.label
+        )
+    };
+    insert_message(
+        conn,
+        room_id,
+        None,
+        "event",
+        &format!("{prefix} no other member can take it over. {next}"),
+        None,
+        "labels",
+        Some(task_id),
+    )?;
+    Ok(())
+}
+
 fn select_assignee(
     conn: &Connection,
+    room_id: i64,
     task: &PendingTask,
     members: &[assignment::Candidate],
     current: usize,
@@ -176,9 +216,13 @@ fn select_assignee(
         // member after a known reset, or once with scheduler backoff if no
         // replacement or reset is available.
         let unknown_resets = failures.get(&from.id).copied().unwrap_or_default();
+        let replacement_busy = available.count() > 0;
         let can_retry = !from.out_of_quota
-            && available.count() == 0
+            && !replacement_busy
             && (unknown_resets == 0 || (unknown_resets == 1 && preferred.count() == 0));
+        if !can_retry && !replacement_busy {
+            note_quota_wait(conn, room_id, task.id, from)?;
+        }
         return Ok(can_retry.then_some(current));
     }
     if !from.out_of_quota && (task.pinned || !from.busy) {
@@ -295,7 +339,7 @@ pub(super) fn dispatch_ready_tasks_for(
         else {
             continue;
         };
-        let Some(index) = select_assignee(conn, &task, &members, current)? else {
+        let Some(index) = select_assignee(conn, room_id, &task, &members, current)? else {
             stage_history::record(conn, task.id, Stage::Wait(Some(WaitReason::Quota)));
             continue;
         };
