@@ -13,6 +13,7 @@ import { Icon } from "../../lib/icons";
 import { indexProviders, PROVIDERS } from "../../lib/providers";
 import { labelListOptions } from "../../stores/libraryQueries";
 import { providerCatalogOptions } from "../../stores/providerCatalog";
+import { resolveAgentModel } from "../inspector/agentModel";
 import FolderPicker, { recentFolders, rememberFolder } from "./lobby/FolderPicker";
 import ProviderConfigList, { type ProviderState } from "./lobby/ProviderConfigList";
 
@@ -39,13 +40,10 @@ function buildInitialProviders(
     const cli = clis[id];
     const missing = Boolean(cli && !cli.path);
     const enabled = missing ? false : (def?.enabled ?? true);
-    return {
-      provider: id,
-      enabled,
-      label_ids: [...(def?.label_ids ?? [])],
-      model: def?.model ?? null,
-      effort: def?.effort ?? null,
-    };
+    // A provider with nothing saved starts on its chosen model instead of an unnamed default.
+    const saved = def?.model || def?.effort ? { model: def.model ?? null, effort: def.effort ?? null } : null;
+    const { model, effort } = resolveAgentModel(id, cli?.models, saved);
+    return { provider: id, enabled, label_ids: [...(def?.label_ids ?? [])], model, effort };
   });
 
   const preferred = rows.find((row) => row.enabled && byId.get(row.provider)?.master)?.provider ?? null;

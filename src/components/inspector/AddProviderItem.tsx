@@ -4,10 +4,11 @@ import { Icon } from "../../lib/icons";
 import type { PROVIDERS } from "../../lib/providers";
 import LabelPicker from "../providers/LabelPicker";
 import ModelEffortControls from "./ModelEffortControls";
+import { resolveAgentModel, type AgentModel } from "./agentModel";
 import ProviderItem, { focusRow } from "./ProviderItem";
 import type { useProviderChanges } from "./useProviderChanges";
 
-const EMPTY_DRAFT = { labelIds: [] as number[], model: "", effort: "" };
+const EMPTY_DRAFT = { labelIds: [] as number[], selection: null as AgentModel | null };
 
 /** A provider that is not in the room yet. The draft stays while the menu is open. */
 export default function AddProviderItem(props: {
@@ -26,6 +27,8 @@ export default function AddProviderItem(props: {
   const { busy, run } = changes;
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const cliMissing = Boolean(cli && !cli.path);
+  // An untouched draft names the first listed model, so the agent never starts on an unnamed default.
+  const { model, effort } = resolveAgentModel(provider.id, cli?.models, draft.selection);
 
   function toggleLabel(id: number) {
     setDraft((cur) => ({
@@ -60,13 +63,13 @@ export default function AddProviderItem(props: {
         <ModelEffortControls
           compact
           provider={provider.id}
-          model={draft.model || null}
-          effort={draft.effort || null}
+          model={model}
+          effort={effort}
           cli={cli}
           refreshing={props.refreshing}
           disabled={busy}
           onRefresh={props.onRefreshModels}
-          onChange={(model, effort) => setDraft((cur) => ({ ...cur, model: model ?? "", effort: effort ?? "" }))}
+          onChange={(model, effort) => setDraft((cur) => ({ ...cur, selection: { model, effort } }))}
         />
       )}
 
@@ -89,7 +92,7 @@ export default function AddProviderItem(props: {
           disabled={busy || cliMissing || !room.folder}
           onClick={() => {
             props.onLeaving();
-            run(() => hub.launchLabelsAgent(room.code, provider.id, draft.labelIds, draft.model || null, draft.effort || null));
+            run(() => hub.launchLabelsAgent(room.code, provider.id, draft.labelIds, model, effort));
           }}
         >
           Add {provider.title}

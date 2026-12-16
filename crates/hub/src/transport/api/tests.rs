@@ -172,6 +172,8 @@ fn make_cli_info(
             .collect(),
         logged_in,
         login_expires_at: login_expires_at.map(String::from),
+        default_model: None,
+        default_effort: None,
     }
 }
 
