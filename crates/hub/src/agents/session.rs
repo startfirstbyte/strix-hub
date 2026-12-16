@@ -99,6 +99,9 @@ impl Hub {
     pub(crate) fn stop_agent(&self, member_id: i64) {
         self.revoke_member_full_access(member_id);
         self.clear_activity(member_id);
+        // A stopped agent will not run its saved request, so the queued strip must drop it.
+        crate::lock_or_recover(&self.queued_notice, "queued_notice").remove(&member_id);
+        crate::lock_or_recover(&self.retry_until, "retry_until").remove(&member_id);
         if let Some(ct) = crate::lock_or_recover(&self.agent_runs, "agent_runs").remove(&member_id)
         {
             ct.cancel();

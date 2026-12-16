@@ -10,6 +10,8 @@ import { queuedLine } from "./queuedStrip";
 import { useComposerDock } from "./useComposerDock";
 import { useMentions } from "./useMentions";
 
+const MAX_QUEUED_ROWS = 3;
+
 function composerPlaceholder({
   isLabels,
   compact,
@@ -149,15 +151,22 @@ export default function Composer({
           {message}
         </p>
       ))}
-      {queued.map((request) => {
-        const { tag, text: line } = queuedLine(request);
-        return (
-          <div key={request.member_id} className="queued-strip" role="status">
-            <span className="queued-tag">{tag}</span>
-            <span className="queued-text">{line}</span>
-          </div>
-        );
-      })}
+      {queued.length > 0 && (
+        <div className="queued-list" role="status">
+          {queued.slice(0, MAX_QUEUED_ROWS).map((request) => {
+            const { tag, text: line } = queuedLine(request);
+            return (
+              <div key={request.member_id} className="queued-strip">
+                <span className="queued-tag">{tag}</span>
+                <span className="queued-text">{line}</span>
+              </div>
+            );
+          })}
+          {queued.length > MAX_QUEUED_ROWS && (
+            <div className="queued-strip">+{queued.length - MAX_QUEUED_ROWS} more queued</div>
+          )}
+        </div>
+      )}
       <MentionSuggestions
         suggestOpen={mentions.suggestOpen}
         suggestMatches={mentions.suggestMatches}
