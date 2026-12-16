@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { Member, PermissionModeMessages, RoomPermissionMode } from "../../lib/api";
+import { Icon } from "../../lib/icons";
 
 const MODES = [
-  { value: "auto", label: "Auto", description: "Each writer uses Antigravity Auto, Claude Accept edits, or Codex Approve for me." },
-  { value: "full_access", label: "Full access", description: "Runs all eligible writers in Antigravity Turbo, Claude Auto, and Codex Full access." },
+  { value: "auto", label: "Auto", description: "Edits run; risky actions are reviewed." },
+  { value: "full_access", label: "Full access", description: "All writers run with the fewest limits." },
 ] as const;
 
 type MenuMode = (typeof MODES)[number]["value"];
@@ -25,11 +26,9 @@ function formatModeLabel(mode: RoomPermissionMode | null | undefined): string {
 
 export interface PermissionModeMenuProps {
   value: RoomPermissionMode | null;
-  baseMode?: RoomPermissionMode | null;
   fullAccessSession?: boolean;
   fullAccessWriters?: Member[];
   limits?: PermissionModeMessages;
-  notices?: PermissionModeMessages;
   saving: boolean;
   working: boolean;
   error: string | null;
@@ -40,11 +39,9 @@ export interface PermissionModeMenuProps {
 
 export default function PermissionModeMenu({
   value,
-  baseMode,
   fullAccessSession,
   fullAccessWriters = [],
   limits,
-  notices,
   saving,
   onSelect,
   onGrantFullAccess,
@@ -57,10 +54,8 @@ export default function PermissionModeMenu({
   const options = useRef<HTMLDivElement>(null);
 
   const fullAccessActive = value === "full_access" || Boolean(fullAccessSession);
-  const effectiveBase = baseMode !== undefined ? baseMode : (value === "full_access" ? "auto" : value);
   const isLegacy = value === "manual" || value === "accept_edits" || value === null;
   const label = formatModeLabel(value);
-  const baseLabel = formatModeLabel(effectiveBase);
   const hasEligibleWriters = fullAccessWriters.length > 0;
   const writerNames = fullAccessWriters.map((writer) => writer.label).join(", ");
 
@@ -126,7 +121,7 @@ export default function PermissionModeMenu({
 
   return (
     <div className="permission-mode" ref={container}>
-      <button ref={trigger} type="button" className="btn small permission-mode-trigger"
+      <button ref={trigger} type="button" className="permission-mode-trigger" data-mode={value ?? undefined}
         aria-label={`Permission mode: ${label}`} aria-haspopup="menu" aria-expanded={open} aria-disabled={saving}
         onClick={() => { if (!saving) setOpen(!open); }}
         onKeyDown={(event) => {
@@ -135,7 +130,7 @@ export default function PermissionModeMenu({
             setOpen(true);
           }
         }}>
-        {saving ? "Saving…" : label}<span aria-hidden="true">⌄</span>
+        {Icon.shield(14)}{saving ? "Saving…" : label}{Icon.chevronDown(10)}
       </button>
       {open && (
         <div ref={options} className="permission-mode-menu" role="menu" aria-label="Permission mode"
@@ -174,7 +169,7 @@ export default function PermissionModeMenu({
                 </div>
               )}
               <p className="permission-mode-note">
-                Applies to all eligible writers in this room (Antigravity Turbo, Claude Auto, Codex Full access) until revoked or Strix restarts. Revoking cancels active Full access turns and returns to {baseLabel}.
+                Lasts until you revoke it or Strix restarts. Revoking stops running Full access turns.
               </p>
               <div className="permission-mode-actions">
                 <button type="button" className="btn small permission-mode-cancel" onClick={() => setConfirmingFullAccess(false)}>Cancel</button>
@@ -194,7 +189,7 @@ export default function PermissionModeMenu({
               {fullAccessActive && (
                 <div className="permission-mode-status is-active" role="status">
                   <span>
-                    Active for all eligible writers{writerNames ? <> (<strong>{writerNames}</strong>)</> : null}. Returns to {baseLabel} on revoke or restart.
+                    On for {writerNames ? <strong>{writerNames}</strong> : "all writers"} until revoke or restart.
                   </span>
                   {onRevokeFullAccess && (
                     <button type="button" className="btn small" role="menuitem" tabIndex={-1} onClick={() => { close(); onRevokeFullAccess(); }}>
@@ -216,7 +211,6 @@ export default function PermissionModeMenu({
                       {modeLabel}{value === mode && <span aria-hidden="true">✓</span>}
                     </span>
                     <span>{unavailable || description}</span>
-                    {notices?.[mode]?.map((notice) => <span key={notice}>{notice}</span>)}
                   </button>
                 );
               })}

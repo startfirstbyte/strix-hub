@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x900">
+<meta name="strix:group" content="Main screens">
+<title>Strix — Floating composer</title>
+<link rel="stylesheet" href="../_kit/kit.css">
+<style>
+  body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  header { padding: var(--sp-3) var(--sp-8); border-bottom: 1px solid var(--line); }
+</style>
+</head>
+<body class="flat-chat">
+<header><h2>Chat composer</h2></header>
+<main class="chat-float">
+  <div class="chat-float-scroll" tabindex="0" aria-label="Message history">
+    <div class="timeline">
+      <article class="me col"><div class="bubble">Ô chat nên gọn hơn, nội dung trải dài cả trang.</div></article>
+      <article class="provider-reply">
+        <div class="msg-head"><b class="c-claude">Claude</b><span>10:12</span></div>
+        <div class="md-reply"><p>Phần hội thoại cuộn hết chiều cao trang. Ô nhập nổi phía trên, nên chữ trượt ra phía sau nó khi bạn cuộn.</p><ul><li>Thanh cuộn chạy tới sát đáy cửa sổ.</li><li>Tin nhắn cuối luôn dừng ngay trên ô nhập.</li><li>Ô nhập tự cao thêm khi bản nháp dài.</li></ul></div>
+      </article>
+      <article class="me col"><div class="bubble">Còn khi tôi dán một đoạn dài thì sao?</div></article>
+      <article class="provider-reply">
+        <div class="msg-head"><b class="c-codex">Codex</b><span>10:14</span></div>
+        <div class="md-reply"><p>Ô nhập kéo cao theo nội dung, tối đa 9 dòng. Dài hơn nữa thì cuộn bên trong ô.</p><p>Phần đệm cuối hội thoại đổi theo chiều cao ô nhập, vì vậy tin nhắn mới nhất không bị che.</p></div>
+      </article>
+      <article class="provider-reply">
+        <div class="msg-head"><b class="c-claude">Claude</b><span>10:15</span></div>
+        <div class="md-reply"><p><strong>Thử trên artboard:</strong> cuộn lên để thấy nút xuống cuối, gõ thêm vài dòng để ô nhập cao dần, rồi bấm gửi.</p></div>
+      </article>
+      <article class="me col"><div class="bubble">Ô chat nên gọn hơn, nội dung trải dài cả trang.</div></article>
+      <article class="provider-reply">
+        <div class="msg-head"><b class="c-claude">Claude</b><span>10:12</span></div>
+        <div class="md-reply"><p>Phần hội thoại cuộn hết chiều cao trang. Ô nhập nổi phía trên, nên chữ trượt ra phía sau nó khi bạn cuộn.</p><ul><li>Thanh cuộn chạy tới sát đáy cửa sổ.</li><li>Tin nhắn cuối luôn dừng ngay trên ô nhập.</li><li>Ô nhập tự cao thêm khi bản nháp dài.</li></ul></div>
+      </article>
+      <article class="me col"><div class="bubble">Còn khi tôi dán một đoạn dài thì sao?</div></article>
+      <article class="provider-reply">
+        <div class="msg-head"><b class="c-codex">Codex</b><span>10:14</span></div>
+        <div class="md-reply"><p>Ô nhập kéo cao theo nội dung, tối đa 9 dòng. Dài hơn nữa thì cuộn bên trong ô.</p><p>Phần đệm cuối hội thoại đổi theo chiều cao ô nhập, vì vậy tin nhắn mới nhất không bị che.</p></div>
+      </article>
+      <article class="provider-reply">
+        <div class="msg-head"><b class="c-claude">Claude</b><span>10:15</span></div>
+        <div class="md-reply"><p><strong>Thử trên artboard:</strong> cuộn lên để thấy nút xuống cuối, gõ thêm vài dòng để ô nhập cao dần, rồi bấm gửi.</p></div>
+      </article>
+    </div>
+  </div>
+  <div class="chat-float-dock">
+    <button type="button" class="jump-bottom" aria-label="Jump to latest" hidden>↓</button>
+  <div class="composer">
+    <form class="chat-composer chat-composer-inline">
+      <input type="file" multiple hidden>
+      <ul class="chat-composer-files" aria-label="Attachments"></ul>
+      <textarea aria-label="Message" placeholder="Message or @mention…" rows="1"></textarea>
+      <div class="row chat-composer-actions">
+        <button type="button" class="btn icon-btn chat-composer-attach" aria-label="Attach files" title="Attach files">
+          <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-width="1.75" viewBox="0 0 24 24" width="16"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <div class="row chat-composer-submit">
+          <div class="chat-composer-permission">
+            <button type="button" class="chat-composer-permission-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="Permission mode: Auto" data-mode="auto">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/></svg>
+              <span>Auto</span>
+              <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 9 7 7 7-7"/></svg>
+            </button>
+            <div class="chat-composer-permission-menu" role="menu" aria-label="Permission mode" hidden>
+              <button type="button" role="menuitemradio" aria-checked="true" data-mode="auto"><span>Auto</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg><small>Edits run; risky actions are reviewed.</small></button>
+              <button type="button" role="menuitemradio" aria-checked="false" data-mode="full_access"><span>Full access</span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg><small>All writers run with the fewest limits.</small></button>
+            </div>
+          </div>
+          <button type="submit" class="pri icon-btn" aria-label="Send" title="Send" disabled>
+            <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.25" viewBox="0 0 24 24" width="15"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+          </button>
+        </div>
+      </div>
+    </form>
+    <div class="chat-composer-hint">
+      <span><kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for a new line</span>
+      <output aria-live="polite"></output>
+    </div>
+  </div>
+  </div>
+</main>
+<script>
+  if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.theme = "night";
+  const chat = document.querySelector(".chat-float");
+  const scroll = chat.querySelector(".chat-float-scroll");
+  const timeline = chat.querySelector(".timeline");
+  const dock = chat.querySelector(".chat-float-dock");
+  const jump = chat.querySelector(".jump-bottom");
+  const form = dock.querySelector("form");
+  const draft = form.querySelector("textarea");
+  const send = form.querySelector("[type=submit]");
+  const picker = form.querySelector("[type=file]");
+  const list = form.querySelector(".chat-composer-files");
+
+  const distance = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+  const toBottom = () => { scroll.scrollTop = scroll.scrollHeight; };
+  let pinned = true;
+  scroll.addEventListener("scroll", () => {
+    pinned = distance() < 40;
+    jump.hidden = pinned;
+  });
+  jump.addEventListener("click", toBottom);
+  new ResizeObserver(() => {
+    chat.style.setProperty("--dock-height", dock.offsetHeight + "px");
+    chat.style.setProperty("--scrollbar-width", (scroll.offsetWidth - scroll.clientWidth) + "px");
+    if (pinned) toBottom();
+  }).observe(dock);
+
+    function resizeDraft() {
+      draft.style.height = "auto";
+      const border = draft.offsetHeight - draft.clientHeight;
+      draft.style.height = (draft.scrollHeight + border) + "px";
+      send.disabled = !draft.value.trim();
+    }
+
+    draft.addEventListener("input", resizeDraft);
+    draft.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+      event.preventDefault();
+      if (!send.disabled) form.requestSubmit();
+    });
+    form.querySelector(".chat-composer-attach").addEventListener("click", () => picker.click());
+    picker.addEventListener("change", () => {
+      for (const file of picker.files) {
+        const item = document.createElement("li");
+        item.className = "chat-composer-file";
+        const name = document.createElement("span");
+        name.textContent = file.name;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "Remove " + file.name);
+        remove.textContent = "×";
+        remove.addEventListener("click", () => item.remove());
+        item.append(name, remove);
+        list.append(item);
+      }
+      picker.value = "";
+    });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!draft.value.trim()) return;
+      const message = document.createElement("article");
+      message.className = "me col";
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.style.whiteSpace = "pre-wrap";
+      bubble.textContent = draft.value.trim();
+      message.append(bubble);
+      timeline.append(message);
+      draft.value = "";
+      list.replaceChildren();
+      resizeDraft();
+      toBottom();
+      draft.focus();
+    });
+
+    const trigger = form.querySelector(".chat-composer-permission-trigger");
+    const menu = form.querySelector(".chat-composer-permission-menu");
+    const options = [...menu.querySelectorAll("button")];
+
+    function setMenu(open) {
+      menu.hidden = !open;
+      trigger.setAttribute("aria-expanded", String(open));
+    }
+
+    function setMode(mode) {
+      for (const option of options) option.setAttribute("aria-checked", String(option.dataset.mode === mode));
+      const name = options.find(option => option.dataset.mode === mode).querySelector("span").textContent;
+      trigger.dataset.mode = mode;
+      trigger.querySelector("span").textContent = name;
+      trigger.setAttribute("aria-label", "Permission mode: " + name);
+    }
+
+    trigger.addEventListener("click", () => {
+      setMenu(menu.hidden);
+      if (!menu.hidden) options.find(option => option.getAttribute("aria-checked") === "true").focus();
+    });
+    for (const option of options) {
+      option.addEventListener("click", () => {
+        setMode(option.dataset.mode);
+        setMenu(false);
+        trigger.focus();
+      });
+    }
+    menu.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        setMenu(false);
+        trigger.focus();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        options[(options.indexOf(document.activeElement) + 1) % options.length].focus();
+      }
+    });
+    document.addEventListener("click", event => {
+      if (!trigger.parentElement.contains(event.target)) setMenu(false);
+    });
+
+    draft.value = "Ghi chú cho lần sửa tiếp theo:\n1. Thanh cuộn chạy sát đáy trang.\n2. Ô nhập nổi trên nội dung.\n3. Bản nháp dài thì ô tự cao lên.\n4. Tin nhắn cuối không bị che.\n5. Tối đa 9 dòng.\n6. Dài hơn thì cuộn trong ô.\n7. Dòng thứ bảy.\n8. Dòng thứ tám.\n9. Dòng thứ chín.\n10. Dòng này phải cuộn mới thấy.\n11. Dòng này cũng vậy.";
+    resizeDraft();
+</script>
+</body>
+</html>

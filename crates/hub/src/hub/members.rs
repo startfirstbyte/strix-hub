@@ -14,6 +14,7 @@ impl Hub {
                 .query_map([code], |r| {
                     Ok((
                         MemberView {
+                            #[cfg(test)]
                             isolated: r
                                 .get::<_, Option<String>>(15)?
                                 .as_deref()

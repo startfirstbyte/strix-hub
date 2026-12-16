@@ -38,7 +38,6 @@ test("permission menu displays Auto, room-wide Full access, legacy labels, and u
   ];
   const baseProps = {
     limits: {},
-    notices: { auto: ["Claude Code uses Manual if Auto is unavailable."] },
     fullAccessWriters: writers,
     saving: false,
     working: false,
@@ -60,7 +59,7 @@ test("permission menu displays Auto, room-wide Full access, legacy labels, and u
     assert.equal(options().length, 2);
     assert.equal(options()[0].getAttribute("aria-checked"), "true");
     assert.equal(options()[0].getAttribute("aria-disabled"), "false");
-    assert.match(options()[0].textContent, /Claude Code uses Manual/);
+    assert.equal(options()[0].textContent, "Auto✓Edits run; risky actions are reviewed.");
     assert.equal(options()[1].getAttribute("aria-disabled"), "true");
     assert.match(options()[1].textContent, /No eligible writer is available for Full access/);
     await act(async () => options()[1].click());
@@ -89,7 +88,7 @@ test("permission menu displays Auto, room-wide Full access, legacy labels, and u
     })));
     assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Full access");
     await act(async () => trigger().click());
-    assert.match(document.querySelector('[role="status"]').textContent, /Active for all eligible writers \(Claude, Antigravity, Codex\)/);
+    assert.match(document.querySelector('[role="status"]').textContent, /On for Claude, Antigravity, Codex/);
     const revokeButton = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Revoke Full access");
     await act(async () => revokeButton.click());
     assert.equal(revokes, 1);

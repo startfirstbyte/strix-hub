@@ -132,12 +132,10 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
 
   const permissionModeProps = info ? {
     value: selectedMode,
-    baseMode: room.data?.base_permission_mode,
     fullAccessSession: room.data?.full_access_session,
     fullAccessWriters,
     limits: modeLimits,
     saving: permissionMode.saving,
-    notices: room.data?.permission_mode_notices,
     working: activeAgents.some((member) => member.status === "working"),
     error: permissionMode.error ?? selectedModeError,
     onSelect: permissionMode.change,

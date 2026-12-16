@@ -32,7 +32,6 @@ export interface RoomDetail {
   members: Member[];
   handoffs: Handoff[];
   permission_mode_limits: PermissionModeMessages;
-  permission_mode_notices?: PermissionModeMessages;
   memory_pause?: MemoryPause | null;
 }
 
