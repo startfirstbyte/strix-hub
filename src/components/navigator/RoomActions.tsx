@@ -79,7 +79,7 @@ export default function RoomActions({ room, onRename, onDelete }: RoomHandlers &
           event.preventDefault();
           setPanel(event.key === "ArrowDown" ? "first" : "last");
         }
-      }}>⋯</button>
+      }}>⋮</button>
     {expanded && <div className="menu room-actions" ref={menu} role="menu" aria-label="Room actions"
       onKeyDown={event => {
         if (event.key === "Tab") return close();

@@ -10,7 +10,7 @@ import { hub, type RoomDetail, type RoomInfo } from "./lib/api";
 import { useHubQuery } from "./stores/hubQueries";
 import { setUiRoute } from "./lib/uiErrors";
 
-export type View = { kind: "lobby" } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
+export type View = { kind: "lobby"; folder?: string } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
 
 export default function App() {
   const client = useQueryClient();
@@ -60,6 +60,7 @@ export default function App() {
         <main className="main">
           {view.kind === "lobby" && (
             <Lobby
+              request={view}
               onCreated={(r) => {
                 void rooms.reload();
                 showView({ kind: "room", code: r.code });
