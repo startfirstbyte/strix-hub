@@ -2,6 +2,7 @@
 
 ## 2026-12-16
 
+- Enforce parts of the Rust playbook with Clippy and list the [lint coverage](playbooks/code/rust-clean-code.md#lint-coverage) of each rule.
 - Rewrite the [TypeScript implementation rules](playbooks/code/typescript-clean-code.md#implementation-rules) as a numbered checklist with detail bullets, matching the [Rust implementation rules](playbooks/code/rust-clean-code.md#implementation-rules). Add rules for mirroring each Hub closed set once, keeping fast-changing state in the leaf component, showing loading, failure and empty states separately, and reviewable refactor commits. Add a [review workflow](playbooks/code/typescript-clean-code.md#review-workflow) and point `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` at `#implementation-rules`.
 
 - Add lessons from the Rust refactors to the [Rust implementation rules](playbooks/code/rust-clean-code.md#implementation-rules): HTTP error classes, no production `unwrap`/`expect`, `lock_or_recover`, waiter ordering, temporary credential files and link updates after a split. Note platform-gated code in [Rust verification](playbooks/code/rust-clean-code.md#verification). Point the [migration rule](playbooks/agent-guidance.md#change-the-repository-and-update-documentation) at `MIGRATIONS` and fix the room pin example links.
