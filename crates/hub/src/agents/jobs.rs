@@ -170,12 +170,17 @@ impl Hub {
     }
 
     pub fn agent_job(&self, member_id: i64) -> Result<Option<AgentJob>> {
-        let Some(mut job) = self.snapshot_agent_job(member_id)? else {
-            return Ok(None);
+        let mut job = {
+            let conn = self.conn();
+            let Some(mut job) = Self::agent_job_from_db(&conn, member_id)? else {
+                return Ok(None);
+            };
+            if let Some(access) = self.active_turn_access(member_id) {
+                job.can_write = self.label_writer(&conn, member_id)?;
+                job.turn_access = Some(access);
+            }
+            job
         };
-        if job.flow == "labels" {
-            job.can_write |= self.active_task_writer(&self.conn(), member_id)?;
-        }
         self.load_turn_rules(&mut job);
         Ok(Some(job))
     }
@@ -184,7 +189,7 @@ impl Hub {
         Self::agent_job_from_db(&self.conn(), member_id)
     }
 
-    pub(super) fn agent_job_from_db(
+    pub(crate) fn agent_job_from_db(
         conn: &rusqlite::Connection,
         member_id: i64,
     ) -> Result<Option<AgentJob>> {
@@ -236,6 +241,7 @@ impl Hub {
             folder: PathBuf::from(row.folder),
             mode: row.mode,
             permission_mode: row.permission_mode,
+            turn_access: None,
             can_write,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),

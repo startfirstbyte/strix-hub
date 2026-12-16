@@ -227,6 +227,37 @@ fn approval_cards_identify_operations_and_working_directory() {
 }
 
 #[test]
+fn labels_read_turn_never_requests_escalation_in_any_base_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_hub, mut job, _) = fixture(dir.path());
+    job.flow = "labels".into();
+    job.turn_access = Some(crate::agents::TurnAccess::Read);
+    job.can_write = false;
+    for mode in [
+        None,
+        Some(RoomPermissionMode::Auto),
+        Some(RoomPermissionMode::Manual),
+        Some(RoomPermissionMode::AcceptEdits),
+    ] {
+        job.permission_mode = mode;
+        assert!(restricted_profile(&job));
+        let (_, params, approval, writable) = review_thread_params(&job);
+        assert_eq!(params["sandbox"], "read-only");
+        assert_eq!(approval, "never");
+        assert!(!writable);
+        assert!(
+            codex_approval(
+                "item/commandExecution/requestApproval",
+                &json!({"command":"touch untouched.txt","cwd":dir.path()}),
+                &Default::default(),
+                &job
+            )
+            .is_none()
+        );
+    }
+}
+
+#[test]
 fn review_grants_are_recomputed_on_start_and_resume() {
     let dir = tempfile::tempdir().unwrap();
     let (_hub, mut job, _) = fixture(dir.path());

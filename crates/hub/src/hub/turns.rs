@@ -311,6 +311,7 @@ fn write_routed_message(
 /// The start of an open turn for Agent Strix.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TurnStart {
+    pub(crate) access: Option<crate::agents::TurnAccess>,
     pub(crate) prior_waiting_on: Option<String>,
     pub(crate) claude_denied: bool,
     // Log deduplication is independent of task settlement.
@@ -423,6 +424,7 @@ impl Hub {
         };
         tx.commit()?;
         Ok(TurnStart {
+            access: None,
             prior_waiting_on: None,
             claude_denied: false,
             claude_denial_logged: false,
@@ -438,6 +440,12 @@ impl Hub {
             inherited_task_id,
             ask_asker_member_id,
         })
+    }
+
+    pub(crate) fn active_turn_access(&self, member_id: i64) -> Option<crate::agents::TurnAccess> {
+        crate::lock_or_recover(&self.active_turns, "active_turns")
+            .get(&member_id)
+            .and_then(|turn| turn.access)
     }
 
     pub(crate) fn active_permission_mode(&self, member_id: i64) -> Option<RoomPermissionMode> {

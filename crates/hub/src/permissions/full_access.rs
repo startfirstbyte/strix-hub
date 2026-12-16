@@ -131,7 +131,6 @@ impl Hub {
     pub(crate) fn begin_full_access_turn(
         &self,
         job: &AgentJob,
-        permanent_writer: bool,
         cancel: &CancellationToken,
     ) -> bool {
         let mut grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
@@ -142,7 +141,7 @@ impl Hub {
             .session
             .as_deref()
             .is_some_and(|session| session.starts_with("isolated:"));
-        if !permanent_writer || isolated || cancel.is_cancelled() {
+        if !job.can_write || isolated || cancel.is_cancelled() {
             return false;
         }
         grant.turns.insert(job.member_id, cancel.clone());

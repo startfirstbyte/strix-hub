@@ -19,6 +19,7 @@ mod full_access;
 mod grants;
 mod live;
 mod policy;
+pub(crate) use policy::has_writes_code_label;
 mod prompt_waits;
 mod requests;
 mod rules;

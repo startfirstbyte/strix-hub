@@ -17,7 +17,7 @@ The Hub schedules agent turns, resumes saved CLI sessions, and delivers turn res
 
 ## Turn Scheduling, Timeouts, and Retries
 
-- The Hub runs one turn per member and at most three in parallel. It runs write-enabled turns in the same `labels` room one at a time. Low memory delays new turns.
+- The Hub runs one turn per member and at most three in parallel. In a `labels` room, one turn may hold the writer lock at a time. Codex read turns can run alongside it. Claude and Antigravity read turns also take the lock. Low memory delays new turns.
 - The default limit is 60 minutes of active time, configurable through `STRIX_TURN_TIMEOUT_MINS`. Waiting for in-turn approval pauses the clock.
 - A failed turn records an event and retries after 1, 2, or 4 minutes, doubling up to 15 minutes.[^runner]
 

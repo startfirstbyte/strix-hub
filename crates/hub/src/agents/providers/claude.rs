@@ -162,7 +162,7 @@ fn is_write_rule_outside_strix(rule: &str) -> bool {
 }
 
 pub(in crate::agents) fn uses_saved_rule(job: &AgentJob, rule: &str) -> bool {
-    job.permission_mode != Some(RoomPermissionMode::Auto)
+    !requires_restricted_profile(job)
         && !((job.permission_mode == Some(RoomPermissionMode::Manual) || !job.can_write)
             && is_write_rule_outside_strix(rule.trim()))
 }
@@ -174,6 +174,10 @@ fn projects_dir(folder: &Path) -> Option<PathBuf> {
         None => dirs::home_dir()?.join(".claude"),
     };
     Some(config.join("projects"))
+}
+
+pub(super) fn requires_restricted_profile(job: &AgentJob) -> bool {
+    job.has_restricted_label_access() || job.permission_mode == Some(RoomPermissionMode::Auto)
 }
 
 const AUTO_REVIEW_TOOLS: [&str; 4] = ["Bash", "PowerShell", "WebFetch", "WebSearch"];
@@ -303,6 +307,7 @@ fn configure_permissions(
         Some(RoomPermissionMode::Auto) if job.can_write => "acceptEdits",
         Some(RoomPermissionMode::AcceptEdits) if job.can_write => "acceptEdits",
         Some(_) => "default",
+        None if job.is_label_read_turn() => "default",
         None if job.mode == "auto" => "auto",
         None if job.can_write => "acceptEdits",
         None => "default",
@@ -313,13 +318,15 @@ fn configure_permissions(
         .arg(mcp_config)
         // Right in the middle of the turn, ask the Hub, the Hub holds until the user clicks.
         .args(["--permission-prompt-tool", "mcp__strix__hub_permission"]);
-    let auto = job.permission_mode == Some(RoomPermissionMode::Auto);
+    let restricted = requires_restricted_profile(job);
     let strix_only = job.permission_mode.is_some() && !job.can_write;
-    if auto {
+    if restricted {
         let config = projects
             .and_then(Path::parent)
             .context("Could not locate Claude Code's settings directory")?;
-        let tools = if job.can_write {
+        let tools = if job.is_label_read_turn() {
+            "Read,Grep,Glob".to_owned()
+        } else if job.can_write {
             format!("{EDIT_TOOLS},{}", AUTO_REVIEW_TOOLS.join(","))
         } else {
             EDIT_TOOLS.to_owned()
@@ -332,7 +339,7 @@ fn configure_permissions(
         cmd.args(["--tools", EDIT_TOOLS]);
     }
     let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
-    if !auto && (strix_only || manual) {
+    if !restricted && (strix_only || manual) {
         let mut ask = WRITE_TOOLS.to_vec();
         if !strix_only {
             ask.extend(["Bash", "PowerShell"]);

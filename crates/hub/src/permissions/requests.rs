@@ -169,7 +169,10 @@ pub(super) fn add_requests_in(
         if tool.is_empty() {
             continue;
         }
-        if strix_only && is_edit_tool(tool) && !in_strix_dir(folder.as_deref(), edit_path(&d.input))
+        if strix_only
+            && is_edit_tool(tool)
+            && (hub.active_turn_access(member_id) == Some(crate::agents::TurnAccess::Read)
+                || !in_strix_dir(folder.as_deref(), edit_path(&d.input)))
         {
             continue;
         }
@@ -382,7 +385,9 @@ impl Hub {
             let conn = self.conn();
             if let WritePolicy::StrixOnly { reason } = self.write_policy(&conn, m.room_id, m.id)? {
                 let folder = member_folder(&conn, m.id)?;
-                if !in_strix_dir(folder.as_deref(), command) {
+                if self.active_turn_access(m.id) == Some(crate::agents::TurnAccess::Read)
+                    || !in_strix_dir(folder.as_deref(), command)
+                {
                     self.log_blocked_action(
                         super::DenialSource::WritePolicy,
                         &tool,

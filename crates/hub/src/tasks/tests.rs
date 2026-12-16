@@ -350,6 +350,10 @@ fn spec(ref_id: Option<&str>, label: &str, title: &str, after: Option<Vec<&str>>
 
 fn assigned_worker(h: &Hub, label: &str) -> (String, i64, i64, String) {
     let (room, master, key, worker, wk) = setup_room_with_worker(h, "codex");
+    if label == "Code" {
+        h.update_member_labels(worker, &[label_id(h, "Code")], None, None)
+            .unwrap();
+    }
     let mut task = spec(None, label, "Work", None);
     task.provider = Some("codex".into());
     h.create_tasks(&key, &[task]).unwrap();
@@ -528,6 +532,91 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
         crate::permissions::WritePolicy::StrixOnly { .. }
     ));
     assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
+}
+
+#[tokio::test]
+async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
+    let h = hub();
+    let (room, master, key, reviewer, _) = setup_room_with_worker(&h, "codex");
+    h.update_member_labels(
+        reviewer,
+        &[label_id(&h, "Code"), label_id(&h, "Code review")],
+        None,
+        None,
+    )
+    .unwrap();
+    h.create_tasks(
+        &key,
+        &[
+            TaskSpec {
+                provider: Some("claude".into()),
+                ..spec(None, "Code", "Edit", None)
+            },
+            spec(None, "Code review", "Review", None),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&room);
+    h.grant_full_access(&room).unwrap();
+    let sem = tokio::sync::Semaphore::new(2);
+    let running = std::sync::Mutex::default();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (_writer_permit, writer, _) =
+        crate::agents::acquire_agent_turn(&h, &sem, &running, master, &cancel)
+            .await
+            .unwrap()
+            .unwrap();
+    let (_reader_permit, reader, turn) =
+        crate::agents::acquire_agent_turn(&h, &sem, &running, reviewer, &cancel)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(writer.can_write);
+    assert_eq!(
+        writer.permission_mode,
+        Some(crate::permissions::RoomPermissionMode::FullAccess)
+    );
+    assert_eq!(turn.exec_task_id, Some(2));
+    assert_eq!(reader.turn_access, Some(crate::agents::TurnAccess::Read));
+    assert_eq!(
+        reader.permission_mode,
+        Some(crate::permissions::RoomPermissionMode::Auto)
+    );
+    assert!(!reader.can_write);
+    assert!(!h.agent_job(reviewer).unwrap().unwrap().can_write);
+    assert!(matches!(
+        h.write_policy(&h.conn(), writer.room_id, reviewer).unwrap(),
+        crate::permissions::WritePolicy::StrixOnly { .. }
+    ));
+}
+
+#[tokio::test]
+async fn testing_and_design_take_the_lock_and_code_assignment_cannot_grant_capability() {
+    for label in ["Code", "Testing", "Design"] {
+        let h = hub();
+        let (room, master, key, worker, _) = setup_room_with_worker(&h, "codex");
+        let task = TaskSpec {
+            provider: Some("codex".into()),
+            ..spec(None, label, "Work", None)
+        };
+        h.create_tasks(&key, &[task]).unwrap();
+        h.dispatch_for_test(&room);
+        let sem = tokio::sync::Semaphore::new(2);
+        let room_id = h.room_info(&room).unwrap().id;
+        let running =
+            std::sync::Mutex::new(std::collections::HashMap::from([(master, (room_id, true))]));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &cancel);
+        assert!(admit().await.unwrap().is_none(), "{label} must wait");
+        running.lock().unwrap().clear();
+        let (_permit, job, _) = admit().await.unwrap().unwrap();
+        assert_eq!(
+            job.turn_access,
+            Some(crate::agents::TurnAccess::Write { can_write: false })
+        );
+        assert!(running.lock().unwrap()[&worker].1);
+        assert!(!job.can_write, "{label} must preserve member capability");
+    }
 }
 
 #[test]
