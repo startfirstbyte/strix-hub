@@ -120,6 +120,7 @@ test("permission menu displays Auto, room-wide Full access, legacy labels, and u
 test("Full access confirmation handles eligibility loss and preserves keyboard navigation", async (t) => {
   const { window, document } = setupDom(t);
   let focusedEl = null;
+  // eslint-disable-next-line @typescript-eslint/no-this-alias -- the focus stub records the element it was called on.
   window.HTMLElement.prototype.focus = function focus() { focusedEl = this; };
   const server = await createServer({
     configFile: false,
