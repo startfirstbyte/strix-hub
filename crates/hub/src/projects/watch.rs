@@ -736,6 +736,99 @@ mod tests {
         assert_eq!(scan(), (vec![], vec![]));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watch_loop_checks_prs_when_due_or_kicked_and_skips_repeated_warnings() {
+        use std::os::unix::fs::PermissionsExt;
+        use tracing::instrument::WithSubscriber;
+
+        crate::keep_debug_callsites_enabled();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        // Git reports a branch. The GitHub CLI logs each call, then fails.
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let calls = dir.path().join("calls");
+        let git = script(
+            "git",
+            "case \"$*\" in *status*) printf '# branch.oid abc\\n# branch.head main\\n' ;; *) exit 1 ;; esac",
+        );
+        let gh = script(
+            "gh",
+            &format!(
+                "echo call >> '{}'; echo offline >&2; exit 1",
+                calls.display()
+            ),
+        );
+        let count = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://127.0.0.1:7777",
+        ));
+        let room = hub
+            .create_room("", "Watch", Some(project.to_str().unwrap()), "review")
+            .unwrap();
+        hub.save_git(
+            room.id,
+            &GitStatus {
+                branch: Some("main".into()),
+                ..Default::default()
+            },
+            Some("owner/repo"),
+        )
+        .unwrap();
+
+        let capture = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(capture.reopen().unwrap())
+            .finish();
+        let cancel = CancellationToken::new();
+        let tools = Tools {
+            git: Some(git),
+            gh: Some(gh),
+        };
+        let looped = watch_loop(hub.clone(), tools, cancel.clone()).with_subscriber(subscriber);
+        let wait_for = |calls: usize| async move {
+            while count() < calls {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(looped, async {
+                wait_for(1).await;
+                // A second failure in a row is not logged again.
+                hub.kick_git(room.id);
+                wait_for(2).await;
+                // A wake without a kicked room skips the PR check. That round succeeds, so the
+                // next failure is logged again.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                hub.git_kick.notify_one();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert_eq!(count(), 2);
+                hub.kick_git(room.id);
+                wait_for(3).await;
+                cancel.cancel();
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(count(), 3);
+        assert!(hub.git_kicked.lock().unwrap().is_empty());
+        let log = std::fs::read_to_string(capture.path()).unwrap();
+        assert_eq!(log.matches("Could not watch room").count(), 2, "{log}");
+    }
+
     #[test]
     fn context_estimate_sums_distinct_label_instructions() {
         let hub = Hub::new(
