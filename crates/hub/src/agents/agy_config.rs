@@ -141,41 +141,47 @@ pub(super) fn write_agy_rules(hub: &Hub, job: &AgentJob) -> Vec<WrittenRule> {
     let mut reported = false;
     for tr in rules {
         match add_agy_rule(&tr.rule) {
-            Ok(pre) => {
-                // The pre-recorded rules of Strix kept the pre-existing flags intact.
-                let (stored, pre) = if tr.written {
-                    (None, tr.preexisting)
-                } else {
-                    (Some(pre), pre)
-                };
-                if let Err(e) = hub.set_rule_written(tr.id, true, stored) {
-                    tracing::warn!(target: super::LOG_TARGET, rule_id = tr.id, %e, "Could not record rule");
-                }
-                written.push(WrittenRule {
-                    id: tr.id,
-                    rule: tr.rule.clone(),
-                    once: tr.scope == "once",
-                    preexisting: pre,
-                });
-            }
+            Ok(preexisting) => written.push(record_written_rule(hub, tr, preexisting)),
             Err(e) => {
                 tracing::warn!(target: super::LOG_TARGET, rule_id = tr.id, %e, "Could not write rule");
                 if !reported {
                     reported = true;
-                    if let Err(error) = hub.agent_event(
-                        job.member_id,
-                        &format!(
-                            "Could not add the permission rule for {} to the Antigravity configuration: {e}",
-                            job.label
-                        ),
-                    ) {
-                        tracing::warn!(target: super::LOG_TARGET, rule_id = tr.id, %error, "Could not record rule failure event");
-                    }
+                    report_rule_failure(hub, job, tr.id, &e);
                 }
             }
         }
     }
     written
+}
+
+fn record_written_rule(hub: &Hub, tr: &TurnRule, preexisting: bool) -> WrittenRule {
+    // The pre-recorded rules of Strix kept the pre-existing flags intact.
+    let (stored, preexisting) = if tr.written {
+        (None, tr.preexisting)
+    } else {
+        (Some(preexisting), preexisting)
+    };
+    if let Err(e) = hub.set_rule_written(tr.id, true, stored) {
+        tracing::warn!(target: super::LOG_TARGET, rule_id = tr.id, %e, "Could not record rule");
+    }
+    WrittenRule {
+        id: tr.id,
+        rule: tr.rule.clone(),
+        once: tr.scope == "once",
+        preexisting,
+    }
+}
+
+fn report_rule_failure(hub: &Hub, job: &AgentJob, rule_id: i64, e: &anyhow::Error) {
+    if let Err(error) = hub.agent_event(
+        job.member_id,
+        &format!(
+            "Could not add the permission rule for {} to the Antigravity configuration: {e}",
+            job.label
+        ),
+    ) {
+        tracing::warn!(target: super::LOG_TARGET, rule_id, %error, "Could not record rule failure event");
+    }
 }
 
 /// After the turn (all branches exit): remove the "once" rule written by Strix, then mark
