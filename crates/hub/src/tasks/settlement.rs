@@ -4,6 +4,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::dispatch::{deliver_assignment, dispatch_and_report, dispatch_and_report_for};
+use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target, TaskStatus};
 use super::{WaitingOn, short_summary};
 use crate::{
@@ -223,6 +224,7 @@ struct TurnSettlement<'a> {
     prior_waiting_on: Option<&'a str>,
     reply: Option<&'a str>,
     result_msg_id: Option<i64>,
+    failure_reason: Option<WaitReason>,
 }
 
 fn apply_turn_decision(
@@ -259,19 +261,25 @@ fn apply_turn_decision(
             }
         }
         TaskTurnDecision::Fail { note } => {
-            apply(Event::Fail(note))?;
+            apply(Event::Fail(note, ctx.failure_reason))?;
         }
         TaskTurnDecision::KeepRunningPendingPermission => {
             apply(Event::PendingPermission)?;
         }
         TaskTurnDecision::KeepTaskState => {
-            if !ctx.updated_this_task
-                && let Some(wait) = ctx.prior_waiting_on
-            {
-                tx.execute(
-                    "UPDATE tasks SET waiting_on = ?2 WHERE id = ?1",
-                    params![ctx.task_id, wait],
-                )?;
+            if !ctx.updated_this_task {
+                if let Some(wait) = ctx.prior_waiting_on {
+                    tx.execute(
+                        "UPDATE tasks SET waiting_on = ?2 WHERE id = ?1",
+                        params![ctx.task_id, wait],
+                    )?;
+                }
+                let stage = if ctx.prior_waiting_on == Some(WaitingOn::User.as_str()) {
+                    Stage::Clarify
+                } else {
+                    Stage::Wait(None)
+                };
+                stage_history::record(tx, ctx.task_id, stage);
             }
         }
         TaskTurnDecision::Ask { note } => {
@@ -435,6 +443,7 @@ impl Hub {
                     prior_waiting_on: active.as_ref().and_then(|t| t.prior_waiting_on.as_deref()),
                     reply,
                     result_msg_id,
+                    failure_reason: error.and_then(WaitReason::from_failure),
                 };
                 apply_turn_decision(&tx, &ctx, &decision, &mut woken)?;
             }

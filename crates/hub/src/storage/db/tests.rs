@@ -65,6 +65,35 @@ fn schema_applies_and_seeds_labels() {
 }
 
 #[test]
+fn migrates_v24_without_inventing_history_for_existing_tasks() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    seed_labels(&conn).unwrap();
+    conn.execute_batch(
+        "DROP TABLE task_stage_history;
+         INSERT INTO rooms(id, code, name, flow) VALUES (1, 'old', 'Old room', 'labels');
+         INSERT INTO members(id, room_id, app, label, session_key)
+             VALUES (1, 1, 'codex', 'Coder', 'old');
+         INSERT INTO plans(id, room_id) VALUES (1, 1);
+         INSERT INTO tasks(id, plan_id, member_id, label_id, title, status)
+             SELECT 1, 1, 1, id, 'Existing work', 'queued' FROM labels WHERE name = 'Code';
+         PRAGMA user_version = 24;",
+    )
+    .unwrap();
+    let conn = prepare(conn).unwrap();
+    assert_schema_is_current(&conn);
+    let (status, records): (String, i64) = conn
+        .query_row(
+            "SELECT status, (SELECT count(*) FROM task_stage_history)
+             FROM tasks WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((status.as_str(), records), ("queued", 0));
+}
+
+#[test]
 fn migrates_v22_permission_task() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
@@ -1117,6 +1146,7 @@ fn assert_schema_is_current(conn: &Connection) {
         "plans",
         "tasks",
         "task_deps",
+        "task_stage_history",
     ] {
         conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
             r.get::<_, i64>(0)

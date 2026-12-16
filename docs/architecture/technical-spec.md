@@ -175,7 +175,10 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 | Track turn activity, decide turn outcomes, settle replies, and recover interrupted tasks | [settlement.rs](../../crates/hub/src/tasks/settlement.rs) |
 | Handle agent updates, room task views, and user task actions | [actions.rs](../../crates/hub/src/tasks/actions.rs) |
 | Enforce task status transitions and own every `tasks.status` write | [status.rs](../../crates/hub/src/tasks/status.rs) |
+| Append stage and reason changes to `task_stage_history` | [stage_history.rs](../../crates/hub/src/tasks/stage_history.rs) |
 | Verify plan validation, dependency dispatch, settlement, and recovery | [tests.rs](../../crates/hub/src/tasks/tests.rs) |
+
+Task stage history starts at task creation (`plan`). A task awaiting a user answer enters `clarify`, scheduler delays enter `wait`, and task turn admission enters `run`. Each record uses an epoch timestamp in milliseconds. Order rows by `id` to break timestamp ties and subtract consecutive timestamps to measure intervals. For a completed or cancelled task, calculate the last interval at the second resolution of `tasks.finished_at`. Existing tasks begin recording at their next observed transition. Task deletion cascades to its history.
 
 ### Entry Points, Shared Layers, and Tests
 
