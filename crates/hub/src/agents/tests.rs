@@ -2554,14 +2554,14 @@ fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
         ("busy", "status?")
     );
 
-    let later = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-        + 60;
+    let later = super::scheduler::unix_now() + 60;
     crate::lock_or_recover(&hub.retry_until, "retry_until").insert(id, later);
     assert_eq!(hub.queued_requests(&room.code).unwrap()[0].reason, "retry");
 
+    hub.stop_agent(id);
+    assert!(hub.queued_requests(&room.code).unwrap().is_empty());
+
+    hub.note_queued_turn(id, "Claude");
     hub.read(&key).unwrap();
     assert!(hub.queued_requests(&room.code).unwrap().is_empty());
 }

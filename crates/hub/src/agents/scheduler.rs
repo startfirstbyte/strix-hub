@@ -11,7 +11,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -153,14 +153,19 @@ impl Hub {
     /// (`busy`) or for a retry after a failed turn (`retry`). Shown above the composer.
     pub(crate) fn queued_requests(&self, code: &str) -> Result<Vec<QueuedRequest>> {
         let busy = crate::lock_or_recover(&self.queued_notice, "queued_notice").clone();
-        let retry = crate::lock_or_recover(&self.retry_until, "retry_until").clone();
         let now = unix_now();
+        let retry = {
+            let mut map = crate::lock_or_recover(&self.retry_until, "retry_until");
+            map.retain(|_, until| *until > now);
+            map.clone()
+        };
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT m.id, m.label, msg.id, msg.body
              FROM members m JOIN rooms r ON r.id = m.room_id
              JOIN inbox i ON i.member_id = m.id JOIN messages msg ON msg.id = i.message_id
-             WHERE r.code = ?1 AND m.status != 'removed' AND i.wake = 1 AND i.delivered_at IS NULL
+             WHERE r.code = ?1 AND r.status = 'open' AND m.launched_by_hub = 1
+               AND m.status IN ('waiting','offline') AND i.wake = 1 AND i.delivered_at IS NULL
                AND msg.member_id IS NULL AND msg.kind = 'chat'
                AND msg.id = (SELECT max(i2.message_id) FROM inbox i2 JOIN messages m2 ON m2.id = i2.message_id
                              WHERE i2.member_id = m.id AND i2.wake = 1 AND i2.delivered_at IS NULL
@@ -187,7 +192,8 @@ impl Hub {
             };
             let preview = body
                 .lines()
-                .next()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
                 .unwrap_or_default()
                 .chars()
                 .take(120)
