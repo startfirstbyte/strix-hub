@@ -1,9 +1,22 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { graphImage, renderMermaid, zoomLevel, type GraphImage, type ZoomAction } from "../../lib/mermaid";
 import ExpandDialog from "./ExpandDialog";
-import { CopyButton } from "./MessageMarkdown";
+import { CopyButton } from "./markdown/MessageActions";
 
 type Render = { status: "loading" } | { status: "ready"; image: GraphImage } | { status: "failed"; message: string };
+
+/**
+ * Last result per source. The timeline remounts rows as they scroll into view, and a placeholder
+ * would change the row's height under the reader.
+ */
+const LAST_RENDERS = new Map<string, Render>();
+const LAST_RENDERS_LIMIT = 100;
+
+function rememberRender(code: string, render: Render) {
+  LAST_RENDERS.delete(code);
+  LAST_RENDERS.set(code, render);
+  if (LAST_RENDERS.size > LAST_RENDERS_LIMIT) LAST_RENDERS.delete(LAST_RENDERS.keys().next().value!);
+}
 
 function Graph({ image, label, zoom }: { image: GraphImage; label: string; zoom: number }) {
   return (
@@ -15,20 +28,28 @@ function Graph({ image, label, zoom }: { image: GraphImage; label: string; zoom:
 
 /** A Mermaid diagram from a provider reply. `fallback` shows the source when it cannot be drawn. */
 export default function GraphBlock({ code, fallback }: { code: string; fallback: (note: string) => ReactNode }) {
-  const [render, setRender] = useReducer((_: Render, next: Render) => next, { status: "loading" });
+  const [render, setRender] = useReducer(
+    (_: Render, next: Render) => next,
+    code,
+    (source): Render => LAST_RENDERS.get(source) ?? { status: "loading" },
+  );
   const [expanded, setExpanded] = useState(false);
   const [zoom, changeZoom] = useReducer(zoomLevel, 1);
   const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let current = true;
-    setRender({ status: "loading" });
+    setRender(LAST_RENDERS.get(code) ?? { status: "loading" });
+    // Drawn again even when remembered, so the diagram follows the current theme.
+    const finish = (result: Render) => {
+      rememberRender(code, result);
+      if (current) setRender(result);
+    };
     renderMermaid(code).then((svg) => {
-      if (!current) return;
       const image = graphImage(svg);
-      setRender(image ? { status: "ready", image } : { status: "failed", message: "The diagram has no size." });
+      finish(image ? { status: "ready", image } : { status: "failed", message: "The diagram has no size." });
     }, (error: unknown) => {
-      if (current) setRender({ status: "failed", message: error instanceof Error ? error.message.split("\n")[0] : "Could not draw the diagram." });
+      finish({ status: "failed", message: error instanceof Error ? error.message.split("\n")[0] : "Could not draw the diagram." });
     });
     return () => { current = false; };
   }, [code]);

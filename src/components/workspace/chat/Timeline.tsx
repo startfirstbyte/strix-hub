@@ -9,6 +9,7 @@ import HandoffCard from "./HandoffCard";
 import PermissionCard from "./PermissionCard";
 import TimelineItem from "./TimelineItem";
 import TimelineStatus from "./TimelineStatus";
+import { useVirtualRows } from "./useVirtualRows";
 
 const EMPTY_PLANS: readonly PlanView[] = [];
 const EMPTY_TASK_MESSAGES: Message[] = [];
@@ -54,6 +55,8 @@ export default function Timeline(props: TimelineProps) {
   const working = props.members.filter(
     (m) => m.launched && (m.activity || m.status === "working") && !runningTaskMemberIds.has(m.id),
   );
+
+  const { rows, totalSize, measureRow, keepRow } = useVirtualRows(items, scroller, stickRef);
 
   useEffect(() => {
     if (stickRef.current) bottom.current?.scrollIntoView({ block: "end" });
@@ -156,10 +159,20 @@ export default function Timeline(props: TimelineProps) {
       <div className="timeline" ref={timeline}>
         <TimelineStatus loading={props.loading} failed={props.failed} empty={isEmpty}
           isLabels={props.isLabels} master={props.master} />
-        {items.map((item) => (
-          <TimelineItem key={item.key} item={item} plansByMessageId={plansByMessageId}
-            renderPlan={renderTaskBlock} files={props.files} onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} />
-        ))}
+        {items.length > 0 && (
+          <div className="timeline-rows" style={{ height: totalSize }}>
+            {rows.map((row) => {
+              const item = items[row.index];
+              return (
+                <div key={item.key} className="timeline-row" data-index={row.index} ref={measureRow}
+                  style={{ top: row.start }} onClickCapture={() => keepRow(item.key)} onFocusCapture={() => keepRow(item.key)}>
+                  <TimelineItem item={item} plansByMessageId={plansByMessageId}
+                    renderPlan={renderTaskBlock} files={props.files} onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} />
+                </div>
+              );
+            })}
+          </div>
+        )}
         {proposed.map((handoff) => (
           <HandoffCard key={`h${handoff.id}`} handoff={handoff}
             busy={decidingHandoffs.has(handoff.id)} onDecide={decide} />
@@ -174,6 +187,9 @@ export default function Timeline(props: TimelineProps) {
         onClick={() => {
           const el = scroller.current;
           if (!el) return;
+          // Rows measured after the jump change the height, so keep following the bottom.
+          stickRef.current = true;
+          setAway(false);
           el.scrollTop = el.scrollHeight;
           // The button unmounts once at the bottom; hand focus to the message input so it is not lost.
           el.parentElement?.querySelector<HTMLTextAreaElement>("#msg")?.focus();
