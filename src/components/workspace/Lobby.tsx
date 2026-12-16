@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { hub, type RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
@@ -19,6 +19,38 @@ export default function Lobby({ onCreated, request }: {
   const [task, setTask] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Pasted images wait here: a room has to exist before a file can be uploaded to it.
+  const [files, setFiles] = useState<{ id: string; file: File; url: string }[]>([]);
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  useEffect(() => () => filesRef.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
+
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const images = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
+    if (!images.length) return;
+    if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+    setFiles((old) => [
+      ...old,
+      ...images.map((file) => ({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, file, url: URL.createObjectURL(file) })),
+    ]);
+  }
+
+  function removeFile(id: string) {
+    setFiles((old) => {
+      old.filter((f) => f.id === id).forEach((f) => URL.revokeObjectURL(f.url));
+      return old.filter((f) => f.id !== id);
+    });
+  }
+
+  async function toBase64(file: File): Promise<string> {
+    const url = await new Promise<string>((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+    return url.slice(url.indexOf(",") + 1);
+  }
 
   // Adjusted during render, so a second project shortcut selects its folder.
   if (request !== appliedRequest) {
@@ -61,7 +93,19 @@ export default function Lobby({ onCreated, request }: {
       rememberFolder(cleanFolder);
       const text = task.trim();
       // The room exists either way. A task that could not be sent waits in the room's composer.
-      if (text) await hub.say(room.code, text).catch(() => saveDraft(room.code, text));
+      let ids: number[] = [];
+      try {
+        ids = await Promise.all(
+          files.map(async (f, i) => {
+            const ext = f.file.type.split("/")[1]?.replace("svg+xml", "svg") || "png";
+            const up = await hub.uploadFile(room.code, `pasted-${Date.now()}-${i + 1}.${ext}`, f.file.type, await toBase64(f.file));
+            return up.id;
+          }),
+        );
+      } catch {
+        ids = [];
+      }
+      if (text || ids.length) await hub.say(room.code, text, ids).catch(() => text && saveDraft(room.code, text));
       onCreated(room);
     } catch (e) {
       setError(String(e));
@@ -89,14 +133,25 @@ export default function Lobby({ onCreated, request }: {
             value={task}
             disabled={busy}
             onChange={(e) => setTask(e.target.value)}
+            onPaste={onPaste}
             onKeyDown={(e) => {
               if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
               e.preventDefault();
               // Enter opens a room only for a task; the button still opens an empty one.
-              if (!task.trim()) return;
+              if (!task.trim() && files.length === 0) return;
               void create();
             }}
           />
+          {files.length > 0 && (
+            <div className="lobby-files" aria-label="Pasted images">
+              {files.map((f) => (
+                <span key={f.id} className="lobby-file">
+                  <img src={f.url} alt="" />
+                  <button type="button" aria-label="Remove image" disabled={busy} onClick={() => removeFile(f.id)}>×</button>
+                </span>
+              ))}
+            </div>
+          )}
           <div className="row" style={{ gap: 4 }}>
             <FolderPicker folder={folder} busy={busy} onSelect={setFolder} onError={setError} />
             <span className="small muted grow" style={{ paddingLeft: 6 }}>

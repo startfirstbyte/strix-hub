@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import Nav, { AppHeader } from "./components/navigator/Nav";
 import { pruneDrafts } from "./components/workspace/chatDrafts";
 import Lobby from "./components/workspace/Lobby";
@@ -14,15 +15,29 @@ import { fetchProviderCatalog, providerCatalogOptions } from "./stores/providerC
 
 export type View = { kind: "lobby"; folder?: string } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
 
+/** Run a view change inside the shared main-area transition (docs/design/view-transition.md). */
+function withViewTransition(change: () => void) {
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduce || !("startViewTransition" in document)) return change();
+  document.startViewTransition(() => flushSync(change));
+}
+
 export default function App() {
   const client = useQueryClient();
   const [view, setView] = useState<View>({ kind: "lobby" });
+  // The view now, for code that runs after an await and would otherwise read a stale one.
+  const viewRef = useRef(view);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [roomHeader, setRoomHeader] = useState<HTMLDivElement | null>(null);
   // The route is set before the new view renders, so a crash in that render is reported under it.
   const open = (next: View) => {
     setUiRoute(next.kind);
-    setView(next);
+    // Opening the room that is already open changes nothing, so it does not animate.
+    if (next.kind === "room" && view.kind === "room" && next.code === view.code) return setView(next);
+    withViewTransition(() => setView(next));
   };
   const showView = (next: View) => {
     if (next.kind !== "lobby") return open(next);
@@ -56,12 +71,9 @@ export default function App() {
           }}
           onDelete={async code => {
             await hub.deleteRoom(code);
-            setView(current => {
-              if (current.kind !== "room" || current.code !== code) return current;
-              // Set here because only the updater knows the current view; repeating it is harmless.
-              setUiRoute("lobby");
-              return { kind: "lobby" };
-            });
+            // Leave the deleted room with the same transition as any other screen change.
+            const current = viewRef.current;
+            if (current.kind === "room" && current.code === code) open({ kind: "lobby" });
             void client.cancelQueries({ queryKey: ["rooms"] });
             client.setQueryData<RoomInfo[]>(["rooms"], list => list?.filter(r => r.code !== code));
             client.removeQueries({ queryKey: ["room", code] });
