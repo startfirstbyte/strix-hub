@@ -1061,10 +1061,54 @@ fn interrupted_turns_are_reset_on_start() {
     let id = hub
         .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
         .unwrap();
+    let key = hub.agent_job(id).unwrap().unwrap().key;
+    hub.post_user(&room.code, "status?").unwrap();
+    hub.read(&key).unwrap();
     hub.set_agent_status(id, "working", Some(1)).unwrap();
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 1);
     assert_eq!(hub.members(&room.code).unwrap()[0].status, "waiting");
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 0);
+    let notices = || {
+        hub.messages(&room.code, 0)
+            .unwrap()
+            .iter()
+            .filter(|m| m.body.contains("Send it again to retry"))
+            .count()
+    };
+    assert_eq!(notices(), 1);
+    // Nothing unanswered (the agent replied): no notice.
+    hub.post_agent(&key, "on it", None).unwrap();
+    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    hub.reset_interrupted_turns().unwrap();
+    assert_eq!(notices(), 1);
+}
+
+#[test]
+fn queued_turn_notice_posts_once_per_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    );
+    let room = hub
+        .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
+        .unwrap();
+    let id = hub
+        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .unwrap();
+    let count = || {
+        hub.messages(&room.code, 0)
+            .unwrap()
+            .iter()
+            .filter(|m| m.body.contains("is waiting: another agent"))
+            .count()
+    };
+    hub.note_queued_turn(id, "Claude");
+    hub.note_queued_turn(id, "Claude");
+    assert_eq!(count(), 1);
+    crate::lock_or_recover(&hub.queued_notice, "queued_notice").remove(&id);
+    hub.note_queued_turn(id, "Claude");
+    assert_eq!(count(), 2);
 }
 
 #[test]
