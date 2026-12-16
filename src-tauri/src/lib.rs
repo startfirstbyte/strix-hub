@@ -21,6 +21,7 @@ mod canvas_protocol;
 mod error;
 mod local_file;
 mod login_sessions;
+mod ui_log;
 
 use error::CommandError;
 
@@ -337,7 +338,8 @@ pub fn run() {
             start_login,
             send_login_input,
             cancel_login,
-            read_local_file
+            read_local_file,
+            ui_log::log_ui_error
         ])
         .setup(|_app| {
             #[cfg(windows)]
