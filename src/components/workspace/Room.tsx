@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hub, type Attachment, type Handoff, type Member, type PermissionRequest } from "../../lib/api";
 import { useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
@@ -32,6 +32,8 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
   const chatPane = useRef<HTMLElement>(null);
+  // Stable, so memoized chat messages are not rendered again.
+  const openCanvas = useCallback(() => setCanvasState("open"), []);
 
   useLayoutEffect(() => {
     const first = chatPane.current?.nextElementSibling;
@@ -168,7 +170,7 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
           ]}
           permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
           onChatEvent={handleChatEvent}
-          onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={() => setCanvasState("open")} />
+          onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={openCanvas} />
       </section>
       {canvasMounted && !canvasFull && <Splitter onResize={setChatWidth} />}
       {canvasMounted && (

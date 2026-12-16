@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { marked, type MarkedToken, type Token } from "marked";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Attachment, Member, Message } from "../../../lib/api";
@@ -165,6 +165,35 @@ function renderTalkBody(
   return out;
 }
 
+/**
+ * Memoized because task and member updates re-render the task rows. Member data arrives as strings, so a
+ * rename or a new color still renders. The callbacks must be stable.
+ */
+const TalkMessage = memo(function TalkMessage({ m, mentionToken, target, colorClass, onOpenFile, onOpenPath, onOpenCanvas }: {
+  m: Message;
+  mentionToken: string | null;
+  target: string | null;
+  colorClass: string;
+  onOpenFile: (file: Attachment) => void;
+  onOpenPath: (file: FileRef) => void;
+  onOpenCanvas?: () => void;
+}) {
+  const body = conciseMessageBody(m, mentionToken);
+  return (
+    <div className="task-talk-msg">
+      <b className={`task-talk-who ${colorClass}`}>
+        {target ? `${m.from} → ${target}` : m.from}
+      </b>
+      <span className="task-talk-body">
+        {body ? renderTalkBody(body, onOpenPath, onOpenCanvas) : null}
+        {(m.attachments ?? []).map((att) => (
+          <TaskFile key={att.id} file={att} onOpenFile={onOpenFile} onOpenCanvas={onOpenCanvas} />
+        ))}
+      </span>
+    </div>
+  );
+});
+
 export default function TaskTalk({ taskMessages, members, onOpenFile, onOpenPath, onOpenCanvas }: {
   taskMessages: Message[];
   members: Member[];
@@ -180,21 +209,10 @@ export default function TaskTalk({ taskMessages, members, onOpenFile, onOpenPath
       </h2>
       {taskMessages.map((m) => {
         const mention = findMentionedTarget(m.body, m.from, members);
-        const colorClass = memberColorClass(m.from, members);
-        const body = conciseMessageBody(m, mention?.token ?? null);
-        const atts = m.attachments ?? [];
         return (
-          <div key={m.id} className="task-talk-msg">
-            <b className={`task-talk-who ${colorClass}`}>
-              {mention ? `${m.from} → ${mention.target}` : m.from}
-            </b>
-            <span className="task-talk-body">
-              {body ? renderTalkBody(body, onOpenPath, onOpenCanvas) : null}
-              {atts.map((att) => (
-                <TaskFile key={att.id} file={att} onOpenFile={onOpenFile} onOpenCanvas={onOpenCanvas} />
-              ))}
-            </span>
-          </div>
+          <TalkMessage key={m.id} m={m} mentionToken={mention?.token ?? null} target={mention?.target ?? null}
+            colorClass={memberColorClass(m.from, members)} onOpenFile={onOpenFile} onOpenPath={onOpenPath}
+            onOpenCanvas={onOpenCanvas} />
         );
       })}
     </div>
