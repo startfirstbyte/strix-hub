@@ -20,7 +20,10 @@ fn cli(home: &std::path::Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_strix"));
     cmd.args(args)
         .env("STRIX_HOME", home)
-        .env("STRIX_ISOLATED", "1");
+        .env("STRIX_ISOLATED", "1")
+        // A backtrace would change the error output.
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE");
     cmd
 }
 

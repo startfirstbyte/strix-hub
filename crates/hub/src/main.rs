@@ -1,5 +1,5 @@
 //! The `strix` CLI starts the Hub and manages rooms from the terminal.
-#![allow(
+#![expect(
     clippy::print_stdout,
     reason = "the terminal is the interface of the CLI"
 )]
