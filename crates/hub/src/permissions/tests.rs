@@ -2884,7 +2884,7 @@ fn write_policy_handles_roles_and_labels_rooms() {
                 assert_eq!(reason, not_code_label_message());
                 assert!(!reason.contains("hub_handoff"), "{reason}");
                 assert!(
-                    reason.contains("active task that grants write access"),
+                    reason.contains("write-enabled task or a direct user chat turn"),
                     "{reason}"
                 );
             }

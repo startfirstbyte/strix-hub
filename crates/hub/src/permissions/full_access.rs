@@ -184,10 +184,7 @@ fn eligible_writers(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
          WHERE r.id = ?1 AND r.status = 'open'
            AND m.launched_by_hub = 1 AND m.observer = 0 AND m.status <> 'removed'
            AND (m.cli_session_id IS NULL OR m.cli_session_id NOT LIKE 'isolated:%')
-           AND CASE WHEN r.flow = 'labels' THEN EXISTS(
-             SELECT 1 FROM member_labels ml JOIN labels l ON l.id = ml.label_id
-             WHERE ml.member_id = m.id AND l.writes_code = 1
-           ) ELSE r.writer_member_id IS NULL OR r.writer_member_id = m.id END
+           AND (r.flow = 'labels' OR r.writer_member_id IS NULL OR r.writer_member_id = m.id)
          ORDER BY m.id",
     )?;
     Ok(stmt
