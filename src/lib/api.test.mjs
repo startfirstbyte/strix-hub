@@ -1,0 +1,80 @@
+// Locks the `hub` adapter: every method and the exact Tauri command and payload it sends.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { hub } from "./api.ts";
+
+const get = (path) => ["api", { method: "GET", path, body: null }];
+const post = (path, body = null) => ["api", { method: "POST", path, body }];
+const del = (path) => ["api", { method: "DELETE", path, body: null }];
+
+/** One entry per `hub` method: arguments, then the command it must invoke. */
+const CALLS = {
+  logUiError: [[{ source: "window" }], ["log_ui_error", { source: "window" }]],
+  rooms: [[], get("/rooms")],
+  createRoom: [["g", null, "auto"], post("/rooms", { goal: "g", folder: null, mode: "auto" })],
+  labels: [[], get("/labels")],
+  createLabel: [["n"], post("/labels", { name: "n" })],
+  roomDefaults: [[], get("/room-defaults")],
+  createLabelsRoom: [["f", []], post("/rooms", { folder: "f", providers: [] })],
+  launchLabelsAgent: [["a b", "claude", [1], null, "low"], post("/rooms/a%20b/agents", { provider: "claude", label_ids: [1], model: null, effort: "low" })],
+  updateMemberLabels: [[2, [1], null], post("/members/2/labels", { label_ids: [1], model: null })],
+  setMaster: [["c", 2], post("/rooms/c/master", { member_id: 2 })],
+  room: [["a/b"], get("/rooms/a%2Fb")],
+  setPermissionMode: [["c", "full_access", { confirmFullAccess: true }], post("/rooms/c/permission-mode", { permission_mode: "full_access", confirm_full_access: true })],
+  clearFullAccess: [["c"], del("/rooms/c/permission-mode")],
+  setPinned: [["c", false], post("/rooms/c/pin", { pinned: false })],
+  renameRoom: [["c", "n"], post("/rooms/c/name", { name: "n" })],
+  deleteRoom: [["c"], del("/rooms/c")],
+  messages: [["c", 0], get("/rooms/c/messages?after=0")],
+  say: [["c", "t"], post("/rooms/c/messages", { text: "t", attachment_ids: [] })],
+  files: [["c"], get("/rooms/c/files")],
+  uploadFile: [["c", "n", "m", "d"], post("/rooms/c/files", { name: "n", mime: "m", data_base64: "d" })],
+  deleteFile: [["c", 3], del("/rooms/c/files/3")],
+  env: [["c"], get("/rooms/c/env")],
+  refreshEnv: [["c"], post("/rooms/c/env/refresh")],
+  linkPr: [["c", "#1"], post("/rooms/c/prs", { pr: "#1" })],
+  canvas: [["c"], get("/rooms/c/canvas")],
+  canvasComment: [["c", "p", "f", "t", "s"], post("/rooms/c/canvas/comments", { page: "p", file: "f", text: "t", selector: "s" })],
+  setRole: [[2, null], post("/members/2/role", { role: null })],
+  setWriter: [["c", null], post("/rooms/c/writer", { member_id: null })],
+  remove: [[2], post("/members/2/remove")],
+  decideHandoff: [[4, false], post("/handoffs/4", { approve: false })],
+  tasks: [["c"], get("/rooms/c/tasks")],
+  taskAction: [[5, "retry"], post("/tasks/5", { action: "retry" })],
+  permissions: [["c"], get("/rooms/c/permissions")],
+  decidePermission: [[6, "once", "r", "n"], post("/permissions/6", { decision: "once", rule: "r", note: "n" })],
+  permissionRules: [[7], get("/projects/7/permission-rules")],
+  revokePermissionRule: [[8], del("/permission-rules/8")],
+  startLogin: [["codex", 9], ["start_login", { provider: "codex", session: 9 }]],
+  sendLoginInput: [["codex", "i"], ["send_login_input", { provider: "codex", input: "i" }]],
+  cancelLogin: [["codex"], ["cancel_login", { provider: "codex" }]],
+  providers: [[true], get("/providers?refresh=1")],
+  refreshProvider: [["codex"], post("/providers/codex/refresh")],
+  launchAgent: [["c", "claude", "Coder", null, null], post("/rooms/c/agents", { provider: "claude", role: "Coder", model: null, effort: null })],
+  restart: [[2], post("/members/2/restart")],
+  resume: [[2], post("/members/2/resume")],
+  roles: [[], get("/roles")],
+  createRole: [["n", "i"], post("/roles", { name: "n", instructions: "i" })],
+  roleLibrary: [[], get("/roles/library")],
+  addLibraryRole: [["x"], post("/roles/library", { id: "x" })],
+  updateRole: [[1, "i"], post("/roles/1", { instructions: "i" })],
+  file: [[3], ["api_file", { path: "/files/3" }]],
+  localFile: [["p"], ["read_local_file", { path: "p" }]],
+};
+
+test("hub exposes the same methods and sends the same commands", async (t) => {
+  globalThis.window = {};
+  t.after(() => delete globalThis.window);
+  let sent;
+  mockIPC((command, args) => {
+    sent = [command, args];
+    return [];
+  });
+
+  assert.deepEqual(Object.keys(hub).sort(), Object.keys(CALLS).sort());
+  for (const [name, [args, expected]] of Object.entries(CALLS)) {
+    await hub[name](...args);
+    assert.deepEqual(sent, expected, name);
+  }
+});
