@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::Result;
 use chrono::{DateTime, Local};
 use rusqlite::{Connection, params};
@@ -24,6 +26,34 @@ pub(super) fn record_failure(
     Ok(())
 }
 
+pub(super) fn record_task_failure(conn: &Connection, task: i64, member: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO task_quota_failures(task_id, member_id, unknown_resets)
+         SELECT ?1, id, CASE WHEN quota_until > unixepoch() THEN 0 ELSE 1 END
+         FROM members WHERE id = ?2
+         ON CONFLICT(task_id, member_id) DO UPDATE SET unknown_resets =
+            CASE WHEN excluded.unknown_resets = 0 THEN 0 ELSE min(unknown_resets + 1, 2) END",
+        params![task, member],
+    )?;
+    conn.execute(
+        "UPDATE inbox SET wake = 0, delivered_at = COALESCE(delivered_at, unixepoch())
+         WHERE member_id = ?2 AND wake = 1
+           AND message_id IN (SELECT id FROM messages WHERE task_id = ?1)",
+        params![task, member],
+    )?;
+    crate::permissions::expire_task_permissions(conn, task, member)?;
+    Ok(())
+}
+
+pub(super) fn task_failures(conn: &Connection, task: i64) -> Result<HashMap<i64, u32>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT member_id, unknown_resets FROM task_quota_failures WHERE task_id = ?1",
+        )?
+        .query_map([task], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// Clear a member's quota after manual recovery and recheck work held by it.
 pub(crate) fn clear_after_recovery(
     conn: &Connection,
@@ -34,7 +64,13 @@ pub(crate) fn clear_after_recovery(
         "UPDATE members SET quota_until = NULL WHERE id = ?1 AND quota_until IS NOT NULL",
         [member_id],
     )?;
-    if cleared == 0 {
+    let reopened = conn.execute(
+        "UPDATE task_quota_failures SET unknown_resets = 0
+         WHERE member_id = ?1 AND unknown_resets > 0
+           AND task_id IN (SELECT id FROM tasks WHERE status = 'todo')",
+        [member_id],
+    )?;
+    if cleared == 0 && reopened == 0 {
         return Ok(Vec::new());
     }
     tracing::debug!(target: super::LOG_TARGET, room = room_id, member = member_id,

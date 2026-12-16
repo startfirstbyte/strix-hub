@@ -266,7 +266,12 @@ fn apply_turn_decision(
             }
         }
         TaskTurnDecision::Fail { note } => {
-            apply(Event::Fail(note, ctx.failure_reason))?;
+            if matches!(ctx.failure_reason, Some(WaitReason::Quota)) {
+                apply(Event::WaitForQuota)?;
+                super::quota::record_task_failure(tx, ctx.task_id, ctx.member_id)?;
+            } else {
+                apply(Event::Fail(note, ctx.failure_reason))?;
+            }
         }
         TaskTurnDecision::KeepRunningPendingPermission => {
             apply(Event::PendingPermission)?;

@@ -441,7 +441,13 @@ fn a_history_failure_does_not_block_task_dispatch() {
 async fn task_records_memory_wait_and_quota_failure() {
     use crate::agents::memguard::{MemoryGuard, MemoryStatus};
     let h = hub();
-    let (_, _, worker, _) = assigned_worker(&h, "Code");
+    let (_, master, worker, _) = assigned_worker(&h, "Code");
+    h.conn()
+        .execute(
+            "UPDATE members SET quota_until = unixepoch() + 7200 WHERE id = ?1",
+            [master],
+        )
+        .unwrap();
     h.guard_memory(MemoryGuard::new(Some(15), || {
         Some(MemoryStatus {
             available: 5,
@@ -462,10 +468,10 @@ async fn task_records_memory_wait_and_quota_failure() {
         false,
         &turn,
         None,
-        Some("You’ve hit your limit"),
+        Some("You’ve hit your limit. Resets in 1 hour"),
     )
     .unwrap();
-    assert_eq!(task_status(&h, 1), "failed");
+    assert_eq!(task_status(&h, 1), "todo");
     assert_stages(
         &h,
         1,
@@ -2934,6 +2940,234 @@ fn pending_task_waits_for_quota_and_dispatches_at_expiry() {
     h.dispatch_expired_quotas().unwrap();
     assert_eq!(task_status(&h, 1), "queued");
     assert_eq!(task_members(&h), vec![worker]);
+}
+
+fn begin_assigned_task(h: &Hub, member: i64, task: i64) -> TurnStart {
+    let turn = h.turn_start(member).unwrap();
+    assert_eq!(turn.exec_task_id, Some(task));
+    h.begin_task_turn(member, &turn).unwrap();
+    turn
+}
+
+fn exhaust_task_quota(h: &Hub, member: i64, task: i64, error: &str) {
+    let turn = begin_assigned_task(h, member, task);
+    h.settle_task_turn(member, Instant::now(), false, &turn, None, Some(error))
+        .unwrap();
+}
+
+fn finish_assigned_task(h: &Hub, member: i64, task: i64) {
+    let turn = begin_assigned_task(h, member, task);
+    h.settle_task_turn(
+        member,
+        Instant::now(),
+        false,
+        &turn,
+        Some(("DONE", None)),
+        None,
+    )
+    .unwrap();
+}
+
+#[test]
+fn running_pinned_task_hands_off_on_quota_even_after_reading_the_assignment() {
+    for read_assignment in [false, true] {
+        let h = hub();
+        let (room, master, master_key, worker, worker_key) = setup_room_with_worker(&h, "codex");
+        let mut task = spec(Some("work"), "Design", "Start work", None);
+        task.provider = Some("codex".into());
+        h.create_tasks(
+            &master_key,
+            &[
+                task,
+                spec(None, "Planning", "Follow-up", Some(vec!["work"])),
+            ],
+        )
+        .unwrap();
+        h.dispatch_for_test(&room);
+        let previous = begin_assigned_task(&h, worker, 1);
+        if read_assignment {
+            h.read(&worker_key).unwrap();
+        }
+        h.conn()
+            .execute(
+                "INSERT INTO permission_requests(room_id, member_id, provider, task_id)
+             SELECT id, ?2, 'codex', 1 FROM rooms WHERE code = ?1",
+                params![room, worker],
+            )
+            .unwrap();
+
+        h.settle_task_turn(
+            worker,
+            Instant::now(),
+            false,
+            &previous,
+            None,
+            Some("Quota exceeded. Resets in 1 hour"),
+        )
+        .unwrap();
+
+        assert_eq!(task_members(&h), vec![master, master]);
+        assert_eq!(task_status(&h, 1), "queued");
+        assert_eq!(task_status(&h, 2), "todo");
+        assert_eq!(h.turn_start(worker).unwrap().exec_task_id, None);
+        assert!(!h.has_wake(worker).unwrap());
+        assert!(!has_pending_for_task(&h.conn(), 1).unwrap());
+        let messages = h.messages(&room, 0).unwrap();
+        assert!(
+            messages
+                .iter()
+                .any(|msg| msg.body.contains("Task #1 moved from @Codex to @Claude"))
+        );
+        let incoming = begin_assigned_task(&h, master, 1);
+        let context = h.read(&master_key).unwrap();
+        assert!(context.contains("Continue the unfinished work from @Codex"));
+        assert!(context.contains("git status") && context.contains("git diff"));
+        assert!(context.contains("Details for Start work"));
+        h.settle_task_turn(
+            master,
+            Instant::now(),
+            false,
+            &incoming,
+            Some(("DONE", None)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(task_status(&h, 1), "done");
+        assert_eq!(task_status(&h, 2), "queued");
+        assert_eq!(h.turn_start(master).unwrap().exec_task_id, Some(2));
+    }
+}
+
+#[test]
+fn quota_handoff_waits_for_a_busy_replacement_to_finish() {
+    let h = hub();
+    let (room, master, key, worker, _) = setup_room_with_worker(&h, "codex");
+    h.update_member_labels(master, &[label_id(&h, "Design")], None, None)
+        .unwrap();
+    let mut busy = spec(None, "Design", "Occupy replacement", None);
+    busy.provider = Some("claude".into());
+    let mut job = spec(None, "Design", "Transfer on quota", None);
+    job.provider = Some("codex".into());
+    h.create_tasks(&key, &[busy, job]).unwrap();
+    h.dispatch_for_test(&room);
+    exhaust_task_quota(&h, worker, 2, "Quota exceeded");
+    assert_eq!(task_status(&h, 2), "todo");
+    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, None);
+
+    finish_assigned_task(&h, master, 1);
+
+    assert_eq!(task_members(&h), vec![master, master]);
+    assert_eq!(task_status(&h, 2), "queued");
+    assert_eq!(h.turn_start(master).unwrap().exec_task_id, Some(2));
+}
+
+#[test]
+fn quota_handoff_without_an_available_replacement_dispatches_at_reset() {
+    for other_member in ["unavailable", "out of quota"] {
+        let h = hub();
+        let (room, master, worker, worker_key) = assigned_worker(&h, "Design");
+        h.conn().execute(
+            "UPDATE members SET observer = (?2 = 'unavailable'), quota_until = unixepoch() + 7200
+             WHERE id = ?1",
+            params![master, other_member],
+        ).unwrap();
+        let turn = begin_assigned_task(&h, worker, 1);
+        h.read(&worker_key).unwrap();
+        h.settle_task_turn(
+            worker,
+            Instant::now(),
+            false,
+            &turn,
+            None,
+            Some("Quota exceeded. Resets in 1 hour"),
+        )
+        .unwrap();
+        assert_eq!(task_status(&h, 1), "todo");
+        h.conn()
+            .execute(
+                "UPDATE members SET quota_until = unixepoch() - 1 WHERE id = ?1",
+                [worker],
+            )
+            .unwrap();
+        h.dispatch_expired_quotas().unwrap();
+
+        assert_eq!(task_members(&h), vec![worker]);
+        assert_eq!(task_status(&h, 1), "queued");
+        assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+        assert!(
+            h.messages(&room, 0)
+                .unwrap()
+                .iter()
+                .all(|msg| !msg.body.contains("moved from"))
+        );
+    }
+}
+
+#[test]
+fn unknown_quota_reset_does_not_cycle_between_assignees() {
+    let h = hub();
+    let (room, master, worker, _) = assigned_worker(&h, "Design");
+    exhaust_task_quota(&h, worker, 1, "Quota exceeded");
+    assert_eq!(task_members(&h), vec![master]);
+    exhaust_task_quota(&h, master, 1, "Quota exceeded");
+    assert_eq!(h.turn_start(master).unwrap().exec_task_id, Some(1));
+    exhaust_task_quota(&h, master, 1, "Quota exceeded");
+
+    h.dispatch_for_test(&room);
+    assert_eq!(task_members(&h), vec![master]);
+    assert_eq!(task_status(&h, 1), "todo");
+    assert_eq!(h.turn_start(master).unwrap().exec_task_id, None);
+    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, None);
+    h.resume_agent(master).unwrap();
+    assert_eq!(h.turn_start(master).unwrap().exec_task_id, Some(1));
+
+    // A newly launched provider can also pick up an exhausted task.
+    exhaust_task_quota(&h, master, 1, "Quota exceeded");
+    exhaust_task_quota(&h, master, 1, "Quota exceeded");
+    assert_eq!(task_status(&h, 1), "todo");
+    let replacement = h
+        .launch_labels_agent(
+            &room,
+            crate::agents::Provider::Antigravity,
+            &[label_id(&h, "Design")],
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(task_members(&h), vec![replacement]);
+    assert_eq!(h.turn_start(replacement).unwrap().exec_task_id, Some(1));
+}
+
+#[test]
+fn quota_handoff_prefers_a_reviewer_who_did_not_author_the_dependency() {
+    let h = hub();
+    let (room, master, key, worker, _) = setup_room_with_worker(&h, "codex");
+    let review = label_id(&h, "Code review");
+    h.update_member_labels(master, &[review], None, None)
+        .unwrap();
+    h.update_member_labels(worker, &[review], None, None)
+        .unwrap();
+    let other = h
+        .launch_labels_agent(
+            &room,
+            crate::agents::Provider::Antigravity,
+            &[review],
+            None,
+            None,
+        )
+        .unwrap();
+    let mut author = spec(Some("code"), "Code", "Implement", None);
+    author.provider = Some("antigravity".into());
+    let mut job = spec(None, "Code review", "Review", Some(vec!["code"]));
+    job.provider = Some("codex".into());
+    h.create_tasks(&key, &[author, job]).unwrap();
+    h.dispatch_for_test(&room);
+    finish_assigned_task(&h, other, 1);
+
+    exhaust_task_quota(&h, worker, 2, "Quota exceeded");
+
+    assert_eq!(task_members(&h), vec![other, master]);
+    assert_eq!(h.turn_start(master).unwrap().exec_task_id, Some(2));
 }
 
 #[test]

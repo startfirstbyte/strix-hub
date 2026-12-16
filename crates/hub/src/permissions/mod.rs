@@ -31,7 +31,9 @@ pub(crate) use full_access::FullAccessGrant;
 pub(crate) use prompt_waits::PromptWaits;
 
 pub(crate) use policy::WritePolicy;
-pub(crate) use requests::{PENDING_REQUEST_FILTER, has_pending_for_task, pending_count};
+pub(crate) use requests::{
+    PENDING_REQUEST_FILTER, expire_task_permissions, has_pending_for_task, pending_count,
+};
 
 pub(crate) use rules::{revoke_risky_prefix_rules, well_formed_rule};
 

@@ -15,8 +15,8 @@ mod status;
 mod tests;
 
 pub(crate) use dispatch::{
-    on_member_labels_changed, on_member_removed, open_task_for_member, pending_result_for_member,
-    prepare_task_state, settle_inbox_through,
+    on_member_added, on_member_labels_changed, on_member_removed, open_task_for_member,
+    pending_result_for_member, prepare_task_state, settle_inbox_through,
 };
 
 pub(crate) use stage_history::{WaitReason, record_member_wait, record_task_wait};

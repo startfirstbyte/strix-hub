@@ -70,7 +70,8 @@ fn migrates_v25_preserving_existing_assignments_without_inventing_quotas() {
     conn.execute_batch(SCHEMA).unwrap();
     seed_labels(&conn).unwrap();
     conn.execute_batch(
-        "DROP INDEX idx_members_quota;
+        "DROP TABLE task_quota_failures;
+         DROP INDEX idx_members_quota;
          ALTER TABLE members DROP COLUMN quota_until;
          ALTER TABLE tasks DROP COLUMN provider_pinned;
          INSERT INTO rooms(id, code, name, flow) VALUES (1, 'old', 'Old room', 'labels');
@@ -99,6 +100,12 @@ fn migrates_v25_preserving_existing_assignments_without_inventing_quotas() {
         )
         .unwrap();
     assert_eq!(stored, (1, true, None));
+    let attempts: i64 = conn
+        .query_row("SELECT count(*) FROM task_quota_failures", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(attempts, 0);
 }
 
 #[test]
@@ -1184,6 +1191,7 @@ fn assert_schema_is_current(conn: &Connection) {
         "tasks",
         "task_deps",
         "task_stage_history",
+        "task_quota_failures",
     ] {
         conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
             r.get::<_, i64>(0)
