@@ -14,6 +14,28 @@ test("label rooms hide assignment events and keep agent messages and startup fai
   assert.equal(buildChatTimeline(messages, [], [], false, false).items.length, 5);
 });
 
+test("label rooms hide room setup notices and keep the ones that report a problem", () => {
+  const setup = [
+    "Full access confirmed for all eligible writers in this room.",
+    "Strix launched Antigravity (Planning, Code).",
+    "Antigravity restarted with a new session.",
+    "Codex restarted with a new session because there was no previous session.",
+    "Codex restarted and resumed the previous session.",
+    "Claude became Master.",
+    "Codex automatically became Master.",
+    "Antigravity has left the room.",
+  ];
+  const kept = [
+    "Claude started a new session because the previous one grew to about 90k tokens. Strix restored context from the room.",
+    "Permission request #4 expired. The provider closed.",
+    "PR #246 was merged.",
+  ];
+  const events = [...setup, ...kept].map((body, id) => ({ ...prompt, id, kind: "event", body }));
+  const bodies = (isLabels) => buildChatTimeline(events, [], [], false, isLabels).items.map((i) => i.m.body);
+  assert.deepEqual(bodies(true), kept);
+  assert.equal(bodies(false).length, events.length);
+});
+
 test("groups replies under the attached plan and restores them if plan polling fails", () => {
   const timeline = buildChatTimeline([prompt, reply], [], [plan], true);
   assert.deepEqual(timeline.items.map(({ key }) => key), ["m1"]);
