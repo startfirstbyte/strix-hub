@@ -16,7 +16,6 @@ type RoomHeaderProps = ProviderMenuButtonProps & {
   isLabels: boolean;
   agents: Member[];
   env: { data: Env | null; reload: () => Promise<unknown> };
-  envOpen: boolean;
   canvasOpen: boolean;
   onToggleCanvas: () => void;
   onOpenDialog: (dialog: "members" | "invite") => void;
@@ -24,8 +23,9 @@ type RoomHeaderProps = ProviderMenuButtonProps & {
 };
 
 /** Room controls, portaled by Room into the shared window header. */
-export default function RoomHeader({ code, isLabels, agents, env, envOpen, canvasOpen, onToggleCanvas, onOpenDialog, onOpenRoles, ...providers }: RoomHeaderProps) {
-  const { info, setPopover, setEnvOpen } = providers;
+export default function RoomHeader({ code, isLabels, agents, env, canvasOpen, onToggleCanvas, onOpenDialog, onOpenRoles, ...providers }: RoomHeaderProps) {
+  const { info, open, setOpen } = providers;
+  const envOpen = open === "env";
   const dot = prDot(env.data);
   const branch = env.data?.git?.branch;
 
@@ -55,10 +55,7 @@ export default function RoomHeader({ code, isLabels, agents, env, envOpen, canva
         <button className="btn icon-btn-sm" aria-haspopup="dialog" aria-expanded={envOpen}
           aria-label={`Environment and changes${branch ? `: ${branch}` : ""}`}
           title={branch ? `${branch}${dot === "var(--err)" ? ", a PR needs attention" : ""}` : "Environment and changes"}
-          onClick={() => {
-            setPopover(false);
-            setEnvOpen(!envOpen);
-          }}>
+          onClick={() => setOpen(envOpen ? null : "env")}>
           {Icon.branch(16)}
           {dot && <span className="dot-sm" style={{ background: dot }} />}
         </button>
@@ -79,13 +76,12 @@ export default function RoomHeader({ code, isLabels, agents, env, envOpen, canva
             projectId={env.data?.project_id ?? info?.project_id ?? null}
             isLabels={isLabels}
             onReload={async () => { await env.reload(); }}
-            onClose={() => setEnvOpen(false)}
+            onClose={() => setOpen(null)}
             onMembers={() => {
-              setEnvOpen(false);
-              if (isLabels) setPopover(true);
-              else onOpenDialog("members");
+              setOpen(isLabels ? "providers" : null);
+              if (!isLabels) onOpenDialog("members");
             }}
-            onRoles={() => { setEnvOpen(false); onOpenRoles(); }}
+            onRoles={() => { setOpen(null); onOpenRoles(); }}
           />
         )}
       </div>

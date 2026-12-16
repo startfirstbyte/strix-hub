@@ -406,6 +406,16 @@ pub(super) async fn providers(
     Ok(Json(json!([c, a, x])))
 }
 
+/// Account limits of one provider, so a slow CLI does not delay the others.
+pub(super) async fn provider_usage(
+    Path(provider): Path<String>,
+    Query(q): Query<ProvidersQuery>,
+) -> ApiResult {
+    let provider = Provider::parse(&provider)?;
+    let usage = crate::agents::usage::read(provider, q.refresh != 0).await;
+    Ok(Json(json!(usage)))
+}
+
 /// Probe is back to a provider (`claude`/`antigravity`/`codex`).
 /// end-insert, so you don't have to run all three CLIs again.
 pub(super) async fn refresh_provider(
