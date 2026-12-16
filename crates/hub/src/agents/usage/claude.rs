@@ -88,7 +88,7 @@ fn parse(report: &str, now: DateTime<Local>) -> Result<Limits> {
 }
 
 /// Reads `Dec 16, 8:10pm (Zone)` or `8pm (Zone)`. The CLI prints this machine's local time.
-fn reset_time(text: &str, now: DateTime<Local>) -> Option<i64> {
+pub(crate) fn reset_time(text: &str, now: DateTime<Local>) -> Option<i64> {
     let text = text.split(" (").next()?.trim();
     let (date, time) = match text.split_once(", ") {
         Some((date, time)) => (Some(date), time),
@@ -118,6 +118,7 @@ fn clock_time(text: &str) -> Option<NaiveTime> {
         Some(clock) => (clock, true),
         None => (text.strip_suffix("am")?, false),
     };
+    let clock = clock.trim_end();
     let (hour, minute) = clock.split_once(':').unwrap_or((clock, "0"));
     let hour = hour
         .parse::<u32>()

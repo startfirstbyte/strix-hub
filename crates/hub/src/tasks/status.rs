@@ -86,6 +86,7 @@ pub(super) enum Event<'a> {
     Cancel(Option<&'a str>),
     Retry,
     Fail(&'a str, Option<WaitReason>),
+    WaitForQuota,
     PendingPermission,
     Requeue,
     Dispatch,
@@ -103,6 +104,7 @@ impl Event<'_> {
             Self::Cancel(_) => "cancel",
             Self::Retry => "retry",
             Self::Fail(..) => "fail",
+            Self::WaitForQuota => "wait_for_quota",
             Self::PendingPermission => "pending_permission",
             Self::Requeue => "requeue",
             Self::Dispatch => "dispatch",
@@ -217,6 +219,11 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
         (_, Turn, Fail(note, _)) => Change {
             note: Set(Some(note)),
             ..change(Failed)
+        },
+        (_, Turn, WaitForQuota) => Change {
+            note: Set(None),
+            result_msg_id: Set(None),
+            ..change(Todo)
         },
         (_, Turn, PendingPermission) => change(Running),
         (_, Turn, Requeue) | (Todo, Hub, Dispatch) | (Running, Hub, Recover) => change(Queued),
@@ -384,6 +391,7 @@ fn observed_stage(event: Event<'_>) -> Option<Stage> {
         Event::Start => Some(Stage::Run),
         Event::Wait(WaitingOn::User, _) => Some(Stage::Clarify),
         Event::Fail(_, reason) => Some(Stage::Wait(reason)),
+        Event::WaitForQuota => Some(Stage::Wait(Some(WaitReason::Quota))),
         Event::Dispatch
         | Event::Wait(WaitingOn::Provider, _)
         | Event::Block(_)
@@ -399,17 +407,19 @@ pub(super) fn insert(
     conn: &Connection,
     plan_id: i64,
     task: &super::plan::PreparedTask,
+    member_id: i64,
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status, provider_pinned)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         rusqlite::params![
             plan_id,
-            task.member_id,
+            member_id,
             task.label_id,
             task.title,
             task.brief,
-            TaskStatus::Todo
+            TaskStatus::Todo,
+            task.pinned_member.is_some()
         ],
     )?;
     let task_id = conn.last_insert_rowid();
@@ -458,6 +468,7 @@ mod tests {
             (Agent, Block(None), live, Blocked),
             (Turn, Block(None), active, Blocked),
             (Turn, Fail("reason", None), active, Failed),
+            (Turn, WaitForQuota, active, Todo),
             (Turn, PendingPermission, active, Running),
             (Turn, Requeue, active, Queued),
             (Hub, Dispatch, &[Todo], Queued),

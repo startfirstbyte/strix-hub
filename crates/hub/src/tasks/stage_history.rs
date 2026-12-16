@@ -33,12 +33,23 @@ impl WaitReason {
                 "quota exceeded",
                 "quota reached",
                 "usage limit",
+                "usage_limit_reached",
                 "rate limit exceeded",
                 "rate_limit_exceeded",
                 "hit your limit",
+                "out of usage credits",
             ]
             .iter()
-            .any(|pattern| error.contains(pattern)))
+            .any(|pattern| error.contains(pattern))
+            // Claude can name the limit window, for example "your 5-hour limit".
+            || error.split("hit your ").skip(1).any(|suffix| {
+                suffix
+                    .split_whitespace()
+                    .nth(1)
+                    .is_some_and(|word| {
+                        word.trim_end_matches(|ch: char| ch.is_ascii_punctuation()) == "limit"
+                    })
+            }))
         .then_some(Self::Quota)
     }
 }

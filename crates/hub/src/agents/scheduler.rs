@@ -254,6 +254,21 @@ pub(super) fn note_turn_done(
         cooldown.remove(&id);
         crate::lock_or_recover(&hub.retry_until, "retry_until").remove(&id);
     } else {
+        // Admission already waits for a known quota reset. A second timer can
+        // otherwise delay a reassigned task after a short quota window.
+        match hub.conn().query_row(
+            "SELECT quota_until IS NOT NULL FROM members WHERE id = ?1",
+            [id],
+            |row| row.get::<_, bool>(0),
+        ) {
+            Ok(true) => {
+                cooldown.remove(&id);
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(target: super::LOG_TARGET, member = id, %error,
+                "Could not read provider quota for turn retry"),
+        }
         let n = cooldown.get(&id).map(|c| c.0).unwrap_or(0) + 1;
         let wait = Duration::from_secs(60 * 2u64.pow(n.saturating_sub(1).min(4)))
             .min(Duration::from_secs(900));
@@ -337,6 +352,15 @@ pub(crate) async fn acquire_agent_turn<'a>(
     let Some(mut job) = Hub::agent_job_from_db(&conn, member_id)? else {
         return Ok(None);
     };
+    let quota_active = conn.query_row(
+        "SELECT COALESCE(quota_until > unixepoch(), 0) FROM members WHERE id = ?1",
+        [member_id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if quota_active {
+        record_member_wait(&conn, member_id, WaitReason::Quota);
+        return Ok(None);
+    }
     let mut turn =
         Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
     turn.access = label_turn_access(&conn, &job, &turn)?;
@@ -401,6 +425,9 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
         }
         // After reading the turn result: the delayed report failure does not reset the delayed wait.
         apply_wake_now(&hub, &mut cooldown);
+        if let Err(error) = hub.dispatch_expired_quotas() {
+            tracing::warn!(target: super::LOG_TARGET, %error, "Could not dispatch after quota reset");
+        }
         // Lack of RAM (#22): not opening a new turn, the message remains in the inbox until the RAM is restored.
         let low_memory = hub.memory_low();
         let ids = hub.agents_with_work().unwrap_or_default();
