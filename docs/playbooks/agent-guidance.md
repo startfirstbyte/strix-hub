@@ -24,6 +24,29 @@ Follow [Switch to the `startfirstbyte` Git and GitHub Profile](workflows/git-and
 
 Follow the [GitHub issue and PR playbook](workflows/github-issues-and-pull-requests.md) when drafting or creating issues and pull requests. Write their bodies in English.
 
+## Assign and Review Work in Labels Rooms
+
+When assigning work with `hub_tasks`, put the relevant wording from the user's original request in the task brief. Quote it verbatim in the user's language. Describe the assignment and any decisions separately. Set the task label and dependencies in `hub_tasks`.
+
+Use this brief template.
+
+```text
+Original request
+> <Verbatim excerpt from the user's request>
+
+Scope and decisions
+<Work assigned to this task, constraints, and decisions already made>
+
+Acceptance checks
+<Expected result and how to verify it>
+```
+
+Check the room history and linked work before asking for clarification. Ask once with all unresolved questions that affect the work. Continue independent work while waiting. If an answer is optional, state the assumption you use. Wait for any required decision or approval.
+
+Review a specific PR or commit. Include the PR link or commit SHA in the brief and in the findings. In an active labels-room turn, use [`hub_review_diff`](../../crates/hub/src/transport/mcp/review_diff.rs) with `target.kind = "pull_request"` and the PR `number`, or `target.kind = "commit"` and the commit `sha`. Report any part of the diff you could not verify.
+
+When delegation is authorized, scope subagents to read-only work. Give each subagent the paths or review target it should inspect and have it return findings with evidence. The assigned writer makes repository changes and verifies the result.
+
 ## Clean Code
 
 When implementing or reviewing code, apply the [shared clean code rules](code/index.md#shared-rules) together with the language playbook for each area you touch.
