@@ -25,6 +25,8 @@ const PERM_EVENT = /^(\S.* (?:requested permission|xin quyền): |Granted permis
 const QUIET_EVENT = /^(?:Tracking PR #\d+ "|Granted permission for |Allowed once |Đã cấp quyền |Đã cho phép một lần )/;
 // update_member_labels emits "<provider>: <labels>" for both assignment and removal.
 const LABEL_ASSIGNMENT = /^(?:Codex|Claude|Antigravity): /;
+// Who is in a label room and how they are set up already shows in its header. Failures stay visible.
+const ROOM_SETUP = /^(?:Full access confirmed for all eligible writers in this room\.$|Strix launched |\S.* (?:has left the room|joined without labels|became Master|restarted with a new session(?: because there was no previous session)?|restarted and resumed the previous session)\.$)/;
 
 export function buildChatTimeline(
   messages: readonly Message[],
@@ -53,7 +55,7 @@ export function buildChatTimeline(
   const visibleMessages = messages.filter(
     (m) =>
       m.kind !== "handoff" &&
-      !(isLabelsRoom && m.kind === "event" && LABEL_ASSIGNMENT.test(m.body)) &&
+      !(isLabelsRoom && m.kind === "event" && (LABEL_ASSIGNMENT.test(m.body) || ROOM_SETUP.test(m.body))) &&
       !(m.kind === "event" && (QUIET_EVENT.test(m.body) || (m.created_at >= permsSince && PERM_EVENT.test(m.body)))) &&
       !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),
   );
