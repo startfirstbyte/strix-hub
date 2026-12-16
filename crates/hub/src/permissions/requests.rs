@@ -14,6 +14,16 @@ use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde_json::{Value, json};
 
 /// Only a pending request from this task can delay its automatic completion.
+pub(crate) fn expire_task_permissions(conn: &Connection, task: i64, member: i64) -> Result<()> {
+    super::denial::expire_requests(
+        conn,
+        "UPDATE permission_requests SET status = 'expired', decided_at = unixepoch()
+         WHERE task_id = ?1 AND member_id = ?2 AND status = 'pending'",
+        params![task, member],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn has_pending_for_task(conn: &Connection, task_id: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(

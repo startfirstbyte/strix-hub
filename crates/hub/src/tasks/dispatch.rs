@@ -108,6 +108,7 @@ struct PendingTask {
     title: String,
     pinned: bool,
     has_unfinished_dependency: bool,
+    recovering_quota: bool,
 }
 
 fn dispatch_candidates(conn: &Connection, room_id: i64) -> Result<Vec<PendingTask>> {
@@ -118,11 +119,13 @@ fn dispatch_candidates(conn: &Connection, room_id: i64) -> Result<Vec<PendingTas
                         SELECT 1 FROM task_deps d JOIN tasks dep ON dep.id = d.depends_on
                         WHERE d.task_id = t.id
                           AND (dep.status != 'done' OR dep.id IN (SELECT task_id FROM temp.pending_results))
-                    )
+                    ),
+                    EXISTS(SELECT 1 FROM task_quota_failures f
+                           WHERE f.task_id = t.id AND f.member_id = t.member_id) AS recovering_quota
              FROM tasks t JOIN plans p ON p.id = t.plan_id
              JOIN labels l ON l.id = t.label_id
              WHERE p.room_id = ?1 AND t.status = 'todo'
-             ORDER BY t.id",
+             ORDER BY recovering_quota DESC, t.id",
         )?
         .query_map([room_id], |r| {
             Ok(PendingTask {
@@ -133,58 +136,109 @@ fn dispatch_candidates(conn: &Connection, room_id: i64) -> Result<Vec<PendingTas
                 title: r.get(4)?,
                 pinned: r.get(5)?,
                 has_unfinished_dependency: r.get(6)?,
+                recovering_quota: r.get(7)?,
             })
         })?
         .collect::<Result<_, _>>()?)
 }
 
-fn rebalance_task(
+fn select_assignee(
     conn: &Connection,
-    room_id: i64,
     task: &PendingTask,
-    members: &mut [assignment::Candidate],
+    members: &[assignment::Candidate],
     current: usize,
-) -> Result<usize> {
+) -> Result<Option<usize>> {
     let from = &members[current];
-    if !from.out_of_quota && (task.pinned || !from.busy) {
-        return Ok(current);
+    if task.recovering_quota {
+        let authors = review_dependency_authors(conn, task)?;
+        let failures = super::quota::task_failures(conn, task.id)?;
+        let alternatives = members.iter().enumerate().filter(|(_, member)| {
+            member.id != from.id
+                && match failures.get(&member.id) {
+                    None => true,
+                    Some(unknown_resets) => *unknown_resets == 0 && !member.out_of_quota,
+                }
+        });
+        let has_label = alternatives
+            .clone()
+            .any(|(_, member)| member.labels.contains(&task.label_id));
+        let preferred =
+            alternatives.filter(|(_, member)| !has_label || member.labels.contains(&task.label_id));
+        let available = preferred.clone().filter(|(_, member)| !member.out_of_quota);
+        if let Some((index, _)) = available
+            .clone()
+            .filter(|(_, member)| !member.busy)
+            .min_by_key(|(_, member)| assignment::rank(member, &authors))
+        {
+            return Ok(Some(index));
+        }
+        // Give a busy replacement the next chance. Fall back to the current
+        // member after a known reset, or once with scheduler backoff if no
+        // replacement or reset is available.
+        let unknown_resets = failures.get(&from.id).copied().unwrap_or_default();
+        let can_retry = !from.out_of_quota
+            && available.count() == 0
+            && (unknown_resets == 0 || (unknown_resets == 1 && preferred.count() == 0));
+        return Ok(can_retry.then_some(current));
     }
-    let authors = if assignment::is_review(&task.label_name) {
-        assignment::dependency_authors(conn, task.id)?
-    } else {
-        HashSet::new()
-    };
-    let Some((index, replacement)) = members
+    if !from.out_of_quota && (task.pinned || !from.busy) {
+        return Ok(Some(current));
+    }
+    let authors = review_dependency_authors(conn, task)?;
+    let index = members
         .iter()
         .enumerate()
         .filter(|(_, member)| {
             !member.busy && !member.out_of_quota && member.labels.contains(&task.label_id)
         })
         .min_by_key(|(_, member)| assignment::rank(member, &authors))
-    else {
-        return Ok(current);
-    };
+        .map_or(current, |(index, _)| index);
+    Ok(Some(index))
+}
 
+fn review_dependency_authors(conn: &Connection, task: &PendingTask) -> Result<HashSet<i64>> {
+    if assignment::is_review(&task.label_name) {
+        assignment::dependency_authors(conn, task.id)
+    } else {
+        Ok(HashSet::new())
+    }
+}
+
+fn move_task(
+    conn: &Connection,
+    room_id: i64,
+    task: &PendingTask,
+    members: &mut [assignment::Candidate],
+    current: usize,
+    index: usize,
+) -> Result<()> {
+    let from = &members[current];
+    let replacement = &members[index];
     conn.execute(
         "UPDATE tasks SET member_id = ?1 WHERE id = ?2 AND status = 'todo' AND member_id = ?3",
         params![replacement.id, task.id, from.id],
     )?;
-    if task.pinned {
+    if task.recovering_quota || task.pinned {
+        let provider = if task.recovering_quota {
+            "previous"
+        } else {
+            "pinned"
+        };
         insert_event(
             conn,
             room_id,
             &format!(
-                "Task #{} moved from @{} to @{} because the pinned provider reached its usage limit.",
+                "Task #{} moved from @{} to @{} because the {provider} provider reached its usage limit.",
                 task.id, from.label, replacement.label
             ),
         )?;
     }
     tracing::info!(target: super::LOG_TARGET, room = room_id, task = task.id,
         previous_member = from.id, member = replacement.id, pinned = task.pinned,
-        "Reassigned task before dispatch");
+        recovering_quota = task.recovering_quota, "Reassigned task");
     members[current].open_tasks -= 1;
     members[index].open_tasks += 1;
-    Ok(index)
+    Ok(())
 }
 
 fn dispatch_task(
@@ -192,12 +246,20 @@ fn dispatch_task(
     room_id: i64,
     task: &PendingTask,
     member: &assignment::Candidate,
+    previous: Option<&str>,
 ) -> Result<Vec<i64>> {
     status::apply(conn, Target::Task(task.id), Actor::Hub, Event::Dispatch)?;
-    let body = format!(
+    let mut body = format!(
         "Task #{} cho @{} ({}): {}",
         task.id, member.label, task.label_name, task.title
     );
+    if let Some(previous) = previous {
+        use std::fmt::Write;
+        write!(
+            body,
+            "\nContinue the unfinished work from @{previous}. Review `git status` and `git diff` in the project before making changes."
+        )?;
+    }
     let msg_id = insert_message(
         conn,
         room_id,
@@ -233,21 +295,32 @@ pub(super) fn dispatch_ready_tasks_for(
         else {
             continue;
         };
-        let index = rebalance_task(conn, room_id, &task, &mut members, current)?;
-        let member = &mut members[index];
-        if member.out_of_quota {
+        let Some(index) = select_assignee(conn, &task, &members, current)? else {
             stage_history::record(conn, task.id, Stage::Wait(Some(WaitReason::Quota)));
             continue;
+        };
+        if index != current {
+            move_task(conn, room_id, &task, &mut members, current, index)?;
         }
-        if member.busy {
-            stage_history::record(conn, task.id, Stage::Wait(Some(WaitReason::ProviderBusy)));
-            continue;
-        }
-
-        let delivered = dispatch_task(conn, room_id, &task, member).inspect_err(|error| {
-            tracing::warn!(target: super::LOG_TARGET, room = room_id, member = member.id,
-                task = task.id, %error, "Could not dispatch task");
-        })?;
+        let previous = task
+            .recovering_quota
+            .then_some(members[current].label.as_str());
+        let delivered = {
+            let member = &members[index];
+            if member.out_of_quota {
+                stage_history::record(conn, task.id, Stage::Wait(Some(WaitReason::Quota)));
+                continue;
+            }
+            if member.busy {
+                stage_history::record(conn, task.id, Stage::Wait(Some(WaitReason::ProviderBusy)));
+                continue;
+            }
+            dispatch_task(conn, room_id, &task, member, previous).inspect_err(|error| {
+                tracing::warn!(target: super::LOG_TARGET, room = room_id, member = member.id,
+                    task = task.id, %error, "Could not dispatch task");
+            })?
+        };
+        let member = &mut members[index];
         tracing::debug!(target: super::LOG_TARGET, room = room_id, member = member.id,
             task = task.id, "Dispatched task");
         member.busy = true;
@@ -436,4 +509,20 @@ pub(crate) fn on_member_labels_changed(
     _label_ids: &[i64],
 ) -> Result<Vec<i64>> {
     dispatch_and_report(conn, room_id)
+}
+
+/// Offer work waiting after a quota failure to a newly launched member.
+pub(crate) fn on_member_added(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
+    let waiting: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks t JOIN plans p ON p.id = t.plan_id
+         JOIN task_quota_failures f ON f.task_id = t.id AND f.member_id = t.member_id
+         WHERE p.room_id = ?1 AND t.status = 'todo')",
+        [room_id],
+        |row| row.get(0),
+    )?;
+    if waiting {
+        dispatch_and_report(conn, room_id)
+    } else {
+        Ok(Vec::new())
+    }
 }

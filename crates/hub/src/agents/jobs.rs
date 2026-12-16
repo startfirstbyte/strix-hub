@@ -138,7 +138,10 @@ impl Hub {
             format!("Strix launched {label} ({}).", detail.join(", "))
         };
         insert_event(&tx, rid, &event)?;
+        let woken = crate::tasks::on_member_added(&tx, rid)?;
         tx.commit()?;
+        drop(conn);
+        self.wake(&woken);
         Ok(id)
     }
 

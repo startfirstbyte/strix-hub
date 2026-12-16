@@ -176,6 +176,21 @@ pub(super) fn note_turn_done(
     if ok || resumed {
         cooldown.remove(&id);
     } else {
+        // Admission already waits for a known quota reset. A second timer can
+        // otherwise delay a reassigned task after a short quota window.
+        match hub.conn().query_row(
+            "SELECT quota_until IS NOT NULL FROM members WHERE id = ?1",
+            [id],
+            |row| row.get::<_, bool>(0),
+        ) {
+            Ok(true) => {
+                cooldown.remove(&id);
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(target: super::LOG_TARGET, member = id, %error,
+                "Could not read provider quota for turn retry"),
+        }
         let n = cooldown.get(&id).map(|c| c.0).unwrap_or(0) + 1;
         let wait = Duration::from_secs(60 * 2u64.pow(n.saturating_sub(1).min(4)))
             .min(Duration::from_secs(900));

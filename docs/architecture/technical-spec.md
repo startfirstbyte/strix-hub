@@ -176,7 +176,7 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 | Track turn activity, decide turn outcomes, settle replies, and recover interrupted tasks | [settlement.rs](../../crates/hub/src/tasks/settlement.rs) |
 | Handle agent updates, room task views, and user task actions | [actions.rs](../../crates/hub/src/tasks/actions.rs) |
 | Enforce task status transitions and own every `tasks.status` write | [status.rs](../../crates/hub/src/tasks/status.rs) |
-| Interpret provider-reported quota reset times | [quota.rs](../../crates/hub/src/tasks/quota.rs) |
+| Interpret provider quota resets, track quota failures per task, and retire the former assignee's task wakes | [quota.rs](../../crates/hub/src/tasks/quota.rs) |
 | Append stage and reason changes to `task_stage_history` | [stage_history.rs](../../crates/hub/src/tasks/stage_history.rs) |
 | Verify plan validation, dependency dispatch, settlement, and recovery | [tests.rs](../../crates/hub/src/tasks/tests.rs) |
 

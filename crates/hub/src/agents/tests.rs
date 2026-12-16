@@ -1983,6 +1983,17 @@ fn resume_beats_a_failed_turn_finishing_late() {
     );
     note_turn_done(&hub, &mut cooldown, id, false, later);
     assert!(cooldown.contains_key(&id));
+    hub.conn()
+        .execute(
+            "UPDATE members SET quota_until = unixepoch() + 5 WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    note_turn_done(&hub, &mut cooldown, id, false, later);
+    assert!(
+        cooldown.is_empty(),
+        "The provider reset is the only retry timer"
+    );
     // It's not the fault of a stopover.
     assert!(
         hub.finish_turn_since(id, Instant::now(), true, Some("Cancelled".into()))

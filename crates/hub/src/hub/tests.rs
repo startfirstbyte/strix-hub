@@ -853,6 +853,8 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                  INSERT INTO task_deps(task_id, depends_on) VALUES (last_insert_rowid(), last_insert_rowid() - 1);
                  INSERT INTO task_stage_history(task_id, stage)
                      VALUES ((SELECT max(id) FROM tasks), 'plan');
+                 INSERT INTO task_quota_failures(task_id, member_id, unknown_resets)
+                     VALUES ((SELECT max(id) FROM tasks), {first}, 1);
                  UPDATE messages SET task_id = (SELECT max(id) FROM tasks) WHERE room_id = {r};
                  INSERT INTO temp.pending_results(task_id, member_id)
                      VALUES ((SELECT max(id) FROM tasks), {second});
