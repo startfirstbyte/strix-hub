@@ -72,11 +72,15 @@ export default function ModelEffortControls(props: {
   }
 
   const compact = Boolean(props.compact);
+  const defaultModel = props.cli?.default_model;
+  const defaultEffort = props.cli?.default_effort;
+  const defaultModelText = defaultModel ? `${defaultModel} (default)` : compact ? "Default model" : isCodex ? "Default (Codex CLI)" : "Default";
+  const defaultEffortText = defaultEffort ? `Default (${EFFORT_LABEL[defaultEffort] ?? defaultEffort})` : "Default";
   const levels = familyEfforts.length > 0
     // Effort lies in the model name: each level is a real variation of this line.
     ? familyEfforts.map((id) => ({ id, label: EFFORT_LABEL[id] ?? id }))
     // Model not carrying level in name (including Default of agy): select separate effort, Hub transmitting `--effort`.
-    : [{ id: "", label: "Default" }, ...EFFORTS[props.provider]];
+    : [{ id: "", label: defaultEffortText }, ...EFFORTS[props.provider]];
   const activeLevel = familyEfforts.length > 0 ? (modelEffort ?? "") : (props.effort ?? "");
 
   function pickEffort(next: string) {
@@ -90,7 +94,7 @@ export default function ModelEffortControls(props: {
       className={compact ? "field field-sm grow" : "field grow"}
       style={compact ? undefined : { padding: "6px 10px" }}
       aria-label={compact ? "Model" : undefined}
-      placeholder="Default (Codex CLI)"
+      placeholder={defaultModelText}
       value={modelDraft ?? props.model ?? ""}
       disabled={props.disabled}
       onChange={(e) => {
@@ -130,7 +134,7 @@ export default function ModelEffortControls(props: {
         pickFamily(e.target.value);
       }}
     >
-      <option value="">{compact ? "Default model" : isCodex ? "Default (Codex CLI)" : "Default"}</option>
+      <option value="">{defaultModelText}</option>
       {order.map((m) => (
         <option key={m} value={m}>
           {m}
@@ -165,19 +169,21 @@ export default function ModelEffortControls(props: {
       <div className="prov-selects">
         {modelControl}
         {listButton}
-        <select
-          className="field field-sm prov-effort"
-          aria-label="Effort"
-          value={activeLevel}
-          disabled={props.disabled}
-          onChange={(e) => pickEffort(e.target.value)}
-        >
-          {/* A family can be set without a level, which none of its options stands for. */}
-          {familyEfforts.length > 0 && !modelEffort && <option value="">Effort</option>}
-          {levels.map((level) => (
-            <option key={level.id} value={level.id}>Effort: {level.label}</option>
-          ))}
-        </select>
+        <label className="prov-effort">
+          <span>Effort</span>
+          <select
+            className="field field-sm"
+            value={activeLevel}
+            disabled={props.disabled}
+            onChange={(e) => pickEffort(e.target.value)}
+          >
+            {/* A family can be set without a level, which none of its options stands for. */}
+            {familyEfforts.length > 0 && !modelEffort && <option value="">Choose</option>}
+            {levels.map((level) => (
+              <option key={level.id} value={level.id}>{level.label}</option>
+            ))}
+          </select>
+        </label>
         {refreshButton}
       </div>
     );

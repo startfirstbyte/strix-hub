@@ -440,7 +440,7 @@ test("Labels room renders compact breadcrumb header and the provider menu", asyn
     assert.ok(calls.some((c) => c.path === "/members/11/resume"));
 
     // Change effort with the compact select.
-    const effort = menu.querySelector('.prov-selects [aria-label="Effort"]');
+    const effort = menu.querySelector(".prov-selects .prov-effort select");
     await act(async () => {
       Object.defineProperty(effort, "value", { configurable: true, get: () => "low" });
       effort.dispatchEvent(new window.Event("change", { bubbles: true }));
