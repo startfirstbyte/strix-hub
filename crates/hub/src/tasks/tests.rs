@@ -350,11 +350,133 @@ fn spec(ref_id: Option<&str>, label: &str, title: &str, after: Option<Vec<&str>>
 
 fn assigned_worker(h: &Hub, label: &str) -> (String, i64, i64, String) {
     let (room, master, key, worker, wk) = setup_room_with_worker(h, "codex");
+    if label == "Code" {
+        h.update_member_labels(worker, &[label_id(h, "Code")], None, None)
+            .unwrap();
+    }
     let mut task = spec(None, label, "Work", None);
     task.provider = Some("codex".into());
     h.create_tasks(&key, &[task]).unwrap();
     h.dispatch_for_test(&room);
     (room, master, worker, wk)
+}
+
+fn stage_history(h: &Hub, task: i64) -> Vec<(String, Option<String>)> {
+    let conn = h.conn();
+    let rows: Vec<(String, Option<String>, i64)> = conn
+        .prepare("SELECT stage, reason, at FROM task_stage_history WHERE task_id = ? ORDER BY id")
+        .unwrap()
+        .query_map([task], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(rows.iter().all(|r| r.2 > 0));
+    assert!(rows.windows(2).all(|pair| pair[0].2 <= pair[1].2));
+    rows.into_iter()
+        .map(|(stage, reason, _)| (stage, reason))
+        .collect()
+}
+
+fn assert_stages(h: &Hub, task: i64, expected: &[(&str, Option<&str>)]) {
+    let history = stage_history(h, task);
+    let actual: Vec<_> = history
+        .iter()
+        .map(|(stage, reason)| (stage.as_str(), reason.as_deref()))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn task_dispatch_observes_dependency_then_busy_provider_once_per_change() {
+    let h = hub();
+    let (room, _, master, _, worker) = setup_room(&h);
+    h.create_tasks(
+        &master,
+        &[
+            spec(Some("first"), "Design", "First", None),
+            spec(None, "Design", "Already ready", None),
+            spec(None, "Design", "Dependent", Some(vec!["first"])),
+        ],
+    )
+    .unwrap();
+
+    h.dispatch_for_test(&room);
+    h.dispatch_for_test(&room);
+    assert_stages(&h, 2, &[("plan", None), ("wait", Some("provider_busy"))]);
+    assert_stages(&h, 3, &[("plan", None), ("wait", Some("dependency"))]);
+
+    h.update_task(&worker, 1, "done", None, None).unwrap();
+    h.dispatch_for_test(&room);
+    assert_eq!(task_status(&h, 2), "queued");
+    assert_eq!(task_status(&h, 3), "todo");
+    assert_stages(
+        &h,
+        3,
+        &[
+            ("plan", None),
+            ("wait", Some("dependency")),
+            ("wait", Some("provider_busy")),
+        ],
+    );
+}
+
+#[test]
+fn a_history_failure_does_not_block_task_dispatch() {
+    let h = hub();
+    let (room, _, master, _, _) = setup_room(&h);
+    h.conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_history BEFORE INSERT ON task_stage_history
+         BEGIN SELECT RAISE(ABORT, 'simulated history failure'); END;",
+        )
+        .unwrap();
+    h.create_tasks(&master, &[spec(None, "Design", "Work", None)])
+        .unwrap();
+    h.dispatch_for_test(&room);
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_stages(&h, 1, &[]);
+}
+
+#[tokio::test]
+async fn task_records_memory_wait_and_quota_failure() {
+    use crate::agents::memguard::{MemoryGuard, MemoryStatus};
+    let h = hub();
+    let (_, _, worker, _) = assigned_worker(&h, "Code");
+    h.guard_memory(MemoryGuard::new(Some(15), || {
+        Some(MemoryStatus {
+            available: 5,
+            total: 100,
+        })
+    }));
+    let sem = tokio::sync::Semaphore::new(1);
+    let running = std::sync::Mutex::default();
+    let token = tokio_util::sync::CancellationToken::new();
+    let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &token);
+    assert!(admit().await.unwrap().is_none());
+    assert!(admit().await.unwrap().is_none());
+    h.guard_memory(MemoryGuard::off());
+    let (_permit, _, turn) = admit().await.unwrap().unwrap();
+    h.settle_task_turn(
+        worker,
+        Instant::now(),
+        false,
+        &turn,
+        None,
+        Some("You’ve hit your limit"),
+    )
+    .unwrap();
+    assert_eq!(task_status(&h, 1), "failed");
+    assert_stages(
+        &h,
+        1,
+        &[
+            ("plan", None),
+            ("wait", None),
+            ("wait", Some("memory")),
+            ("run", None),
+            ("wait", Some("quota")),
+        ],
+    );
 }
 
 #[tokio::test]
@@ -369,7 +491,17 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
     running.lock().unwrap().insert(master, (rid, true));
     let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &token);
     assert!(admit().await.unwrap().is_none());
+    assert!(admit().await.unwrap().is_none());
     assert_eq!(task_status(&h, 1), "queued");
+    assert_stages(
+        &h,
+        1,
+        &[
+            ("plan", None),
+            ("wait", None),
+            ("wait", Some("writer_lock")),
+        ],
+    );
     running.lock().unwrap().clear();
     let (_permit, job, turn) = admit().await.unwrap().unwrap();
     assert_eq!(turn.exec_task_id, Some(1));
@@ -402,6 +534,120 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
     assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
 }
 
+#[tokio::test]
+async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
+    let h = hub();
+    let (room, master, key, reviewer, _) = setup_room_with_worker(&h, "codex");
+    h.update_member_labels(
+        reviewer,
+        &[label_id(&h, "Code"), label_id(&h, "Code review")],
+        None,
+        None,
+    )
+    .unwrap();
+    h.create_tasks(
+        &key,
+        &[
+            TaskSpec {
+                provider: Some("claude".into()),
+                ..spec(None, "Code", "Edit", None)
+            },
+            spec(None, "Code review", "Review", None),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&room);
+    h.post_user(&room, "@Codex review this change").unwrap();
+    h.grant_full_access(&room).unwrap();
+    let sem = tokio::sync::Semaphore::new(2);
+    let running = std::sync::Mutex::default();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (_writer_permit, writer, _) =
+        crate::agents::acquire_agent_turn(&h, &sem, &running, master, &cancel)
+            .await
+            .unwrap()
+            .unwrap();
+    let (_reader_permit, reader, turn) =
+        crate::agents::acquire_agent_turn(&h, &sem, &running, reviewer, &cancel)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(writer.can_write);
+    assert_eq!(
+        writer.permission_mode,
+        Some(crate::permissions::RoomPermissionMode::FullAccess)
+    );
+    assert_eq!(turn.exec_task_id, Some(2));
+    assert!(turn.woken_by_user);
+    assert_eq!(reader.turn_access, Some(crate::agents::TurnAccess::Read));
+    assert_eq!(
+        reader.permission_mode,
+        Some(crate::permissions::RoomPermissionMode::Auto)
+    );
+    assert!(!reader.can_write);
+    assert!(!h.agent_job(reviewer).unwrap().unwrap().can_write);
+    assert!(matches!(
+        h.write_policy(&h.conn(), writer.room_id, reviewer).unwrap(),
+        crate::permissions::WritePolicy::StrixOnly { .. }
+    ));
+}
+
+#[tokio::test]
+async fn task_label_controls_write_access_for_member_without_code_label() {
+    for (label, access) in [
+        ("Code", crate::agents::TurnAccess::Write),
+        ("Testing", crate::agents::TurnAccess::Write),
+        ("Design", crate::agents::TurnAccess::Write),
+        ("Code review", crate::agents::TurnAccess::Read),
+    ] {
+        let h = hub();
+        let (room, master, key, worker, _) = setup_room_with_worker(&h, "codex");
+        assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
+        let task = TaskSpec {
+            provider: Some("codex".into()),
+            ..spec(None, label, "Work", None)
+        };
+        h.create_tasks(&key, &[task]).unwrap();
+        h.dispatch_for_test(&room);
+        h.grant_full_access(&room).unwrap();
+        let sem = tokio::sync::Semaphore::new(2);
+        let room_id = h.room_info(&room).unwrap().id;
+        let running =
+            std::sync::Mutex::new(std::collections::HashMap::from([(master, (room_id, true))]));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &cancel);
+        if access.can_write() {
+            assert!(admit().await.unwrap().is_none(), "{label} must wait");
+            running.lock().unwrap().clear();
+        }
+        let (_permit, job, _) = admit().await.unwrap().unwrap();
+        assert_eq!(job.turn_access, Some(access), "{label}");
+        assert_eq!(running.lock().unwrap()[&worker].1, access.can_write());
+        assert_eq!(job.can_write, access.can_write());
+        assert_eq!(
+            h.agent_job(worker).unwrap().unwrap().can_write,
+            job.can_write
+        );
+        assert_eq!(
+            h.members(&room)
+                .unwrap()
+                .into_iter()
+                .find(|m| m.id == worker)
+                .unwrap()
+                .writer,
+            job.can_write
+        );
+        assert_eq!(
+            job.permission_mode,
+            Some(if access.can_write() {
+                crate::permissions::RoomPermissionMode::FullAccess
+            } else {
+                crate::permissions::RoomPermissionMode::Auto
+            })
+        );
+    }
+}
+
 #[test]
 fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
     for label in ["Code", "Testing"] {
@@ -414,10 +660,7 @@ fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
             let (room, _, worker, key) = assigned_worker(&h, label);
             let turn = h.turn_start(worker).unwrap();
             h.begin_task_turn(worker, &turn).unwrap();
-            assert_eq!(
-                h.agent_job(worker).unwrap().unwrap().can_write,
-                label == "Code"
-            );
+            assert!(h.agent_job(worker).unwrap().unwrap().can_write);
             h.read(&key).unwrap();
             h.settle_task_turn(
                 worker,
@@ -444,14 +687,23 @@ fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
                     .unwrap()
             };
             let before = state();
+            if resumes {
+                assert_stages(
+                    &h,
+                    1,
+                    &[
+                        ("plan", None),
+                        ("wait", None),
+                        ("run", None),
+                        ("clarify", None),
+                    ],
+                );
+            }
             h.post_user(&room, "@Codex blue").unwrap();
             let next = h.turn_start(worker).unwrap();
             assert_eq!(next.exec_task_id, resumes.then_some(1));
             h.begin_task_turn(worker, &next).unwrap();
-            assert_eq!(
-                h.agent_job(worker).unwrap().unwrap().can_write,
-                resumes && label == "Code"
-            );
+            assert!(h.agent_job(worker).unwrap().unwrap().can_write);
             h.read(&key).unwrap();
             h.settle_task_turn(
                 worker,
@@ -498,8 +750,25 @@ fn provider_reply_resumes_task_waiting_on_provider() {
         .unwrap();
     h.post_agent(&member_key(&h, master), "@Codex use v2", None)
         .unwrap();
+    assert!(!h.agents_with_work().unwrap().contains(&worker));
+    assert!(!h.agents_with_work().unwrap().contains(&worker));
+    assert!(h.agents_with_work_after(0).unwrap().contains(&worker));
+    let resumed = h.turn_start(worker).unwrap();
+    assert_eq!(resumed.exec_task_id, Some(1));
+    h.begin_task_turn(worker, &resumed).unwrap();
+    assert_stages(
+        &h,
+        1,
+        &[
+            ("plan", None),
+            ("wait", None),
+            ("run", None),
+            ("wait", None),
+            ("wait", Some("message_batch")),
+            ("run", None),
+        ],
+    );
     assert!(h.room_tasks(&room).is_ok());
-    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
 }
 
 #[test]
@@ -534,7 +803,7 @@ fn user_wake_resumes_task_after_its_permission_request_expires() {
 #[test]
 fn waiting_inside_the_turn_ends_the_write_grant() {
     let h = hub();
-    let (_, _, worker, key) = assigned_worker(&h, "Code");
+    let (_, _, worker, key) = assigned_worker(&h, "Testing");
     let turn = h.turn_start(worker).unwrap();
     assert_eq!(turn.exec_task_id, Some(1));
     h.begin_task_turn(worker, &turn).unwrap();
@@ -573,7 +842,7 @@ fn permission_decision_resumes_same_task_but_side_mention_does_not() {
     let side = h.turn_start(worker).unwrap();
     assert_eq!(side.exec_task_id, None);
     h.begin_task_turn(worker, &side).unwrap();
-    assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
+    assert!(h.agent_job(worker).unwrap().unwrap().can_write);
     h.read(&key).unwrap();
     h.settle_task_turn(
         worker,
@@ -652,7 +921,7 @@ async fn manual_writer_policy_denial_keeps_dependents_waiting() {
     check_manual_denial(
         serde_json::json!({"file_path":"ui.txt","content":"change"}),
         false,
-        "Testing",
+        "Code review",
     )
     .await;
 }
@@ -666,7 +935,10 @@ async fn check_manual_denial(input: serde_json::Value, expect_card: bool, label:
     h.create_tasks(
         &key,
         &[
-            spec(Some("code"), label, "Implement", None),
+            TaskSpec {
+                provider: Some("claude".into()),
+                ..spec(Some("code"), label, "Implement", None)
+            },
             spec(None, "Design", "Review", Some(vec!["code"])),
         ],
     )
@@ -675,10 +947,6 @@ async fn check_manual_denial(input: serde_json::Value, expect_card: bool, label:
     let turn = h.turn_start(master).unwrap();
     h.begin_task_turn(master, &turn).unwrap();
     h.read(&key).unwrap();
-    if label == "Testing" {
-        h.update_member_labels(master, &[label_id(&h, "Testing")], None, None)
-            .unwrap();
-    }
     let request =
         h.ask_permission_in_turn(&key, "Write", &input, std::time::Duration::from_secs(2));
     let deny = async {

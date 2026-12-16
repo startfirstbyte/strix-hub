@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+mod review_diff;
+
 #[cfg(any(windows, target_os = "macos"))]
 mod reviewed_command;
 
@@ -184,6 +186,16 @@ fn out(r: anyhow::Result<String>) -> Result<String, String> {
 
 #[tool_router]
 impl HubMcp {
+    #[tool(
+        description = "Read a project Git diff, a commit diff by SHA, or a GitHub pull request diff by number during an active labels-room turn. Output is capped at 64 KiB."
+    )]
+    async fn hub_review_diff(
+        &self,
+        Parameters(r): Parameters<review_diff::Request>,
+    ) -> Result<String, String> {
+        out(review_diff::run(&self.hub, r).await)
+    }
+
     #[tool(
         description = "Standard Antigravity Auto writers on Windows or macOS only. Ask the user to approve the exact command in the project directory before running it outside the CLI sandbox. Use PowerShell on Windows and POSIX sh on macOS. Never include credentials. Stop on denial or uncertain outcome."
     )]

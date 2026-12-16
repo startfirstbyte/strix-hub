@@ -39,7 +39,7 @@ pub(super) fn review_command(
         serde_json::to_string(&url)?,
     )]).args(["app-server", "--listen", "stdio://"])
         .env("STRIX_MCP_TOKEN", token).current_dir(&job.folder);
-    if job.permission_mode == Some(RoomPermissionMode::Auto) {
+    if restricted_profile(job) {
         cmd.args(RESTRICTED_FEATURE_FLAGS)
             .args(["-c", "sandbox_workspace_write.network_access=false"])
             // Search OpenAI's index without fetching arbitrary pages, which would leave
@@ -47,6 +47,10 @@ pub(super) fn review_command(
             .args(["-c", r#"web_search="cached""#]);
     }
     Ok(cmd)
+}
+
+fn restricted_profile(job: &AgentJob) -> bool {
+    job.has_restricted_label_access() || job.permission_mode == Some(RoomPermissionMode::Auto)
 }
 
 /// Writers keep their configured MCP servers, as "Approve for me" does. Read-only members
@@ -90,10 +94,10 @@ fn reviewer(job: &AgentJob) -> &'static str {
 
 fn review_thread_params(job: &AgentJob) -> (&'static str, Value, &'static str, bool) {
     let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
-    let approval = if manual {
-        "untrusted"
-    } else if job.permission_mode == Some(RoomPermissionMode::Auto) && !job.can_write {
+    let approval = if restricted_profile(job) && !job.can_write {
         "never"
+    } else if manual {
+        "untrusted"
     } else {
         "on-request"
     };
@@ -124,8 +128,8 @@ async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThrea
     )
     .await?;
     rpc.notify("initialized").await?;
-    let auto = job.permission_mode == Some(RoomPermissionMode::Auto);
-    if auto {
+    let restricted = restricted_profile(job);
+    if restricted {
         let requirements = rpc.request("configRequirements/read", json!({})).await?;
         let config = rpc
             .request(
@@ -134,11 +138,11 @@ async fn open_review_thread(job: &AgentJob, rpc: &mut Rpc) -> Result<ReviewThrea
             )
             .await?;
         validate_restricted_profile(&requirements, &config, job.can_write)
-            .context("Could not verify the Codex Auto profile")?;
+            .context("Could not verify the restricted Codex profile")?;
     }
     let (method, params, approval, writable) = review_thread_params(job);
     let started = rpc.request(method, params).await?;
-    validate_review_policy(&started, approval, writable, auto, reviewer(job))?;
+    validate_review_policy(&started, approval, writable, restricted, reviewer(job))?;
     let id = started["thread"]["id"]
         .as_str()
         .context("Codex did not return a thread ID")?
@@ -154,7 +158,7 @@ fn validate_review_policy(
     started: &Value,
     approval: &str,
     writable: bool,
-    auto: bool,
+    restricted: bool,
     reviewer: &str,
 ) -> Result<()> {
     let sandbox_type = if writable {
@@ -170,11 +174,11 @@ fn validate_review_policy(
     {
         bail!("Codex cannot enforce this room's approval policy. Choose another permission mode.");
     }
-    if auto {
+    if restricted {
         ensure!(
             started["approvalsReviewer"] == reviewer
                 && started["sandbox"]["networkAccess"] == false,
-            "Codex Auto requires its configured reviewer and a sandbox with networking disabled"
+            "The restricted Codex profile requires its configured reviewer and a sandbox with networking disabled"
         );
     }
     Ok(())

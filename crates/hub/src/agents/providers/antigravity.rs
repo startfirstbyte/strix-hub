@@ -81,7 +81,11 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
         .args(["--output-format", "stream-json"])
         .args(["--print-timeout", &format!("{}s", eng.timeout.as_secs())])
         .stdin(Stdio::null());
-    match job.permission_mode {
+    let profile = job.permission_mode.or_else(|| {
+        job.has_restricted_label_access()
+            .then_some(RoomPermissionMode::Auto)
+    });
+    match profile {
         None => {
             cmd.args(["--mode", "accept-edits"]);
             if job.mode == "auto" {
@@ -418,6 +422,7 @@ mod tests {
             folder: dir.path().to_path_buf(),
             mode: "review".into(),
             permission_mode: None,
+            turn_access: None,
             can_write: true,
             turn_rules: Vec::new(),
             claude_rules: Vec::new(),
@@ -475,6 +480,32 @@ mod tests {
                 .any(|a| a == "--dangerously-skip-permissions")
         );
 
+        job.flow = "labels".into();
+        job.turn_access = Some(crate::agents::TurnAccess::Read);
+        job.can_write = false;
+        let read = build_command(&job, &eng).unwrap();
+        let read_args: Vec<_> = read.as_std().get_args().collect();
+        assert!(read_args.iter().any(|arg| *arg == "--sandbox"));
+        assert!(
+            !read_args
+                .iter()
+                .any(|arg| *arg == "--dangerously-skip-permissions")
+        );
+        let settings = read_args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .unwrap();
+        let settings: Value = serde_json::from_str(settings[1].to_str().unwrap()).unwrap();
+        for rule in ["command(*)", "write_file(*)"] {
+            assert!(
+                settings["permissions"]["deny"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(rule))
+            );
+        }
+        job.turn_access = None;
+        job.flow = "roles".into();
         job.permission_mode = Some(RoomPermissionMode::Auto);
         for (writer, session) in [(true, None), (false, Some("conv-1".to_owned()))] {
             job.can_write = writer;

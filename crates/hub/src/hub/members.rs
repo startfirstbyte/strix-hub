@@ -64,8 +64,7 @@ impl Hub {
                     template_id.as_deref() == Some(MASTER_TEMPLATE)
                 };
                 view.writer = if flow == "labels" {
-                    labels.iter().any(|l| l.writes_code)
-                        || self.active_task_writer(&conn, view.id)?
+                    self.label_writer(&conn, view.id)?
                 } else {
                     writer_member_id == Some(view.id)
                 };

@@ -1,4 +1,5 @@
 use super::rules::str_field;
+use crate::agents::TurnAccess;
 use crate::hub::Hub;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -85,32 +86,27 @@ impl Hub {
             .and_then(|turn| turn.exec_task_id)
     }
 
-    pub(crate) fn task_writer(conn: &Connection, member: i64, task: Option<i64>) -> Result<bool> {
-        let Some(id) = task else { return Ok(false) };
-        Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM tasks t JOIN labels l ON l.id=t.label_id
-            WHERE t.id=?1 AND t.member_id=?2 AND l.writes_code=1 AND t.status IN ('queued','running','failed'))",
-            params![id,member], |row| row.get(0))?)
-    }
-
-    /// Inside a turn the task is already `running`; waiting on someone ends the grant.
-    pub(crate) fn active_task_writer(&self, conn: &Connection, member: i64) -> Result<bool> {
-        let Some(id) = self.exec_task(member) else {
-            return Ok(false);
+    pub(crate) fn label_writer(&self, conn: &Connection, member: i64) -> Result<bool> {
+        let turn = {
+            let turns = crate::lock_or_recover(&self.active_turns, "active_turns");
+            turns
+                .get(&member)
+                .map(|turn| (turn.access, turn.exec_task_id))
         };
-        Ok(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tasks t JOIN labels l ON l.id=t.label_id
-             WHERE t.id=?1 AND t.member_id=?2 AND l.writes_code=1
-               AND t.status='running' AND t.waiting_on IS NULL)",
-            params![id, member],
-            |row| row.get(0),
-        )?)
+        match turn {
+            Some((Some(TurnAccess::Write), Some(task))) => Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks
+                 WHERE id = ?1 AND member_id = ?2 AND status = 'running' AND waiting_on IS NULL)",
+                params![task, member],
+                |row| row.get(0),
+            )?),
+            Some((Some(TurnAccess::Write), None)) => Ok(true),
+            Some((Some(TurnAccess::Read), _)) => Ok(false),
+            Some((None, _)) | None => has_writes_code_label(conn, member),
+        }
     }
 
-    fn label_writer(&self, conn: &Connection, member: i64) -> Result<bool> {
-        Ok(has_writes_code_label(conn, member)? || self.active_task_writer(conn, member)?)
-    }
-
-    /// Label rooms include temporary grants. Role rooms use the selected writer.
+    /// Label rooms narrow write capability for each turn. Role rooms use the selected writer.
     pub(crate) fn write_policy(
         &self,
         conn: &Connection,
@@ -182,5 +178,5 @@ fn not_writer_message(writer: &str) -> String {
 
 /// Refusal when the agent in the labeling room intends to edit a file other than `.strix/`.
 pub(super) fn not_code_label_message() -> String {
-    "You may write project files during a turn for a Code task assigned to you, or if you hold the Code label. You can still write canvas files and attachments in .strix/.".to_string()
+    "Project writes require a write-enabled task or a direct user chat turn. You can still write canvas files and attachments in .strix/ when the provider allows it.".to_string()
 }

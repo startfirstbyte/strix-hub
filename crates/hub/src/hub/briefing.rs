@@ -358,24 +358,22 @@ fn append_room_header(room: &BriefingRoom, uses_labels: bool, out: &mut String) 
 fn append_label_context(hub: &Hub, conn: &Connection, m: &Member, out: &mut String) -> Result<()> {
     struct FullLabel {
         name: String,
-        writes_code: bool,
         instructions: String,
     }
     let labels: Vec<FullLabel> = conn
         .prepare(
-            "SELECT l.name, l.writes_code, l.instructions
+            "SELECT l.name, l.instructions
                      FROM member_labels ml JOIN labels l ON l.id = ml.label_id
                      WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
         )?
         .query_map([m.id], |r| {
             Ok(FullLabel {
                 name: r.get(0)?,
-                writes_code: r.get::<_, i64>(1)? != 0,
-                instructions: r.get(2)?,
+                instructions: r.get(1)?,
             })
         })?
         .collect::<Result<_, _>>()?;
-    let has_code = labels.iter().any(|l| l.writes_code) || hub.active_task_writer(conn, m.id)?;
+    let has_code = hub.label_writer(conn, m.id)?;
     let role_tag = if m.is_master { "Master" } else { "Member" };
     let label_names = if labels.is_empty() {
         "no labels assigned".to_string()
@@ -393,13 +391,11 @@ fn append_label_context(hub: &Hub, conn: &Connection, m: &Member, out: &mut Stri
     if has_code {
         out.push_str("Code write access: enabled for this turn\n");
     } else {
-        out.push_str("Code write access: disabled. Write only inside .strix/ and notify the Master if project files need changes.\n");
+        out.push_str("Code write access: disabled for this turn. Notify the Master if project files need changes.\n");
     }
     append_other_members_labels(conn, m, out)?;
     if labels.is_empty() {
-        out.push_str(
-            "\nYou have no labels yet. Wait for the user to assign a label or ask them to do so.\n",
-        );
+        out.push_str("\nYou have no labels yet. Follow any task the Hub assigns to you.\n");
     } else {
         let with_instr: Vec<&FullLabel> = labels
             .iter()

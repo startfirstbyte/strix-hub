@@ -126,12 +126,14 @@ impl Hub {
 pub(super) fn writer_hint(job: &AgentJob) -> &'static str {
     if job.can_write {
         ""
+    } else if job.is_label_read_turn() {
+        "Leave project files untouched, including .strix/.\n"
     } else if job.permission_mode.is_some() && job.provider != Provider::Claude {
         "Your project access is read-only. Send proposed changes to the Master or the designated writer.\n"
     } else if job.provider == Provider::Codex {
         "You are in a read-only sandbox. Leave all files untouched, including .strix/. Send proposed changes to the Master or the designated writer.\n"
     } else if job.flow == "labels" {
-        "You may write project files during a turn for a Code task assigned to you, or if you hold the Code label. Otherwise, notify the Master when project files need changes. You may write only inside .strix/ for canvas files and attachments, including when using shell commands.\n"
+        "Project writes require a write-enabled task or a direct user chat turn. You may write inside .strix/ for canvas files and attachments if the provider allows it.\n"
     } else if job.provider == Provider::Claude && job.mode == "auto" {
         "You are not the designated writer. Leave all files untouched, including .strix/ and when using shell commands. Mention the writer's role and describe the changes needed.\n"
     } else {
@@ -153,19 +155,23 @@ pub(super) fn plan_hint(provider: Provider) -> &'static str {
 
 fn uses_codex_review(job: &AgentJob) -> bool {
     job.provider == Provider::Codex
-        && matches!(
-            job.permission_mode,
-            Some(
-                RoomPermissionMode::Manual
-                    | RoomPermissionMode::AcceptEdits
-                    | RoomPermissionMode::Auto,
-            )
-        )
+        && (job.has_restricted_label_access()
+            || matches!(
+                job.permission_mode,
+                Some(
+                    RoomPermissionMode::Manual
+                        | RoomPermissionMode::AcceptEdits
+                        | RoomPermissionMode::Auto,
+                )
+            ))
 }
 
 pub(super) fn permission_hint(job: &AgentJob) -> &'static str {
     if job.permission_mode == Some(RoomPermissionMode::FullAccess) {
         return "The user confirmed Full access for this room. Follow any restrictions enforced by the provider or machine. If blocked, report the restriction.";
+    }
+    if job.is_label_read_turn() {
+        return "Use hub_review_diff for Git and pull request diffs. Report any other access limit.";
     }
     match job.provider {
         Provider::Codex
@@ -345,7 +351,7 @@ pub(super) async fn prepare_turn(
 ) -> Result<Option<ReviewAdapter>> {
     match job.provider {
         Provider::Claude => {
-            if job.permission_mode == Some(RoomPermissionMode::Auto) {
+            if claude::requires_restricted_profile(job) {
                 let verify = async {
                     claude::verify_auto_profile(
                         eng.claude
