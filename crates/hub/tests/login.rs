@@ -1,6 +1,13 @@
 //! Test the PTY login session with a fake CLI (shell script).
 #![cfg(unix)]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "a test may panic, lock directly and run one long scenario"
+)]
 
 use std::{
     os::unix::fs::PermissionsExt,
@@ -542,4 +549,17 @@ exit 0"#
     session.send_input("good-code\r").unwrap();
     let evs = collect_until_done(&rx, Duration::from_secs(5));
     assert_eq!(done_of(&evs), (true, None));
+}
+
+#[test]
+fn login_cli_receives_the_wide_terminal_and_session_id() {
+    let (_dir, session, rx) = start(
+        Provider::Codex,
+        r#"test "$TERM" = xterm-256color && test "$(stty size)" = "30 512" || exit 3
+echo "Successfully logged in""#,
+        opts(),
+    );
+    assert_eq!(session.id(), SESSION);
+    let events = collect_until_done(&rx, Duration::from_secs(10));
+    assert!(done_of(&events).0, "{events:?}");
 }

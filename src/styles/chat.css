@@ -33,19 +33,22 @@ body.resizing iframe { pointer-events: none !important; }
 .drop-box { display: flex; align-items: center; gap: 10px; font-weight: 500; color: var(--accent); padding: 14px 20px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
 .me { align-self: flex-end; max-width: 72%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .me .bubble { background: var(--accent-soft); border-radius: 16px 16px 4px 16px; padding: 8px 14px; }
+.me .bubble { max-width: 100%; min-width: 0; }
 .msg-body { white-space: pre-wrap; word-break: break-word; }
-.them { align-self: flex-start; max-width: 80%; display: flex; flex-direction: column; gap: 4px; }
-.them .bubble { background: var(--ground); border-radius: 16px 16px 16px 4px; padding: 8px 14px; }
+.me.with-table { width: min(86%, 740px); max-width: 86%; }
+.room.split .me.with-table { width: 100%; max-width: 100%; }
+.me.with-table .bubble { width: 100%; }
+.them { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .meta { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: baseline; }
 .meta b { font-weight: 600; }
-/* Markdown-type agent response (#67). min-width: 0 for code, tables and chips not pushed
-   The chat frame (320 ⁇ 420px when paired with Canvas) is overflowing. */
-.them { min-width: 0; }
-.them:has(.reply-card) { width: 80%; max-width: 76ch; }
-.room.split .them:has(.reply-card) { width: 100%; max-width: 100%; }
-.them .meta { flex-wrap: wrap; row-gap: 0; }
-.them .meta > * { white-space: nowrap; }
-.msg-actions { margin-left: auto; display: inline-flex; gap: 2px; opacity: .7; }
+.them .meta { align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
+.prov-badge {
+  width: 22px; height: 22px; border-radius: 6px; flex: none; display: inline-grid; place-items: center;
+  background: color-mix(in srgb, currentColor 14%, var(--surface));
+  border: 1px solid color-mix(in srgb, currentColor 28%, var(--line));
+}
+.reply-footer { font-size: 12px; }
+.msg-actions { display: inline-flex; gap: 2px; opacity: .85; }
 .them:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
 .mini-act {
   border: 1px solid transparent; background: none; color: var(--muted); border-radius: 6px;
@@ -53,7 +56,7 @@ body.resizing iframe { pointer-events: none !important; }
 }
 .mini-act:hover { background: var(--sunk); color: var(--ink); border-color: var(--line); }
 .mini-act[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); }
-.them .bubble.reply-card { min-width: 0; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+.reply-content { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .reply-raw { font-size: 13.5px; line-height: 1.6; }
 .status-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .status-row.has-body { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
@@ -82,10 +85,32 @@ body.resizing iframe { pointer-events: none !important; }
 .md-reply hr { border: 0; border-top: 1px solid var(--line); }
 .md-reply strong { font-weight: 600; }
 .md-html { color: var(--ink-2); }
-.md-table { overflow-x: auto; max-width: 100%; }
-.md-table table { border-collapse: collapse; font-size: 14px; }
-.md-table th, .md-table td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top; }
-.md-table th { background: var(--sunk); font-weight: 600; }
+.md-frame { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); min-width: 0; overflow: hidden; }
+.md-frame-head {
+  display: flex; align-items: center; flex-wrap: wrap; padding: 5px 8px; gap: 4px;
+  font-size: 12px; font-weight: 500; color: var(--ink-2); background: var(--sunk);
+}
+.md-frame-head > span { margin-right: auto; }
+.md-table { overflow: auto; max-height: 280px; width: 100%; }
+.me .md-table { max-height: 220px; }
+.md-table table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+.md-table th, .md-table td {
+  max-width: 36ch; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  padding: 6px 10px; text-align: left; vertical-align: top;
+}
+.md-table th { position: sticky; top: 0; z-index: 1; background: var(--sunk); font-weight: 600; }
+.md-graph { overflow: auto; max-height: 320px; width: 100%; padding: 12px; background: var(--surface); }
+.md-graph img { display: block; max-width: none; }
+.expand-dialog .md-graph { max-height: none; min-height: 0; }
+.cb-note { margin-right: auto; margin-left: 8px; font-size: 12px; color: var(--muted); }
+.expand-dialog {
+  width: min(1120px, 94vw); max-width: 94vw; max-height: 90vh; padding: 0; border: none;
+  background: var(--surface); color: var(--ink); border-radius: 10px;
+}
+.expand-dialog::backdrop { background: var(--scrim); }
+.expand-dialog .md-frame { display: flex; flex-direction: column; max-height: 90vh; }
+.expand-dialog .md-frame-head { flex: none; }
+.expand-dialog .md-table { max-height: none; min-height: 0; }
 .inline-code {
   font-size: 13px; background: var(--sunk); border: 1px solid var(--line); padding: 0 5px; border-radius: 6px;
   overflow-wrap: anywhere; box-decoration-break: clone; -webkit-box-decoration-break: clone;
@@ -218,4 +243,4 @@ body.resizing iframe { pointer-events: none !important; }
   display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px;
   background: var(--surface); border: 1px solid var(--line); cursor: pointer; text-align: left; width: 100%;
 }
-
+

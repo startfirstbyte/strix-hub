@@ -209,7 +209,151 @@ impl Hub {
                 %error, "Could not save task activity");
         }
     }
+}
 
+struct TurnSettlement<'a> {
+    room_id: i64,
+    member_id: i64,
+    member_label: &'a str,
+    task_id: i64,
+    label_name: &'a str,
+    title: &'a str,
+    from: TaskStatus,
+    updated_this_task: bool,
+    prior_waiting_on: Option<&'a str>,
+    reply: Option<&'a str>,
+    result_msg_id: Option<i64>,
+}
+
+fn apply_turn_decision(
+    tx: &Connection,
+    ctx: &TurnSettlement<'_>,
+    decision: &TaskTurnDecision,
+    woken: &mut Vec<i64>,
+) -> Result<()> {
+    let apply = |event| status::apply(tx, Target::Known(ctx.task_id, ctx.from), Actor::Turn, event);
+    match decision {
+        TaskTurnDecision::Requeue => {
+            apply(Event::Requeue)?;
+            let has_wake: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM temp.pending_assignments WHERE task_id = ?1)",
+                [ctx.task_id],
+                |r| r.get(0),
+            )?;
+            if !has_wake {
+                let body = format!(
+                    "Resuming task #{} for @{} ({}): {}",
+                    ctx.task_id, ctx.member_label, ctx.label_name, ctx.title
+                );
+                let msg_id = insert_message(
+                    tx,
+                    ctx.room_id,
+                    None,
+                    "event",
+                    &body,
+                    None,
+                    "labels",
+                    Some(ctx.task_id),
+                )?;
+                woken.extend(deliver_assignment(tx, ctx.room_id, msg_id, ctx.member_id)?);
+            }
+        }
+        TaskTurnDecision::Fail { note } => {
+            apply(Event::Fail(note))?;
+        }
+        TaskTurnDecision::KeepRunningPendingPermission => {
+            apply(Event::PendingPermission)?;
+        }
+        TaskTurnDecision::KeepTaskState => {
+            if !ctx.updated_this_task
+                && let Some(wait) = ctx.prior_waiting_on
+            {
+                tx.execute(
+                    "UPDATE tasks SET waiting_on = ?2 WHERE id = ?1",
+                    params![ctx.task_id, wait],
+                )?;
+            }
+        }
+        TaskTurnDecision::Ask { note } => {
+            // `reply` I'm sure there's a decision to be made. `Ask`.
+            let mentions = text::mentions(ctx.reply.unwrap_or_default());
+            let mentions_other_provider = room_members(tx, ctx.room_id)?.into_iter().any(|rm| {
+                rm.id != ctx.member_id
+                    && !rm.observer
+                    && rm.role.is_some()
+                    && mentioned(&mentions, &rm)
+            });
+            apply(Event::Wait(
+                ask_waiting_on(mentions_other_provider),
+                note.as_deref(),
+            ))?;
+        }
+        TaskTurnDecision::Blocked { note } => {
+            apply(Event::Block(note.as_deref()))?;
+        }
+        TaskTurnDecision::Done { note } => {
+            apply(Event::Complete {
+                note: note.as_deref(),
+                result: ctx.result_msg_id,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn finalize_pending_results(
+    tx: &Connection,
+    member_id: i64,
+    stopped: bool,
+    error: Option<&str>,
+    reply: Option<&str>,
+    result_msg_id: Option<i64>,
+) -> Result<()> {
+    // The result is a completed response, the same transaction as the dependency release.
+    if !stopped
+        && error.is_none()
+        && let Some(msg_id) = result_msg_id
+        && matches!(decide_task_reply(reply), TaskTurnDecision::Done { .. })
+    {
+        tx.execute(
+            "UPDATE tasks SET result_msg_id = ?2
+             WHERE member_id = ?1 AND status = 'done'
+               AND id IN (SELECT task_id FROM temp.pending_results WHERE member_id = ?1)",
+            params![member_id, msg_id],
+        )?;
+    }
+    // The last posted response (or no turn): release the dependent, assign at the bottom.
+    tx.execute(
+        "DELETE FROM temp.pending_results WHERE member_id = ?1",
+        [member_id],
+    )?;
+    Ok(())
+}
+
+fn load_turn_task(
+    tx: &Connection,
+    turn_task_id: i64,
+    member_id: i64,
+) -> Result<Option<(i64, String, String, TaskStatus)>> {
+    Ok(tx
+        .query_row(
+            "SELECT t.id, l.name, t.title, t.status
+             FROM tasks t JOIN labels l ON l.id = t.label_id
+             WHERE t.id = ?1 AND t.member_id = ?2",
+            params![turn_task_id, member_id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, TaskStatus>(3)?,
+                ))
+            },
+        )
+        .optional()?)
+}
+
+impl Hub {
     /// The following working state keys (stopped, faulty, waiting, `hub_task_update`, `ASK`, `BLOCKED`, empty or finished),
     /// Then hand over the newly qualified jobs and report the plan if it's finished/blocked.
     pub(crate) fn settle_task_turn(
@@ -259,124 +403,40 @@ impl Hub {
             }
 
             let tx = conn.unchecked_transaction()?;
-            // The result is a completed response, the same transaction as the dependency release.
-            if !stopped
-                && error.is_none()
-                && let Some(msg_id) = result_msg_id
-                && matches!(decide_task_reply(reply), TaskTurnDecision::Done { .. })
-            {
-                tx.execute(
-                    "UPDATE tasks SET result_msg_id = ?2
-                     WHERE member_id = ?1 AND status = 'done'
-                       AND id IN (SELECT task_id FROM temp.pending_results WHERE member_id = ?1)",
-                    params![member_id, msg_id],
-                )?;
-            }
-            // The last posted response (or no turn): release the dependent, assign at the bottom.
-            tx.execute(
-                "DELETE FROM temp.pending_results WHERE member_id = ?1",
-                [member_id],
-            )?;
+            finalize_pending_results(&tx, member_id, stopped, error, reply, result_msg_id)?;
             if member_status != "removed"
                 && let Some(turn_task_id) = turn.exec_task_id
-                && let Some((task_id, label_name, title, current)) = tx
-                    .query_row(
-                        "SELECT t.id, l.name, t.title, t.status
-                         FROM tasks t JOIN labels l ON l.id = t.label_id
-                         WHERE t.id = ?1 AND t.member_id = ?2",
-                        params![turn_task_id, member_id],
-                        |r| {
-                            Ok((
-                                r.get::<_, i64>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                                r.get::<_, TaskStatus>(3)?,
-                            ))
-                        },
-                    )
-                    .optional()?
+                && let Some((task_id, label_name, title, current)) =
+                    load_turn_task(&tx, turn_task_id, member_id)?
                 && let Some(from) = current.turn_source()
             {
                 // The right to question is only necessary if the decision has not been determined by the stop/error.
                 let has_pending_permission =
                     !stopped && error.is_none() && has_pending_for_task(&tx, task_id)?;
+                let updated_this_task = updated_task == Some(task_id);
                 let decision = decide_task_turn(&TaskTurnInput {
                     stopped,
                     error,
                     has_pending_permission,
-                    mcp_updated_this_task: updated_task == Some(task_id),
+                    mcp_updated_this_task: updated_this_task,
                     woken_by_user: turn.woken_by_user,
                     claude_denied,
                     reply,
                 });
-                let apply =
-                    |event| status::apply(&tx, Target::Known(task_id, from), Actor::Turn, event);
-                match &decision {
-                    TaskTurnDecision::Requeue => {
-                        apply(Event::Requeue)?;
-                        let has_wake: bool = tx.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM temp.pending_assignments WHERE task_id = ?1)",
-                            [task_id],
-                            |r| r.get(0),
-                        )?;
-                        if !has_wake {
-                            let body = format!(
-                                "Resuming task #{task_id} for @{member_label} ({label_name}): {title}"
-                            );
-                            let msg_id = insert_message(
-                                &tx,
-                                room_id,
-                                None,
-                                "event",
-                                &body,
-                                None,
-                                "labels",
-                                Some(task_id),
-                            )?;
-                            woken.extend(deliver_assignment(&tx, room_id, msg_id, member_id)?);
-                        }
-                    }
-                    TaskTurnDecision::Fail { note } => {
-                        apply(Event::Fail(note))?;
-                    }
-                    TaskTurnDecision::KeepRunningPendingPermission => {
-                        apply(Event::PendingPermission)?;
-                    }
-                    TaskTurnDecision::KeepTaskState => {
-                        if updated_task != Some(task_id)
-                            && let Some(wait) = active.and_then(|turn| turn.prior_waiting_on)
-                        {
-                            tx.execute(
-                                "UPDATE tasks SET waiting_on = ?2 WHERE id = ?1",
-                                params![task_id, wait],
-                            )?;
-                        }
-                    }
-                    TaskTurnDecision::Ask { note } => {
-                        // `reply` I'm sure there's a decision to be made. `Ask`.
-                        let mentions = text::mentions(reply.unwrap_or_default());
-                        let mentions_other_provider =
-                            room_members(&tx, room_id)?.into_iter().any(|rm| {
-                                rm.id != member_id
-                                    && !rm.observer
-                                    && rm.role.is_some()
-                                    && mentioned(&mentions, &rm)
-                            });
-                        apply(Event::Wait(
-                            ask_waiting_on(mentions_other_provider),
-                            note.as_deref(),
-                        ))?;
-                    }
-                    TaskTurnDecision::Blocked { note } => {
-                        apply(Event::Block(note.as_deref()))?;
-                    }
-                    TaskTurnDecision::Done { note } => {
-                        apply(Event::Complete {
-                            note: note.as_deref(),
-                            result: result_msg_id,
-                        })?;
-                    }
-                }
+                let ctx = TurnSettlement {
+                    room_id,
+                    member_id,
+                    member_label: &member_label,
+                    task_id,
+                    label_name: &label_name,
+                    title: &title,
+                    from,
+                    updated_this_task,
+                    prior_waiting_on: active.as_ref().and_then(|t| t.prior_waiting_on.as_deref()),
+                    reply,
+                    result_msg_id,
+                };
+                apply_turn_decision(&tx, &ctx, &decision, &mut woken)?;
             }
 
             let dispatch_woken = dispatch_and_report_for(&tx, room_id, Some(member_id))?;

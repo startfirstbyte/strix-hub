@@ -122,7 +122,8 @@ fn windows_managed_policy() -> Result<bool> {
     let value: Vec<u16> = "Settings\0".encode_utf16().collect();
     for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         let mut size = 0;
-        // The key and value are NUL-terminated, and a null data buffer queries only the size.
+        // SAFETY: the key and value are NUL-terminated and outlive the call. A null data buffer
+        // asks only for the size, which is written to `size`.
         let status = unsafe {
             RegGetValueW(
                 root,
@@ -275,6 +276,25 @@ fn build_command_in(
     } else {
         cmd.args(["--session-id", &session]);
     }
+    configure_permissions(&mut cmd, job, projects, mcp_config)?;
+    // Claude Code is not exempt from the user waiting permission request: it defaulted to push the
+    // MCP call to the background for more than two minutes and in -p mode it lost results.
+    let wait_ms = (crate::permissions::PERMISSION_PROMPT_WAIT + Duration::from_secs(60))
+        .as_millis()
+        .to_string();
+    cmd.env("MCP_TOOL_TIMEOUT", &wait_ms)
+        .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", &wait_ms);
+    configure_tool_rules(&mut cmd, job);
+    cmd.current_dir(&job.folder);
+    Ok(cmd)
+}
+
+fn configure_permissions(
+    cmd: &mut tokio::process::Command,
+    job: &AgentJob,
+    projects: Option<&Path>,
+    mcp_config: &Path,
+) -> Result<()> {
     // Automatic mode: let Claude Code self-assess the risk.
     // Not the writer in Extreme mode: every time the edit asks
     // the Hub, the Hub directs the edit in `.strix/` (canvas, attachment).
@@ -320,13 +340,10 @@ fn build_command_in(
         let settings = serde_json::json!({"permissions": {"ask": ask}});
         cmd.args(["--settings", &settings.to_string()]);
     }
-    // Claude Code is not exempt from the user waiting permission request: it defaulted to push the
-    // MCP call to the background for more than two minutes and in -p mode it lost results.
-    let wait_ms = (crate::permissions::PERMISSION_PROMPT_WAIT + Duration::from_secs(60))
-        .as_millis()
-        .to_string();
-    cmd.env("MCP_TOOL_TIMEOUT", &wait_ms)
-        .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", &wait_ms);
+    Ok(())
+}
+
+fn configure_tool_rules(cmd: &mut tokio::process::Command, job: &AgentJob) {
     // The Strix tool, plus the user's browsed rule; each rule has its own argument.
     let mut allowed: Vec<&str> = vec!["mcp__strix"];
     for r in &job.claude_rules {
@@ -353,8 +370,6 @@ fn build_command_in(
     if job.permission_mode.is_none() && !job.can_write && job.mode == "auto" {
         cmd.arg("--disallowedTools").args(WRITE_TOOLS);
     }
-    cmd.current_dir(&job.folder);
-    Ok(cmd)
 }
 
 mod transcript;

@@ -66,6 +66,7 @@ export default function PermissionModeMenu({
 
   useEffect(() => {
     if (!open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- closing the menu by any path drops the confirmation step.
       setConfirmingFullAccess(false);
       return;
     }

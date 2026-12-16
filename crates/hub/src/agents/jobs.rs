@@ -191,61 +191,7 @@ impl Hub {
              WHERE id = ?1 AND app = 'gemini_cli' AND launched_by_hub = 1",
             [member_id],
         )?;
-        struct JobRow {
-            member_id: i64,
-            room_id: i64,
-            room_code: String,
-            flow: String,
-            master_member_id: Option<i64>,
-            key: String,
-            label: String,
-            role_name: Option<String>,
-            template_id: Option<String>,
-            app: String,
-            model: Option<String>,
-            effort: Option<String>,
-            session: Option<String>,
-            folder: String,
-            mode: String,
-            status: String,
-            role_can_write: bool,
-            permission_mode: Option<RoomPermissionMode>,
-        }
-        let found = conn
-            .query_row(
-                "SELECT m.id, r.id, r.code, r.flow, r.master_member_id, m.session_key, m.label,
-                        ro.name, ro.template_id, m.app, m.model, m.effort, m.cli_session_id,
-                        m.folder, r.mode, m.status, r.writer_member_id IS NULL OR r.writer_member_id = m.id,
-                        r.permission_mode
-                 FROM members m JOIN rooms r ON r.id = m.room_id LEFT JOIN roles ro ON ro.id = m.role_id
-                 WHERE m.id = ?1",
-                [member_id],
-                |r| {
-                    Ok(JobRow {
-                        member_id: r.get(0)?,
-                        room_id: r.get(1)?,
-                        room_code: r.get(2)?,
-                        flow: r.get(3)?,
-                        master_member_id: r.get(4)?,
-                        key: r.get(5)?,
-                        label: r.get(6)?,
-                        role_name: r.get(7)?,
-                        template_id: r.get(8)?,
-                        app: r.get(9)?,
-                        model: r.get(10)?,
-                        effort: r.get(11)?,
-                        session: r.get(12)?,
-                        folder: r.get::<_, Option<String>>(13)?.unwrap_or_default(),
-                        mode: r.get(14)?,
-                        status: r.get(15)?,
-                        role_can_write: r.get(16)?,
-                        permission_mode: r.get(17)?,
-                    })
-                },
-            )
-            .optional()?
-            .filter(|row| row.status != "removed");
-        let Some(row) = found else {
+        let Some(row) = load_job_row(conn, member_id)? else {
             return Ok(None);
         };
         let provider = Provider::from_stored_app(&row.app);
@@ -291,6 +237,65 @@ impl Hub {
             claude_rules: Vec::new(),
         }))
     }
+}
+
+struct JobRow {
+    member_id: i64,
+    room_id: i64,
+    room_code: String,
+    flow: String,
+    master_member_id: Option<i64>,
+    key: String,
+    label: String,
+    role_name: Option<String>,
+    template_id: Option<String>,
+    app: String,
+    model: Option<String>,
+    effort: Option<String>,
+    session: Option<String>,
+    folder: String,
+    mode: String,
+    status: String,
+    role_can_write: bool,
+    permission_mode: Option<RoomPermissionMode>,
+}
+
+/// Read the stored settings of a member who is still in the room.
+fn load_job_row(conn: &rusqlite::Connection, member_id: i64) -> Result<Option<JobRow>> {
+    Ok(conn
+        .query_row(
+            "SELECT m.id, r.id, r.code, r.flow, r.master_member_id, m.session_key, m.label,
+                    ro.name, ro.template_id, m.app, m.model, m.effort, m.cli_session_id,
+                    m.folder, r.mode, m.status, r.writer_member_id IS NULL OR r.writer_member_id = m.id,
+                    r.permission_mode
+             FROM members m JOIN rooms r ON r.id = m.room_id LEFT JOIN roles ro ON ro.id = m.role_id
+             WHERE m.id = ?1",
+            [member_id],
+            |r| {
+                Ok(JobRow {
+                    member_id: r.get(0)?,
+                    room_id: r.get(1)?,
+                    room_code: r.get(2)?,
+                    flow: r.get(3)?,
+                    master_member_id: r.get(4)?,
+                    key: r.get(5)?,
+                    label: r.get(6)?,
+                    role_name: r.get(7)?,
+                    template_id: r.get(8)?,
+                    app: r.get(9)?,
+                    model: r.get(10)?,
+                    effort: r.get(11)?,
+                    session: r.get(12)?,
+                    folder: r.get::<_, Option<String>>(13)?.unwrap_or_default(),
+                    mode: r.get(14)?,
+                    status: r.get(15)?,
+                    role_can_write: r.get(16)?,
+                    permission_mode: r.get(17)?,
+                })
+            },
+        )
+        .optional()?
+        .filter(|row| row.status != "removed"))
 }
 
 #[derive(Debug, Clone, Serialize)]

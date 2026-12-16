@@ -270,217 +270,266 @@ fn design_kit_section(conn: &Connection, room_id: i64) -> Result<String> {
     })
 }
 
-#[allow(clippy::type_complexity)]
 fn briefing(
     hub: &Hub,
     conn: &Connection,
     m: &Member,
     inbox_through: Option<i64>,
 ) -> Result<RoomBriefing> {
-    let full = m.needs_full;
-    let (code, name, goal, mode, writer, is_writer): (
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        bool,
-    ) = conn.query_row(
+    let room = briefing_room(conn, m)?;
+    let mut out = String::new();
+    if m.needs_full {
+        let uses_labels = m.flow == "labels";
+        append_room_header(&room, uses_labels, &mut out);
+        if uses_labels {
+            append_label_context(hub, conn, m, &mut out)?;
+        } else {
+            append_role_context(conn, m, &room, &mut out)?;
+        }
+    }
+
+    let (mut msgs, own) = briefing_messages(conn, m, inbox_through)?;
+    let folders = work_folders(conn, m.id)?;
+    localize_attachments(&mut msgs, &folders);
+    let shown_whole = append_messages(m, &msgs, &own, &mut out);
+    append_task_context(conn, m, &folders, &shown_whole, &mut out)?;
+
+    let through = conn.query_row(
+        "SELECT max(id) FROM messages WHERE room_id = ?1 AND id <= ?2",
+        params![m.room_id, inbox_through.unwrap_or(i64::MAX)],
+        |r| r.get(0),
+    )?;
+    Ok(RoomBriefing {
+        text: out.trim_end().to_string(),
+        through,
+    })
+}
+
+struct BriefingRoom {
+    code: String,
+    name: String,
+    goal: String,
+    mode: String,
+    writer: Option<String>,
+    is_writer: bool,
+}
+
+fn briefing_room(conn: &Connection, m: &Member) -> Result<BriefingRoom> {
+    Ok(conn.query_row(
         "SELECT r.code, r.name, r.goal, r.mode,
                 CASE WHEN r.writer_member_id = ?2 THEN NULL ELSE w.label END,
                 r.writer_member_id IS ?2
          FROM rooms r LEFT JOIN members w ON w.id = r.writer_member_id WHERE r.id=?1",
         params![m.room_id, m.id],
         |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
+            Ok(BriefingRoom {
+                code: r.get(0)?,
+                name: r.get(1)?,
+                goal: r.get(2)?,
+                mode: r.get(3)?,
+                writer: r.get(4)?,
+                is_writer: r.get(5)?,
+            })
         },
-    )?;
-    let mut out = String::new();
+    )?)
+}
 
-    if full {
-        if m.flow == "labels" {
-            struct FullLabel {
-                name: String,
-                writes_code: bool,
-                instructions: String,
-            }
-            out.push_str(&format!("ROOM {code} \"{name}\"\n"));
-            if !goal.is_empty() {
-                out.push_str(&format!("Goal: {goal}\n"));
-            }
-            let labels: Vec<FullLabel> = conn
-                .prepare(
-                    "SELECT l.name, l.writes_code, l.instructions
+fn append_room_header(room: &BriefingRoom, uses_labels: bool, out: &mut String) {
+    let BriefingRoom {
+        code,
+        name,
+        goal,
+        mode,
+        ..
+    } = room;
+    if uses_labels {
+        out.push_str(&format!("ROOM {code} \"{name}\"\n"));
+    } else {
+        out.push_str(&format!(
+            "ROOM {code} \"{name}\", {} mode\n",
+            if mode == "auto" { "Auto" } else { "Review" }
+        ));
+    }
+    if !goal.is_empty() {
+        out.push_str(&format!("Goal: {goal}\n"));
+    }
+}
+
+fn append_label_context(hub: &Hub, conn: &Connection, m: &Member, out: &mut String) -> Result<()> {
+    struct FullLabel {
+        name: String,
+        writes_code: bool,
+        instructions: String,
+    }
+    let labels: Vec<FullLabel> = conn
+        .prepare(
+            "SELECT l.name, l.writes_code, l.instructions
                      FROM member_labels ml JOIN labels l ON l.id = ml.label_id
                      WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
-                )?
-                .query_map([m.id], |r| {
-                    Ok(FullLabel {
-                        name: r.get(0)?,
-                        writes_code: r.get::<_, i64>(1)? != 0,
-                        instructions: r.get(2)?,
-                    })
-                })?
-                .collect::<Result<_, _>>()?;
-            let has_code =
-                labels.iter().any(|l| l.writes_code) || hub.active_task_writer(conn, m.id)?;
-            let role_tag = if m.is_master { "Master" } else { "Member" };
-            let label_names = if labels.is_empty() {
-                "no labels assigned".to_string()
-            } else {
-                labels
-                    .iter()
-                    .map(|l| l.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            out.push_str(&format!(
-                "You: {} ({role_tag}), labels: {label_names}, member_key = {}\n",
-                m.label, m.key
-            ));
-            if has_code {
-                out.push_str("Code write access: enabled for this turn\n");
-            } else {
-                out.push_str("Code write access: disabled. Write only inside .strix/ and notify the Master if project files need changes.\n");
+        )?
+        .query_map([m.id], |r| {
+            Ok(FullLabel {
+                name: r.get(0)?,
+                writes_code: r.get::<_, i64>(1)? != 0,
+                instructions: r.get(2)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let has_code = labels.iter().any(|l| l.writes_code) || hub.active_task_writer(conn, m.id)?;
+    let role_tag = if m.is_master { "Master" } else { "Member" };
+    let label_names = if labels.is_empty() {
+        "no labels assigned".to_string()
+    } else {
+        labels
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    out.push_str(&format!(
+        "You: {} ({role_tag}), labels: {label_names}, member_key = {}\n",
+        m.label, m.key
+    ));
+    if has_code {
+        out.push_str("Code write access: enabled for this turn\n");
+    } else {
+        out.push_str("Code write access: disabled. Write only inside .strix/ and notify the Master if project files need changes.\n");
+    }
+    append_other_members_labels(conn, m, out)?;
+    if labels.is_empty() {
+        out.push_str(
+            "\nYou have no labels yet. Wait for the user to assign a label or ask them to do so.\n",
+        );
+    } else {
+        let with_instr: Vec<&FullLabel> = labels
+            .iter()
+            .filter(|l| !l.instructions.trim().is_empty())
+            .collect();
+        if !with_instr.is_empty() {
+            out.push_str("\n## Your label instructions\n");
+            for l in with_instr {
+                out.push_str(&format!("### {}\n{}\n", l.name, l.instructions.trim()));
             }
-            let other_rows: Vec<(i64, String, bool)> = conn
-                .prepare(
-                    "SELECT mb.id, mb.label, r.master_member_id IS mb.id
+        }
+        if labels
+            .iter()
+            .any(|l| text::same_name(&l.name, DESIGN_LABEL))
+        {
+            out.push_str(&design_kit_section(conn, m.room_id)?);
+        }
+    }
+    if m.is_master {
+        out.push_str(
+            "\n## Master responsibilities\n\
+             You communicate directly with the user on behalf of the room.\n\
+             - Answer questions and handle small tasks within your labels.\n\
+             - For work with multiple parts or providers, plan with `hub_tasks` (specify `label`, `title`, `brief`, `after`), then summarize it to the user in your final response. Avoid extra `@` mentions for tasks already assigned through `hub_tasks`.\n\
+             - Labels are assignment priority; if no member holds a label, `hub_tasks` assigns another active member.\n\
+             - Briefly summarize the result to the user when the plan is complete.\n",
+        );
+    }
+    Ok(())
+}
+
+fn append_other_members_labels(conn: &Connection, m: &Member, out: &mut String) -> Result<()> {
+    let other_rows: Vec<(i64, String, bool)> = conn
+        .prepare(
+            "SELECT mb.id, mb.label, r.master_member_id IS mb.id
                      FROM members mb JOIN rooms r ON r.id = mb.room_id
                      WHERE mb.room_id = ?1 AND mb.status != 'removed' AND mb.id != ?2
                      ORDER BY mb.id",
-                )?
-                .query_map(params![m.room_id, m.id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?
-                .collect::<Result<_, _>>()?;
-            if !other_rows.is_empty() {
-                let mut label_stmt = conn.prepare(
-                    "SELECT l.name FROM member_labels ml JOIN labels l ON l.id = ml.label_id
+        )?
+        .query_map(params![m.room_id, m.id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    if !other_rows.is_empty() {
+        let mut label_stmt = conn.prepare(
+            "SELECT l.name FROM member_labels ml JOIN labels l ON l.id = ml.label_id
                      WHERE ml.member_id = ?1 ORDER BY l.builtin DESC, l.id ASC",
-                )?;
-                let mut others = Vec::with_capacity(other_rows.len());
-                for (oid, olabel, is_other_master) in other_rows {
-                    let onames: Vec<String> = label_stmt
-                        .query_map([oid], |r| r.get(0))?
-                        .collect::<Result<_, _>>()?;
-                    let tag = if is_other_master { " (Master)" } else { "" };
-                    let list = if onames.is_empty() {
-                        "no labels assigned".to_string()
-                    } else {
-                        onames.join(", ")
-                    };
-                    others.push(format!("{olabel}{tag}: {list}"));
-                }
-                out.push_str(&format!("Other members: {}\n", others.join("; ")));
-            }
-            if labels.is_empty() {
-                out.push_str("\nYou have no labels yet. Wait for the user to assign a label or ask them to do so.\n");
+        )?;
+        let mut others = Vec::with_capacity(other_rows.len());
+        for (oid, olabel, is_other_master) in other_rows {
+            let onames: Vec<String> = label_stmt
+                .query_map([oid], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            let tag = if is_other_master { " (Master)" } else { "" };
+            let list = if onames.is_empty() {
+                "no labels assigned".to_string()
             } else {
-                let with_instr: Vec<&FullLabel> = labels
-                    .iter()
-                    .filter(|l| !l.instructions.trim().is_empty())
-                    .collect();
-                if !with_instr.is_empty() {
-                    out.push_str("\n## Your label instructions\n");
-                    for l in with_instr {
-                        out.push_str(&format!("### {}\n{}\n", l.name, l.instructions.trim()));
-                    }
-                }
-                if labels
-                    .iter()
-                    .any(|l| text::same_name(&l.name, DESIGN_LABEL))
-                {
-                    out.push_str(&design_kit_section(conn, m.room_id)?);
-                }
-            }
-            if m.is_master {
-                out.push_str(
-                    "\n## Master responsibilities\n\
-                     You communicate directly with the user on behalf of the room.\n\
-                     - Answer questions and handle small tasks within your labels.\n\
-                     - For work with multiple parts or providers, plan with `hub_tasks` (specify `label`, `title`, `brief`, `after`), then summarize it to the user in your final response. Avoid extra `@` mentions for tasks already assigned through `hub_tasks`.\n\
-                     - Labels are assignment priority; if no member holds a label, `hub_tasks` assigns another active member.\n\
-                     - Briefly summarize the result to the user when the plan is complete.\n",
-                );
-            }
-        } else {
-            out.push_str(&format!(
-                "ROOM {code} \"{name}\", {} mode\n",
-                if mode == "auto" { "Auto" } else { "Review" }
-            ));
-            if !goal.is_empty() {
-                out.push_str(&format!("Goal: {goal}\n"));
-            }
-            out.push_str(&format!(
-                "You: {} ({}), member_key = {}\n",
-                m.role_name.as_deref().unwrap_or("no role assigned"),
-                m.label,
-                m.key
-            ));
-            match writer.as_deref() {
-                _ if is_writer => out.push_str("Designated writer: you\n"),
+                onames.join(", ")
+            };
+            others.push(format!("{olabel}{tag}: {list}"));
+        }
+        out.push_str(&format!("Other members: {}\n", others.join("; ")));
+    }
+    Ok(())
+}
+
+fn append_role_context(
+    conn: &Connection,
+    m: &Member,
+    room: &BriefingRoom,
+    out: &mut String,
+) -> Result<()> {
+    out.push_str(&format!(
+        "You: {} ({}), member_key = {}\n",
+        m.role_name.as_deref().unwrap_or("no role assigned"),
+        m.label,
+        m.key
+    ));
+    match room.writer.as_deref() {
+                _ if room.is_writer => out.push_str("Designated writer: you\n"),
                 Some(w) => out.push_str(&format!(
                     "Designated writer: {w}. Leave project files untouched and send proposed changes to {w}.\n"
                 )),
                 None => out.push_str("Designated writer: none (all members can write)\n"),
             }
-            let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(
                 "SELECT mb.label, ro.name, mb.observer FROM members mb LEFT JOIN roles ro ON ro.id = mb.role_id
                  WHERE mb.room_id=?1 AND mb.status != 'removed' AND mb.id != ?2 ORDER BY mb.id",
             )?;
-            let others: Vec<String> = stmt
-                .query_map(params![m.room_id, m.id], |r| {
-                    let label: String = r.get(0)?;
-                    let role: Option<String> = r.get(1)?;
-                    let obs: i64 = r.get(2)?;
-                    Ok(match (role, obs) {
-                        (Some(role), _) => format!("{role} ({label})"),
-                        (None, 1) => format!("{label}, observing"),
-                        (None, _) => format!("{label}, no role assigned"),
-                    })
-                })?
-                .collect::<Result<_, _>>()?;
-            if !others.is_empty() {
-                out.push_str(&format!("Other members: {}\n", others.join("; ")));
-            }
-            if let Some(role_id) = m.role_id {
-                let instr: String = conn.query_row(
-                    "SELECT instructions FROM roles WHERE id=?1",
-                    [role_id],
-                    |r| r.get(0),
-                )?;
-                out.push_str(&format!("\n## Your role\n{instr}\n"));
-                let template: Option<String> = conn.query_row(
-                    "SELECT template_id FROM roles WHERE id=?1",
-                    [role_id],
-                    |r| r.get(0),
-                )?;
-                if template.as_deref() == Some(DESIGNER_TEMPLATE) {
-                    out.push_str(&design_kit_section(conn, m.room_id)?);
-                }
-            } else if !m.observer {
-                out.push_str(
-                    "\nYou have no role yet. The Hub will wake you when the user assigns one.\n",
-                );
-            }
-        }
+    let others: Vec<String> = stmt
+        .query_map(params![m.room_id, m.id], |r| {
+            let label: String = r.get(0)?;
+            let role: Option<String> = r.get(1)?;
+            let obs: i64 = r.get(2)?;
+            Ok(match (role, obs) {
+                (Some(role), _) => format!("{role} ({label})"),
+                (None, 1) => format!("{label}, observing"),
+                (None, _) => format!("{label}, no role assigned"),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    if !others.is_empty() {
+        out.push_str(&format!("Other members: {}\n", others.join("; ")));
     }
+    if let Some(role_id) = m.role_id {
+        let instr: String = conn.query_row(
+            "SELECT instructions FROM roles WHERE id=?1",
+            [role_id],
+            |r| r.get(0),
+        )?;
+        out.push_str(&format!("\n## Your role\n{instr}\n"));
+        let template: Option<String> = conn.query_row(
+            "SELECT template_id FROM roles WHERE id=?1",
+            [role_id],
+            |r| r.get(0),
+        )?;
+        if template.as_deref() == Some(DESIGNER_TEMPLATE) {
+            out.push_str(&design_kit_section(conn, m.room_id)?);
+        }
+    } else if !m.observer {
+        out.push_str("\nYou have no role yet. The Hub will wake you when the user assigns one.\n");
+    }
+    Ok(())
+}
 
-    // new messages after the first reading; keep in the budget, the latest first. If there is no reading
-    // mark (just entering or opening a new session) the session does not remember anything, so bring your own messages.
-    let budget = if m.read_upto.is_none() {
-        CONTEXT_BUDGET_TOKENS
-    } else {
-        RESUMED_CONTEXT_BUDGET_TOKENS
-    };
+fn briefing_messages(
+    conn: &Connection,
+    m: &Member,
+    inbox_through: Option<i64>,
+) -> Result<(Vec<MessageView>, HashSet<i64>)> {
     let after = m.read_upto.unwrap_or(0);
     let mut msgs = load_messages(
         conn,
@@ -490,6 +539,7 @@ fn briefing(
         m.read_upto.map(|_| m.id),
         -1,
     )?;
+    // A fresh session also needs the member's own replies, subject to a separate budget.
     let own: HashSet<i64> = match m.read_upto {
         Some(_) => HashSet::new(),
         None => conn
@@ -510,13 +560,26 @@ fn briefing(
             || called.contains(&msg.id)
             || !crate::permissions::is_permission_notice(&msg.body)
     });
-    let folders = work_folders(conn, m.id)?;
-    localize_attachments(&mut msgs, &folders);
+    Ok((msgs, own))
+}
+
+// Select newest first, then display in chronological order. Task context can
+// skip replies that were already shown in full.
+fn append_messages(
+    m: &Member,
+    msgs: &[MessageView],
+    own: &HashSet<i64>,
+    out: &mut String,
+) -> HashSet<i64> {
+    let budget = if m.read_upto.is_none() {
+        CONTEXT_BUDGET_TOKENS
+    } else {
+        RESUMED_CONTEXT_BUDGET_TOKENS
+    };
     let mut lines: Vec<String> = vec![];
     let mut used = 0usize;
     let mut own_used = 0usize;
     let mut dropped: Vec<i64> = vec![];
-    // Enough information in this package: the dependent section below does not repeat the content.
     let mut shown_whole: HashSet<i64> = HashSet::new();
     for msg in msgs.iter().rev() {
         let mine = own.contains(&msg.id);
@@ -547,7 +610,7 @@ fn briefing(
             lines.len(),
             lines.join("\n")
         ));
-    } else if !full && dropped.is_empty() {
+    } else if !m.needs_full && dropped.is_empty() {
         out.push_str("No new messages.\n");
     }
     // `dropped` ranks from new to old.
@@ -558,16 +621,5 @@ fn briefing(
             min - 1
         ));
     }
-
-    append_task_context(conn, m, &folders, &shown_whole, &mut out)?;
-
-    let through = conn.query_row(
-        "SELECT max(id) FROM messages WHERE room_id = ?1 AND id <= ?2",
-        params![m.room_id, inbox_through.unwrap_or(i64::MAX)],
-        |r| r.get(0),
-    )?;
-    Ok(RoomBriefing {
-        text: out.trim_end().to_string(),
-        through,
-    })
+    shown_whole
 }

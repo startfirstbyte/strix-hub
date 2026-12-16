@@ -1,5 +1,7 @@
 // The 1.75, the same design.
 import type { ReactNode } from "react";
+import type { Provider } from "./api";
+import { PROVIDERS } from "./providers";
 
 function I({ children, size = 20 }: { children: ReactNode; size?: number }) {
   return (
@@ -47,3 +49,20 @@ export const Icon = {
   edit: (s?: number) => <I size={s}><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></I>,
   star: (s?: number, filled = false) => <I size={s}><path d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z" fill={filled ? "currentColor" : "none"} /></I>,
 };
+
+const providerMarks: Record<Provider, ReactNode> = {
+  claude: <I size={14}><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></I>,
+  antigravity: <I size={14}><path d="M5 19L12 5l7 14"/><path d="M8.5 14.5c2.2-1.4 4.8-1.4 7 0"/><circle cx="12" cy="4" r="1.2" fill="currentColor" stroke="none"/></I>,
+  codex: <I size={14}><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/><path d="M12 3v6.4M19.5 7.3L14.2 10.7M19.5 16.7l-5.3-3.4M12 21v-6.4M4.5 16.7l5.3-3.4M4.5 7.3l5.3 3.4"/></I>,
+};
+
+export function ProviderBadge({ name }: { name: string }) {
+  const key = name.trim().toLowerCase();
+  const provider = PROVIDERS.find(({ id, app, subtitle }) =>
+    key === id || key === app || key === subtitle.toLowerCase());
+  return (
+    <span className={`prov-badge ${provider?.dotClass ?? ""}`} aria-hidden="true">
+      {provider ? providerMarks[provider.id] : <I size={14}><circle cx="12" cy="12" r="7" /></I>}
+    </span>
+  );
+}

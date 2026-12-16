@@ -3882,6 +3882,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "ureq",
  "webview2-com",
  "windows",

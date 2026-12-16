@@ -7,6 +7,10 @@ import "@fontsource/be-vietnam-pro/600.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "./styles.css";
 import App from "./App";
+import ErrorBoundary from "./components/shared/ErrorBoundary";
+import { installGlobalErrorHandlers } from "./lib/uiErrors";
+
+installGlobalErrorHandlers();
 
 // The two fingers on the touchpad come in the form of a wheel + Ctrl. Block
 // everywhere so that the interface is not magnified; the canvas handles this event itself to zoom artboard.
@@ -33,8 +37,10 @@ const queryClient = new QueryClient({
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <App />
-    </QueryClientProvider>
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    </ErrorBoundary>
   </React.StrictMode>,
 );

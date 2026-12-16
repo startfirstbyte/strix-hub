@@ -1,6 +1,13 @@
 //! A real turn through the agent's lap with a fake `claude` command: the final answer enters the room itself.
 //! It runs on both Windows (shim `.cmd`) and Unix.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "a test may panic, lock directly and run one long scenario"
+)]
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
