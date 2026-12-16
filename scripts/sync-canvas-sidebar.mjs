@@ -129,7 +129,8 @@ const server = await createServer({
   server: { middlewareMode: true, watch: null, ws: false },
 });
 try {
-  const { default: Nav, AppHeader } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+  const { default: Nav } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+  const { default: AppHeader } = await server.ssrLoadModule("/src/components/navigator/AppHeader.tsx");
   const root = ".strix/canvas";
   const marker = /<!-- strix-sidebar (.+?) -->[\s\S]*?<!-- \/strix-sidebar -->/;
   const behavior = /<script data-strix-sidebar>[\s\S]*?<\/script>\s*/;

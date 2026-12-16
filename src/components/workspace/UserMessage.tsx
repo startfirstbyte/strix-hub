@@ -1,6 +1,8 @@
 import { useMemo, useState, type ReactNode } from "react";
 import type { FileRef } from "../../lib/reply";
-import { blocks, OpenFileContext, RawToggle } from "./MessageMarkdown";
+import { OpenFileContext } from "./markdown/inline";
+import { RawToggle } from "./markdown/MessageActions";
+import { blocks } from "./MessageMarkdown";
 import { hasTable, messageTokens } from "./messageView";
 
 export default function UserMessage({ body, timestamp, onOpenFile, children }: {

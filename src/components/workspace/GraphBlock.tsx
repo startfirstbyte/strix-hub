@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { graphImage, renderMermaid, zoomLevel, type GraphImage, type ZoomAction } from "../../lib/mermaid";
 import ExpandDialog from "./ExpandDialog";
-import { CopyButton } from "./MessageMarkdown";
+import { CopyButton } from "./markdown/MessageActions";
 
 type Render = { status: "loading" } | { status: "ready"; image: GraphImage } | { status: "failed"; message: string };
 
