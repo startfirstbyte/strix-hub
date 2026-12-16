@@ -27,14 +27,15 @@ function memberStatus(
   return { label: "Idle", className: "member-state-sm" };
 }
 
-function memberSummary(m: Member): string {
+function memberSummary(m: Member, cli: CliInfo | undefined): string {
   const names = m.labels.map((l) => l.name);
   const labels = names.length === 0
     ? "No labels"
     : names.slice(0, 2).join(" · ") + (names.length > 2 ? ` +${names.length - 2}` : "");
   // agy puts the effort in the model name; a Codex name such as "…-codex-max" is the model itself.
   const family = m.app === "codex" ? undefined : EFFORT_SUFFIX.exec(m.model ?? "")?.[1];
-  const model = family ?? m.model ?? "Default model";
+  const defaultModel = cli?.default_model ? `${cli.default_model} (default)` : "Default model";
+  const model = family ?? m.model ?? defaultModel;
   return `${labels} · ${model}`;
 }
 
@@ -63,7 +64,7 @@ export default function ProviderMemberItem(props: {
     <ProviderItem
       app={member.app}
       name={name}
-      summary={wakeError ?? memberSummary(member)}
+      summary={wakeError ?? memberSummary(member, meta && props.cliOf(meta.id))}
       summaryError={Boolean(wakeError)}
       master={member.master}
       open={open}

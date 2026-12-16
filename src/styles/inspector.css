@@ -58,6 +58,11 @@
 .prov-body > p { margin: 0; }
 .prov-selects { display: flex; align-items: center; gap: 6px; }
 .prov-selects .field { flex: 1 1 0; min-width: 0; min-height: 30px; padding-inline: 4px; }
+/* The model name can be long, so it gets a row; the effort and refresh share the next. */
+.prov-selects { flex-wrap: wrap; }
+.prov-selects > .field { flex: 1 1 100%; }
+.prov-effort { display: flex; align-items: center; gap: 6px; flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--muted); }
+.prov-effort .field { flex: 1 1 0; min-width: 0; }
 .prov-actions { display: flex; align-items: center; gap: 2px; }
 .prov-actions .btn-sm { white-space: nowrap; padding-inline: 6px; }
 

@@ -17,6 +17,10 @@ pub(crate) struct CliInfo {
     pub(crate) logged_in: Option<bool>,
     /// The limit of the registration session (ISO 8601) if specified by the CLI.
     pub(crate) login_expires_at: Option<String>,
+    /// The model the CLI uses when Strix passes none, if its settings name one.
+    pub(crate) default_model: Option<String>,
+    /// The effort the CLI uses when Strix passes none, if its settings name one.
+    pub(crate) default_effort: Option<String>,
 }
 
 /// Login status read from `claude auth status --json`.
@@ -230,9 +234,12 @@ pub(crate) async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe
             models,
             logged_in: None,
             login_expires_at: None,
+            default_model: None,
+            default_effort: None,
         });
     };
     let (version, auth) = providers::probe(p, &prog, &mut models).await;
+    let defaults = super::defaults::read(p);
     let info = CliInfo {
         provider: p,
         path: Some(prog.display().to_string()),
@@ -240,6 +247,8 @@ pub(crate) async fn probe_cli_at(p: Provider, path: Option<PathBuf>) -> CliProbe
         models,
         logged_in: auth.as_ref().map(|a| a.logged_in),
         login_expires_at: auth.and_then(|a| a.expires_at),
+        default_model: defaults.model,
+        default_effort: defaults.effort,
     };
     if info.version.is_some() {
         CliProbe::Ready(info)

@@ -19,6 +19,10 @@ export interface CliInfo {
   logged_in: boolean | null;
   /** Registration deadline (ISO 8601) if specified by the CLI. */
   login_expires_at: string | null;
+  /** The model the CLI uses when none is chosen, if its settings name one. */
+  default_model: string | null;
+  /** The effort the CLI uses when none is chosen, if its settings name one. */
+  default_effort: string | null;
 }
 
 export interface UsageWindow {
