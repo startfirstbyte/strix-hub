@@ -82,7 +82,6 @@ export default function Lobby({ onCreated, request }: {
     <section className="lobby">
       <div className="composer-big">
         <h1 style={{ textAlign: "center" }}>What should the agents work on?</h1>
-        <FolderPicker folder={folder} busy={busy} onSelect={setFolder} onError={setError} />
         <div className="composer-box">
           <textarea
             aria-label="Task"
@@ -98,8 +97,9 @@ export default function Lobby({ onCreated, request }: {
               void create();
             }}
           />
-          <div className="row" style={{ justifyContent: "space-between" }}>
-            <span className="small muted">
+          <div className="row" style={{ gap: 4 }}>
+            <FolderPicker folder={folder} busy={busy} onSelect={setFolder} onError={setError} />
+            <span className="small muted grow" style={{ paddingLeft: 6 }}>
               {team && team.length > 0 ? `With ${team.map((p) => PROVIDERS.find((meta) => meta.id === p.provider)?.title).join(", ")}` : ""}
             </span>
             <button type="button" className="pri icon-btn" aria-label="Open room" disabled={!canCreate} onClick={() => void create()}>
@@ -121,7 +121,7 @@ export default function Lobby({ onCreated, request }: {
         )}
         {error && <p className="small err" role="alert" style={{ margin: 0 }}>{error}</p>}
         <p className="small muted" style={{ margin: 0, textAlign: "center" }}>
-          Press Enter to create the room. Change providers from inside the room.
+          Press Enter to create the room. Add agents from inside the room when you need them.
         </p>
       </div>
     </section>

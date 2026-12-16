@@ -80,12 +80,12 @@ test("each project shortcut selects its folder again", async (t) => {
     createElement(Lobby, { onCreated() {}, request }),
   )));
   const click = (element) => act(async () => element.dispatchEvent(new window.Event("click", { bubbles: true })));
-  const selected = () => document.querySelector(".folder-btn .mono").textContent;
+  const selected = () => document.querySelector(".folder-chip").title;
 
   const first = { folder: "/work/shop" };
   await open(first);
   assert.equal(selected(), "/work/shop");
-  await click(document.querySelector(".folder-btn"));
+  await click(document.querySelector(".folder-chip"));
   await click(document.querySelector('[role="dialog"] [title="/work/other"]'));
   await open(first);
   assert.equal(selected(), "/work/other", "a re-render of the same navigation keeps the chosen folder");
