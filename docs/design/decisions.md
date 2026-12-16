@@ -94,6 +94,10 @@ Claude sign-in also polls `claude auth status --json` every three seconds. It ca
 
 All three providers share the in-row Connections panel with **Signed in**, **Session expired**, **Not signed in**, or **Sign-in status unknown**. Available controls include **Sign in**, **Reconnect**, **Cancel**, **Dismiss**, **Open browser**, and **Copy link**. A waiter closes the master PTY when the child exits, so ConPTY can return EOF. The session expires after 10 minutes. Login processes run outside the `proctree` Job Object.
 
+### Provider Usage
+
+The **Usage** button beside the room's provider stack shows each provider's account limits (#193). It gets an amber dot from 80% and a red dot at 100%. Each provider loads on its own. The Hub asks the provider's CLI without starting a model turn: Claude runs `claude -p /usage`, Codex reads `account/rateLimits/read` from `codex app-server` (experimental in the CLI), and Antigravity runs `agy usage --json`. Results, including failures, are cached in memory for 10 minutes. When a refresh fails, the last limits stay with their read time, and a window whose reset has passed is not shown as used. Claude's report is text in this machine's local time, so a CLI that changes its wording shows as unavailable. Strix keeps no usage history and does not read the account ID that Codex returns. The Hub's last read is lost on restart.
+
 For background launches on Windows, `cli_shim::resolve()` can bypass npm/pnpm `.cmd` or `.bat` shims to call `node.exe <entry.js>` or a native `.exe`. Unknown shims and errors use the original command. With `RUST_LOG=strix=debug`, the Job Object listener logs `JOB_OBJECT_MSG_NEW_PROCESS` and identifies visible `ConsoleWindowClass` windows before they disappear. Windows testing found that `agy` starts a background updater and briefly shows a `PseudoConsoleWindow`. `GET /providers` therefore caches version and model probes per CLI path for 10 minutes. The **Add agent** refresh and Connections **Check again** use `?refresh=1`. Missing CLIs and failed version checks are excluded from the cache.
 
 <a name="phòng-vai-quyền"></a>
