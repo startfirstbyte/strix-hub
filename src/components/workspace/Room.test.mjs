@@ -246,7 +246,7 @@ test("Room portals controls into the shared header and resets expanded Canvas on
   }
 });
 
-test("Labels room renders compact breadcrumb header, ProvidersMenuPopover, and AddProviderPopover", async (t) => {
+test("Labels room renders compact breadcrumb header and the provider menu", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='header'></div><div id='root'></div></body></html>");
   document.oninput = null;
   window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -399,66 +399,69 @@ test("Labels room renders compact breadcrumb header, ProvidersMenuPopover, and A
     assert.equal(rootEl.querySelector(".members-grid"), null);
     assert.ok(header.querySelector('[aria-label^="Environment and changes"]').classList.contains("icon-btn-sm"));
     assert.ok(header.querySelector('[aria-label="Open canvas"]').classList.contains("icon-btn-sm"));
-    assert.equal(header.querySelector(".header-add button").textContent, "+ Claude");
-    assert.match(header.querySelector(".header-providers button").textContent, /^Providers 2/);
+    const trigger = () => header.querySelector(".header-providers .prov-stack");
+    assert.equal(trigger().getAttribute("aria-label"), "Providers: Codex (Master), Antigravity. not added: Claude");
+    assert.equal(trigger().querySelectorAll(".prov-badge").length, 2);
+    assert.ok(trigger().querySelector(".prov-stack-item.is-add"));
 
-    // Open Providers menu, switch to Antigravity, toggle label, create custom label, make Master, expand model/effort, resume, and close with Escape.
-    await act(async () => header.querySelector(".header-providers button").click());
+    // Open the menu: one row per provider, including the one that can be added.
+    await act(async () => trigger().click());
     const menu = header.querySelector("#providers-menu");
     assert.ok(menu);
-    const agyTab = Array.from(menu.querySelectorAll(".provider-switch button")).find((b) => b.textContent.includes("Antigravity"));
-    await act(async () => agyTab.click());
-    assert.equal(menu.querySelector(".prov-pop-title").textContent, "Antigravity");
+    const rows = () => Array.from(menu.querySelectorAll(".prov-line"));
+    const row = (name) => rows().find((b) => b.querySelector(".prov-line-name").textContent === name);
+    const buttons = () => Array.from(menu.querySelectorAll(".prov-body button"));
+    const button = (text) => buttons().find((b) => b.textContent === text);
+    assert.deepEqual(rows().map((b) => b.querySelector(".prov-line-name").textContent), ["Codex", "Antigravity", "Claude"]);
+    assert.equal(menu.querySelector(".prov-body"), null);
+    await act(async () => row("Antigravity").click());
 
-    // Toggle Testing label on Antigravity.
-    const testingChip = Array.from(menu.querySelectorAll(".prov-pop-labs button")).find((b) => b.textContent === "Testing");
-    await act(async () => testingChip.click());
+    // Turn Testing on from the label menu.
+    const moreLabels = () => menu.querySelector(".lab-sm.is-add");
+    await act(async () => moreLabels().click());
+    const testing = Array.from(menu.querySelectorAll(".lab-menu [role='option']")).find((o) => o.textContent === "Testing");
+    await act(async () => testing.click());
     assert.ok(calls.some((c) => c.path === "/members/11/labels" && c.body.label_ids.includes(4)));
 
-    // Open inline custom label picker, press Escape to close only the inner picker, then reopen and create a label.
-    await act(async () => menu.querySelector(".lab-sm.is-add").click());
-    const inlinePicker = menu.querySelector(".label-inline");
-    assert.ok(inlinePicker);
+    // Escape closes only the label menu.
+    await act(async () => moreLabels().click());
     await act(async () => {
-      inlinePicker.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
-    });
-    assert.equal(header.querySelector(".label-inline"), null);
-    assert.ok(header.querySelector("#providers-menu"));
-
-    // Make Antigravity Master and resume offline session.
-    await act(async () => menu.querySelector(".master-pill-sm").click());
-    assert.ok(calls.some((c) => c.path === "/rooms/lab/master" && c.body.member_id === 11));
-    const resumeBtn = Array.from(menu.querySelectorAll(".prov-pop-foot button")).find((b) => b.textContent.includes("Resume"));
-    await act(async () => resumeBtn.click());
-    assert.ok(calls.some((c) => c.path === "/members/11/resume"));
-
-    // Expand Model & effort and change effort.
-    await act(async () => menu.querySelector(".prov-pop-toggle").click());
-    assert.ok(menu.querySelector(".prov-pop-grid"));
-    const lowBtn = Array.from(menu.querySelectorAll(".prov-pop-grid .seg-sm button")).find((b) => b.textContent === "Low");
-    await act(async () => lowBtn.click());
-    assert.ok(calls.some((c) => c.path === "/members/11/labels" && c.body.model === "gemini-4-neon-low"));
-
-    // Remove Antigravity -> 2 missing -> centered button becomes "+ Provider".
-    const removeBtn = Array.from(menu.querySelectorAll(".prov-pop-foot button")).find((b) => b.textContent.includes("Remove"));
-    await act(async () => removeBtn.click());
-    assert.ok(calls.some((c) => c.path === "/members/11/remove"));
-    await act(async () => {
-      header.querySelector("#providers-menu").dispatchEvent(
+      menu.querySelector(".lab-menu").dispatchEvent(
         Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }),
       );
     });
-    assert.equal(header.querySelector("#providers-menu"), null);
-    assert.equal(header.querySelector(".header-add button").textContent, "+ Provider");
+    assert.equal(header.querySelector(".lab-menu"), null);
+    assert.ok(header.querySelector("#providers-menu"));
 
-    // Open AddProviderPopover, switch between Claude & Antigravity, and add Claude.
-    await act(async () => header.querySelector(".header-add button").click());
-    const addPop = header.querySelector('[aria-label="Add provider"]');
-    assert.ok(addPop);
-    assert.equal(addPop.querySelectorAll('[aria-label="Provider"] button').length, 2);
-    await act(async () => Array.from(addPop.querySelectorAll(".prov-pop-foot button")).find((b) => b.textContent.startsWith("Add ")).click());
+    // Make Antigravity Master and resume offline session.
+    await act(async () => button("Make Master").click());
+    assert.ok(calls.some((c) => c.path === "/rooms/lab/master" && c.body.member_id === 11));
+    await act(async () => button("Resume").click());
+    assert.ok(calls.some((c) => c.path === "/members/11/resume"));
+
+    // Change effort with the compact select.
+    const effort = menu.querySelector('.prov-selects [aria-label="Effort"]');
+    await act(async () => {
+      Object.defineProperty(effort, "value", { configurable: true, get: () => "low" });
+      effort.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    assert.ok(calls.some((c) => c.path === "/members/11/labels" && c.body.model === "gemini-4-neon-low"));
+
+    // Remove Antigravity: the menu stays open and offers it again.
+    await act(async () => button("Remove").click());
+    assert.ok(calls.some((c) => c.path === "/members/11/remove"));
+    assert.deepEqual(rows().map((b) => b.classList.contains("is-missing")), [false, true, true]);
+
+    // Add Claude from its row.
+    await act(async () => row("Claude").click());
+    await act(async () => button("Add Claude").click());
     assert.ok(calls.some((c) => c.path === "/rooms/lab/agents" && c.body.provider === "claude"));
-    assert.equal(header.querySelector(".header-add button").textContent, "+ Antigravity");
+    assert.equal(row("Claude").classList.contains("is-missing"), false);
+
+    await act(async () => {
+      menu.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
+    });
+    assert.equal(header.querySelector("#providers-menu"), null);
 
     // EnvPopover "Agents" button opens ProvidersMenuPopover.
     await act(async () => header.querySelector('[aria-label^="Environment and changes"]').click());
@@ -501,10 +504,9 @@ test("Chat stays centered and matches the composer content cap with Canvas open 
   }
 });
 
-test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and manage AddProviderPopover focus/Escape", async (t) => {
-  assert.doesNotMatch(ruleBody(".header-add"), /\btransform\s*:/, ".header-add must not trap fixed .backdrop");
+test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and keep provider menu focus/Escape", async (t) => {
   assert.doesNotMatch(ruleBody(".header-providers"), /\btransform\s*:/, ".header-providers must not trap fixed .backdrop");
-  assert.doesNotMatch(ruleBody(".header-add:empty + .header-providers"), /\btransform\s*:/);
+  assert.doesNotMatch(ruleBody(".header-providers .prov-pop"), /\btransform\s*:/, "the label menu uses fixed coordinates");
   assert.doesNotMatch(ruleBody(".app-header"), /\bz-index\s*:/, ".app-header must stay below .scrim");
   const zIndexOf = (selector) => {
     const m = ruleBody(selector).match(/\bz-index\s*:\s*(\d+)/);
@@ -512,7 +514,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ma
   };
   const scrimZ = zIndexOf(".scrim");
   assert.ok(scrimZ !== null);
-  for (const layer of [".backdrop", ".compact-pill", ".compact-add-pill", ".popover", ".prov-pop"]) {
+  for (const layer of [".backdrop", ".compact-pill", ".popover", ".prov-pop", ".lab-menu"]) {
     const z = zIndexOf(layer);
     assert.ok(z !== null && z < scrimZ, `${layer} z-index (${z}) must be below .scrim (${scrimZ})`);
   }
@@ -557,7 +559,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ma
   let members = [
     {
       id: 10, label: "Codex", app: "codex", role: null, status: "waiting", observer: false,
-      launched: true, model: "gpt-5.4", effort: "high", wake_error: null, writer: true,
+      launched: true, model: "gpt-5.1-codex-max", effort: "high", wake_error: null, writer: true,
       asleep: false, master: true, labels: [labels[0], labels[1]],
     },
   ];
@@ -632,69 +634,69 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ma
       createElement(Room, { code: "lab", header, onOpenRoles() {} }),
     )));
 
-    // 1. Backdrop click & trigger toggle close ProvidersMenuPopover.
-    await act(async () => header.querySelector(".header-providers button").click());
-    assert.ok(header.querySelector("#providers-menu"));
+    const trigger = () => header.querySelector(".header-providers .prov-stack");
+    const menu = () => header.querySelector("#providers-menu");
+    const row = (name) => Array.from(menu().querySelectorAll(".prov-line"))
+      .find((b) => b.querySelector(".prov-line-name").textContent === name);
+    const button = (text) => Array.from(menu().querySelectorAll(".prov-body button")).find((b) => b.textContent === text);
+
+    // 1. Backdrop click & trigger toggle close the menu.
+    await act(async () => trigger().click());
+    assert.ok(menu());
     await act(async () => header.querySelector(".header-providers .backdrop").click());
-    assert.equal(header.querySelector("#providers-menu"), null);
+    assert.equal(menu(), null);
+    await act(async () => trigger().click());
+    await act(async () => trigger().click());
+    assert.equal(menu(), null);
 
-    await act(async () => header.querySelector(".header-providers button").click());
-    assert.ok(header.querySelector("#providers-menu"));
-    await act(async () => header.querySelector(".header-providers button").click());
-    assert.equal(header.querySelector("#providers-menu"), null);
-
-    // 2. AddProviderPopover (2 missing) moves focus inside immediately so Escape closes & returns focus.
-    const addTrigger = () => header.querySelector(".header-add button");
-    await act(async () => addTrigger().click());
-    const addPop = header.querySelector('[aria-label="Add provider"]');
-    assert.ok(addPop);
-    assert.ok(addPop.contains(focusedEl), "AddProviderPopover should focus inside on open");
+    // 2. Opening moves focus inside, so Escape closes and returns focus.
+    await act(async () => trigger().click());
+    assert.ok(menu().contains(focusedEl), "the menu should focus inside on open");
     await sendEsc(focusedEl);
-    assert.equal(header.querySelector('[aria-label="Add provider"]'), null);
-    assert.equal(focusedEl, addTrigger());
+    assert.equal(menu(), null);
+    assert.equal(focusedEl, trigger());
 
-    // Backdrop closes AddProviderPopover too.
-    await act(async () => addTrigger().click());
-    assert.ok(header.querySelector('[aria-label="Add provider"]'));
-    await act(async () => header.querySelector(".header-add .backdrop").click());
-    assert.equal(header.querySelector('[aria-label="Add provider"]'), null);
-
-    // Add Claude so only 1 provider (Antigravity) remains missing.
-    await act(async () => addTrigger().click());
-    await act(async () => header.querySelector('[aria-label="Add provider"] .pri-sm').click());
-    assert.equal(addTrigger().textContent, "+ Antigravity");
-
-    // 3. AddProviderPopover (1 missing) focuses dialog container; Escape closes nested LabelPicker first, then dialog.
-    await act(async () => addTrigger().click());
-    const singleAddPop = header.querySelector('[aria-label="Add provider"]');
-    assert.equal(focusedEl, singleAddPop);
-    await act(async () => singleAddPop.querySelector(".lab-sm.is-add").click());
-    assert.ok(singleAddPop.querySelector(".label-inline"));
+    // 3. Escape closes the label menu first, then the provider menu.
+    await act(async () => trigger().click());
+    await act(async () => row("Claude").click());
+    await act(async () => menu().querySelector(".lab-sm.is-add").click());
+    assert.ok(menu().querySelector(".lab-menu"));
     await sendEsc(focusedEl);
-    assert.equal(singleAddPop.querySelector(".label-inline"), null);
-    assert.ok(header.querySelector('[aria-label="Add provider"]'));
-    await sendEsc(focusedEl);
-    assert.equal(header.querySelector('[aria-label="Add provider"]'), null);
-    assert.equal(focusedEl, addTrigger());
+    assert.equal(menu().querySelector(".lab-menu"), null);
+    assert.ok(menu());
 
-    // 4. Adding the last missing provider removes + trigger and falls back focus to Providers button.
-    await act(async () => addTrigger().click());
-    await act(async () => header.querySelector('[aria-label="Add provider"] .pri-sm').click());
-    assert.equal(addTrigger(), null);
-    assert.equal(focusedEl, header.querySelector(".header-providers button"));
+    // A Codex name ending in an effort word is the model itself.
+    assert.equal(row("Codex").querySelector(".prov-line-sub").textContent, "Planning · Code · gpt-5.1-codex-max");
 
-    // 5. Removing all active providers removes Providers trigger and falls back focus to + Provider.
-    for (const id of [10, 21, 22]) {
-      if (!header.querySelector("#providers-menu")) {
-        await act(async () => header.querySelector(".header-providers button").click());
-      }
-      const removeBtn = Array.from(header.querySelectorAll("#providers-menu .prov-pop-foot button"))
-        .find((b) => b.textContent.includes("Remove"));
-      await act(async () => removeBtn.click());
-      if (id === 10) await sendEsc(header.querySelector("#providers-menu"));
-    }
-    assert.equal(header.querySelector(".header-providers button"), null);
-    assert.equal(focusedEl, addTrigger());
+    // Cancel drops the draft and keeps focus on the row, so Escape still works.
+    const codeChip = () => Array.from(menu().querySelectorAll(".lab-sm[aria-pressed]")).find((b) => b.textContent === "Code");
+    await act(async () => codeChip().click());
+    assert.equal(codeChip().getAttribute("aria-pressed"), "true");
+    await act(async () => button("Cancel").click());
+    assert.equal(focusedEl, row("Claude"));
+    await act(async () => row("Claude").click());
+    assert.equal(codeChip().getAttribute("aria-pressed"), "false");
+
+    // Escape closes even when focus has fallen out of the menu.
+    await sendEsc(document.body);
+    assert.equal(menu(), null);
+    await act(async () => trigger().click());
+    await act(async () => row("Claude").click());
+
+    // 4. Adding and removing keep focus in the menu, whose row is replaced.
+    await act(async () => button("Add Claude").click());
+    assert.equal(focusedEl, menu());
+    await act(async () => row("Claude").click());
+    await act(async () => button("Remove").click());
+    assert.equal(focusedEl, menu());
+
+    // 5. With no provider left the trigger stays, offering all three.
+    await act(async () => row("Codex").click());
+    await act(async () => button("Remove").click());
+    assert.equal(trigger().querySelectorAll(".prov-badge").length, 0);
+    assert.equal(menu().querySelectorAll(".prov-line.is-missing").length, 3);
+    await sendEsc(menu());
+    assert.equal(focusedEl, trigger());
   } finally {
     await act(async () => root.unmount());
     client.clear();
@@ -718,7 +720,7 @@ test("popups outside a scroller scroll by themselves because the window is clipp
 
   assert.match(rules(".app"), /overflow:\s*clip/);
   for (const selector of ["html", "body"]) assert.match(rules(selector), /overscroll-behavior:\s*none/, selector);
-  for (const selector of [".popover", ".canvas-bar .menu", ".header-add .prov-pop", ".header-providers .prov-pop"]) {
+  for (const selector of [".popover", ".canvas-bar .menu", ".header-providers .prov-pop"]) {
     assert.match(rules(selector), /max-height:/, selector);
     assert.match(rules(selector), /overflow-y:\s*auto/, selector);
   }
