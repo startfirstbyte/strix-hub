@@ -26,7 +26,7 @@ function agyRuleOf(rule: string): string | null {
 
 type EditableRule = { rule: string; agy_rule: string | null; orig: string; on: boolean };
 
-/** Uncorrected rule: use the Antigravity Hub to calculate; corrected: recount by the input cell. */
+/** Antigravity form of a rule: the Hub's `agy_rule` while unedited, converted here once edited. */
 const agyOf = (r: EditableRule) => (r.rule === r.orig ? r.agy_rule ?? null : agyRuleOf(r.rule));
 
 /** Why the request offers no rule to edit. */
