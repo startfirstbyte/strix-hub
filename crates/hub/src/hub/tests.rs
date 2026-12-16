@@ -1101,6 +1101,97 @@ fn labels_room_routing_and_turn_replies() {
 }
 
 #[test]
+fn briefing_orders_master_sections_and_then_shows_only_new_messages() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let room = h
+        .create_labels_room(
+            dir.path().to_str().unwrap(),
+            &[
+                NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![label_id(&h, "Code"), label_id(&h, "Planning")],
+                    model: None,
+                    effort: None,
+                },
+                NewRoomProvider {
+                    provider: "codex".into(),
+                    master: false,
+                    label_ids: vec![label_id(&h, "Testing")],
+                    model: None,
+                    effort: None,
+                },
+            ],
+        )
+        .unwrap();
+    let master = h
+        .members(&room.code)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.label == "Claude")
+        .unwrap();
+    let key = member_key_of(&h, master.id);
+    h.post_user(&room.code, "First request").unwrap();
+    let full = h.read(&key).unwrap();
+    let mut remaining = full.as_str();
+    for section in [
+        "ROOM ",
+        "You: Claude (Master), labels: Planning, Code",
+        "Code write access: enabled",
+        "Other members: Codex: Testing",
+        "## Your label instructions",
+        "### Planning",
+        "### Code",
+        "## Master responsibilities",
+        "## New messages",
+        "User: First request",
+    ] {
+        remaining = remaining
+            .split_once(section)
+            .unwrap_or_else(|| panic!("Missing or out of order: {section}\n{full}"))
+            .1;
+    }
+    assert_eq!(h.read(&key).unwrap(), "No new messages.");
+    let id = h.post_user(&room.code, "Next request").unwrap();
+    assert_eq!(
+        h.read(&key).unwrap(),
+        format!("\n## New messages (1)\n#{id} User: Next request")
+    );
+}
+
+#[test]
+fn isolated_briefing_acknowledges_only_messages_through_turn_start() {
+    let h = hub();
+    let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (key, member) = seat(&h, &code, "Coder");
+    h.conn()
+        .execute(
+            "UPDATE members SET cli_session_id='isolated:test' WHERE id=?1",
+            [member],
+        )
+        .unwrap();
+    let first = h.post_user(&code, "Inside boundary").unwrap();
+    h.begin_task_turn(member, &h.turn_start(member).unwrap())
+        .unwrap();
+    let later = h.post_user(&code, "After boundary").unwrap();
+    let preview = h.preview_isolated_briefing(&key).unwrap();
+    assert!(
+        preview
+            .text
+            .contains(&format!("#{first} User: Inside boundary"))
+    );
+    assert!(!preview.text.contains("After boundary"));
+    h.acknowledge_isolated_briefing(member, "isolated:test", &preview)
+        .unwrap();
+    assert_eq!(h.member(&key).unwrap().read_upto, Some(first));
+    assert_eq!(
+        h.read(&key).unwrap(),
+        format!("\n## New messages (1)\n#{later} User: After boundary")
+    );
+}
+
+#[test]
 fn briefing_adds_design_kit_only_for_design_members() {
     let h = hub();
     let dir = tempfile::tempdir().unwrap();
