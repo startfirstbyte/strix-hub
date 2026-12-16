@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{ApiError, ApiResult};
-use crate::{agents::Provider, hub::Hub, permissions::RoomPermissionMode};
+use crate::{hub::Hub, permissions::RoomPermissionMode};
 
 #[derive(Deserialize)]
 struct NewRoom {
@@ -60,23 +60,6 @@ pub(super) async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) ->
         room.permission_mode = Some(RoomPermissionMode::FullAccess);
     }
     let members = h.members(&code)?;
-    let mut notices =
-        Hub::permission_mode_messages(&members, RoomPermissionMode::availability_notice)
-            .into_iter()
-            .collect::<std::collections::HashMap<_, _>>();
-    if members.iter().any(|member| {
-        member.launched
-            && Provider::parse(&member.app).is_ok_and(|provider| {
-                RoomPermissionMode::Auto.uses_isolation(provider, member.isolated)
-            })
-    }) {
-        let auto = notices.entry(RoomPermissionMode::Auto).or_default();
-        auto.push("Isolated Antigravity sessions in Auto support ordinary writes only. Commands and deletions are blocked.");
-        if let Some(reason) = crate::agents::antigravity_review_unavailable_reason() {
-            auto.push(reason);
-            auto.push("Restore the isolated environment to resume, or select Auto and use Restart to start a new standard session.");
-        }
-    }
     Ok(Json(json!({
         "room": room,
         "base_permission_mode": base_permission_mode,
@@ -84,7 +67,6 @@ pub(super) async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) ->
         "full_access_eligible_member_ids": access.eligible_member_ids,
         "permission_mode_limits": Hub::permission_mode_messages(&members, RoomPermissionMode::unsupported_reason)
             .into_iter().collect::<std::collections::HashMap<_, _>>(),
-        "permission_mode_notices": notices,
         "members": members,
         "handoffs": h.handoffs(&code)?,
         // null = enough RAM; the value is that Strix is pausing to open the new turn.

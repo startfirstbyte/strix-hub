@@ -171,7 +171,13 @@ export default function Timeline(props: TimelineProps) {
     </div>
     {away && (
       <button type="button" className="jump-bottom" aria-label="Jump to latest" title="Jump to latest"
-        onClick={() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }}>
+        onClick={() => {
+          const el = scroller.current;
+          if (!el) return;
+          el.scrollTop = el.scrollHeight;
+          // The button unmounts once at the bottom; hand focus to the message input so it is not lost.
+          el.parentElement?.querySelector<HTMLTextAreaElement>("#msg")?.focus();
+        }}>
         {Icon.chevronDown(16)}
       </button>
     )}

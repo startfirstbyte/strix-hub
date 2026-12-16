@@ -169,7 +169,7 @@ export default function PermissionModeMenu({
                 </div>
               )}
               <p className="permission-mode-note">
-                Lasts until you revoke it or Strix restarts.
+                Lasts until you revoke it or Strix restarts. Revoking stops running Full access turns.
               </p>
               <div className="permission-mode-actions">
                 <button type="button" className="btn small permission-mode-cancel" onClick={() => setConfirmingFullAccess(false)}>Cancel</button>

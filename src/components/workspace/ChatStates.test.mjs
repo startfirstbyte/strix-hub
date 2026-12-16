@@ -133,6 +133,18 @@ test("timeline growth follows the bottom until the reader scrolls up", async (t)
   assert.equal(scroll.scrollTop, 1000);
 });
 
+test("jumping to the latest message hands focus to the message input", async (t) => {
+  t.mock.method(hub, "messages", async () => []);
+  await renderChat(t);
+  const scroll = document.querySelector(".chat-shell .scroll");
+  const focus = t.mock.method(document.querySelector("#msg"), "focus", () => {});
+  Object.assign(scroll, { scrollHeight: 800, clientHeight: 300, scrollTop: 0 });
+  await act(async () => scroll.dispatchEvent(new window.Event("scroll", { bubbles: true })));
+  await act(async () => document.querySelector(".jump-bottom").click());
+  assert.equal(scroll.scrollTop, 800);
+  assert.equal(focus.mock.callCount(), 1);
+});
+
 test("new timeline entries scroll into view until the reader scrolls up", async (t) => {
   t.mock.method(hub, "messages", async () => []);
   const scrolls = t.mock.method(window.HTMLElement.prototype, "scrollIntoView", () => {});

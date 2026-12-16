@@ -254,13 +254,14 @@ body.resizing iframe { pointer-events: none !important; }
    useComposerDock publishes --dock-height and --scroll-gutter. */
 .chat-shell .scroll { scroll-padding-bottom: var(--dock-height, 0px); }
 .chat-shell .timeline, .room.split .chat-shell .timeline { padding-bottom: calc(var(--dock-height, 0px) + 8px); }
-.chat-shell .composer {
+.chat-shell .composer, .room.split .chat-shell .composer {
   position: absolute; left: var(--scroll-gutter, 0px); right: var(--scroll-gutter, 0px); bottom: 0; z-index: 5;
   padding-top: 24px; padding-bottom: 12px; pointer-events: none;
   background: linear-gradient(to top, var(--surface) 55%, transparent);
 }
 .chat-shell .composer > * { pointer-events: auto; }
 .chat-shell .composer .sug-chip { background: var(--surface); }
+.chat-shell .composer > .err { padding: 4px 8px; border-radius: 8px; background: var(--surface); }
 .composer form.chat-composer {
   flex-direction: column; align-items: stretch; gap: 8px; padding: 8px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 24px #0002;
@@ -282,10 +283,11 @@ body.resizing iframe { pointer-events: none !important; }
 .composer-attach:hover { background: var(--sunk); color: var(--ink); }
 .composer-send { background: var(--accent); color: var(--on-accent); }
 .composer-send:disabled { background: var(--sunk); color: var(--muted); cursor: default; }
-.composer-keys { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 12px; }
+.composer-hint.composer-keys { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 12px; }
 .composer-keys kbd { font-family: "JetBrains Mono", ui-monospace, monospace; }
 .jump-bottom {
-  position: absolute; left: 50%; bottom: calc(var(--dock-height, 80px) - 12px); transform: translateX(-50%); z-index: 6;
+  /* Below the composer's layer, so the permission menu covers it. */
+  position: absolute; left: 50%; bottom: var(--dock-height, 80px); transform: translateX(-50%); z-index: 4;
   display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0;
   border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-2);
   box-shadow: 0 8px 24px #0002; cursor: pointer;

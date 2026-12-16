@@ -87,21 +87,6 @@ impl RoomPermissionMode {
             None
         }
     }
-
-    pub(crate) fn availability_notice(self, provider: Provider) -> Option<&'static str> {
-        match (self, provider) {
-            (Self::Auto, Provider::Antigravity) => Some(
-                "Standard Antigravity writers use agy's native Auto mode, which reviews actions itself and can write outside the project.",
-            ),
-            (Self::Auto, Provider::Codex) => Some(
-                "Codex writers use Approve for me: requests to leave the sandbox are reviewed by Codex, not shown to you.",
-            ),
-            (Self::Auto, Provider::Claude) => Some(
-                "Claude Code writers use Accept edits and require an unmanaged personal sign-in. Shell commands, including tests, and web tools require Strix approval.",
-            ),
-            _ => None,
-        }
-    }
 }
 
 impl rusqlite::types::FromSql for RoomPermissionMode {
