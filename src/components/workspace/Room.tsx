@@ -11,6 +11,7 @@ import { useProviderChanges } from "../inspector/useProviderChanges";
 import FileViewer from "../inspector/FileViewer";
 import type { FileRef } from "../../lib/reply";
 import RoomHeader from "./room/RoomHeader";
+import type { HeaderPopover } from "./room/headerPopover";
 import { usePermissionMode } from "./room/usePermissionMode";
 
 const EMPTY_MEMBERS: Member[] = [];
@@ -18,7 +19,12 @@ const EMPTY_HANDOFFS: Handoff[] = [];
 const EMPTY_FILES: Attachment[] = [];
 const EMPTY_PERMISSIONS: PermissionRequest[] = [];
 
-export default function Room({ code, header, onOpenRoles }: { code: string; header: HTMLDivElement | null; onOpenRoles: () => void }) {
+export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
+  code: string;
+  header: HTMLDivElement | null;
+  onOpenRoles: () => void;
+  onOpenConnections: () => void;
+}) {
   const [canvasState, setCanvasState] = useState<"closed" | "open" | "closing">("closed");
   const canvasOpen = canvasState === "open";
   const canvasMounted = canvasState !== "closed";
@@ -26,8 +32,7 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
   const wasFull = useRef(false);
   const [canvasFull, setCanvasFull] = useState(false);
   const [chatWidth, setChatWidth] = useChatWidth();
-  const [envOpen, setEnvOpen] = useState(false);
-  const [headerPopover, setHeaderPopover] = useState(false);
+  const [headerPopover, setHeaderPopover] = useState<HeaderPopover | null>(null);
   const [dialog, setDialog] = useState<null | "members" | "invite">(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
@@ -156,7 +161,7 @@ export default function Room({ code, header, onOpenRoles }: { code: string; head
       {header && createPortal(
         <RoomHeader code={code} info={info} isLabels={isLabels} agents={agents} activeAgents={activeAgents}
           env={env} waitingPermissionIds={waitingPermissionIds} providerChanges={providerChanges}
-          popover={headerPopover} setPopover={setHeaderPopover} envOpen={envOpen} setEnvOpen={setEnvOpen}
+          open={headerPopover} setOpen={setHeaderPopover} onOpenConnections={onOpenConnections}
           canvasOpen={canvasOpen} onToggleCanvas={() => { setCanvasState(canvasOpen ? "closing" : "open"); }}
           onOpenDialog={setDialog} onOpenRoles={onOpenRoles} />, header
       )}

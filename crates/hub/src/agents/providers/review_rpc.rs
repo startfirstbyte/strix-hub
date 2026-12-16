@@ -22,7 +22,7 @@ use crate::{
 #[cfg(test)]
 use super::codex;
 
-pub(super) struct Rpc {
+pub(in crate::agents) struct Rpc {
     input: Box<dyn AsyncWrite + Unpin + Send>,
     output: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
     next_id: u64,
@@ -44,7 +44,7 @@ impl Rpc {
         ))
     }
 
-    fn from_streams(
+    pub(in crate::agents) fn from_streams(
         input: impl AsyncWrite + Unpin + Send + 'static,
         output: impl AsyncRead + Unpin + Send + 'static,
     ) -> Self {
@@ -81,7 +81,7 @@ impl Rpc {
         Ok(id)
     }
 
-    pub(super) async fn notify(&mut self, method: &str) -> Result<()> {
+    pub(in crate::agents) async fn notify(&mut self, method: &str) -> Result<()> {
         self.write(json!({"jsonrpc":"2.0","method":method})).await
     }
 
@@ -94,7 +94,11 @@ impl Rpc {
         self.write(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Strix does not authorize this request"}})).await
     }
 
-    pub(super) async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+    pub(in crate::agents) async fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
         let id = self.send(method, params).await?;
         loop {
             let message = self.recv().await?;

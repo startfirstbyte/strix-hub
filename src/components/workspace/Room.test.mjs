@@ -389,7 +389,7 @@ test("Labels room renders compact breadcrumb header and the provider menu", asyn
 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client },
-      createElement(Room, { code: "lab", header, onOpenRoles() {} }),
+      createElement(Room, { code: "lab", header, onOpenRoles() {}, onOpenConnections() {} }),
     )));
 
     // Compact breadcrumb header & no separate provider strip/grid.
@@ -631,7 +631,7 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client },
-      createElement(Room, { code: "lab", header, onOpenRoles() {} }),
+      createElement(Room, { code: "lab", header, onOpenRoles() {}, onOpenConnections() {} }),
     )));
 
     const trigger = () => header.querySelector(".header-providers .prov-stack");

@@ -51,6 +51,7 @@ const CALLS = {
   cancelLogin: [["codex"], ["cancel_login", { provider: "codex" }]],
   providers: [[true], get("/providers?refresh=1")],
   refreshProvider: [["codex"], post("/providers/codex/refresh")],
+  providerUsage: [["codex", true], get("/providers/codex/usage?refresh=1")],
   launchAgent: [["c", "claude", "Coder", null, null], post("/rooms/c/agents", { provider: "claude", role: "Coder", model: null, effort: null })],
   restart: [[2], post("/members/2/restart")],
   resume: [[2], post("/members/2/resume")],
