@@ -100,7 +100,8 @@ impl Hub {
                 params![task, member],
                 |row| row.get(0),
             )?),
-            Some((Some(_), _)) => Ok(false),
+            Some((Some(TurnAccess::Write), None)) => Ok(true),
+            Some((Some(TurnAccess::Read), _)) => Ok(false),
             Some((None, _)) | None => has_writes_code_label(conn, member),
         }
     }
@@ -177,5 +178,5 @@ fn not_writer_message(writer: &str) -> String {
 
 /// Refusal when the agent in the labeling room intends to edit a file other than `.strix/`.
 pub(super) fn not_code_label_message() -> String {
-    "Project writes require an active task that grants write access. You can still write canvas files and attachments in .strix/ when the provider allows it.".to_string()
+    "Project writes require a write-enabled task or a direct user chat turn. You can still write canvas files and attachments in .strix/ when the provider allows it.".to_string()
 }

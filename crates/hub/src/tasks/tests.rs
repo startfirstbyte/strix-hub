@@ -557,6 +557,7 @@ async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
     )
     .unwrap();
     h.dispatch_for_test(&room);
+    h.post_user(&room, "@Codex review this change").unwrap();
     h.grant_full_access(&room).unwrap();
     let sem = tokio::sync::Semaphore::new(2);
     let running = std::sync::Mutex::default();
@@ -577,6 +578,7 @@ async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
         Some(crate::permissions::RoomPermissionMode::FullAccess)
     );
     assert_eq!(turn.exec_task_id, Some(2));
+    assert!(turn.woken_by_user);
     assert_eq!(reader.turn_access, Some(crate::agents::TurnAccess::Read));
     assert_eq!(
         reader.permission_mode,
@@ -701,7 +703,7 @@ fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
             let next = h.turn_start(worker).unwrap();
             assert_eq!(next.exec_task_id, resumes.then_some(1));
             h.begin_task_turn(worker, &next).unwrap();
-            assert_eq!(h.agent_job(worker).unwrap().unwrap().can_write, resumes);
+            assert!(h.agent_job(worker).unwrap().unwrap().can_write);
             h.read(&key).unwrap();
             h.settle_task_turn(
                 worker,
@@ -840,7 +842,7 @@ fn permission_decision_resumes_same_task_but_side_mention_does_not() {
     let side = h.turn_start(worker).unwrap();
     assert_eq!(side.exec_task_id, None);
     h.begin_task_turn(worker, &side).unwrap();
-    assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
+    assert!(h.agent_job(worker).unwrap().unwrap().can_write);
     h.read(&key).unwrap();
     h.settle_task_turn(
         worker,

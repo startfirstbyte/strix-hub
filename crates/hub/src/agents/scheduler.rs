@@ -172,14 +172,18 @@ fn requires_writer_lock(job: &AgentJob) -> bool {
 pub(crate) fn label_turn_access(
     conn: &rusqlite::Connection,
     job: &AgentJob,
-    task: Option<i64>,
+    turn: &TurnStart,
 ) -> Result<Option<super::TurnAccess>> {
     use super::TurnAccess;
     if job.flow != "labels" {
         return Ok(None);
     }
-    let Some(task) = task else {
-        return Ok(Some(TurnAccess::Read));
+    let Some(task) = turn.exec_task_id else {
+        return Ok(Some(if turn.woken_by_user {
+            TurnAccess::Write
+        } else {
+            TurnAccess::Read
+        }));
     };
     let writes = conn.query_row(
         "SELECT EXISTS(
@@ -221,7 +225,7 @@ pub(crate) async fn acquire_agent_turn<'a>(
     };
     let mut turn =
         Hub::capture_turn_start(&conn, member_id, Some(job.room_id), job.permission_mode)?;
-    turn.access = label_turn_access(&conn, &job, turn.exec_task_id)?;
+    turn.access = label_turn_access(&conn, &job, &turn)?;
     if let Some(access) = turn.access {
         job.can_write = access.can_write();
         job.turn_access = Some(access);
