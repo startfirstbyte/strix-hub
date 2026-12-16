@@ -2339,3 +2339,192 @@ fn retry_failure_and_recovery_preserve_their_column_effects() {
         "Task #1 already has status cancelled"
     );
 }
+
+#[test]
+fn prepare_tasks_preserves_validation_order_exact_errors_and_leaves_db_untouched() {
+    let h = hub();
+    let (_code, _, ck, _, _) = setup_room(&h);
+    let before = db_counts(&h);
+
+    // Pass 1 (title/ref/label/provider across all tasks) runs before Pass 2 (dependencies).
+    assert_eq!(
+        err_of(
+            &h,
+            &ck,
+            &[
+                spec(Some("a"), "Code", "Valid", Some(vec!["missing"])),
+                spec(Some("b"), "UnknownLabel", "   ", None),
+            ],
+        ),
+        "A task must have a title"
+    );
+
+    // Within Pass 1: duplicate ref is reported before unknown label on the same task.
+    assert_eq!(
+        err_of(
+            &h,
+            &ck,
+            &[
+                spec(Some("dup"), "Code", "First", None),
+                spec(Some("dup"), "NoSuchLabel", "Second", None),
+            ],
+        ),
+        "Duplicate task reference \"dup\""
+    );
+
+    // Unknown label is reported before inactive provider on the same task.
+    assert_eq!(
+        err_of(
+            &h,
+            &ck,
+            &[TaskSpec {
+                ref_id: None,
+                label: "NoSuchLabel".into(),
+                provider: Some("codex".into()),
+                title: "Bad label".into(),
+                brief: None,
+                after: None,
+            }],
+        ),
+        "Unknown label \"NoSuchLabel\""
+    );
+
+    // Explicit provider not in the room fails with the exact active-member error.
+    assert_eq!(
+        err_of(
+            &h,
+            &ck,
+            &[TaskSpec {
+                ref_id: None,
+                label: "Code".into(),
+                provider: Some("codex".into()),
+                title: "Needs codex".into(),
+                brief: None,
+                after: None,
+            }],
+        ),
+        "codex is not an active member of this room"
+    );
+
+    assert_eq!(db_counts(&h), before);
+}
+
+#[test]
+fn room_tasks_orders_plans_tasks_and_multiple_incomplete_dependencies() {
+    let h = hub();
+    let (code, claude, ck, _agy, _ak) = setup_room(&h);
+
+    // Plan 1: task #3 depends on both #1 (Planning) and #2 (Design), listed in reverse order.
+    h.create_tasks(
+        &ck,
+        &[
+            spec(Some("p"), "Planning", "Plan work", None),
+            spec(Some("d"), "Design", "Design UI", None),
+            spec(Some("c"), "Code", "Build", Some(vec!["d", "p"])),
+        ],
+    )
+    .unwrap();
+    // Plan 2: single task to verify ascending plan order.
+    h.create_tasks(&ck, &[spec(None, "Code", "Follow-up", None)])
+        .unwrap();
+
+    let plans = h.room_tasks(&code).unwrap();
+    assert_eq!(plans.len(), 2);
+    assert!(plans[0].id < plans[1].id);
+    assert_eq!(
+        plans[0].tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(plans[0].tasks[2].state, "waiting_dep");
+    // Dependencies are ordered by dep.id ascending ("Planning" #1 before "Design" #2).
+    assert_eq!(
+        plans[0].tasks[2].waiting_for.as_deref(),
+        Some("Planning, Design")
+    );
+
+    // Marking task #1 done in-turn leaves it in temp.pending_results until settlement,
+    // so room_tasks still treats it as an incomplete dependency.
+    let turn = h.turn_start(claude).unwrap();
+    h.begin_task_turn(claude, &turn).unwrap();
+    h.update_task(&ck, 1, "done", None, Some("Plan ready"))
+        .unwrap();
+    let during_turn = h.room_tasks(&code).unwrap();
+    assert_eq!(
+        during_turn[0].tasks[2].waiting_for.as_deref(),
+        Some("Planning, Design")
+    );
+
+    // After settling the turn, temp.pending_results is cleared and only Design remains.
+    h.settle_task_turn(
+        claude,
+        Instant::now(),
+        false,
+        &turn,
+        Some(("DONE Plan ready", None)),
+        None,
+    )
+    .unwrap();
+    let after_settle = h.room_tasks(&code).unwrap();
+    assert_eq!(after_settle[0].tasks[2].state, "waiting_dep");
+    assert_eq!(
+        after_settle[0].tasks[2].waiting_for.as_deref(),
+        Some("Design")
+    );
+}
+
+#[test]
+fn settle_task_turn_consumes_marker_on_non_labels_return_and_deduplicates_requeue_wake() {
+    let h = hub();
+    // Non-labels room: early return must still consume task_updated_in_turn.
+    let roles_room = h.create_room("", "Roles", None, "review").unwrap();
+    let (roles_member, _) = h
+        .add_test_member(&roles_room.code, "claude_code", None)
+        .unwrap();
+    h.task_updated_in_turn
+        .lock()
+        .unwrap()
+        .insert(roles_member, 99);
+    let roles_turn = h.turn_start(roles_member).unwrap();
+    h.settle_task_turn(
+        roles_member,
+        Instant::now(),
+        false,
+        &roles_turn,
+        Some(("Done", None)),
+        None,
+    )
+    .unwrap();
+    assert!(
+        !h.task_updated_in_turn
+            .lock()
+            .unwrap()
+            .contains_key(&roles_member)
+    );
+
+    // Requeue in a labels room: adds one "Resuming task" event when no pending assignment
+    // exists, and does not duplicate it when temp.pending_assignments already holds the task.
+    let h = hub();
+    let (_, worker, _, _, turn) = chained_turn(&h);
+    let resume_count = || -> i64 {
+        h.conn()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE task_id = 1 AND body LIKE 'Resuming task #1%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(resume_count(), 0);
+    h.settle_task_turn(worker, Instant::now(), true, &turn, None, None)
+        .unwrap();
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_eq!(resume_count(), 1);
+
+    // Start the task again while its resume assignment is still undelivered in inbox
+    // (so temp.pending_assignments already contains task #1), then cancel again.
+    h.begin_task_turn(worker, &turn).unwrap();
+    h.settle_task_turn(worker, Instant::now(), true, &turn, None, None)
+        .unwrap();
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_eq!(resume_count(), 1);
+}
