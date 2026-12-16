@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { roleColor, timeOf, type Attachment, type Message, type PermissionRequest, type PlanView } from "../../../lib/api";
 import { ProviderBadge } from "../../../lib/icons";
 import type { FileRef } from "../../../lib/reply";
@@ -44,7 +44,25 @@ type MessageProps = {
   onOpenPath: (file: FileRef) => void;
 };
 
-function MessageContent({ m, files, onOpenFile, onOpenPath }: MessageProps) {
+/** Attachments are compared field by field, so a reloaded file list re-renders only the messages it changes. */
+function sameAttachments(a: Attachment[], b: Attachment[]): boolean {
+  return a.length === b.length && a.every((file, i) => {
+    const other = b[i];
+    return file === other || (Object.keys({ ...file, ...other }) as (keyof Attachment)[])
+      .every((key) => file[key] === other[key]);
+  });
+}
+
+function sameMessage(a: MessageProps, b: MessageProps): boolean {
+  return a.m === b.m && a.onOpenFile === b.onOpenFile && a.onOpenPath === b.onOpenPath
+    && (a.files === b.files || sameAttachments(attachmentsOf(a.m, a.files), attachmentsOf(b.m, b.files)));
+}
+
+/**
+ * Memoized because the timeline renders on every room, task and permission update. `m` keeps its identity
+ * between polls, and the callbacks must be stable.
+ */
+const MessageContent = memo(function MessageContent({ m, files, onOpenFile, onOpenPath }: MessageProps) {
   if (m.kind === "event") return <div className="event">{m.body}</div>;
   const atts = attachmentsOf(m, files);
   if (isMine(m)) {
@@ -63,7 +81,7 @@ function MessageContent({ m, files, onOpenFile, onOpenPath }: MessageProps) {
       <MessageAttachments items={atts} onOpen={onOpenFile} />
     </AgentMessage>
   );
-}
+}, sameMessage);
 
 type TimelineData = ReturnType<typeof buildChatTimeline>;
 

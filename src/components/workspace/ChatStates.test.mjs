@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
+import { marked } from "marked";
 import { act, createElement } from "react";
 import { createServer } from "vite";
 
@@ -361,4 +362,86 @@ test("a diagram in a user message stays code and is never drawn", async (t) => {
   assert.equal(user.querySelector(".md-graph"), null);
   assert.match(user.querySelector(".code-block").textContent, /flowchart LR/);
   assert.equal(user.querySelectorAll(".md-frame").length, 1);
+});
+
+test("a long chat renders a message again only when that message changes", async (t) => {
+  const message = (id) => ({
+    id, kind: "chat", from: id % 2 ? "You" : "Claude", role: null, body: `**DONE** message ${id}`,
+    reply_to: null, created_at: id,
+  });
+  const history = Array.from({ length: 200 }, (_, i) => message(i + 1));
+  // Provider messages of a task are shown inside its task block, not in the timeline.
+  const talk = [301, 302].map((id) => ({
+    ...message(id), from: "Claude", body: `@Codex talk ${id}`, task_id: 7,
+  }));
+  const task = {
+    id: 7, member_id: 1, provider: "claude", label: "Code", title: "Build", brief: "", state: "running",
+    waiting_for: null, note: null, run_seconds: 0, tool_count: 0, steps: [], tools: [],
+  };
+  const plan = (toolCount) => [{ id: 1, message_id: null, created_at: 400, tasks: [{ ...task, tool_count: toolCount }] }];
+  let messages = [...history, ...talk];
+  let plans = plan(0);
+  // A task message is parsed each time it renders.
+  let parsed = 0;
+  const lexer = marked.lexer.bind(marked);
+  t.mock.method(marked, "lexer", (source, options) => {
+    if (source.startsWith("talk ")) parsed += 1;
+    return lexer(source, options);
+  });
+  t.mock.method(hub, "messages", async (_code, after) => messages.filter((m) => m.id > after));
+  t.mock.method(hub, "tasks", async () => plans);
+  // Each render of a message formats its `created_at` once, which equals its ID here.
+  let rendered = [];
+  const format = Date.prototype.toLocaleTimeString;
+  t.mock.method(Date.prototype, "toLocaleTimeString", function (...args) {
+    rendered.push(this.getTime() / 1000);
+    return format.apply(this, args);
+  });
+  const member = (activity) => ({
+    id: 1, label: "Claude", app: "claude", role: null, status: "working", observer: false, launched: true,
+    model: null, effort: null, wake_error: null, writer: true, asleep: false, master: true, labels: [], activity,
+  });
+  const { client, render } = await renderChat(t, { isLabels: true, members: [member(null)] });
+  const changes = {};
+  const talkRenders = {};
+  const measure = async (name, change) => {
+    rendered = [];
+    parsed = 0;
+    await change();
+    talkRenders[name] = parsed;
+    changes[name] = [...new Set(rendered)];
+  };
+  assert.equal(new Set(rendered).size, 200);
+  assert.ok(parsed >= talk.length);
+
+  await measure("activity", () => render({
+    members: [member({ started_at: 1, steps: [], current: null, recent: [] })],
+  }));
+  await measure("tasks", async () => {
+    plans = plan(3);
+    await act(async () => { await client.refetchQueries({ queryKey: ["room", "demo", "tasks"] }); });
+  });
+  await measure("permissions", () => render({ permissions: [] }));
+  await measure("new message", async () => {
+    messages = [...history, ...talk, message(401)];
+    await act(async () => { await client.refetchQueries({ queryKey: ["room", "demo", "messages"] }); });
+  });
+  await measure("attachment", () => render({ files: [{
+    id: 9, message_id: 4, from: "Claude", path: "notes.txt", name: "notes.txt", mime: "text/plain",
+    bytes: 1, note: null, created_at: 4,
+  }] }));
+
+  t.diagnostic(`messages rendered: ${Object.entries(changes).map(([k, v]) => `${k}=${v.length}`).join(", ")}`);
+  t.diagnostic(`task messages rendered: ${Object.entries(talkRenders).map(([k, v]) => `${k}=${v}`).join(", ")}`);
+  assert.match(text(), /talk 301/);
+  assert.match(text(), /message 401/);
+  assert.match(text(), /notes\.txt/);
+  assert.deepEqual(changes, {
+    activity: [], tasks: [], permissions: [], "new message": [401], attachment: [4],
+  });
+  assert.deepEqual(talkRenders, { activity: 0, tasks: 0, permissions: 0, "new message": 0, attachment: 0 });
+
+  // A renamed member must still reach the task message that mentions it.
+  await render({ members: [member(null), { ...member(null), id: 2, label: "codex", app: "codex" }] });
+  assert.match(text(), /Claude → codex/);
 });
