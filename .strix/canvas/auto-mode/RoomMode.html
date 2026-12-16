@@ -41,7 +41,6 @@
     .am-bubble { background: var(--ground); border-radius: var(--r-lg) var(--r-lg) var(--r-lg) 4px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .mine .am-bubble { background: var(--accent-soft); border-radius: var(--r-lg) var(--r-lg) 4px var(--r-lg); }
     .am-meta { display: block; }
-    .am-meta strong { color: var(--accent); font-weight: 650; margin-right: 6px; }
     .composer { position: relative; padding-block: 8px 20px; }
     .input-row, .composer-footer { display: flex; align-items: center; gap: 8px; }
     .input-row { align-items: flex-end; }
@@ -156,9 +155,13 @@
             <p class="bubble am-bubble">Update the composer so the active room mode is easy to see.</p>
             <span class="meta am-meta">09:41</span>
           </article>
-          <article class="message">
-            <div class="meta am-meta"><strong>Codex</strong> Master · 09:42</div>
-            <p class="bubble am-bubble">The next pass can cover the compact chat pane.</p>
+          <article class="provider-reply">
+            <div class="msg-head">
+              <span class="prov-badge c-codex" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/><path d="M12 3v6.4M19.5 7.3L14.2 10.7M19.5 16.7l-5.3-3.4M12 21v-6.4M4.5 16.7l5.3-3.4M4.5 7.3l5.3 3.4"/></svg></span>
+              <b class="c-codex">Codex</b><span>Master</span>
+            </div>
+            <div class="msg-content"><div class="md-reply"><p>The next pass can cover the compact chat pane.</p></div></div>
+            <div class="msg-foot"><time class="msg-foot-time">09:42</time></div>
           </article>
         </section>
       </div>

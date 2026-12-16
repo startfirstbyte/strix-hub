@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1040x480">
+<title>Strix — Provider reply</title>
+<link rel="stylesheet" href="kit.css">
+<style>
+  body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 100vh; }
+  .preview { display: grid; align-content: start; gap: var(--sp-4); padding: var(--sp-6); background: var(--ground); }
+  .preview + .preview { border-inline-start: 1px solid var(--line); }
+  @media (max-width: 640px) {
+    body { grid-template-columns: minmax(0, 1fr); }
+    .preview + .preview { border-inline-start: 0; border-block-start: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<section class="preview" data-preview="morning"><h1>Morning Mist</h1></section>
+<section class="preview" data-preview="night" data-theme="night"><h1>Night Mist</h1></section>
+<template id="provider-reply">
+  <article class="provider-reply">
+    <div class="msg-head">
+      <span class="prov-badge c-claude" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg></span>
+      <b class="c-claude">Claude</b>
+    </div>
+    <div class="act-trace">
+      <button type="button" class="act-trace-btn" aria-expanded="false"><span>Ran 1 command, read 1 file</span><span class="act-trace-chev" aria-hidden="true">›</span></button>
+      <ul class="act-trace-list" hidden>
+        <li><b>Read</b><span>Field mapping</span></li>
+        <li><b>Run</b><code>npm test</code></li>
+      </ul>
+    </div>
+    <div class="msg-content">
+      <div class="status-row"><span class="badge-status st-done">Done</span><div class="lead">Field mapping is ready for review.</div></div>
+      <div class="md-frame">
+        <div class="md-frame-head">
+          <span class="md-frame-title">Table · 4 columns × 2 rows</span>
+          <span class="md-frame-actions"><button type="button" class="mini-act">Expand</button></span>
+        </div>
+        <div class="md-table-scroll">
+          <table>
+            <thead><tr><th>Issue</th><th>Area</th><th>Status</th><th>Owner</th></tr></thead>
+            <tbody>
+              <tr><td><code>#4079</code></td><td>Schema mapping</td><td>Ready</td><td>Claude</td></tr>
+              <tr><td><code>#4080</code></td><td>Search filter</td><td>Pending</td><td>Codex</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="msg-foot">
+      <button type="button" class="mini-act">Copy</button>
+      <button type="button" class="mini-act">Raw</button>
+      <span class="msg-foot-time">10:45</span>
+    </div>
+  </article>
+</template>
+<script>
+  const template = document.getElementById("provider-reply");
+  for (const preview of document.querySelectorAll("[data-preview]")) {
+    preview.append(template.content.cloneNode(true));
+    const button = preview.querySelector(".act-trace-btn");
+    const trace = preview.querySelector(".act-trace-list");
+    trace.id = "provider-trace-" + preview.dataset.preview;
+    button.setAttribute("aria-controls", trace.id);
+    button.addEventListener("click", () => {
+      trace.hidden = !trace.hidden;
+      button.setAttribute("aria-expanded", String(!trace.hidden));
+    });
+  }
+</script>
+</body>
+</html>
