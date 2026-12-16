@@ -2362,15 +2362,20 @@ fn agent_job_reads_labels_and_roles_from_the_room_flow() {
     assert!(job(i64::MAX).is_none());
 }
 
+/// The parent test leaves this file in the temporary home it creates.
+#[cfg(unix)]
+const AGY_TEST_HOME_MARKER: &str = "strix-agy-rules-test-home";
+
 /// Run the test binary again with its own HOME: the rules go to the settings file there.
 #[cfg(unix)]
 #[test]
 fn agy_turn_rules_follow_the_settings_file() {
     let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(AGY_TEST_HOME_MARKER), "").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "agents::tests::agy_turn_rules_child"])
         .env("HOME", home.path())
-        .env("STRIX_AGY_RULES_TEST", "1")
+        .env("STRIX_AGY_RULES_TEST", home.path())
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -2383,12 +2388,19 @@ fn agy_turn_rules_follow_the_settings_file() {
 fn agy_turn_rules_child() {
     use super::agy_config::{cleanup_once_agy_rules, write_agy_rules};
     use crate::permissions::Denial;
-    if std::env::var_os("STRIX_AGY_RULES_TEST").is_none() {
+    let Some(test_home) = std::env::var_os("STRIX_AGY_RULES_TEST") else {
         return;
-    }
-    let settings = dirs::home_dir()
-        .unwrap()
-        .join(".gemini/antigravity-cli/settings.json");
+    };
+    // This test overwrites the settings file. A variable set by hand must never reach the
+    // user's own file, so accept only the home that the parent test created.
+    let home = dirs::home_dir().unwrap();
+    assert_eq!(home, Path::new(&test_home), "HOME is not the test home");
+    assert!(
+        home.join(AGY_TEST_HOME_MARKER).is_file(),
+        "HOME was not created by the parent test"
+    );
+    let settings = home.join(".gemini/antigravity-cli/settings.json");
+    assert!(!settings.exists(), "the test home is already in use");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     let allowed = || -> Vec<String> {
         let text = std::fs::read_to_string(&settings).unwrap();
