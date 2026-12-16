@@ -87,7 +87,7 @@ export default function Chat(props: ChatProps) {
         plans={tasks.data}
         hideTaskMessages={tasks.data !== null && !tasks.error}
         reloadTasks={tasks.reload}
-        stick={stick}
+        stickRef={stick}
         onError={setError}
       />
       <Composer

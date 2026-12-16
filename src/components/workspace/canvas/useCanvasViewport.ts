@@ -45,7 +45,7 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
   const areaRef = useRef<HTMLDivElement>(null);
   const boardsRef = useRef<HTMLDivElement>(null);
   // true when users self-zoom/pan: stop self-fit until they click the fit button or change the page/artboard.
-  const touched = useRef(false);
+  const touchedRef = useRef(false);
   // The artboard is in Play mode. The default artboard is for viewing only: the iframe
   // does not accept mouse/keyboard so it must always be pushed, scratched, pulled and controlled canvas.
   // The static (no script) page has a full-screen view button; the script/handler page has a Play button.
@@ -70,7 +70,7 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
     const bh = layer.offsetHeight;
     if (aw <= 0 || ah <= 0 || !bw || !bh) return;
     const s = Math.max(MIN_SCALE, Math.min(1, aw / bw, ah / bh));
-    touched.current = false;
+    touchedRef.current = false;
     setVp({ s, x: (aw - bw * s) / 2, y: Math.max(0, (ah - bh * s) / 2) });
   }, []);
 
@@ -78,13 +78,13 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
   const zoomBy = useCallback((factor: number) => {
     const area = areaRef.current;
     if (!area) return;
-    touched.current = true;
+    touchedRef.current = true;
     setVp((v) => zoomAt(v, v.s * factor, area.clientWidth / 2, area.clientHeight / 2));
   }, []);
 
   /** Zoom by wheel/pinch: around the point (cx, cy) calculated by canvas area. */
   const wheelZoom = useCallback((deltaY: number, cx: number, cy: number) => {
-    touched.current = true;
+    touchedRef.current = true;
     // The mouse scroll + Ctrl sends each node ±100; the two-fingered touchpad sends many
     // small events (several units), so a larger coefficient is needed to see the finger zoom.
     // Continuous deltaY (no jump threshold): ~1% per unit, maximum ~16% per event.
@@ -134,19 +134,20 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
 
   // Change the page/view/tool and lock the entire screen.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- leaves full screen when the view under it changes.
     setFullscreen(null);
   }, [page, view, one, tool]);
 
   // Self-fitting: the entire artboard looks like a frame, right, not a scroll.
   useLayoutEffect(() => {
-    if (!touched.current) fit();
+    if (!touchedRef.current) fit();
   }, [fit, sig, view, one, page]);
 
   useEffect(() => {
     const area = areaRef.current;
     if (!area) return;
     const ro = new ResizeObserver(() => {
-      if (!touched.current) fit();
+      if (!touchedRef.current) fit();
     });
     ro.observe(area);
     return () => ro.disconnect();
@@ -159,7 +160,7 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
     const onWheel = (e: WheelEvent) => {
       if (fullscreenRef.current) return;
       e.preventDefault();
-      touched.current = true;
+      touchedRef.current = true;
       if (e.ctrlKey || e.metaKey) {
         const r = area.getBoundingClientRect();
         wheelZoom(e.deltaY, e.clientX - r.left, e.clientY - r.top);
@@ -222,5 +223,5 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
     return () => window.removeEventListener("message", onMessage);
   }, [wheelZoom, zoomKey]);
 
-  return { vp, setVp, areaRef, boardsRef, touched, live, fullscreen, setFullscreen, fit, zoomBy, groups, sizeOf };
+  return { vp, setVp, areaRef, boardsRef, touchedRef, live, fullscreen, setFullscreen, fit, zoomBy, groups, sizeOf };
 }

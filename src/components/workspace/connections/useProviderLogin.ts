@@ -187,6 +187,7 @@ export function useProviderLogin(
       const attempt = activeAttempt.current;
       const prompt = attempt?.prompt;
       if (!attempt || !prompt || prompt.submitted !== null || !trimmed || login.phase.kind !== "code") return;
+      // eslint-disable-next-line react-hooks/immutability -- `prompt` is mutable attempt state held in a ref, not rendered.
       prompt.submitted = trimmed;
       const isCurrent = () => activeAttempt.current === attempt && attempt.prompt === prompt;
       dispatch({ type: "submit" });
