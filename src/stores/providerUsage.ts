@@ -11,7 +11,8 @@ const usageOptions = (provider: Provider) =>
     queryKey: ["provider-usage", provider],
     queryFn: () => hub.providerUsage(provider),
     staleTime: STALE_MS,
-    refetchInterval: POLL_MS,
+    // `agy` can flash a window on Windows, so it is read on open and on Refresh, never in the background.
+    refetchInterval: provider === "antigravity" ? false : POLL_MS,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
