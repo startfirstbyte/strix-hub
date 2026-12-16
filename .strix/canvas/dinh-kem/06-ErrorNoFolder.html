@@ -24,7 +24,6 @@ html,body{height:100%}
 
 .dk-me .dk-bubble{white-space:normal;padding:10px 14px}
 
-.dk-them .dk-bubble{white-space:normal;padding:10px 16px}
 
 .composer-wrap{padding:10px 36px 24px;border-top:1px solid var(--line)}
 .composer{max-width:920px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
@@ -82,10 +81,13 @@ html,body{height:100%}
           <div class="bubble dk-bubble">Let's sketch the architecture before creating a repo.</div>
           <div class="meta">14:30</div>
         </div>
-        <div class="them dk-them">
-          <div class="meta"><b style="color:var(--arch)">Master</b><span>Claude Code 3</span><span>14:30</span></div>
-          <div class="bubble dk-bubble">Sounds good. Since this room doesn't have a project folder yet, we can discuss everything in text first.</div>
-        </div>
+        <article class="provider-reply">
+          <div class="msg-head"><span class="prov-badge c-claude" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg>
+            </span><b style="color:var(--arch)">Master</b><span>Claude Code 3</span></div>
+          <div class="msg-content"><div class="md-reply"><p>Sounds good. Since this room doesn't have a project folder yet, we can discuss everything in text first.</p></div></div>
+          <div class="msg-foot"><time class="msg-foot-time">14:30</time></div>
+        </article>
       </div>
     </div>
 

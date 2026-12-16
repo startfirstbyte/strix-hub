@@ -6,6 +6,23 @@
 <meta name="strix:size" content="1440x960">
 <meta name="strix:group" content="Main screens">
 <title>Strix — Room · Flat Provider Chat</title>
+<link rel="stylesheet" href="../_kit/kit.css">
+<style>
+  #conversation { container-type: inline-size; }
+  #conversation-tools { width: min(100%, 944px); margin-inline: auto; padding: var(--sp-1) var(--sp-6) var(--sp-2); display: grid; justify-items: end; gap: var(--sp-2); }
+  #find-panel { width: 100%; display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto repeat(3, auto); gap: var(--sp-1); }
+  #find-panel[hidden], #jump-bottom[hidden] { display: none; }
+  #find-count { white-space: nowrap; }
+  #conversation-history { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
+  #chat-scroll { overscroll-behavior: contain; }
+  #chat-scroll [data-find-match] { outline: 2px solid var(--accent); outline-offset: var(--sp-1); border-radius: var(--r); }
+  #jump-bottom { bottom: var(--sp-3); width: max-content; padding-inline: var(--sp-3); gap: var(--sp-1); }
+  @container (max-width: 440px) {
+    #conversation-tools { padding-inline: var(--sp-5); }
+    #find-panel { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
+    #find-query { grid-column: 1 / -1; }
+  }
+</style>
 </head>
 <body class="room-preview compact-room flat-chat">
 <!-- strix-sidebar {"active":"Refactor UI","groups":{"Pinned":["Refactor UI","Fix webhook retry"],"strix":["Chat layout redesign","Update Connections"],"shop-api":["Add Apple Pay"]},"pending":{"Fix webhook retry":1}} -->
@@ -48,8 +65,19 @@
 </header>
 
 <section aria-label="Room" class="room">
-  <div class="chat-shell">
-    <div class="scroll" id="chat-scroll">
+  <div class="chat-shell" id="conversation">
+    <div id="conversation-tools">
+      <button class="btn" id="find-chat" type="button" aria-controls="find-panel" aria-expanded="false" aria-keyshortcuts="Control+F Meta+F">Find messages</button>
+      <div id="find-panel" role="search" hidden>
+        <input class="field" id="find-query" type="search" placeholder="Find messages" aria-label="Find messages">
+        <span class="muted xs" id="find-count" role="status"></span>
+        <button class="btn" id="find-previous" type="button" aria-label="Previous match" disabled>↑</button>
+        <button class="btn" id="find-next" type="button" aria-label="Next match" disabled>↓</button>
+        <button class="btn" id="find-close" type="button" aria-label="Close search">×</button>
+      </div>
+    </div>
+    <div id="conversation-history">
+    <div class="scroll" id="chat-scroll" tabindex="0" aria-label="Message history">
       <div class="timeline" id="chat-timeline">
 
         <div class="me">
@@ -57,7 +85,7 @@
           <div class="meta">10:00 AM</div>
         </div>
 
-        <article class="them" data-msg="m1">
+        <article class="them provider-reply" data-msg="m1">
           <div class="msg-head">
             <span class="prov-badge c-claude" title="Claude">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg>
@@ -163,7 +191,7 @@
                         <td><code class="inline-code">#224</code></td>
                         <td>Wave 1</td>
                         <td>Flat Provider Chat Layout</td>
-                        <td><code class="inline-code">src/styles/chat.css</code>, <code class="inline-code">AgentMessage.tsx</code></td>
+                        <td><code class="inline-code">_kit/kit.css</code>, <code class="inline-code">_kit/ProviderReply.html</code></td>
                         <td>Keep user bubble; unbox provider replies to full column</td>
                         <td>CSS &amp; markup only; no Hub schema changes</td>
                         <td>Low</td>
@@ -222,7 +250,7 @@
           </div>
         </article>
 
-        <article class="them" data-msg="m2">
+        <article class="them provider-reply" data-msg="m2">
           <div class="msg-head">
             <span class="prov-badge c-agy" title="Antigravity">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19L12 5l7 14"/><path d="M8.5 14.5c2.2-1.4 4.8-1.4 7 0"/><circle cx="12" cy="4" r="1.2" fill="currentColor" stroke="none"/></svg>
@@ -446,7 +474,7 @@
           </div>
         </div>
 
-        <article class="them" data-msg="m3">
+        <article class="them provider-reply" data-msg="m3">
           <div class="msg-head">
             <span class="prov-badge c-codex" title="Codex">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 4.3v9.4L12 21l-7.5-4.3V7.3z"/><circle cx="12" cy="12" r="2.6"/><path d="M12 3v6.4M19.5 7.3L14.2 10.7M19.5 16.7l-5.3-3.4M12 21v-6.4M4.5 16.7l5.3-3.4M4.5 7.3l5.3 3.4"/></svg>
@@ -478,7 +506,9 @@
 
     <button type="button" class="jump-bottom" id="jump-bottom" aria-label="Scroll to latest message" title="Scroll to latest message">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+      <span id="latest-label">Latest</span>
     </button>
+    </div>
 
     <div class="composer">
       <div aria-label="Mention a provider" class="suggest-bar" hidden>
@@ -486,21 +516,27 @@
         <button class="sug-chip" type="button"><span class="pdot c-claude"></span>@Claude</button>
         <button class="sug-chip" type="button"><span class="pdot c-codex"></span>@Codex</button>
       </div>
-      <form>
+      <form id="conversation-draft" class="chat-composer">
         <input class="sr" multiple tabindex="-1" type="file">
+        <label class="sr" for="msg">Message</label>
+        <textarea class="field" id="msg" placeholder="Write a message or @mention…" rows="1"></textarea>
+        <div class="row chat-composer-actions">
+        <div class="row">
         <button aria-label="Attach files" class="btn icon-btn" title="Attach files (or paste/drop)" type="button">
           <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="18"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
         </button>
-        <label class="sr" for="msg">Message</label>
-        <textarea class="field" id="msg" placeholder="Message Antigravity (Master), or @Claude / @Codex" rows="1"></textarea>
+        <span class="muted small">Default: Antigravity</span>
+        </div>
+        <div class="row chat-composer-submit">
         <div class="permission-mode">
           <button aria-expanded="false" aria-haspopup="menu" aria-label="Permission mode: Auto" class="btn small permission-mode-trigger" type="button">Auto<span aria-hidden="true">⌄</span></button>
         </div>
         <button aria-label="Send" class="pri icon-btn" disabled type="submit">
           <svg aria-hidden="true" fill="none" height="20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewBox="0 0 24 24" width="20"><path d="M4 12l16-8-6 16-2-7z"></path></svg>
         </button>
+        </div>
+        </div>
       </form>
-      <div class="composer-hint">Without @, your message goes to Antigravity (Master).</div>
     </div>
   </div>
   <div class="preview-bar" id="preview-bar"></div>
@@ -589,6 +625,95 @@ const expandBody = document.getElementById("expand-body");
 const expandZoomControls = document.getElementById("expand-zoom-controls");
 const expandZoomLabel = document.getElementById("expand-zoom-label");
 const expandCopyBtn = document.getElementById("expand-copy-btn");
+const findButton = document.getElementById("find-chat");
+const findPanel = document.getElementById("find-panel");
+const findQuery = document.getElementById("find-query");
+const previousMatch = document.getElementById("find-previous");
+const nextMatch = document.getElementById("find-next");
+const draftForm = document.getElementById("conversation-draft");
+const draft = document.getElementById("msg");
+const sendButton = draftForm.querySelector("[type=submit]");
+let matches = [];
+let activeMatch = -1;
+let unread = 0;
+
+function showMatch() {
+  scrollEl.querySelector("[data-find-match]")?.removeAttribute("data-find-match");
+  const match = matches[activeMatch];
+  document.getElementById("find-count").textContent = match
+    ? (activeMatch + 1) + " / " + matches.length
+    : (findQuery.value.trim() ? "0 results" : "");
+  previousMatch.disabled = nextMatch.disabled = matches.length < 2;
+  if (match) {
+    match.setAttribute("data-find-match", "");
+    match.scrollIntoView({ block: "center" });
+  }
+  syncJumpButton();
+}
+
+function findMessages() {
+  const term = findQuery.value.trim().normalize().toLocaleLowerCase();
+  matches = term ? [...scrollEl.querySelectorAll("[data-msg], .me")].filter((message) =>
+    [...message.querySelectorAll(".msg-head, .md-reply, .bubble")].some((part) =>
+      part.textContent.normalize().toLocaleLowerCase().includes(term))) : [];
+  activeMatch = matches.length - 1;
+  showMatch();
+}
+
+function stepMatch(direction) {
+  if (!matches.length) return;
+  activeMatch = (activeMatch + direction + matches.length) % matches.length;
+  showMatch();
+}
+
+function toggleFind(open) {
+  findPanel.hidden = !open;
+  findButton.setAttribute("aria-expanded", String(open));
+  if (open) {
+    findQuery.focus();
+    findQuery.select();
+  } else {
+    findQuery.value = "";
+    findMessages();
+    findButton.focus();
+  }
+}
+
+function resizeDraft() {
+  const border = draft.offsetHeight - draft.clientHeight;
+  draft.style.height = "auto";
+  draft.style.height = (draft.scrollHeight + border) + "px";
+  sendButton.disabled = !draft.value.trim();
+}
+
+function appendDemoMessage(body, provider) {
+  const item = document.createElement("article");
+  item.className = provider ? (STATE.flat ? "them provider-reply" : "them") : "me";
+  if (provider) {
+    item.dataset.msg = "demo";
+    const heading = document.createElement("div");
+    heading.className = "msg-head";
+    heading.innerHTML = BADGES[provider.key];
+    const label = document.createElement("b");
+    label.textContent = provider.name;
+    heading.append(label);
+    item.append(heading);
+  }
+  const content = document.createElement("div");
+  if (provider) {
+    content.dataset.bodyWrap = "";
+    content.className = STATE.flat ? "msg-content" : "bubble reply-card";
+    const prose = document.createElement("div");
+    prose.className = "md-reply";
+    prose.textContent = body;
+    content.append(prose);
+  } else {
+    content.className = "bubble msg-body";
+    content.textContent = body;
+  }
+  item.append(content);
+  scrollEl.querySelector(".timeline").append(item);
+}
 
 function fitBoards() {
   const area = document.querySelector(".canvas-area");
@@ -600,7 +725,11 @@ if (typeof ResizeObserver !== "undefined") new ResizeObserver(fitBoards).observe
 
 function syncJumpButton() {
   const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-  jumpBtn.hidden = distance < 24;
+  jumpBtn.hidden = distance < 80;
+  if (jumpBtn.hidden) unread = 0;
+  const label = unread ? unread + (unread === 1 ? " new message" : " new messages") : "Latest";
+  document.getElementById("latest-label").textContent = label;
+  jumpBtn.setAttribute("aria-label", unread ? label + " — scroll to latest message" : "Scroll to latest message");
 }
 
 function applyExpandZoom() {
@@ -654,6 +783,7 @@ function applyState() {
 
   document.body.classList.toggle("flat-chat", STATE.flat);
   for (const wrap of document.querySelectorAll("[data-body-wrap]")) {
+    wrap.closest(".them").classList.toggle("provider-reply", STATE.flat);
     wrap.classList.toggle("msg-content", STATE.flat);
     wrap.classList.toggle("bubble", !STATE.flat);
     wrap.classList.toggle("reply-card", !STATE.flat);
@@ -665,7 +795,7 @@ function applyState() {
   toggleBtn.setAttribute("aria-pressed", String(STATE.split));
   toggleBtn.title = STATE.split ? "Close canvas" : "Open canvas";
   document.querySelector(".suggest-bar").hidden = !STATE.split;
-  document.querySelector(".composer-hint").hidden = STATE.split;
+  resizeDraft();
 
   document.getElementById("preview-bar").innerHTML =
     '<span>Preview:</span>' +
@@ -751,14 +881,62 @@ document.addEventListener("click", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !expandScrim.hidden) closeExpand();
+  if (e.isComposing) return;
+  if (!expandScrim.hidden) {
+    if (e.key === "Escape") closeExpand();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    toggleFind(true);
+  } else if (e.key === "Escape" && findPanel.contains(document.activeElement)) {
+    toggleFind(false);
+  } else if (e.target === findQuery && e.key === "Enter") {
+    e.preventDefault();
+    stepMatch(e.shiftKey ? -1 : 1);
+  } else if (e.target === draft && e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    if (!sendButton.disabled) draftForm.requestSubmit();
+  }
 });
 
 toggleBtn.onclick = () => { STATE.split = !STATE.split; applyState(); };
 document.querySelector('.canvas-bar [aria-label="Close canvas"]').onclick = () => { STATE.split = false; applyState(); };
-jumpBtn.onclick = () => { scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" }); };
+jumpBtn.onclick = () => {
+  scrollEl.scrollTop = scrollEl.scrollHeight;
+  syncJumpButton();
+  scrollEl.focus({ preventScroll: true });
+};
 scrollEl.addEventListener("scroll", syncJumpButton);
-document.querySelector("form")?.addEventListener("submit", (e) => e.preventDefault());
+findButton.onclick = () => toggleFind(findPanel.hidden);
+document.getElementById("find-close").onclick = () => toggleFind(false);
+previousMatch.onclick = () => stepMatch(-1);
+nextMatch.onclick = () => stepMatch(1);
+findQuery.addEventListener("input", findMessages);
+draft.addEventListener("input", resizeDraft);
+const fileInput = draftForm.querySelector("[type=file]");
+draftForm.querySelector('[aria-label="Attach files"]').onclick = () => fileInput.click();
+draftForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const value = draft.value.trim();
+  if (!value) return;
+  appendDemoMessage(value);
+  draft.value = "";
+  resizeDraft();
+  scrollEl.scrollTop = scrollEl.scrollHeight;
+  draft.focus({ preventScroll: true });
+  setTimeout(() => {
+    const atEnd = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 80;
+    const target = value.match(/@(Claude|Codex|Antigravity)\b/i)?.[1].toLocaleLowerCase();
+    const provider = target === "claude" ? { key: "claude", name: "Claude" }
+      : target === "codex" ? { key: "codex", name: "Codex" }
+      : { key: "agy", name: "Antigravity" };
+    appendDemoMessage("Demo reply — received your message.", provider);
+    if (atEnd) scrollEl.scrollTop = scrollEl.scrollHeight;
+    else unread++;
+    syncJumpButton();
+  }, 1800);
+});
 
 applyState();
 </script>
