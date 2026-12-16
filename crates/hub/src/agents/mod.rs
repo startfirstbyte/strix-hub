@@ -59,6 +59,7 @@ mod scheduler;
 mod session;
 mod turn;
 pub(crate) mod usage;
+pub(crate) use usage::claude_reset_time;
 
 pub mod runner;
 

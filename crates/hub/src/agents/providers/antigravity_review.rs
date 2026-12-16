@@ -422,6 +422,12 @@ fn parse_action(response: &str) -> Result<Request> {
         .trim_start()
         .starts_with("Individual quota reached")
     {
+        if let Some(seconds) = text
+            .split_once("Resets in ")
+            .and_then(|(_, duration)| crate::tasks::quota::relative_seconds(duration))
+        {
+            anyhow::bail!("Antigravity quota reached. Resets in {seconds}s.");
+        }
         anyhow::bail!("Antigravity quota reached. Check the signed-in profile with agy usage.");
     }
     let action = text

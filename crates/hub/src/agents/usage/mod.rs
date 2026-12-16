@@ -4,6 +4,8 @@ mod antigravity;
 mod claude;
 mod codex;
 
+pub(crate) use claude::reset_time as claude_reset_time;
+
 use std::{
     path::{Path, PathBuf},
     sync::LazyLock,

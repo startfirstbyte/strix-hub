@@ -19,9 +19,17 @@ The Hub dispatches tasks whose dependencies are satisfied and passes results to 
 
 Only the Master of a `labels` room creates a `Plan`. A `Task` is a unit of work with a target label, status, and result. A dependency, recorded in `task_deps` and expressed as `after`, delays dispatch until preceding tasks are complete.[^tasks]
 
+## Assignment and Quota
+
+For an automatic assignment, the Hub considers active members who hold the task label. If nobody holds it, the Hub considers all active members. It prefers members outside known quota windows, then members with fewer open tasks. For tied review candidates, it prefers a member who did not author a direct dependency. The final tie-break favors a non-Master, then the lowest member ID.
+
+When dependencies are complete, a `todo` task may move from a busy or quota-limited assignee to a free member with the task label. An explicit provider pin yields only during its provider's known quota window, and the Hub records the move in a room event. A dispatched task keeps its assignee. The migration treats older assignments as pinned because the earlier schema did not record how the assignee was chosen.
+
+When a provider failure reports a recognized future reset, the Hub stores it in `members.quota_until` as Unix seconds. Assignment, dispatch, and turn admission respect that window. The scheduler checks for expired windows and revisits pending tasks. A quota failure without a recognized reset still records the wait reason and follows the existing failure and retry behavior. [Assignment](../../crates/hub/src/tasks/assignment.rs) · [Dispatch](../../crates/hub/src/tasks/dispatch.rs).
+
 ## Turn Completion and Task Results
 
-The Hub captures an open task for context. It sets `exec_task_id` only when a wake message references that task or when the task awaits the user and a user message wakes its assignee. In the latter case any user message to that provider counts as an answer. Only execution turns automatically change task status. Code, Testing, and Design execution turns take the writer lock. The member must also hold the Code label to write project files, and the room permission mode still applies. A turn without an executing task is read-only. A permission decision carries the task ID into the next wake. [Turn capture](../../crates/hub/src/hub/turns.rs) · [Write policy](../../crates/hub/src/permissions/mod.rs).
+The Hub captures an open task for context. It sets `exec_task_id` only when a wake message references that task or when the task awaits the user and a user message wakes its assignee. In the latter case any user message to that provider counts as an answer. Only execution turns automatically change task status. Write-enabled task turns take the writer lock. A user chat turn with no executing task can also take the lock and write. The room permission mode still applies. A permission decision carries the task ID into the next wake. [Turn capture](../../crates/hub/src/hub/turns.rs) · [Write policy](../../crates/hub/src/permissions/mod.rs).
 
 A turn with a user chat wake preserves the existing wait state and requires an explicit `hub_task_update` to change the outcome, even when a task assignment arrives in the same batch. Task-only turns can still infer completion from the final reply.[^tasks]
 
