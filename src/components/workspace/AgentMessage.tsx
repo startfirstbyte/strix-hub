@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import type { Tokens } from "marked";
 import { splitStatus, type FileRef, type ReplyStatus } from "../../lib/reply";
-import { blocks, CopyButton, inline, OpenFileContext, RawToggle } from "./MessageMarkdown";
+import { blocks, CopyButton, GraphContext, inline, OpenFileContext, RawToggle } from "./MessageMarkdown";
 import { messageTokens } from "./messageView";
 
 const STATUS_LABEL: Record<ReplyStatus, string> = {
@@ -42,7 +42,7 @@ export default function AgentMessage({ meta, timestamp, body, onOpenFile, childr
                 {parsed.lead && <div className="lead">{inline(parsed.lead.tokens)}</div>}
               </div>
             )}
-            {parsed.tokens.length > 0 && <div className="md-reply">{blocks(parsed.tokens)}</div>}
+            {parsed.tokens.length > 0 && <GraphContext.Provider value={true}><div className="md-reply">{blocks(parsed.tokens)}</div></GraphContext.Provider>}
           </>
         ))}
         {children}
