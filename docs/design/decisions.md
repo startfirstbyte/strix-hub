@@ -62,6 +62,7 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 | A member invited to a `roles` room without a role used the `JoinRole` popup. `labels` rooms manage members by provider through one header provider menu (`ProvidersMenuPopover`), which also adds missing providers. | Implemented (#83, #137). `JoinRole`, invitations, and `ProvidersDialog` were removed. |
 | Roles allows users to view and edit role instructions and add roles for `roles` rooms. Agents receive updates on their next turn. | Implemented |
 | Build NSIS and MSI Windows installers with `npm run tauri build` on Windows. | Configured |
+| The chat timeline renders only the rows near the viewport, plus any row the reader has clicked or focused. The whole history is still loaded, so plans, task replies and permission events keep their full context. The webview's find-in-page and text selection reach only the mounted rows. API pagination waits for a new measurement. | Implemented (#236). Windows re-measurement pending. |
 
 ## Connections
 
