@@ -109,6 +109,39 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
   }
 });
 
+test("project shortcut opens the Lobby with that folder and is absent without one", async (t) => {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  class ResizeObserver { observe() {} disconnect() {} }
+  for (const [name, value] of Object.entries({ window, document, ResizeObserver, IS_REACT_ACT_ENVIRONMENT: true,
+    localStorage: { getItem: () => null, setItem() {} } })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => descriptor ? Object.defineProperty(globalThis, name, descriptor) : delete globalThis[name]);
+  }
+  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false } });
+  t.after(() => server.close());
+  const { default: Nav } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const room = (code, project_id, project, folder, pinned = false) =>
+    ({ code, name: code, project_id, project, folder, pinned, pending_permissions: 0 });
+  const views = [];
+  try {
+    await act(() => root.render(createElement(Nav, {
+      open: true, view: { kind: "lobby" }, onView: view => views.push(view), onPin: async () => {},
+      onRename: async () => {}, onDelete: async () => {},
+      rooms: [room("a", 1, "shop", "/work/shop", true), room("b", 1, "shop", "/work/shop"), room("c", null, null, null)]
+    })));
+    const shortcuts = document.querySelectorAll(".nav-project-add");
+    assert.deepEqual(Array.from(shortcuts, button => button.getAttribute("aria-label")), ["New room in shop"]);
+    await act(() => shortcuts[0].click());
+    assert.deepEqual(views, [{ kind: "lobby", folder: "/work/shop" }]);
+  } finally {
+    await act(() => root.unmount());
+  }
+});
+
 for (const platform of ["Windows", "Macintosh"]) {
   test(`desktop header dispatches window actions and reflects native resize events on ${platform}`, async (t) => {
     const navigator = { userAgent: platform };

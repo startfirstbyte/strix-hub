@@ -49,8 +49,7 @@ export default function App() {
         <main className="main">
           {view.kind === "lobby" && (
             <Lobby
-              key={view.folder ?? ""}
-              initialFolder={view.folder}
+              request={view}
               onCreated={(r) => {
                 void rooms.reload();
                 setView({ kind: "room", code: r.code });

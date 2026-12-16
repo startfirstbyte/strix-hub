@@ -52,11 +52,22 @@ function buildInitialProviders(
   return { providers: rows, masterProviderId: resolveMaster(rows, preferred) };
 }
 
-export default function Lobby({ onCreated, initialFolder }: { onCreated: (r: RoomInfo) => void; initialFolder?: string }) {
-  const [folder, setFolder] = useState<string | null>(() => initialFolder ?? recentFolders()[0] ?? null);
+export default function Lobby({ onCreated, request }: {
+  onCreated: (r: RoomInfo) => void;
+  /** The navigation that opened the Lobby. A new object with a folder selects that folder again. */
+  request?: { folder?: string };
+}) {
+  const [folder, setFolder] = useState<string | null>(() => request?.folder ?? recentFolders()[0] ?? null);
+  const [appliedRequest, setAppliedRequest] = useState(request);
   const [selection, setSelection] = useState<ProviderSelection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Adjusted during render, so the provider draft survives a second project shortcut.
+  if (request !== appliedRequest) {
+    setAppliedRequest(request);
+    if (request?.folder) setFolder(request.folder);
+  }
 
   // The draft is built from data read for this visit, never from a previous visit's cache.
   const defaultsQuery = useQuery({
