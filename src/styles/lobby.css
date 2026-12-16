@@ -13,13 +13,6 @@
 .new-room-form h1 { font-size: 28px; font-weight: 600; }
 .legend { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
 .legend-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.folder-btn {
-  display: flex; align-items: center; gap: 12px; width: 100%;
-  background: var(--sunk); border: 1px solid transparent; border-radius: 10px;
-  padding: 10px 14px; min-height: 44px; cursor: pointer; text-align: left;
-}
-.folder-btn:hover:not(:disabled) { border-color: var(--line); }
-.folder-btn:disabled { opacity: .5; cursor: default; }
 .providers-card { border: 1px solid var(--line); border-radius: 14px; }
 .prov-row { padding: 16px 20px 18px; display: flex; flex-direction: column; gap: 12px; }
 .prov-row + .prov-row { border-top: 1px solid var(--line); }
@@ -97,4 +90,10 @@
 .lobby-note p { margin: 0; }
 .lobby-foot { display: flex; align-items: center; gap: 16px; }
 .lobby-foot .pri { padding: 10px 28px; min-height: 44px; }
-
+
+.folder-chip {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 260px; padding: 6px 10px;
+  border: 0; border-radius: var(--r); background: none; color: var(--ink-2); font: inherit; cursor: pointer;
+}
+.folder-chip:hover:not(:disabled), .folder-chip[aria-expanded="true"] { background: var(--sunk); color: var(--ink); }
+.folder-chip:disabled { opacity: .5; cursor: default; }

@@ -82,12 +82,12 @@ export default function FolderPicker({
 
   return (
     <div>
-      <div className="legend">Project folder</div>
       <div ref={folderWrap} style={{ position: "relative" }}>
         <button
           ref={trigger}
           type="button"
-          className="folder-btn"
+          className="folder-chip"
+          title={cleanFolder ?? undefined}
           aria-haspopup="dialog"
           aria-expanded={menu}
           disabled={busy}
@@ -96,26 +96,16 @@ export default function FolderPicker({
             setMenu(!menu);
           }}
         >
-          {Icon.folder(20)}
-          {cleanFolder ? (
-            <>
-              <span style={{ fontWeight: 500 }}>{folderName(cleanFolder)}</span>
-              <span className="mono muted grow cut">{cleanFolder}</span>
-              <span className="small muted">Change</span>
-            </>
-          ) : (
-            <>
-              <span className="muted grow">Choose a project folder…</span>
-              <span className="small muted">Browse</span>
-            </>
-          )}
+          {Icon.folder(18)}
+          <span className="cut">{cleanFolder ? folderName(cleanFolder) : "Choose a folder"}</span>
+          {Icon.chevronDown(14)}
         </button>
         {menu && (
           <div
             className="menu"
             role="dialog"
             aria-label="Project folder"
-            style={{ width: 320, top: 50 }}
+            style={{ width: 320, bottom: 52, top: "auto", left: 0 }}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
@@ -164,11 +154,6 @@ export default function FolderPicker({
           </div>
         )}
       </div>
-      {!cleanFolder && (
-        <p className="small muted" style={{ margin: "6px 0 0" }}>
-          Choose a project folder to open a room.
-        </p>
-      )}
     </div>
   );
 }

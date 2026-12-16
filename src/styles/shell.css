@@ -64,3 +64,11 @@
 .nav-project-row { display: flex; align-items: center; gap: 2px; }
 .nav-project-row .nav-project { flex: 1; min-width: 0; width: auto; }
 .nav-project-row:hover .nav-pin, .nav-project-row:focus-within .nav-pin { opacity: 1; }
+/* Compact sidebar: smaller type and tighter rows. */
+.nav { padding: 12px 8px; gap: 10px; font-size: 14px; }
+.nav-actions .btn { min-height: 32px; padding: 4px 10px; font-size: 14px; }
+.nav-group + .nav-group { margin-top: 8px; }
+.nav-row { min-height: 30px; }
+.nav-item { padding: 5px 10px; font-size: 14px; }
+.nav-project { min-height: 26px; padding: 3px 10px; font-size: 11px; }
+.nav-pin { padding: 4px; }
