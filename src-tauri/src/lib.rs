@@ -271,17 +271,21 @@ fn enable_pinch_events(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    let done = window.with_webview(|webview| unsafe {
-        let Ok(core) = webview.controller().CoreWebView2() else {
-            return;
-        };
-        let Ok(settings) = core.Settings() else {
-            return;
-        };
-        if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>()
-            && let Err(error) = settings5.SetIsPinchZoomEnabled(true)
-        {
-            tracing::warn!(%error, "Could not enable pinch zoom");
+    let done = window.with_webview(|webview| {
+        // SAFETY: Tauri runs this closure on the main thread, which owns the WebView2 objects.
+        // Each COM reference is checked before use and released when it goes out of scope.
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return;
+            };
+            let Ok(settings) = core.Settings() else {
+                return;
+            };
+            if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>()
+                && let Err(error) = settings5.SetIsPinchZoomEnabled(true)
+            {
+                tracing::warn!(%error, "Could not enable pinch zoom");
+            }
         }
     });
     if let Err(e) = done {
