@@ -3266,3 +3266,37 @@ fn automatic_todo_moves_to_an_idle_label_holder_when_its_assignee_is_busy() {
     assert_eq!(task_members(&h), vec![worker, master]);
     assert_eq!(task_status(&h, 2), "queued");
 }
+
+#[test]
+fn quota_wait_without_a_replacement_is_reported_once() {
+    for (error, expected) in [
+        (
+            "Quota exceeded. Resets in 1 hour",
+            "runs again when the quota of @Codex resets",
+        ),
+        ("Quota exceeded", "reset time of @Codex is unknown"),
+    ] {
+        let h = hub();
+        let (room, master, worker, _) = assigned_worker(&h, "Design");
+        h.conn()
+            .execute("UPDATE members SET observer = 1 WHERE id = ?1", [master])
+            .unwrap();
+        exhaust_task_quota(&h, worker, 1, error);
+        // Without a known reset the Hub retries once before it gives up.
+        if !error.contains("Resets") {
+            exhaust_task_quota(&h, worker, 1, error);
+        }
+        h.dispatch_for_test(&room);
+        h.dispatch_for_test(&room);
+
+        let notices: Vec<_> = h
+            .messages(&room, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|msg| msg.body.starts_with("Task #1 is waiting for quota:"))
+            .collect();
+        assert_eq!(notices.len(), 1, "{error}");
+        assert!(notices[0].body.contains(expected), "{}", notices[0].body);
+        assert_eq!(task_status(&h, 1), "todo");
+    }
+}
