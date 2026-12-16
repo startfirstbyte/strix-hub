@@ -13,17 +13,26 @@ test("a room opens with the last team, minus providers that are no longer connec
   assert.deepEqual(rows.map((r) => [r.provider, r.master, r.label_ids]), [["claude", true, [1, 2]]]);
 });
 
-test("with no usable team every connected provider joins and the Master gets every label", () => {
+test("with no usable team every connected provider joins, the Master takes every label", () => {
   const defaults = { from_room: null, providers: [def("claude", true, true, [1]), def("codex", false, false, [])] };
   const clis = { claude: cli(null), codex: cli(), antigravity: undefined };
   const rows = resolveRoomProviders(defaults, clis, labels);
   assert.deepEqual(rows.map((r) => [r.provider, r.master, r.label_ids]), [["codex", true, [1, 2, 3]]]);
+
+  const both = resolveRoomProviders({ from_room: null, providers: [] }, { claude: cli(), codex: cli(), antigravity: undefined }, labels);
+  assert.deepEqual(both.map((r) => [r.provider, r.master, r.label_ids]), [["claude", true, [1, 2, 3]], ["codex", false, [1, 3]]]);
 });
 
-test("a Master missing a Code writer anywhere on the team gets every label", () => {
+test("saved labels that no longer exist are dropped", () => {
+  const defaults = { from_room: null, providers: [def("claude", true, true, [2, 99])] };
+  const rows = resolveRoomProviders(defaults, { claude: cli(), codex: undefined, antigravity: undefined }, labels);
+  assert.deepEqual(rows[0].label_ids, [2]);
+});
+
+test("a team with no Code writer gives the Master the Code labels and keeps the rest", () => {
   const defaults = { from_room: null, providers: [def("claude", true, true, [1]), def("codex", true, false, [3])] };
   const rows = resolveRoomProviders(defaults, { claude: cli(), codex: cli(), antigravity: undefined }, labels);
-  assert.deepEqual(rows.find((r) => r.master).label_ids, [1, 2, 3]);
+  assert.deepEqual(rows.find((r) => r.master).label_ids, [1, 2]);
   assert.deepEqual(rows.find((r) => !r.master).label_ids, [3]);
 });
 
