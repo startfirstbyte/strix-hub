@@ -9,7 +9,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function decodeEntry(provider: Provider, value: unknown): CliInfo | undefined {
   if (!isRecord(value) || value.provider !== provider) return;
-  const { path, version, models, logged_in, login_expires_at } = value;
+  const { path, version, models, logged_in, login_expires_at, default_model, default_effort } = value;
   if (!(path === null || typeof path === "string")) return;
   if (!Array.isArray(models) || !models.every((model) => typeof model === "string")) return;
   return {
@@ -19,6 +19,8 @@ function decodeEntry(provider: Provider, value: unknown): CliInfo | undefined {
     version: typeof version === "string" ? version : null,
     logged_in: typeof logged_in === "boolean" ? logged_in : null,
     login_expires_at: typeof login_expires_at === "string" ? login_expires_at : null,
+    default_model: typeof default_model === "string" ? default_model : null,
+    default_effort: typeof default_effort === "string" ? default_effort : null,
   };
 }
 

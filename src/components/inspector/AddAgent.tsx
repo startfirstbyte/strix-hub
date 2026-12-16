@@ -22,7 +22,7 @@ export default function AddAgent({ room, hasMaster, onClose, onAdded }: { room: 
     ?? eligibleRoles.find((role) => role.name === "Coder")
     ?? eligibleRoles[0])?.name ?? "";
   const cli = clis[provider];
-  const { model, effort } = resolveAgentModel(provider, cli?.models[0], modelSelection);
+  const { model, effort } = resolveAgentModel(provider, cli?.models, modelSelection);
 
   function chooseProvider(next: Provider) {
     if (next === provider) return;

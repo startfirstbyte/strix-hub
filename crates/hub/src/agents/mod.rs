@@ -44,6 +44,7 @@ pub(crate) mod activity;
 mod agy_config;
 mod cli;
 pub(crate) mod cli_shim;
+mod defaults;
 mod diagnostics;
 mod jobs;
 pub mod login;
