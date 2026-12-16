@@ -17,16 +17,35 @@ const MAX_INPUT_CHARS = 16_000;
 /** Longer quoted text may echo message or file content. Property names are shorter. */
 const MAX_QUOTED_CHARS = 24;
 
-const QUOTED = [/"(?:[^"\\]|\\[\s\S])*"/g, /(?<![A-Za-z0-9])'(?:[^'\\]|\\[\s\S])*'/g, /`(?:[^`\\]|\\[\s\S])*`/g];
+/** Quote marks. A `'` between two letters or digits is an apostrophe, not a quote. */
+const QUOTE_MARKS = [/"/g, /(?<![\p{L}\p{N}])'|'(?![\p{L}\p{N}])/gu, /`/g];
+const STACK_FRAME = /\n\s+at [^\n]*:\d+:\d+\)?/;
 const SOURCE_FILE = /^\.(?:[cm]?[jt]sx?|css)\b/;
 
-/** Remove credentials and text that may be user content. */
-export function redact(text: string): string {
+/**
+ * Hide everything between the first and last mark of one kind. Which marks pair up is unknown when
+ * one is stray, so no pairing is trusted. An unclosed quote is hidden up to the next stack frame.
+ */
+function redactQuoted(text: string, mark: RegExp, cut: boolean): string {
+  const at = Array.from(text.matchAll(mark), (match) => match.index);
+  if (!at.length) return text;
+  const start = at[0] + 1;
+  let end = at[at.length - 1];
+  if (cut || at.length % 2 === 1) {
+    const frame = text.slice(start).search(STACK_FRAME);
+    end = frame < 0 ? text.length : start + frame;
+  }
+  return end - start > MAX_QUOTED_CHARS ? `${text.slice(0, start)}[redacted]${text.slice(end)}` : text;
+}
+
+/** Remove credentials and text that may be user content. `cut` marks text whose end was dropped. */
+export function redact(text: string, cut = false): string {
   let out = text
     // The JSON parser quotes part of its input, however short.
     .replace(/"[\s\S]{0,200}?"(?:\.\.\.)? is not valid JSON/g, '"[redacted]" is not valid JSON')
-    // A `data:` URL can hold an attachment. Its payload may contain spaces (SVG), so drop the line.
-    .replace(/\bdata:[\w.+-]*\/?[\w.+-]*[;,][^\n]*/gi, "data:[redacted]")
+    // A `data:` URL can hold an attachment. Its payload may span lines (SVG), so drop all that
+    // follows, up to the next stack frame.
+    .replace(/\bdata:[\w.+-]*\/?[\w.+-]*[;,][\s\S]*?(?=\n\s+at [^\n]*:\d+:\d+\)?|$)/gi, "data:[redacted]")
     .replace(/\bBearer\s+[^\s"'`,;]+/gi, "Bearer [redacted]")
     // Hub tokens (`ah_`), member keys (`mk_`) and JSON Web Tokens.
     .replace(/\b(?:ah|mk)_[A-Za-z0-9]+/g, "[redacted]")
@@ -36,11 +55,13 @@ export function redact(text: string): string {
       const sourcePath = run.includes("/") && SOURCE_FILE.test(whole.slice(at + run.length));
       return /\d/.test(run) && !sourcePath ? "[redacted]" : run;
     });
-  for (const quoted of QUOTED) {
-    out = out.replace(quoted, (match) =>
-      match.length - 2 > MAX_QUOTED_CHARS ? `${match[0]}[redacted]${match[0]}` : match);
-  }
+  for (const mark of QUOTE_MARKS) out = redactQuoted(out, mark, cut);
   return out;
+}
+
+/** Browser notices that arrive as `error` events without being failures. */
+export function isBrowserNotice(message: string): boolean {
+  return message.startsWith("ResizeObserver loop");
 }
 
 /** Cut to `max` UTF-16 units without splitting a surrogate pair. */
@@ -51,7 +72,7 @@ export function truncate(text: string, max: number): string {
 }
 
 function clean(text: string, max: number): string {
-  return truncate(redact(truncate(text, MAX_INPUT_CHARS)), max);
+  return truncate(redact(truncate(text, MAX_INPUT_CHARS), text.length > MAX_INPUT_CHARS), max);
 }
 
 /**

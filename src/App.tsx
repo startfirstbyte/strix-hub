@@ -22,8 +22,6 @@ export default function App() {
     setUiRoute(next.kind);
     setView(next);
   };
-  // Covers view changes that do not go through `showView`, such as deleting the open room.
-  useEffect(() => setUiRoute(view.kind), [view.kind]);
   const rooms = useHubQuery(["rooms"], hub.rooms, 5000);
   // Wait for the room list before pruning drafts for closed rooms.
   const openCodes = rooms.data?.map((r) => r.code).join(",");
@@ -45,7 +43,12 @@ export default function App() {
           }}
           onDelete={async code => {
             await hub.deleteRoom(code);
-            setView(current => current.kind === "room" && current.code === code ? { kind: "lobby" } : current);
+            setView(current => {
+              if (current.kind !== "room" || current.code !== code) return current;
+              // Set here because only the updater knows the current view; repeating it is harmless.
+              setUiRoute("lobby");
+              return { kind: "lobby" };
+            });
             void client.cancelQueries({ queryKey: ["rooms"] });
             client.setQueryData<RoomInfo[]>(["rooms"], list => list?.filter(r => r.code !== code));
             client.removeQueries({ queryKey: ["room", code] });
