@@ -2073,7 +2073,7 @@ fn labels_room_agent_job_and_build_command() {
     assert!(claude_prompt.contains("@Claude"), "{claude_prompt}");
     assert!(claude_prompt.contains("@Antigravity"), "{claude_prompt}");
     assert!(
-        claude_prompt.contains("Project writes require the Code label and a write turn"),
+        claude_prompt.contains("Project writes require an active task that grants write access"),
         "{claude_prompt}"
     );
     assert!(claude_prompt.contains("hub_tasks"), "{claude_prompt}");
@@ -2195,7 +2195,7 @@ fn should_defer_code_turn_serializes_same_room_only() {
         mode: "review".into(),
         permission_mode: None,
         turn_access: (flow == "labels").then_some(if can_write {
-            TurnAccess::Write { can_write: true }
+            TurnAccess::Write
         } else {
             TurnAccess::Read
         }),

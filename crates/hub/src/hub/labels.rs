@@ -343,15 +343,6 @@ impl Hub {
         let woken = crate::tasks::on_member_labels_changed(&tx, m.room_id, member_id, &unique_ids)?;
         tx.commit()?;
         self.revoke_ineligible_full_access(&conn, m.room_id)?;
-        if self
-            .active_turn_access(member_id)
-            .is_some_and(|access| access.can_write())
-            && !crate::permissions::has_writes_code_label(&conn, member_id)?
-            && let Some(turn) =
-                crate::lock_or_recover(&self.agent_runs, "agent_runs").get(&member_id)
-        {
-            turn.cancel();
-        }
         drop(conn);
         self.wake(&woken);
         Ok(())

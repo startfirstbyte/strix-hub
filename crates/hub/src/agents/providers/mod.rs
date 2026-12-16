@@ -133,7 +133,7 @@ pub(super) fn writer_hint(job: &AgentJob) -> &'static str {
     } else if job.provider == Provider::Codex {
         "You are in a read-only sandbox. Leave all files untouched, including .strix/. Send proposed changes to the Master or the designated writer.\n"
     } else if job.flow == "labels" {
-        "Project writes require the Code label and a write turn. You may write inside .strix/ for canvas files and attachments if the provider allows it.\n"
+        "Project writes require an active task that grants write access. You may write inside .strix/ for canvas files and attachments if the provider allows it.\n"
     } else if job.provider == Provider::Claude && job.mode == "auto" {
         "You are not the designated writer. Leave all files untouched, including .strix/ and when using shell commands. Mention the writer's role and describe the changes needed.\n"
     } else {
