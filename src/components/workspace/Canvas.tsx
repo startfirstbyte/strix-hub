@@ -5,10 +5,14 @@ import { Icon } from "../../lib/icons";
 import { useHubQuery } from "../../stores/hubQueries";
 import Artboard, { type CommentDraft } from "./canvas/Artboard";
 import BoardFullscreen from "./canvas/BoardFullscreen";
+import BoardList from "./canvas/BoardList";
+import { groupBoards } from "./canvas/groupBoards";
 import { useCanvasViewport, ZOOM_STEP, type Tool } from "./canvas/useCanvasViewport";
 
 type MemberWithLabels = Member & { labels?: { name: string }[] };
 const EMPTY_ASK = { open: false, draft: { text: "" } };
+/** Below this window width the artboard list starts hidden, so it does not squeeze the canvas. */
+const LIST_OPEN_MIN_WIDTH = 1440;
 
 function useSubmission() {
   const inFlight = useRef(false);
@@ -55,6 +59,7 @@ export default function CanvasPanel(props: {
   const [one, setOne] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>("select");
   const [menu, setMenu] = useState(false);
+  const [listOpen, setListOpen] = useState(() => window.innerWidth >= LIST_OPEN_MIN_WIDTH);
   const [draft, setDraft] = useState<CommentDraft | null>(null);
   const [ask, setAsk] = useState(EMPTY_ASK);
   const [flash, setFlash] = useState<{ message: string } | null>(null);
@@ -81,7 +86,7 @@ export default function CanvasPanel(props: {
   }, [page, pages]);
 
   const {
-    vp, setVp, areaRef, boardsRef, touchedRef, live, fullscreen, setFullscreen, fit, zoomBy, groups, sizeOf,
+    vp, setVp, areaRef, boardsRef, touchedRef, live, fullscreen, setFullscreen, fit, focusBoard, zoomBy, groups, sizeOf,
   } = useCanvasViewport(boards, current?.name, view, one, tool);
 
   function say(msg: string) {
@@ -106,6 +111,14 @@ export default function CanvasPanel(props: {
         say(String(e));
       }
     });
+  }
+
+  function pickBoard(file: string) {
+    setFullscreen(null);
+    setOne(file);
+    // One view fits the picked board; grid view pans to it.
+    if (view === "one") touchedRef.current = false;
+    else focusBoard(file);
   }
 
   const askMention = props.isLabels ? askDesignerTarget(props.members) : "Designer";
@@ -134,6 +147,10 @@ export default function CanvasPanel(props: {
   return (
     <section className="canvas" aria-label="Canvas">
       <div className="canvas-bar">
+        <button className="btn icon-btn" aria-pressed={listOpen} aria-label="Artboard list"
+          title={listOpen ? "Hide artboard list" : "Show artboard list"} onClick={() => setListOpen(!listOpen)}>
+          {Icon.sidebar()}
+        </button>
         <div style={{ position: "relative" }}>
           <button className="btn" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)} style={{ fontWeight: 500 }}>
             {current?.name ?? "No pages"}{Icon.chevronDown(14)}
@@ -192,77 +209,82 @@ export default function CanvasPanel(props: {
           title={props.full ? "Show chat" : "Expand canvas"} onClick={props.onExpand}>{Icon.expand()}</button>
         <button className="btn icon-btn" aria-label="Close canvas" title="Close canvas" onClick={props.onClose}>{Icon.x()}</button>
       </div>
-      <div className="canvas-area" ref={areaRef}
-        style={{ cursor: tool === "pan" ? (dragging ? "grabbing" : "grab") : undefined }}
-        onPointerDown={(e) => { if (tool === "pan") { touchedRef.current = true; dragRef.current = { x: e.clientX, y: e.clientY, px: vp.x, py: vp.y }; setDragging(true); (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } }}
-        onPointerMove={(e) => { const d = dragRef.current; if (d) setVp((v) => ({ ...v, x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y })); }}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}>
-        {!current ? (
-          <div className="empty">
-            <p>No designs yet.</p>
-            <p className="small">Agents write HTML into <code>.strix/canvas/&lt;page&gt;/&lt;Name&gt;.html</code> in the project folder. Ask the Designer to start.</p>
-          </div>
-        ) : (
-          <div className="boards" ref={boardsRef} style={{ transform: `translate(${vp.x}px, ${vp.y}px) scale(${scale})` }}>
-            {groups.map((g) => (
-              <div key={g.kind} className="board-group">
-                <div className="group-title">{g.kind} <span>{g.items.length}</span></div>
-                <div className="board-grid" style={{ gridTemplateColumns: `repeat(${Math.ceil(Math.sqrt(g.items.length))}, max-content)` }}>
-                  {g.items.map((board) => (
-                    <Artboard
-                      key={board.file}
-                      board={board}
-                      code={code}
-                      page={current.name}
-                      version={version}
-                      size={sizeOf(board)}
-                      scale={scale}
-                      tool={tool}
-                      live={live[`${current.name}/${board.file}`]}
-                      highlighted={view === "grid" && boards.length > 1 && board.file === target?.file}
-                      draft={draft}
-                      setDraft={setDraft}
-                      pending={commentSubmission.pending}
-                      onComment={sendComment}
-                      onSelect={() => setOne(board.file)}
-                      onFullscreen={() => setFullscreen(board.file)}
-                    />
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
+      <div className="canvas-body">
+        {listOpen && current && (
+          <BoardList groups={groupBoards(available, (b) => sizeOf(b).w)} selected={target?.file} onPick={pickBoard} />
         )}
-        {fsBoard && current && (
-          <BoardFullscreen title={fsBoard.file.replace(/\.html$/i, "")} src={canvasUrl(code, current.name, fsBoard.file, version)}
-            size={sizeOf(fsBoard)}
-            onClose={() => setFullscreen(null)} />
-        )}
-        <div className="toolbar" onPointerDown={(e) => e.stopPropagation()}>
-          <button className="btn icon-btn" aria-pressed={tool === "select"} aria-label="Select" title="Select: click an artboard to pick it for Run" onClick={() => setTool("select")}>{Icon.select()}</button>
-          <button className="btn icon-btn" aria-pressed={tool === "pan"} aria-label="Pan" title="Pan" onClick={() => setTool("pan")}>{Icon.hand()}</button>
-          <button className="btn icon-btn" aria-pressed={tool === "comment"} aria-label="Comment" title="Comment" onClick={() => setTool("comment")}>{Icon.comment()}</button>
-          <button className="btn icon-btn" aria-label="Fit to view" title="Fit to view (Shift+1)" onClick={fit}>{Icon.target()}</button>
-          <span style={{ width: 1, height: 24, background: "var(--line)", margin: "0 4px" }} />
-          {ask.open ? (
-            <form className="row" onSubmit={(e) => { e.preventDefault(); sendAsk(); }}>
-              <input className="field" autoFocus style={{ width: 260, padding: "6px 10px" }} value={ask.draft.text}
-                onChange={(e) => setAsk({ open: true, draft: { text: e.target.value } })}
-                placeholder={props.isLabels ? `Ask ${askMention}` : "Ask the Designer"}
-                onKeyDown={(e) => { if (e.key === "Escape") setAsk((latest) => ({ ...latest, open: false })); }} />
-              <button className="pri" disabled={askSubmission.pending || !ask.draft.text.trim()}>Send</button>
-            </form>
+        <div className="canvas-area" ref={areaRef}
+          style={{ cursor: tool === "pan" ? (dragging ? "grabbing" : "grab") : undefined }}
+          onPointerDown={(e) => { if (tool === "pan") { touchedRef.current = true; dragRef.current = { x: e.clientX, y: e.clientY, px: vp.x, py: vp.y }; setDragging(true); (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } }}
+          onPointerMove={(e) => { const d = dragRef.current; if (d) setVp((v) => ({ ...v, x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y })); }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}>
+          {!current ? (
+            <div className="empty">
+              <p>No designs yet.</p>
+              <p className="small">Agents write HTML into <code>.strix/canvas/&lt;page&gt;/&lt;Name&gt;.html</code> in the project folder. Ask the Designer to start.</p>
+            </div>
           ) : (
-            <button className="btn" style={{ background: "var(--sunk)" }} onClick={() => setAsk((latest) => ({ ...latest, open: true }))}>Ask Designer</button>
+            <div className="boards" ref={boardsRef} style={{ transform: `translate(${vp.x}px, ${vp.y}px) scale(${scale})` }}>
+              {groups.map((g) => (
+                <div key={g.key} className="board-group">
+                  <div className="group-title">{g.title} <span>{g.items.length}</span></div>
+                  <div className="board-grid" style={{ gridTemplateColumns: `repeat(${g.columns}, max-content)` }}>
+                    {g.items.map((board) => (
+                      <Artboard
+                        key={board.file}
+                        board={board}
+                        code={code}
+                        page={current.name}
+                        version={version}
+                        size={sizeOf(board)}
+                        scale={scale}
+                        tool={tool}
+                        live={live[`${current.name}/${board.file}`]}
+                        highlighted={view === "grid" && boards.length > 1 && board.file === target?.file}
+                        draft={draft}
+                        setDraft={setDraft}
+                        pending={commentSubmission.pending}
+                        onComment={sendComment}
+                        onSelect={() => setOne(board.file)}
+                        onFullscreen={() => setFullscreen(board.file)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
+          {fsBoard && current && (
+            <BoardFullscreen title={fsBoard.file.replace(/\.html$/i, "")} src={canvasUrl(code, current.name, fsBoard.file, version)}
+              size={sizeOf(fsBoard)}
+              onClose={() => setFullscreen(null)} />
+          )}
+          <div className="toolbar" onPointerDown={(e) => e.stopPropagation()}>
+            <button className="btn icon-btn" aria-pressed={tool === "select"} aria-label="Select" title="Select: click an artboard to pick it for Run" onClick={() => setTool("select")}>{Icon.select()}</button>
+            <button className="btn icon-btn" aria-pressed={tool === "pan"} aria-label="Pan" title="Pan" onClick={() => setTool("pan")}>{Icon.hand()}</button>
+            <button className="btn icon-btn" aria-pressed={tool === "comment"} aria-label="Comment" title="Comment" onClick={() => setTool("comment")}>{Icon.comment()}</button>
+            <button className="btn icon-btn" aria-label="Fit to view" title="Fit to view (Shift+1)" onClick={fit}>{Icon.target()}</button>
+            <span style={{ width: 1, height: 24, background: "var(--line)", margin: "0 4px" }} />
+            {ask.open ? (
+              <form className="row" onSubmit={(e) => { e.preventDefault(); sendAsk(); }}>
+                <input className="field" autoFocus style={{ width: 260, padding: "6px 10px" }} value={ask.draft.text}
+                  onChange={(e) => setAsk({ open: true, draft: { text: e.target.value } })}
+                  placeholder={props.isLabels ? `Ask ${askMention}` : "Ask the Designer"}
+                  onKeyDown={(e) => { if (e.key === "Escape") setAsk((latest) => ({ ...latest, open: false })); }} />
+                <button className="pri" disabled={askSubmission.pending || !ask.draft.text.trim()}>Send</button>
+              </form>
+            ) : (
+              <button className="btn" style={{ background: "var(--sunk)" }} onClick={() => setAsk((latest) => ({ ...latest, open: true }))}>Ask Designer</button>
+            )}
+          </div>
+          <div className="zoom" onPointerDown={(e) => e.stopPropagation()}>
+            <button className="btn icon-btn" aria-label="Zoom out" title="Zoom out (Ctrl -)" onClick={() => zoomBy(1 / ZOOM_STEP)}>{Icon.minus(16)}</button>
+            <button className="btn" style={{ minWidth: 52, padding: "4px 6px" }} aria-label="Fit to view" title="Fit to view (Ctrl+0)" onClick={fit}>{Math.round(vp.s * 100)}%</button>
+            <button className="btn icon-btn" aria-label="Zoom in" title="Zoom in (Ctrl +)" onClick={() => zoomBy(ZOOM_STEP)}>{Icon.plus(16)}</button>
+          </div>
+          {flash && <div className="event" style={{ position: "absolute", left: 16, bottom: 20, background: "var(--surface)", padding: "4px 10px", borderRadius: 8 }}>{flash.message}</div>}
         </div>
-        <div className="zoom" onPointerDown={(e) => e.stopPropagation()}>
-          <button className="btn icon-btn" aria-label="Zoom out" title="Zoom out (Ctrl -)" onClick={() => zoomBy(1 / ZOOM_STEP)}>{Icon.minus(16)}</button>
-          <button className="btn" style={{ minWidth: 52, padding: "4px 6px" }} aria-label="Fit to view" title="Fit to view (Ctrl+0)" onClick={fit}>{Math.round(vp.s * 100)}%</button>
-          <button className="btn icon-btn" aria-label="Zoom in" title="Zoom in (Ctrl +)" onClick={() => zoomBy(ZOOM_STEP)}>{Icon.plus(16)}</button>
-        </div>
-        {flash && <div className="event" style={{ position: "absolute", left: 16, bottom: 20, background: "var(--surface)", padding: "4px 10px", borderRadius: 8 }}>{flash.message}</div>}
       </div>
     </section>
   );

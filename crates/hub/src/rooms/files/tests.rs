@@ -141,6 +141,32 @@ fn reads_board_size_meta() {
 }
 
 #[test]
+fn reads_board_group_meta() {
+    let ok = br#"<head><meta name="strix:group" content="  Main screens "></head>"#;
+    assert_eq!(board_group(ok).as_deref(), Some("Main screens"));
+    let swapped = "<meta content='Màn hình' name='strix:group'>";
+    assert_eq!(board_group(swapped.as_bytes()).as_deref(), Some("Màn hình"));
+    let commented = b"<!-- <meta name=\"strix:group\" content=\"Old\"> --><meta name=\"strix:group\" content=\"New\">";
+    assert_eq!(board_group(commented).as_deref(), Some("New"));
+    let long = format!("<meta name=\"strix:group\" content=\"{}\">", "ệ".repeat(80));
+    assert_eq!(board_group(long.as_bytes()), Some("ệ".repeat(60)));
+    assert_eq!(
+        board_group(b"<meta name=\"strix:group\" content=\"  \">"),
+        None
+    );
+    assert_eq!(board_group(b"<html></html>"), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let page = dir.path().join(".strix/canvas/home");
+    std::fs::create_dir_all(&page).unwrap();
+    std::fs::write(page.join("A.html"), ok).unwrap();
+    std::fs::write(page.join("B.html"), "<p>hi</p>").unwrap();
+    let boards = canvas_pages(dir.path()).remove(0).1;
+    assert_eq!(boards[0].group.as_deref(), Some("Main screens"));
+    assert_eq!(boards[1].group, None);
+}
+
+#[test]
 fn rejects_unsafe_segments() {
     for bad in ["", "..", ".git", "a/b", "a\\b", "c:x"] {
         assert!(!safe_segment(bad), "{bad}");

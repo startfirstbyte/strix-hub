@@ -8,6 +8,8 @@ export interface CanvasBoard {
   /** The declaration size is <meta name="strix:size" content="1440x1140">; null is the canvas guess by the file name (see Canvas.tsx). */
   width: number | null;
   height: number | null;
+  /** Topic group declared in <meta name="strix:group" content="Header">; null boards group by device width. */
+  group: string | null;
 }
 
 export interface Canvas {
