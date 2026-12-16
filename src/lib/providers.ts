@@ -43,3 +43,8 @@ export function indexProviders(list: readonly CliInfo[]): Record<Provider, CliIn
     codex: list.find((cli) => cli.provider === "codex"),
   };
 }
+
+/** True when no provider is installed and signed in. An unknown sign-in status counts as connected. */
+export function noProviderConnected(list: readonly CliInfo[]): boolean {
+  return list.every((cli) => !cli.path || cli.logged_in === false);
+}
