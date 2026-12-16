@@ -87,6 +87,8 @@ pub struct Hub {
     pub(crate) wake_now: Mutex<std::collections::HashSet<i64>>,
     /// Agents whose queued-turn notice is already in the room, so it posts once per wait.
     pub(crate) queued_notice: Mutex<std::collections::HashSet<i64>>,
+    /// Unix second until which a failed agent is not retried, for the queued strip.
+    pub(crate) retry_until: Mutex<HashMap<i64, i64>>,
     /// The most recent user resumption (resume, restart) of each agent: first start turn
     /// If this mark breaks, it won't fail, it won't turn back.
     pub(crate) resumed_at: Mutex<HashMap<i64, std::time::Instant>>,
@@ -322,6 +324,7 @@ impl Hub {
             agent_runs: Mutex::new(HashMap::new()),
             wake_now: Mutex::new(Default::default()),
             queued_notice: Mutex::new(Default::default()),
+            retry_until: Mutex::new(HashMap::new()),
             resumed_at: Mutex::new(HashMap::new()),
             prompt_waits: Default::default(),
             codex_rollouts: Default::default(),

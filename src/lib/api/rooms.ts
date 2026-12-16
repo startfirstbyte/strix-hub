@@ -24,6 +24,15 @@ export interface RoomInfo {
   pinned: boolean;
 }
 
+/** A saved user request that has not started: `busy` = another agent is editing, `retry` = waiting after a failed turn. */
+export interface QueuedRequest {
+  member_id: number;
+  label: string;
+  reason: "busy" | "retry";
+  message_id: number;
+  preview: string;
+}
+
 export interface RoomDetail {
   room: RoomInfo;
   base_permission_mode?: RoomPermissionMode | null;
@@ -33,6 +42,7 @@ export interface RoomDetail {
   handoffs: Handoff[];
   permission_mode_limits: PermissionModeMessages;
   memory_pause?: MemoryPause | null;
+  queued?: QueuedRequest[];
 }
 
 export interface NewRoomProvider {
