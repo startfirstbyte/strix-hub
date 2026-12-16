@@ -213,11 +213,7 @@ pub(super) async fn review_turn(
         turn["effort"] = json!(effort);
     }
     let request = rpc.send("turn/start", turn).await?;
-    let mut turn_id = None;
-    let mut deliveries = Vec::<Delivery>::new();
-    let mut declined = false;
-    let mut changes = std::collections::HashMap::new();
-    let mut reply = None;
+    let mut state = ReviewTurn::default();
     loop {
         let message = rpc.recv().await?;
         let method = message["method"].as_str().unwrap_or_default();
@@ -225,151 +221,217 @@ pub(super) async fn review_turn(
         if let Some(id) = message.get("id") {
             if method.is_empty() {
                 if id.as_u64() == Some(request) {
-                    let response = Rpc::result(message, "turn/start")?;
-                    if let Some(id) = response["turn"]["id"].as_str() {
-                        turn_id = Some(id.to_owned());
-                    }
-                    hub.set_agent_session(job.member_id, thread)?;
+                    state.start_response(hub, job, thread, message)?;
                 }
-                continue;
-            }
-            let matching = params["threadId"] == thread
-                && turn_id
-                    .as_deref()
-                    .is_some_and(|turn| params["turnId"] == turn);
-            let summary = matching
-                .then(|| codex_approval(method, params, &changes, job))
-                .flatten();
-            if matches!(
-                method,
-                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
-            ) {
-                let decision = match summary {
-                    Some((tool, summary, reason)) => {
-                        hub.provider_approval_id(job.member_id, tool, &summary, reason.as_deref())
-                            .await
-                    }
-                    None => {
-                        use crate::permissions::DenialSource;
-                        let source = if !matching {
-                            DenialSource::TurnEnded
-                        } else if !job.can_write {
-                            DenialSource::WritePolicy
-                        } else {
-                            DenialSource::NotReviewable
-                        };
-                        let tool = if method == "item/fileChange/requestApproval" {
-                            "Edit"
-                        } else {
-                            "Bash"
-                        };
-                        hub.log_blocked_action(source, tool, job.member_id, job.room_id);
-                        Ok(None)
-                    }
-                };
-                let card = decision.as_ref().ok().copied().flatten();
-                declined |= matching && card.is_none();
-                let sent = rpc
-                    .reply(
-                        id,
-                        json!({"decision": if card.is_some() { "accept" } else { "decline" }}),
-                    )
-                    .await;
-                if let Some(card) = card {
-                    if sent.is_err() {
-                        hub.finish_delivery(card, "failed")?;
-                    } else {
-                        deliveries.push(Delivery {
-                            request: id.clone(),
-                            item: params["itemId"].clone(),
-                            card,
-                            resolved: false,
-                        });
-                    }
-                }
-                sent?;
-                decision?;
             } else {
-                rpc.reject(id).await?;
+                state
+                    .server_request(hub, job, rpc, thread, &message)
+                    .await?;
             }
             continue;
         }
         if params["threadId"] != thread {
             continue;
         }
-        if method == "serverRequest/resolved" {
-            for delivery in &mut deliveries {
-                if delivery.request == params["requestId"] {
-                    delivery.resolved = true;
+        match method {
+            "serverRequest/resolved" => state.resolve_request(params),
+            "turn/started" => state.turn_id = params["turn"]["id"].as_str().map(str::to_owned),
+            "item/started" | "item/completed" => state.item_event(hub, job, method, &message)?,
+            "turn/completed" => return state.complete(hub, job, thread, params),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct ReviewTurn {
+    turn_id: Option<String>,
+    deliveries: Vec<Delivery>,
+    declined: bool,
+    changes: std::collections::HashMap<String, Value>,
+    reply: Option<String>,
+}
+
+impl ReviewTurn {
+    fn start_response(
+        &mut self,
+        hub: &Hub,
+        job: &AgentJob,
+        thread: &str,
+        message: Value,
+    ) -> Result<()> {
+        let response = Rpc::result(message, "turn/start")?;
+        if let Some(id) = response["turn"]["id"].as_str() {
+            self.turn_id = Some(id.to_owned());
+        }
+        hub.set_agent_session(job.member_id, thread)?;
+        Ok(())
+    }
+
+    async fn server_request(
+        &mut self,
+        hub: &Hub,
+        job: &AgentJob,
+        rpc: &mut Rpc,
+        thread: &str,
+        message: &Value,
+    ) -> Result<()> {
+        let id = &message["id"];
+        let method = message["method"].as_str().unwrap_or_default();
+        let params = &message["params"];
+        let matching = params["threadId"] == thread
+            && self
+                .turn_id
+                .as_deref()
+                .is_some_and(|turn| params["turnId"] == turn);
+        let summary = matching
+            .then(|| codex_approval(method, params, &self.changes, job))
+            .flatten();
+        if matches!(
+            method,
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+        ) {
+            let decision = match summary {
+                Some((tool, summary, reason)) => {
+                    hub.provider_approval_id(job.member_id, tool, &summary, reason.as_deref())
+                        .await
+                }
+                None => {
+                    use crate::permissions::DenialSource;
+                    let source = if !matching {
+                        DenialSource::TurnEnded
+                    } else if !job.can_write {
+                        DenialSource::WritePolicy
+                    } else {
+                        DenialSource::NotReviewable
+                    };
+                    let tool = if method == "item/fileChange/requestApproval" {
+                        "Edit"
+                    } else {
+                        "Bash"
+                    };
+                    hub.log_blocked_action(source, tool, job.member_id, job.room_id);
+                    Ok(None)
+                }
+            };
+            let card = decision.as_ref().ok().copied().flatten();
+            self.declined |= matching && card.is_none();
+            let sent = rpc
+                .reply(
+                    id,
+                    json!({"decision": if card.is_some() { "accept" } else { "decline" }}),
+                )
+                .await;
+            if let Some(card) = card {
+                if sent.is_err() {
+                    hub.finish_delivery(card, "failed")?;
+                } else {
+                    self.deliveries.push(Delivery {
+                        request: id.clone(),
+                        item: params["itemId"].clone(),
+                        card,
+                        resolved: false,
+                    });
                 }
             }
+            sent?;
+            decision?;
+        } else {
+            rpc.reject(id).await?;
         }
+        Ok(())
+    }
+
+    fn resolve_request(&mut self, params: &Value) {
+        for delivery in &mut self.deliveries {
+            if delivery.request == params["requestId"] {
+                delivery.resolved = true;
+            }
+        }
+    }
+
+    fn item_event(
+        &mut self,
+        hub: &Hub,
+        job: &AgentJob,
+        method: &str,
+        message: &Value,
+    ) -> Result<()> {
+        let params = &message["params"];
         // Resolution alone can also mean the server cleared an interrupted request.
         if method == "item/completed"
-            && turn_id.as_deref().is_some_and(|id| params["turnId"] == id)
+            && self
+                .turn_id
+                .as_deref()
+                .is_some_and(|id| params["turnId"] == id)
             && matches!(
                 params["item"]["status"].as_str(),
                 Some("completed" | "failed")
             )
         {
-            for delivery in &deliveries {
+            for delivery in &self.deliveries {
                 if delivery.resolved && delivery.item == params["item"]["id"] {
                     hub.finish_delivery(delivery.card, "delivered")?;
                 }
             }
         }
-        if matches!(method, "item/started" | "item/completed") {
-            hub.note_agent_output(job.member_id, &serde_json::to_vec(&message)?);
-        }
+        hub.note_agent_output(job.member_id, &serde_json::to_vec(message)?);
         let item = &params["item"];
         match method {
-            "turn/started" => turn_id = params["turn"]["id"].as_str().map(str::to_owned),
             "item/started" if item["type"] == "fileChange" => {
                 if let Some(id) = item["id"].as_str() {
-                    changes.insert(id.to_owned(), item["changes"].clone());
+                    self.changes.insert(id.to_owned(), item["changes"].clone());
                 }
             }
             "item/completed" if item["type"] == "agentMessage" => {
-                reply = item["text"].as_str().map(str::to_owned)
+                self.reply = item["text"].as_str().map(str::to_owned)
             }
             "item/completed" if item["type"] == "fileChange" => {
                 if let Some(id) = item["id"].as_str() {
-                    changes.remove(id);
+                    self.changes.remove(id);
                 }
-            }
-            "turn/completed" => {
-                if params["turn"]["status"] != "completed" {
-                    bail!(
-                        "{}",
-                        params["turn"]["error"]["message"]
-                            .as_str()
-                            .unwrap_or("Codex did not complete the turn")
-                    );
-                }
-                hub.set_agent_session(job.member_id, thread)?;
-                let opened = json!({"type":"thread.started","thread_id":thread});
-                let mut events = serde_json::to_vec(&opened)?;
-                events.extend_from_slice(b"\n{\"type\":\"turn.completed\"}\n");
-                if let Some(size) = session_size(hub, job, &events) {
-                    hub.note_session_size(job.member_id, size)?;
-                }
-                // A completed RPC turn can still describe a declined action in ordinary prose.
-                if declined
-                    && crate::lock_or_recover(&hub.active_turns, "active_turns")
-                        .get(&job.member_id)
-                        .is_some_and(|turn| turn.exec_task_id.is_some())
-                {
-                    let mut blocked = String::from("BLOCKED: Codex action declined.");
-                    if let Some(detail) = reply.as_deref().filter(|text| !text.trim().is_empty()) {
-                        blocked.push(' ');
-                        blocked.push_str(detail);
-                    }
-                    return Ok(Some(blocked));
-                }
-                return Ok(reply);
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn complete(
+        self,
+        hub: &Hub,
+        job: &AgentJob,
+        thread: &str,
+        params: &Value,
+    ) -> Result<Option<String>> {
+        if params["turn"]["status"] != "completed" {
+            bail!(
+                "{}",
+                params["turn"]["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Codex did not complete the turn")
+            );
+        }
+        hub.set_agent_session(job.member_id, thread)?;
+        let opened = json!({"type":"thread.started","thread_id":thread});
+        let mut events = serde_json::to_vec(&opened)?;
+        events.extend_from_slice(b"\n{\"type\":\"turn.completed\"}\n");
+        if let Some(size) = session_size(hub, job, &events) {
+            hub.note_session_size(job.member_id, size)?;
+        }
+        // A completed RPC turn can still describe a declined action in ordinary prose.
+        if self.declined
+            && crate::lock_or_recover(&hub.active_turns, "active_turns")
+                .get(&job.member_id)
+                .is_some_and(|turn| turn.exec_task_id.is_some())
+        {
+            let mut blocked = String::from("BLOCKED: Codex action declined.");
+            if let Some(detail) = self.reply.as_deref().filter(|text| !text.trim().is_empty()) {
+                blocked.push(' ');
+                blocked.push_str(detail);
+            }
+            return Ok(Some(blocked));
+        }
+        Ok(self.reply)
     }
 }
 
