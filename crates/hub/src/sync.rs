@@ -10,6 +10,10 @@ use std::sync::{Mutex, MutexGuard};
 const LOG_TARGET: &str = module_path!();
 
 /// Acquire a `std::sync::Mutex`, recovering its guard if a prior panic poisoned it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the helper that other code must use"
+)]
 pub(crate) fn lock_or_recover<'a, T>(mutex: &'a Mutex<T>, name: &'static str) -> MutexGuard<'a, T> {
     match mutex.lock() {
         Ok(guard) => guard,

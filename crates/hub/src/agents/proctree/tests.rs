@@ -128,7 +128,7 @@ mod windows {
 
     fn limits(job: &win::Job) -> JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        // `info` is the exact type and size of the information class in question.
+        // SAFETY: `info` is the exact type and size of the information class in question.
         let ok = unsafe {
             QueryInformationJobObject(
                 job.handle.as_raw_handle(),
@@ -149,9 +149,9 @@ mod windows {
             head: JOBOBJECT_BASIC_PROCESS_ID_LIST,
             rest: [usize; 15],
         }
-        // SAFETY: only include integers, the integer zero being the valid value.
+        // SAFETY: `List` holds only integers, and zero is a valid value for each.
         let mut list: List = unsafe { std::mem::zeroed() };
-        // The buffer is enough for 16 pids.
+        // SAFETY: the job handle is open, and `list` is a writable buffer of the given size.
         let ok = unsafe {
             QueryInformationJobObject(
                 job.handle.as_raw_handle(),
@@ -170,8 +170,13 @@ mod windows {
                 ProcessIdList
             ))
             .cast::<usize>();
-        // Windows has just recorded `n` pid sequentially from `ProcessIdList`.
-        (0..n).map(|i| unsafe { *first.add(i) } as u32).collect()
+        (0..n)
+            .map(|i| {
+                // SAFETY: Windows has just written `n` process IDs in a row from `ProcessIdList`,
+                // and `list` has room for 16.
+                unsafe { *first.add(i) as u32 }
+            })
+            .collect()
     }
 
     #[test]
@@ -276,16 +281,16 @@ mod windows {
         let handles: Vec<OwnedHandle> = members
             .iter()
             .map(|pid| {
-                // SAFETY: open the process in pid, just wait for it to come out.
+                // SAFETY: the call takes plain values and returns a new handle or null.
                 let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, *pid) };
                 assert!(!h.is_null(), "Could not open process {pid}");
-                // `h` is valid and no one else owns it.
+                // SAFETY: `h` was just opened and checked, and nothing else owns or closes it.
                 unsafe { OwnedHandle::from_raw_handle(h) }
             })
             .collect();
         drop(tree);
         for h in &handles {
-            // The handle has the right to SYNCHRONISE.
+            // SAFETY: `h` is open with the SYNCHRONIZE right the call needs.
             let waited = unsafe { WaitForSingleObject(h.as_raw_handle(), 5000) };
             assert_eq!(
                 waited, WAIT_OBJECT_0,
