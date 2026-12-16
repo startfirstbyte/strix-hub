@@ -38,7 +38,7 @@ Each rule is a checklist line you can scan before coding and tick before opening
 - [ ] **1. Name things by their role.**
   - `PascalCase` for React components and types, `camelCase` for functions, variables and props, `UPPER_SNAKE_CASE` for module constants such as `INITIAL_LOGIN`.
   - Start custom hooks with `use`, callback props with `on`, and event handlers with an action name such as `submitCode`.
-  - Keep existing field names where they are part of a serialized contract. [Provider sign-in](../../../src/components/workspace/providerLogin.ts) · [Hub API](../../../src/lib/api.ts)
+  - Keep existing field names where they are part of a serialized contract. [Provider sign-in](../../../src/components/workspace/providerLogin.ts) · [Hub API modules](../../../src/lib/api/members.ts)
 - [ ] **2. Follow the file and import conventions.**
   - Use `.tsx` for files that contain JSX and `.ts` for the rest. Match the main component's name in its file name.
   - Use two spaces, double quotes for ordinary strings and semicolons in new code. Follow the surrounding layout and limit formatting edits to the change.
@@ -113,7 +113,7 @@ npm test
 npm run lint
 ```
 
-- `npm run build` runs the TypeScript check and Vite production build. Keep the strict compiler options in [tsconfig.json](../../../tsconfig.json) in effect. `npm test` runs the existing Node tests in `src/**/*.test.mjs`. [Package scripts](../../../package.json).
+- `npm run build` runs the TypeScript check and Vite production build. To check types alone, use `npm run typecheck`, which runs TypeScript 7. A bare `npx tsc` runs the TypeScript 6 package that lint needs. Keep the strict compiler options in [tsconfig.json](../../../tsconfig.json) in effect. `npm test` runs the existing Node tests in `src/**/*.test.mjs`. [Package scripts](../../../package.json).
 - `npm run lint` runs ESLint with the TypeScript and `react-hooks` rules and fails on warnings. It checks correctness only, not formatting. Fix what it reports, or disable one line and give the reason after `--`. The `.mjs` tests are linted too. [ESLint configuration](../../../eslint.config.js).
 - Extend the nearest existing test when changing a reducer or pure helper. Assert a visible result or state transition and exercise a failure path when it has distinct behavior. For changes that rely on Tauri, supplement unit tests with an affected desktop scenario through the UI. Report which checks were run and their outcomes.
 
