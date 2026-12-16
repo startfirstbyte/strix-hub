@@ -28,7 +28,7 @@ export default function AddProviderItem(props: {
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const cliMissing = Boolean(cli && !cli.path);
   // An untouched draft names the first listed model, so the agent never starts on an unnamed default.
-  const { model, effort } = resolveAgentModel(provider.id, cli?.models[0], draft.selection);
+  const { model, effort } = resolveAgentModel(provider.id, cli?.models, draft.selection);
 
   function toggleLabel(id: number) {
     setDraft((cur) => ({
