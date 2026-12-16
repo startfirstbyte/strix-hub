@@ -64,6 +64,80 @@ fn normalize_tool(tool: &str, provider: &str) -> String {
     }
 }
 
+struct RequestCandidate<'a> {
+    tool: &'a str,
+    command: &'a str,
+    rule: &'a str,
+    input_json: &'a str,
+    dangerous: bool,
+}
+
+fn suggested_rule_text(provider: &str, allowed: &[String], tool: &str, input: &Value) -> String {
+    let mut rules = suggest_rules(tool, input);
+    if rules.len() > 1 {
+        let agy = provider == Provider::Antigravity.app();
+        let fresh: Vec<String> = rules
+            .iter()
+            .filter(|r| {
+                let have = if agy {
+                    to_agy_rule(r)
+                } else {
+                    Some(r.to_string())
+                };
+                !have.is_some_and(|h| rule_covered(allowed, &h))
+            })
+            .cloned()
+            .collect();
+        // All of the clips are allowed but still blocked: keep enough for the user to see.
+        if !fresh.is_empty() {
+            rules = fresh;
+        }
+    }
+    rules.join("\n")
+}
+
+fn find_or_merge_same_rule(
+    tx: &Connection,
+    member_id: i64,
+    task_id: Option<i64>,
+    candidate: &RequestCandidate<'_>,
+) -> Result<Option<i64>> {
+    if candidate.rule.is_empty() {
+        return Ok(None);
+    }
+    // The other command is that the same rule (`git add a` then
+    // `git add -- a` ): one card is enough, approve it and both run together.
+    let same_rule: Option<(i64, bool)> = tx
+        .query_row(
+            "SELECT id, dangerous FROM permission_requests
+             WHERE member_id=?1 AND tool_name=?2 AND rule=?3 AND status='pending' AND task_id IS ?5
+               AND created_at >= unixepoch() - ?4
+             ORDER BY id LIMIT 1",
+            params![
+                member_id,
+                candidate.tool,
+                candidate.rule,
+                REQUEST_TTL_SECS,
+                task_id
+            ],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+        )
+        .optional()?;
+    let Some((id, was_dangerous)) = same_rule else {
+        return Ok(None);
+    };
+    // A hazard command is added to the regular card: the card must carry that command
+    // and a red warning, otherwise the user approves Always without knowing which command will run.
+    if candidate.dangerous && !was_dangerous {
+        tx.execute(
+            "UPDATE permission_requests SET dangerous=1, command=?1, input_json=?2
+             WHERE id=?3",
+            params![candidate.command, candidate.input_json, id],
+        )?;
+    }
+    Ok(Some(id))
+}
+
 /// The recording part of `Hub::add_requests`, running on a connection due to the call place holding: `ask_permission_in_turn`
 /// keep connected through the waiting list registration step (see `PromptWaits`).
 pub(super) fn add_requests_in(
@@ -117,63 +191,27 @@ pub(super) fn add_requests_in(
             ids.push((id, false));
             continue;
         }
-        let mut rules = suggest_rules(tool, &d.input);
-        if rules.len() > 1 {
-            let agy = provider == Provider::Antigravity.app();
-            let fresh: Vec<String> = rules
-                .iter()
-                .filter(|r| {
-                    let have = if agy {
-                        to_agy_rule(r)
-                    } else {
-                        Some(r.to_string())
-                    };
-                    !have.is_some_and(|h| rule_covered(&allowed, &h))
-                })
-                .cloned()
-                .collect();
-            // All of the clips are allowed but still blocked: keep enough for the user to see.
-            if !fresh.is_empty() {
-                rules = fresh;
-            }
-        }
-        let rule = rules.join("\n");
+        let rule = suggested_rule_text(&provider, &allowed, tool, &d.input);
         let dangerous = is_dangerous(tool, &command);
         let mut input_json = serde_json::to_string(&d.input)?;
         if input_json.len() > MAX_INPUT_JSON_BYTES {
             input_json = json!({"truncated": true}).to_string();
         }
-        // The other command is that the same rule (`git add a` then
-        // `git add -- a` ): one card is enough, approve it and both run together.
-        if !rule.is_empty() {
-            let same_rule: Option<(i64, bool)> = tx
-                .query_row(
-                    "SELECT id, dangerous FROM permission_requests
-                     WHERE member_id=?1 AND tool_name=?2 AND rule=?3 AND status='pending' AND task_id IS ?5
-                       AND created_at >= unixepoch() - ?4
-                     ORDER BY id LIMIT 1",
-                    params![member_id, tool, rule, REQUEST_TTL_SECS,task_id],
-                    |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
-                )
-                .optional()?;
-            if let Some((id, was_dangerous)) = same_rule {
-                // A hazard command is added to the regular card: the card must carry that command
-                // and a red warning, otherwise the user approves Always without knowing which command will run.
-                if dangerous && !was_dangerous {
-                    tx.execute(
-                        "UPDATE permission_requests SET dangerous=1, command=?1, input_json=?2
-                         WHERE id=?3",
-                        params![command, input_json, id],
-                    )?;
-                }
-                ids.push((id, false));
-                continue;
-            }
+        let candidate = RequestCandidate {
+            tool,
+            command: &command,
+            rule: &rule,
+            input_json: &input_json,
+            dangerous,
+        };
+        if let Some(id) = find_or_merge_same_rule(&tx, member_id, task_id, &candidate)? {
+            ids.push((id, false));
+            continue;
         }
         tx.execute(
             "INSERT INTO permission_requests(id, room_id, member_id, provider, tool_name, input_json, command, rule, dangerous, task_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![next_id(&tx, "permission_requests")?, m.room_id, member_id, provider, tool, input_json, command, rule, dangerous as i64,task_id],
+            params![next_id(&tx, "permission_requests")?, m.room_id, member_id, provider, tool, input_json, command, rule, dangerous as i64, task_id],
         )?;
         ids.push((tx.last_insert_rowid(), true));
         insert_event(
