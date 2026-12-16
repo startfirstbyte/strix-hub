@@ -1,7 +1,10 @@
 import { useMemo, useState, type ReactNode } from "react";
 import type { Tokens } from "marked";
 import { splitStatus, type FileRef, type ReplyStatus } from "../../lib/reply";
-import { blocks, CopyButton, GraphContext, inline, OpenFileContext, RawToggle } from "./MessageMarkdown";
+import { GraphContext } from "./markdown/CodeBlock";
+import { inline, OpenFileContext } from "./markdown/inline";
+import { CopyButton, RawToggle } from "./markdown/MessageActions";
+import { blocks } from "./MessageMarkdown";
 import { messageTokens } from "./messageView";
 
 const STATUS_LABEL: Record<ReplyStatus, string> = {

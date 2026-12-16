@@ -19,7 +19,8 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
   const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, watch: null, ws: false } });
   t.after(() => server.close());
-  const { default: Nav, AppHeader } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+  const { default: Nav } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+  const { default: AppHeader } = await server.ssrLoadModule("/src/components/navigator/AppHeader.tsx");
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(document.getElementById("root"));
   const rooms = ["Pinned room", "Older room", "New activity"].map((name, index) => ({
@@ -154,7 +155,7 @@ for (const platform of ["Windows", "Macintosh"]) {
     const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
       server: { middlewareMode: true, watch: null, ws: false } });
     t.after(() => server.close());
-    const { AppHeader } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+    const { default: AppHeader } = await server.ssrLoadModule("/src/components/navigator/AppHeader.tsx");
     const { createRoot } = await import("react-dom/client");
     const root = createRoot(document.getElementById("root"));
     const actions = [];
