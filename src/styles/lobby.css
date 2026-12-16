@@ -2,8 +2,14 @@
 .lobby { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 32px; overflow-y: auto; }
 .composer-big { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 16px; }
 .composer-big h1 { font-size: 28px; font-weight: 600; }
-.composer-box { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-.composer-box textarea { border: 0; background: none; resize: none; font: inherit; color: var(--ink); min-height: 96px; outline: none; }
+.composer-box { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.composer-box textarea { border: 0; background: none; resize: none; font: inherit; color: var(--ink); min-height: 56px; max-height: 200px; field-sizing: content; padding: 4px; outline: none; }
+.composer-box .row { align-items: center; }
+.composer-box .icon-btn.pri { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; min-height: 36px; padding: 0; border-radius: 50%; flex: none; }
+.lobby-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.lobby-file { display: inline-flex; align-items: center; gap: 6px; background: var(--sunk); border-radius: 8px; padding: 3px 4px 3px 4px; max-width: 220px; font-size: 12px; }
+.lobby-file img { width: 32px; height: 32px; object-fit: cover; border-radius: 6px; }
+.lobby-file button { border: 0; background: none; cursor: pointer; padding: 2px 4px; color: var(--ink-2); }
 .seg { display: inline-flex; background: var(--sunk); border-radius: 8px; padding: 2px; }
 .seg button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; cursor: pointer; color: var(--ink-2); }
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--ink); }
