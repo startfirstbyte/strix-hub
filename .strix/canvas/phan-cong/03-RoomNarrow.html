@@ -35,7 +35,6 @@ main{height:100vh;display:flex;flex-direction:column}
 .member .labs{font-size:13px;color:var(--muted);padding-left:18px}
 .scroll{flex:1;min-height:0;overflow-y:auto}
 .pg-timeline{padding:12px 20px;display:flex;flex-direction:column;gap:12px}
-.pg-them .pg-bubble{font-size:15px}
 .task summary{display:grid;grid-template-columns:18px minmax(0,1fr) 16px;column-gap:10px;align-items:center;padding:7px 12px}
 .task .st{grid-column:1;grid-row:1}
 .task .l1{grid-column:2;grid-row:1;display:flex;align-items:center;gap:10px;min-width:0;white-space:nowrap}
@@ -84,10 +83,13 @@ main{height:100vh;display:flex;flex-direction:column}
         <div class="meta">14:02</div>
       </div>
 
-      <div class="them pg-them">
-        <div class="meta"><b class="c-claude">Claude</b><span>Master</span><span>14:02</span></div>
-        <div class="bubble pg-bubble">Mình chia làm 3 việc: Antigravity vẽ màn mới, mình code theo bản vẽ, rồi Antigravity soát lại. Giữ nguyên API đăng nhập, không đổi route.</div>
-      </div>
+      <article class="provider-reply">
+        <div class="msg-head"><span class="prov-badge c-claude" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></svg>
+            </span><b class="c-claude">Claude</b><span>Master</span></div>
+        <div class="msg-content"><div class="md-reply"><p>Mình chia làm 3 việc: Antigravity vẽ màn mới, mình code theo bản vẽ, rồi Antigravity soát lại. Giữ nguyên API đăng nhập, không đổi route.</p></div></div>
+        <div class="msg-foot"><time class="msg-foot-time">14:02</time></div>
+      </article>
 
       <div class="tasks" aria-label="Tasks">
         <details class="task">

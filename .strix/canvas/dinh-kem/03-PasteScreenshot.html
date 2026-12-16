@@ -22,7 +22,6 @@ html,body{height:100%}
 .scroll{flex:1;min-height:0;overflow-y:auto}
 .dk-timeline{padding:24px 36px;gap:16px;max-width:920px;margin:0 auto}
 
-.dk-them .dk-bubble{white-space:normal;padding:10px 16px}
 
 .composer-wrap{padding:8px 36px 24px;border-top:1px solid var(--line);background:var(--surface)}
 .composer{max-width:920px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
@@ -80,10 +79,13 @@ html,body{height:100%}
 
     <div class="scroll">
       <div class="timeline dk-timeline">
-        <div class="them dk-them">
-          <div class="meta"><b style="color:var(--rev)">Designer</b><span>Antigravity 1</span><span>14:21</span></div>
-          <div class="bubble dk-bubble">Could you capture a quick screenshot with <span class="kbd">Win+Shift+S</span> and paste it right here?</div>
-        </div>
+        <article class="provider-reply">
+          <div class="msg-head"><span class="prov-badge c-agy" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19L12 5l7 14"/><path d="M8.5 14.5c2.2-1.4 4.8-1.4 7 0"/><circle cx="12" cy="4" r="1.2" fill="currentColor" stroke="none"/></svg>
+            </span><b style="color:var(--rev)">Designer</b><span>Antigravity 1</span></div>
+          <div class="msg-content"><div class="md-reply"><p>Could you capture a quick screenshot with <span class="kbd">Win+Shift+S</span> and paste it right here?</p></div></div>
+          <div class="msg-foot"><time class="msg-foot-time">14:21</time></div>
+        </article>
       </div>
     </div>
 
