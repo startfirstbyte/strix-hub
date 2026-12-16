@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { roleColor, timeOf, type Attachment, type Message, type PermissionRequest, type PlanView } from "../../../lib/api";
+import { ProviderBadge } from "../../../lib/icons";
 import type { FileRef } from "../../../lib/reply";
 import { type buildChatTimeline, PERM_VERB } from "../chatTimeline";
 import AgentMessage from "../AgentMessage";
@@ -57,10 +58,10 @@ function MessageContent({ m, files, onOpenFile, onOpenPath }: MessageProps) {
     );
   }
   return (
-    <AgentMessage body={m.body} onOpenFile={onOpenPath} meta={<>
+    <AgentMessage body={m.body} timestamp={timeOf(m.created_at)} onOpenFile={onOpenPath} meta={<>
+      <ProviderBadge name={m.from} />
       <b style={{ color: roleColor(m.role) }}>{m.role ?? m.from}</b>
       {m.role && <span>{m.from}</span>}
-      <span>{timeOf(m.created_at)}</span>
     </>}>
       <MessageAttachments items={atts} onOpen={onOpenFile} />
     </AgentMessage>
