@@ -147,6 +147,7 @@ enum Rejected {
     Cancelled,
     Already(TaskStatus),
     CannotRetry,
+    NotStarted,
     Invalid,
 }
 
@@ -156,6 +157,9 @@ impl Rejected {
             Self::Cancelled => anyhow!("Task #{id} was cancelled"),
             Self::Already(status) => anyhow!("Task #{id} already has status {}", status.as_str()),
             Self::CannotRetry => anyhow!("Only failed or blocked tasks can be retried"),
+            Self::NotStarted => anyhow!(
+                "Task #{id} has not started. Its turn begins automatically, so wait for it instead of setting its status"
+            ),
             Self::Invalid => anyhow!("Invalid transition for task #{id}"),
         }
     }
@@ -203,6 +207,9 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
         (_, User, Cancel(_)) => terminal(Cancelled),
         (Done | Cancelled, Hub, Cancel(_)) => return Err(Rejected::Invalid),
         (_, Hub, Cancel(_)) => terminal(Cancelled),
+        // A queued task has no turn yet. Moving it to running here would hide it from dispatch
+        // and its assignee would never be woken for it.
+        (Queued, Agent, Wait(..)) => return Err(Rejected::NotStarted),
         (_, Agent, Wait(target, note)) => Change {
             waiting_on: Some(target),
             note: optional(note),
@@ -616,7 +623,12 @@ mod tests {
             (Agent, Cancel(None), live, Cancelled),
             (User, Cancel(None), open, Cancelled),
             (Hub, Cancel(None), open, Cancelled),
-            (Agent, Wait(WaitingOn::User, None), live, Running),
+            (
+                Agent,
+                Wait(WaitingOn::User, None),
+                &[Todo, Running, Blocked, Failed, Done][..],
+                Running,
+            ),
             (Turn, Wait(WaitingOn::Provider, None), active, Running),
             (Agent, Block(None), live, Blocked),
             (Turn, Block(None), active, Blocked),
