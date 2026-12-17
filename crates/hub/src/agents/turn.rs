@@ -1,6 +1,7 @@
 use super::agy_config::release_turn_rules;
 use super::diagnostics::TurnReport;
 use super::providers::{build_command, final_reply, parse_output, session_size};
+use super::turn_usage::{self, TurnEnd};
 use super::{AgentEngine, AgentJob, prompt, turn_mcp_path};
 use super::{proctree, providers, runner};
 use crate::hub::{Hub, insert_event, member_by_id};
@@ -168,15 +169,28 @@ async fn run_spawned(
         biased;
         _ = cancel.cancelled() => {
             report.cancelled();
+            turn_usage::record(hub, job, TurnEnd::Stopped, &[]);
             bail!("Cancelled");
         },
         r = proctree::wait_provider_lines(child, tree, input, clock.expire_after(eng.timeout), on_line, process) => r?,
     };
     drop(clock);
-    let (out, memory) = completed_output(done, eng, report)?;
+    let (out, memory) = match completed_output(done, eng, report) {
+        Ok(finished) => finished,
+        Err(e) => {
+            turn_usage::record(hub, job, TurnEnd::TimedOut, &[]);
+            return Err(e);
+        }
+    };
     save_turn_denials(hub, job, &out.stdout, turn_started);
     let (error, session) =
         parse_output(job.provider, out.status.success(), &out.stdout, &out.stderr);
+    let end = if error.is_some() {
+        TurnEnd::Error
+    } else {
+        TurnEnd::Ok
+    };
+    turn_usage::record(hub, job, end, &out.stdout);
     save_session_details(hub, job, session, &out.stdout)?;
     provider_reply(job, &out, error, memory)
 }

@@ -58,6 +58,7 @@ mod providers;
 mod scheduler;
 mod session;
 mod turn;
+mod turn_usage;
 pub(crate) mod usage;
 pub(crate) use usage::claude_reset_time;
 
