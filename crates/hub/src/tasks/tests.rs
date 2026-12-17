@@ -3377,6 +3377,16 @@ fn harness_version_mismatch_waits_even_when_user_marks_done() {
             .unwrap()
             .contains("snapshotted version")
     );
+    let (result, resolution): (String, String) = h
+        .conn()
+        .query_row(
+            "SELECT result, resolution FROM task_gate_state WHERE task_id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(result, "wait");
+    assert_eq!(resolution, "version_mismatch");
 }
 
 #[test]
@@ -3450,11 +3460,16 @@ fn harness_evaluates_every_gate_and_merges_by_priority() {
         h.create_profile_tasks(&master, &profile).unwrap();
         h.update_task(&worker, 1, "done", None, None).unwrap();
         assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, expected);
-        let count: i64 = h
-            .conn()
-            .query_row("SELECT count(*) FROM task_gate_state", [], |row| row.get(0))
+        let conn = h.conn();
+        let results: Vec<String> = conn
+            .prepare("SELECT result FROM task_gate_state ORDER BY gate_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert_eq!(count, 2);
+        let stored_result = |mode| if mode == "user" { "wait" } else { mode };
+        assert_eq!(results, [stored_result(first), stored_result(second)]);
     }
 }
 
