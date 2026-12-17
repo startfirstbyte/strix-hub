@@ -10,26 +10,26 @@ export function RawToggle({ raw, onToggle }: { raw: boolean; onToggle: () => voi
   );
 }
 
-export function CopyButton({ text }: { text: string }) {
-  const [label, setLabel] = useState("Copy");
+export function CopyButton({ text, idleLabel = "Copy" }: { text: string; idleLabel?: string }) {
+  const [result, setResult] = useState<"Copied" | "Copy failed" | null>(null);
   useEffect(() => {
-    if (label === "Copy") return;
-    const timer = setTimeout(() => setLabel("Copy"), 1500);
+    if (!result) return;
+    const timer = setTimeout(() => setResult(null), 1500);
     return () => clearTimeout(timer);
-  }, [label]);
+  }, [result]);
 
   async function copy() {
     try {
       await navigator.clipboard.writeText(text);
-      setLabel("Copied");
+      setResult("Copied");
     } catch {
-      setLabel("Copy failed");
+      setResult("Copy failed");
     }
   }
 
   return (
     <button type="button" className="mini-act" title="Copy to clipboard" aria-live="polite" onClick={copy}>
-      {label === "Copied" ? Icon.check(14) : Icon.copy(14)}{label}
+      {result === "Copied" ? Icon.check(14) : Icon.copy(14)}{result ?? idleLabel}
     </button>
   );
 }

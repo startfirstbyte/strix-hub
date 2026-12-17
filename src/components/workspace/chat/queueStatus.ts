@@ -1,0 +1,24 @@
+import type { QueuedRequest } from "../../../lib/api";
+
+const QUEUE_REASONS: Record<QueuedRequest["reason"], string> = {
+  queued: "",
+  working: "Agent is working",
+  busy: "Another agent is editing",
+  retry: "Waiting to retry",
+  quota: "Waiting for quota reset",
+};
+
+export function queuedStatus(request: QueuedRequest): string {
+  const reason = QUEUE_REASONS[request.reason];
+  return `Queued for ${request.label}${reason ? ` · ${reason}` : ""}`;
+}
+
+export function groupQueuedMessages(requests: readonly QueuedRequest[]) {
+  const groups = new Map<number, QueuedRequest[]>();
+  for (const request of requests) {
+    const group = groups.get(request.message_id);
+    if (group) group.push(request);
+    else groups.set(request.message_id, [request]);
+  }
+  return groups;
+}

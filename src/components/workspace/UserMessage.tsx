@@ -5,9 +5,10 @@ import { RawToggle } from "./markdown/MessageActions";
 import { blocks } from "./MessageMarkdown";
 import { hasTable, messageTokens } from "./messageView";
 
-export default function UserMessage({ body, timestamp, onOpenFile, children }: {
+export default function UserMessage({ body, timestamp, status, onOpenFile, children }: {
   body: string;
-  timestamp: string;
+  timestamp?: string;
+  status?: ReactNode;
   onOpenFile: (file: FileRef) => void;
   children: ReactNode;
 }) {
@@ -26,10 +27,13 @@ export default function UserMessage({ body, timestamp, onOpenFile, children }: {
         ) : body.trim() && <div className="msg-body">{body}</div>}
         {children}
       </div>
-      <div className="meta">
-        {wide && <RawToggle raw={raw} onToggle={() => setRaw((value) => !value)} />}
-        {timestamp}
-      </div>
+      {(wide || timestamp) && (
+        <div className="meta">
+          {wide && <RawToggle raw={raw} onToggle={() => setRaw((value) => !value)} />}
+          {timestamp}
+        </div>
+      )}
+      {status}
     </div>
   );
 }
