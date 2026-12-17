@@ -6,8 +6,7 @@ mod profile;
 mod registry;
 mod validator;
 
-#[cfg(test)]
-mod profiles;
+pub(crate) mod profiles;
 
 pub(crate) use evaluator::{
     Completion, check, clear_completion, pending_completion, pending_in_room, reset_gate_state,

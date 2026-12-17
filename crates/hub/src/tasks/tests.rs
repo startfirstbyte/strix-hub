@@ -3593,3 +3593,169 @@ fn harness_preserves_user_decision_while_a_second_gate_waits_across_restart() {
     assert_eq!(plans[0].tasks[1].state, "done");
     assert_eq!(plans[0].tasks[1].note.as_deref(), Some("work finished"));
 }
+
+fn software_task(level: &str) -> crate::harness::profiles::software::SoftwareTask {
+    serde_json::from_value(serde_json::json!({
+        "label": "Design", "title": "Change the layout", "level": level,
+        "done_when": ["Layout fits mobile"]
+    }))
+    .unwrap()
+}
+
+fn verified_software_task(h: &Hub, worker: &str, task: i64) -> String {
+    let evidence: Vec<crate::harness::profiles::software::verification::Evidence> =
+        serde_json::from_value(serde_json::json!([
+            {"criterion": 1, "detail": "Checked the 390px artboard"}
+        ]))
+        .unwrap();
+    h.update_task_with_evidence(worker, task, "done", None, None, &evidence)
+        .unwrap()
+}
+
+#[test]
+fn software_deep_task_requires_a_different_provider_and_stops_after_two_reviews() {
+    let h = hub();
+    let (code, _, master, _, worker) = setup_room(&h);
+    h.create_software_tasks(&master, &[software_task("deep")])
+        .unwrap();
+    let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+    assert!(verified_software_task(&h, &worker, task).contains("waiting on provider"));
+    assert!(h.review_task(&worker, task, 1, &[]).is_err());
+    assert!(h.review_task(&master, task, 2, &[]).is_err());
+    h.review_task(&master, task, 1, &["Mobile landscape is missing".into()])
+        .unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "queued");
+    assert!(h.update_task(&worker, task, "done", None, None).is_err());
+
+    assert!(verified_software_task(&h, &worker, task).contains("waiting on provider"));
+    assert!(h.review_task(&master, task, 1, &[]).is_err());
+    h.review_task(&master, task, 2, &["Landscape clips the footer".into()])
+        .unwrap();
+    let plans = h.room_tasks(&code).unwrap();
+    assert_eq!(plans[0].tasks[0].state, "needs_user");
+    assert!(
+        plans[0].tasks[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("Landscape clips the footer")
+    );
+    assert!(h.review_task(&master, task, 3, &[]).is_err());
+    assert!(h.messages(&code, 0).unwrap().iter().any(|message| {
+        message.body.contains("User decision required")
+            && message.body.contains("Landscape clips the footer")
+    }));
+    let decision = || -> Option<String> {
+        h.conn()
+            .query_row(
+                "SELECT decision FROM software_task_checks WHERE task_id = ?1",
+                [task],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(decision(), None);
+
+    h.task_action(task, "done").unwrap();
+    let plans = h.room_tasks(&code).unwrap();
+    assert_eq!(plans[0].tasks[0].state, "done");
+    assert_eq!(decision().as_deref(), Some("user_override"));
+    assert!(h.messages(&code, 0).unwrap().iter().any(|message| {
+        message
+            .body
+            .contains("User marked the task done. Verification was skipped.")
+    }));
+    assert!(
+        plans[0].tasks[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("Verification was skipped")
+    );
+}
+
+#[test]
+fn software_deep_task_completes_with_an_independent_approval_or_a_visible_self_check() {
+    for independent in [true, false] {
+        let h = hub();
+        let (code, master_id, master, worker_id, worker) = setup_room(&h);
+        if !independent {
+            h.conn().execute(
+                "UPDATE members SET app = (SELECT app FROM members WHERE id = ?2) WHERE id = ?1",
+                params![master_id, worker_id],
+            ).unwrap();
+        }
+        h.create_software_tasks(&master, &[software_task("deep")])
+            .unwrap();
+        let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+        verified_software_task(&h, &worker, task);
+        let plan_completed = || {
+            h.messages(&code, 0).unwrap().iter().any(|message| {
+                message.body.starts_with("Plan #") && message.body.contains(" complete:")
+            })
+        };
+        if independent {
+            assert_eq!(
+                h.room_tasks(&code).unwrap()[0].tasks[0].state,
+                "waiting_provider"
+            );
+            assert!(!plan_completed());
+            h.review_task(&master, task, 1, &[]).unwrap();
+        }
+        let plans = h.room_tasks(&code).unwrap();
+        assert_eq!(plans[0].tasks[0].state, "done");
+        assert!(plan_completed());
+        let self_check = plans[0].tasks[0]
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("no independent reviewer"));
+        assert_eq!(self_check, !independent);
+        let decision: Option<String> = h
+            .conn()
+            .query_row(
+                "SELECT decision FROM software_task_checks WHERE task_id = ?1",
+                [task],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(decision.as_deref(), (!independent).then_some("self_check"));
+        assert_eq!(
+            h.messages(&code, 0)
+                .unwrap()
+                .iter()
+                .any(|message| { message.body.contains("no independent reviewer") }),
+            !independent
+        );
+    }
+}
+
+#[test]
+fn software_task_reminds_once_when_turn_replies_lack_evidence() {
+    let h = hub();
+    let (code, _, master, worker, _) = setup_room(&h);
+    h.create_software_tasks(&master, &[software_task("standard")])
+        .unwrap();
+    h.dispatch_for_test(&code);
+    let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+    for expected in ["queued", "blocked"] {
+        let turn = h.turn_start(worker).unwrap();
+        h.begin_task_turn(worker, &turn).unwrap();
+        h.settle_task_turn(
+            worker,
+            Instant::now(),
+            false,
+            &turn,
+            Some(("Work complete", None)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(task_status(&h, task), expected);
+    }
+    let reminders = h
+        .messages(&code, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|msg| msg.body.contains("Send evidence for every criterion"))
+        .count();
+    assert_eq!(reminders, 1);
+}

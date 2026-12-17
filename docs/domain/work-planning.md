@@ -50,7 +50,7 @@ Each applied change logs `Task status changed` at `debug` with the task ID, acto
 ## Task Entry Points
 
 - `hub_tasks` accepts a task list or a versioned harness profile. Both use the same task assignment and dependency rules.
-- `hub_task_update` calls `Hub::update_task`.
+- `hub_task_update` submits task status and evidence. `hub_task_review` records the outcome of an assigned independent review round.
 - `POST /api/tasks/{id}` receives task actions from the UI.
 
 All three, and the Hub's own dispatch and restart recovery, change status through the state machine above.
@@ -65,6 +65,16 @@ Before a task completes, Strix checks all of the step's gates. A rejection block
 
 A gate can set `timeout_secs`, which defaults to 3,600 seconds. When a wait reaches its deadline or a required peer is unavailable, `on_stuck` defaults to `ask_user`. A profile can opt into `allow_self_check`, which accepts the submitted completion for that gate. An unavailable snapshotted gate version always waits for the user and requires restoring that version before the gate can pass. These outcomes are stored with the task.
 
-The initial registry ships with test gates. Production gates and profiles ship in follow-up work.
+Task lists submitted through `hub_tasks` use the built-in `software` profile. An explicitly supplied profile takes precedence. The software gates require criteria from a task list. Plans created before this change keep their saved rules. Each new software task has a non-empty `done_when` list, and `level` defaults to `standard`.
+
+| Level | Verification |
+| --- | --- |
+| `light` | Evidence for each criterion. |
+| `standard` | Analysis and testing of affected behavior, with evidence for each criterion. |
+| `deep` | Root cause and impact analysis, testing, and independent review after evidence is submitted. |
+
+Call `hub_task_update` with `state: "done"` and one `evidence` entry per criterion. Each entry includes the 1-based `criterion` number and concrete `detail`. Strix checks that evidence is present. A normal reply with missing evidence prompts the assignee once, then blocks the task if evidence is still missing.
+
+For deep work, the Hub assigns an eligible member of a different provider, preferring a member with the Code review label. The reviewer submits findings with `hub_task_review` and the assigned round number. An empty findings list approves the task. Findings from the first round return the task to its assignee for changes and fresh evidence. Findings from the second round stop the loop and ask the user to decide. When no independent reviewer is available, the task records a visible self-check note. **Mark done** explicitly records skipped verification for a software task. The user can direct the Master to choose a level before plan creation. The saved profile fixes that level for the life of the plan.
 
 [^tasks]: [plan.rs](../../crates/hub/src/tasks/plan.rs) validates and inserts plans; [dispatch.rs](../../crates/hub/src/tasks/dispatch.rs) releases dependencies and reports plan outcomes; [settlement.rs](../../crates/hub/src/tasks/settlement.rs) settles turns and recovers interrupted tasks; [actions.rs](../../crates/hub/src/tasks/actions.rs) handles updates, room views, and user actions.

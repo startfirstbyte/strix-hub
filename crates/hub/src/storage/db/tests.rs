@@ -127,6 +127,33 @@ fn migrates_v27_recovers_a_delivered_request_without_consuming_an_unread_one() {
 }
 
 #[test]
+fn migrates_v29_without_enabling_software_checks_for_existing_tasks() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    seed_labels(&conn).unwrap();
+    conn.execute_batch(
+        "DROP TABLE software_reviews;
+         DROP TABLE software_task_checks;
+         INSERT INTO rooms(id, code, name, flow) VALUES (1, 'old', 'Old room', 'labels');
+         INSERT INTO members(id, room_id, app, label, session_key)
+             VALUES (1, 1, 'codex', 'Coder', 'old');
+         INSERT INTO plans(id, room_id) VALUES (1, 1);
+         INSERT INTO tasks(id, plan_id, member_id, label_id, title, status)
+             SELECT 1, 1, 1, id, 'Existing work', 'queued' FROM labels WHERE name = 'Code';
+         PRAGMA user_version = 29;",
+    )
+    .unwrap();
+    let conn = prepare(conn).unwrap();
+    assert_schema_is_current(&conn);
+    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    assert!(
+        hub.update_task("old", 1, "done", None, None)
+            .unwrap()
+            .contains("to done")
+    );
+}
+
+#[test]
 fn migrates_v25_preserving_existing_assignments_without_inventing_quotas() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
@@ -1258,6 +1285,8 @@ fn assert_schema_is_current(conn: &Connection) {
         "plan_gate_versions",
         "harness_completions",
         "task_gate_state",
+        "software_task_checks",
+        "software_reviews",
     ] {
         conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
             r.get::<_, i64>(0)

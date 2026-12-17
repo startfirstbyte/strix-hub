@@ -1,6 +1,6 @@
 //! Only the Hub applies changes requested by the isolated ACP worker.
+use crate::harness::profiles::software::{SoftwareTask, verification::Evidence};
 use crate::permissions::DenialSource;
-use crate::tasks::TaskSpec;
 use crate::{agents::AgentJob, hub::Hub, permissions::RoomPermissionMode};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -213,13 +213,20 @@ enum Request {
         script: String,
     },
     CreateTasks {
-        tasks: Vec<TaskSpec>,
+        tasks: Vec<SoftwareTask>,
     },
     UpdateTask {
         task_id: i64,
         state: String,
         waiting_on: Option<String>,
         note: Option<String>,
+        #[serde(default)]
+        evidence: Vec<Evidence>,
+    },
+    ReviewTask {
+        task_id: i64,
+        round: i64,
+        findings: Vec<String>,
     },
     Answer {
         text: String,
@@ -342,7 +349,7 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
         }
         Request::Read { path } => read_project_file(hub, job, &path)
             .unwrap_or_else(|error| json!({"error":error.to_string()}).to_string()),
-        Request::CreateTasks { .. } | Request::UpdateTask { .. }
+        Request::CreateTasks { .. } | Request::UpdateTask { .. } | Request::ReviewTask { .. }
             if job.permission_mode.is_none()
                 || hub.active_permission_mode(job.member_id) != job.permission_mode =>
         {
@@ -350,19 +357,28 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
             anyhow::bail!(Declined("Task changes require an active execution turn."));
         }
         // Task authority comes from room membership, independent of project write access.
-        Request::CreateTasks { tasks } => task_response(hub.create_tasks(&job.key, &tasks)),
+        Request::CreateTasks { tasks } => {
+            task_response(hub.create_software_tasks(&job.key, &tasks))
+        }
         Request::UpdateTask {
             task_id,
             state,
             waiting_on,
             note,
-        } => task_response(hub.update_task(
+            evidence,
+        } => task_response(hub.update_task_with_evidence(
             &job.key,
             task_id,
             &state,
             waiting_on.as_deref(),
             note.as_deref(),
+            &evidence,
         )),
+        Request::ReviewTask {
+            task_id,
+            round,
+            findings,
+        } => task_response(hub.review_task(&job.key, task_id, round, &findings)),
         _ if !job.can_write => {
             let tool = if matches!(request, Request::Command { .. }) {
                 "Bash"
@@ -409,6 +425,7 @@ impl Request {
             Self::Command { script } => Some(("Shell", script)),
             Self::CreateTasks { .. } => Some(("hub_tasks", "Delegate tasks")),
             Self::UpdateTask { state, .. } => Some(("hub_task_update", state)),
+            Self::ReviewTask { .. } => Some(("hub_task_review", "Submit independent review")),
             Self::Answer { .. } => None,
         }
     }
@@ -593,9 +610,10 @@ async fn isolated_turn(
     let briefing = hub.preview_isolated_briefing(&job.key)?;
     let task_actions = if job.flow == "labels" {
         r#"Use these actions in place of the Hub tools named in the briefing:
-hub_tasks (Master only): {"action":"create_tasks","tasks":[{"ref":"a","label":"Code","title":"Implement","brief":"Details","after":[]}]}
+hub_tasks (Master only): {"action":"create_tasks","tasks":[{"ref":"a","label":"Code","title":"Implement","brief":"Details","after":[],"level":"standard","done_when":["State the expected behavior"]}]}
 Use after to list prerequisite refs. Do not repeat successful assignments.
-hub_task_update: {"action":"update_task","task_id":1,"state":"waiting","waiting_on":"user","note":"Question"}
+hub_task_update: {"action":"update_task","task_id":1,"state":"done","evidence":[{"criterion":1,"detail":"Test command and result"}]}
+hub_task_review: {"action":"review_task","task_id":1,"round":1,"findings":["Specific issue at file:line"]}
 States: done, waiting (waiting_on user or provider), blocked, cancelled (Master only). Correct errors before reporting success."#
     } else {
         ""

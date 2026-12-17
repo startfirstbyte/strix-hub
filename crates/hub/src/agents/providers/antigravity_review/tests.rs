@@ -194,8 +194,8 @@ async fn task_actions_use_the_active_members_authority() {
     let delegate = || {
         parse_action(
             r#"{"action":"create_tasks","tasks":[
-            {"label":"Code","ref":"a","title":"Implement"},
-            {"label":"Planning","title":"Review","after":["a"]}]}"#,
+            {"label":"Code","ref":"a","title":"Implement","done_when":["Change is implemented"]},
+            {"label":"Planning","title":"Review","after":["a"],"done_when":["Review findings are recorded"]}]}"#,
         )
         .unwrap()
     };

@@ -18,6 +18,7 @@ use rmcp::{
 };
 use serde::Deserialize;
 
+use crate::harness::profiles::software::{SoftwareTask, verification::Evidence};
 use crate::hub::Hub;
 use crate::permissions::PromptOutcome;
 
@@ -30,7 +31,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
 - For agents launched by Strix, the final response is posted to the room automatically. Avoid posting it again with hub_post.
 - Mention an agent by role or provider (Claude, Antigravity, or Codex) to wake it. Agents read messages without a mention on their next turn.
 - Use hub_history to read omitted or truncated messages.
-- In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Members use hub_task_update to report done, waiting, or blocked. The Master can also report cancelled.
+- In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Every task in a default plan needs done_when acceptance criteria and can choose light, standard, or deep (default standard). Members use hub_task_update to report done with evidence for each criterion, waiting, or blocked. Use hub_task_review when assigned an independent review round. The Master can also report cancelled.
 - Send files such as images, documents, or designs by path with hub_attach. Keep file contents out of room messages.
 - For UI designs, write self-contained HTML to .strix/canvas/<page>/<Name>.html in the project folder. Keep scripts and fonts local. Report DONE with the path. Declare the artboard size at the top with <meta name=\"strix:size\" content=\"1440x1024\"> (width x height in pixels). Without it, filenames containing mobile or phone use 390x844 and others use 1440x900. To group artboards by topic, add <meta name=\"strix:group\" content=\"Header\">; the canvas puts each named group in its own row and groups the others as Desktop, Tablet, or Mobile by width.
 - ",
@@ -131,7 +132,7 @@ pub(crate) struct TasksReq {
     pub(crate) member_key: String,
     /// List of tasks to be done by label and in dependent order
     #[serde(default)]
-    pub(crate) tasks: Vec<crate::tasks::TaskSpec>,
+    pub(crate) tasks: Vec<SoftwareTask>,
     /// Versioned profile defining the tasks. Supply either profile or tasks.
     pub(crate) profile: Option<crate::harness::HarnessProfile>,
 }
@@ -148,6 +149,19 @@ pub(crate) struct TaskUpdateReq {
     pub(crate) waiting_on: Option<String>,
     /// Short note for the new state
     pub(crate) note: Option<String>,
+    /// One evidence entry per acceptance criterion when reporting done.
+    #[serde(default)]
+    pub(crate) evidence: Vec<Evidence>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct TaskReviewReq {
+    pub(crate) member_key: String,
+    pub(crate) task_id: i64,
+    /// Round number from the independent review assignment.
+    pub(crate) round: i64,
+    /// Concrete findings to address. An empty list approves the work.
+    pub(crate) findings: Vec<String>,
 }
 
 /// The HTTP header carries the agent's `member_key` in its own MCP configuration each turn: input of
@@ -249,7 +263,7 @@ impl HubMcp {
                 self.hub.create_profile_tasks(&r.member_key, profile)
             }
             Some(_) => Err(anyhow::anyhow!("Provide either tasks or a harness profile")),
-            None => self.hub.create_tasks(&r.member_key, &r.tasks),
+            None => self.hub.create_software_tasks(&r.member_key, &r.tasks),
         })
     }
 
@@ -260,13 +274,24 @@ impl HubMcp {
         &self,
         Parameters(r): Parameters<TaskUpdateReq>,
     ) -> Result<String, String> {
-        out(self.hub.update_task(
+        out(self.hub.update_task_with_evidence(
             &r.member_key,
             r.task_id,
             &r.state,
             r.waiting_on.as_deref(),
             r.note.as_deref(),
+            &r.evidence,
         ))
+    }
+
+    #[tool(description = "Submit findings or approval for your assigned independent review round.")]
+    async fn hub_task_review(
+        &self,
+        Parameters(r): Parameters<TaskReviewReq>,
+    ) -> Result<String, String> {
+        out(self
+            .hub
+            .review_task(&r.member_key, r.task_id, r.round, &r.findings))
     }
 
     #[tool(
