@@ -145,11 +145,9 @@ impl TurnAccess {
         matches!(self, Self::Write)
     }
 
-    pub(super) fn requires_writer_lock(self, provider: Provider) -> bool {
-        match (self, provider) {
-            (Self::Read, Provider::Codex) => false,
-            (Self::Read, Provider::Claude | Provider::Antigravity) | (Self::Write, _) => true,
-        }
+    /// Read turns cannot modify the working tree on any provider, so they run beside a writer.
+    pub(super) fn requires_writer_lock(self, _provider: Provider) -> bool {
+        self.can_write()
     }
 }
 
