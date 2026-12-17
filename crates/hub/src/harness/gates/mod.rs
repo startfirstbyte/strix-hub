@@ -11,30 +11,35 @@ pub(super) trait Gate: Sync {
     fn check(&self, context: &GateContext, params: &Value) -> Result<GateResult>;
 }
 
+mod evidence;
+mod fix_rounds;
+mod independent_review;
+
+pub(super) use evidence::Evidence;
+pub(super) use fix_rounds::FixRounds;
+pub(super) use independent_review::IndependentReview;
+
+fn validate_no_params(params: &Value) -> Result<()> {
+    anyhow::ensure!(params.is_null(), "This gate does not take parameters");
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "production gates are supplied by follow-up profiles"
-    )
-)]
 pub(super) enum GateResult {
     Pass,
-    /// An explicit room decision or an eligible peer with the specified label.
     Wait(WaitFor, String),
     Reject(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "production gates are supplied by follow-up profiles"
-    )
-)]
 pub(super) enum WaitFor {
     User,
-    Provider { label: String },
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "retained for label-based gates")
+    )]
+    Provider {
+        label: String,
+    },
+    IndependentReviewer,
 }

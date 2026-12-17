@@ -53,6 +53,10 @@ impl<'a> ValidatedProfile<'a> {
             .collect()
     }
 
+    pub(crate) fn step_id(&self, index: usize) -> Option<&str> {
+        self.profile.steps.get(index).map(|step| step.id.as_str())
+    }
+
     pub(crate) fn save(&self, conn: &Connection, plan_id: i64) -> Result<()> {
         profile::snapshot(conn, plan_id, self.profile, &self.versions)
     }

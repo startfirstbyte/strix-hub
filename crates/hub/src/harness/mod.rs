@@ -5,8 +5,8 @@ mod gates;
 mod profile;
 mod registry;
 mod validator;
+pub(crate) mod verification;
 
-#[cfg(test)]
 mod profiles;
 
 pub(crate) use evaluator::{
@@ -14,4 +14,5 @@ pub(crate) use evaluator::{
     save_completion, save_pending_completion_reply, waiting_rooms,
 };
 pub(crate) use profile::HarnessProfile;
+pub(crate) use profiles::software;
 pub(crate) use validator::ValidatedProfile;
