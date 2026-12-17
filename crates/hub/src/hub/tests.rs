@@ -861,6 +861,14 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                  INSERT INTO tasks(plan_id, member_id, label_id, title)
                      VALUES ((SELECT max(id) FROM plans), {second}, (SELECT min(id) FROM labels), 'b');
                  INSERT INTO task_deps(task_id, depends_on) VALUES (last_insert_rowid(), last_insert_rowid() - 1);
+                 INSERT INTO plan_harness(plan_id, profile_id, profile_version, profile_json)
+                     VALUES ((SELECT max(id) FROM plans), 'fixture', 1, '{{}}');
+                 INSERT INTO plan_gate_versions(plan_id, gate_id, version)
+                     VALUES ((SELECT max(id) FROM plans), 'fixture', 1);
+                 INSERT INTO harness_completions(task_id)
+                     VALUES ((SELECT max(id) FROM tasks));
+                 INSERT INTO task_gate_state(task_id, gate_id, result)
+                     VALUES ((SELECT max(id) FROM tasks), 'fixture', 'wait');
                  INSERT INTO task_stage_history(task_id, stage)
                      VALUES ((SELECT max(id) FROM tasks), 'plan');
                  INSERT INTO task_quota_failures(task_id, member_id, unknown_resets)

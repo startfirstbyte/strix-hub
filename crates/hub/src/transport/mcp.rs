@@ -130,7 +130,10 @@ pub(crate) struct TasksReq {
     /// member_key Strix included in the message of the turn
     pub(crate) member_key: String,
     /// List of tasks to be done by label and in dependent order
+    #[serde(default)]
     pub(crate) tasks: Vec<crate::tasks::TaskSpec>,
+    /// Versioned profile defining the tasks. Supply either profile or tasks.
+    pub(crate) profile: Option<crate::harness::HarnessProfile>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -241,7 +244,13 @@ impl HubMcp {
         description = "In label-based rooms, only the Master can plan and assign work to providers by label with dependencies (after)."
     )]
     async fn hub_tasks(&self, Parameters(r): Parameters<TasksReq>) -> Result<String, String> {
-        out(self.hub.create_tasks(&r.member_key, &r.tasks))
+        out(match r.profile.as_ref() {
+            Some(profile) if r.tasks.is_empty() => {
+                self.hub.create_profile_tasks(&r.member_key, profile)
+            }
+            Some(_) => Err(anyhow::anyhow!("Provide either tasks or a harness profile")),
+            None => self.hub.create_tasks(&r.member_key, &r.tasks),
+        })
     }
 
     #[tool(
