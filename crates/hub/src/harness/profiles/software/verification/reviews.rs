@@ -1,6 +1,8 @@
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::harness::context::ReadQueries;
+
 const MAX_ROUNDS: i64 = 2;
 
 pub(crate) struct Review {
@@ -22,7 +24,7 @@ impl Review {
     }
 }
 
-pub(crate) fn latest_review(conn: &Connection, task: i64) -> Result<Option<Review>> {
+pub(crate) fn latest_review(conn: ReadQueries<'_>, task: i64) -> Result<Option<Review>> {
     let row: Option<(i64, i64, Option<String>)> = conn
         .query_row(
             "SELECT round, reviewer_id, findings FROM software_reviews
@@ -43,7 +45,7 @@ pub(crate) fn latest_review(conn: &Connection, task: i64) -> Result<Option<Revie
     .transpose()
 }
 
-fn select_reviewer(conn: &Connection, task: i64, previous: Option<i64>) -> Result<Option<i64>> {
+fn select_reviewer(conn: ReadQueries<'_>, task: i64, previous: Option<i64>) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT reviewer.id FROM tasks t
@@ -61,13 +63,15 @@ fn select_reviewer(conn: &Connection, task: i64, previous: Option<i64>) -> Resul
         .optional()?)
 }
 
-pub(crate) fn has_reviewer(conn: &Connection, task: i64) -> Result<bool> {
+pub(crate) fn has_reviewer(conn: ReadQueries<'_>, task: i64) -> Result<bool> {
     Ok(select_reviewer(conn, task, None)?.is_some())
 }
 
 pub(crate) fn assign_review(conn: &Connection, task: i64) -> Result<Option<(i64, i64)>> {
-    let previous = latest_review(conn, task)?;
-    let Some(reviewer) = select_reviewer(conn, task, previous.as_ref().map(|item| item.reviewer))?
+    let queries = ReadQueries::new(conn);
+    let previous = latest_review(queries, task)?;
+    let Some(reviewer) =
+        select_reviewer(queries, task, previous.as_ref().map(|item| item.reviewer))?
     else {
         return Ok(None);
     };
@@ -101,7 +105,7 @@ pub(crate) fn submit_review(
     if findings.iter().any(|finding| finding.trim().is_empty()) {
         bail!("Review findings cannot be blank");
     }
-    if select_reviewer(conn, task, Some(reviewer))? != Some(reviewer) {
+    if select_reviewer(ReadQueries::new(conn), task, Some(reviewer))? != Some(reviewer) {
         bail!("Task #{task} requires a reviewer from a different provider");
     }
     let rows = conn.execute(

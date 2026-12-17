@@ -8,7 +8,7 @@ use super::status::{self, Actor, Event, Target, TaskStatus};
 use super::{PlanView, TaskView, UpdateState};
 use crate::{
     activity::{DoneTool, Step},
-    harness::verification::{self, Evidence},
+    harness::profiles::software::verification::{self, Evidence},
     hub::{Hub, insert_message, room_id, room_members},
     permissions::REQUEST_TTL_SECS,
     text,

@@ -1,5 +1,5 @@
 //! Only the Hub applies changes requested by the isolated ACP worker.
-use crate::harness::{software::SoftwareTask, verification::Evidence};
+use crate::harness::profiles::software::{SoftwareTask, verification::Evidence};
 use crate::permissions::DenialSource;
 use crate::{agents::AgentJob, hub::Hub, permissions::RoomPermissionMode};
 use anyhow::{Context, Result, ensure};

@@ -1,9 +1,8 @@
 use anyhow::Result;
 use serde_json::Value;
 
+use super::super::verification;
 use super::{Gate, GateContext, GateResult, WaitFor, validate_no_params};
-#[cfg(test)]
-use crate::harness::verification;
 
 pub(in crate::harness) struct IndependentReview;
 
@@ -19,11 +18,15 @@ impl Gate for IndependentReview {
     }
 
     fn check(&self, context: &GateContext, _: &Value) -> Result<GateResult> {
-        if !context.independent_review_required()? {
+        let queries = context.queries();
+        let task = context.task_id;
+        if verification::latest_review(queries, task)?.is_some_and(|review| review.approved())
+            || !verification::has_reviewer(queries, task)?
+        {
             return Ok(GateResult::Pass);
         }
         Ok(GateResult::Wait(
-            WaitFor::IndependentReviewer,
+            WaitFor::Provider { label: None },
             "Waiting for independent review by a different provider".into(),
         ))
     }
@@ -36,7 +39,7 @@ fn waits_for_a_different_provider_to_approve() {
     let context = GateContext::new(&conn, 1, false);
     assert!(matches!(
         IndependentReview.check(&context, &Value::Null).unwrap(),
-        GateResult::Wait(WaitFor::IndependentReviewer, _)
+        GateResult::Wait(WaitFor::Provider { label: None }, _)
     ));
     assert_eq!(verification::assign_review(&conn, 1).unwrap(), Some((2, 1)));
     verification::submit_review(&conn, 1, 2, 1, &[]).unwrap();

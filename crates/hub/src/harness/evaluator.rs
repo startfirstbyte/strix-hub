@@ -193,9 +193,10 @@ impl Evaluation<'_> {
             .deadline
             .get_or_insert(since.saturating_add(i64::from(spec.timeout_secs)));
         let eligible = match &target {
-            WaitFor::User => true,
-            WaitFor::Provider { label } => context.has_eligible_peer(label, self.now)?,
-            WaitFor::IndependentReviewer => true,
+            WaitFor::Provider { label: Some(label) } => {
+                context.has_eligible_peer(label, self.now)?
+            }
+            WaitFor::User | WaitFor::Provider { label: None } => true,
         };
         let outcome = match state.resolution {
             Some(Resolution::AllowSelfCheck) => Completion::Pass,
@@ -218,9 +219,7 @@ impl Evaluation<'_> {
             }
             None | Some(Resolution::VersionMismatch) => match target {
                 WaitFor::User => Completion::WaitUser(reason),
-                WaitFor::Provider { .. } | WaitFor::IndependentReviewer => {
-                    Completion::WaitProvider(reason)
-                }
+                WaitFor::Provider { .. } => Completion::WaitProvider(reason),
             },
         };
         Ok((outcome, state))

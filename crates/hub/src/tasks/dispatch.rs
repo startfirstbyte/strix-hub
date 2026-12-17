@@ -8,7 +8,7 @@ use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target};
 use super::{PLAN_REPORT_PREFIX, one_line};
 use crate::{
-    harness,
+    harness::{self, profiles::software::workflow},
     hub::{Hub, deliver, insert_event, insert_message},
 };
 
@@ -90,7 +90,7 @@ pub(crate) fn open_task_for_member(conn: &Connection, member_id: i64) -> Result<
         .optional()?)
 }
 
-pub(super) fn deliver_assignment(
+pub(crate) fn deliver_assignment(
     conn: &Connection,
     room_id: i64,
     message_id: i64,
@@ -555,7 +555,7 @@ pub(super) fn dispatch_and_report_for(
     recheck_gates(conn, room_id)?;
     let mut woken = dispatch_ready_tasks_for(conn, room_id, just_settled)?;
     for pending in harness::pending_in_room(conn, room_id)? {
-        for reviewer in super::software_workflow::request_review(conn, room_id, pending.task_id)? {
+        for reviewer in workflow::request_review(conn, room_id, pending.task_id)? {
             if !woken.contains(&reviewer) {
                 woken.push(reviewer);
             }
@@ -569,7 +569,7 @@ pub(super) fn dispatch_and_report_for(
     Ok(woken)
 }
 
-pub(super) fn dispatch_and_report(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
+pub(crate) fn dispatch_and_report(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
     dispatch_and_report_for(conn, room_id, None)
 }
 

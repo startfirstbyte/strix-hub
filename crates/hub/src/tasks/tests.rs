@@ -3593,7 +3593,7 @@ fn harness_preserves_user_decision_while_a_second_gate_waits_across_restart() {
     assert_eq!(plans[0].tasks[1].note.as_deref(), Some("work finished"));
 }
 
-fn software_task(level: &str) -> crate::harness::software::SoftwareTask {
+fn software_task(level: &str) -> crate::harness::profiles::software::SoftwareTask {
     serde_json::from_value(serde_json::json!({
         "label": "Design", "title": "Change the layout", "level": level,
         "done_when": ["Layout fits mobile"]
@@ -3602,7 +3602,7 @@ fn software_task(level: &str) -> crate::harness::software::SoftwareTask {
 }
 
 fn verified_software_task(h: &Hub, worker: &str, task: i64) -> String {
-    let evidence: Vec<crate::harness::verification::Evidence> =
+    let evidence: Vec<crate::harness::profiles::software::verification::Evidence> =
         serde_json::from_value(serde_json::json!([
             {"criterion": 1, "detail": "Checked the 390px artboard"}
         ]))
@@ -3644,10 +3644,26 @@ fn software_deep_task_requires_a_different_provider_and_stops_after_two_reviews(
         message.body.contains("User decision required")
             && message.body.contains("Landscape clips the footer")
     }));
+    let decision = || -> Option<String> {
+        h.conn()
+            .query_row(
+                "SELECT decision FROM software_task_checks WHERE task_id = ?1",
+                [task],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(decision(), None);
 
     h.task_action(task, "done").unwrap();
     let plans = h.room_tasks(&code).unwrap();
     assert_eq!(plans[0].tasks[0].state, "done");
+    assert_eq!(decision().as_deref(), Some("user_override"));
+    assert!(h.messages(&code, 0).unwrap().iter().any(|message| {
+        message
+            .body
+            .contains("User marked the task done. Verification was skipped.")
+    }));
     assert!(
         plans[0].tasks[0]
             .note
@@ -3693,6 +3709,15 @@ fn software_deep_task_completes_with_an_independent_approval_or_a_visible_self_c
             .as_deref()
             .is_some_and(|note| note.contains("no independent reviewer"));
         assert_eq!(self_check, !independent);
+        let decision: Option<String> = h
+            .conn()
+            .query_row(
+                "SELECT decision FROM software_task_checks WHERE task_id = ?1",
+                [task],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(decision.as_deref(), (!independent).then_some("self_check"));
         assert_eq!(
             h.messages(&code, 0)
                 .unwrap()

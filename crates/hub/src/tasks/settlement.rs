@@ -6,10 +6,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::dispatch::{deliver_assignment, dispatch_and_report, dispatch_and_report_for};
 use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target, TaskStatus};
-use super::{WaitingOn, short_summary, software_workflow};
+use super::{WaitingOn, short_summary};
 use crate::{
     activity::{DoneTool, MAX_RECENT},
-    harness,
+    harness::{self, profiles::software::workflow},
     hub::{Hub, TurnStart, insert_message, mentioned, room_members, starts_with_keyword},
     permissions::has_pending_for_task,
     text,
@@ -311,7 +311,7 @@ fn apply_turn_decision(
             apply(Event::Block(note.as_deref()))?;
         }
         TaskTurnDecision::Done { note } => {
-            if let Some(members) = software_workflow::remind_for_evidence(
+            if let Some(members) = workflow::remind_for_evidence(
                 tx,
                 ctx.room_id,
                 ctx.member_id,

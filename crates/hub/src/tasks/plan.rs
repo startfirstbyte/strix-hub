@@ -9,8 +9,7 @@ use crate::{
     dependencies::has_cycle,
     harness::{
         HarnessProfile, ValidatedProfile,
-        software::{self, SoftwareTask},
-        verification,
+        profiles::software::{self, SoftwareTask, verification},
     },
     hub::Hub,
     text,
@@ -269,13 +268,11 @@ fn insert_plan(
     let mut task_ids = Vec::with_capacity(prepared.len());
     let mut summary_parts = Vec::with_capacity(prepared.len());
     for (index, (p, member_id)) in prepared.iter().zip(assigned).enumerate() {
-        let tid = status::insert(
-            &tx,
-            plan_id,
-            p,
-            member_id,
-            profile.and_then(|profile| profile.step_id(index)),
-        )?;
+        let software_step = software_tasks.map(|_| software::step_id(index));
+        let step = software_step
+            .as_deref()
+            .or_else(|| profile.map(|_| p.ref_tag.as_str()));
+        let tid = status::insert(&tx, plan_id, p, member_id, step)?;
         if let Some(spec) = software_tasks.and_then(|tasks| tasks.get(index)) {
             verification::save_criteria(&tx, tid, spec.criteria())?;
         }
