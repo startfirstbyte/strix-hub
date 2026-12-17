@@ -520,12 +520,13 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
             .iter()
             .any(|m| m.id == worker && m.writer)
     );
-    assert!(
-        crate::agents::acquire_agent_turn(&h, &sem, &running, master, &other)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let reader = crate::agents::acquire_agent_turn(&h, &sem, &running, master, &other)
+        .await
+        .unwrap()
+        .expect("a read turn does not wait for the writer");
+    assert_eq!(reader.1.turn_access, Some(crate::agents::TurnAccess::Read));
+    drop(reader);
+    running.lock().unwrap().remove(&master);
     h.agent_runs
         .lock()
         .unwrap()
