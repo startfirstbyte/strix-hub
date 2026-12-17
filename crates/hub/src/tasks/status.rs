@@ -1,8 +1,8 @@
 //! Task lifecycle rules. Callers retain their transaction, authorization and notifications.
+use super::WaitingOn;
 use super::stage_history::{self, Stage, WaitReason};
-use super::{WaitingOn, software_workflow};
 use crate::{
-    harness::{self, Completion, verification},
+    harness::{self, Completion, profiles::software::workflow},
     permissions::REQUEST_TTL_SECS,
 };
 use anyhow::{Result, anyhow, bail};
@@ -12,7 +12,7 @@ use rusqlite::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TaskStatus {
+pub(crate) enum TaskStatus {
     Todo,
     Queued,
     Running,
@@ -293,6 +293,21 @@ fn guarded(actor: Actor, event: Event<'_>) -> Result<(String, Change<'_>)> {
     Ok((format!("status IN ({})", names.join(",")), change))
 }
 
+pub(crate) fn requeue_after_turn(conn: &Connection, task: i64, from: TaskStatus) -> Result<()> {
+    apply(conn, Target::Known(task, from), Actor::Turn, Event::Requeue)?;
+    Ok(())
+}
+
+pub(crate) fn return_for_changes(conn: &Connection, task: i64) -> Result<()> {
+    apply(
+        conn,
+        Target::Known(task, TaskStatus::Running),
+        Actor::Hub,
+        Event::ReturnForChanges,
+    )?;
+    Ok(())
+}
+
 pub(super) fn apply(
     conn: &Connection,
     target: Target,
@@ -304,10 +319,9 @@ pub(super) fn apply(
         && *from != TaskStatus::Done
     {
         let previous = harness::pending_completion(conn, *task)?;
-        if actor == Actor::User && verification::criteria(conn, *task)?.is_some() {
-            let reason = "User marked the task done. Verification was skipped.";
-            verification::record_decision(conn, *task, verification::Decision::UserOverride)?;
-            software_workflow::record_notice(conn, *task, reason)?;
+        if actor == Actor::User
+            && let Some(reason) = workflow::record_user_override(conn, *task)?
+        {
             change.note = Write::Set(Some(reason));
             change.result_msg_id =
                 Write::Set(result.or_else(|| previous.as_ref().and_then(|entry| entry.result)));
@@ -324,14 +338,11 @@ pub(super) fn apply(
         let result = result.or_else(|| previous.as_ref().and_then(|entry| entry.result));
         match outcome {
             Completion::Pass => {
-                if software_workflow::record_self_check(conn, *task)? {
-                    change.note = Write::Set(Some(software_workflow::SELF_CHECK_NOTE));
-                    if previous.is_some() {
-                        change.result_msg_id = Write::Set(result);
-                        harness::clear_completion(conn, *task)?;
-                    }
-                } else if previous.is_some() {
-                    change.note = Write::Set(note);
+                let self_check = workflow::record_self_check(conn, *task)?;
+                if self_check.is_some() || previous.is_some() {
+                    change.note = Write::Set(self_check.or(note));
+                }
+                if previous.is_some() {
                     change.result_msg_id = Write::Set(result);
                     harness::clear_completion(conn, *task)?;
                 }

@@ -11,19 +11,6 @@ pub(super) trait Gate: Sync {
     fn check(&self, context: &GateContext, params: &Value) -> Result<GateResult>;
 }
 
-mod evidence;
-mod fix_rounds;
-mod independent_review;
-
-pub(super) use evidence::Evidence;
-pub(super) use fix_rounds::FixRounds;
-pub(super) use independent_review::IndependentReview;
-
-fn validate_no_params(params: &Value) -> Result<()> {
-    anyhow::ensure!(params.is_null(), "This gate does not take parameters");
-    Ok(())
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum GateResult {
     Pass,
@@ -34,12 +21,8 @@ pub(super) enum GateResult {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum WaitFor {
     User,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "retained for label-based gates")
-    )]
     Provider {
-        label: String,
+        /// A label checked by the evaluator, or None when the gate checks eligibility.
+        label: Option<String>,
     },
-    IndependentReviewer,
 }

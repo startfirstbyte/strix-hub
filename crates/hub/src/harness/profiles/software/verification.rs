@@ -1,5 +1,7 @@
 mod reviews;
-pub(crate) use reviews::{assign_review, has_reviewer, latest_review, submit_review};
+pub(super) use reviews::{assign_review, has_reviewer, latest_review, submit_review};
+
+use crate::harness::context::ReadQueries;
 
 use std::collections::BTreeMap;
 
@@ -24,7 +26,7 @@ pub(crate) fn save_criteria(conn: &Connection, task: i64, criteria: &[String]) -
     Ok(())
 }
 
-pub(crate) fn criteria(conn: &Connection, task: i64) -> Result<Option<Vec<String>>> {
+pub(super) fn criteria(conn: ReadQueries<'_>, task: i64) -> Result<Option<Vec<String>>> {
     let raw: Option<String> = conn
         .query_row(
             "SELECT criteria FROM software_task_checks WHERE task_id = ?1",
@@ -36,13 +38,14 @@ pub(crate) fn criteria(conn: &Connection, task: i64) -> Result<Option<Vec<String
 }
 
 pub(crate) fn submit_evidence(conn: &Connection, task: i64, entries: &[Evidence]) -> Result<()> {
-    let Some(criteria) = criteria(conn, task)? else {
+    let queries = ReadQueries::new(conn);
+    let Some(criteria) = criteria(queries, task)? else {
         if !entries.is_empty() {
             bail!("Task #{task} has no acceptance criteria");
         }
         return Ok(());
     };
-    let previous = read_evidence(conn, task)?;
+    let previous = read_evidence(queries, task)?;
     let mut evidence = previous.clone();
     for entry in entries {
         if !(1..=criteria.len()).contains(&entry.criterion) || entry.detail.trim().is_empty() {
@@ -57,7 +60,7 @@ pub(crate) fn submit_evidence(conn: &Connection, task: i64, entries: &[Evidence]
         bail!("{reason}");
     }
     if evidence != previous
-        && latest_review(conn, task)?.is_some_and(|review| review.findings.is_none())
+        && latest_review(queries, task)?.is_some_and(|review| review.findings.is_none())
     {
         bail!("Task #{task} already has an independent review in progress");
     }
@@ -68,7 +71,7 @@ pub(crate) fn submit_evidence(conn: &Connection, task: i64, entries: &[Evidence]
     Ok(())
 }
 
-fn read_evidence(conn: &Connection, task: i64) -> Result<BTreeMap<usize, String>> {
+fn read_evidence(conn: ReadQueries<'_>, task: i64) -> Result<BTreeMap<usize, String>> {
     let raw: String = conn.query_row(
         "SELECT evidence FROM software_task_checks WHERE task_id = ?1",
         [task],
@@ -77,7 +80,7 @@ fn read_evidence(conn: &Connection, task: i64) -> Result<BTreeMap<usize, String>
     Ok(serde_json::from_str(&raw)?)
 }
 
-pub(crate) fn missing_evidence(conn: &Connection, task: i64) -> Result<Option<String>> {
+pub(super) fn missing_evidence(conn: ReadQueries<'_>, task: i64) -> Result<Option<String>> {
     let Some(criteria) = criteria(conn, task)? else {
         return Ok(None);
     };
@@ -109,20 +112,21 @@ pub(crate) fn clear_submission(conn: &Connection, task: i64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) enum Decision {
+pub(super) enum Decision {
     UserOverride,
     SelfCheck,
 }
 
-pub(crate) fn record_decision(conn: &Connection, task: i64, decision: Decision) -> Result<()> {
+pub(super) fn record_decision(conn: &Connection, task: i64, decision: Decision) -> Result<()> {
     let decision = match decision {
         Decision::UserOverride => "user_override",
         Decision::SelfCheck => "self_check",
     };
-    conn.execute(
+    let updated = conn.execute(
         "UPDATE software_task_checks SET decision = ?2 WHERE task_id = ?1",
         params![task, decision],
     )?;
+    anyhow::ensure!(updated == 1, "Task #{task} has no verification record");
     Ok(())
 }
 
@@ -132,7 +136,7 @@ pub(crate) fn review_brief(conn: &Connection, task: i64) -> Result<String> {
         [task],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let evidence = read_evidence(conn, task)?
+    let evidence = read_evidence(ReadQueries::new(conn), task)?
         .into_iter()
         .map(|(criterion, detail)| format!("{criterion}. {detail}"))
         .collect::<Vec<_>>()

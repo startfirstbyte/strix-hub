@@ -1,9 +1,8 @@
 use anyhow::Result;
 use serde_json::Value;
 
+use super::super::verification;
 use super::{Gate, GateContext, GateResult, WaitFor, validate_no_params};
-#[cfg(test)]
-use crate::harness::verification;
 
 pub(in crate::harness) struct FixRounds;
 
@@ -19,7 +18,8 @@ impl Gate for FixRounds {
     }
 
     fn check(&self, context: &GateContext, _: &Value) -> Result<GateResult> {
-        let Some(findings) = context.final_review_findings()? else {
+        let review = verification::latest_review(context.queries(), context.task_id)?;
+        let Some(findings) = review.as_ref().and_then(|review| review.final_findings()) else {
             return Ok(GateResult::Pass);
         };
         Ok(GateResult::Wait(

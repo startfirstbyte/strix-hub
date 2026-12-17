@@ -18,7 +18,7 @@ use rmcp::{
 };
 use serde::Deserialize;
 
-use crate::harness::{software::SoftwareTask, verification::Evidence};
+use crate::harness::profiles::software::{SoftwareTask, verification::Evidence};
 use crate::hub::Hub;
 use crate::permissions::PromptOutcome;
 

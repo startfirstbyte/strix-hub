@@ -1,9 +1,9 @@
-use super::gates::{self, Gate};
+use super::{gates::Gate, profiles::software};
 
 const GATES: &[&dyn Gate] = &[
-    &gates::Evidence,
-    &gates::IndependentReview,
-    &gates::FixRounds,
+    &software::gates::Evidence,
+    &software::gates::IndependentReview,
+    &software::gates::FixRounds,
 ];
 
 pub(super) fn get(id: &str) -> Option<&'static dyn Gate> {

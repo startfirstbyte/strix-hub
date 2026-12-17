@@ -49,7 +49,7 @@ impl Gate for MockGate {
             }
             Some("peer") => GateResult::Wait(
                 WaitFor::Provider {
-                    label: params["label"].as_str().unwrap().into(),
+                    label: Some(params["label"].as_str().unwrap().into()),
                 },
                 "Mock check needs a peer".into(),
             ),

@@ -1,9 +1,8 @@
 use anyhow::Result;
 use serde_json::Value;
 
+use super::super::verification;
 use super::{Gate, GateContext, GateResult, validate_no_params};
-#[cfg(test)]
-use crate::harness::verification;
 
 pub(in crate::harness) struct Evidence;
 
@@ -19,10 +18,16 @@ impl Gate for Evidence {
     }
 
     fn check(&self, context: &GateContext, _: &Value) -> Result<GateResult> {
-        Ok(match context.missing_evidence()? {
-            Some(reason) => GateResult::Reject(reason),
-            None => GateResult::Pass,
-        })
+        anyhow::ensure!(
+            verification::criteria(context.queries(), context.task_id)?.is_some(),
+            "Evidence gate needs acceptance criteria"
+        );
+        Ok(
+            match verification::missing_evidence(context.queries(), context.task_id)? {
+                Some(reason) => GateResult::Reject(reason),
+                None => GateResult::Pass,
+            },
+        )
     }
 }
 

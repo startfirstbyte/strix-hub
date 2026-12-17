@@ -1,19 +1,19 @@
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{
-    dispatch::{deliver_assignment, dispatch_and_report},
-    status::{self, Actor, Event, Target, TaskStatus},
-};
+use super::verification::{self, Decision};
 use crate::{
-    harness::verification,
+    harness::context::ReadQueries,
     hub::{Hub, insert_message},
+    tasks::{
+        TaskStatus, deliver_assignment, dispatch_and_report, requeue_after_turn, return_for_changes,
+    },
 };
 
-pub(super) const SELF_CHECK_NOTE: &str =
+const SELF_CHECK_NOTE: &str =
     "Evidence accepted through self-check because no independent reviewer was available.";
 
-pub(super) fn record_notice(conn: &Connection, task: i64, notice: &str) -> Result<i64> {
+fn record_notice(conn: &Connection, task: i64, notice: &str) -> Result<i64> {
     let room = conn.query_row(
         "SELECT p.room_id FROM tasks t JOIN plans p ON p.id = t.plan_id WHERE t.id = ?1",
         [task],
@@ -40,19 +40,30 @@ fn review_gate_has_result(conn: &Connection, task: i64, result: &str) -> Result<
     )?)
 }
 
-pub(super) fn record_self_check(conn: &Connection, task: i64) -> Result<bool> {
-    if !review_gate_has_result(conn, task, "pass")?
-        || verification::latest_review(conn, task)?.is_some_and(|review| review.approved())
-        || verification::has_reviewer(conn, task)?
-    {
-        return Ok(false);
+pub(crate) fn record_user_override(conn: &Connection, task: i64) -> Result<Option<&'static str>> {
+    if verification::criteria(ReadQueries::new(conn), task)?.is_none() {
+        return Ok(None);
     }
-    verification::record_decision(conn, task, verification::Decision::SelfCheck)?;
-    record_notice(conn, task, SELF_CHECK_NOTE)?;
-    Ok(true)
+    let note = "User marked the task done. Verification was skipped.";
+    verification::record_decision(conn, task, Decision::UserOverride)?;
+    record_notice(conn, task, note)?;
+    Ok(Some(note))
 }
 
-pub(super) fn request_review(conn: &Connection, room: i64, task: i64) -> Result<Vec<i64>> {
+pub(crate) fn record_self_check(conn: &Connection, task: i64) -> Result<Option<&'static str>> {
+    let queries = ReadQueries::new(conn);
+    if !review_gate_has_result(conn, task, "pass")?
+        || verification::latest_review(queries, task)?.is_some_and(|review| review.approved())
+        || verification::has_reviewer(queries, task)?
+    {
+        return Ok(None);
+    }
+    verification::record_decision(conn, task, Decision::SelfCheck)?;
+    record_notice(conn, task, SELF_CHECK_NOTE)?;
+    Ok(Some(SELF_CHECK_NOTE))
+}
+
+pub(crate) fn request_review(conn: &Connection, room: i64, task: i64) -> Result<Vec<i64>> {
     let waiting_on_review = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND status = 'running' AND waiting_on = 'provider')",
         [task], |row| row.get::<_, bool>(0),
@@ -74,20 +85,20 @@ pub(super) fn request_review(conn: &Connection, room: i64, task: i64) -> Result<
     deliver_assignment(conn, room, message, reviewer)
 }
 
-pub(super) fn remind_for_evidence(
+pub(crate) fn remind_for_evidence(
     conn: &Connection,
     room: i64,
     member: i64,
     task: i64,
     from: TaskStatus,
 ) -> Result<Option<Vec<i64>>> {
-    let Some(reason) = verification::missing_evidence(conn, task)? else {
+    let Some(reason) = verification::missing_evidence(ReadQueries::new(conn), task)? else {
         return Ok(None);
     };
     if !verification::mark_reminded(conn, task)? {
         return Ok(None);
     }
-    status::apply(conn, Target::Known(task, from), Actor::Turn, Event::Requeue)?;
+    requeue_after_turn(conn, task, from)?;
     let message = record_notice(
         conn,
         task,
@@ -136,12 +147,7 @@ impl Hub {
                 dispatch_and_report(&tx, member.room_id)?
             } else {
                 verification::clear_submission(&tx, task)?;
-                status::apply(
-                    &tx,
-                    Target::Known(task, TaskStatus::Running),
-                    Actor::Hub,
-                    Event::ReturnForChanges,
-                )?;
+                return_for_changes(&tx, task)?;
                 let msg = record_notice(
                     &tx,
                     task,

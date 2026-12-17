@@ -5,7 +5,11 @@ use serde_json::Value;
 
 use crate::tasks::TaskSpec;
 
-use super::super::{
+pub(in crate::harness) mod gates;
+pub(crate) mod verification;
+pub(crate) mod workflow;
+
+use crate::harness::{
     HarnessProfile,
     profile::{GateSpec, OnStuck, StepDef, default_timeout},
 };
@@ -113,7 +117,7 @@ pub(crate) fn profile(tasks: &[SoftwareTask], edges: &[Vec<usize>]) -> Result<Ha
     })
 }
 
-fn step_id(index: usize) -> String {
+pub(crate) fn step_id(index: usize) -> String {
     format!("task-{}", index + 1)
 }
 
