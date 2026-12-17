@@ -285,6 +285,7 @@ fn prepare(conn: Connection) -> Result<Connection> {
         refresh_stock_role_instructions(&conn)?;
         seed_labels(&conn)?;
     }
+    crate::agents::mark_interrupted_turns(&conn)?;
     Ok(conn)
 }
 

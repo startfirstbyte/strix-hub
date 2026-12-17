@@ -132,73 +132,127 @@ pub(crate) fn agy_counters(u: &Value) -> Option<Counters> {
     (!counters.is_empty()).then_some(counters)
 }
 
-/// Record the run of `job` that ended as `end`. `stdout` is empty when the run produced none.
-/// Failure to save only costs the figure, never the turn.
-pub(super) fn record(hub: &Hub, job: &AgentJob, end: TurnEnd, stdout: &[u8]) {
-    let reported = providers::reported_usage(job.provider, stdout);
-    if let Err(e) = save(hub, job, end, reported) {
-        tracing::warn!(target: super::LOG_TARGET, "{}: could not save the turn usage: {e}", job.label);
+/// The `turn_usage` row of one CLI run. It is written when the run starts and completed by
+/// [`TurnUsageRow::finish`]. A run that ends any other way (an error, a dropped future) is
+/// marked `interrupted` when the guard goes away; a Hub restart marks the rest.
+pub(super) struct TurnUsageRow<'a> {
+    hub: &'a Hub,
+    job: &'a AgentJob,
+    id: Option<i64>,
+}
+
+impl<'a> TurnUsageRow<'a> {
+    pub(super) fn begin(hub: &'a Hub, job: &'a AgentJob) -> Self {
+        let id = {
+            let conn = hub.conn();
+            conn.execute(
+                "INSERT INTO turn_usage (member_id, room_id, provider, model, session, status, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'running', 'none')",
+                params![
+                    job.member_id,
+                    job.room_id,
+                    job.provider.app(),
+                    job.model,
+                    job.session
+                ],
+            )
+            .map(|_| conn.last_insert_rowid())
+            .inspect_err(|e| {
+                tracing::warn!(target: super::LOG_TARGET, "{}: could not start the turn usage row: {e}", job.label);
+            })
+            .ok()
+        };
+        Self { hub, job, id }
+    }
+
+    /// Complete the row. `stdout` is empty when the run produced none.
+    pub(super) fn finish(&mut self, end: TurnEnd, stdout: &[u8]) {
+        let Some(id) = self.id.take() else { return };
+        let reported = providers::reported_usage(self.job.provider, stdout);
+        if let Err(e) = self.save(id, end, reported) {
+            tracing::warn!(target: super::LOG_TARGET, "{}: could not save the turn usage: {e}", self.job.label);
+        }
+    }
+
+    fn save(&self, id: i64, end: TurnEnd, reported: Option<Reported>) -> rusqlite::Result<()> {
+        let job = self.job;
+        let conn = self.hub.conn();
+        let session = reported
+            .as_ref()
+            .and_then(|r| r.conversation.clone())
+            .or_else(|| job.session.clone());
+        let (turn, source, raw) = match reported {
+            None => (Counters::default(), "none", None),
+            Some(r) if !r.cumulative => (r.counters, "result.usage", None),
+            Some(r) => {
+                // Counters accumulate: the turn's share is the difference from the run before it.
+                // That run may have reported nothing, and then there is no baseline at all.
+                let before: Option<Option<String>> = conn
+                    .query_row(
+                        "SELECT counters FROM turn_usage
+                         WHERE member_id = ?1 AND session IS ?2 AND id < ?3 AND status != 'running'
+                         ORDER BY id DESC LIMIT 1",
+                        params![job.member_id, session, id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let (turn, source) = match before {
+                    Some(Some(b)) => match serde_json::from_str::<Value>(&b)
+                        .ok()
+                        .and_then(|b| r.counters.since(&Counters::from_json(&b)))
+                    {
+                        Some(d) => (d, "result.usage.delta"),
+                        None => (Counters::default(), "result.usage.reset"),
+                    },
+                    // The run before it reported nothing: the counter covers more than this turn.
+                    Some(None) => (Counters::default(), "result.usage.no_baseline"),
+                    // A conversation the Hub just started has nothing before it.
+                    None if job.session.is_none() => (r.counters, "result.usage.first"),
+                    None => (Counters::default(), "result.usage.no_baseline"),
+                };
+                (turn, source, Some(r.counters.to_json().to_string()))
+            }
+        };
+        conn.execute(
+            "UPDATE turn_usage SET session = ?2, status = ?3, source = ?4, input_tokens = ?5,
+                output_tokens = ?6, cache_read_tokens = ?7, cache_write_tokens = ?8,
+                thinking_tokens = ?9, counters = ?10
+             WHERE id = ?1",
+            params![
+                id,
+                session,
+                end.as_str(),
+                source,
+                turn.input,
+                turn.output,
+                turn.cache_read,
+                turn.cache_write,
+                turn.thinking,
+                raw,
+            ],
+        )?;
+        Ok(())
     }
 }
 
-fn save(
-    hub: &Hub,
-    job: &AgentJob,
-    end: TurnEnd,
-    reported: Option<Reported>,
-) -> rusqlite::Result<()> {
-    let conn = hub.conn();
-    let session = reported
-        .as_ref()
-        .and_then(|r| r.conversation.clone())
-        .or_else(|| job.session.clone());
-    let (turn, source, raw) = match reported {
-        None => (Counters::default(), "none", None),
-        Some(r) if !r.cumulative => (r.counters, "result.usage", None),
-        Some(r) => {
-            // Counters accumulate: the turn's share is the difference from the previous row.
-            let before: Option<String> = conn
-                .query_row(
-                    "SELECT counters FROM turn_usage
-                     WHERE member_id = ?1 AND session IS ?2 AND counters IS NOT NULL
-                     ORDER BY id DESC LIMIT 1",
-                    params![job.member_id, session],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let (turn, source) = match before.and_then(|b| serde_json::from_str::<Value>(&b).ok()) {
-                Some(b) => match r.counters.since(&Counters::from_json(&b)) {
-                    Some(d) => (d, "result.usage.delta"),
-                    None => (Counters::default(), "result.usage.reset"),
-                },
-                // A conversation the Hub just started has nothing before it.
-                None if job.session.is_none() => (r.counters, "result.usage.first"),
-                None => (Counters::default(), "result.usage.no_baseline"),
-            };
-            (turn, source, Some(r.counters.to_json().to_string()))
+impl Drop for TurnUsageRow<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let _ = self.hub.conn().execute(
+                "UPDATE turn_usage SET status = 'interrupted' WHERE id = ?1 AND status = 'running'",
+                [id],
+            );
         }
-    };
+    }
+}
+
+/// Runs that were still going when the Hub stopped will never be finished.
+pub(crate) fn mark_interrupted(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO turn_usage (member_id, room_id, provider, model, session, status, source,
-            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, thinking_tokens, counters)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-        params![
-            job.member_id,
-            job.room_id,
-            job.provider.app(),
-            job.model,
-            session,
-            end.as_str(),
-            source,
-            turn.input,
-            turn.output,
-            turn.cache_read,
-            turn.cache_write,
-            turn.thinking,
-            raw,
-        ],
-    )?;
-    Ok(())
+        "UPDATE turn_usage SET status = 'interrupted' WHERE status = 'running'",
+        [],
+    )
+    .map(drop)
 }
 
 #[cfg(test)]

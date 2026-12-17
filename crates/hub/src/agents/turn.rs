@@ -1,7 +1,7 @@
 use super::agy_config::release_turn_rules;
 use super::diagnostics::TurnReport;
 use super::providers::{build_command, final_reply, parse_output, session_size};
-use super::turn_usage::{self, TurnEnd};
+use super::turn_usage::{TurnEnd, TurnUsageRow};
 use super::{AgentEngine, AgentJob, prompt, turn_mcp_path};
 use super::{proctree, providers, runner};
 use crate::hub::{Hub, insert_event, member_by_id};
@@ -87,8 +87,20 @@ async fn run_agent_turn_inner(
     if job.permission_mode == Some(RoomPermissionMode::FullAccess) && !job.can_write {
         bail!("Full access requires a writer");
     }
-    if let Some(adapter) = providers::prepare_turn(job, eng, &cancel, report).await? {
-        return providers::review_rpc::run(adapter, hub, eng, job, cancel, report).await;
+    let adapter = providers::prepare_turn(job, eng, &cancel, report).await?;
+    if let Some(adapter) = adapter {
+        let mut usage = TurnUsageRow::begin(hub, job);
+        // The adapter reports no token figures yet; the row still records how the run ended.
+        let result = providers::review_rpc::run(adapter, hub, eng, job, cancel, report).await;
+        usage.finish(
+            if result.is_ok() {
+                TurnEnd::Ok
+            } else {
+                TurnEnd::Error
+            },
+            &[],
+        );
+        return result;
     }
     // Pre-create the command (only paths are required); create the error so there are no files on the disk yet.
     let mcp_path = turn_mcp_path(&eng.claude_mcp, job.member_id);
@@ -134,6 +146,7 @@ async fn run_spawned(
     started: &mut bool,
     report: &mut TurnReport,
 ) -> Result<Option<String>> {
+    let mut usage = TurnUsageRow::begin(hub, job);
     // The start mark of the turn (here, as in SQLite's `unixepoch()`) to recognize the decisive tag in turn.
     let turn_started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -169,7 +182,7 @@ async fn run_spawned(
         biased;
         _ = cancel.cancelled() => {
             report.cancelled();
-            turn_usage::record(hub, job, TurnEnd::Stopped, &[]);
+            usage.finish(TurnEnd::Stopped, &[]);
             bail!("Cancelled");
         },
         r = proctree::wait_provider_lines(child, tree, input, clock.expire_after(eng.timeout), on_line, process) => r?,
@@ -178,7 +191,7 @@ async fn run_spawned(
     let (out, memory) = match completed_output(done, eng, report) {
         Ok(finished) => finished,
         Err(e) => {
-            turn_usage::record(hub, job, TurnEnd::TimedOut, &[]);
+            usage.finish(TurnEnd::TimedOut, &[]);
             return Err(e);
         }
     };
@@ -190,7 +203,7 @@ async fn run_spawned(
     } else {
         TurnEnd::Ok
     };
-    turn_usage::record(hub, job, end, &out.stdout);
+    usage.finish(end, &out.stdout);
     save_session_details(hub, job, session, &out.stdout)?;
     provider_reply(job, &out, error, memory)
 }

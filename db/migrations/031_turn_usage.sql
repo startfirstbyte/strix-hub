@@ -5,7 +5,7 @@ CREATE TABLE turn_usage (
   provider TEXT NOT NULL,
   model TEXT,
   session TEXT,
-  status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'stopped', 'timed_out')),
+  status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'stopped', 'timed_out', 'interrupted')),
   source TEXT NOT NULL,
   input_tokens INTEGER,
   output_tokens INTEGER,
