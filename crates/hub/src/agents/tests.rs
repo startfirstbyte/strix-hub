@@ -548,14 +548,14 @@ fn failed_turn_sleeps_with_wake_error_instead_of_going_offline() {
             .find(|m| m.id == id)
             .unwrap()
     };
-    hub.finish_agent_turn(id, Some("Failed to authenticate"))
+    hub.finish_agent_turn(id, Some("Failed to authenticate"), false)
         .unwrap();
     let m = view(&hub);
     assert_eq!(m.status, "waiting");
     assert_eq!(m.wake_error.as_deref(), Some("Failed to authenticate"));
-    hub.finish_agent_turn(id, None).unwrap();
+    hub.finish_agent_turn(id, None, false).unwrap();
     assert_eq!(view(&hub).wake_error, None);
-    hub.finish_agent_turn(id, Some("20-minute timeout"))
+    hub.finish_agent_turn(id, Some("20-minute timeout"), false)
         .unwrap();
     hub.restart_agent(id).unwrap();
     assert_eq!(view(&hub).wake_error, None);
@@ -1119,25 +1119,127 @@ fn interrupted_turns_are_reset_on_start() {
         .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
         .unwrap();
     let key = hub.agent_job(id).unwrap().unwrap().key;
-    hub.post_user(&room.code, "status?").unwrap();
-    hub.read(&key).unwrap();
+    let request = hub.post_user(&room.code, "status?").unwrap();
+    let turn = hub.turn_start(id).unwrap();
+    hub.begin_task_turn(id, &turn).unwrap();
     hub.set_agent_status(id, "working", Some(1)).unwrap();
+    hub.read(&key).unwrap();
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 1);
     assert_eq!(hub.members(&room.code).unwrap()[0].status, "waiting");
     assert_eq!(hub.reset_interrupted_turns().unwrap(), 0);
     let notices = || {
         hub.messages(&room.code, 0)
             .unwrap()
-            .iter()
-            .filter(|m| m.body.contains("Send it again to retry"))
-            .count()
+            .into_iter()
+            .filter(|m| m.body.contains("was interrupted by a Hub restart."))
+            .map(|m| m.reply_to)
+            .collect::<Vec<_>>()
     };
-    assert_eq!(notices(), 1);
-    // Nothing unanswered (the agent replied): no notice.
-    hub.post_agent(&key, "on it", None).unwrap();
-    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    assert_eq!(notices(), vec![Some(request)]);
+
+    let answered = hub.post_user(&room.code, "And the tests?").unwrap();
+    let turn = hub.turn_start(id).unwrap();
+    hub.begin_task_turn(id, &turn).unwrap();
+    hub.set_agent_status(id, "working", Some(2)).unwrap();
+    hub.read(&key).unwrap();
+    hub.post_agent(&key, "The tests passed.", Some(answered))
+        .unwrap();
     hub.reset_interrupted_turns().unwrap();
-    assert_eq!(notices(), 1);
+    assert_eq!(notices(), vec![Some(request)]);
+}
+
+#[test]
+fn restart_reports_each_read_request_and_leaves_undelivered_mentions_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("strix.db");
+    let open_hub = || Hub::new(crate::db::open(&db_path).unwrap(), "http://127.0.0.1:7777");
+    let hub = open_hub();
+    let room = hub
+        .create_labels_room(
+            dir.path().to_str().unwrap(),
+            &[
+                crate::hub::NewRoomProvider {
+                    provider: "claude".into(),
+                    master: true,
+                    label_ids: vec![],
+                    model: None,
+                    effort: None,
+                },
+                crate::hub::NewRoomProvider {
+                    provider: "codex".into(),
+                    master: false,
+                    label_ids: vec![],
+                    model: None,
+                    effort: None,
+                },
+            ],
+        )
+        .unwrap();
+    let members = hub.members(&room.code).unwrap();
+    let master = members.iter().find(|m| m.app == "claude_code").unwrap().id;
+    let reviewer = members.iter().find(|m| m.app == "codex").unwrap().id;
+    let key = hub.agent_job(master).unwrap().unwrap().key;
+    let first = hub.post_user(&room.code, "Status?").unwrap();
+    let second = hub.post_user(&room.code, "@Claude Any issues?").unwrap();
+    let turn = hub.turn_start(master).unwrap();
+    hub.begin_task_turn(master, &turn).unwrap();
+    hub.set_agent_status(master, "working", Some(1)).unwrap();
+    hub.read(&key).unwrap();
+    // A provider can report waiting before its process has finished.
+    hub.status(&key, "waiting").unwrap();
+    let mention = hub.post_user(&room.code, "@Codex Ready?").unwrap();
+    drop(hub);
+    let hub = open_hub();
+    assert_eq!(hub.reset_interrupted_turns().unwrap(), 1);
+    assert_eq!(hub.reset_interrupted_turns().unwrap(), 0);
+
+    let linked = hub
+        .messages(&room.code, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|msg| msg.body.contains("was interrupted by a Hub restart."))
+        .map(|msg| msg.reply_to)
+        .collect::<Vec<_>>();
+    assert_eq!(linked, [Some(first), Some(second)]);
+    let queued = hub.queued_requests(&room.code).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(
+        (queued[0].member_id, queued[0].message_id),
+        (reviewer, mention)
+    );
+}
+
+#[test]
+fn a_successful_turn_without_a_reply_posts_a_linked_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    );
+    let room = hub
+        .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
+        .unwrap();
+    let id = hub
+        .launch_agent(&room.code, Provider::Claude, "Master", None, None)
+        .unwrap();
+    let key = hub.agent_job(id).unwrap().unwrap().key;
+    let request = hub.post_user(&room.code, "Status?").unwrap();
+    let turn = hub.turn_start(id).unwrap();
+    hub.begin_task_turn(id, &turn).unwrap();
+    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    hub.read(&key).unwrap();
+
+    hub.finish_turn_since(id, Instant::now(), false, None)
+        .unwrap();
+    assert_eq!(hub.reset_interrupted_turns().unwrap(), 0);
+    let notices = hub
+        .messages(&room.code, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|msg| msg.body.contains("finished without a reply."))
+        .map(|msg| msg.reply_to)
+        .collect::<Vec<_>>();
+    assert_eq!(notices, [Some(request)]);
 }
 
 #[test]
@@ -2624,8 +2726,7 @@ fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
         .unwrap();
     let key = hub.agent_job(id).unwrap().unwrap().key;
     hub.post_user(&room.code, "status?\nsecond line").unwrap();
-    // Not waiting on anything yet: the scheduler is about to start it.
-    assert!(hub.queued_requests(&room.code).unwrap().is_empty());
+    assert_eq!(hub.queued_requests(&room.code).unwrap()[0].reason, "queued");
 
     hub.note_queued_turn(id, "Claude");
     let queued = hub.queued_requests(&room.code).unwrap();
@@ -2640,7 +2741,13 @@ fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
     assert_eq!(hub.queued_requests(&room.code).unwrap()[0].reason, "retry");
 
     hub.stop_agent(id);
-    assert!(hub.queued_requests(&room.code).unwrap().is_empty());
+    assert_eq!(hub.queued_requests(&room.code).unwrap()[0].reason, "queued");
+
+    hub.set_agent_status(id, "working", Some(1)).unwrap();
+    assert_eq!(
+        hub.queued_requests(&room.code).unwrap()[0].reason,
+        "working"
+    );
 
     hub.note_queued_turn(id, "Claude");
     hub.read(&key).unwrap();

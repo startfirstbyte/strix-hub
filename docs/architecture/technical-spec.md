@@ -250,6 +250,8 @@ The Hub creates each agent's `member_key` and supplies it in the prompt and MCP 
 
 Limits include roughly 1,500 tokens per message, 30 sends per agent per hour by default, 25 MB per attachment, and 5 MB per canvas file. The message budget in a context pack is 32,000 tokens for a new session and 8,000 when resuming.
 
+Room details expose one `queued` entry per undelivered user message and recipient. Chat groups these entries by message ID and displays the message once above the composer while any recipient is queued. Migration [028](../../db/migrations/028_turn_read_mark.sql) adds `inbox.turn_read_mark`, a message watermark recorded with delivery to an active turn. Startup and turn completion use it to link unanswered requests to Hub events. Startup clears the watermark in the same transaction as recovery; unread requests remain eligible for scheduling.
+
 See [Rooms and Chat](../domain/rooms-and-chat.md) for routing and inbox rules.
 
 ## 5. HTTP API (`/api`)

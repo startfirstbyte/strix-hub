@@ -1,4 +1,4 @@
-import type { Message, PermissionRequest, PlanView } from "../../lib/api";
+import type { Message, PermissionRequest, PlanView, QueuedRequest } from "../../lib/api";
 
 type Item =
   | { kind: "msg"; at: number; key: string; m: Message }
@@ -34,6 +34,7 @@ export function buildChatTimeline(
   visiblePlans: readonly PlanView[],
   hideTaskMessages: boolean,
   isLabelsRoom = false,
+  queued?: ReadonlyMap<number, readonly QueuedRequest[]>,
 ) {
   const knownTaskIds = new Set<number>();
   for (const p of visiblePlans) {
@@ -54,7 +55,7 @@ export function buildChatTimeline(
   const permsSince = perms.reduce((min, p) => Math.min(min, p.created_at), Infinity);
   const visibleMessages = messages.filter(
     (m) =>
-      m.kind !== "handoff" &&
+      m.kind !== "handoff" && !queued?.has(m.id) &&
       !(isLabelsRoom && m.kind === "event" && (LABEL_ASSIGNMENT.test(m.body) || ROOM_SETUP.test(m.body))) &&
       !(m.kind === "event" && (QUIET_EVENT.test(m.body) || (m.created_at >= permsSince && PERM_EVENT.test(m.body)))) &&
       !(hideTaskMessages && m.task_id != null && knownTaskIds.has(m.task_id)),

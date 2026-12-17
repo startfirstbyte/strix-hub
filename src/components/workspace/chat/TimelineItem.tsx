@@ -5,6 +5,7 @@ import type { FileRef } from "../../../lib/reply";
 import { type buildChatTimeline, PERM_VERB } from "../chatTimeline";
 import UserMessage from "../UserMessage";
 import AgentMessage from "../AgentMessage";
+import { CopyButton } from "../markdown/MessageActions";
 import MessageAttachments, { attachmentsOf } from "./MessageAttachments";
 
 /** The rules of a request, summarized in a line (line of events). */
@@ -85,13 +86,27 @@ const MessageContent = memo(function MessageContent({ m, files, onOpenFile, onOp
 
 type TimelineData = ReturnType<typeof buildChatTimeline>;
 
-export default function TimelineItem({ item, plansByMessageId, renderPlan, ...messageProps }: Omit<MessageProps, "m"> & {
+export default function TimelineItem({ item, plansByMessageId, messagesById, renderPlan, ...messageProps }: Omit<MessageProps, "m"> & {
   item: TimelineData["items"][number];
+  messagesById: ReadonlyMap<number, Message>;
   plansByMessageId: TimelineData["plansByMessageId"];
   renderPlan: (plan: PlanView, key: string) => ReactNode;
 }) {
   if (item.kind === "perm") return <PermissionEvent p={item.p} />;
   if (item.kind === "plan") return renderPlan(item.plan, item.key);
+  const message = item.m;
+  if (message.kind === "event" && message.reply_to !== null) {
+    const request = messagesById.get(message.reply_to);
+    return (
+      <div className="event request-event">
+        <span>Request #{message.reply_to} · {message.body}</span>
+        {request?.body.trim() && <CopyButton text={request.body} idleLabel="Copy request" />}
+        {request && attachmentsOf(request, messageProps.files).length > 0 && (
+          <span>Attach any files again when sending a new message.</span>
+        )}
+      </div>
+    );
+  }
   return (
     <>
       <MessageContent m={item.m} {...messageProps} />

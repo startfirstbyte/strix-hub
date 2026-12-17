@@ -99,9 +99,15 @@ async fn upload_file_and_send_message_route_works() {
         .await
         .unwrap();
     assert_eq!(uploaded["name"], "image.png");
-    let last = msgs.as_array().unwrap().last().unwrap();
-    assert_eq!(last["body"], "See the attached image");
-    assert_eq!(last["attachments"][0]["name"], "image.png");
+    let messages = msgs.as_array().unwrap();
+    let message = messages.iter().find(|m| m["kind"] == "chat").unwrap();
+    assert_eq!(message["body"], "See the attached image");
+    assert_eq!(message["attachments"][0]["name"], "image.png");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["kind"] == "event" && m["reply_to"] == message["id"])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -24,11 +24,11 @@ export interface RoomInfo {
   pinned: boolean;
 }
 
-/** A saved user request that has not started: `busy` = another agent is editing, `retry` = waiting after a failed turn. */
+/** A saved user request that has not been delivered to this member. */
 export interface QueuedRequest {
   member_id: number;
   label: string;
-  reason: "busy" | "retry";
+  reason: "queued" | "working" | "busy" | "retry" | "quota";
   message_id: number;
   preview: string;
 }

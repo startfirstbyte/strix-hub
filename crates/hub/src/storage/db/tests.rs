@@ -65,6 +65,35 @@ fn schema_applies_and_seeds_labels() {
 }
 
 #[test]
+fn migrates_v27_recovers_a_delivered_request_without_consuming_an_unread_one() {
+    let conn = open_in_memory().unwrap();
+    conn.execute_batch(
+        "INSERT INTO rooms(id, code, name) VALUES (1, 'test', 'Test');
+         INSERT INTO members(id, room_id, app, session_key, label, status, launched_by_hub)
+             VALUES (1, 1, 'claude_code', 'test', 'Claude', 'working', 1);
+         INSERT INTO messages(id, room_id, body) VALUES (1, 1, 'Read'), (2, 1, 'Unread');
+         INSERT INTO inbox(member_id, message_id, delivered_at)
+             VALUES (1, 1, unixepoch()), (1, 2, NULL);
+         DROP INDEX idx_inbox_turn_read;
+         ALTER TABLE inbox DROP COLUMN turn_read_mark;
+         PRAGMA user_version = 27;",
+    )
+    .unwrap();
+
+    let conn = prepare(conn).unwrap();
+    let rows = conn
+        .prepare("SELECT turn_read_mark, delivered_at IS NULL FROM inbox ORDER BY message_id")
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, bool>(1)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows, [(Some(1), false), (None, true)]);
+}
+
+#[test]
 fn migrates_v25_preserving_existing_assignments_without_inventing_quotas() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();

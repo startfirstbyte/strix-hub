@@ -1,0 +1,12 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { groupQueuedMessages, queuedStatus } from "./queueStatus.ts";
+
+test("groups multiple recipients by the original message rather than by agent", () => {
+  const first = { member_id: 1, label: "Claude", reason: "busy", message_id: 9, preview: "status?" };
+  const second = { member_id: 2, label: "Codex", reason: "retry", message_id: 9, preview: "status?" };
+  const third = { ...first, message_id: 10, preview: "another question" };
+  assert.deepEqual([...groupQueuedMessages([first, second, third])], [[9, [first, second]], [10, [third]]]);
+  assert.equal(queuedStatus(first), "Queued for Claude · Another agent is editing");
+  assert.equal(queuedStatus(second), "Queued for Codex · Waiting to retry");
+});
