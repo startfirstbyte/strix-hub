@@ -436,6 +436,13 @@ pub(crate) fn post_inner(
             Some(_) => mentioned(&mentions, rm) || reply_author == Some(rm.id),
         },
     )?;
+    if sender.is_none() && kind == "chat" && woken.is_empty() {
+        conn.execute(
+            "INSERT INTO messages(room_id, kind, reply_to_id, body)
+             VALUES (?1, 'event', ?2, 'No agent received this request. Choose an available agent before retrying.')",
+            params![room_id, msg_id],
+        )?;
+    }
     conn.execute(
         "UPDATE rooms SET last_opened_at = unixepoch() WHERE id=?1 AND ?2",
         params![room_id, sender.is_none()],

@@ -30,22 +30,32 @@ pub(crate) struct QueuedRequest {
 }
 
 impl Hub {
-    /// After a turn: run, delete the wake up error; crash, sleeping agent (`waiting`, round)
-    /// Run it again after a while) and save the error so that the Members screen is now "Wake failed".
-    pub(crate) fn finish_agent_turn(&self, member_id: i64, error: Option<&str>) -> Result<()> {
-        self.conn().execute(
+    pub(crate) fn finish_agent_turn(
+        &self,
+        member_id: i64,
+        error: Option<&str>,
+        report_unanswered: bool,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if report_unanswered {
+            report_unanswered_requests(&tx, Some(member_id), " finished without a reply.")?;
+        }
+        tx.execute(
+            "UPDATE inbox SET turn_read_mark = NULL WHERE member_id = ?1 AND turn_read_mark IS NOT NULL",
+            [member_id],
+        )?;
+        tx.execute(
             "UPDATE members SET status = 'waiting', pid = NULL, last_seen_at = unixepoch(),
                     wake_error = ?2, wake_error_at = CASE WHEN ?2 IS NULL THEN NULL ELSE unixepoch() END
              WHERE id = ?1 AND status != 'removed'",
             params![member_id, error],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
-    /// End of a run starting at `started`. Sliding stopped (Restart, Resume, delete from
-    /// room) or the user re-opened the agent after the start of the turn, no error, no
-    /// Keep the `resumed_at` key until the recording is complete, so the reopening doesn't get stuck.
-    /// In the middle. Back to the error (if any).
+    /// A cancelled or superseded turn must not replace the agent's error state.
     pub(crate) fn finish_turn_since(
         &self,
         member_id: i64,
@@ -56,7 +66,7 @@ impl Hub {
         let resumed = crate::lock_or_recover(&self.resumed_at, "resumed_at");
         let stopped = cancelled || resumed.get(&member_id).is_some_and(|t| *t >= started);
         let error = error.filter(|_| !stopped);
-        self.finish_agent_turn(member_id, error.as_deref())?;
+        self.finish_agent_turn(member_id, error.as_deref(), !stopped && error.is_none())?;
         Ok(error)
     }
 
@@ -80,9 +90,7 @@ impl Hub {
         }
     }
 
-    /// When the Hub starts, the Strix agent opens and writes "working" as the turn cut off when the Hub is off.
-    /// Put back waiting for it to be reopened and the interface is not currently working forever; at the same time put the
-    /// Agent Strix's `running` is opening up on `queued` and making a call back if not.
+    /// Recover active requests before the scheduler admits new turns.
     pub(crate) fn reset_interrupted_turns(&self) -> Result<usize> {
         let count = {
             let mut conn = self.conn();
@@ -104,27 +112,14 @@ impl Hub {
                    AND m.app='antigravity' AND r.permission_mode='auto'",
                 [crate::permissions::REQUEST_TTL_SECS],
             )?;
-            // Everyone else: only when the user's latest message was read by the turn but never
-            // answered. Still-unread messages restart on their own, so they need no notice.
+            report_unanswered_requests(&tx, None, " was interrupted by a Hub restart.")?;
             tx.execute(
-                "INSERT INTO messages(room_id, kind, body)
-                 SELECT m.room_id, 'event', m.label || ' was interrupted by a Hub restart before ' ||
-                    'replying to your last message. Send it again to retry.'
-                 FROM members m JOIN rooms r ON r.id=m.room_id
-                 WHERE m.launched_by_hub=1 AND m.status='working'
-                   AND NOT (m.app='antigravity' AND r.permission_mode='auto')
-                   AND EXISTS (
-                        SELECT 1 FROM inbox i
-                        WHERE i.member_id=m.id AND i.delivered_at IS NOT NULL
-                          AND i.message_id = (SELECT max(u.id) FROM messages u
-                                WHERE u.room_id=m.room_id AND u.member_id IS NULL AND u.kind='chat')
-                          AND NOT EXISTS (SELECT 1 FROM messages a
-                                WHERE a.member_id=m.id AND a.id > i.message_id))",
+                "UPDATE inbox SET turn_read_mark = NULL WHERE turn_read_mark IS NOT NULL",
                 [],
             )?;
             let count = tx.execute(
                 "UPDATE members SET status = 'waiting', pid = NULL
-                 WHERE launched_by_hub = 1 AND status = 'working'",
+                 WHERE launched_by_hub = 1 AND status != 'removed' AND (status = 'working' OR pid IS NOT NULL)",
                 [],
             )?;
             tx.commit()?;
@@ -150,8 +145,7 @@ impl Hub {
         }
     }
 
-    /// User requests that are saved but not running: the agent waits behind another writer
-    /// (`busy`) or for a retry after a failed turn (`retry`). Shown above the composer.
+    /// User requests still waiting to be delivered, with the current wait reason.
     pub(crate) fn queued_requests(&self, code: &str) -> Result<Vec<QueuedRequest>> {
         let busy = crate::lock_or_recover(&self.queued_notice, "queued_notice").clone();
         let now = unix_now();
@@ -162,16 +156,15 @@ impl Hub {
         };
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT m.id, m.label, msg.id, msg.body
+            "SELECT m.id, m.label, msg.id, msg.body,
+                    (m.status = 'working' OR m.pid IS NOT NULL),
+                    COALESCE(m.quota_until > unixepoch(), 0)
              FROM members m JOIN rooms r ON r.id = m.room_id
              JOIN inbox i ON i.member_id = m.id JOIN messages msg ON msg.id = i.message_id
              WHERE r.code = ?1 AND r.status = 'open' AND m.launched_by_hub = 1
-               AND m.status IN ('waiting','offline') AND i.wake = 1 AND i.delivered_at IS NULL
+               AND m.status IN ('waiting','offline','working') AND i.wake = 1 AND i.delivered_at IS NULL
                AND msg.member_id IS NULL AND msg.kind = 'chat'
-               AND msg.id = (SELECT max(i2.message_id) FROM inbox i2 JOIN messages m2 ON m2.id = i2.message_id
-                             WHERE i2.member_id = m.id AND i2.wake = 1 AND i2.delivered_at IS NULL
-                               AND m2.member_id IS NULL AND m2.kind = 'chat')
-             ORDER BY m.id",
+             ORDER BY msg.id, m.id",
         )?;
         let rows = stmt.query_map([code], |r| {
             Ok((
@@ -179,17 +172,23 @@ impl Hub {
                 r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, bool>(4)?,
+                r.get::<_, bool>(5)?,
             ))
         })?;
         let mut out = vec![];
         for row in rows {
-            let (member_id, label, message_id, body) = row?;
-            let reason = if retry.get(&member_id).is_some_and(|until| *until > now) {
+            let (member_id, label, message_id, body, working, quota) = row?;
+            let reason = if quota {
+                "quota"
+            } else if retry.get(&member_id).is_some_and(|until| *until > now) {
                 "retry"
             } else if busy.contains(&member_id) {
                 "busy"
+            } else if working {
+                "working"
             } else {
-                continue;
+                "queued"
             };
             let preview = body
                 .lines()
@@ -234,8 +233,36 @@ impl Hub {
     /// After a turn, consider the prefixed messages to be delivered, even if the agent is not.
     /// hub_read: Avoid running around for a while.
     pub(super) fn settle_inbox(&self, member_id: i64, upto: i64) -> Result<()> {
-        crate::tasks::settle_inbox_through(&self.conn(), member_id, upto)
+        crate::tasks::settle_inbox_through(&self.conn(), member_id, upto, None)
     }
+}
+
+/// Preserve the original request link. A reply addressed to a different message
+/// cannot cover this request, while an unthreaded turn reply covers the batch.
+fn report_unanswered_requests(
+    conn: &rusqlite::Connection,
+    member_id: Option<i64>,
+    outcome: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO messages(room_id, kind, reply_to_id, body)
+         SELECT m.room_id, 'event', i.message_id,
+                m.label || ?2 || ' Check for partial changes before retrying the request.'
+         FROM inbox i JOIN members m ON m.id = i.member_id
+         WHERE m.launched_by_hub = 1 AND m.status != 'removed'
+           AND (?1 IS NULL OR m.id = ?1) AND i.turn_read_mark IS NOT NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM messages a
+               WHERE a.room_id = m.room_id AND a.member_id = m.id AND a.kind = 'chat'
+                 AND a.id > i.message_id
+                 AND (a.reply_to_id = i.message_id
+                      OR (a.reply_to_id IS NULL AND a.id > i.turn_read_mark))
+                 AND NOT EXISTS (SELECT 1 FROM attachments f WHERE f.message_id = a.id AND substr(a.body, 1, 5) = 'FILE ')
+           )
+         ORDER BY i.message_id, m.id",
+        params![member_id, outcome],
+    )?;
+    Ok(())
 }
 
 /// Write the result one turn at the time of the retest: the failure turn is 1, 2, 4... up to 15 minutes,
@@ -644,7 +671,12 @@ fn settle_turn_inbox(
 ) {
     let id = job.member_id;
     if succeeded {
-        if let Err(error) = hub.settle_inbox(id, turn.inbox_mark) {
+        if let Err(error) = crate::tasks::settle_inbox_through(
+            &hub.conn(),
+            id,
+            turn.inbox_mark,
+            (!cancelled.is_cancelled()).then_some(turn.message_mark),
+        ) {
             tracing::warn!(target: super::LOG_TARGET, %error, "Could not settle agent inbox");
         }
     } else if cancelled.is_cancelled()

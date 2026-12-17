@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { hub, type Attachment, type Handoff, type Member, type PermissionRequest, type QueuedRequest } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { useHubQuery } from "../../stores/hubQueries";
@@ -6,6 +6,8 @@ import { type PermissionModeMenuProps } from "./PermissionModeMenu";
 import { useRoomMessages } from "./useRoomMessages";
 import Composer from "./chat/Composer";
 import Timeline from "./chat/Timeline";
+import QueuedMessages from "./chat/QueuedMessages";
+import { groupQueuedMessages } from "./chat/queueStatus";
 import { useAttachments } from "./chat/useAttachments";
 import type { FileRef } from "../../lib/reply";
 
@@ -41,6 +43,8 @@ export type ChatProps = {
 export default function Chat(props: ChatProps) {
   const { code } = props;
   const { messages, error: messagesError, loading } = useRoomMessages(code);
+  const queued = useMemo(() => groupQueuedMessages(props.queued ?? []), [props.queued]);
+  const messagesById = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages]);
   const tasks = useHubQuery(["room", code, "tasks"], () => hub.tasks(code), 2000, !!props.isLabels);
   const [error, setError] = useState<string | null>(null);
   const stick = useRef(true);
@@ -83,6 +87,8 @@ export default function Chat(props: ChatProps) {
         onOpenPath={props.onOpenPath}
         onOpenCanvas={props.onOpenCanvas}
         messages={messages}
+        messagesById={messagesById}
+        queued={queued}
         loading={loading}
         failed={!!messagesError}
         master={master}
@@ -102,7 +108,8 @@ export default function Chat(props: ChatProps) {
         permissionMode={props.permissionMode}
         error={error}
         loadErrors={loadErrors}
-        queued={props.queued ?? []}
+        queued={<QueuedMessages groups={queued} messages={messagesById} files={props.files}
+          onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} />}
         attachments={attachments}
         onError={setError}
         onSent={(hasAttachments) => {

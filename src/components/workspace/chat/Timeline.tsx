@@ -19,6 +19,8 @@ type TimelineProps = Pick<ChatProps,
   | "onPermissionDecided" | "onChatEvent" | "onOpenFile" | "onOpenPath" | "onOpenCanvas"
 > & {
   messages: readonly Message[];
+  messagesById: ReadonlyMap<number, Message>;
+  queued: ReadonlyMap<number, unknown>;
   loading: boolean;
   failed: boolean;
   master?: Member;
@@ -47,8 +49,8 @@ export default function Timeline(props: TimelineProps) {
 
   const visiblePlans = plans ?? EMPTY_PLANS;
   const { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds } = useMemo(
-    () => buildChatTimeline(messages, perms, visiblePlans, hideTaskMessages, props.isLabels),
-    [messages, perms, visiblePlans, hideTaskMessages, props.isLabels],
+    () => buildChatTimeline(messages, perms, visiblePlans, hideTaskMessages, props.isLabels, props.queued),
+    [messages, perms, visiblePlans, hideTaskMessages, props.isLabels, props.queued],
   );
   // The open Strix agent is running a turn; the response to the turn will appear in the
   // chat. The Hub sends `activity` throughout the turn, even if the agent notifies itself done/waiting in between.
@@ -166,7 +168,7 @@ export default function Timeline(props: TimelineProps) {
               return (
                 <div key={item.key} className="timeline-row" data-index={row.index} ref={measureRow}
                   style={{ top: row.start }} onClickCapture={() => keepRow(item.key)} onFocusCapture={() => keepRow(item.key)}>
-                  <TimelineItem item={item} plansByMessageId={plansByMessageId}
+                  <TimelineItem item={item} plansByMessageId={plansByMessageId} messagesById={props.messagesById}
                     renderPlan={renderTaskBlock} files={props.files} onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} />
                 </div>
               );

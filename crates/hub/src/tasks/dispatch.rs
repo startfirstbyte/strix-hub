@@ -57,11 +57,20 @@ pub(crate) fn prepare_task_state(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn settle_inbox_through(conn: &Connection, member_id: i64, through: i64) -> Result<()> {
+pub(crate) fn settle_inbox_through(
+    conn: &Connection,
+    member_id: i64,
+    through: i64,
+    turn_read_mark: Option<i64>,
+) -> Result<()> {
     conn.execute(
-        "UPDATE inbox SET delivered_at = unixepoch()
+        "UPDATE inbox SET delivered_at = unixepoch(),
+             turn_read_mark = CASE WHEN ?3 IS NOT NULL AND wake = 1 AND EXISTS (
+                 SELECT 1 FROM messages msg
+                 WHERE msg.id = inbox.message_id AND msg.member_id IS NULL AND msg.kind = 'chat'
+             ) THEN ?3 END
          WHERE member_id = ?1 AND message_id <= ?2 AND delivered_at IS NULL",
-        params![member_id, through],
+        params![member_id, through, turn_read_mark],
     )?;
     Ok(())
 }

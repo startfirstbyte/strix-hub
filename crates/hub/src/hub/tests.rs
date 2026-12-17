@@ -39,6 +39,16 @@ fn last_body(h: &Hub, code: &str) -> String {
 }
 
 #[test]
+fn a_user_request_without_a_recipient_gets_a_linked_notice() {
+    let hub = hub();
+    let code = hub.create_room("", "Work", None, "review").unwrap().code;
+    let request = hub.post_user(&code, "@Reviewer Status?").unwrap();
+    let notice = hub.messages(&code, request).unwrap().pop().unwrap();
+    assert_eq!(notice.reply_to, Some(request));
+    assert!(notice.body.contains("No agent received this request."));
+}
+
+#[test]
 fn plain_user_message_wakes_only_the_master() {
     let h = hub();
     let code = h.create_room("", "Work", None, "review").unwrap().code;
@@ -992,7 +1002,8 @@ async fn delete_room_leaves_no_rows_and_keeps_other_rooms() {
     assert!(member > last_member);
     assert!(next_id(&h.conn(), "permission_requests").unwrap() > last_request);
     assert!(h.event(gone.id, "late").is_err());
-    h.finish_agent_turn(last_member, Some("late")).unwrap();
+    h.finish_agent_turn(last_member, Some("late"), false)
+        .unwrap();
     assert!(h.members(&next.code).unwrap()[0].wake_error.is_none());
 }
 

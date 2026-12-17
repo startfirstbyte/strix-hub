@@ -122,9 +122,11 @@ CREATE TABLE inbox (
   message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   wake        INTEGER NOT NULL DEFAULT 1,   -- 0 = silent, 1 = wake, 2 = deferred Plan task, 3 = deferred Plan chat
   delivered_at INTEGER,
+  turn_read_mark INTEGER,                  -- Message high-water mark when an active turn read this request
   PRIMARY KEY (member_id, message_id)
 );
 CREATE INDEX idx_inbox_pending ON inbox(member_id) WHERE delivered_at IS NULL;
+CREATE INDEX idx_inbox_turn_read ON inbox(member_id) WHERE turn_read_mark IS NOT NULL;
 
 CREATE TABLE handoffs (
   id          INTEGER PRIMARY KEY,
