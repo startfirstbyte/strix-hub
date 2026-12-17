@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1000x560">
+<meta name="strix:group" content="Settings">
+<title>Strix — Settings menu · Night</title>
+</head>
+<body style="margin:0;min-height:560px">
+<header class="app-header"><button class="btn icon-btn-sm nav-toggle" aria-label="Collapse sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.5" width="20" height="17" rx="3"/><path d="M7 9v6"/></svg></button><div class="header-content"><strong>Payment redesign</strong></div>
+<div style="position:relative;flex:none"><button class="btn icon-btn-sm" aria-haspopup="menu" aria-expanded="true" aria-label="Settings" title="Settings" style="width:36px;height:36px;min-height:36px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg></button>
+  <div class="menu" role="menu" aria-label="Settings" style="position:absolute;top:38px;right:0;width:280px;z-index:30">
+    <div class="muted xs" style="padding:var(--sp-2) var(--sp-3) var(--sp-1)">Theme</div>
+    <button class="btn" role="menuitemradio" aria-checked="false"><span>Auto <span class="muted xs">Follow the system</span></span></button>
+    <button class="btn" role="menuitemradio" aria-checked="false"><span>Light <span class="muted xs">Morning Mist</span></span></button>
+    <button class="btn" role="menuitemradio" aria-checked="true"><span>Night <span class="muted xs">Deep black-blue</span></span><span aria-hidden="true">✓</span></button>
+  </div>
+</div>
+</header>
+<main style="padding:32px;display:flex;flex-direction:column;gap:16px;max-width:560px">
+<h1>Contrast check</h1>
+<p>Body text <span class="muted">muted text</span> <a href="#">link</a> <span class="err">error</span></p>
+<div class="row"><button class="pri">Primary</button><button class="btn">Secondary</button><input class="field" value="Field" style="width:160px" aria-label="Field"></div>
+<div class="row"><span class="c-claude"><span class="pdot"></span> Claude</span><span class="c-agy"><span class="pdot"></span> Antigravity</span><span class="c-codex"><span class="pdot"></span> Codex</span></div>
+</main>
+</body>
+</html>

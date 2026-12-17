@@ -81,3 +81,8 @@
   @keyframes view-out { to { opacity: 0; transform: translateY(-6px) scale(.99); } }
   @keyframes view-in { from { opacity: 0; transform: translateY(10px); } }
 }
+.settings { position: relative; flex: none; }
+.settings .icon-btn-sm { width: 36px; height: 36px; min-height: 36px; }
+@media (prefers-reduced-motion: no-preference) { .settings-menu .btn { transition: background-color .15s ease; } }
+.settings-menu { top: 38px; left: auto; right: 0; width: 280px; z-index: 30; }
+.settings-title { padding: 6px 12px 2px; }
