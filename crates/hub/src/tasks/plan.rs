@@ -7,7 +7,10 @@ use super::{MAX_OPEN_TASKS, TaskSpec, assignment, status};
 use crate::{
     agents::Provider,
     dependencies::has_cycle,
-    harness::{HarnessProfile, ValidatedProfile},
+    harness::{
+        HarnessProfile, ValidatedProfile,
+        profiles::software::{self, SoftwareTask, verification},
+    },
     hub::Hub,
     text,
 };
@@ -232,7 +235,7 @@ fn prepare_tasks(
     room_id: i64,
     specs: &[TaskSpec],
     members: &[assignment::Candidate],
-) -> Result<Vec<PreparedTask>> {
+) -> Result<(Vec<PreparedTask>, Vec<Vec<usize>>)> {
     let labels = conn
         .prepare("SELECT id, name FROM labels ORDER BY id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -243,7 +246,7 @@ fn prepare_tasks(
     if has_cycle(&batch_edges) {
         bail!("The task list contains a dependency cycle");
     }
-    Ok(prepared)
+    Ok((prepared, batch_edges))
 }
 
 /// Step 3: A transaction records the plans, tasks and dependencies and commits.
@@ -254,6 +257,7 @@ fn insert_plan(
     prepared: &[PreparedTask],
     assigned: Vec<i64>,
     profile: Option<&ValidatedProfile>,
+    software_tasks: Option<&[SoftwareTask]>,
 ) -> Result<String> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("INSERT INTO plans(room_id) VALUES (?1)", [room_id])?;
@@ -263,14 +267,15 @@ fn insert_plan(
     }
     let mut task_ids = Vec::with_capacity(prepared.len());
     let mut summary_parts = Vec::with_capacity(prepared.len());
-    for (p, member_id) in prepared.iter().zip(assigned) {
-        let tid = status::insert(
-            &tx,
-            plan_id,
-            p,
-            member_id,
-            profile.map(|_| p.ref_tag.as_str()),
-        )?;
+    for (index, (p, member_id)) in prepared.iter().zip(assigned).enumerate() {
+        let software_step = software_tasks.map(|_| software::step_id(index));
+        let step = software_step
+            .as_deref()
+            .or_else(|| profile.map(|_| p.ref_tag.as_str()));
+        let tid = status::insert(&tx, plan_id, p, member_id, step)?;
+        if let Some(spec) = software_tasks.and_then(|tasks| tasks.get(index)) {
+            verification::save_criteria(&tx, tid, spec.criteria())?;
+        }
         task_ids.push(tid);
         summary_parts.push(format!("#{tid} ({})", p.ref_tag));
     }
@@ -293,9 +298,10 @@ fn insert_plan(
 }
 
 impl Hub {
-    /// MCP tool `hub_tasks`: Master creates a plan consisting of one or more labelled tasks.
+    /// Create a plan without a profile for internal callers and legacy tests.
+    #[cfg(test)]
     pub(crate) fn create_tasks(&self, key: &str, specs: &[TaskSpec]) -> Result<String> {
-        self.create_plan(key, specs, None)
+        self.create_plan(key, specs, None, None)
     }
 
     pub(crate) fn create_profile_tasks(
@@ -303,7 +309,16 @@ impl Hub {
         key: &str,
         profile: &HarnessProfile,
     ) -> Result<String> {
-        self.create_plan(key, &[], Some(profile))
+        self.create_plan(key, &[], Some(profile), None)
+    }
+
+    pub(crate) fn create_software_tasks(
+        &self,
+        key: &str,
+        tasks: &[SoftwareTask],
+    ) -> Result<String> {
+        let specs: Vec<_> = tasks.iter().map(SoftwareTask::task_spec).collect();
+        self.create_plan(key, &specs, None, Some(tasks))
     }
 
     fn create_plan(
@@ -311,6 +326,7 @@ impl Hub {
         key: &str,
         specs: &[TaskSpec],
         profile: Option<&HarnessProfile>,
+        software_tasks: Option<&[SoftwareTask]>,
     ) -> Result<String> {
         let m = self.member(key)?;
         if m.flow != "labels" {
@@ -318,6 +334,9 @@ impl Hub {
         }
         if !m.is_master {
             bail!("Only the Master can create tasks");
+        }
+        if let Some(profile) = profile {
+            software::validate_explicit_profile(profile)?;
         }
         // Hold the connection across validation, assignment and the atomic insert.
         let conn = self.conn();
@@ -336,8 +355,22 @@ impl Hub {
             );
         }
         let mut members = assignment::load_candidates(&conn, m.room_id, None)?;
-        let prepared = prepare_tasks(&conn, m.room_id, specs, &members)?;
+        let (prepared, edges) = prepare_tasks(&conn, m.room_id, specs, &members)?;
+        let software_profile = software_tasks
+            .map(|tasks| software::profile(tasks, &edges))
+            .transpose()?;
+        let software_validated = software_profile
+            .as_ref()
+            .map(|profile| ValidatedProfile::new(&conn, profile))
+            .transpose()?;
         let assigned = assign_tasks(&conn, &prepared, &mut members)?;
-        insert_plan(&conn, m.room_id, &prepared, assigned, validated.as_ref())
+        insert_plan(
+            &conn,
+            m.room_id,
+            &prepared,
+            assigned,
+            validated.as_ref().or(software_validated.as_ref()),
+            software_tasks,
+        )
     }
 }

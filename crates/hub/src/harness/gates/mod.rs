@@ -12,29 +12,17 @@ pub(super) trait Gate: Sync {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "production gates are supplied by follow-up profiles"
-    )
-)]
 pub(super) enum GateResult {
     Pass,
-    /// An explicit room decision or an eligible peer with the specified label.
     Wait(WaitFor, String),
     Reject(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "production gates are supplied by follow-up profiles"
-    )
-)]
 pub(super) enum WaitFor {
     User,
-    Provider { label: String },
+    Provider {
+        /// A label checked by the evaluator, or None when the gate checks eligibility.
+        label: Option<String>,
+    },
 }

@@ -149,12 +149,12 @@ pub(super) const LABELS: &[LabelSeed] = &[
     LabelSeed {
         name: "Planning",
         writes_code: 0,
-        instructions: "Break work into small steps, choose the technical approach, and explain decisions. Report proposed edits for a Code task.",
+        instructions: "Break work into small steps, choose the technical approach, and explain decisions. Report proposed edits for a Code task. Identify the root cause, relevant cases (normal, boundary, failure, concurrency, old data, and permissions), and affected code with file:line. Skip cases that do not apply.",
     },
     LabelSeed {
         name: "Code",
         writes_code: 1,
-        instructions: "Edit code in the project folder and run the relevant checks when the turn grants write access. Report results with file paths and keep code in the files.",
+        instructions: "Edit code in the project folder and run the relevant checks when the turn grants write access. Report results with file paths and keep code in the files. Identify the root cause, relevant cases (normal, boundary, failure, concurrency, old data, and permissions), and affected code with file:line. Skip cases that do not apply.",
     },
     LabelSeed {
         name: "Design",
@@ -172,12 +172,12 @@ pub(super) const LABELS: &[LabelSeed] = &[
     LabelSeed {
         name: "Code review",
         writes_code: 0,
-        instructions: "Review code changes and cite specific bugs and risks by file and line. Report proposed edits for a Code task. If you find no issues, say so briefly.",
+        instructions: "Review code changes and cite specific bugs and risks by file and line. Report proposed edits for a Code task. If you find no issues, say so briefly. Identify the root cause, relevant cases (normal, boundary, failure, concurrency, old data, and permissions), and affected code with file:line. Skip cases that do not apply.",
     },
     LabelSeed {
         name: "Testing",
         writes_code: 0,
-        instructions: "Write or run relevant tests for the assigned work. Extend existing coverage first and add tests for distinct regressions. Report how many ran, which failed, and why.",
+        instructions: "Write or run relevant tests for the assigned work. Extend existing coverage first and add tests for distinct regressions. Report how many ran, which failed, and why. Identify the root cause, relevant cases (normal, boundary, failure, concurrency, old data, and permissions), and affected code with file:line. Skip cases that do not apply.",
     },
 ];
 

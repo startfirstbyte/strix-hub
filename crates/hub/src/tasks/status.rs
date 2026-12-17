@@ -2,7 +2,7 @@
 use super::WaitingOn;
 use super::stage_history::{self, Stage, WaitReason};
 use crate::{
-    harness::{self, Completion},
+    harness::{self, Completion, profiles::software::workflow},
     permissions::REQUEST_TTL_SECS,
 };
 use anyhow::{Result, anyhow, bail};
@@ -12,7 +12,7 @@ use rusqlite::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TaskStatus {
+pub(crate) enum TaskStatus {
     Todo,
     Queued,
     Running,
@@ -92,6 +92,7 @@ pub(super) enum Event<'a> {
     WaitForQuota,
     PendingPermission,
     Requeue,
+    ReturnForChanges,
     Dispatch,
     Start,
     Recover,
@@ -110,6 +111,7 @@ impl Event<'_> {
             Self::WaitForQuota => "wait_for_quota",
             Self::PendingPermission => "pending_permission",
             Self::Requeue => "requeue",
+            Self::ReturnForChanges => "return_for_changes",
             Self::Dispatch => "dispatch",
             Self::Start => "start",
             Self::Recover => "recover",
@@ -231,7 +233,9 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
             ..change(Todo)
         },
         (_, Turn, PendingPermission) => change(Running),
-        (_, Turn, Requeue) | (Todo, Hub, Dispatch) | (Running, Hub, Recover) => change(Queued),
+        (_, Turn, Requeue) | (Todo, Hub, Dispatch) | (Running, Hub, Recover | ReturnForChanges) => {
+            change(Queued)
+        }
         (_, Hub, Start) if from.accepts_turn() => change(Running),
         (Failed | Blocked, User, Retry) => Change {
             note: Set(None),
@@ -289,6 +293,21 @@ fn guarded(actor: Actor, event: Event<'_>) -> Result<(String, Change<'_>)> {
     Ok((format!("status IN ({})", names.join(",")), change))
 }
 
+pub(crate) fn requeue_after_turn(conn: &Connection, task: i64, from: TaskStatus) -> Result<()> {
+    apply(conn, Target::Known(task, from), Actor::Turn, Event::Requeue)?;
+    Ok(())
+}
+
+pub(crate) fn return_for_changes(conn: &Connection, task: i64) -> Result<()> {
+    apply(
+        conn,
+        Target::Known(task, TaskStatus::Running),
+        Actor::Hub,
+        Event::ReturnForChanges,
+    )?;
+    Ok(())
+}
+
 pub(super) fn apply(
     conn: &Connection,
     target: Target,
@@ -300,6 +319,15 @@ pub(super) fn apply(
         && *from != TaskStatus::Done
     {
         let previous = harness::pending_completion(conn, *task)?;
+        if actor == Actor::User
+            && let Some(reason) = workflow::record_user_override(conn, *task)?
+        {
+            change.note = Write::Set(Some(reason));
+            change.result_msg_id =
+                Write::Set(result.or_else(|| previous.as_ref().and_then(|entry| entry.result)));
+            harness::clear_completion(conn, *task)?;
+            return write_change(conn, target, actor, event, guard, change);
+        }
         let outcome = harness::check(
             conn,
             *task,
@@ -310,8 +338,11 @@ pub(super) fn apply(
         let result = result.or_else(|| previous.as_ref().and_then(|entry| entry.result));
         match outcome {
             Completion::Pass => {
+                let self_check = workflow::record_self_check(conn, *task)?;
+                if self_check.is_some() || previous.is_some() {
+                    change.note = Write::Set(self_check.or(note));
+                }
                 if previous.is_some() {
-                    change.note = Write::Set(note);
                     change.result_msg_id = Write::Set(result);
                     harness::clear_completion(conn, *task)?;
                 }
@@ -353,11 +384,12 @@ pub(super) fn apply(
                 | Event::Wait(..)
                 | Event::WaitForQuota
                 | Event::Requeue
+                | Event::ReturnForChanges
         )
         && let Some(task) = target.task_id()
     {
         harness::clear_completion(conn, task)?;
-        if matches!(event, Event::Retry) {
+        if matches!(event, Event::Retry | Event::ReturnForChanges) {
             harness::reset_gate_state(conn, task)?;
         }
     }
@@ -516,6 +548,7 @@ fn observed_stage(event: Event<'_>) -> Option<Stage> {
         | Event::Retry
         | Event::PendingPermission
         | Event::Requeue
+        | Event::ReturnForChanges
         | Event::Recover => Some(Stage::Wait(None)),
         Event::Complete { .. } | Event::Cancel(_) => None,
     }

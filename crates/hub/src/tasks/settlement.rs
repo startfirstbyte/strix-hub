@@ -9,7 +9,7 @@ use super::status::{self, Actor, Event, Target, TaskStatus};
 use super::{WaitingOn, short_summary};
 use crate::{
     activity::{DoneTool, MAX_RECENT},
-    harness,
+    harness::{self, profiles::software::workflow},
     hub::{Hub, TurnStart, insert_message, mentioned, room_members, starts_with_keyword},
     permissions::has_pending_for_task,
     text,
@@ -311,6 +311,16 @@ fn apply_turn_decision(
             apply(Event::Block(note.as_deref()))?;
         }
         TaskTurnDecision::Done { note } => {
+            if let Some(members) = workflow::remind_for_evidence(
+                tx,
+                ctx.room_id,
+                ctx.member_id,
+                ctx.task_id,
+                ctx.from,
+            )? {
+                woken.extend(members);
+                return Ok(());
+            }
             apply(Event::Complete {
                 note: note.as_deref(),
                 result: ctx.result_msg_id,

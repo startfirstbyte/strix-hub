@@ -1,10 +1,14 @@
-use super::gates::Gate;
+use super::{gates::Gate, profiles::software};
 
-#[cfg(not(test))]
-const GATES: &[&dyn Gate] = &[];
-#[cfg(test)]
-const GATES: &[&dyn Gate] = super::profiles::GATES;
+const GATES: &[&dyn Gate] = &[
+    &software::gates::Evidence,
+    &software::gates::IndependentReview,
+    &software::gates::FixRounds,
+];
 
 pub(super) fn get(id: &str) -> Option<&'static dyn Gate> {
-    GATES.iter().copied().find(|gate| gate.id() == id)
+    let gates = GATES.iter().copied();
+    #[cfg(test)]
+    let gates = gates.chain(super::profiles::fixtures::GATES.iter().copied());
+    gates.into_iter().find(|gate| gate.id() == id)
 }
