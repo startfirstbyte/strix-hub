@@ -1,5 +1,8 @@
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{
+    Connection, OptionalExtension, params,
+    types::{FromSql, FromSqlError, FromSqlResult, ValueRef},
+};
 
 use super::{
     HarnessProfile,
@@ -26,12 +29,57 @@ impl Completion {
         }
     }
 
-    fn result(&self) -> &'static str {
+    fn result(&self) -> StoredResult {
+        match self {
+            Self::Pass => StoredResult::Pass,
+            Self::WaitUser(_) | Self::WaitProvider(_) => StoredResult::Wait,
+            Self::Reject(_) => StoredResult::Reject,
+        }
+    }
+}
+
+enum StoredResult {
+    Pass,
+    Wait,
+    Reject,
+}
+
+impl StoredResult {
+    fn as_str(&self) -> &'static str {
         match self {
             Self::Pass => "pass",
-            Self::WaitUser(_) | Self::WaitProvider(_) => "wait",
-            Self::Reject(_) => "reject",
+            Self::Wait => "wait",
+            Self::Reject => "reject",
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolution {
+    AskUser,
+    AllowSelfCheck,
+    VersionMismatch,
+}
+
+impl Resolution {
+    const ALL: [Self; 3] = [Self::AskUser, Self::AllowSelfCheck, Self::VersionMismatch];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::AskUser => "ask_user",
+            Self::AllowSelfCheck => "allow_self_check",
+            Self::VersionMismatch => "version_mismatch",
+        }
+    }
+}
+
+impl FromSql for Resolution {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let name = value.as_str()?;
+        Self::ALL
+            .into_iter()
+            .find(|resolution| resolution.as_str() == name)
+            .ok_or_else(|| FromSqlError::Other("Unknown harness gate resolution".into()))
     }
 }
 
@@ -91,7 +139,7 @@ struct Evaluation<'a> {
 struct GateState {
     since: Option<i64>,
     deadline: Option<i64>,
-    resolution: Option<String>,
+    resolution: Option<Resolution>,
     approved: bool,
 }
 
@@ -123,7 +171,7 @@ impl Evaluation<'_> {
                 None => (
                     Completion::WaitUser(format!("Gate {} needs its snapshotted version", spec.id)),
                     GateState {
-                        resolution: Some("version_mismatch".into()),
+                        resolution: Some(Resolution::VersionMismatch),
                         ..GateState::default()
                     },
                 ),
@@ -148,24 +196,26 @@ impl Evaluation<'_> {
             WaitFor::User => true,
             WaitFor::Provider { label } => context.has_eligible_peer(label, self.now)?,
         };
-        let outcome = match state.resolution.as_deref() {
-            Some("allow_self_check") => Completion::Pass,
-            Some("ask_user") if context.user_approved => {
+        let outcome = match state.resolution {
+            Some(Resolution::AllowSelfCheck) => Completion::Pass,
+            Some(Resolution::AskUser) if context.user_approved => {
                 state.approved = true;
                 Completion::Pass
             }
-            Some("ask_user") => Completion::WaitUser(reason),
-            _ if self.now >= deadline || !eligible => match spec.on_stuck {
-                OnStuck::AskUser => {
-                    state.resolution = Some("ask_user".into());
-                    Completion::WaitUser(reason)
+            Some(Resolution::AskUser) => Completion::WaitUser(reason),
+            None | Some(Resolution::VersionMismatch) if self.now >= deadline || !eligible => {
+                match spec.on_stuck {
+                    OnStuck::AskUser => {
+                        state.resolution = Some(Resolution::AskUser);
+                        Completion::WaitUser(reason)
+                    }
+                    OnStuck::AllowSelfCheck => {
+                        state.resolution = Some(Resolution::AllowSelfCheck);
+                        Completion::Pass
+                    }
                 }
-                OnStuck::AllowSelfCheck => {
-                    state.resolution = Some("allow_self_check".into());
-                    Completion::Pass
-                }
-            },
-            _ => match target {
+            }
+            None | Some(Resolution::VersionMismatch) => match target {
                 WaitFor::User => Completion::WaitUser(reason),
                 WaitFor::Provider { .. } => Completion::WaitProvider(reason),
             },
@@ -194,6 +244,8 @@ impl Evaluation<'_> {
     }
 
     fn save_state(&self, gate: &str, result: &Completion, state: GateState) -> Result<()> {
+        let result = result.result().as_str();
+        let resolution = state.resolution.map(Resolution::as_str);
         let rows = self.conn.execute(
             "INSERT INTO task_gate_state(task_id, gate_id, result, wait_since, deadline, resolution, approved)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -203,15 +255,15 @@ impl Evaluation<'_> {
              WHERE result IS NOT excluded.result OR wait_since IS NOT excluded.wait_since
                 OR deadline IS NOT excluded.deadline OR resolution IS NOT excluded.resolution
                 OR approved IS NOT excluded.approved",
-            params![self.task_id, gate, result.result(), state.since, state.deadline, state.resolution, state.approved],
+            params![self.task_id, gate, result, state.since, state.deadline, resolution, state.approved],
         )?;
         if rows > 0 {
             tracing::debug!(
                 task = self.task_id,
                 plan = self.plan_id,
                 gate,
-                result = result.result(),
-                resolution = state.resolution.as_deref(),
+                result,
+                resolution,
                 approved = state.approved,
                 "Harness gate evaluated"
             );
@@ -223,7 +275,9 @@ impl Evaluation<'_> {
 impl GateState {
     fn resolved(self) -> Self {
         Self {
-            resolution: self.resolution.filter(|value| value != "version_mismatch"),
+            resolution: self
+                .resolution
+                .filter(|value| *value != Resolution::VersionMismatch),
             approved: self.approved,
             ..Self::default()
         }
@@ -247,6 +301,19 @@ pub(crate) fn save_completion(
          ON CONFLICT(task_id) DO UPDATE SET note = COALESCE(excluded.note, note),
             result_msg_id = COALESCE(excluded.result_msg_id, result_msg_id)",
         params![task, note, result],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn save_pending_completion_reply(
+    conn: &Connection,
+    member: i64,
+    message: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE harness_completions SET result_msg_id = ?2
+         WHERE task_id IN (SELECT task_id FROM temp.pending_results WHERE member_id = ?1)",
+        params![member, message],
     )?;
     Ok(())
 }

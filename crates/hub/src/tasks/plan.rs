@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{MAX_OPEN_TASKS, TaskSpec, assignment, status};
 use crate::{
     agents::Provider,
+    dependencies::has_cycle,
     harness::{HarnessProfile, ValidatedProfile},
     hub::Hub,
     text,
@@ -25,23 +26,6 @@ pub(super) struct PreparedTask {
     pub(super) title: String,
     pub(super) brief: String,
     deps: Vec<DepTarget>,
-}
-
-/// Check the cycles in the graph depending on the internal of a job creation cycle.
-pub(crate) fn has_cycle(deps: &[Vec<usize>]) -> bool {
-    // 0 is not yet visited, 1 is visiting, 2 is done.
-    fn visit(u: usize, deps: &[Vec<usize>], state: &mut [u8]) -> bool {
-        state[u] = 1;
-        for &v in &deps[u] {
-            if state[v] == 1 || (state[v] == 0 && visit(v, deps, state)) {
-                return true;
-            }
-        }
-        state[u] = 2;
-        false
-    }
-    let mut state = vec![0u8; deps.len()];
-    (0..deps.len()).any(|i| state[i] == 0 && visit(i, deps, &mut state))
 }
 
 /// Number of unfinished business (`done`/`cancelled` not counted) in the room.
