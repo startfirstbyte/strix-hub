@@ -519,3 +519,64 @@ test("a long chat renders a message again only when that message changes", async
   await render({ members: [member(null), { ...member(null), id: 2, label: "codex", app: "codex" }] });
   assert.match(text(), /Claude → codex/);
 });
+
+test("hiding the chat, as the full-screen Canvas does, keeps its rows and their state", async (t) => {
+  const history = longHistory();
+  t.mock.method(hub, "messages", async (_code, after) => history.filter((m) => m.id > after));
+  const original = globalThis.ResizeObserver;
+  const originalFrame = [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame];
+  t.after(() => {
+    globalThis.ResizeObserver = original;
+    [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame] = originalFrame;
+    viewportHeight = VIEWPORT_HEIGHT;
+  });
+  // The composer's dock observer defers its work to a frame.
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  const observers = [];
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.elements = new Set(); this.callback = callback; observers.push(this); }
+    observe(element) { this.elements.add(element); }
+    unobserve(element) { this.elements.delete(element); }
+    disconnect() { this.elements.clear(); }
+  };
+  const resize = () => act(async () => {
+    for (const observer of observers) {
+      if (observer.elements.size) observer.callback([...observer.elements].map((target) => ({ target })), observer);
+    }
+  });
+  await renderChat(t);
+  await scrollTo(0);
+  await act(async () => document.querySelector('[data-index="0"] [aria-pressed]').click());
+  const row = document.querySelector('[data-index="0"]');
+  const mounted = rowNumbers();
+  const height = () => document.querySelector(".timeline-rows").style.height;
+  const before = height();
+
+  // A `display: none` element reports no size.
+  viewportHeight = 0;
+  const scroll = document.querySelector(".chat-shell .scroll");
+  scroll.clientHeight = 0;
+  for (const element of document.querySelectorAll(".timeline-row")) {
+    Object.defineProperty(element, "offsetHeight", { configurable: true, get: () => viewportHeight && ROW_HEIGHT });
+  }
+  await resize();
+  assert.deepEqual(rowNumbers(), mounted);
+  assert.equal(height(), before);
+
+  viewportHeight = VIEWPORT_HEIGHT;
+  scroll.clientHeight = VIEWPORT_HEIGHT;
+  await resize();
+  assert.equal(document.querySelector('[data-index="0"]'), row);
+  assert.ok(row.querySelector(".reply-raw"));
+});
+
+test("a row measured for the first time across the top edge keeps the text below it still", async () => {
+  const { keepsReadingPosition } = await server.ssrLoadModule("/src/components/workspace/chat/useVirtualRows.ts");
+  const crossing = { start: 900, end: 990 };
+  assert.equal(keepsReadingPosition(crossing, 950, false), true);
+  // A measured row that grows across the edge, such as a streaming reply, grows below the reading position.
+  assert.equal(keepsReadingPosition(crossing, 950, true), false);
+  assert.equal(keepsReadingPosition(crossing, 1000, true), true);
+  assert.equal(keepsReadingPosition(crossing, 900, false), false);
+});

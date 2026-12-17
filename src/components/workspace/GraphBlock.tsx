@@ -15,7 +15,8 @@ const LAST_RENDERS_LIMIT = 100;
 function rememberRender(code: string, render: Render) {
   LAST_RENDERS.delete(code);
   LAST_RENDERS.set(code, render);
-  if (LAST_RENDERS.size > LAST_RENDERS_LIMIT) LAST_RENDERS.delete(LAST_RENDERS.keys().next().value!);
+  const oldest = LAST_RENDERS.keys().next();
+  if (LAST_RENDERS.size > LAST_RENDERS_LIMIT && !oldest.done) LAST_RENDERS.delete(oldest.value);
 }
 
 function Graph({ image, label, zoom }: { image: GraphImage; label: string; zoom: number }) {
