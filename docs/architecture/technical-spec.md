@@ -118,6 +118,7 @@ Each root keeps its Rust module path. Its sibling directory contains `tests.rs` 
 | [`crates/hub/src/rooms/`](../../crates/hub/src/rooms/) | `role_library.rs` supplies [room roles](../domain/rooms-and-chat.md). `files.rs` handles [attachments and canvas](../domain/project-resources.md). |
 | [`crates/hub/src/tasks/`](../../crates/hub/src/tasks/) | [Work Planning](../domain/work-planning.md). [status.rs](../../crates/hub/src/tasks/status.rs) owns every `tasks.status` write. See the [task module map](#task-modules).[^task-modules] |
 | [`crates/hub/src/harness/`](../../crates/hub/src/harness/) | Validate and snapshot profiles, register gate implementations, and evaluate task completion through a read-only gate context. See [Harness profiles](../domain/work-planning.md#harness-profiles). |
+| [`harness/profiles/software.rs`](../../crates/hub/src/harness/profiles/software.rs) and [`tasks/software_workflow.rs`](../../crates/hub/src/tasks/software_workflow.rs) | Build the default profile and deliver reminders, reviews, and fix requests through the task inbox. [Verification storage](../../crates/hub/src/harness/verification.rs) records criteria, evidence, and review rounds. |
 | [`crates/hub/src/permissions/`](../../crates/hub/src/permissions/) | [Permissions and Approval](../domain/permissions.md). Start with [decision.rs](../../crates/hub/src/permissions/decision.rs) for approval decisions and [policy.rs](../../crates/hub/src/permissions/policy.rs) for write access.[^permission-modules] |
 | [`crates/hub/src/agents/`](../../crates/hub/src/agents/) | [Agent Execution](../domain/agent-execution.md). [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) schedules turns. [providers/mod.rs](../../crates/hub/src/agents/providers/mod.rs) selects the adapter. See the [agent module map](#agent-modules). |
 | [`crates/hub/src/projects/`](../../crates/hub/src/projects/) | [Project Resources](../domain/project-resources.md). `git.rs` reads Git and PR information, and `watch.rs` monitors changes. |
@@ -178,6 +179,7 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 | Handle agent updates, room task views, and user task actions | [actions.rs](../../crates/hub/src/tasks/actions.rs) |
 | Enforce task status transitions and own every `tasks.status` write | [status.rs](../../crates/hub/src/tasks/status.rs) |
 | Recheck pending harness completions when their deadlines arrive and dispatch newly eligible work | [gate_timeouts.rs](../../crates/hub/src/tasks/gate_timeouts.rs) |
+| Record task evidence and review decisions within the task transaction | [Migration 030](../../db/migrations/030_software_checks.sql) stores checks and numbered review rounds. [Software workflow](../../crates/hub/src/tasks/software_workflow.rs) submits outcomes through the task state machine. |
 | Interpret provider quota resets, track quota failures per task, and retire the former assignee's task wakes | [quota.rs](../../crates/hub/src/tasks/quota.rs) |
 | Append stage and reason changes to `task_stage_history` | [stage_history.rs](../../crates/hub/src/tasks/stage_history.rs) |
 | Verify plan validation, dependency dispatch, settlement, and recovery | [tests.rs](../../crates/hub/src/tasks/tests.rs) |
@@ -293,7 +295,7 @@ After acquiring an execution slot, `agent_loop` reads the room permission mode, 
 
 Claude Auto checks the restricted profile before it builds the turn command. The adapter snapshots the user and project permission restrictions, adds required review rules, and passes the result in `--settings` on both start and resume. `TempMcpConfig` exposes the Strix server for the life of the turn. The `hub_permission` callback keeps the action pending until the one-time decision or expiration. Denials reported in the final CLI result block implicit task completion without opening a second card.
 
-The isolated ACP actions `create_tasks` and `update_task` call `Hub::create_tasks` and `Hub::update_task` with the active job's member key. The Hub checks task authority independently of project write access and returns task results or validation errors to the worker. File creation validates the path before review, rechecks writer access and the file snapshot after approval, then creates and checks each missing parent before persisting the file.
+The isolated ACP actions `create_tasks`, `update_task`, and `review_task` call the same Hub operations as MCP with the active job's member key. The Hub checks task authority independently of project write access and returns task results or validation errors to the worker. File creation validates the path before review, rechecks writer access and the file snapshot after approval, then creates and checks each missing parent before persisting the file.
 
 The Hub drains PowerShell stdout and stderr concurrently. It keeps the first 64 KiB of each stream for the next ACP prompt and marks each truncated stream with `[truncated]`.
 

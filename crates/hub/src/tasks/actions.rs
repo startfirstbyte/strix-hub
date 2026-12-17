@@ -8,6 +8,7 @@ use super::status::{self, Actor, Event, Target, TaskStatus};
 use super::{PlanView, TaskView, UpdateState};
 use crate::{
     activity::{DoneTool, Step},
+    harness::verification::{self, Evidence},
     hub::{Hub, insert_message, room_id, room_members},
     permissions::REQUEST_TTL_SECS,
     text,
@@ -50,7 +51,7 @@ fn find_target_provider(
 }
 
 impl Hub {
-    /// MCP tool `hub_task_update`: update the status of a work in progress.
+    #[cfg(test)]
     pub(crate) fn update_task(
         &self,
         key: &str,
@@ -58,6 +59,19 @@ impl Hub {
         state: &str,
         waiting_on: Option<&str>,
         note: Option<&str>,
+    ) -> Result<String> {
+        self.update_task_with_evidence(key, task_id, state, waiting_on, note, &[])
+    }
+
+    /// Update task state and atomically save the assignee's verification evidence.
+    pub(crate) fn update_task_with_evidence(
+        &self,
+        key: &str,
+        task_id: i64,
+        state: &str,
+        waiting_on: Option<&str>,
+        note: Option<&str>,
+        evidence: &[Evidence],
     ) -> Result<String> {
         let m = self.member(key)?;
         let mut state_name = state.to_owned();
@@ -88,6 +102,13 @@ impl Hub {
                 }
             } else if owner_id != m.id {
                 bail!("Only the assignee can set this status");
+            }
+            if state == UpdateState::Done
+                && !matches!(from, TaskStatus::Done | TaskStatus::Cancelled)
+            {
+                verification::submit_evidence(&tx, task_id, evidence)?;
+            } else if !evidence.is_empty() {
+                bail!("Submit evidence when completing an open task");
             }
             let event = match state {
                 UpdateState::Done => Event::Complete {

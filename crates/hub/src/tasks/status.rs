@@ -1,8 +1,8 @@
 //! Task lifecycle rules. Callers retain their transaction, authorization and notifications.
-use super::WaitingOn;
 use super::stage_history::{self, Stage, WaitReason};
+use super::{WaitingOn, software_workflow};
 use crate::{
-    harness::{self, Completion},
+    harness::{self, Completion, verification},
     permissions::REQUEST_TTL_SECS,
 };
 use anyhow::{Result, anyhow, bail};
@@ -92,6 +92,7 @@ pub(super) enum Event<'a> {
     WaitForQuota,
     PendingPermission,
     Requeue,
+    ReturnForChanges,
     Dispatch,
     Start,
     Recover,
@@ -110,6 +111,7 @@ impl Event<'_> {
             Self::WaitForQuota => "wait_for_quota",
             Self::PendingPermission => "pending_permission",
             Self::Requeue => "requeue",
+            Self::ReturnForChanges => "return_for_changes",
             Self::Dispatch => "dispatch",
             Self::Start => "start",
             Self::Recover => "recover",
@@ -231,7 +233,9 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
             ..change(Todo)
         },
         (_, Turn, PendingPermission) => change(Running),
-        (_, Turn, Requeue) | (Todo, Hub, Dispatch) | (Running, Hub, Recover) => change(Queued),
+        (_, Turn, Requeue) | (Todo, Hub, Dispatch) | (Running, Hub, Recover | ReturnForChanges) => {
+            change(Queued)
+        }
         (_, Hub, Start) if from.accepts_turn() => change(Running),
         (Failed | Blocked, User, Retry) => Change {
             note: Set(None),
@@ -300,6 +304,16 @@ pub(super) fn apply(
         && *from != TaskStatus::Done
     {
         let previous = harness::pending_completion(conn, *task)?;
+        if actor == Actor::User && verification::criteria(conn, *task)?.is_some() {
+            let reason = "User marked the task done. Verification was skipped.";
+            verification::record_decision(conn, *task, verification::Decision::UserOverride)?;
+            software_workflow::record_notice(conn, *task, reason)?;
+            change.note = Write::Set(Some(reason));
+            change.result_msg_id =
+                Write::Set(result.or_else(|| previous.as_ref().and_then(|entry| entry.result)));
+            harness::clear_completion(conn, *task)?;
+            return write_change(conn, target, actor, event, guard, change);
+        }
         let outcome = harness::check(
             conn,
             *task,
@@ -310,7 +324,13 @@ pub(super) fn apply(
         let result = result.or_else(|| previous.as_ref().and_then(|entry| entry.result));
         match outcome {
             Completion::Pass => {
-                if previous.is_some() {
+                if software_workflow::record_self_check(conn, *task)? {
+                    change.note = Write::Set(Some(software_workflow::SELF_CHECK_NOTE));
+                    if previous.is_some() {
+                        change.result_msg_id = Write::Set(result);
+                        harness::clear_completion(conn, *task)?;
+                    }
+                } else if previous.is_some() {
                     change.note = Write::Set(note);
                     change.result_msg_id = Write::Set(result);
                     harness::clear_completion(conn, *task)?;
@@ -353,11 +373,12 @@ pub(super) fn apply(
                 | Event::Wait(..)
                 | Event::WaitForQuota
                 | Event::Requeue
+                | Event::ReturnForChanges
         )
         && let Some(task) = target.task_id()
     {
         harness::clear_completion(conn, task)?;
-        if matches!(event, Event::Retry) {
+        if matches!(event, Event::Retry | Event::ReturnForChanges) {
             harness::reset_gate_state(conn, task)?;
         }
     }
@@ -516,6 +537,7 @@ fn observed_stage(event: Event<'_>) -> Option<Stage> {
         | Event::Retry
         | Event::PendingPermission
         | Event::Requeue
+        | Event::ReturnForChanges
         | Event::Recover => Some(Stage::Wait(None)),
         Event::Complete { .. } | Event::Cancel(_) => None,
     }

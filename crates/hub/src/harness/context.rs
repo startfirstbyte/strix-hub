@@ -17,6 +17,27 @@ impl<'a> GateContext<'a> {
         }
     }
 
+    pub(super) fn missing_evidence(&self) -> Result<Option<String>> {
+        anyhow::ensure!(
+            super::verification::criteria(self.conn, self.task_id)?.is_some(),
+            "Evidence gate needs acceptance criteria"
+        );
+        super::verification::missing_evidence(self.conn, self.task_id)
+    }
+
+    pub(super) fn independent_review_required(&self) -> Result<bool> {
+        Ok(
+            !super::verification::latest_review(self.conn, self.task_id)?
+                .is_some_and(|review| review.approved())
+                && super::verification::has_reviewer(self.conn, self.task_id)?,
+        )
+    }
+
+    pub(super) fn final_review_findings(&self) -> Result<Option<Vec<String>>> {
+        Ok(super::verification::latest_review(self.conn, self.task_id)?
+            .and_then(|review| review.final_findings().map(<[String]>::to_vec)))
+    }
+
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "first consumed by the follow-up gates")

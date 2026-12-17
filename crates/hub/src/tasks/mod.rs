@@ -10,6 +10,7 @@ mod gate_timeouts;
 mod plan;
 pub(crate) mod quota;
 mod settlement;
+mod software_workflow;
 mod stage_history;
 mod status;
 pub(crate) use gate_timeouts::gate_timeout_loop;

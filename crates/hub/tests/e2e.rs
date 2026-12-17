@@ -799,6 +799,18 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert_eq!(is_err, Some(true), "{err_text}");
     assert!(err_text.contains("Master"), "{err_text}");
 
+    let (is_err, error) = call_raw(
+        &claude,
+        "hub_tasks",
+        json!({"member_key": kc, "tasks": [{"label": "Design", "title": "Missing criteria"}]}),
+    )
+    .await;
+    assert_eq!(is_err, Some(true));
+    assert!(
+        error.contains("Missing criteria") && error.contains("done_when"),
+        "{error}"
+    );
+
     // Master (Claude) creates the job: Master by Strix opens the assignment when Master's turn is over.
     let created = call(
         &claude,
@@ -809,7 +821,8 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
                 "ref": "ui",
                 "label": "Design",
                 "title": "Design the login screen",
-                "brief": "Write HTML trong .strix/canvas"
+                "brief": "Write HTML trong .strix/canvas",
+                "done_when": ["Login screen exists", "Layout fits mobile"]
             }]
         }),
     )
@@ -826,6 +839,18 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert_eq!(task["provider"], "Antigravity");
     assert_eq!(task["label"], "Design");
 
+    let (is_err, error) = call_raw(
+        &agy,
+        "hub_task_update",
+        json!({
+            "member_key": ka, "task_id": task_id, "state": "done",
+            "evidence": [{"criterion": 1, "detail": "Login canvas present"}]
+        }),
+    )
+    .await;
+    assert_eq!(is_err, Some(true));
+    assert!(error.contains("Layout fits mobile"), "{error}");
+
     let updated = call(
         &agy,
         "hub_task_update",
@@ -833,7 +858,11 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
             "member_key": ka,
             "task_id": task_id,
             "state": "done",
-            "note": "DONE design complete"
+            "note": "DONE design complete",
+            "evidence": [
+              {"criterion": 1, "detail": "Login canvas present"},
+              {"criterion": 2, "detail": "Checked the 390px artboard"}
+            ]
         }),
     )
     .await;

@@ -554,6 +554,13 @@ pub(super) fn dispatch_and_report_for(
 ) -> Result<Vec<i64>> {
     recheck_gates(conn, room_id)?;
     let mut woken = dispatch_ready_tasks_for(conn, room_id, just_settled)?;
+    for pending in harness::pending_in_room(conn, room_id)? {
+        for reviewer in super::software_workflow::request_review(conn, room_id, pending.task_id)? {
+            if !woken.contains(&reviewer) {
+                woken.push(reviewer);
+            }
+        }
+    }
     for id in check_plan_completion(conn, room_id)? {
         if !woken.contains(&id) {
             woken.push(id);
