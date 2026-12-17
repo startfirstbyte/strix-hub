@@ -2414,7 +2414,12 @@ fn should_defer_code_turn_serializes_same_room_only() {
 
     assert!(!should_defer_code_turn(&claude_code_r1, &running));
     assert!(should_defer_code_turn(&agy_code_r1, &running));
-    assert!(should_defer_code_turn(&claude_read_r1, &running));
+    assert!(!should_defer_code_turn(&claude_read_r1, &running));
+    let agy_read_r1 = AgentJob {
+        provider: Provider::Antigravity,
+        ..claude_read_r1.clone()
+    };
+    assert!(!should_defer_code_turn(&agy_read_r1, &running));
     assert!(!should_defer_code_turn(&codex_read_r1, &running));
     assert!(!should_defer_code_turn(&agy_code_r2, &running));
     assert!(!should_defer_code_turn(&roles_writer_r1, &running));
