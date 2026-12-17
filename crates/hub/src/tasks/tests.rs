@@ -3300,3 +3300,295 @@ fn quota_wait_without_a_replacement_is_reported_once() {
         assert_eq!(task_status(&h, 1), "todo");
     }
 }
+
+fn harness_profile(steps: serde_json::Value) -> crate::harness::HarnessProfile {
+    serde_json::from_value(serde_json::json!({"id": "test", "version": 1, "steps": steps})).unwrap()
+}
+
+#[test]
+fn harness_waiting_completion_keeps_its_snapshot_and_releases_on_peer_completion() {
+    use serde_json::json;
+    let h = hub();
+    let (code, _, master, _, worker) = setup_room(&h);
+    let steps = json!([
+        {"id": "peer", "label": "Planning", "instructions": "Peer work"},
+        {"id": "work", "label": "Design", "instructions": "Requested work", "gates": [
+            {"id": "mock-check", "params": {"mode": "step", "step": "peer"}}
+        ]},
+        {"id": "next", "label": "Design", "instructions": "Dependent work", "after": ["work"]}
+    ]);
+    h.create_profile_tasks(&master, &harness_profile(steps.clone()))
+        .unwrap();
+    let mut changed = steps;
+    changed[1]["gates"][0]["params"]["mode"] = json!("reject");
+    h.create_profile_tasks(&master, &harness_profile(changed))
+        .unwrap();
+    let plans = h.room_tasks(&code).unwrap();
+    let peer = plans[0].tasks[0].id;
+    let work = plans[0].tasks[1].id;
+    let next = plans[0].tasks[2].id;
+    let later = plans[1].tasks[1].id;
+    assert!(
+        h.update_task(&worker, work, "done", None, Some("original result"))
+            .unwrap()
+            .contains("waiting on user")
+    );
+    assert_eq!(
+        h.room_tasks(&code).unwrap()[0].tasks[2].state,
+        "waiting_dep"
+    );
+    h.update_task(&master, peer, "done", None, None).unwrap();
+    let plans = h.room_tasks(&code).unwrap();
+    assert_eq!(plans[0].tasks[1].state, "done");
+    assert_eq!(plans[0].tasks[1].note.as_deref(), Some("original result"));
+    assert_eq!(plans[0].tasks[2].id, next);
+    assert_eq!(plans[0].tasks[2].state, "queued");
+    assert!(
+        h.update_task(&worker, later, "done", None, None)
+            .unwrap()
+            .contains("blocked")
+    );
+}
+
+#[test]
+fn harness_timeout_failure_logs_room_and_task_without_error_text() {
+    crate::keep_debug_callsites_enabled();
+    let h = hub();
+    let (code, _, master, _, worker) = setup_room(&h);
+    let profile = harness_profile(serde_json::json!([{
+        "id": "work", "label": "Design", "instructions": "Do work",
+        "gates": [{"id": "mock-check", "params": {"mode": "user"}}]
+    }]));
+    h.create_profile_tasks(&master, &profile).unwrap();
+    let room = h.room_info(&code).unwrap().id;
+    let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+    h.update_task(&worker, task, "done", None, None).unwrap();
+    h.conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_gate_recheck BEFORE INSERT ON task_gate_state
+             BEGIN SELECT RAISE(ABORT, 'private gate error payload'); END;",
+        )
+        .unwrap();
+
+    let capture = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(capture.reopen().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        gate_timeouts::check_waiting_rooms(&h).unwrap();
+    });
+
+    let log = std::fs::read_to_string(capture.path()).unwrap();
+    let warning = log
+        .lines()
+        .find(|line| line.contains("Could not recheck task harness gates"))
+        .expect("task gate warning");
+    for field in [
+        "WARN".to_owned(),
+        format!("room={room}"),
+        format!("task={task}"),
+    ] {
+        assert!(warning.contains(&field), "missing {field} in {warning}");
+    }
+    assert!(!log.contains("private gate error payload"));
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "needs_user");
+}
+
+#[test]
+fn harness_pending_completion_keeps_the_settled_turn_reply() {
+    let h = hub();
+    let (code, _, master, member, worker) = setup_room(&h);
+    let profile = harness_profile(serde_json::json!([{
+        "id": "work", "label": "Design", "instructions": "Do work",
+        "gates": [{"id": "mock-check", "params": {"mode": "user"}}]
+    }]));
+    h.create_profile_tasks(&master, &profile).unwrap();
+    h.dispatch_for_test(&code);
+    let turn = h.turn_start(member).unwrap();
+    h.begin_task_turn(member, &turn).unwrap();
+    let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+    h.update_task(&worker, task, "done", None, Some("Completion note"))
+        .unwrap();
+    let reply = "DONE work finished";
+    let message = h.post_turn_reply(member, &turn, reply).unwrap().unwrap();
+    h.settle_task_turn(
+        member,
+        Instant::now(),
+        false,
+        &turn,
+        Some((reply, Some(message))),
+        None,
+    )
+    .unwrap();
+
+    let pending = crate::harness::pending_completion(&h.conn(), task)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.result, Some(message));
+    assert_eq!(pending.note.as_deref(), Some("Completion note"));
+    h.task_action(task, "done").unwrap();
+    let result: i64 = h
+        .conn()
+        .query_row(
+            "SELECT result_msg_id FROM tasks WHERE id = ?1",
+            [task],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(result, message);
+}
+
+#[test]
+fn harness_version_mismatch_waits_even_when_user_marks_done() {
+    use serde_json::json;
+    let h = hub();
+    let (code, _, master, _, worker) = setup_room(&h);
+    let profile = harness_profile(
+        json!([{"id": "work", "label": "Design", "instructions": "Do work",
+        "gates": [{"id": "mock-check", "params": {"mode": "pass"}, "on_stuck": "allow_self_check"}]}]),
+    );
+    h.create_profile_tasks(&master, &profile).unwrap();
+    h.conn()
+        .execute("UPDATE plan_gate_versions SET version = 99", [])
+        .unwrap();
+    assert!(
+        h.update_task(&worker, 1, "done", None, None)
+            .unwrap()
+            .contains("waiting on user")
+    );
+    h.task_action(1, "done").unwrap();
+    let task = &h.room_tasks(&code).unwrap()[0].tasks[0];
+    assert_eq!(task.state, "needs_user");
+    assert!(
+        task.note
+            .as_deref()
+            .unwrap()
+            .contains("snapshotted version")
+    );
+    let (result, resolution): (String, String) = h
+        .conn()
+        .query_row(
+            "SELECT result, resolution FROM task_gate_state WHERE task_id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(result, "wait");
+    assert_eq!(resolution, "version_mismatch");
+}
+
+#[test]
+fn harness_deadline_and_missing_peer_apply_and_record_fallback() {
+    use serde_json::json;
+    let h = hub();
+    let (code, _, master, _, worker) = setup_room(&h);
+    let profile = harness_profile(json!([
+        {"id": "deadline", "label": "Design", "instructions": "Review", "gates": [
+            {"id": "mock-check", "params": {"mode": "peer", "label": "Planning"}}
+        ]},
+        {"id": "missing-peer", "label": "Design", "instructions": "Check", "gates": [
+            {"id": "mock-check", "params": {"mode": "peer", "label": "Design"}, "on_stuck": "allow_self_check"}
+        ]}
+    ]));
+    h.create_profile_tasks(&master, &profile).unwrap();
+    assert!(
+        h.update_task(&worker, 1, "done", None, None)
+            .unwrap()
+            .contains("waiting on provider")
+    );
+    assert!(
+        h.update_task(&worker, 2, "done", None, None)
+            .unwrap()
+            .contains("to done")
+    );
+    {
+        let conn = h.conn();
+        conn.execute(
+            "UPDATE task_gate_state SET deadline = 0 WHERE task_id = 1",
+            [],
+        )
+        .unwrap();
+        let room = conn
+            .query_row("SELECT id FROM rooms WHERE code = ?1", [&code], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        dispatch::recheck_gates(&conn, room).unwrap();
+        let resolutions: Vec<String> = conn
+            .prepare("SELECT resolution FROM task_gate_state ORDER BY task_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(resolutions, ["ask_user", "allow_self_check"]);
+    }
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "needs_user");
+    h.task_action(1, "done").unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "done");
+}
+
+#[test]
+fn harness_evaluates_every_gate_and_merges_by_priority() {
+    use serde_json::json;
+    for (first, second, expected) in [
+        ("user", "reject", "blocked"),
+        ("reject", "user", "blocked"),
+        ("pass", "user", "needs_user"),
+        ("user", "pass", "needs_user"),
+    ] {
+        let h = hub();
+        let (code, _, master, _, worker) = setup_room(&h);
+        let profile = harness_profile(
+            json!([{"id": "work", "label": "Design", "instructions": "Do work", "gates": [
+                {"id": "mock-check", "params": {"mode": first}},
+                {"id": "mock-review", "params": {"mode": second}}
+            ]}]),
+        );
+        h.create_profile_tasks(&master, &profile).unwrap();
+        h.update_task(&worker, 1, "done", None, None).unwrap();
+        assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, expected);
+        let conn = h.conn();
+        let results: Vec<String> = conn
+            .prepare("SELECT result FROM task_gate_state ORDER BY gate_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let stored_result = |mode| if mode == "user" { "wait" } else { mode };
+        assert_eq!(results, [stored_result(first), stored_result(second)]);
+    }
+}
+
+#[test]
+fn harness_preserves_user_decision_while_a_second_gate_waits_across_restart() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("harness.db");
+    let h = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+    let (code, _, master, _, worker) = setup_room(&h);
+    let profile = harness_profile(json!([
+        {"id": "peer", "label": "Planning", "instructions": "Peer work"},
+        {"id": "work", "label": "Design", "instructions": "Wait for two independent gates", "gates": [
+            {"id": "mock-check", "params": {"mode": "user"}},
+            {"id": "mock-review", "params": {"mode": "step", "step": "peer"}}
+        ]}
+    ]));
+    h.create_profile_tasks(&master, &profile).unwrap();
+    h.update_task(&worker, 2, "done", None, Some("work finished"))
+        .unwrap();
+    h.task_action(2, "done").unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[1].state, "needs_user");
+
+    drop(h);
+    let h = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+    h.reset_interrupted_tasks().unwrap();
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[1].state, "needs_user");
+    h.update_task(&master, 1, "done", None, None).unwrap();
+    let plans = h.room_tasks(&code).unwrap();
+    assert_eq!(plans[0].tasks[1].state, "done");
+    assert_eq!(plans[0].tasks[1].note.as_deref(), Some("work finished"));
+}

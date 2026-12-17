@@ -7,7 +7,10 @@ use super::assignment;
 use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target};
 use super::{PLAN_REPORT_PREFIX, one_line};
-use crate::hub::{Hub, deliver, insert_event, insert_message};
+use crate::{
+    harness,
+    hub::{Hub, deliver, insert_event, insert_message},
+};
 
 /// Destroying the unfinished business line (`status NOT IN ('done','cancelled')`) depends on the business in `seeds`.
 pub(super) fn cascade_cancel_dependents(
@@ -514,11 +517,42 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
     Ok(woken)
 }
 
+// A resolved completion can satisfy another gate in the same plan. Continue
+// until a pass leaves every pending completion waiting.
+pub(super) fn recheck_gates(conn: &Connection, room_id: i64) -> Result<bool> {
+    let mut resolved_any = false;
+    loop {
+        let mut resolved = false;
+        for pending in harness::pending_in_room(conn, room_id)? {
+            let task = pending.task_id;
+            let pending = status::apply(
+                conn,
+                Target::Known(task, status::TaskStatus::Running),
+                Actor::Hub,
+                Event::Complete {
+                    note: pending.note.as_deref(),
+                    result: pending.result,
+                },
+            )
+            .and_then(|_| harness::pending_completion(conn, task))
+            .inspect_err(|_| {
+                tracing::warn!(room = room_id, task, "Could not recheck task harness gates");
+            })?;
+            resolved |= pending.is_none();
+        }
+        if !resolved {
+            return Ok(resolved_any);
+        }
+        resolved_any = true;
+    }
+}
+
 pub(super) fn dispatch_and_report_for(
     conn: &Connection,
     room_id: i64,
     just_settled: Option<i64>,
 ) -> Result<Vec<i64>> {
+    recheck_gates(conn, room_id)?;
     let mut woken = dispatch_ready_tasks_for(conn, room_id, just_settled)?;
     for id in check_plan_completion(conn, room_id)? {
         if !woken.contains(&id) {

@@ -1,7 +1,10 @@
 //! Task lifecycle rules. Callers retain their transaction, authorization and notifications.
 use super::WaitingOn;
 use super::stage_history::{self, Stage, WaitReason};
-use crate::permissions::REQUEST_TTL_SECS;
+use crate::{
+    harness::{self, Completion},
+    permissions::REQUEST_TTL_SECS,
+};
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{
     Connection, params_from_iter,
@@ -183,11 +186,13 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
             note: optional(note),
             ..terminal(Done)
         },
-        (_, Turn, Complete { note, result }) => Change {
-            note: Set(note),
-            result_msg_id: Set(result),
-            ..terminal(Done)
-        },
+        (_, Turn, Complete { note, result }) | (Running, Hub, Complete { note, result }) => {
+            Change {
+                note: Set(note),
+                result_msg_id: Set(result),
+                ..terminal(Done)
+            }
+        }
         (_, User, Complete { .. }) => terminal(Done),
         (_, Agent, Cancel(note)) => Change {
             note: optional(note),
@@ -244,6 +249,7 @@ pub(super) fn validate_retry(id: i64, from: TaskStatus) -> Result<()> {
         .map_err(|e| e.error(id))
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Target {
     /// State already read in this transaction. Report invalid transitions to the caller.
     Known(i64, TaskStatus),
@@ -289,13 +295,124 @@ pub(super) fn apply(
     actor: Actor,
     event: Event<'_>,
 ) -> Result<usize> {
-    let (guard, change) = match target {
+    let (guard, mut change) = transition_for_target(&target, actor, event)?;
+    if let (Target::Known(task, from), Event::Complete { note, result }) = (&target, event)
+        && *from != TaskStatus::Done
+    {
+        let previous = harness::pending_completion(conn, *task)?;
+        let outcome = harness::check(
+            conn,
+            *task,
+            actor == Actor::User && previous.is_some(),
+            previous.is_none(),
+        )?;
+        let note = note.or_else(|| previous.as_ref().and_then(|entry| entry.note.as_deref()));
+        let result = result.or_else(|| previous.as_ref().and_then(|entry| entry.result));
+        match outcome {
+            Completion::Pass => {
+                if previous.is_some() {
+                    change.note = Write::Set(note);
+                    change.result_msg_id = Write::Set(result);
+                    harness::clear_completion(conn, *task)?;
+                }
+            }
+            Completion::WaitUser(reason) => {
+                harness::save_completion(conn, *task, note, result)?;
+                return write_gate_wait(conn, target, actor, guard, &reason, WaitingOn::User);
+            }
+            Completion::WaitProvider(reason) => {
+                harness::save_completion(conn, *task, note, result)?;
+                return write_gate_wait(conn, target, actor, guard, &reason, WaitingOn::Provider);
+            }
+            Completion::Reject(reason) => {
+                harness::clear_completion(conn, *task)?;
+                change.status = TaskStatus::Blocked;
+                change.note = Write::Set(Some(&reason));
+                change.finished_at = Finish::Keep;
+                change.result_msg_id = Write::Set(None);
+                return write_change(
+                    conn,
+                    target,
+                    actor,
+                    Event::Block(Some(&reason)),
+                    guard,
+                    change,
+                );
+            }
+        }
+        return write_change(conn, target, actor, event, guard, change);
+    }
+    let rows = write_change(conn, target, actor, event, guard, change)?;
+    if rows > 0
+        && matches!(
+            event,
+            Event::Cancel(_)
+                | Event::Block(_)
+                | Event::Fail(..)
+                | Event::Retry
+                | Event::Wait(..)
+                | Event::WaitForQuota
+                | Event::Requeue
+        )
+        && let Some(task) = target.task_id()
+    {
+        harness::clear_completion(conn, task)?;
+        if matches!(event, Event::Retry) {
+            harness::reset_gate_state(conn, task)?;
+        }
+    }
+    Ok(rows)
+}
+
+fn transition_for_target<'a>(
+    target: &Target,
+    actor: Actor,
+    event: Event<'a>,
+) -> Result<(String, Change<'a>)> {
+    Ok(match *target {
         Target::Known(id, from) => (
             "status = ?".to_owned(),
             transition(from, actor, event).map_err(|e| e.error(id))?,
         ),
+        _ if matches!(event, Event::Complete { .. }) => {
+            bail!("Completion requires a known task state")
+        }
         _ => guarded(actor, event)?,
-    };
+    })
+}
+
+fn write_gate_wait(
+    conn: &Connection,
+    target: Target,
+    actor: Actor,
+    guard: String,
+    reason: &str,
+    wait: WaitingOn,
+) -> Result<usize> {
+    write_change(
+        conn,
+        target,
+        actor,
+        Event::Wait(wait, Some(reason)),
+        guard,
+        Change {
+            status: TaskStatus::Running,
+            waiting_on: Some(wait),
+            note: Write::Set(Some(reason)),
+            finished_at: Finish::Keep,
+            result_msg_id: Write::Keep,
+        },
+    )
+}
+
+fn write_change(
+    conn: &Connection,
+    target: Target,
+    actor: Actor,
+    event: Event<'_>,
+    guard: String,
+    change: Change<'_>,
+) -> Result<usize> {
     let mut sql = String::from("UPDATE tasks SET status = ?, waiting_on = ?");
     let mut values: Vec<Value> = vec![
         change.status.as_str().to_owned().into(),
@@ -333,7 +450,8 @@ pub(super) fn apply(
             values.extend([Value::from(id), Value::from(member)]);
         }
         Target::Interrupted => {
-            sql.push_str(" AND NOT EXISTS (
+            sql.push_str(" AND NOT EXISTS (SELECT 1 FROM harness_completions c WHERE c.task_id = tasks.id)
+            AND NOT EXISTS (
                 SELECT 1 FROM permission_requests p
                 WHERE p.task_id = tasks.id AND p.member_id = tasks.member_id
                   AND p.provider = 'antigravity' AND p.status = 'pending'
@@ -408,10 +526,11 @@ pub(super) fn insert(
     plan_id: i64,
     task: &super::plan::PreparedTask,
     member_id: i64,
+    step_id: Option<&str>,
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status, provider_pinned)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO tasks(plan_id, member_id, label_id, title, brief, status, provider_pinned, step_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         rusqlite::params![
             plan_id,
             member_id,
@@ -419,7 +538,8 @@ pub(super) fn insert(
             task.title,
             task.brief,
             TaskStatus::Todo,
-            task.pinned_member.is_some()
+            task.pinned_member.is_some(),
+            step_id
         ],
     )?;
     let task_id = conn.last_insert_rowid();

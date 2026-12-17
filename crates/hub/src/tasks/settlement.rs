@@ -9,6 +9,7 @@ use super::status::{self, Actor, Event, Target, TaskStatus};
 use super::{WaitingOn, short_summary};
 use crate::{
     activity::{DoneTool, MAX_RECENT},
+    harness,
     hub::{Hub, TurnStart, insert_message, mentioned, room_members, starts_with_keyword},
     permissions::has_pending_for_task,
     text,
@@ -339,6 +340,7 @@ fn finalize_pending_results(
                AND id IN (SELECT task_id FROM temp.pending_results WHERE member_id = ?1)",
             params![member_id, msg_id],
         )?;
+        harness::save_pending_completion_reply(tx, member_id, msg_id)?;
     }
     // The last posted response (or no turn): release the dependent, assign at the bottom.
     tx.execute(
