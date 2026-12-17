@@ -4,7 +4,12 @@ use anyhow::{Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{MAX_OPEN_TASKS, TaskSpec, assignment, status};
-use crate::{agents::Provider, hub::Hub, text};
+use crate::{
+    agents::Provider,
+    harness::{HarnessProfile, ValidatedProfile},
+    hub::Hub,
+    text,
+};
 
 #[derive(Clone)]
 enum DepTarget {
@@ -23,7 +28,7 @@ pub(super) struct PreparedTask {
 }
 
 /// Check the cycles in the graph depending on the internal of a job creation cycle.
-fn has_cycle(deps: &[Vec<usize>]) -> bool {
+pub(crate) fn has_cycle(deps: &[Vec<usize>]) -> bool {
     // 0 is not yet visited, 1 is visiting, 2 is done.
     fn visit(u: usize, deps: &[Vec<usize>], state: &mut [u8]) -> bool {
         state[u] = 1;
@@ -264,14 +269,24 @@ fn insert_plan(
     room_id: i64,
     prepared: &[PreparedTask],
     assigned: Vec<i64>,
+    profile: Option<&ValidatedProfile>,
 ) -> Result<String> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("INSERT INTO plans(room_id) VALUES (?1)", [room_id])?;
     let plan_id = tx.last_insert_rowid();
+    if let Some(profile) = profile {
+        profile.save(&tx, plan_id)?;
+    }
     let mut task_ids = Vec::with_capacity(prepared.len());
     let mut summary_parts = Vec::with_capacity(prepared.len());
     for (p, member_id) in prepared.iter().zip(assigned) {
-        let tid = status::insert(&tx, plan_id, p, member_id)?;
+        let tid = status::insert(
+            &tx,
+            plan_id,
+            p,
+            member_id,
+            profile.map(|_| p.ref_tag.as_str()),
+        )?;
         task_ids.push(tid);
         summary_parts.push(format!("#{tid} ({})", p.ref_tag));
     }
@@ -296,6 +311,23 @@ fn insert_plan(
 impl Hub {
     /// MCP tool `hub_tasks`: Master creates a plan consisting of one or more labelled tasks.
     pub(crate) fn create_tasks(&self, key: &str, specs: &[TaskSpec]) -> Result<String> {
+        self.create_plan(key, specs, None)
+    }
+
+    pub(crate) fn create_profile_tasks(
+        &self,
+        key: &str,
+        profile: &HarnessProfile,
+    ) -> Result<String> {
+        self.create_plan(key, &[], Some(profile))
+    }
+
+    fn create_plan(
+        &self,
+        key: &str,
+        specs: &[TaskSpec],
+        profile: Option<&HarnessProfile>,
+    ) -> Result<String> {
         let m = self.member(key)?;
         if m.flow != "labels" {
             bail!("Tasks can only be created in label-based rooms");
@@ -303,11 +335,16 @@ impl Hub {
         if !m.is_master {
             bail!("Only the Master can create tasks");
         }
+        // Hold the connection across validation, assignment and the atomic insert.
+        let conn = self.conn();
+        let validated = profile
+            .map(|profile| ValidatedProfile::new(&conn, profile))
+            .transpose()?;
+        let expanded = validated.as_ref().map(ValidatedProfile::tasks);
+        let specs = expanded.as_deref().unwrap_or(specs);
         if specs.is_empty() {
             bail!("Provide at least one task");
         }
-        // Once hold the DB key for all three steps: check and write uninterrupted.
-        let conn = self.conn();
         let open_count = count_open_tasks(&conn, m.room_id)?;
         if open_count + specs.len() > MAX_OPEN_TASKS {
             bail!(
@@ -317,6 +354,6 @@ impl Hub {
         let mut members = assignment::load_candidates(&conn, m.room_id, None)?;
         let prepared = prepare_tasks(&conn, m.room_id, specs, &members)?;
         let assigned = assign_tasks(&conn, &prepared, &mut members)?;
-        insert_plan(&conn, m.room_id, &prepared, assigned)
+        insert_plan(&conn, m.room_id, &prepared, assigned, validated.as_ref())
     }
 }

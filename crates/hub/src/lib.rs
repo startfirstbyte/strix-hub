@@ -11,6 +11,7 @@
 )]
 
 pub mod agents;
+mod harness;
 pub mod hub;
 pub mod logging;
 pub(crate) mod permissions;
@@ -154,6 +155,7 @@ fn start_background(
     if let Err(e) = hub.reset_interrupted_turns() {
         tracing::warn!("Could not reset interrupted turns: {e}");
     }
+    tokio::spawn(tasks::gate_timeout_loop(hub.clone(), ct.clone()));
     // Strix self-opening agent: run when there is claude or agy on the machine.
     remove_old_mcp_configs(data_dir);
     let claude_mcp = data_dir.join("claude-mcp.json");

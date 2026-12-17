@@ -339,6 +339,11 @@ fn finalize_pending_results(
                AND id IN (SELECT task_id FROM temp.pending_results WHERE member_id = ?1)",
             params![member_id, msg_id],
         )?;
+        tx.execute(
+            "UPDATE harness_completions SET result_msg_id = ?2
+             WHERE task_id IN (SELECT task_id FROM temp.pending_results WHERE member_id = ?1)",
+            params![member_id, msg_id],
+        )?;
     }
     // The last posted response (or no turn): release the dependent, assign at the bottom.
     tx.execute(

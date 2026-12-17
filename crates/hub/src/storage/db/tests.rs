@@ -64,6 +64,39 @@ fn schema_applies_and_seeds_labels() {
     assert_eq!(custom, "custom");
 }
 
+fn v28_schema() -> String {
+    let start = SCHEMA.find("CREATE TABLE plan_harness (").unwrap();
+    let end = SCHEMA.find("CREATE TABLE task_quota_failures (").unwrap();
+    format!("{}{}", &SCHEMA[..start], &SCHEMA[end..]).replace("  step_id TEXT,", "")
+}
+
+#[test]
+fn migrates_v28_without_attaching_existing_tasks_to_a_profile() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(&v28_schema()).unwrap();
+    seed_labels(&conn).unwrap();
+    conn.execute_batch(
+        "INSERT INTO rooms(id, code, name, flow) VALUES (1, 'old', 'Old room', 'labels');
+         INSERT INTO members(id, room_id, app, label, session_key)
+             VALUES (1, 1, 'codex', 'Coder', 'old');
+         INSERT INTO plans(id, room_id) VALUES (1, 1);
+         INSERT INTO tasks(id, plan_id, member_id, label_id, title, status)
+             SELECT 1, 1, 1, id, 'Existing work', 'done' FROM labels WHERE name = 'Code';
+         PRAGMA user_version = 28;",
+    )
+    .unwrap();
+    let conn = prepare(conn).unwrap();
+    assert_schema_is_current(&conn);
+    let stored: (String, Option<String>, i64) = conn
+        .query_row(
+            "SELECT status, step_id, (SELECT count(*) FROM plan_harness) FROM tasks WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, ("done".into(), None, 0));
+}
+
 #[test]
 fn migrates_v27_recovers_a_delivered_request_without_consuming_an_unread_one() {
     let conn = open_in_memory().unwrap();
@@ -1221,6 +1254,10 @@ fn assert_schema_is_current(conn: &Connection) {
         "task_deps",
         "task_stage_history",
         "task_quota_failures",
+        "plan_harness",
+        "plan_gate_versions",
+        "harness_completions",
+        "task_gate_state",
     ] {
         conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
             r.get::<_, i64>(0)
@@ -1241,6 +1278,7 @@ fn assert_schema_is_current(conn: &Connection) {
         ("rooms", "plan_follow_up_required"),
         ("messages", "task_id"),
         ("tasks", "result_msg_id"),
+        ("tasks", "step_id"),
         ("permission_rules", "role_id"),
         ("permission_requests", "delivery"),
         ("permission_requests", "task_id"),

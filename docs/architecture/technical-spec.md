@@ -117,6 +117,7 @@ Each root keeps its Rust module path. Its sibling directory contains `tests.rs` 
 | [`crates/hub/src/hub.rs`](../../crates/hub/src/hub.rs) | `Hub` state, [rooms, members, messages, and inboxes](../domain/rooms-and-chat.md). See [Hub modules](#hub-modules) for the implementation. |
 | [`crates/hub/src/rooms/`](../../crates/hub/src/rooms/) | `role_library.rs` supplies [room roles](../domain/rooms-and-chat.md). `files.rs` handles [attachments and canvas](../domain/project-resources.md). |
 | [`crates/hub/src/tasks/`](../../crates/hub/src/tasks/) | [Work Planning](../domain/work-planning.md). [status.rs](../../crates/hub/src/tasks/status.rs) owns every `tasks.status` write. See the [task module map](#task-modules).[^task-modules] |
+| [`crates/hub/src/harness/`](../../crates/hub/src/harness/) | Validate and snapshot profiles, register gate implementations, and evaluate task completion through a read-only gate context. See [Harness profiles](../domain/work-planning.md#harness-profiles). |
 | [`crates/hub/src/permissions/`](../../crates/hub/src/permissions/) | [Permissions and Approval](../domain/permissions.md). Start with [decision.rs](../../crates/hub/src/permissions/decision.rs) for approval decisions and [policy.rs](../../crates/hub/src/permissions/policy.rs) for write access.[^permission-modules] |
 | [`crates/hub/src/agents/`](../../crates/hub/src/agents/) | [Agent Execution](../domain/agent-execution.md). [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) schedules turns. [providers/mod.rs](../../crates/hub/src/agents/providers/mod.rs) selects the adapter. See the [agent module map](#agent-modules). |
 | [`crates/hub/src/projects/`](../../crates/hub/src/projects/) | [Project Resources](../domain/project-resources.md). `git.rs` reads Git and PR information, and `watch.rs` monitors changes. |
@@ -176,6 +177,7 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 | Track turn activity, decide turn outcomes, settle replies, and recover interrupted tasks | [settlement.rs](../../crates/hub/src/tasks/settlement.rs) |
 | Handle agent updates, room task views, and user task actions | [actions.rs](../../crates/hub/src/tasks/actions.rs) |
 | Enforce task status transitions and own every `tasks.status` write | [status.rs](../../crates/hub/src/tasks/status.rs) |
+| Recheck pending harness completions when their deadlines arrive and dispatch newly eligible work | [gate_timeouts.rs](../../crates/hub/src/tasks/gate_timeouts.rs) |
 | Interpret provider quota resets, track quota failures per task, and retire the former assignee's task wakes | [quota.rs](../../crates/hub/src/tasks/quota.rs) |
 | Append stage and reason changes to `task_stage_history` | [stage_history.rs](../../crates/hub/src/tasks/stage_history.rs) |
 | Verify plan validation, dependency dispatch, settlement, and recovery | [tests.rs](../../crates/hub/src/tasks/tests.rs) |

@@ -49,12 +49,22 @@ Each applied change logs `Task status changed` at `debug` with the task ID, acto
 
 ## Task Entry Points
 
-- `hub_tasks` calls `Hub::create_tasks`.
+- `hub_tasks` accepts a task list or a versioned harness profile. Both use the same task assignment and dependency rules.
 - `hub_task_update` calls `Hub::update_task`.
 - `POST /api/tasks/{id}` receives task actions from the UI.
 
 All three, and the Hub's own dispatch and restart recovery, change status through the state machine above.
 
 See Rooms and Chat for how work reaches a member's inbox and Agent Execution for when the turn ends. [Rooms and Chat](rooms-and-chat.md) · [Agent Execution](agent-execution.md).
+
+## Harness Profiles
+
+A profile defines named steps with a label, instructions, dependencies on other steps, and optional completion gates. Strix validates the steps and gate parameters before writing the plan. It stores the profile and the version of each gate with the plan.
+
+Before a task completes, Strix checks all of the step's gates. A rejection blocks the task and shows the reason. A wait holds the task and its dependents until the gate can pass. Strix rechecks pending completions when settling task changes and every five seconds. The task's **Mark done** action submits an explicit user decision to the gates.
+
+A gate can set `timeout_secs`, which defaults to 3,600 seconds. When a wait reaches its deadline or a required peer is unavailable, `on_stuck` defaults to `ask_user`. A profile can opt into `allow_self_check`, which accepts the submitted completion for that gate. An unavailable snapshotted gate version always waits for the user and requires restoring that version before the gate can pass. These outcomes are stored with the task.
+
+The initial registry ships with test gates. Production gates and profiles ship in follow-up work.
 
 [^tasks]: [plan.rs](../../crates/hub/src/tasks/plan.rs) validates and inserts plans; [dispatch.rs](../../crates/hub/src/tasks/dispatch.rs) releases dependencies and reports plan outcomes; [settlement.rs](../../crates/hub/src/tasks/settlement.rs) settles turns and recovers interrupted tasks; [actions.rs](../../crates/hub/src/tasks/actions.rs) handles updates, room views, and user actions.
