@@ -7,9 +7,13 @@ impl Hub {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let briefing = briefing(self, &tx, &m, None)?;
-        briefing.acknowledge(&tx, m.id, None)?;
+        briefing.acknowledge(&tx, m.id, None, self.has_active_turn(m.id))?;
         tx.commit()?;
         Ok(briefing.text)
+    }
+
+    fn has_active_turn(&self, member_id: i64) -> bool {
+        crate::lock_or_recover(&self.active_turns, "active_turns").contains_key(&member_id)
     }
 
     #[cfg(any(windows, test))]
@@ -45,7 +49,12 @@ impl Hub {
     ) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        briefing.acknowledge(&tx, member_id, Some(session))?;
+        briefing.acknowledge(
+            &tx,
+            member_id,
+            Some(session),
+            self.has_active_turn(member_id),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -123,7 +132,13 @@ pub(crate) struct RoomBriefing {
 }
 
 impl RoomBriefing {
-    fn acknowledge(&self, conn: &Connection, member_id: i64, session: Option<&str>) -> Result<()> {
+    fn acknowledge(
+        &self,
+        conn: &Connection,
+        member_id: i64,
+        session: Option<&str>,
+        active_turn: bool,
+    ) -> Result<()> {
         let updated = conn.execute(
             "UPDATE members
              SET read_upto_msg_id = CASE
@@ -137,7 +152,16 @@ impl RoomBriefing {
             bail!("The isolated Antigravity session changed before receiving its briefing");
         }
         if let Some(through) = self.through {
-            settle_inbox_through(conn, member_id, through)?;
+            let mark = if active_turn {
+                Some(
+                    conn.query_row("SELECT COALESCE(max(id), 0) FROM messages", [], |row| {
+                        row.get(0)
+                    })?,
+                )
+            } else {
+                None
+            };
+            settle_inbox_through(conn, member_id, through, mark)?;
         }
         Ok(())
     }

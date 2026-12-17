@@ -320,7 +320,7 @@ pub(crate) struct TurnStart {
     /// The latest messages in the agent's inbox: after the turn, this landmark is considered to be delivered.
     pub(crate) inbox_mark: i64,
     /// Hub's latest messages ID: the messages agent sent himself in the turn after this landmark.
-    message_mark: i64,
+    pub(crate) message_mark: i64,
     /// The wake-up call is waiting, which is why it's opening.
     pub(super) wakes: Vec<i64>,
     pub(crate) plan_mark: i64,

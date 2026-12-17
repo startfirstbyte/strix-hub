@@ -81,6 +81,42 @@ async function renderChat(t, overrides = {}) {
 const text = () => document.getElementById("root").textContent;
 const button = (name) => Array.from(document.querySelectorAll("button")).find((b) => b.textContent === name);
 
+test("renders a queued message once above the composer, then restores it to history", async (t) => {
+  const message = {
+    id: 1, kind: "chat", from: "You", role: null, body: "Công việc đến đâu rồi?",
+    reply_to: null, created_at: 1,
+  };
+  const request = {
+    member_id: 3, label: "Claude", reason: "busy", message_id: message.id, preview: message.body,
+  };
+  t.mock.method(hub, "messages", async () => [message]);
+  const { render } = await renderChat(t, { queued: [request] });
+  const root = document.getElementById("root");
+  assert.match(root.querySelector(".composer .queued-messages").textContent, /Queued for Claude · Another agent is editing/);
+  assert.equal(root.textContent.split(message.body).length, 2);
+  assert.doesNotMatch(root.querySelector(".timeline").textContent, /Công việc đến đâu rồi/);
+
+  await render({ queued: [] });
+  assert.equal(root.querySelector(".queued-messages"), null);
+  assert.match(root.querySelector(".timeline").textContent, /Công việc đến đâu rồi/);
+  assert.equal(root.textContent.split(message.body).length, 2);
+});
+
+test("a linked interruption offers to copy the original request for review", async (t) => {
+  const request = {
+    id: 1, kind: "chat", from: "You", role: null, body: "@Claude Status?",
+    reply_to: null, created_at: 1,
+  };
+  const notice = {
+    id: 2, kind: "event", from: "Hub", role: null, body: "Claude was interrupted by a Hub restart.",
+    reply_to: request.id, created_at: 2,
+  };
+  t.mock.method(hub, "messages", async () => [request, notice]);
+  await renderChat(t);
+  assert.match(text(), /Request #1 · Claude was interrupted by a Hub restart/);
+  assert.ok(button("Copy request"));
+});
+
 test("shows the loading state, not the empty state, while the first message read is pending", async (t) => {
   const read = Promise.withResolvers();
   t.mock.method(hub, "messages", () => read.promise);
