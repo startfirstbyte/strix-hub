@@ -799,17 +799,28 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert_eq!(is_err, Some(true), "{err_text}");
     assert!(err_text.contains("Master"), "{err_text}");
 
-    let (is_err, error) = call_raw(
-        &claude,
-        "hub_tasks",
-        json!({"member_key": kc, "tasks": [{"label": "Design", "title": "Missing criteria"}]}),
-    )
-    .await;
-    assert_eq!(is_err, Some(true));
-    assert!(
-        error.contains("Missing criteria") && error.contains("done_when"),
-        "{error}"
-    );
+    for missing in [
+        json!({"label": "Design", "title": "Missing criteria"}),
+        json!({"label": "Design", "title": "Missing criteria", "done_when": []}),
+        json!({"label": "Design", "title": "Missing criteria", "done_when": ["   "]}),
+    ] {
+        let (is_err, error) = call_raw(
+            &claude,
+            "hub_tasks",
+            json!({"member_key": kc, "tasks": [
+                {"label": "Design", "title": "Valid sibling", "done_when": ["Ship a mockup"]},
+                missing
+            ]}),
+        )
+        .await;
+        assert_eq!(is_err, Some(true));
+        assert!(
+            error.contains("Missing criteria") && error.contains("done_when"),
+            "{error}"
+        );
+    }
+    let plans = api(&base, "GET", &format!("/rooms/{code}/tasks"), json!(null)).await;
+    assert_eq!(plans, json!([]));
 
     // Master (Claude) creates the job: Master by Strix opens the assignment when Master's turn is over.
     let created = call(
@@ -850,6 +861,9 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     .await;
     assert_eq!(is_err, Some(true));
     assert!(error.contains("Layout fits mobile"), "{error}");
+    assert!(!error.contains("Login screen exists"), "{error}");
+    let plans = api(&base, "GET", &format!("/rooms/{code}/tasks"), json!(null)).await;
+    assert_eq!(plans[0]["tasks"][0]["state"], "todo");
 
     let updated = call(
         &agy,

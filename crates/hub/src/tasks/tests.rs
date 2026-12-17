@@ -3640,6 +3640,10 @@ fn software_deep_task_requires_a_different_provider_and_stops_after_two_reviews(
             .contains("Landscape clips the footer")
     );
     assert!(h.review_task(&master, task, 3, &[]).is_err());
+    assert!(h.messages(&code, 0).unwrap().iter().any(|message| {
+        message.body.contains("User decision required")
+            && message.body.contains("Landscape clips the footer")
+    }));
 
     h.task_action(task, "done").unwrap();
     let plans = h.room_tasks(&code).unwrap();
@@ -3668,20 +3672,34 @@ fn software_deep_task_completes_with_an_independent_approval_or_a_visible_self_c
             .unwrap();
         let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
         verified_software_task(&h, &worker, task);
+        let plan_completed = || {
+            h.messages(&code, 0).unwrap().iter().any(|message| {
+                message.body.starts_with("Plan #") && message.body.contains(" complete:")
+            })
+        };
         if independent {
             assert_eq!(
                 h.room_tasks(&code).unwrap()[0].tasks[0].state,
                 "waiting_provider"
             );
+            assert!(!plan_completed());
             h.review_task(&master, task, 1, &[]).unwrap();
         }
         let plans = h.room_tasks(&code).unwrap();
         assert_eq!(plans[0].tasks[0].state, "done");
+        assert!(plan_completed());
         let self_check = plans[0].tasks[0]
             .note
             .as_deref()
             .is_some_and(|note| note.contains("no independent reviewer"));
         assert_eq!(self_check, !independent);
+        assert_eq!(
+            h.messages(&code, 0)
+                .unwrap()
+                .iter()
+                .any(|message| { message.body.contains("no independent reviewer") }),
+            !independent
+        );
     }
 }
 
