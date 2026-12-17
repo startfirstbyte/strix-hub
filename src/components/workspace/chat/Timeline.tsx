@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { hub, type Message, type PermissionDecision, type PlanView, type Member } from "../../../lib/api";
+import { hub, type Message, type PermissionDecision, type PlanView, type Member, type QueuedRequest } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import AgentActivity from "../AgentActivity";
 import TaskBlock from "../TaskBlock";
@@ -20,7 +20,7 @@ type TimelineProps = Pick<ChatProps,
 > & {
   messages: readonly Message[];
   messagesById: ReadonlyMap<number, Message>;
-  queued: ReadonlyMap<number, unknown>;
+  queued: ReadonlyMap<number, readonly QueuedRequest[]>;
   loading: boolean;
   failed: boolean;
   master?: Member;

@@ -1,4 +1,4 @@
-import type { Message, PermissionRequest, PlanView } from "../../lib/api";
+import type { Message, PermissionRequest, PlanView, QueuedRequest } from "../../lib/api";
 
 type Item =
   | { kind: "msg"; at: number; key: string; m: Message }
@@ -34,7 +34,7 @@ export function buildChatTimeline(
   visiblePlans: readonly PlanView[],
   hideTaskMessages: boolean,
   isLabelsRoom = false,
-  queued?: ReadonlyMap<number, unknown>,
+  queued?: ReadonlyMap<number, readonly QueuedRequest[]>,
 ) {
   const knownTaskIds = new Set<number>();
   for (const p of visiblePlans) {
