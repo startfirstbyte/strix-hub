@@ -6,11 +6,14 @@
 mod actions;
 mod assignment;
 mod dispatch;
+mod gate_timeouts;
 mod plan;
 pub(crate) mod quota;
 mod settlement;
 mod stage_history;
 mod status;
+pub(crate) use gate_timeouts::gate_timeout_loop;
+pub(crate) use plan::has_cycle;
 #[cfg(test)]
 mod tests;
 

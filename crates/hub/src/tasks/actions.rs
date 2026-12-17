@@ -60,7 +60,7 @@ impl Hub {
         note: Option<&str>,
     ) -> Result<String> {
         let m = self.member(key)?;
-        let state_name = state;
+        let mut state_name = state.to_owned();
         let state = UpdateState::parse(state, waiting_on)?;
         let clean_note = note.map(str::trim).filter(|n| !n.is_empty());
 
@@ -100,9 +100,19 @@ impl Hub {
             };
             status::apply(&tx, Target::Known(task_id, from), Actor::Agent, event)?;
             if state == UpdateState::Done {
+                let (actual, waiting): (TaskStatus, Option<String>) = tx.query_row(
+                    "SELECT status, waiting_on FROM tasks WHERE id = ?1",
+                    [task_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                if let Some(waiting) = waiting {
+                    state_name = format!("waiting on {waiting} (harness gate)");
+                } else if actual == TaskStatus::Blocked {
+                    state_name = "blocked (harness gate)".into();
+                }
                 let in_turn =
                     crate::lock_or_recover(&self.active_turns, "active_turns").contains_key(&m.id);
-                if in_turn && from != TaskStatus::Done {
+                if in_turn && from != TaskStatus::Done && actual != TaskStatus::Blocked {
                     tx.execute(
                         "INSERT OR REPLACE INTO temp.pending_results (task_id, member_id)
                          VALUES (?1, ?2)",
