@@ -11,21 +11,44 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ground: #1F2624; --surface: #252D2A; --sunk: #2C3532; --line: #3A4541;
-    --ink: #DDE6E1; --ink-2: #C2CDC8; --muted: #9FACA7;
-    --accent: #8CC7BC; --on-accent: #1F2624; --accent-soft: #2F4440;
-    --warn: #E2BE7E; --warn-bg: #363224; --err: #EBA092;
-    --arch: #DDAE88; --coder: #B3CF8C; --rev: #BDB0E6; --test: #9EC3E6;
-    --claude: #DDAE88; --agy: #9EC3E6;
-    --scrim: rgba(0, 0, 0, .45);
+    --ground: #0B0D11; --surface: #141821; --sunk: #1F2530; --line: #6B7587;
+    --ink: #ECEFF4; --ink-2: #CBD2DC; --muted: #98A2B3;
+    --accent: #8AB4FF; --on-accent: #0B0D11; --accent-soft: #223452;
+    --warn: #F2C46D; --warn-bg: #2B2312; --err: #FF8A80;
+    --arch: #F0A878; --coder: #A8DB86; --rev: #C0A9FF; --test: #7CC4FF;
+    --claude: #F0A878; --agy: #7CC4FF;
+    --scrim: rgba(0, 0, 0, .6);
     color-scheme: dark;
   }
+}
+
+/* Chosen in the header settings menu; Auto leaves data-theme off. */
+:root[data-theme="light"] {
+  --ground: #E6EBE8; --surface: #EEF2EF; --sunk: #DFE5E1; --line: #C9D2CD;
+  --ink: #1F2B28; --ink-2: #46534F; --muted: #5A6763;
+  --accent: #2E6A63; --on-accent: #F1F5F2; --accent-soft: #D3E2DD;
+  --warn: #7A5418; --warn-bg: #ECE5D2; --err: #93392D;
+  --arch: #82522F; --coder: #4D6A2C; --rev: #5B4E86; --test: #2F5D85;
+  --claude: #82522F; --agy: #2F5D85;
+  --scrim: rgba(31, 43, 40, .35);
+  color-scheme: light;
+}
+:root[data-theme="night"] {
+  --ground: #0B0D11; --surface: #141821; --sunk: #1F2530; --line: #6B7587;
+  --ink: #ECEFF4; --ink-2: #CBD2DC; --muted: #98A2B3;
+  --accent: #8AB4FF; --on-accent: #0B0D11; --accent-soft: #223452;
+  --warn: #F2C46D; --warn-bg: #2B2312; --err: #FF8A80;
+  --arch: #F0A878; --coder: #A8DB86; --rev: #C0A9FF; --test: #7CC4FF;
+  --claude: #F0A878; --agy: #7CC4FF;
+  --scrim: rgba(0, 0, 0, .6);
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 /* No rubber-band or swipe gesture may drag the window, in either direction. */
 html, body { overscroll-behavior: none; }
+@media (prefers-reduced-motion: no-preference) { body { transition: background-color .15s ease, color .15s ease; } }
 body {
   background: var(--surface); color: var(--ink);
   font: 16px/1.6 "Be Vietnam Pro", system-ui, sans-serif;
@@ -79,4 +102,4 @@ button { font: inherit; color: inherit; }
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
 }
 .crash p { margin: 0; }
-
+
