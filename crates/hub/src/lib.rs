@@ -11,6 +11,7 @@
 )]
 
 pub mod agents;
+mod dependencies;
 mod harness;
 pub mod hub;
 pub mod logging;

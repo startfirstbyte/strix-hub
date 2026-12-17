@@ -16,19 +16,19 @@ pub(crate) async fn gate_timeout_loop(hub: Arc<Hub>, ct: CancellationToken) {
                 let hub = hub.clone();
                 match tokio::task::spawn_blocking(move || check_waiting_rooms(&hub)).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::warn!(%error, "Could not recheck waiting harness gates"),
-                    Err(error) => tracing::warn!(%error, "Harness timeout check did not finish"),
+                    Ok(Err(_)) => tracing::warn!("Could not recheck waiting harness gates"),
+                    Err(_) => tracing::warn!("Harness timeout check did not finish"),
                 }
             }
         }
     }
 }
 
-fn check_waiting_rooms(hub: &Hub) -> Result<()> {
+pub(super) fn check_waiting_rooms(hub: &Hub) -> Result<()> {
     let rooms = harness::waiting_rooms(&hub.conn())?;
     for room in rooms {
-        if let Err(error) = check_room(hub, room) {
-            tracing::warn!(room, %error, "Could not recheck room harness gates");
+        if check_room(hub, room).is_err() {
+            tracing::warn!(room, "Could not recheck room harness gates");
         }
     }
     Ok(())

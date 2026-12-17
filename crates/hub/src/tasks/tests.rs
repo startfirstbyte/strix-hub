@@ -3351,6 +3351,96 @@ fn harness_waiting_completion_keeps_its_snapshot_and_releases_on_peer_completion
 }
 
 #[test]
+fn harness_timeout_failure_logs_room_and_task_without_error_text() {
+    crate::keep_debug_callsites_enabled();
+    let h = hub();
+    let (code, _, master, _, worker) = setup_room(&h);
+    let profile = harness_profile(serde_json::json!([{
+        "id": "work", "label": "Design", "instructions": "Do work",
+        "gates": [{"id": "mock-check", "params": {"mode": "user"}}]
+    }]));
+    h.create_profile_tasks(&master, &profile).unwrap();
+    let room = h.room_info(&code).unwrap().id;
+    let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+    h.update_task(&worker, task, "done", None, None).unwrap();
+    h.conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_gate_recheck BEFORE INSERT ON task_gate_state
+             BEGIN SELECT RAISE(ABORT, 'private gate error payload'); END;",
+        )
+        .unwrap();
+
+    let capture = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(capture.reopen().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        gate_timeouts::check_waiting_rooms(&h).unwrap();
+    });
+
+    let log = std::fs::read_to_string(capture.path()).unwrap();
+    let warning = log
+        .lines()
+        .find(|line| line.contains("Could not recheck task harness gates"))
+        .expect("task gate warning");
+    for field in [
+        "WARN".to_owned(),
+        format!("room={room}"),
+        format!("task={task}"),
+    ] {
+        assert!(warning.contains(&field), "missing {field} in {warning}");
+    }
+    assert!(!log.contains("private gate error payload"));
+    assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[0].state, "needs_user");
+}
+
+#[test]
+fn harness_pending_completion_keeps_the_settled_turn_reply() {
+    let h = hub();
+    let (code, _, master, member, worker) = setup_room(&h);
+    let profile = harness_profile(serde_json::json!([{
+        "id": "work", "label": "Design", "instructions": "Do work",
+        "gates": [{"id": "mock-check", "params": {"mode": "user"}}]
+    }]));
+    h.create_profile_tasks(&master, &profile).unwrap();
+    h.dispatch_for_test(&code);
+    let turn = h.turn_start(member).unwrap();
+    h.begin_task_turn(member, &turn).unwrap();
+    let task = h.room_tasks(&code).unwrap()[0].tasks[0].id;
+    h.update_task(&worker, task, "done", None, Some("Completion note"))
+        .unwrap();
+    let reply = "DONE work finished";
+    let message = h.post_turn_reply(member, &turn, reply).unwrap().unwrap();
+    h.settle_task_turn(
+        member,
+        Instant::now(),
+        false,
+        &turn,
+        Some((reply, Some(message))),
+        None,
+    )
+    .unwrap();
+
+    let pending = crate::harness::pending_completion(&h.conn(), task)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.result, Some(message));
+    assert_eq!(pending.note.as_deref(), Some("Completion note"));
+    h.task_action(task, "done").unwrap();
+    let result: i64 = h
+        .conn()
+        .query_row(
+            "SELECT result_msg_id FROM tasks WHERE id = ?1",
+            [task],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(result, message);
+}
+
+#[test]
 fn harness_version_mismatch_waits_even_when_user_marks_done() {
     use serde_json::json;
     let h = hub();

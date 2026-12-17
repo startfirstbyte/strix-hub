@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 
 use super::{HarnessProfile, profile, registry};
-use crate::{tasks::TaskSpec, text};
+use crate::{dependencies::has_cycle, tasks::TaskSpec, text};
 
 pub(crate) struct ValidatedProfile<'a> {
     profile: &'a HarnessProfile,
@@ -87,7 +87,7 @@ fn validate_steps(profile: &HarnessProfile, labels: &[String]) -> Result<()> {
             dependencies.push(*index);
         }
     }
-    if crate::tasks::has_cycle(&edges) {
+    if has_cycle(&edges) {
         bail!("The harness profile contains a dependency cycle");
     }
     Ok(())

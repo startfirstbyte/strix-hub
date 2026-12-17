@@ -525,7 +525,7 @@ pub(super) fn recheck_gates(conn: &Connection, room_id: i64) -> Result<bool> {
         let mut resolved = false;
         for pending in harness::pending_in_room(conn, room_id)? {
             let task = pending.task_id;
-            status::apply(
+            let pending = status::apply(
                 conn,
                 Target::Known(task, status::TaskStatus::Running),
                 Actor::Hub,
@@ -533,8 +533,12 @@ pub(super) fn recheck_gates(conn: &Connection, room_id: i64) -> Result<bool> {
                     note: pending.note.as_deref(),
                     result: pending.result,
                 },
-            )?;
-            resolved |= harness::pending_completion(conn, task)?.is_none();
+            )
+            .and_then(|_| harness::pending_completion(conn, task))
+            .inspect_err(|_| {
+                tracing::warn!(room = room_id, task, "Could not recheck task harness gates");
+            })?;
+            resolved |= pending.is_none();
         }
         if !resolved {
             return Ok(resolved_any);
