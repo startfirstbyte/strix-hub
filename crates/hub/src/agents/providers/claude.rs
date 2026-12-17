@@ -402,6 +402,16 @@ fn claude_result(stdout: &[u8]) -> Option<Value> {
     }
 }
 
+/// Usage of the whole turn, from the `result` event.
+pub(crate) fn reported_usage(stdout: &[u8]) -> Option<crate::agents::turn_usage::Reported> {
+    let result = claude_result(stdout)?;
+    Some(crate::agents::turn_usage::Reported {
+        counters: crate::agents::turn_usage::anthropic_counters(&result["usage"])?,
+        cumulative: false,
+        conversation: None,
+    })
+}
+
 /// Use the main model's context window from the `init` event. If `init` is missing,
 /// use the smallest observed window so the session stays within budget even if the window came from a secondary model.
 pub(crate) fn context_window(stdout: &[u8]) -> Option<i64> {

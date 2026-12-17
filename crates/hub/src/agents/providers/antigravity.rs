@@ -171,6 +171,19 @@ fn agy_result(stdout: &[u8]) -> Option<Value> {
     .or_else(|| agy_envelope(&String::from_utf8_lossy(stdout)))
 }
 
+/// Usage counters of the result. They accumulate over the conversation.
+pub(crate) fn reported_usage(stdout: &[u8]) -> Option<crate::agents::turn_usage::Reported> {
+    let result = agy_result(stdout)?;
+    Some(crate::agents::turn_usage::Reported {
+        counters: crate::agents::turn_usage::agy_counters(&result["usage"])?,
+        cumulative: true,
+        conversation: result["conversation_id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from),
+    })
+}
+
 /// Object result of `agy --output-format json` in stdout: object has
 /// `conversation_id` or `status`, written on one or more lines, may have
 /// Log before or after. Take the last object like this.

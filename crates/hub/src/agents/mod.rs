@@ -58,6 +58,12 @@ mod providers;
 mod scheduler;
 mod session;
 mod turn;
+mod turn_usage;
+
+/// Mark the usage rows of runs the previous Hub process never finished.
+pub(crate) fn mark_interrupted_turns(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    turn_usage::mark_interrupted(conn)
+}
 pub(crate) mod usage;
 pub(crate) use usage::claude_reset_time;
 
