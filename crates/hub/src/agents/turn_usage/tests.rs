@@ -33,6 +33,11 @@ fn hub_and_job(provider: Provider, session: Option<&str>) -> (Hub, AgentJob) {
     (hub, job)
 }
 
+/// Run the whole life of one CLI run: start the row, then finish it.
+fn record(hub: &Hub, job: &AgentJob, end: TurnEnd, stdout: &[u8]) {
+    TurnUsageRow::begin(hub, job).finish(end, stdout);
+}
+
 type Row = (
     String,
     String,
@@ -138,4 +143,35 @@ fn stopped_and_timed_out_turns_keep_their_status_without_figures() {
     let rows = rows(&hub);
     assert_eq!((rows[0].0.as_str(), rows[0].2), ("stopped", None));
     assert_eq!((rows[1].0.as_str(), rows[1].2), ("timed_out", None));
+}
+
+#[test]
+fn agy_turn_after_one_without_usage_has_no_baseline_and_rebuilds_it() {
+    let (hub, job) = hub_and_job(Provider::Antigravity, None);
+    record(&hub, &job, TurnEnd::Ok, &agy_out("c1", 18_463, 95));
+    let resumed = AgentJob {
+        session: Some("c1".into()),
+        ..job
+    };
+    let no_usage = br#"{"event":"result","result":{"conversation_id":"c1","status":"success"}}"#;
+    record(&hub, &resumed, TurnEnd::Ok, no_usage);
+    record(&hub, &resumed, TurnEnd::Ok, &agy_out("c1", 23_500, 300));
+    record(&hub, &resumed, TurnEnd::Ok, &agy_out("c1", 24_000, 320));
+    let rows = rows(&hub);
+    assert_eq!(rows[2].1, "result.usage.no_baseline");
+    assert_eq!(rows[2].2, None);
+    assert_eq!(
+        (rows[3].1.as_str(), rows[3].2),
+        ("result.usage.delta", Some(500))
+    );
+}
+
+#[test]
+fn a_run_dropped_before_finishing_is_marked_interrupted() {
+    let (hub, job) = hub_and_job(Provider::Claude, None);
+    drop(TurnUsageRow::begin(&hub, &job));
+    let _running = TurnUsageRow::begin(&hub, &job);
+    mark_interrupted(&hub.conn()).unwrap();
+    let statuses: Vec<String> = rows(&hub).into_iter().map(|r| r.0).collect();
+    assert_eq!(statuses, ["interrupted", "interrupted"]);
 }
