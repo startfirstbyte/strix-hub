@@ -37,14 +37,14 @@
 
 /* --- Tokens: Night Mist. Put data-theme="night" on <html> or any wrapper. --- */
 [data-theme="night"] {
-  --ground: #1F2624; --surface: #252D2A; --sunk: #2C3532; --line: #3A4541;
-  --ink: #DDE6E1; --ink-2: #C2CDC8; --muted: #9FACA7;
-  --accent: #8CC7BC; --on-accent: #1F2624; --accent-soft: #2F4440;
-  --warn: #E2BE7E; --warn-bg: #363224; --err: #EBA092;
-  --arch: #DDAE88; --coder: #B3CF8C; --rev: #BDB0E6; --test: #9EC3E6;
-  --claude: #DDAE88; --agy: #9EC3E6; --codex: #35BD97;
-  --scrim: rgba(0, 0, 0, .45);
-  --shadow: 0 12px 32px rgba(0, 0, 0, .4);
+  --ground: #0B0D11; --surface: #141821; --sunk: #1F2530; --line: #6B7587;
+  --ink: #ECEFF4; --ink-2: #CBD2DC; --muted: #98A2B3;
+  --accent: #8AB4FF; --on-accent: #0B0D11; --accent-soft: #223452;
+  --warn: #F2C46D; --warn-bg: #2B2312; --err: #FF8A80;
+  --arch: #F0A878; --coder: #A8DB86; --rev: #C0A9FF; --test: #7CC4FF;
+  --claude: #F0A878; --agy: #7CC4FF; --codex: #4FD6B0;
+  --scrim: rgba(0, 0, 0, .6);
+  --shadow: 0 12px 32px rgba(0, 0, 0, .55);
   --shadow-sm: 0 8px 24px rgba(0, 0, 0, .35);
   color-scheme: dark;
 }
