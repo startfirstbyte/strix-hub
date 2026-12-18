@@ -1899,7 +1899,8 @@ fn fresh_briefing_uses_a_digest_and_a_smaller_message_budget() {
         "界".repeat(200),
         ids[0]
     )));
-    assert!(digest.contains(&format!("project-note.txt — {}", file.display())));
+    let localized = file.to_string_lossy().replace('\\', "/");
+    assert!(digest.contains(&format!("project-note.txt — {localized}")));
     assert!(!digest.contains("unsent.txt"));
     assert_eq!(messages.matches(&message).count(), 3);
     assert!(messages.contains("messages omitted"));
