@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import type { Member, PermissionModeMessages, RoomPermissionMode } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
-const MODES = [
+export const PERMISSION_MODES = [
   { value: "auto", label: "Auto", description: "Edits run; risky actions are reviewed." },
   { value: "full_access", label: "Full access", description: "All writers run with the fewest limits." },
 ] as const;
 
-type MenuMode = (typeof MODES)[number]["value"];
+type MenuMode = (typeof PERMISSION_MODES)[number]["value"];
 
 function formatModeLabel(mode: RoomPermissionMode | null | undefined): string {
   switch (mode) {
@@ -198,7 +198,7 @@ export default function PermissionModeMenu({
                   )}
                 </div>
               )}
-              {MODES.map(({ value: mode, label: modeLabel, description }) => {
+              {PERMISSION_MODES.map(({ value: mode, label: modeLabel, description }) => {
                 const unavailable = unavailableReason(mode);
                 return (
                   <button key={mode} type="button" className="permission-mode-option" role="menuitemradio"
