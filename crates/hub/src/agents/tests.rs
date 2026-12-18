@@ -392,6 +392,12 @@ fn large_session_rolls_over_with_full_context_pack() {
         .unwrap();
     let mut job = hub.agent_job(id).unwrap().unwrap();
     let old = job.session.clone().unwrap();
+    hub.conn()
+        .execute(
+            "UPDATE members SET session_context_window = 1000000 WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
     // The agent has already read the initial bundle and one message.
     {
         let conn = hub.conn();
@@ -417,15 +423,16 @@ fn large_session_rolls_over_with_full_context_pack() {
     assert!(hub.roll_large_session(&mut job, 2000).unwrap());
     let new = job.session.clone().unwrap();
     assert_ne!(new, old);
-    let (stored, tokens): (String, i64) = hub
+    let (stored, tokens, window): (String, i64, Option<i64>) = hub
         .conn()
         .query_row(
-            "SELECT cli_session_id, session_tokens FROM members WHERE id = ?1",
+            "SELECT cli_session_id, session_tokens, session_context_window FROM members WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
     assert_eq!((stored.as_str(), tokens), (new.as_str(), 0));
+    assert_eq!(window, Some(1_000_000));
     let pack = hub.read(&job.key).unwrap();
     assert!(pack.contains("## Your role"), "{pack}");
     assert!(pack.contains("Previously read message"), "{pack}");

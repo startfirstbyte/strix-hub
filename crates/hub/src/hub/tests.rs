@@ -1795,6 +1795,35 @@ fn resumed_briefing_clips_long_peer_replies_to_fit_more_of_them() {
 }
 
 #[test]
+fn fresh_briefing_with_a_large_window_includes_more_messages() {
+    let h = hub();
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    let (small_key, small) = seat(&h, &room.code, "Coder");
+    let (large_key, large) = seat(&h, &room.code, "Reviewer");
+    for (member, window) in [(small, 200_000), (large, 1_000_000)] {
+        h.conn()
+            .execute(
+                "UPDATE members SET session_context_window = ?2 WHERE id = ?1",
+                params![member, window],
+            )
+            .unwrap();
+    }
+    let message = format!("Briefing budget sample {}", "日".repeat(4_999));
+    for _ in 0..20 {
+        h.post_user(&room.code, &message).unwrap();
+    }
+
+    let small_count = h.read(&small_key).unwrap().matches(&message).count();
+    let large_count = h.read(&large_key).unwrap().matches(&message).count();
+    let cap = crate::agents::session_rollover_limit_for(Some(1_000_000)) / 4;
+    assert_eq!(small_count, 6);
+    // Account for a local STRIX_SESSION_TOKENS override in the integration run.
+    let budget = cap.clamp(32_000, 96_000) as usize;
+    let cost = text::estimate_tokens(&format!("#99 User: {message}"));
+    assert_eq!(large_count, budget / cost);
+}
+
+#[test]
 fn fresh_session_sees_its_own_messages_within_a_cap() {
     let h = hub();
     let code = h.create_room("", "Work", None, "review").unwrap().code;
@@ -1840,7 +1869,7 @@ fn fresh_session_sees_its_own_messages_within_a_cap() {
         .filter(|l| l.contains(" Coder: "))
         .map(text::estimate_tokens)
         .sum();
-    assert!(own_tokens <= OWN_BUDGET_TOKENS, "{own_tokens}");
+    assert!(own_tokens <= CONTEXT_BUDGET_TOKENS / 4, "{own_tokens}");
     assert!(brief.contains("messages omitted"));
 
     // Well, at least my briefing is complete.
