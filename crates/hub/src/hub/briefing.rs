@@ -110,9 +110,8 @@ fn clip_message(s: &str, max_tokens: usize, id: i64) -> String {
         return s.to_string();
     }
     let hint = format!("… (truncated. Read the full message with hub_history message_id={id})");
-    // `estimate_tokens` counts three characters a token.
-    let keep = (max_tokens * 3).saturating_sub(hint.chars().count());
-    s.chars().take(keep).collect::<String>() + &hint
+    let budget = max_tokens.saturating_sub(text::estimate_tokens(&hint));
+    text::take_tokens(s, budget).to_owned() + &hint
 }
 
 /// `note` is simply a shortened version of `reply` (see how `tasks` self-filled notes from the final answer).
