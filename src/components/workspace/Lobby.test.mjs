@@ -189,3 +189,109 @@ test("a task that fails to send is kept as a draft in the new room", async (t) =
   assert.deepEqual(opened, ["wxyz"]);
   assert.ok(saved.some(([, value]) => String(value).includes("add Apple Pay")), "the task is stored as a draft");
 });
+
+const click = (element) => act(async () => element.dispatchEvent(new window.Event("click", { bubbles: true })));
+const modeButton = (label) =>
+  Array.from(document.querySelectorAll('[role="radiogroup"] [role="radio"]')).find((b) => b.textContent === label);
+
+function mockLobby(t) {
+  t.mock.method(hub, "providers", async () => [claudeCli]);
+  t.mock.method(hub, "labels", async () => labels);
+  t.mock.method(hub, "roomDefaults", async () => team("claude", "Old"));
+  t.mock.method(localStorage, "getItem", () => JSON.stringify(["/work/shop"]));
+}
+
+test("a room opens in Auto without granting Full access", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(hub, "createLabelsRoom", async () => ({ code: "auto" }));
+  const granted = t.mock.method(hub, "setPermissionMode", async () => ({ permission_mode: "full_access" }));
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+
+  assert.equal(modeButton("Auto").getAttribute("aria-checked"), "true");
+  await click(openButton());
+
+  assert.equal(granted.mock.callCount(), 0);
+  assert.deepEqual(opened, ["auto"]);
+});
+
+test("choosing Full access grants it before the task is sent", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  const order = [];
+  t.mock.method(hub, "createLabelsRoom", async () => { order.push("create"); return { code: "full" }; });
+  const granted = t.mock.method(hub, "setPermissionMode", async () => { order.push("grant"); return { permission_mode: "full_access" }; });
+  t.mock.method(hub, "say", async () => { order.push("say"); return {}; });
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+
+  await click(modeButton("Full access"));
+  assert.match(document.getElementById("root").textContent, /lasts until you revoke it or Strix restarts/);
+  const box = document.querySelector("textarea");
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value").set.call(box, "add Apple Pay");
+  await act(async () => box.dispatchEvent(new window.Event("input", { bubbles: true })));
+  await click(openButton());
+
+  assert.deepEqual(granted.mock.calls[0].arguments, ["full", "full_access", { confirmFullAccess: true }]);
+  assert.deepEqual(order, ["create", "grant", "say"]);
+  assert.deepEqual(opened, ["full"]);
+});
+
+test("a failed Full access grant still opens the room", async (t) => {
+  const client = newClient(t);
+  mockLobby(t);
+  t.mock.method(hub, "createLabelsRoom", async () => ({ code: "fail" }));
+  t.mock.method(hub, "setPermissionMode", async () => { throw new Error("No eligible writer"); });
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+
+  await click(modeButton("Full access"));
+  await click(openButton());
+
+  assert.deepEqual(opened, ["fail"]);
+});
+
+test("a retry after a failed upload neither recreates the room nor grants again", async (t) => {
+  // linkedom has no FileReader; the stub returns a fixed data URL so the upload path can run.
+  class FileReaderStub {
+    readAsDataURL() {
+      queueMicrotask(() => {
+        this.result = "data:image/png;base64,eA==";
+        this.onload?.();
+      });
+    }
+  }
+  const hadReader = Object.getOwnPropertyDescriptor(globalThis, "FileReader");
+  Object.defineProperty(globalThis, "FileReader", { configurable: true, writable: true, value: FileReaderStub });
+  t.after(() => {
+    if (hadReader) Object.defineProperty(globalThis, "FileReader", hadReader);
+    else delete globalThis.FileReader;
+  });
+  const client = newClient(t);
+  mockLobby(t);
+  const created = t.mock.method(hub, "createLabelsRoom", async () => ({ code: "once" }));
+  const granted = t.mock.method(hub, "setPermissionMode", async () => ({ permission_mode: "full_access" }));
+  let uploads = 0;
+  t.mock.method(hub, "uploadFile", async () => {
+    if (++uploads === 1) throw new Error("upload failed");
+    return { id: 7 };
+  });
+  t.mock.method(hub, "say", async () => ({}));
+  const opened = [];
+  await mountLobby(t, client, (room) => opened.push(room.code));
+
+  await click(modeButton("Full access"));
+  const box = document.querySelector("textarea");
+  const image = new window.File(["x"], "a.png", { type: "image/png" });
+  const paste = new window.Event("paste", { bubbles: true });
+  paste.clipboardData = { files: [image], getData: () => "" };
+  await act(async () => box.dispatchEvent(paste));
+  await click(openButton());
+  assert.deepEqual(opened, [], "the failed upload keeps the Lobby open");
+  await click(openButton());
+
+  assert.equal(created.mock.callCount(), 1);
+  assert.equal(granted.mock.callCount(), 1);
+  assert.deepEqual(opened, ["once"]);
+});
