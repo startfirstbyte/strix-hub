@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkLines, parseAddedLines } from "./rules-check.mjs";
+import { checkLines, inlineTestStart, parseAddedLines } from "./rules-check.mjs";
 
 const diff = (file, ...lines) =>
   [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -1,0 +10,${lines.length} @@`, ...lines].join("\n");
@@ -39,4 +39,18 @@ test("strict inequality is not a non-null assertion", () => {
 test("TODO needs an issue reference", () => {
   assert.deepEqual(ids(diff("src/a.ts", "+// TODO fix later")), ["shared-todo-without-issue"]);
   assert.deepEqual(ids(diff("src/a.ts", "+// TODO(#123) fix later")), []);
+});
+
+test("Rust rules skip lines inside an inline test module", () => {
+  const source = ["fn run() {}", "", "#[cfg(test)]", "mod tests {", "    fn t() {}", "}"].join("\n");
+  assert.equal(inlineTestStart(source), 3);
+  assert.equal(inlineTestStart("fn run() {}\n#[cfg(test)]\nfn helper() {}"), Infinity);
+  const lines = parseAddedLines(diff("crates/hub/src/a.rs", "+    info!(?command);"));
+  assert.deepEqual(checkLines(lines, undefined, new Map([["crates/hub/src/a.rs", 3]])), []);
+  assert.equal(checkLines(lines, undefined, new Map([["crates/hub/src/a.rs", 50]])).length, 2);
+});
+
+test("a path with a space keeps its name without the header's trailing tab", () => {
+  const text = ["--- /dev/null", "+++ b/src/new file.ts\t", "@@ -0,0 +1 @@", '+console.log("x");'].join("\n");
+  assert.deepEqual(parseAddedLines(text).map((entry) => entry.file), ["src/new file.ts"]);
 });
