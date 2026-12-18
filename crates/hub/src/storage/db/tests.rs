@@ -1,6 +1,55 @@
 use super::*;
 
 #[test]
+fn upgrades_v30_and_both_v31_schemas() {
+    for (version, has_usage, has_linked_file) in
+        [(30, false, false), (31, true, false), (31, false, true)]
+    {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE members (id INTEGER PRIMARY KEY);
+             INSERT INTO members VALUES (1);
+             CREATE TABLE attachments (id INTEGER PRIMARY KEY);
+             INSERT INTO attachments VALUES (1);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+        if has_usage {
+            conn.execute_batch(TURN_USAGE_SQL).unwrap();
+            conn.execute_batch(
+                "INSERT INTO turn_usage(id, member_id, room_id, provider, status, source)
+                 VALUES (1, 1, 1, 'codex', 'ok', 'fixture');",
+            )
+            .unwrap();
+        }
+        if has_linked_file {
+            conn.execute_batch(
+                "ALTER TABLE attachments ADD COLUMN linked INTEGER NOT NULL DEFAULT 0;
+                 UPDATE attachments SET linked = 1;",
+            )
+            .unwrap();
+        }
+
+        run_migrations(&conn, version, SCHEMA_VERSION).unwrap();
+
+        let linked: bool = conn
+            .query_row("SELECT linked FROM attachments WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let usage_rows: i64 = conn
+            .query_row("SELECT count(*) FROM turn_usage", [], |row| row.get(0))
+            .unwrap();
+        let new_version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(linked, has_linked_file);
+        assert_eq!(usage_rows, i64::from(has_usage));
+        assert_eq!(new_version, SCHEMA_VERSION);
+    }
+}
+
+#[test]
 fn schema_applies_and_seeds_roles() {
     let conn = open_in_memory().unwrap();
     let n: i64 = conn
