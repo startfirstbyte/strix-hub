@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Fast gate on staged changes. Enabled by the npm `prepare` script.
+# ESLint reads the working-tree copy, so a partly staged file is linted with its unstaged edits.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+node scripts/rules-check.mjs --staged
+
+if [[ -n "$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')" ]]; then
+    cargo fmt --all --check
+fi
+
+# NUL-separated names keep paths with spaces intact. --no-warn-ignored stops a staged file under an
+# ESLint-ignored path from turning into a warning that --max-warnings 0 would fail on.
+git diff --cached --name-only --diff-filter=ACMR -z -- '*.ts' '*.tsx' '*.mjs' '*.js' \
+    | xargs -0 -r npx --no-install eslint --no-warn-ignored --max-warnings 0
