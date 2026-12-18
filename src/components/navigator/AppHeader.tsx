@@ -33,9 +33,11 @@ function SettingsMenu() {
       <div className="settings-title muted xs">Theme</div>
       <div className="theme-grid" role="group" aria-label="Theme">
         {THEMES.map(option => <button key={option.id} role="menuitemradio" aria-checked={theme === option.id}
-          title={option.hint}className="btn theme-opt" onClick={() => setTheme(option.id)}>
+          title={option.hint} className="btn theme-opt" onClick={() => setTheme(option.id)}>
           <span className="theme-swatch" style={swatchStyle(option)} aria-hidden="true" />
           <span className="cut">{option.label}</span>
+          {/* The tooltip reaches only pointer users, so screen readers get the hint as text. */}
+          <span className="sr">{option.hint}</span>
         </button>)}
       </div>
     </div>}
