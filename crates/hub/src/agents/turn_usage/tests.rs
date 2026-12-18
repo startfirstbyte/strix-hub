@@ -78,6 +78,95 @@ fn agy_out(conversation: &str, input: i64, output: i64) -> Vec<u8> {
 }
 
 #[test]
+fn cache_hit_ratio_uses_the_provider_input_breakdown() {
+    let counters = Counters {
+        input: Some(100),
+        cache_read: Some(80),
+        cache_write: Some(20),
+        ..Counters::default()
+    };
+    // Claude uses result.usage for both first and subsequent turns.
+    let fresh = Counters {
+        cache_read: Some(0),
+        ..counters
+    };
+    assert_eq!(
+        cache_hit_ratio(Provider::Claude, "ok", "result.usage", fresh),
+        Some(0.0)
+    );
+    for (provider, source, expected) in [
+        (Provider::Claude, "result.usage", 0.4),
+        (Provider::Codex, "result.usage.delta", 0.8),
+        (Provider::Antigravity, "result.usage.first", 0.4),
+    ] {
+        assert_eq!(
+            cache_hit_ratio(provider, "ok", source, counters),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn cache_hit_ratio_excludes_unusable_turns_and_counters() {
+    let counters = Counters {
+        input: Some(100),
+        cache_read: Some(80),
+        cache_write: Some(20),
+        ..Counters::default()
+    };
+    for (status, source) in [
+        ("ok", "result.usage.no_baseline"),
+        ("ok", "result.usage.reset"),
+        ("ok", "none"),
+        ("error", "result.usage.delta"),
+    ] {
+        assert_eq!(
+            cache_hit_ratio(Provider::Codex, status, source, counters),
+            None
+        );
+    }
+    for missing in [
+        Counters {
+            input: None,
+            ..counters
+        },
+        Counters {
+            cache_read: None,
+            ..counters
+        },
+        Counters {
+            cache_write: None,
+            ..counters
+        },
+    ] {
+        assert_eq!(
+            cache_hit_ratio(Provider::Antigravity, "ok", "result.usage.delta", missing),
+            None
+        );
+    }
+    for invalid in [
+        Counters {
+            input: Some(0),
+            cache_read: Some(0),
+            ..counters
+        },
+        Counters {
+            cache_read: Some(101),
+            ..counters
+        },
+        Counters {
+            cache_write: Some(-1),
+            ..counters
+        },
+    ] {
+        assert_eq!(
+            cache_hit_ratio(Provider::Codex, "ok", "result.usage.delta", invalid),
+            None
+        );
+    }
+}
+
+#[test]
 fn claude_turn_records_cache_counters_from_the_result_event() {
     let (hub, job) = hub_and_job(Provider::Claude, None);
     let out = br#"{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":10,"cache_read_input_tokens":500,"cache_creation_input_tokens":20,"output_tokens":5}}"#;

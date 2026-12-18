@@ -6,7 +6,7 @@
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::{AgentJob, providers};
+use super::{AgentJob, Provider, providers};
 use crate::hub::Hub;
 
 /// How the run ended.
@@ -88,6 +88,45 @@ impl Counters {
             thinking: sub(self.thinking, before.thinking)?,
         })
     }
+}
+
+/// Share of a completed turn's input served from cache.
+///
+/// Codex input includes cached tokens. For Claude and the Antigravity breakdown,
+/// count the reported input, cache read, and cache write separately.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "cache analysis has no runtime consumer yet")
+)]
+pub(super) fn cache_hit_ratio(
+    provider: Provider,
+    status: &str,
+    source: &str,
+    counters: Counters,
+) -> Option<f64> {
+    if status != "ok"
+        || !matches!(
+            source,
+            "result.usage" | "result.usage.first" | "result.usage.delta"
+        )
+    {
+        return None;
+    }
+
+    let (input, read, write) = (counters.input?, counters.cache_read?, counters.cache_write?);
+    if input < 0 || read < 0 || write < 0 {
+        return None;
+    }
+    let total = match provider {
+        Provider::Codex => i128::from(input),
+        Provider::Claude | Provider::Antigravity => {
+            i128::from(input) + i128::from(read) + i128::from(write)
+        }
+    };
+    if total == 0 || i128::from(read) > total {
+        return None;
+    }
+    Some(read as f64 / total as f64)
 }
 
 /// What a provider reported at the end of a run.

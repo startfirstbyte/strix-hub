@@ -1733,6 +1733,47 @@ fn prompt_test_job() -> AgentJob {
 }
 
 #[test]
+fn prompts_are_byte_stable_for_unchanged_inputs() {
+    for provider in [Provider::Claude, Provider::Codex, Provider::Antigravity] {
+        for flow in ["roles", "labels"] {
+            let mut job = prompt_test_job();
+            job.provider = provider;
+            job.flow = flow.into();
+            job.labels = vec!["Planning".into(), "Code".into()];
+            let expected = prompt(&job);
+            assert_eq!(prompt(&job), expected, "{provider:?} {flow}");
+            assert_eq!(prompt(&job), expected, "{provider:?} {flow}");
+            job.session = Some("resumed-session".into());
+            assert_eq!(prompt(&job), expected, "{provider:?} {flow} resumed");
+        }
+    }
+}
+
+#[test]
+fn toggling_write_access_with_default_permissions_changes_only_the_writer_hint() {
+    use super::providers::writer_hint;
+
+    for provider in [Provider::Claude, Provider::Codex, Provider::Antigravity] {
+        for flow in ["roles", "labels"] {
+            let mut job = prompt_test_job();
+            job.provider = provider;
+            job.flow = flow.into();
+            let writable = prompt(&job);
+            job.can_write = false;
+            let hint = writer_hint(&job);
+            let read_only = prompt(&job);
+            assert!(!hint.is_empty());
+            assert_eq!(read_only.matches(hint).count(), 1, "{provider:?} {flow}");
+            assert_eq!(
+                read_only.replacen(hint, "", 1),
+                writable,
+                "{provider:?} {flow}"
+            );
+        }
+    }
+}
+
+#[test]
 fn permission_mode_guides_codex_writers_to_native_approvals() {
     use RoomPermissionMode::*;
     let mut job = prompt_test_job();
