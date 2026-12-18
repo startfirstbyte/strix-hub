@@ -541,6 +541,65 @@ fn near_limit_prompt_and_rollover_deliver_the_handoff_once() {
 }
 
 #[test]
+fn unread_rollover_handoff_survives_the_next_admission() {
+    let hub = Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let room = hub
+        .create_room("", "Session", folder.path().to_str(), "review")
+        .unwrap();
+    let id = hub
+        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .unwrap();
+    let mut job = hub.agent_job(id).unwrap().unwrap();
+    let limit = 2_000;
+    hub.read(&job.key).unwrap();
+    hub.note_session_size(id, SessionSize::Exact(1_800))
+        .unwrap();
+    hub.save_handoff(&job.key, "Continue the migration.")
+        .unwrap();
+
+    hub.note_session_size(id, SessionSize::Exact(limit))
+        .unwrap();
+    assert!(hub.roll_large_session(&mut job, limit).unwrap());
+
+    // The replacement turn ended before reading its briefing or recording usage.
+    let mut retry = hub.agent_job(id).unwrap().unwrap();
+    let tokens: i64 = hub
+        .conn()
+        .query_row(
+            "SELECT session_tokens FROM members WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tokens, 0);
+    assert!(!hub.roll_large_session(&mut retry, limit).unwrap());
+    let has_handoff = || {
+        hub.conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM member_handoffs WHERE member_id = ?1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(has_handoff());
+
+    let pack = hub.read(&retry.key).unwrap();
+    assert!(pack.contains("## Your handoff from the previous session"));
+    assert!(pack.contains("Continue the migration."));
+    assert!(!has_handoff());
+    assert!(
+        !hub.read(&retry.key)
+            .unwrap()
+            .contains("Continue the migration.")
+    );
+}
+
+#[test]
 fn session_handoff_threshold_uses_the_rollover_limit() {
     let limit = rollover_limit_from(Some("2000"), Some(1_000_000));
     for (tokens, due) in [
@@ -2469,6 +2528,7 @@ fn labels_room_agent_job_and_build_command() {
     );
     assert!(claude_prompt.contains("hub_tasks"), "{claude_prompt}");
     assert!(claude_prompt.contains("hub_task_update"), "{claude_prompt}");
+    assert!(!claude_prompt.contains("hub_handoff"), "{claude_prompt}");
     assert!(
         !claude_prompt.contains("hub_session_handoff"),
         "{claude_prompt}"
@@ -2493,6 +2553,7 @@ fn labels_room_agent_job_and_build_command() {
         "{empty_prompt}"
     );
     assert!(!empty_prompt.contains("(Master)"), "{empty_prompt}");
+    assert!(!empty_prompt.contains("hub_handoff"), "{empty_prompt}");
     assert!(
         !empty_prompt.contains("hub_session_handoff"),
         "{empty_prompt}"
@@ -2538,6 +2599,7 @@ fn labels_room_agent_job_and_build_command() {
         agy_prompt.contains("A task the Hub assigns to you is yours even without its label"),
         "{agy_prompt}"
     );
+    assert!(!agy_prompt.contains("hub_handoff"), "{agy_prompt}");
     assert!(!agy_prompt.contains("hub_session_handoff"), "{agy_prompt}");
 
     // Claude has the Code label: acceptEdits and follow all the filing rules.

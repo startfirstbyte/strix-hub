@@ -85,7 +85,7 @@ impl Hub {
                     |row| row.get::<_, bool>(0),
                 )?;
             } else {
-                discard_session_handoff(conn, job.member_id)?;
+                discard_compacted_session_handoff(conn, job.member_id)?;
             }
             return Ok(false);
         }
@@ -238,6 +238,21 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     } else {
         Ok(Vec::new())
     }
+}
+
+fn discard_compacted_session_handoff(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
+    // Rollover also reduces usage. Keep its handoff until the new session reads the briefing.
+    let deleted = conn.execute(
+        "DELETE FROM member_handoffs WHERE member_id = ?1 AND EXISTS (
+            SELECT 1 FROM members WHERE id = ?1
+                AND read_upto_msg_id IS NOT NULL AND summary_seen_version >= 0
+        )",
+        [member_id],
+    )?;
+    if deleted != 0 {
+        tracing::debug!(target: super::LOG_TARGET, member = member_id, "Discarded session handoff after usage dropped");
+    }
+    Ok(())
 }
 
 fn discard_session_handoff(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
