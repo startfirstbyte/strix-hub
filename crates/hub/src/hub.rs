@@ -60,6 +60,8 @@ const RESUMED_CONTEXT_BUDGET_TOKENS: usize = 8_000;
 /// [`CONTEXT_BUDGET_TOKENS`] to leave room for other people's information.
 const OWN_MESSAGE_TOKENS: usize = 2_000;
 const OWN_BUDGET_TOKENS: usize = CONTEXT_BUDGET_TOKENS / 4;
+/// Maximum tokens per peer message in a briefing unless it woke the recipient.
+const PEER_MESSAGE_TOKENS: usize = 2_000;
 /// The token describes the final answer of a dependence, and of everything dependent combined.
 const DEP_REPLY_TOKENS: usize = 2000;
 const DEP_TOTAL_TOKENS: usize = 8000;

@@ -2135,8 +2135,22 @@ fn dependent_task_receives_the_final_reply_of_its_dependency() {
             params![msg, "long ".repeat(4000)],
         )
         .unwrap();
-    h.read(&bk).unwrap();
-    let dep = dep_section(&h.read(&bk).unwrap());
+    // Present the long result as unread again to exercise both briefing sections.
+    h.conn()
+        .execute(
+            "UPDATE members SET read_upto_msg_id = ?2 WHERE id = ?1",
+            params![claude, msg - 1],
+        )
+        .unwrap();
+    let brief = h.read(&bk).unwrap();
+    let (messages, _) = brief.split_once("## Your task").unwrap();
+    let clipped = messages
+        .lines()
+        .find(|line| line.starts_with(&format!("#{msg} ")))
+        .unwrap();
+    assert!(clipped.ends_with(&format!("hub_history message_id={msg})")));
+    let dep = dep_section(&brief);
+    assert!(!dep.contains(&format!("see #{msg} above")), "{dep}");
     assert!(
         dep.contains(" — remember port 8080 [Attachments: a.md]"),
         "{dep}"
