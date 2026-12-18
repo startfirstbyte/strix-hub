@@ -781,3 +781,42 @@ async fn isolated_digest_action_uses_room_authority_without_an_approval_request(
     };
     assert!(response.contains("Observers cannot update room decisions"));
 }
+
+#[tokio::test]
+async fn isolated_handoff_action_saves_without_an_approval_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let room = hub
+        .create_room("", "Session", dir.path().to_str(), "review")
+        .unwrap();
+    let member_id = hub
+        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .unwrap();
+    let mut job = hub.agent_job(member_id).unwrap().unwrap();
+    job.permission_mode = Some(RoomPermissionMode::Manual);
+    job.can_write = false;
+    assert!(handoff_action_hint(&job).is_empty());
+    job.handoff_due = true;
+    assert!(handoff_action_hint(&job).contains(r#""action":"session_handoff""#));
+
+    let request =
+        parse_action(r#"{"action":"session_handoff","text":"Finish the migration."}"#).unwrap();
+    assert_eq!(
+        request.activity(),
+        Some(("hub_session_handoff", "Save session handoff"))
+    );
+    let ActionResult::NextPrompt(response) = handle_action(&hub, &job, request).await.unwrap()
+    else {
+        panic!("Expected a saved handoff result");
+    };
+    assert!(response.contains("Handoff saved through #"));
+    let preview = hub.preview_isolated_briefing(&job.key).unwrap();
+    assert!(preview.text.contains("\n>Finish the migration."));
+    let requests: i64 = hub
+        .conn()
+        .query_row("SELECT count(*) FROM permission_requests", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(requests, 0);
+}
