@@ -323,6 +323,17 @@ fn task_response(result: Result<String>) -> String {
     .to_string()
 }
 
+fn digest_action_hint(member: &crate::hub::Member) -> &'static str {
+    if member.check_digest_update_access().is_err() {
+        return "";
+    }
+    if member.flow == "labels" {
+        r#"When a decision is made or a task completes, update the room decisions with {"action":"digest_update","decisions":"Complete room decisions"} (hub_digest_update)."#
+    } else {
+        r#"For hub_digest_update use {"action":"digest_update","decisions":"Complete room decisions"}."#
+    }
+}
+
 async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<ActionResult> {
     let next = match request {
         Request::Answer { text } => return Ok(ActionResult::Answer(text)),
@@ -625,13 +636,7 @@ States: done, waiting (waiting_on user or provider), blocked, cancelled (Master 
     } else {
         ""
     };
-    let digest_action = if job.flow == "labels" && job.is_master {
-        r#"When a decision is made or a task completes, update the room decisions with {"action":"digest_update","decisions":"Complete room decisions"} (hub_digest_update)."#
-    } else if job.flow == "roles" {
-        r#"For hub_digest_update use {"action":"digest_update","decisions":"Complete room decisions"}."#
-    } else {
-        ""
-    };
+    let digest_action = digest_action_hint(&hub.member(&job.key)?);
     let mut text = format!(
         r#"Start a NEW turn. Previous actions have ended. Follow the latest user request in the briefing. {policy}
 You are {} in a Strix room. Your local directory is isolated. Use only the Strix action protocol below, never native tools. Reply with exactly one JSON object without markdown. Paths are relative to the project. Strix handles approvals and sends results. Available actions:
