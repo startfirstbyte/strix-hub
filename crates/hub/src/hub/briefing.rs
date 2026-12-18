@@ -311,10 +311,10 @@ fn briefing(
         }
     }
 
-    let (mut msgs, own) = briefing_messages(conn, m, inbox_through)?;
+    let mut messages = briefing_messages(conn, m, inbox_through)?;
     let folders = work_folders(conn, m.id)?;
-    localize_attachments(&mut msgs, &folders);
-    let shown_whole = append_messages(m, &msgs, &own, &mut out);
+    localize_attachments(&mut messages.msgs, &folders);
+    let shown_whole = append_messages(m, &messages, &mut out);
     append_task_context(conn, m, &folders, &shown_whole, &mut out)?;
 
     let through = conn.query_row(
@@ -544,17 +544,25 @@ fn append_role_context(
     Ok(())
 }
 
+struct BriefingMessages {
+    msgs: Vec<MessageView>,
+    own: HashSet<i64>,
+    peers: HashSet<i64>,
+    called: HashSet<i64>,
+}
+
 fn briefing_messages(
     conn: &Connection,
     m: &Member,
     inbox_through: Option<i64>,
-) -> Result<(Vec<MessageView>, HashSet<i64>)> {
+) -> Result<BriefingMessages> {
     let after = m.read_upto.unwrap_or(0);
+    let through = inbox_through.unwrap_or(i64::MAX);
     let mut msgs = load_messages(
         conn,
         m.room_id,
         after,
-        inbox_through.unwrap_or(i64::MAX),
+        through,
         m.read_upto.map(|_| m.id),
         -1,
     )?;
@@ -566,8 +574,16 @@ fn briefing_messages(
             .query_map(params![m.room_id, m.id], |r| r.get(0))?
             .collect::<Result<_, _>>()?,
     };
-    // Just keep the identification notice for this agent, even if the
-    // previous turn locked the inbox but the agent hasn't called hub_read.
+    let peers = conn
+        .prepare(
+            "SELECT id FROM messages
+             WHERE room_id = ?1 AND id > ?2 AND id <= ?3
+               AND member_id IS NOT NULL AND member_id != ?4 AND kind != 'event'",
+        )?
+        .query_map(params![m.room_id, after, through, m.id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    // Keep wake messages, including direct notices whose inbox entries were
+    // already marked delivered before the agent called hub_read.
     let called: HashSet<i64> = conn
         .prepare(
             "SELECT message_id FROM inbox WHERE member_id = ?1 AND wake = 1 AND message_id > ?2",
@@ -579,17 +595,17 @@ fn briefing_messages(
             || called.contains(&msg.id)
             || !crate::permissions::is_permission_notice(&msg.body)
     });
-    Ok((msgs, own))
+    Ok(BriefingMessages {
+        msgs,
+        own,
+        peers,
+        called,
+    })
 }
 
 // Select newest first, then display in chronological order. Task context can
 // skip replies that were already shown in full.
-fn append_messages(
-    m: &Member,
-    msgs: &[MessageView],
-    own: &HashSet<i64>,
-    out: &mut String,
-) -> HashSet<i64> {
+fn append_messages(m: &Member, messages: &BriefingMessages, out: &mut String) -> HashSet<i64> {
     let budget = if m.read_upto.is_none() {
         CONTEXT_BUDGET_TOKENS
     } else {
@@ -600,11 +616,13 @@ fn append_messages(
     let mut own_used = 0usize;
     let mut dropped: Vec<i64> = vec![];
     let mut shown_whole: HashSet<i64> = HashSet::new();
-    for msg in msgs.iter().rev() {
-        let mine = own.contains(&msg.id);
+    for msg in messages.msgs.iter().rev() {
+        let mine = messages.own.contains(&msg.id);
         let whole = text::format_message(msg);
         let line = if mine {
             clip_message(&whole, OWN_MESSAGE_TOKENS, msg.id)
+        } else if messages.peers.contains(&msg.id) && !messages.called.contains(&msg.id) {
+            clip_message(&whole, PEER_MESSAGE_TOKENS, msg.id)
         } else {
             whole.clone()
         };
