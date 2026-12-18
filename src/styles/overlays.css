@@ -10,7 +10,7 @@
 .backdrop { position: fixed; inset: 0; z-index: 10; }
 .popover {
   position: absolute; right: 0; top: 38px; width: 380px; z-index: 16; background: var(--surface);
-  border: 1px solid var(--line); border-radius: 14px; padding: 14px 20px 16px; box-shadow: 0 12px 32px rgba(31,43,40,.18);
+  border: 1px solid var(--line); border-radius: 14px; padding: 14px 20px 16px; box-shadow: 0 12px 32px var(--shadow);
   /* The window cannot scroll, so a popup opened outside a scroller has to scroll by itself. */
   max-height: calc(100vh - 56px); overflow-y: auto;
 }
