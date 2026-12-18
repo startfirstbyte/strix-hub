@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Fast gate on staged changes. Installed by scripts/install-hooks.sh.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+node scripts/rules-check.mjs --staged
+
+staged="$(git diff --cached --name-only --diff-filter=ACM)"
+if grep -qE '\.rs$' <<<"$staged"; then
+    cargo fmt --all --check
+fi
+ts_files="$(grep -E '\.(ts|tsx|mjs|js)$' <<<"$staged" || true)"
+if [[ -n "$ts_files" ]]; then
+    # shellcheck disable=SC2086
+    npx --no-install eslint --max-warnings 0 $ts_files
+fi

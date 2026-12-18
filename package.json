@@ -11,7 +11,8 @@
     "typecheck": "node node_modules/typescript7/bin/tsc --noEmit",
     "build": "npm run typecheck && vite build",
     "lint": "eslint . --max-warnings 0",
-    "test": "node --test \"src/**/*.test.mjs\"",
+    "test": "node --test \"src/**/*.test.mjs\" \"scripts/**/*.test.mjs\"",
+    "check": "bash scripts/check.sh",
     "tauri": "tauri"
   },
   "dependencies": {
