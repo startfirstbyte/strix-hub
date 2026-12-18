@@ -797,12 +797,13 @@ async fn isolated_handoff_action_saves_without_an_approval_request() {
     job.can_write = false;
     assert!(handoff_action_hint(&job).is_empty());
     job.handoff_due = true;
-    assert!(handoff_action_hint(&job).contains(r#""action":"handoff""#));
+    assert!(handoff_action_hint(&job).contains(r#""action":"session_handoff""#));
 
-    let request = parse_action(r#"{"action":"handoff","text":"Finish the migration."}"#).unwrap();
+    let request =
+        parse_action(r#"{"action":"session_handoff","text":"Finish the migration."}"#).unwrap();
     assert_eq!(
         request.activity(),
-        Some(("hub_handoff", "Save session handoff"))
+        Some(("hub_session_handoff", "Save session handoff"))
     );
     let ActionResult::NextPrompt(response) = handle_action(&hub, &job, request).await.unwrap()
     else {

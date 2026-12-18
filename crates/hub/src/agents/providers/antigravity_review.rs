@@ -202,7 +202,7 @@ enum Request {
     DigestUpdate {
         decisions: String,
     },
-    Handoff {
+    SessionHandoff {
         text: String,
     },
     Read {
@@ -339,7 +339,7 @@ fn digest_action_hint(member: &crate::hub::Member) -> &'static str {
 
 fn handoff_action_hint(job: &AgentJob) -> &'static str {
     if job.handoff_due {
-        "\nYour session is close to its limit and will be replaced soon. Before you answer, save your current goal, progress, decisions and reasons, next steps, and files with {\"action\":\"handoff\",\"text\":\"Short session handoff\"}."
+        "\nYour session is close to its limit and will be replaced soon. Before you answer, save your current goal, progress, decisions and reasons, next steps, and files with {\"action\":\"session_handoff\",\"text\":\"Short session handoff\"}."
     } else {
         ""
     }
@@ -375,7 +375,7 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
         Request::DigestUpdate { decisions } => {
             task_response(hub.update_digest(&job.key, &decisions))
         }
-        Request::Handoff { text } => task_response(hub.save_handoff(&job.key, &text)),
+        Request::SessionHandoff { text } => task_response(hub.save_handoff(&job.key, &text)),
         Request::Read { path } => read_project_file(hub, job, &path)
             .unwrap_or_else(|error| json!({"error":error.to_string()}).to_string()),
         Request::CreateTasks { .. } | Request::UpdateTask { .. } | Request::ReviewTask { .. }
@@ -449,7 +449,7 @@ impl Request {
             Self::List { path, .. } => Some(("List", path.as_deref().unwrap_or("."))),
             Self::History { .. } => Some(("hub_history", "Read room history")),
             Self::DigestUpdate { .. } => Some(("hub_digest_update", "Update room decisions")),
-            Self::Handoff { .. } => Some(("hub_handoff", "Save session handoff")),
+            Self::SessionHandoff { .. } => Some(("hub_session_handoff", "Save session handoff")),
             Self::Read { path } => Some(("Read", path)),
             Self::Write { path, .. } => Some(("Write", path)),
             Self::Delete { path } => Some(("Delete", path)),

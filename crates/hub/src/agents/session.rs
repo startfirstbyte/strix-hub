@@ -77,9 +77,20 @@ impl Hub {
             return Ok(false);
         }
         let (tokens, limit) = session_usage(conn, job.member_id, limit_for)?;
-        job.handoff_due = handoff_due(tokens, limit);
+        if tokens < limit {
+            if handoff_due(tokens, limit) {
+                job.handoff_due = !conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM member_handoffs WHERE member_id = ?1)",
+                    [job.member_id],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            } else {
+                discard_session_handoff(conn, job.member_id)?;
+            }
+            return Ok(false);
+        }
         // The isolated adapter opens the replacement before changing the stored session.
-        if tokens < limit || isolated_antigravity_session(job).is_some() {
+        if isolated_antigravity_session(job).is_some() {
             return Ok(false);
         }
         let session = initial_cli_session(job.provider);
@@ -215,6 +226,7 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     )?;
     if n > 0 {
         start_fresh_session(conn, member_id, session.as_deref())?;
+        discard_session_handoff(conn, member_id)?;
     }
     insert_event(
         conn,
@@ -226,6 +238,17 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     } else {
         Ok(Vec::new())
     }
+}
+
+fn discard_session_handoff(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
+    let deleted = conn.execute(
+        "DELETE FROM member_handoffs WHERE member_id = ?1",
+        [member_id],
+    )?;
+    if deleted != 0 {
+        tracing::debug!(target: super::LOG_TARGET, member = member_id, "Discarded stale session handoff");
+    }
+    Ok(())
 }
 
 /// Reset the session and request a full briefing, retaining the configured model's known window.

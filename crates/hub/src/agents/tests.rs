@@ -472,12 +472,37 @@ fn near_limit_prompt_and_rollover_deliver_the_handoff_once() {
         .unwrap();
     hub.read(&job.key).unwrap();
 
-    for (tokens, hint) in [(1_000, false), (1_700, true)] {
+    for (tokens, hint) in [(1_000, false), (1_800, true)] {
         hub.note_session_size(id, SessionSize::Exact(tokens))
             .unwrap();
         assert!(!hub.roll_large_session(&mut job, limit).unwrap());
-        assert_eq!(prompt(&job).contains("call hub_handoff"), hint);
+        assert_eq!(prompt(&job).contains("call hub_session_handoff"), hint);
     }
+    let has_handoff = || {
+        hub.conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM member_handoffs WHERE member_id = ?1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    hub.save_handoff(&job.key, "Plan before compaction.")
+        .unwrap();
+    assert!(!hub.roll_large_session(&mut job, limit).unwrap());
+    assert!(!prompt(&job).contains("call hub_session_handoff"));
+    assert!(has_handoff());
+
+    hub.note_session_size(id, SessionSize::Exact(1_000))
+        .unwrap();
+    assert!(!hub.roll_large_session(&mut job, limit).unwrap());
+    assert!(!job.handoff_due);
+    assert!(!has_handoff());
+
+    hub.note_session_size(id, SessionSize::Exact(1_800))
+        .unwrap();
+    assert!(!hub.roll_large_session(&mut job, limit).unwrap());
+    assert!(prompt(&job).contains("call hub_session_handoff"));
     let saved = hub
         .save_handoff(&job.key, "Continue the migration.\r\n## Next step")
         .unwrap();
@@ -575,8 +600,21 @@ fn restart_sends_full_context_pack() {
     let key = hub.agent_job(id).unwrap().unwrap().key;
     hub.read(&key).unwrap();
     assert!(!hub.read(&key).unwrap().contains("## Your role"));
+    hub.save_handoff(&key, "State from the previous session.")
+        .unwrap();
     hub.restart_agent(id).unwrap();
-    assert!(hub.read(&key).unwrap().contains("## Your role"));
+    let saved_handoff: bool = hub
+        .conn()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM member_handoffs WHERE member_id = ?1)",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!saved_handoff);
+    let briefing = hub.read(&key).unwrap();
+    assert!(briefing.contains("## Your role"));
+    assert!(!briefing.contains("State from the previous session."));
 }
 
 #[test]
@@ -1853,7 +1891,7 @@ fn prompts_are_byte_stable_for_unchanged_inputs() {
                 assert_eq!(prompt(&job), expected, "{provider:?} {flow} resumed");
                 job.handoff_due = true;
                 let near_limit = prompt(&job);
-                assert_eq!(near_limit.matches("call hub_handoff").count(), 1);
+                assert_eq!(near_limit.matches("call hub_session_handoff").count(), 1);
                 assert_eq!(prompt(&job), near_limit);
                 assert_eq!(
                     near_limit.split_once("\nYour session is close").unwrap().0,
@@ -2431,7 +2469,10 @@ fn labels_room_agent_job_and_build_command() {
     );
     assert!(claude_prompt.contains("hub_tasks"), "{claude_prompt}");
     assert!(claude_prompt.contains("hub_task_update"), "{claude_prompt}");
-    assert!(!claude_prompt.contains("hub_handoff"), "{claude_prompt}");
+    assert!(
+        !claude_prompt.contains("hub_session_handoff"),
+        "{claude_prompt}"
+    );
 
     claude_job.mode = "auto".into();
     let auto_args =
@@ -2452,7 +2493,10 @@ fn labels_room_agent_job_and_build_command() {
         "{empty_prompt}"
     );
     assert!(!empty_prompt.contains("(Master)"), "{empty_prompt}");
-    assert!(!empty_prompt.contains("hub_handoff"), "{empty_prompt}");
+    assert!(
+        !empty_prompt.contains("hub_session_handoff"),
+        "{empty_prompt}"
+    );
 
     // Open Antigravity with the Code label and the second room for Claude with the Code.
     let agy_id = hub
@@ -2494,7 +2538,7 @@ fn labels_room_agent_job_and_build_command() {
         agy_prompt.contains("A task the Hub assigns to you is yours even without its label"),
         "{agy_prompt}"
     );
-    assert!(!agy_prompt.contains("hub_handoff"), "{agy_prompt}");
+    assert!(!agy_prompt.contains("hub_session_handoff"), "{agy_prompt}");
 
     // Claude has the Code label: acceptEdits and follow all the filing rules.
     let room2 = hub

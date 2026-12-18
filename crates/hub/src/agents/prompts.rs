@@ -10,7 +10,7 @@ pub(super) const RESPONSE_GUIDANCE: &str = "How to respond to the user
 
 pub(crate) fn prompt(job: &AgentJob) -> String {
     let handoff = if job.handoff_due {
-        "\nYour session is close to its limit and will be replaced soon. Before you finish this turn, call hub_handoff with a short handoff: current goal, what is done, decisions and reasons, next steps, and files involved."
+        "\nYour session is close to its limit and will be replaced soon. Before you finish this turn, call hub_session_handoff with a short handoff: current goal, what is done, decisions and reasons, next steps, and files involved."
     } else {
         ""
     };
