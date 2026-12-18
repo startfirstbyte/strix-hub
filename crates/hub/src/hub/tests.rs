@@ -1614,6 +1614,130 @@ fn single_oversized_message_is_reported_and_readable() {
 }
 
 #[test]
+fn omission_notice_names_senders_and_tasks() {
+    let h = hub();
+    let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (ck, _) = seat(&h, &code, "Coder");
+    let (rk, reviewer) = seat(&h, &code, "Reviewer");
+    drain(&h, &[&ck, &rk]);
+    let body = "x".repeat(5000);
+    let mut senders = std::collections::BTreeMap::new();
+    let mut post = |id: i64, who: &'static str| senders.insert(id, who);
+    post(h.post_user(&code, &body).unwrap(), "User");
+    for who in ["Reviewer", "User", "Reviewer", "Reviewer"] {
+        let id = match who {
+            "User" => h.post_user(&code, &body).unwrap(),
+            _ => {
+                h.post_agent(&rk, &body, None).unwrap();
+                h.messages(&code, 0).unwrap().last().unwrap().id
+            }
+        };
+        post(id, who);
+    }
+    for _ in 0..6 {
+        h.post_agent(&rk, &body, None).unwrap();
+    }
+    let label = label_id(&h, "Code");
+    let conn = h.conn();
+    conn.execute(
+        "INSERT INTO plans(room_id) VALUES ((SELECT id FROM rooms WHERE code = ?1))",
+        [&code],
+    )
+    .unwrap();
+    let plan = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO tasks(plan_id, member_id, label_id, title) VALUES (?1, ?2, ?3, 'Fix')",
+        params![plan, reviewer, label],
+    )
+    .unwrap();
+    let task = conn.last_insert_rowid();
+    let first = *senders.keys().next().unwrap();
+    conn.execute(
+        "UPDATE messages SET task_id = ?1 WHERE id IN (?2, ?3)",
+        params![task, first, first + 1],
+    )
+    .unwrap();
+    drop(conn);
+
+    let brief = h.read(&ck).unwrap();
+    let shown = line_ids(&brief);
+    let dropped: Vec<i64> = senders
+        .keys()
+        .filter(|id| !shown.contains(id))
+        .copied()
+        .collect();
+    assert!(dropped.len() >= 2, "{brief}");
+    let count = |who: &str| dropped.iter().filter(|id| senders[id] == who).count();
+    let task_count = dropped.iter().filter(|id| **id <= first + 1).count();
+    let expected = format!(
+        "Senders: User {}, Reviewer {}. Tasks: #{task} ({task_count}).)",
+        count("User"),
+        count("Reviewer")
+    );
+    assert!(brief.contains(&expected), "{expected}\n{brief}");
+}
+
+#[test]
+fn omission_notice_leaves_out_tasks_when_none_apply() {
+    let h = hub();
+    let code = h.create_room("", "Work", None, "review").unwrap().code;
+    let (ck, _) = seat(&h, &code, "Coder");
+    drain(&h, &[&ck]);
+    for _ in 0..12 {
+        h.post_user(&code, &"x".repeat(3000)).unwrap();
+    }
+    let brief = h.read(&ck).unwrap();
+    assert!(brief.contains(" Senders: User "), "{brief}");
+    assert!(!brief.contains("Tasks:"), "{brief}");
+}
+
+fn dropped_view(id: i64, role: Option<&str>, kind: &str, task_id: Option<i64>) -> MessageView {
+    MessageView {
+        id,
+        kind: kind.into(),
+        from: "ignored".into(),
+        role: role.map(Into::into),
+        body: String::new(),
+        reply_to: None,
+        created_at: 0,
+        attachments: vec![],
+        task_id,
+    }
+}
+
+#[test]
+fn omission_breakdown_orders_names_and_limits_lists() {
+    use super::briefing::omitted_breakdown;
+    let views = [
+        dropped_view(1, Some("Codex"), "chat", Some(15)),
+        dropped_view(2, None, "chat", Some(12)),
+        dropped_view(3, Some("Codex"), "chat", Some(12)),
+        dropped_view(4, None, "chat", None),
+        dropped_view(5, Some("Codex"), "chat", None),
+        dropped_view(6, None, "event", None),
+    ];
+    let refs: Vec<&MessageView> = views.iter().collect();
+    assert_eq!(
+        omitted_breakdown(&refs),
+        "Senders: User 2, Codex 3, Hub 1. Tasks: #12 (2), #15 (1)."
+    );
+    // Ties are alphabetical, and the order does not depend on arrival.
+    let reversed: Vec<&MessageView> = views.iter().rev().collect();
+    assert_eq!(omitted_breakdown(&reversed), omitted_breakdown(&refs));
+
+    // Seven roles, the user, and seven tasks: the user stays listed, the rest is counted.
+    let many: Vec<MessageView> = (1..=7)
+        .map(|i| dropped_view(i, Some(&format!("Role{i}")), "chat", Some(20 + i)))
+        .chain([dropped_view(8, None, "chat", None)])
+        .collect();
+    let refs: Vec<&MessageView> = many.iter().collect();
+    assert_eq!(
+        omitted_breakdown(&refs),
+        "Senders: User 1, Role1 1, Role2 1, Role3 1, Role4 1, and 3 more. Tasks: #21 (1), #22 (1), #23 (1), #24 (1), #25 (1), and 2 more."
+    );
+}
+
+#[test]
 fn isolated_ack_preserves_writer_refresh() {
     let h = hub();
     let code = h.create_room("", "Review", None, "review").unwrap().code;

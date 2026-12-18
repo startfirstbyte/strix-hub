@@ -3,6 +3,8 @@
 use crate::hub::MessageView;
 
 const ASCII_CHARS_PER_TOKEN: usize = 4;
+/// What agents call the person using Strix.
+pub(crate) const USER_LABEL: &str = "User";
 
 /// Roughly four ASCII characters or one non-ASCII character per token.
 /// This errs high for Vietnamese and CJK text.
@@ -97,13 +99,18 @@ pub(crate) fn fts_query(q: &str) -> String {
         .join(" AND ")
 }
 
+/// How agents see the sender of `m`: its role, `Hub` for an event, or `User`.
+pub(crate) fn sender_label(m: &MessageView) -> &str {
+    match (&m.role, m.kind.as_str()) {
+        (Some(role), _) => role,
+        (None, "event") => "Hub",
+        (None, _) => USER_LABEL,
+    }
+}
+
 /// A short line for agent: `#12 Coder: DONE 1` or `#13 Hub: ...`.
 pub(crate) fn format_message(m: &MessageView) -> String {
-    let who = match (&m.role, m.kind.as_str()) {
-        (Some(role), _) => role.clone(),
-        (None, "event") => "Hub".to_string(),
-        (None, _) => "User".to_string(),
-    };
+    let who = sender_label(m);
     let reply = m
         .reply_to
         .map(|r| format!(" (reply to #{r})"))
