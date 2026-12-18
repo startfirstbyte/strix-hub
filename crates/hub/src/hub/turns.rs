@@ -608,9 +608,6 @@ fn cap_reply(reply: &str) -> String {
     if text::estimate_tokens(reply) <= MAX_REPLY_TOKENS {
         return reply.to_string();
     }
-    // `estimate_tokens` counts three characters a token.
-    let keep = MAX_REPLY_TOKENS * 3 - NOTE.chars().count();
-    let mut out: String = reply.chars().take(keep).collect();
-    out.push_str(NOTE);
-    out
+    let budget = MAX_REPLY_TOKENS.saturating_sub(text::estimate_tokens(NOTE));
+    text::take_tokens(reply, budget).to_owned() + NOTE
 }

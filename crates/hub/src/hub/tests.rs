@@ -229,10 +229,10 @@ fn turn_reply_is_skipped_capped_and_muted() {
     );
 
     // Longer than hub_post's limits remain posted; too bare is cut.
-    let long = "x".repeat(MAX_MESSAGE_TOKENS * 3 + 30);
+    let long = "x".repeat(MAX_MESSAGE_TOKENS * 4 + 1);
     h.post_turn_reply(c, &turn, &long).unwrap().unwrap();
     assert_eq!(last_body(&h, &code), long);
-    h.post_turn_reply(c, &turn, &"y".repeat(MAX_REPLY_TOKENS * 4))
+    h.post_turn_reply(c, &turn, &"日".repeat(MAX_REPLY_TOKENS + 1))
         .unwrap()
         .unwrap();
     let body = last_body(&h, &code);
@@ -639,13 +639,16 @@ fn long_message_is_refused_and_no_role_cannot_post() {
             .contains("no role yet")
     );
     h.assign_role(id_of(&h, &k), Some("Coder")).unwrap();
-    let long = "x".repeat(MAX_MESSAGE_TOKENS * 4);
-    assert!(
-        h.post_agent(&k, &long, None)
-            .unwrap_err()
-            .to_string()
-            .contains("file")
-    );
+    let ascii_at_limit = "x".repeat(MAX_MESSAGE_TOKENS * 4);
+    h.post_agent(&k, &ascii_at_limit, None).unwrap();
+    for over_limit in [ascii_at_limit + "x", "日".repeat(MAX_MESSAGE_TOKENS + 1)] {
+        assert!(
+            h.post_agent(&k, &over_limit, None)
+                .unwrap_err()
+                .to_string()
+                .contains("file")
+        );
+    }
 }
 
 #[test]
