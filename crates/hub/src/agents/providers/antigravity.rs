@@ -7,10 +7,12 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::agents::{
-    AGY_TURN_TOKENS, AgentEngine, AgentJob, SessionSize, command, first_error_line, last_event,
-    prompt,
+    AGY_TOOL_STEP_TOKENS, AGY_TURN_TOKENS, AgentEngine, AgentJob, SessionSize, command,
+    first_error_line, last_event, prompt,
 };
+use crate::hub::Hub;
 use crate::permissions::RoomPermissionMode;
+use crate::text::estimate_tokens;
 
 /// Find the Antigravity CLI `agy`: `STRIX_AGY_CMD`, PATH, and then place the settings.
 /// (`%LOCALAPPDATA%\agy`, `%LOCALAPPDATA%\Antigravity`, `%LOCALAPPDATA%\Programs\Antigravity IDE\bin`
@@ -156,9 +158,20 @@ pub(crate) fn build_command(job: &AgentJob, eng: &AgentEngine) -> Result<tokio::
     Ok(cmd)
 }
 
-/// Sessions after one turn: non-reported agy, plus a fixed level per turn.
-pub(crate) fn session_size() -> Option<SessionSize> {
-    Some(SessionSize::Grew(AGY_TURN_TOKENS))
+/// Estimate growth from the content added in this turn. agy's usage is cumulative.
+pub(crate) fn session_size(hub: &Hub, job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
+    let (served_tokens, tool_steps) = hub.turn_measure(job.member_id).unwrap_or_default();
+    let measured = (estimate_tokens(&prompt(job)) as i64)
+        .saturating_add(served_tokens)
+        .saturating_add(tool_steps.saturating_mul(AGY_TOOL_STEP_TOKENS));
+    let growth = match agy_result(stdout) {
+        Some(result) => {
+            let reply = result["response"].as_str().unwrap_or_default();
+            measured.saturating_add(estimate_tokens(reply) as i64)
+        }
+        None => measured.max(AGY_TURN_TOKENS),
+    };
+    Some(SessionSize::Grew(growth))
 }
 
 /// The result of an agy turn: `result` in the final event of `stream-json`, or envelope
@@ -294,6 +307,19 @@ mod tests {
     use crate::agents::Provider;
     use std::{path::PathBuf, time::Duration};
 
+    fn session_fixture() -> (Hub, AgentJob, tempfile::TempDir) {
+        let folder = tempfile::tempdir().unwrap();
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let room = hub
+            .create_room("", "Session", folder.path().to_str(), "auto")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Designer", None, None)
+            .unwrap();
+        let job = hub.agent_job(id).unwrap().unwrap();
+        (hub, job, folder)
+    }
+
     #[test]
     fn auto_denies_every_mcp_server_but_strix() {
         let dir = tempfile::tempdir().unwrap();
@@ -336,8 +362,67 @@ mod tests {
     }
 
     #[test]
-    fn agy_session_grows_by_a_fixed_amount_per_turn() {
-        assert_eq!(session_size(), Some(SessionSize::Grew(AGY_TURN_TOKENS)));
+    fn agy_session_grows_with_measured_turn_content() {
+        // #278: a fixed 10,000 tokens overcounted small turns and undercounted large turns.
+        let (hub, job, _folder) = session_fixture();
+        let _turn = hub.begin_activity(job.member_id);
+        let raw_reply = "ok\n  ";
+        let result = json!({"event":"result","result":{
+            "response":raw_reply, "usage":{"input_tokens":150_000,"output_tokens":1_000}
+        }});
+        let prompt_tokens = estimate_tokens(&prompt(&job)) as i64;
+        let expected = prompt_tokens + estimate_tokens(raw_reply) as i64;
+        assert!(expected < AGY_TURN_TOKENS);
+        assert_eq!(
+            session_size(&hub, &job, result.to_string().as_bytes()),
+            Some(SessionSize::Grew(expected))
+        );
+
+        let denied =
+            br#"{"status":"SUCCESS","response":"","denied_actions":[{"action":"command"}]}"#;
+        assert_eq!(
+            session_size(&hub, &job, denied),
+            Some(SessionSize::Grew(prompt_tokens))
+        );
+    }
+
+    #[test]
+    fn agy_growth_includes_served_text_and_live_tool_steps() {
+        let (hub, job, _folder) = session_fixture();
+        hub.note_served(&job.key, "outside the turn");
+        assert_eq!(hub.turn_measure(job.member_id), None);
+        let turn = hub.begin_activity(job.member_id);
+        assert_eq!(hub.turn_measure(job.member_id), Some((0, 0)));
+        hub.note_served(&job.key, &"字".repeat(40_000));
+        hub.note_agent_output(
+            job.member_id,
+            br#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"read_file"}}"#,
+        );
+        let measured = estimate_tokens(&prompt(&job)) as i64 + 40_000 + AGY_TOOL_STEP_TOKENS;
+        assert_eq!(
+            session_size(
+                &hub,
+                &job,
+                br#"{"event":"result","result":{"response":"ok"}}"#
+            ),
+            Some(SessionSize::Grew(measured + 1))
+        );
+        assert_eq!(
+            session_size(&hub, &job, b""),
+            Some(SessionSize::Grew(measured))
+        );
+        drop(turn);
+        assert_eq!(hub.turn_measure(job.member_id), None);
+    }
+
+    #[test]
+    fn agy_growth_falls_back_when_no_result_parses() {
+        let (hub, job, _folder) = session_fixture();
+        let cut = b"{\"event\":\"init\",\"conversation_id\":\"c-3\"}\n{\"event\":\"result\",\"result\":{\"conv";
+        assert_eq!(
+            session_size(&hub, &job, cut),
+            Some(SessionSize::Grew(AGY_TURN_TOKENS))
+        );
     }
 
     #[test]

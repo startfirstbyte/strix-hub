@@ -120,8 +120,10 @@ pub(crate) const AGENT_BATCH_SECS: i64 = 20;
 pub(crate) const SESSION_ROLLOVER_TOKENS: i64 = 150_000;
 /// For example, the model has a context window of one million tokens.
 pub(crate) const LARGE_SESSION_ROLLOVER_TOKENS: i64 = 500_000;
-/// Antigravity doesn't tell the size of the session: each turn counts this token.
+/// Fallback turn growth when Antigravity has no result or Codex lacks rollout context.
 pub(crate) const AGY_TURN_TOKENS: i64 = 10_000;
+/// Heuristic allowance for agy tool output the Hub cannot see. Tune after a live agy run.
+pub(crate) const AGY_TOOL_STEP_TOKENS: i64 = 1_000;
 
 /// The size of the session is measured after one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
