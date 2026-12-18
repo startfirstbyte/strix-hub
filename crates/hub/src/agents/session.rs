@@ -266,7 +266,11 @@ fn discard_session_handoff(conn: &rusqlite::Connection, member_id: i64) -> Resul
     Ok(())
 }
 
-/// Reset the session and request a full briefing, retaining the configured model's known window.
+/// Set the new CLI session ID, or clear it when the provider chooses the ID.
+/// Reset `session_tokens` to zero, `summary_seen_version` to -1, and
+/// `read_upto_msg_id` to NULL to request a full briefing.
+/// Keep `session_context_window` for the same model and preserve any handoff.
+/// Manual Restart discards the handoff separately.
 pub(super) fn start_fresh_session(
     conn: &rusqlite::Connection,
     member_id: i64,
