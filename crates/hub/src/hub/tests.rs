@@ -1699,6 +1699,102 @@ fn history_stays_in_the_room_pages_and_changes_nothing() {
 }
 
 #[test]
+fn fresh_briefing_clips_peer_messages_and_keeps_user_messages_and_events_whole() {
+    let h = hub();
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    seat(&h, &room.code, "Master");
+    let (_, coder) = seat(&h, &room.code, "Coder");
+    let (reviewer_key, reviewer) = seat(&h, &room.code, "Reviewer");
+    let member = h.member(&reviewer_key).unwrap();
+    assert!(member.read_upto.is_none());
+    let body = "日".repeat(PEER_MESSAGE_TOKENS + 1);
+    let turn = h.turn_start(coder).unwrap();
+    let peer_id = h.post_turn_reply(coder, &turn, &body).unwrap().unwrap();
+    let user_id = h.post_user(&room.code, &body).unwrap();
+    h.event(member.room_id, &body).unwrap();
+    for message_id in [peer_id, user_id] {
+        let wake: bool = h
+            .conn()
+            .query_row(
+                "SELECT wake FROM inbox WHERE member_id = ?1 AND message_id = ?2",
+                params![reviewer, message_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!wake);
+    }
+
+    let brief = h.read(&reviewer_key).unwrap();
+    let peer = brief
+        .lines()
+        .find(|line| line.starts_with(&format!("#{peer_id} Coder: ")))
+        .unwrap();
+    assert!(peer.ends_with(&format!("hub_history message_id={peer_id})")));
+    assert!(text::estimate_tokens(peer) <= PEER_MESSAGE_TOKENS);
+    assert!(
+        brief
+            .lines()
+            .any(|line| line == format!("#{user_id} User: {body}"))
+    );
+    assert!(
+        brief
+            .lines()
+            .any(|line| line.ends_with(&format!(" Hub: {body}")))
+    );
+}
+
+#[test]
+fn briefing_keeps_each_peer_message_that_woke_the_recipient_whole() {
+    for wake_count in 1..=2 {
+        let h = hub();
+        let room = h.create_room("", "Work", None, "review").unwrap();
+        let (coder_key, coder) = seat(&h, &room.code, "Coder");
+        let (reviewer_key, reviewer) = seat(&h, &room.code, "Reviewer");
+        drain(&h, &[&coder_key, &reviewer_key]);
+        let turn = h.turn_start(coder).unwrap();
+        let mut posted = Vec::new();
+        for index in 0..wake_count {
+            let body = format!("@Reviewer {index} {}", "日".repeat(PEER_MESSAGE_TOKENS));
+            let id = h.post_turn_reply(coder, &turn, &body).unwrap().unwrap();
+            posted.push(format!("#{id} Coder: {body}"));
+        }
+        assert!(h.has_wake(reviewer).unwrap());
+
+        let brief = h.read(&reviewer_key).unwrap();
+        for expected in posted {
+            assert!(brief.lines().any(|line| line == expected));
+        }
+    }
+}
+
+#[test]
+fn resumed_briefing_clips_long_peer_replies_to_fit_more_of_them() {
+    let h = hub();
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    let (coder_key, coder) = seat(&h, &room.code, "Coder");
+    let (reviewer_key, reviewer) = seat(&h, &room.code, "Reviewer");
+    drain(&h, &[&coder_key, &reviewer_key]);
+    assert!(h.member(&reviewer_key).unwrap().read_upto.is_some());
+    let turn = h.turn_start(coder).unwrap();
+    let replies = ['日', '本'].map(|ch| {
+        let body = ch.to_string().repeat(MAX_REPLY_TOKENS);
+        h.post_turn_reply(coder, &turn, &body).unwrap().unwrap()
+    });
+    assert!(!h.has_wake(reviewer).unwrap());
+
+    let brief = h.read(&reviewer_key).unwrap();
+    for id in replies {
+        let line = brief
+            .lines()
+            .find(|line| line.starts_with(&format!("#{id} Coder: ")))
+            .unwrap();
+        assert!(line.ends_with(&format!("hub_history message_id={id})")));
+        let tokens = text::estimate_tokens(line);
+        assert!((PEER_MESSAGE_TOKENS - 1..=PEER_MESSAGE_TOKENS).contains(&tokens));
+    }
+}
+
+#[test]
 fn fresh_session_sees_its_own_messages_within_a_cap() {
     let h = hub();
     let code = h.create_room("", "Work", None, "review").unwrap().code;
@@ -1730,7 +1826,7 @@ fn fresh_session_sees_its_own_messages_within_a_cap() {
     let brief = h.read(&ck).unwrap();
     assert!(
         brief.contains(&theirs),
-        "other members' messages should remain intact"
+        "the user's message should remain intact"
     );
     let newest = *long.last().unwrap();
     assert!(
