@@ -248,6 +248,7 @@ impl Hub {
             turn_access: None,
             can_write,
             turn_rules: Vec::new(),
+            handoff_due: false,
             claude_rules: Vec::new(),
         }))
     }

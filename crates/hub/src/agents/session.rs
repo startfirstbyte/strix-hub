@@ -72,13 +72,27 @@ impl Hub {
         job: &mut AgentJob,
         limit_for: impl FnOnce(Option<i64>) -> i64,
     ) -> Result<bool> {
-        // The isolated adapter opens the replacement before changing the stored session.
-        if job.session.is_none() || isolated_antigravity_session(job).is_some() {
+        job.handoff_due = false;
+        if job.session.is_none() {
             return Ok(false);
         }
-        let Some(tokens) = oversized_session(conn, job.member_id, limit_for)? else {
+        let (tokens, limit) = session_usage(conn, job.member_id, limit_for)?;
+        if tokens < limit {
+            if handoff_due(tokens, limit) {
+                job.handoff_due = !conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM member_handoffs WHERE member_id = ?1)",
+                    [job.member_id],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            } else {
+                discard_session_handoff(conn, job.member_id)?;
+            }
             return Ok(false);
-        };
+        }
+        // The isolated adapter opens the replacement before changing the stored session.
+        if isolated_antigravity_session(job).is_some() {
+            return Ok(false);
+        }
         let session = initial_cli_session(job.provider);
         replace_large_session(conn, job, session.as_deref(), tokens)?;
         job.session = session;
@@ -212,6 +226,7 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     )?;
     if n > 0 {
         start_fresh_session(conn, member_id, session.as_deref())?;
+        discard_session_handoff(conn, member_id)?;
     }
     insert_event(
         conn,
@@ -223,6 +238,17 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     } else {
         Ok(Vec::new())
     }
+}
+
+fn discard_session_handoff(conn: &rusqlite::Connection, member_id: i64) -> Result<()> {
+    let deleted = conn.execute(
+        "DELETE FROM member_handoffs WHERE member_id = ?1",
+        [member_id],
+    )?;
+    if deleted != 0 {
+        tracing::debug!(target: super::LOG_TARGET, member = member_id, "Discarded stale session handoff");
+    }
+    Ok(())
 }
 
 /// Reset the session and request a full briefing, retaining the configured model's known window.
@@ -244,17 +270,31 @@ pub(super) fn isolated_antigravity_session(job: &AgentJob) -> Option<&str> {
     job.session.as_deref()?.strip_prefix("isolated:")
 }
 
+pub(super) fn handoff_due(tokens: i64, limit: i64) -> bool {
+    tokens < limit && i128::from(tokens) * 100 >= i128::from(limit) * 85
+}
+
+#[cfg(any(windows, test))]
 pub(super) fn oversized_session(
     conn: &rusqlite::Connection,
     member_id: i64,
     limit_for: impl FnOnce(Option<i64>) -> i64,
 ) -> Result<Option<i64>> {
+    let (tokens, limit) = session_usage(conn, member_id, limit_for)?;
+    Ok((tokens >= limit).then_some(tokens))
+}
+
+fn session_usage(
+    conn: &rusqlite::Connection,
+    member_id: i64,
+    limit_for: impl FnOnce(Option<i64>) -> i64,
+) -> Result<(i64, i64)> {
     let (tokens, window) = conn.query_row(
         "SELECT session_tokens, session_context_window FROM members WHERE id = ?1",
         [member_id],
         |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)),
     )?;
-    Ok((tokens >= limit_for(window)).then_some(tokens))
+    Ok((tokens, limit_for(window)))
 }
 
 pub(super) fn check_current_session(conn: &rusqlite::Connection, job: &AgentJob) -> Result<()> {

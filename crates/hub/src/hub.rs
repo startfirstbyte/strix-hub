@@ -8,6 +8,7 @@ const LOG_TARGET: &str = module_path!();
 
 mod briefing;
 mod digest;
+mod handoff;
 mod labels;
 mod maintenance;
 mod members;
