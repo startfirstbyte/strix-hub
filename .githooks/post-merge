@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Refresh the CodeGraph index after main is pulled. Does nothing without an index or the CLI.
+# Git runs this only when a pull or merge brought in commits, and ignores its exit status.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+[[ "$(git branch --show-current)" == "main" ]] || exit 0
+[[ -d .codegraph ]] || exit 0
+command -v codegraph >/dev/null || exit 0
+
+echo "post-merge: syncing the CodeGraph index"
+codegraph sync --quiet || echo "post-merge: CodeGraph sync failed, run 'codegraph sync' by hand" >&2
