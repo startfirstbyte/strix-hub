@@ -207,9 +207,9 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
         (_, User, Cancel(_)) => terminal(Cancelled),
         (Done | Cancelled, Hub, Cancel(_)) => return Err(Rejected::Invalid),
         (_, Hub, Cancel(_)) => terminal(Cancelled),
-        // A queued task has no turn yet. Moving it to running here would hide it from dispatch
-        // and its assignee would never be woken for it.
-        (Queued, Agent, Wait(..)) => return Err(Rejected::NotStarted),
+        // A todo or queued task has no turn yet. Moving it to running here would hide it from
+        // dispatch and its assignee would never be woken for it.
+        (Todo | Queued, Agent, Wait(..)) => return Err(Rejected::NotStarted),
         (_, Agent, Wait(target, note)) => Change {
             waiting_on: Some(target),
             note: optional(note),
@@ -626,7 +626,7 @@ mod tests {
             (
                 Agent,
                 Wait(WaitingOn::User, None),
-                &[Todo, Running, Blocked, Failed, Done][..],
+                &[Running, Blocked, Failed, Done][..],
                 Running,
             ),
             (Turn, Wait(WaitingOn::Provider, None), active, Running),
