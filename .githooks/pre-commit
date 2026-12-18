@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fast gate on staged changes. Installed by scripts/install-hooks.sh.
+# Fast gate on staged changes. Enabled by the npm `prepare` script.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
