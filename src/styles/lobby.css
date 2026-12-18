@@ -69,12 +69,9 @@
 .label-pop {
   position: absolute; top: 40px; right: 0; width: 280px; z-index: 15;
   background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
-  padding: 6px; box-shadow: 0 12px 32px rgba(31, 43, 40, .18);
+  padding: 6px; box-shadow: 0 12px 32px var(--shadow);
 }
 .label-pop.align-left { left: 0; right: auto; }
-@media (prefers-color-scheme: dark) {
-  .label-pop { box-shadow: 0 12px 32px rgba(0, 0, 0, .4); }
-}
 .label-pop input {
   width: 100%; border: 1px solid var(--accent); background: var(--sunk);
   border-radius: 8px; padding: 6px 10px; font-size: 14px; outline: 0; color: var(--ink);
