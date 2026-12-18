@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub(crate) const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub(crate) const SCHEMA_VERSION: i64 = 30;
+pub(crate) const SCHEMA_VERSION: i64 = 31;
 
 /// Earliest schema version that can be upgraded in place.
 const MIN_MIGRATABLE_VERSION: i64 = 5;
@@ -206,6 +206,12 @@ const MIGRATIONS: &[Migration] = &[
         skip_if_column: Some(("software_task_checks", "criteria")),
         after: None,
     },
+    Migration {
+        version: 31,
+        sql: include_str!("../../../../db/migrations/031_linked_attachments.sql"),
+        skip_if_column: Some(("attachments", "linked")),
+        after: None,
+    },
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -286,3 +292,27 @@ mod seeds;
 use seeds::*;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn upgrades_v30_attachments_as_uploaded_copies() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE attachments (id INTEGER PRIMARY KEY);
+         INSERT INTO attachments VALUES (1);
+         PRAGMA user_version = 30;",
+    )
+    .unwrap();
+    run_migrations(&conn, 30, SCHEMA_VERSION).unwrap();
+    assert!(
+        !conn
+            .query_row("SELECT linked FROM attachments WHERE id = 1", [], |row| row
+                .get::<_, bool>(0))
+            .unwrap()
+    );
+    assert_eq!(
+        conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        SCHEMA_VERSION
+    );
+}

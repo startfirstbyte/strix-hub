@@ -856,3 +856,138 @@ fn canvas_comment_and_attach_work_in_labels_rooms() {
     let msg3 = h.messages(&r2.code, msg_id3 - 1).unwrap().remove(0);
     assert!(msg3.body.starts_with("@Antigravity "), "{:?}", msg3.body);
 }
+
+#[tokio::test]
+async fn project_file_listing_honors_gitignore_and_normalizes_vietnamese_search() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::create_dir(root.join("node_modules")).unwrap();
+    std::fs::write(root.join("src/Đăng nhập.ts"), b"").unwrap();
+    std::fs::write(root.join("node_modules/hidden.js"), b"").unwrap();
+    std::fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let code = hub
+        .create_room("", "Project", root.to_str(), "review")
+        .unwrap()
+        .code;
+    let list = |dir: &str, query: &str, ignored| {
+        hub.project_files(&code, dir.to_owned(), query.to_owned(), ignored)
+    };
+
+    let search = serde_json::to_value(list("", "dang nhap", false).await.unwrap()).unwrap();
+    assert_eq!(search["entries"][0]["path"], "src/Đăng nhập.ts");
+    let fallback = serde_json::to_value(list("", "", false).await.unwrap()).unwrap();
+    assert_eq!(fallback["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(fallback["recent"][0]["path"], "src/Đăng nhập.ts");
+
+    let Some(git) = crate::watch::Tools::find().git else {
+        return;
+    };
+    crate::git::run(&git, &["init", "--quiet"], root)
+        .await
+        .unwrap();
+    let visible = serde_json::to_value(list("", "", false).await.unwrap()).unwrap();
+    assert!(
+        !visible["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "node_modules")
+    );
+    let ignored = serde_json::to_value(list("node_modules", "", true).await.unwrap()).unwrap();
+    assert_eq!(ignored["entries"][0]["ignored"], true);
+    assert!(list(".git", "", true).await.is_err());
+}
+
+#[test]
+fn project_attachments_keep_originals_and_route_file_mentions_to_master() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    std::fs::create_dir_all(root.join(".strix/files")).unwrap();
+    let path = ".strix/files/Build Notes";
+    std::fs::write(root.join(path), b"original").unwrap();
+    std::fs::write(root.join(".env"), b"fixture").unwrap();
+    std::fs::write(root.join("auth.ts"), b"auth").unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let room = hub
+        .create_room("", "Project", root.to_str(), "review")
+        .unwrap();
+    let (_, key) = hub
+        .add_test_member(&room.code, "claude_code", None)
+        .unwrap();
+    let master = hub.member(&key).unwrap();
+    hub.assign_role(master.id, Some("Master")).unwrap();
+
+    assert!(hub.link_project_file(&room.code, ".env", false).is_err());
+    assert!(
+        hub.link_project_file(&room.code, ".env", true)
+            .unwrap()
+            .linked
+    );
+    assert!(
+        hub.link_project_file(&room.code, "../outside", true)
+            .is_err()
+    );
+    assert!(
+        hub.link_project_file(&room.code, root.join(path).to_str().unwrap(), true)
+            .is_err()
+    );
+    let link = hub.link_project_file(&room.code, path, false).unwrap();
+    hub.delete_unsent_file(&room.code, link.id).unwrap();
+    assert_eq!(std::fs::read(root.join(path)).unwrap(), b"original");
+
+    let link = hub.link_project_file(&room.code, path, false).unwrap();
+    let auth = hub.link_project_file(&room.code, "auth.ts", false).unwrap();
+    let body = "@Build Notes, @auth.ts xem giúp";
+    let id = hub
+        .post_user_with_attachments(&room.code, body, &[link.id, auth.id])
+        .unwrap();
+    let messages = hub.messages(&room.code, 0).unwrap();
+    let sent = messages.iter().find(|m| m.id == id).unwrap();
+    assert_eq!(sent.body, body);
+    assert_eq!(sent.attachments.len(), 2);
+    assert!(sent.attachments.iter().all(|attachment| attachment.linked));
+    let (wake, role): (bool, Option<i64>) = hub.conn().query_row(
+        "SELECT i.wake, m.to_role_id FROM inbox i JOIN messages m ON i.message_id=m.id WHERE i.member_id=?1 AND m.id=?2",
+        [master.id,id], |row| Ok((row.get(0)?,row.get(1)?))
+    ).unwrap();
+    assert!(wake);
+    assert_eq!(role, None);
+
+    std::fs::write(root.join(path), b"updated").unwrap();
+    assert_eq!(hub.attachment_content(link.id).unwrap().2, b"updated");
+    std::fs::remove_file(root.join(path)).unwrap();
+    assert!(
+        hub.attachment_content(link.id)
+            .unwrap_err()
+            .to_string()
+            .contains("File no longer exists")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_files_reject_symlinks_that_leave_the_project() {
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("outside.txt");
+    std::fs::write(&file, b"outside").unwrap();
+    std::os::unix::fs::symlink(file, project.path().join("escape.txt")).unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let room = hub
+        .create_room("", "Project", project.path().to_str(), "review")
+        .unwrap();
+    assert!(
+        hub.link_project_file(&room.code, "escape.txt", true)
+            .is_err()
+    );
+    let list = hub
+        .project_files(&room.code, String::new(), String::from("escape"), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(list).unwrap()["entries"],
+        serde_json::json!([])
+    );
+}

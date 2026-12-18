@@ -42,9 +42,12 @@ pub struct AttachmentView {
     pub(crate) created_at: i64,
     /// Content hash. Clients key caches on it because a deleted attachment's ID can be reused.
     pub(crate) sha256: String,
+    pub linked: bool,
 }
 
 mod canvas;
+mod project_files;
+
 pub(crate) use canvas::*;
 
 /// Hex SHA-256, the form stored in `attachments.sha256`.
@@ -317,7 +320,7 @@ impl RoomUploads {
         if let Some(folder) = &folder {
             // An upload has no member, and neither does the message that carries it.
             let mut stmt = conn.prepare(
-                "SELECT a.path, a.sha256, a.member_id IS NULL AND NOT EXISTS(
+                "SELECT a.path, a.sha256, a.linked = 0 AND a.member_id IS NULL AND NOT EXISTS(
                      SELECT 1 FROM messages m WHERE m.id = a.message_id AND m.member_id IS NOT NULL)
                  FROM attachments a WHERE a.room_id = ?1",
             )?;
@@ -554,6 +557,7 @@ impl Hub {
             note: None,
             created_at,
             sha256: sha.clone(),
+            linked: false,
         })
     }
 
@@ -565,14 +569,17 @@ impl Hub {
         let (rid, path, sha, others) = {
             let conn = self.conn();
             let rid = room_id(&conn, code)?;
-            let (path, sha): (String, String) = conn
+            let (path, sha, linked): (String, String, bool) = conn
                 .query_row(
-                    "DELETE FROM attachments WHERE id = ?1 AND room_id = ?2 AND member_id IS NULL AND message_id IS NULL RETURNING path, sha256",
+                    "DELETE FROM attachments WHERE id = ?1 AND room_id = ?2 AND member_id IS NULL AND message_id IS NULL RETURNING path, sha256, linked",
                     params![id, rid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?
                 .with_context(|| format!("Attachment #{id} is invalid or has already been sent"))?;
+            if linked {
+                return Ok(());
+            }
             let others = attachment_references(&conn)?;
             (rid, path, sha, others)
         };
@@ -608,7 +615,7 @@ impl Hub {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
         let mut stmt = conn.prepare(
-            "SELECT a.id, a.message_id, m.label, a.path, a.name, a.mime, a.bytes, a.note, a.created_at, a.sha256
+            "SELECT a.id, a.message_id, m.label, a.path, a.name, a.mime, a.bytes, a.note, a.created_at, a.sha256, a.linked
              FROM attachments a LEFT JOIN members m ON m.id = a.member_id WHERE a.room_id = ?1 ORDER BY a.id DESC",
         )?;
         let rows = stmt
@@ -624,6 +631,7 @@ impl Hub {
                     note: r.get(7)?,
                     created_at: r.get(8)?,
                     sha256: r.get(9)?,
+                    linked: r.get(10)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -632,26 +640,41 @@ impl Hub {
 
     /// Contains an attachment file: (name, type, byte). The file must still be in the project directory.
     pub fn attachment_content(&self, id: i64) -> Result<(String, String, Vec<u8>)> {
-        let (room, path, name, mime): (i64, String, String, String) = self.conn().query_row(
-            "SELECT room_id, path, name, mime FROM attachments WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+        let (room, path, name, mime, linked): (i64, String, String, String, bool) =
+            self.conn().query_row(
+                "SELECT room_id, path, name, mime, linked FROM attachments WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
         let Some(project) = self.project_folder(room)? else {
             bail!("The room no longer has a project folder");
         };
         let project = project.canonicalize()?;
-        let full = project
-            .join(&path)
-            .canonicalize()
-            .context("Attachment is no longer on disk")?;
+        let full = if linked {
+            project_files::resolve(&project, &path)
+                .context("File no longer exists or is unavailable")?
+        } else {
+            project
+                .join(&path)
+                .canonicalize()
+                .context("Attachment is no longer on disk")?
+        };
         if !full.starts_with(&project) {
             bail!("Attachment is outside the project folder");
         }
         if std::fs::metadata(&full).map_err(StorageError::new)?.len() > MAX_ATTACHMENT_BYTES {
             bail!("File exceeds {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
         }
-        Ok((name, mime, std::fs::read(full).map_err(StorageError::new)?))
+        let mut bytes = Vec::new();
+        std::fs::File::open(full)
+            .map_err(StorageError::new)?
+            .take(MAX_ATTACHMENT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(StorageError::new)?;
+        if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
+            bail!("File exceeds {} MB", MAX_ATTACHMENT_BYTES / 1024 / 1024);
+        }
+        Ok((name, mime, bytes))
     }
 
     /// Page and artboard in the `.strix/canvas/` of the room.

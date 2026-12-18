@@ -894,3 +894,52 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
 
     ct.cancel();
 }
+
+#[tokio::test]
+async fn project_files_link_through_the_user_api_without_copying() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("Đăng nhập.ts"), b"file").unwrap();
+    std::fs::write(folder.path().join(".env"), b"fixture").unwrap();
+    let (base, stop, hub) = start().await;
+    let room = hub
+        .create_room("", "Project", folder.path().to_str(), "review")
+        .unwrap();
+    let path = format!("/rooms/{}", room.code);
+    let list = api(
+        &base,
+        "GET",
+        &format!("{path}/project-files?q=dang+nhap"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(list["entries"][0]["name"], "Đăng nhập.ts");
+    let denied = api_response(
+        &base,
+        "POST",
+        &format!("{path}/files/link"),
+        json!({"path": ".env"}),
+    )
+    .await;
+    assert_eq!(denied.0, 400);
+    let file = api(
+        &base,
+        "POST",
+        &format!("{path}/files/link"),
+        json!({"path": "Đăng nhập.ts"}),
+    )
+    .await;
+    assert_eq!(file["linked"], true);
+    api(
+        &base,
+        "DELETE",
+        &format!("{path}/files/{}", file["id"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        std::fs::read(folder.path().join("Đăng nhập.ts")).unwrap(),
+        b"file"
+    );
+    assert!(!folder.path().join(".strix/files").exists());
+    stop.cancel();
+}

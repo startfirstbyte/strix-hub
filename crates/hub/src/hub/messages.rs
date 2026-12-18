@@ -65,18 +65,23 @@ impl Hub {
             let mut conn = self.conn();
             let tx = conn.transaction()?;
             let rid = room_id(&tx, code)?;
+            let mut linked_names = Vec::new();
             for &aid in &unique_ids {
-                let valid: bool = tx
+                let attachment: Option<(bool, String, String)> = tx
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM attachments WHERE id = ?1 AND room_id = ?2 AND member_id IS NULL AND message_id IS NULL)",
+                        "SELECT linked, name, path FROM attachments WHERE id = ?1 AND room_id = ?2 AND member_id IS NULL AND message_id IS NULL",
                         params![aid, rid],
-                        |r| r.get(0),
-                    )?;
-                if !valid {
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    ).optional()?;
+                let Some((linked, name, path)) = attachment else {
                     bail!("Attachment #{aid} is invalid or has already been sent");
+                };
+                if linked {
+                    linked_names.extend([name, path]);
                 }
             }
-            let (msg_id, woken) = post_inner(&tx, rid, None, "chat", body, None)?;
+            let route_body = without_file_mentions(body, &mut linked_names);
+            let (msg_id, woken) = post_routed(&tx, rid, None, "chat", body, None, &route_body)?;
             for &aid in &unique_ids {
                 tx.execute(
                     "UPDATE attachments SET message_id = ?1 WHERE id = ?2 AND room_id = ?3",
@@ -389,6 +394,45 @@ pub(crate) fn post_inner(
     body: &str,
     reply_to: Option<i64>,
 ) -> Result<(i64, Vec<i64>)> {
+    post_routed(conn, room_id, sender, kind, body, reply_to, body)
+}
+
+fn without_file_mentions(body: &str, names: &mut [String]) -> String {
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let mut result = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some((before, after)) = rest.split_once('@') {
+        result.push_str(before);
+        if !result.ends_with(char::is_alphanumeric)
+            && let Some(tail) = names.iter().find_map(|name| {
+                let tail = after.strip_prefix(name.as_str())?;
+                (!tail.starts_with(|ch: char| ch.is_alphanumeric() || "_-/\\".contains(ch))
+                    && !tail
+                        .strip_prefix('.')
+                        .is_some_and(|s| s.starts_with(char::is_alphanumeric)))
+                .then_some(tail)
+            })
+        {
+            result.push(' ');
+            rest = tail;
+        } else {
+            result.push('@');
+            rest = after;
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+fn post_routed(
+    conn: &Connection,
+    room_id: i64,
+    sender: Option<&Member>,
+    kind: &str,
+    body: &str,
+    reply_to: Option<i64>,
+    route_body: &str,
+) -> Result<(i64, Vec<i64>)> {
     let (flow, room_name): (String, String) = conn.query_row(
         "SELECT flow, name FROM rooms WHERE id = ?1",
         [room_id],
@@ -404,7 +448,7 @@ pub(crate) fn post_inner(
             )?;
         }
     }
-    let mentions = text::mentions(body);
+    let mentions = text::mentions(route_body);
     let reply_author: Option<i64> = match reply_to {
         Some(id) => conn
             .query_row(
@@ -417,6 +461,12 @@ pub(crate) fn post_inner(
         None => None,
     };
     let msg_id = insert_message(conn, room_id, sender, kind, body, reply_to, &flow, None)?;
+    if flow == "roles" && route_body != body {
+        conn.execute(
+            "UPDATE messages SET to_role_id = (SELECT id FROM roles WHERE lower(replace(name,' ','')) = lower(?1)) WHERE id = ?2",
+            params![mentions.first(), msg_id],
+        )?;
+    }
     let members = room_members(conn, room_id)?;
     let has_master = members.iter().any(|m| m.master && !m.observer);
     let fallback_to_master = sender.is_none()
@@ -609,7 +659,7 @@ pub(super) fn load_messages(
         .collect::<Result<_, _>>()?;
     if let (Some(first), Some(last)) = (rows.first().map(|m| m.id), rows.last().map(|m| m.id)) {
         let mut att_stmt = conn.prepare(
-            "SELECT a.id, a.message_id, m.label, a.path, a.name, a.mime, a.bytes, a.note, a.created_at, a.sha256
+            "SELECT a.id, a.message_id, m.label, a.path, a.name, a.mime, a.bytes, a.note, a.created_at, a.sha256, a.linked
              FROM attachments a LEFT JOIN members m ON m.id = a.member_id
              WHERE a.room_id = ?1 AND a.message_id BETWEEN ?2 AND ?3 ORDER BY a.id ASC",
         )?;
@@ -626,6 +676,7 @@ pub(super) fn load_messages(
                 note: r.get(7)?,
                 created_at: r.get(8)?,
                 sha256: r.get(9)?,
+                linked: r.get(10)?,
             })
         })?;
         for att in atts {
