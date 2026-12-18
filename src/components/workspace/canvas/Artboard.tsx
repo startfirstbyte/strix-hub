@@ -68,7 +68,7 @@ export default function Artboard({
             }} />
         )}
         {draft?.file === b.file && draft.page === page && (
-          <form className="dialog" style={{ position: "absolute", left: draft.x + 12, top: draft.y, width: 280, padding: 12, boxShadow: "0 8px 24px rgba(31,43,40,.2)", zIndex: 2, transform: `scale(${1 / scale})`, transformOrigin: "0 0" }}
+          <form className="dialog" style={{ position: "absolute", left: draft.x + 12, top: draft.y, width: 280, padding: 12, boxShadow: "0 8px 24px var(--shadow)", zIndex: 2, transform: `scale(${1 / scale})`, transformOrigin: "0 0" }}
             onSubmit={(e) => { e.preventDefault(); onComment(); }}
             onPointerDown={(e) => e.stopPropagation()}>
             <div className="small muted">{b.file}, at {Math.round(draft.x)},{Math.round(draft.y)}</div>

@@ -31,11 +31,8 @@
 .prov-pop {
   position: absolute; top: calc(100% + 6px); left: 0; width: 320px; max-width: calc(100vw - 24px);
   z-index: 16; background: var(--surface); border: 1px solid var(--line);
-  border-radius: 14px; padding: 6px; box-shadow: 0 12px 32px rgba(31, 43, 40, .18);
+  border-radius: 14px; padding: 6px; box-shadow: 0 12px 32px var(--shadow);
   display: flex; flex-direction: column; gap: 2px;
-}
-@media (prefers-color-scheme: dark) {
-  .prov-pop { box-shadow: 0 12px 32px rgba(0, 0, 0, .4); }
 }
 .prov-pop > p { margin: 0; padding: 4px 8px; }
 .prov-item { border: 1px solid transparent; border-radius: 8px; }
@@ -70,10 +67,7 @@
 .lab-menu {
   position: fixed; z-index: 17; width: 208px; padding: 4px;
   display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line);
-  border-radius: 10px; box-shadow: 0 12px 32px rgba(31, 43, 40, .18);
-}
-@media (prefers-color-scheme: dark) {
-  .lab-menu { box-shadow: 0 12px 32px rgba(0, 0, 0, .4); }
+  border-radius: 10px; box-shadow: 0 12px 32px var(--shadow);
 }
 .lab-menu input {
   border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink);
