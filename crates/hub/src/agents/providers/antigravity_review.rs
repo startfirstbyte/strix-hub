@@ -202,6 +202,9 @@ enum Request {
     DigestUpdate {
         decisions: String,
     },
+    Handoff {
+        text: String,
+    },
     Read {
         path: String,
     },
@@ -334,6 +337,14 @@ fn digest_action_hint(member: &crate::hub::Member) -> &'static str {
     }
 }
 
+fn handoff_action_hint(job: &AgentJob) -> &'static str {
+    if job.handoff_due {
+        "\nYour session is close to its limit and will be replaced soon. Before you answer, save your current goal, progress, decisions and reasons, next steps, and files with {\"action\":\"handoff\",\"text\":\"Short session handoff\"}."
+    } else {
+        ""
+    }
+}
+
 async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<ActionResult> {
     let next = match request {
         Request::Answer { text } => return Ok(ActionResult::Answer(text)),
@@ -364,6 +375,7 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
         Request::DigestUpdate { decisions } => {
             task_response(hub.update_digest(&job.key, &decisions))
         }
+        Request::Handoff { text } => task_response(hub.save_handoff(&job.key, &text)),
         Request::Read { path } => read_project_file(hub, job, &path)
             .unwrap_or_else(|error| json!({"error":error.to_string()}).to_string()),
         Request::CreateTasks { .. } | Request::UpdateTask { .. } | Request::ReviewTask { .. }
@@ -437,6 +449,7 @@ impl Request {
             Self::List { path, .. } => Some(("List", path.as_deref().unwrap_or("."))),
             Self::History { .. } => Some(("hub_history", "Read room history")),
             Self::DigestUpdate { .. } => Some(("hub_digest_update", "Update room decisions")),
+            Self::Handoff { .. } => Some(("hub_handoff", "Save session handoff")),
             Self::Read { path } => Some(("Read", path)),
             Self::Write { path, .. } => Some(("Write", path)),
             Self::Delete { path } => Some(("Delete", path)),
@@ -649,12 +662,14 @@ For hub_history use {{"action":"history","message_id":1}} for a full message or 
 {{"action":"command","script":"PowerShell command"}}
 {{"action":"answer","text":"final room message"}}
 {task_actions}
-{digest_action}
+{digest_action}{handoff_action}
 Room briefing:
 {}
 Use list to find project files and directories. If a list is truncated, refine the name prefix. If a file is missing, list its parent directory and try another path.
 Respond with ONE JSON action now. Only Strix can access project files. Never assume an action from a previous turn succeeded. {policy}"#,
-        job.role, briefing.text,
+        job.role,
+        briefing.text,
+        handoff_action = handoff_action_hint(job),
     );
     let mut first_briefing = Some(briefing);
     const MAX_ACTIONS: usize = 24;

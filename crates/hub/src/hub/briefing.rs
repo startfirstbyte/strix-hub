@@ -1,4 +1,5 @@
 use super::digest::{RoomDecisions, room_decisions};
+use super::handoff::append_session_handoff;
 use super::*;
 
 const ROOM_DIGEST_TOKENS: usize = 3_000;
@@ -134,6 +135,7 @@ fn is_cut_of(note: &str, reply: &str) -> bool {
 pub(crate) struct RoomBriefing {
     pub(crate) text: String,
     through: Option<i64>,
+    handoff_id: Option<i64>,
 }
 
 impl RoomBriefing {
@@ -155,6 +157,17 @@ impl RoomBriefing {
         )?;
         if updated == 0 && session.is_some() {
             bail!("The isolated Antigravity session changed before receiving its briefing");
+        }
+        if updated != 0
+            && let Some(id) = self.handoff_id
+        {
+            let deleted = conn.execute(
+                "DELETE FROM member_handoffs WHERE member_id = ?1 AND id = ?2",
+                params![member_id, id],
+            )?;
+            if deleted != 0 {
+                tracing::debug!(target: super::LOG_TARGET, member = member_id, handoff = id, "Acknowledged session handoff");
+            }
         }
         if let Some(through) = self.through {
             let mark = if active_turn {
@@ -337,6 +350,7 @@ fn briefing(
         budget = (budget / 2).max(DIGEST_MESSAGE_FLOOR);
     }
 
+    let handoff_id = append_session_handoff(conn, m, &mut out, &mut budget)?;
     let mut messages = briefing_messages(conn, m, inbox_through)?;
     localize_attachments(&mut messages.msgs, &folders);
     let shown_whole = append_messages(m, &messages, budget, &mut out);
@@ -350,6 +364,7 @@ fn briefing(
     Ok(RoomBriefing {
         text: out.trim_end().to_string(),
         through,
+        handoff_id,
     })
 }
 

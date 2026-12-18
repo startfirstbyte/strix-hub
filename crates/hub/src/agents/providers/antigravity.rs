@@ -438,6 +438,7 @@ mod tests {
             turn_access: None,
             can_write: true,
             turn_rules: Vec::new(),
+            handoff_due: false,
             claude_rules: Vec::new(),
         };
         let missing = AgentEngine {

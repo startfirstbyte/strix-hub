@@ -4,7 +4,7 @@ use super::prompts::RESPONSE_GUIDANCE;
 use super::providers::{build_command, final_reply};
 use super::runner;
 use super::scheduler::{apply_wake_now, note_turn_done, should_defer_code_turn};
-use super::session::rollover_limit_from;
+use super::session::{handoff_due, rollover_limit_from};
 use super::turn::rules_summary;
 use crate::hub::{Hub, insert_event, room_id};
 use crate::permissions::RoomPermissionMode;
@@ -440,7 +440,96 @@ fn large_session_rolls_over_with_full_context_pack() {
         pack.contains("started a new session because the previous one grew"),
         "{pack}"
     );
+    assert!(!pack.contains("Your handoff from the previous session"));
+    let event = hub.messages(&room.code, 0).unwrap().pop().unwrap();
+    assert_eq!(
+        event.body,
+        format!(
+            "{} started a new session because the previous one grew to about 2k tokens. Strix restored context from the room.",
+            job.label
+        )
+    );
     assert!(!hub.roll_large_session(&mut job, 2000).unwrap());
+}
+
+#[test]
+fn near_limit_prompt_and_rollover_deliver_the_handoff_once() {
+    let hub = Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let room = hub
+        .create_room("", "Session", folder.path().to_str(), "review")
+        .unwrap();
+    let id = hub
+        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .unwrap();
+    let mut job = hub.agent_job(id).unwrap().unwrap();
+    let limit = rollover_limit_from(Some("2000"), Some(1_000_000));
+
+    hub.update_digest(&job.key, "Keep the existing API.")
+        .unwrap();
+    hub.read(&job.key).unwrap();
+
+    for (tokens, hint) in [(1_000, false), (1_700, true)] {
+        hub.note_session_size(id, SessionSize::Exact(tokens))
+            .unwrap();
+        assert!(!hub.roll_large_session(&mut job, limit).unwrap());
+        assert_eq!(prompt(&job).contains("call hub_handoff"), hint);
+    }
+    let saved = hub
+        .save_handoff(&job.key, "Continue the migration.\r\n## Next step")
+        .unwrap();
+    assert!(
+        !hub.read(&job.key)
+            .unwrap()
+            .contains("Continue the migration.")
+    );
+
+    hub.note_session_size(id, SessionSize::Exact(limit))
+        .unwrap();
+    assert!(hub.roll_large_session(&mut job, limit).unwrap());
+    assert!(!job.handoff_due);
+    let pack = hub.read(&job.key).unwrap();
+    let digest = pack.find("## Room digest").unwrap();
+    let handoff = pack
+        .find("## Your handoff from the previous session")
+        .unwrap();
+    assert!(digest < handoff);
+    assert!(pack.contains("\n>Continue the migration.\n>## Next step"));
+    let through = saved
+        .strip_prefix("Handoff saved through ")
+        .unwrap()
+        .trim_end_matches('.');
+    assert!(pack.contains(&format!("written at {through}")));
+    assert!(
+        !hub.read(&job.key)
+            .unwrap()
+            .contains("Continue the migration.")
+    );
+    let handoffs: i64 = hub
+        .conn()
+        .query_row("SELECT count(*) FROM member_handoffs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(handoffs, 0);
+}
+
+#[test]
+fn session_handoff_threshold_uses_the_rollover_limit() {
+    let limit = rollover_limit_from(Some("2000"), Some(1_000_000));
+    for (tokens, due) in [
+        (1_000, false),
+        (1_680, false),
+        (1_699, false),
+        (1_700, true),
+        (1_980, true),
+        (2_000, false),
+        (2_001, false),
+    ] {
+        assert_eq!(handoff_due(tokens, limit), due, "{tokens}");
+    }
+    assert!(handoff_due(i64::MAX - 1, i64::MAX));
 }
 
 #[test]
@@ -1544,6 +1633,7 @@ fn non_writers_cannot_edit_on_their_own() {
         turn_access: None,
         can_write: false,
         turn_rules: Vec::new(),
+        handoff_due: false,
         claude_rules: Vec::new(),
     };
     // Every time I fix it, I ask the Hub.
@@ -1735,6 +1825,7 @@ fn prompt_test_job() -> AgentJob {
         turn_access: None,
         can_write: true,
         turn_rules: Vec::new(),
+        handoff_due: false,
         claude_rules: Vec::new(),
     }
 }
@@ -1750,6 +1841,7 @@ fn prompts_are_byte_stable_for_unchanged_inputs() {
             for is_master in [false, true] {
                 job.is_master = is_master;
                 job.session = None;
+                job.handoff_due = false;
                 let expected = prompt(&job);
                 assert_eq!(
                     expected.matches("hub_digest_update").count(),
@@ -1759,6 +1851,14 @@ fn prompts_are_byte_stable_for_unchanged_inputs() {
                 assert_eq!(prompt(&job), expected, "{provider:?} {flow}");
                 job.session = Some("resumed-session".into());
                 assert_eq!(prompt(&job), expected, "{provider:?} {flow} resumed");
+                job.handoff_due = true;
+                let near_limit = prompt(&job);
+                assert_eq!(near_limit.matches("call hub_handoff").count(), 1);
+                assert_eq!(prompt(&job), near_limit);
+                assert_eq!(
+                    near_limit.split_once("\nYour session is close").unwrap().0,
+                    expected
+                );
             }
         }
     }
@@ -2454,6 +2554,7 @@ fn should_defer_code_turn_serializes_same_room_only() {
         }),
         can_write,
         turn_rules: Vec::new(),
+        handoff_due: false,
         claude_rules: Vec::new(),
     };
     let claude_code_r1 = make(1, 10, "labels", true);
