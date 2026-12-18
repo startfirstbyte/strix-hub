@@ -28,6 +28,8 @@ Follow the [GitHub issue and PR playbook](workflows/github-issues-and-pull-reque
 
 When assigning work with `hub_tasks`, put the relevant wording from the user's original request in the task brief. Quote it verbatim in the user's language. Describe the assignment and any decisions separately. Set the task label and dependencies in `hub_tasks`.
 
+Write every plan step or task brief, for `hub_tasks` or a subagent, in enough detail that a small model such as Haiku can finish it without asking. Name the exact files, symbols, or commands. State the expected change, the constraints, and the decisions already made. List ordered steps for non-trivial work and say how to verify the result. The Master's turn prompt applies the same rule. [Turn prompt](../../crates/hub/src/agents/prompts.rs).
+
 Use this brief template.
 
 ```text
