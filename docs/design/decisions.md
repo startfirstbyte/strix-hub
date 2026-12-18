@@ -39,7 +39,7 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 | Product name **Strix**, after the owl genus and the name for a group of owls, a parliament. Previously Agent Hub. The command and MCP server are both named `strix`. Data lives in `%LOCALAPPDATA%\Strix`, with `.strix/` in each project. First startup migrates the old `AgentHub` data directory. | Implemented |
 | The user creates rooms, assigns work, and approves requests. Claude Code and Antigravity agents are room members. Claude Desktop is unsupported. | Implemented |
 | Rooms have no membership limit. | Implemented |
-| Minimal styling with Morning Mist and Night Mist palettes, Be Vietnam Pro for text, and JetBrains Mono for code. | Implemented |
+| Minimal styling with Morning Mist and Night Mist palettes, Be Vietnam Pro for text, and JetBrains Mono for code. The header settings menu offers Auto, Light, Night and the dark Graphite, Forest, Plum and Ember themes as a two-column swatch grid. Dark themes share the status and provider colors and change only surfaces, text and accent. | Implemented |
 | The UI, Hub messages, and built-in agent instructions use English. Agents answer users in the user's language. The Hub refreshes unedited stock instructions when opening a database and recognizes legacy system notices in saved history. | Implemented |
 | Prefer icon buttons. Member counts appear as small text alongside room names, such as “4 agents”. | Implemented |
 

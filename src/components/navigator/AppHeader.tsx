@@ -1,7 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Icon } from "../../lib/icons";
-import { THEMES, applyTheme, savedTheme, type ThemeId } from "../../lib/theme";
+import { LIGHT_SWATCH, NIGHT_SWATCH, THEMES, applyTheme, savedTheme, type ThemeId } from "../../lib/theme";
 import WindowControls from "./WindowControls";
+
+type ThemeOption = typeof THEMES[number];
+type SwatchStyle = CSSProperties & Record<"--sw-a" | "--sw-b" | "--sw-dot", string>;
+
+/** Auto previews Light and Night side by side, without an accent dot. */
+function swatchStyle(option: ThemeOption): SwatchStyle {
+  if (!option.swatch) return { "--sw-a": LIGHT_SWATCH[1], "--sw-b": NIGHT_SWATCH[1], "--sw-dot": "transparent" };
+  const [ground, surface, accent] = option.swatch;
+  return { "--sw-a": surface, "--sw-b": ground, "--sw-dot": accent };
+}
 
 function SettingsMenu() {
   const [open, setOpen] = useState(false);
@@ -21,11 +31,15 @@ function SettingsMenu() {
       aria-label="Settings" title="Settings" onClick={() => setOpen(value => !value)}>{Icon.settings(16)}</button>
     {open && <div className="menu settings-menu" role="menu" aria-label="Settings">
       <div className="settings-title muted xs">Theme</div>
-      {THEMES.map(option => <button key={option.id} role="menuitemradio" aria-checked={theme === option.id}
-        className="btn" onClick={() => setTheme(option.id)}>
-        <span><span>{option.label}</span> <span className="muted xs">{option.hint}</span></span>
-        {theme === option.id && Icon.check(16)}
-      </button>)}
+      <div className="theme-grid" role="group" aria-label="Theme">
+        {THEMES.map(option => <button key={option.id} role="menuitemradio" aria-checked={theme === option.id}
+          title={option.hint} className="btn theme-opt" onClick={() => setTheme(option.id)}>
+          <span className="theme-swatch" style={swatchStyle(option)} aria-hidden="true" />
+          <span className="cut">{option.label}</span>
+          {/* The tooltip reaches only pointer users, so screen readers get the hint as text. */}
+          <span className="sr">{option.hint}</span>
+        </button>)}
+      </div>
     </div>}
   </div>;
 }
