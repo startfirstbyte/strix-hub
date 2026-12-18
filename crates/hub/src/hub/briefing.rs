@@ -333,7 +333,7 @@ fn briefing(
     let folders = work_folders(conn, m.id)?;
     let resumed = m.read_upto.is_some();
     let mut budget = briefing_budget(m.session_context_window, resumed);
-    let decisions = room_decisions(conn, m.room_id, m.read_upto, inbox_through)?;
+    let decisions = room_decisions(conn, m, inbox_through)?;
     if resumed {
         if let Some(decisions) = decisions {
             out.push_str(&decisions.resumed_section());
