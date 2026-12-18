@@ -2255,9 +2255,12 @@ async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room(
     let room = h.create_room("", "Work", None, "review").unwrap();
     let (key, member) = seat(&h, &room.code, "Coder");
     let first = h.post_user(&room.code, "First").unwrap();
+    let updated = h.update_digest(&key, "initial").unwrap();
+    let event = h.messages(&room.code, first).unwrap().pop().unwrap();
+    assert_eq!(event.kind, "event");
     assert_eq!(
-        h.update_digest(&key, "initial").unwrap(),
-        format!("Room decisions updated through #{first}.")
+        updated,
+        format!("Room decisions updated through #{}.", event.id)
     );
     assert!(h.update_digest(&key, " \n ").is_err());
     let at_cap = "界".repeat(1_500);
@@ -2276,9 +2279,16 @@ async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room(
         .with_max_level(tracing::Level::DEBUG)
         .with_writer(capture.reopen().unwrap())
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        h.update_digest(&key, &format!(" {at_cap} ")).unwrap();
+    let updated = tracing::subscriber::with_default(subscriber, || {
+        h.update_digest(&key, &format!(" {at_cap} ")).unwrap()
     });
+    let event = h.messages(&room.code, next).unwrap().pop().unwrap();
+    assert_eq!(
+        updated,
+        format!("Room decisions updated through #{}.", event.id)
+    );
+    assert_eq!(event.kind, "event");
+    assert_eq!(event.body, "Room decisions updated.");
     let log = std::fs::read_to_string(capture.path()).unwrap();
     let line = log
         .lines()
@@ -2286,7 +2296,7 @@ async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room(
         .unwrap();
     assert!(line.contains(&format!("room={}", room.id)));
     assert!(line.contains(&format!("member={member}")));
-    assert!(line.contains(&format!("through={next}")));
+    assert!(line.contains(&format!("through={}", event.id)));
     assert!(!log.contains('界'));
 
     let row = h.conn().query_row(
@@ -2294,9 +2304,26 @@ async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room(
         [room.id],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
     ).unwrap();
-    assert_eq!((row.0, row.1, row.2), (at_cap, next, member));
+    assert_eq!((row.0, row.1, row.2), (at_cap, event.id, member));
     assert!(row.3 > 0);
-    assert_eq!(h.messages(&room.code, 0).unwrap().last().unwrap().id, next);
+    h.conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_digest BEFORE UPDATE ON room_digests
+         BEGIN SELECT RAISE(ABORT, 'digest write failed'); END;",
+        )
+        .unwrap();
+    let error = h.update_digest(&key, "Rejected snapshot").unwrap_err();
+    assert!(error.to_string().contains("digest write failed"));
+    assert!(h.messages(&room.code, event.id).unwrap().is_empty());
+    let stored: i64 = h
+        .conn()
+        .query_row(
+            "SELECT through_msg_id FROM room_digests WHERE room_id = ?1",
+            [room.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, event.id);
     h.delete_room(&room.code).await.unwrap();
     let count: i64 = h
         .conn()
@@ -2310,17 +2337,34 @@ fn room_decisions_follow_the_read_position_and_render_as_quoted_data() {
     let h = hub();
     let room = h.create_room("", "Work", None, "review").unwrap();
     let (author, _) = seat(&h, &room.code, "Coder");
-    let (resume, _) = seat(&h, &room.code, "Reviewer");
+    let (resume, resume_id) = seat(&h, &room.code, "Reviewer");
     let (fresh, _) = seat(&h, &room.code, "Tester");
-    h.post_user(&room.code, "Initial request").unwrap();
+    let latest = h.post_user(&room.code, "Decision reached").unwrap();
     h.read(&resume).unwrap();
+    assert_eq!(h.member(&resume).unwrap().read_upto, Some(latest));
+    let updated = h
+        .update_digest(
+            &author,
+            "Use SQLite.\r\n## Example heading\nKeep migrations sequential.",
+        )
+        .unwrap();
 
-    let boundary = h.post_user(&room.code, "Decision reached").unwrap();
-    h.update_digest(
-        &author,
-        "Use SQLite.\r\n## Example heading\nKeep migrations sequential.",
-    )
-    .unwrap();
+    let event = h.messages(&room.code, latest).unwrap().pop().unwrap();
+    let boundary = event.id;
+    assert_eq!(
+        updated,
+        format!("Room decisions updated through #{boundary}.")
+    );
+    let wakes: i64 = h
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM inbox WHERE message_id = ?1 AND wake = 1",
+            [boundary],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(wakes, 0);
+    assert!(!h.has_wake(resume_id).unwrap());
 
     let fresh_brief = h.read(&fresh).unwrap();
     let label = h.member(&author).unwrap().label;
@@ -2335,8 +2379,12 @@ fn room_decisions_follow_the_read_position_and_render_as_quoted_data() {
         "## Decisions updated (#{boundary})\nUpdated by {label}."
     )));
     assert!(resumed_brief.contains(">Keep migrations sequential."));
-    let caught_up = h.preview_isolated_briefing(&resume).unwrap().text;
-    h.update_digest(&author, "Revised with the same message boundary.")
+    assert!(!h.read(&resume).unwrap().contains("## Decisions updated"));
+    h.update_digest(&author, "Revised without another chat message.")
         .unwrap();
-    assert_eq!(h.read(&resume).unwrap(), caught_up);
+    let next = h.messages(&room.code, boundary).unwrap().pop().unwrap();
+    let resumed_brief = h.read(&resume).unwrap();
+    assert!(resumed_brief.contains(&format!("## Decisions updated (#{})", next.id)));
+    assert!(resumed_brief.contains(">Revised without another chat message."));
+    assert!(!h.read(&resume).unwrap().contains("## Decisions updated"));
 }

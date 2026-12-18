@@ -6,12 +6,7 @@ impl Hub {
     pub(crate) fn update_digest(&self, key: &str, decisions: &str) -> Result<String> {
         let conn = self.conn();
         let member = find_member(&conn, key)?.ok_or_else(|| anyhow!("Invalid member_key"))?;
-        if member.flow == "labels" && !member.is_master {
-            bail!("Only the Master can update room decisions in a labels room");
-        }
-        if member.observer {
-            bail!("Observers cannot update room decisions");
-        }
+        member.check_digest_update_access()?;
         let decisions = decisions.trim();
         if decisions.is_empty() {
             bail!("Room decisions cannot be empty");
@@ -21,18 +16,31 @@ impl Hub {
                 "Room decisions exceed the {MAX_DECISION_TOKENS}-token limit. Shorten them and try again."
             );
         }
-        let through: i64 = conn.query_row(
+        let tx = conn.unchecked_transaction()?;
+        let through = insert_event(&tx, member.room_id, "Room decisions updated.")?;
+        tx.execute(
             "INSERT INTO room_digests(room_id, decisions, through_msg_id, updated_by)
-             VALUES (?1, ?2, (SELECT COALESCE(max(id), 0) FROM messages WHERE room_id = ?1), ?3)
+             VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(room_id) DO UPDATE SET decisions = excluded.decisions,
                  through_msg_id = excluded.through_msg_id, updated_by = excluded.updated_by,
-                 updated_at = excluded.updated_at
-             RETURNING through_msg_id",
-            params![member.room_id, decisions, member.id],
-            |row| row.get(0),
+                 updated_at = excluded.updated_at",
+            params![member.room_id, decisions, through, member.id],
         )?;
+        tx.commit()?;
         tracing::debug!(target: super::LOG_TARGET, room = member.room_id, member = member.id, through, "Updated room decisions");
         Ok(format!("Room decisions updated through #{through}."))
+    }
+}
+
+impl Member {
+    pub(crate) fn check_digest_update_access(&self) -> Result<()> {
+        if self.flow == "labels" && !self.is_master {
+            bail!("Only the Master can update room decisions in a labels room");
+        }
+        if self.observer {
+            bail!("Observers cannot update room decisions");
+        }
+        Ok(())
     }
 }
 
