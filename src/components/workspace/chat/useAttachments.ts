@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
-import { hub, type Attachment } from "../../../lib/api";
+import { hub, type Attachment, type ProjectFile } from "../../../lib/api";
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 interface PendingFileDetails {
   localId: string;
-  file: File;
+  source: { file: File } | { path: string; confirmed: boolean };
   name: string;
   mime: string;
   bytes: number;
@@ -84,6 +84,8 @@ export function useAttachments({
   // Chips removed while still uploading; each entry is dropped when that upload settles.
   const removedIds = useRef(new Set<string>());
   const mounted = useRef(true);
+  const linkedPaths = useRef(new Map<string, string>());
+  const nextLinkId = useRef(0);
 
   useEffect(() => {
     pendingRef.current = pending;
@@ -117,8 +119,9 @@ export function useAttachments({
 
   async function uploadItem(item: UploadingFile) {
     try {
-      const b64 = await fileToBase64(item.file);
-      const uploaded = await hub.uploadFile(code, item.name, item.mime, b64);
+      const uploaded = "file" in item.source
+        ? await hub.uploadFile(code, item.name, item.mime, await fileToBase64(item.source.file))
+        : await hub.linkFile(code, item.source.path, item.source.confirmed);
       // The chip was abandoned, or the chat closed, while loading: always delete the saved copy.
       const removed = removedIds.current.delete(item.localId);
       if (removed || !mounted.current) {
@@ -151,7 +154,7 @@ export function useAttachments({
       const previewUrl = mime.startsWith("image/") ? URL.createObjectURL(file) : null;
       const details: PendingFileDetails = {
         localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${idx}`,
-        file,
+        source: { file },
         name,
         mime,
         bytes: file.size,
@@ -167,8 +170,24 @@ export function useAttachments({
     }
   }
 
+  function addLinked(files: ProjectFile[], confirmed: boolean) {
+    const next: UploadingFile[] = [];
+    for (const file of files) {
+      if (linkedPaths.current.has(file.path)) continue;
+      const localId = `linked-${++nextLinkId.current}`;
+      linkedPaths.current.set(file.path, localId);
+      next.push({
+        localId, source: { path: file.path, confirmed }, name: file.name, bytes: file.bytes ?? 0,
+        mime: "application/octet-stream", previewUrl: null, status: "uploading",
+      });
+    }
+    setPending((old) => [...old, ...next]);
+    for (const item of next) void uploadItem(item);
+  }
+
   function removePending(localId: string) {
     const victim = pending.find((file) => file.localId === localId);
+    if (victim && "path" in victim.source) linkedPaths.current.delete(victim.source.path);
     const id = uploadedIds.current.get(localId);
     if (id !== undefined) discardUpload(id);
     else if (victim?.status === "uploading") removedIds.current.add(localId);
@@ -218,6 +237,7 @@ export function useAttachments({
   function clearSent(readyFiles: ReadyFile[], sentLocalIds: Set<string>) {
     if (sentLocalIds.size === 0) return;
     readyFiles.forEach((file) => {
+      if ("path" in file.source) linkedPaths.current.delete(file.source.path);
       if (file.previewUrl) URL.revokeObjectURL(file.previewUrl);
     });
     setPending((files) => files.filter((file) => !sentLocalIds.has(file.localId)));
@@ -268,6 +288,7 @@ export function useAttachments({
     dragging,
     dragProps,
     addFiles,
+    addLinked,
     removePending,
     retryPending,
     handlePaste,

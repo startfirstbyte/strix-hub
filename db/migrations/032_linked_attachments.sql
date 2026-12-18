@@ -1,0 +1,1 @@
+ALTER TABLE attachments ADD COLUMN linked INTEGER NOT NULL DEFAULT 0 CHECK (linked IN (0, 1));

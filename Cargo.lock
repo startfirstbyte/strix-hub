@@ -3914,6 +3914,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "unicode-normalization",
  "ureq",
  "windows-sys 0.61.2",
 ]

@@ -56,7 +56,7 @@ export default function Chat(props: ChatProps) {
     onError: setError,
   });
 
-  const providers = props.isLabels ? props.members.filter((m) => m.status !== "removed") : [];
+  const providers = props.members.filter((m) => m.status !== "removed");
   const master = (props.isLabels ? providers : props.members).find((m) => m.master);
   const loadErrors = [
     ...(messagesError ? [`Could not load messages: ${messagesError}`] : []),

@@ -326,6 +326,7 @@ CREATE TABLE attachments (
   mime        TEXT NOT NULL,
   bytes       INTEGER NOT NULL,
   sha256      TEXT NOT NULL,
+  linked      INTEGER NOT NULL DEFAULT 0 CHECK (linked IN (0, 1)),
   note        TEXT,
   created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );

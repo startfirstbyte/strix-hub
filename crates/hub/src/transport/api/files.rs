@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::header,
     response::{IntoResponse, Response},
 };
@@ -91,4 +91,43 @@ pub(super) async fn file_content(
         bytes,
     )
         .into_response())
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct ProjectQuery {
+    dir: String,
+    q: String,
+    ignored: u8,
+}
+
+pub(super) async fn project_files(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Query(query): Query<ProjectQuery>,
+) -> ApiResult {
+    Ok(Json(json!(
+        h.project_files(&code, query.dir, query.q, query.ignored == 1)
+            .await?
+    )))
+}
+
+#[derive(Deserialize)]
+pub(super) struct LinkProjectFile {
+    path: String,
+    #[serde(default)]
+    confirm_sensitive: bool,
+}
+
+pub(super) async fn link_file(
+    State(h): State<Arc<Hub>>,
+    Path(code): Path<String>,
+    Json(file): Json<LinkProjectFile>,
+) -> ApiResult {
+    let view = tokio::task::spawn_blocking(move || {
+        h.link_project_file(&code, &file.path, file.confirm_sensitive)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(Json(json!(view)))
 }
