@@ -44,11 +44,13 @@ pub(super) async fn run(hub: &Hub, request: Request) -> Result<String> {
             Target::PullRequest { number } => pr_diff(hub, member.room_id, &folder, number).await,
         }
     };
-    tokio::select! {
+    let text = tokio::select! {
         biased;
         _ = cancel.cancelled() => bail!("Turn cancelled"),
-        result = tokio::time::timeout(DIFF_TIMEOUT, diff) => result.context("Diff timed out")?,
-    }
+        result = tokio::time::timeout(DIFF_TIMEOUT, diff) => result.context("Diff timed out")??,
+    };
+    hub.note_served(&request.member_key, &text);
+    Ok(text)
 }
 
 async fn git_diff(folder: &Path, commit: Option<&str>) -> Result<String> {
@@ -222,6 +224,7 @@ mod tests {
             .create_labels_room(folder.to_str().unwrap(), &providers)
             .unwrap();
         for member in hub.members(&room.code).unwrap() {
+            let _activity = hub.begin_activity(member.id);
             let key = hub.agent_job(member.id).unwrap().unwrap().key;
             let request = |target| Request {
                 member_key: key.clone(),
@@ -251,6 +254,13 @@ mod tests {
                 .await
                 .unwrap();
             assert!(working_tree.contains("-first version\n+second version"));
+            let expected = if member.app == "antigravity" {
+                use crate::text::estimate_tokens;
+                (estimate_tokens(&commit) + estimate_tokens(&working_tree)) as i64
+            } else {
+                0
+            };
+            assert_eq!(hub.turn_measure(member.id), Some((expected, 0)));
         }
         assert!(git_diff(folder, Some("--help")).await.is_err());
         assert_eq!(std::fs::read_to_string(file).unwrap(), "second version\n");
