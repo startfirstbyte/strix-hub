@@ -26,6 +26,14 @@ pub(crate) fn mentions(s: &str) -> Vec<String> {
             .chars()
             .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '-')
             .collect();
+        let tail = &s[i + 1 + name.len()..];
+        if tail.starts_with(['/', '\\'])
+            || tail
+                .strip_prefix('.')
+                .is_some_and(|rest| rest.starts_with(char::is_alphanumeric))
+        {
+            continue;
+        }
         if !name.is_empty() && !out.contains(&name) {
             out.push(name);
         }
@@ -219,6 +227,7 @@ mod tests {
             note: None,
             created_at: 0,
             sha256: "abc".into(),
+            linked: false,
         };
         let with_text = MessageView {
             id: 7,
