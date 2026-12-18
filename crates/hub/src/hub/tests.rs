@@ -1824,6 +1824,180 @@ fn fresh_briefing_with_a_large_window_includes_more_messages() {
 }
 
 #[test]
+fn fresh_briefing_uses_a_digest_and_a_smaller_message_budget() {
+    let h = hub();
+    let project = tempfile::tempdir().unwrap();
+    let worktree = tempfile::tempdir().unwrap();
+    let label = label_id(&h, "Code");
+    let room = h
+        .create_labels_room(
+            project.path().to_str().unwrap(),
+            &[room_provider("claude", true, vec![label])],
+        )
+        .unwrap();
+    let member = h.members(&room.code).unwrap()[0].id;
+    let key = member_key_of(&h, member);
+    let file = project.path().join("project-note.txt");
+    std::fs::write(&file, "note").unwrap();
+    h.conn()
+        .execute(
+            "UPDATE rooms SET goal = 'Ship the digest' WHERE id = ?1",
+            [room.id],
+        )
+        .unwrap();
+    h.conn()
+        .execute(
+            "UPDATE members SET folder = ?2 WHERE id = ?1",
+            params![member, worktree.path().to_str().unwrap()],
+        )
+        .unwrap();
+
+    let message = "日".repeat(4_999);
+    let mut ids = Vec::new();
+    for _ in 0..7 {
+        ids.push(h.post_user(&room.code, &message).unwrap());
+    }
+    let without_digest = h.preview_isolated_briefing(&key).unwrap().text;
+    assert!(!without_digest.contains("## Room digest"));
+    assert_eq!(without_digest.matches(&message).count(), 6);
+
+    let conn = h.conn();
+    conn.execute("INSERT INTO plans(room_id) VALUES (?1)", [room.id])
+        .unwrap();
+    let plan = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO tasks(plan_id, member_id, label_id, title) VALUES (?1, ?2, ?3, 'Open task')",
+        params![plan, member, label],
+    )
+    .unwrap();
+    let open = conn.last_insert_rowid();
+    let note = "界".repeat(201);
+    conn.execute(
+        "INSERT INTO tasks(plan_id, member_id, label_id, title, status, note, result_msg_id)
+         VALUES (?1, ?2, ?3, 'Finished task', 'done', ?4, ?5)",
+        params![plan, member, label, note, ids[0]],
+    )
+    .unwrap();
+    let finished = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO attachments(room_id, message_id, path, name, mime, bytes, sha256, linked)
+         VALUES (?1, ?2, 'project-note.txt', 'project-note.txt', 'text/plain', 4, 'x', 1),
+                (?1, NULL, 'unsent.txt', 'unsent.txt', 'text/plain', 4, 'y', 0)",
+        params![room.id, ids[0]],
+    )
+    .unwrap();
+    drop(conn);
+
+    let brief = h.read(&key).unwrap();
+    let (header, rest) = brief.split_once("## Room digest").unwrap();
+    let (digest, messages) = rest.split_once("## New messages").unwrap();
+    assert!(header.contains("Goal: Ship the digest"));
+    assert_eq!(brief.matches("Goal: Ship the digest").count(), 1);
+    assert!(digest.contains(&format!("- #{open} [todo] Code: Open task")));
+    assert!(digest.contains(&format!(
+        "- #{finished} [done] Code: Finished task — {} (result #{})",
+        "界".repeat(200),
+        ids[0]
+    )));
+    let localized = file.to_string_lossy().replace('\\', "/");
+    assert!(digest.contains(&format!("project-note.txt — {localized}")));
+    assert!(!digest.contains("unsent.txt"));
+    assert_eq!(messages.matches(&message).count(), 3);
+    assert!(messages.contains("messages omitted"));
+    assert!(messages.contains("Use hub_history"));
+}
+
+#[test]
+fn room_digest_keeps_recent_rows_within_its_budget() {
+    let h = hub();
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    let (key, member) = seat(&h, &room.code, "Coder");
+    let label = label_id(&h, "Code");
+    let conn = h.conn();
+    conn.execute("INSERT INTO plans(room_id) VALUES (?1)", [room.id])
+        .unwrap();
+    let plan = conn.last_insert_rowid();
+    conn.execute(
+        "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 12)
+         INSERT INTO tasks(plan_id, member_id, label_id, title, status, finished_at)
+         SELECT ?1, ?2, ?3, 'Finished ' || n, 'cancelled', n FROM numbers",
+        params![plan, member, label],
+    )
+    .unwrap();
+    drop(conn);
+    let brief = h.preview_isolated_briefing(&key).unwrap().text;
+    assert_eq!(brief.matches("[cancelled]").count(), 10);
+    assert!(!brief.lines().any(|line| line.ends_with("Finished 2")));
+    assert!(!brief.contains("### Recent files"));
+
+    h.conn()
+        .execute(
+            "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 200)
+             INSERT INTO tasks(plan_id, member_id, label_id, title, status)
+             SELECT ?1, ?2, ?3, ?4 || ' open ' || n, 'blocked' FROM numbers",
+            params![plan, member, label, "日".repeat(200)],
+        )
+        .unwrap();
+    let brief = h.read(&key).unwrap();
+    let digest = &brief[brief.find("## Room digest").unwrap()..];
+    assert!(text::estimate_tokens(digest) <= 3_000);
+    assert!(digest.lines().any(|line| line.ends_with("open 200")));
+    assert!(!digest.lines().any(|line| line.ends_with("open 1")));
+}
+
+#[test]
+fn room_digest_does_not_change_resumed_briefings() {
+    let h = hub();
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    let (key, member) = seat(&h, &room.code, "Coder");
+    let old = h.post_user(&room.code, "old message").unwrap();
+    let initial = h.read(&key).unwrap();
+    assert!(!initial.contains("## Room digest"));
+    h.post_user(&room.code, "new message").unwrap();
+    let regular = h.preview_isolated_briefing(&key).unwrap().text;
+    let invalidate = || {
+        h.conn()
+            .execute(
+                "UPDATE members SET summary_seen_version = -1 WHERE id = ?1",
+                [member],
+            )
+            .unwrap();
+    };
+    invalidate();
+    let full = h.preview_isolated_briefing(&key).unwrap().text;
+    assert!(full.contains("## Your role"));
+    assert!(regular.contains("new message"));
+    assert!(!regular.contains("## Your role"));
+
+    let conn = h.conn();
+    conn.execute("INSERT INTO plans(room_id) VALUES (?1)", [room.id])
+        .unwrap();
+    let plan = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO tasks(plan_id, member_id, label_id, title, status)
+         VALUES (?1, ?2, (SELECT id FROM labels WHERE name = 'Code'), 'Shared task', 'done')",
+        params![plan, member],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO attachments(room_id, message_id, path, name, mime, bytes, sha256)
+         VALUES (?1, ?2, 'old.txt', 'old.txt', 'text/plain', 1, 'x')",
+        params![room.id, old],
+    )
+    .unwrap();
+    drop(conn);
+    invalidate();
+    assert_eq!(h.read(&key).unwrap(), full);
+    h.conn()
+        .execute(
+            "UPDATE members SET read_upto_msg_id = ?2 WHERE id = ?1",
+            params![member, old],
+        )
+        .unwrap();
+    assert_eq!(h.read(&key).unwrap(), regular);
+}
+
+#[test]
 fn fresh_session_sees_its_own_messages_within_a_cap() {
     let h = hub();
     let code = h.create_room("", "Work", None, "review").unwrap().code;

@@ -1,5 +1,9 @@
 use super::*;
 
+const ROOM_DIGEST_TOKENS: usize = 3_000;
+const DIGEST_TASK_TITLE_TOKENS: usize = 500;
+const DIGEST_MESSAGE_FLOOR: usize = 16_000;
+
 impl Hub {
     /// Take the unreadable messages immediately, with a change of context.
     pub fn read(&self, key: &str) -> Result<String> {
@@ -311,10 +315,16 @@ fn briefing(
         }
     }
 
-    let mut messages = briefing_messages(conn, m, inbox_through)?;
     let folders = work_folders(conn, m.id)?;
+    let resumed = m.read_upto.is_some();
+    let mut budget = briefing_budget(m.session_context_window, resumed);
+    if !resumed && append_room_digest(conn, m, &folders, inbox_through, &mut out)? > 0 {
+        budget = (budget / 2).max(DIGEST_MESSAGE_FLOOR);
+    }
+
+    let mut messages = briefing_messages(conn, m, inbox_through)?;
     localize_attachments(&mut messages.msgs, &folders);
-    let shown_whole = append_messages(m, &messages, &mut out);
+    let shown_whole = append_messages(m, &messages, budget, &mut out);
     append_task_context(conn, m, &folders, &shown_whole, &mut out)?;
 
     let through = conn.query_row(
@@ -326,6 +336,105 @@ fn briefing(
         text: out.trim_end().to_string(),
         through,
     })
+}
+
+fn append_room_digest(
+    conn: &Connection,
+    m: &Member,
+    folders: &Option<(PathBuf, PathBuf)>,
+    inbox_through: Option<i64>,
+    out: &mut String,
+) -> Result<usize> {
+    let heading = "\n## Room digest\n";
+    let budget = ROOM_DIGEST_TOKENS - text::estimate_tokens(heading);
+    // Keep room for useful paths even when a large plan fills the task section.
+    let mut file_query = conn.prepare(
+        "SELECT name, path FROM attachments
+         WHERE room_id = ?1 AND message_id <= ?2 ORDER BY id DESC LIMIT 10",
+    )?;
+    let file_rows = file_query.query_map(
+        params![m.room_id, inbox_through.unwrap_or(i64::MAX)],
+        |row| {
+            let name: String = row.get(0)?;
+            let path: String = row.get(1)?;
+            Ok(format!("- {name} — {}", local_path(folders, &path)))
+        },
+    )?;
+    let files = digest_section("Recent files", file_rows, budget)?;
+    let tasks = digest_tasks(conn, m.room_id, budget - text::estimate_tokens(&files))?;
+    if tasks.is_empty() && files.is_empty() {
+        return Ok(0);
+    }
+    let start = out.len();
+    out.push_str(heading);
+    out.push_str(&tasks);
+    out.push_str(&files);
+    Ok(text::estimate_tokens(&out[start..]))
+}
+
+fn digest_tasks(conn: &Connection, room_id: i64, budget: usize) -> Result<String> {
+    let mut query = conn.prepare(
+        "WITH room_tasks AS (
+             SELECT t.id, t.status, l.name, t.title, t.finished_at, t.result_msg_id,
+                    substr(t.note, 1, 200) AS note, t.status IN ('done', 'cancelled') AS finished
+             FROM tasks t JOIN plans p ON p.id = t.plan_id JOIN labels l ON l.id = t.label_id
+             WHERE p.room_id = ?1
+         ), recent_finished AS (
+             SELECT * FROM room_tasks WHERE finished ORDER BY finished_at DESC, id DESC LIMIT 10
+         )
+         SELECT * FROM (
+             SELECT * FROM room_tasks WHERE NOT finished
+             UNION ALL SELECT * FROM recent_finished
+         ) ORDER BY finished, CASE WHEN finished THEN finished_at END DESC, id DESC",
+    )?;
+    let rows = query.query_map([room_id], |row| {
+        let id: i64 = row.get("id")?;
+        let status: String = row.get("status")?;
+        let label: String = row.get("name")?;
+        let title: String = row.get("title")?;
+        let mut line = format!(
+            "- #{id} [{status}] {label}: {}",
+            text::take_tokens(&title, DIGEST_TASK_TITLE_TOKENS)
+        );
+        if row.get("finished")? {
+            let note: Option<String> = row.get("note")?;
+            if let Some(note) = note
+                .as_deref()
+                .map(str::trim)
+                .filter(|note| !note.is_empty())
+            {
+                line.push_str(&format!(" — {note}"));
+            }
+            if let Some(result_id) = row.get::<_, Option<i64>>("result_msg_id")? {
+                line.push_str(&format!(" (result #{result_id})"));
+            }
+        }
+        Ok(line)
+    })?;
+    digest_section("Tasks", rows, budget)
+}
+
+fn digest_section(
+    name: &str,
+    rows: impl Iterator<Item = rusqlite::Result<String>>,
+    budget: usize,
+) -> Result<String> {
+    let heading = format!("\n### {name}\n");
+    let mut remaining = budget.saturating_sub(text::estimate_tokens(&heading));
+    let mut section = String::new();
+    for row in rows {
+        let line = row?.replace(['\r', '\n'], " ") + "\n";
+        let cost = text::estimate_tokens(&line);
+        if cost > remaining {
+            break;
+        }
+        if section.is_empty() {
+            section.push_str(&heading);
+        }
+        section.push_str(&line);
+        remaining -= cost;
+    }
+    Ok(section)
 }
 
 struct BriefingRoom {
@@ -622,8 +731,12 @@ fn briefing_budget(window: Option<i64>, resumed: bool) -> usize {
 
 // Select newest first, then display in chronological order. Task context can
 // skip replies that were already shown in full.
-fn append_messages(m: &Member, messages: &BriefingMessages, out: &mut String) -> HashSet<i64> {
-    let budget = briefing_budget(m.session_context_window, m.read_upto.is_some());
+fn append_messages(
+    m: &Member,
+    messages: &BriefingMessages,
+    budget: usize,
+    out: &mut String,
+) -> HashSet<i64> {
     let own_budget = budget / 4;
     let mut lines: Vec<String> = vec![];
     let mut used = 0usize;
