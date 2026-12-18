@@ -60,6 +60,8 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
                 .post(files::upload_file)
                 .layer(DefaultBodyLimit::max(40 * 1024 * 1024)),
         )
+        .route("/rooms/{code}/project-files", get(files::project_files))
+        .route("/rooms/{code}/files/link", post(files::link_file))
         .route("/rooms/{code}/files/{id}", delete(files::delete_file))
         .route("/files/{id}", get(files::file_content))
         .route("/rooms/{code}/canvas", get(canvas::canvas))

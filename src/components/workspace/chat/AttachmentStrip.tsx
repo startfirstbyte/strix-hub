@@ -19,7 +19,7 @@ export default function AttachmentStrip({
       {pending.map((p) => (
         <div
           key={p.localId}
-          className={`attach-chip ${p.previewUrl ? "has-img" : ""} ${p.status === "error" ? "is-err" : ""}`}
+          className={`attach-chip ${p.previewUrl ? "has-img" : ""} ${p.status === "error" ? "is-err" : ""} ${"path" in p.source ? "linked-file" : ""}`}
         >
           {p.previewUrl ? (
             <img className="attach-thumb" src={p.previewUrl} alt={p.name} />
@@ -31,8 +31,8 @@ export default function AttachmentStrip({
               {p.name}
             </span>
             <span className="attach-sub">
-              {p.status === "uploading" && "Uploading…"}
-              {p.status === "ready" && formatBytes(p.bytes)}
+              {p.status === "uploading" && ("path" in p.source ? "Linking…" : "Uploading…")}
+              {p.status === "ready" && (p.attachment.linked ? "Project file · linked" : formatBytes(p.bytes))}
               {p.status === "error" && (
                 <span className="err" title={p.error}>
                   {p.error}

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x900">
+<title>Strix — Project picker limits</title>
+<script>
+  const scheme = matchMedia("(prefers-color-scheme: dark)");
+  const root = document.documentElement;
+  if (!root.hasAttribute("data-theme")) {
+    const followSystem = () => root.dataset.theme = scheme.matches ? "night" : "morning";
+    followSystem();
+    scheme.addEventListener("change", followSystem);
+  }
+</script>
+<style>
+  .cf-error-stage { min-height: 100vh; display: grid; place-items: center; padding: var(--sp-6); }
+  .cf-error-picker { box-shadow: var(--shadow); border: 1px solid var(--line); }
+  .cf-error-search { width: 100%; }
+  .cf-error-list { display: grid; gap: var(--sp-3); margin: 0; padding: 0; list-style: none; }
+</style>
+</head>
+<body>
+<main class="cf-error-stage">
+  <section class="dialog wide cf-error-picker" aria-labelledby="picker-error-title">
+    <header>
+      <h1 id="picker-error-title">Add from project folder</h1>
+      <p class="small muted">shop-web</p>
+    </header>
+    <div class="col">
+      <label class="sr" for="project-error-query">Search all files</label>
+      <input type="search" class="field cf-error-search" id="project-error-query" value="auth">
+      <p class="notice small" role="status"><span><strong>Showing the first 200 results.</strong> Narrow your search with a folder path or a more specific filename.</span></p>
+    </div>
+    <ul class="cf-error-list" aria-label="Files that cannot be added">
+      <li class="notice err small">
+        <div class="col"><strong class="mono">auth-session-recording.mov</strong><span>This file exceeds the 25 MB attachment limit. Choose a smaller file.</span></div>
+      </li>
+      <li class="notice err small">
+        <div class="col"><strong class="mono">auth-fixtures.json</strong><span>This symbolic link points outside the project folder. Choose a file inside the project.</span></div>
+      </li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

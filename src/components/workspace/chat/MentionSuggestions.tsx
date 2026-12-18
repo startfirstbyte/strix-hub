@@ -1,4 +1,4 @@
-import type { Member } from "../../../lib/api";
+import type { Member, ProjectFile } from "../../../lib/api";
 
 const PROVIDER_COLOR_CLASS: Record<string, string> = {
   codex: "c-codex",
@@ -18,7 +18,9 @@ export default function MentionSuggestions({
   compact,
   providers,
   onHover,
-  onSelectAutocomplete,
+  fileMatches,
+  showProjectFiles,
+  onSelect,
   onSelectChip,
 }: {
   suggestOpen: boolean;
@@ -28,12 +30,14 @@ export default function MentionSuggestions({
   compact?: boolean;
   providers: Member[];
   onHover: (idx: number) => void;
-  onSelectAutocomplete: (label: string) => void;
+  fileMatches: ProjectFile[];
+  showProjectFiles: boolean;
+  onSelect: (index: number) => void;
   onSelectChip: (label: string) => void;
 }) {
   if (suggestOpen) {
     return (
-      <div className="suggest-bar" role="listbox" aria-label="Mention a provider">
+      <div className="suggest-bar" role="listbox" aria-label="Mention a provider, role or project file">
         {suggestMatches.map((m, i) => {
           const labelsText = m.labels?.length ? m.labels.map((l) => l.name).join(", ") : "No labels";
           return (
@@ -45,14 +49,31 @@ export default function MentionSuggestions({
               aria-selected={i === activeSuggestIdx}
               onMouseEnter={() => onHover(i)}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onSelectAutocomplete(m.label)}
+              onClick={() => onSelect(i)}
             >
               <span className={`pdot ${providerColorClass(m.app)}`} />
-              <b>@{m.label}</b>
+              <b>@{isLabels ? m.label : m.role?.replace(/\s/g, "")}</b>
               <span className="muted">{m.master ? `Master · ${labelsText}` : labelsText}</span>
             </button>
           );
         })}
+        {fileMatches.map((file, index) => {
+          const i = suggestMatches.length + index;
+          return (
+            <button key={file.path} type="button" className="sug" role="option"
+              aria-selected={i === activeSuggestIdx} onMouseEnter={() => onHover(i)}
+              onMouseDown={event => event.preventDefault()} onClick={() => onSelect(i)}>
+              <b>{file.name}</b><span className="muted">{file.path}</span>
+            </button>
+          );
+        })}
+        {showProjectFiles && (
+          <button type="button" className="sug" role="option"
+            aria-selected={activeSuggestIdx === suggestMatches.length + fileMatches.length}
+            onMouseEnter={() => onHover(suggestMatches.length + fileMatches.length)}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => onSelect(suggestMatches.length + fileMatches.length)}>Browse project folder…</button>
+        )}
       </div>
     );
   }

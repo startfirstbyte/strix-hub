@@ -29,6 +29,8 @@ const CALLS = {
   messages: [["c", 0], get("/rooms/c/messages?after=0")],
   say: [["c", "t"], post("/rooms/c/messages", { text: "t", attachment_ids: [] })],
   files: [["c"], get("/rooms/c/files")],
+  projectFiles: [["a/b", "src/api", "đăng nhập", true], get("/rooms/a%2Fb/project-files?dir=src%2Fapi&q=%C4%91%C4%83ng+nh%E1%BA%ADp&ignored=1")],
+  linkFile: [["c", ".env", true], post("/rooms/c/files/link", { path: ".env", confirm_sensitive: true })],
   uploadFile: [["c", "n", "m", "d"], post("/rooms/c/files", { name: "n", mime: "m", data_base64: "d" })],
   deleteFile: [["c", 3], del("/rooms/c/files/3")],
   env: [["c"], get("/rooms/c/env")],

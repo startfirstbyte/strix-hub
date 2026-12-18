@@ -9,10 +9,12 @@ use rusqlite::{Connection, params};
 pub(crate) const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub(crate) const SCHEMA_VERSION: i64 = 31;
+pub(crate) const SCHEMA_VERSION: i64 = 32;
 
 /// Earliest schema version that can be upgraded in place.
 const MIN_MIGRATABLE_VERSION: i64 = 5;
+
+const TURN_USAGE_SQL: &str = include_str!("../../../../db/migrations/031_turn_usage.sql");
 
 struct MigrationHook {
     run: fn(&rusqlite::Transaction<'_>) -> Result<()>,
@@ -208,9 +210,18 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 31,
-        sql: include_str!("../../../../db/migrations/031_turn_usage.sql"),
+        sql: TURN_USAGE_SQL,
         skip_if_column: Some(("turn_usage", "id")),
         after: None,
+    },
+    Migration {
+        version: 32,
+        sql: include_str!("../../../../db/migrations/032_linked_attachments.sql"),
+        skip_if_column: Some(("attachments", "linked")),
+        after: Some(MigrationHook {
+            run: ensure_turn_usage,
+            error_context: "Could not restore the turn usage schema",
+        }),
     },
 ];
 
@@ -230,6 +241,14 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
         params![table, column],
         |r| r.get(0),
     )?)
+}
+
+fn ensure_turn_usage(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    // Early project-file builds used version 31 for linked attachments.
+    if !has_column(tx, "turn_usage", "id")? {
+        tx.execute_batch(TURN_USAGE_SQL)?;
+    }
+    Ok(())
 }
 
 fn apply_migration(conn: &Connection, migration: &Migration) -> Result<()> {
