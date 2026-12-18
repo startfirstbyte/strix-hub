@@ -211,6 +211,10 @@ impl HubMcp {
             tool_router: Self::tool_router(),
         }
     }
+
+    fn served(&self, member_key: &str, result: anyhow::Result<String>) -> Result<String, String> {
+        out(result.inspect(|text| self.hub.note_served(member_key, text)))
+    }
 }
 
 fn out(r: anyhow::Result<String>) -> Result<String, String> {
@@ -260,7 +264,7 @@ impl HubMcp {
 
     #[tool(description = "Read unread messages and changed context immediately.")]
     async fn hub_read(&self, Parameters(r): Parameters<KeyReq>) -> Result<String, String> {
-        out(self.hub.read(&r.member_key))
+        self.served(&r.member_key, self.hub.read(&r.member_key))
     }
 
     #[tool(
@@ -328,18 +332,22 @@ impl HubMcp {
 
     #[tool(description = "Search the room transcript with or without accents.")]
     async fn hub_search(&self, Parameters(r): Parameters<SearchReq>) -> Result<String, String> {
-        out(self
-            .hub
-            .search(&r.member_key, &r.query, r.limit.unwrap_or(8)))
+        self.served(
+            &r.member_key,
+            self.hub
+                .search(&r.member_key, &r.query, r.limit.unwrap_or(8)),
+        )
     }
 
     #[tool(
         description = "Read a full room message by message_id, or list messages using after_id and optionally through_id."
     )]
     async fn hub_history(&self, Parameters(r): Parameters<HistoryReq>) -> Result<String, String> {
-        out(self
-            .hub
-            .history(&r.member_key, r.message_id, r.after_id, r.through_id))
+        self.served(
+            &r.member_key,
+            self.hub
+                .history(&r.member_key, r.message_id, r.after_id, r.through_id),
+        )
     }
 
     #[tool(
@@ -410,5 +418,54 @@ impl ServerHandler for HubMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(SERVER_INSTRUCTIONS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::estimate_tokens;
+
+    #[tokio::test]
+    async fn transcript_tools_measure_only_successful_results() {
+        let hub = Arc::new(Hub::new(
+            crate::db::open_in_memory().unwrap(),
+            "http://localhost",
+        ));
+        let room = hub.create_room("", "Session", None, "auto").unwrap();
+        let (id, key) = hub
+            .add_test_member(&room.code, "antigravity", None)
+            .unwrap();
+        let message_id = hub.post_user(&room.code, "Measure this reply.").unwrap();
+        let mcp = HubMcp::new(Arc::clone(&hub));
+        let _turn = hub.begin_activity(id);
+
+        let briefing = mcp
+            .hub_read(Parameters(KeyReq {
+                member_key: key.clone(),
+            }))
+            .await
+            .unwrap();
+        let matches = mcp
+            .hub_search(Parameters(SearchReq {
+                member_key: key.clone(),
+                query: "measure".into(),
+                limit: None,
+            }))
+            .await
+            .unwrap();
+        let history = |id| {
+            Parameters(HistoryReq {
+                member_key: key.clone(),
+                message_id: Some(id),
+                after_id: None,
+                through_id: None,
+            })
+        };
+        let message = mcp.hub_history(history(message_id)).await.unwrap();
+        assert!(mcp.hub_history(history(i64::MAX)).await.is_err());
+        let expected =
+            estimate_tokens(&briefing) + estimate_tokens(&matches) + estimate_tokens(&message);
+        assert_eq!(hub.turn_measure(id), Some((expected as i64, 0)));
     }
 }
