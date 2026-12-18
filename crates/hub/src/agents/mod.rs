@@ -30,10 +30,11 @@ use serde::Serialize;
 use serde_json::Value;
 #[cfg(test)]
 pub(crate) use session::session_rollover_limit;
+pub(crate) use session::session_rollover_limit_for;
 #[cfg(any(windows, test))]
 use session::{
     check_current_session, isolated_antigravity_session, oversized_session, replace_large_session,
-    session_rollover_limit_for, start_fresh_session,
+    start_fresh_session,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
