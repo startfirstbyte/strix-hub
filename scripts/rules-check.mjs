@@ -12,6 +12,7 @@
 // line above it. A suppression without a reason is itself a finding.
 
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const RUST = "docs/playbooks/code/rust-clean-code.md#implementation-rules";
@@ -133,7 +134,8 @@ export function parseAddedLines(diff) {
   let previous = "";
   for (const raw of diff.split("\n")) {
     if (raw.startsWith("+++ ")) {
-      file = raw.startsWith("+++ b/") ? raw.slice(6) : null;
+      // Git ends the header with a tab when the path holds a space.
+      file = raw.startsWith("+++ b/") ? raw.slice(6).replace(/\t$/, "") : null;
       continue;
     }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
@@ -155,10 +157,29 @@ export function parseAddedLines(diff) {
   return added;
 }
 
-/** Returns findings for the added lines. Suppressions without a reason become findings. */
-export function checkLines(lines, rules = RULES) {
+/**
+ * Returns the 1-based line where a Rust file's inline `#[cfg(test)]` module starts, or `Infinity`.
+ * By convention that module closes the file, so every later line is test code.
+ */
+export function inlineTestStart(content) {
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!/^\s*#\[cfg\(test\)\]/.test(lines[i])) continue;
+    const next = lines.slice(i + 1).find((line) => !/^\s*(#\[|\/\/|$)/.test(line)) ?? "";
+    if (/^\s*(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{/.test(next)) return i + 1;
+  }
+  return Infinity;
+}
+
+/**
+ * Returns findings for the added lines. Suppressions without a reason become findings.
+ * `testStarts` maps a Rust file to the line where its inline test module starts; Rust rules skip
+ * lines from there on, as they skip `tests.rs`.
+ */
+export function checkLines(lines, rules = RULES, testStarts = new Map()) {
   const findings = [];
   for (const entry of lines) {
+    if (entry.file.endsWith(".rs") && entry.line >= (testStarts.get(entry.file) ?? Infinity)) continue;
     const allow = ALLOW.exec(entry.text) ?? ALLOW.exec(entry.previous);
     if (allow && !allow[2]) {
       findings.push({ ...location(entry), id: "suppression-without-reason", level: "error",
@@ -176,7 +197,8 @@ export function checkLines(lines, rules = RULES) {
 const location = ({ file, line, text }) => ({ file, line, text: text.trim() });
 
 function git(args) {
-  return execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  // core.quotePath=false keeps non-ASCII paths unquoted in diff headers.
+  return execFileSync("git", ["-c", "core.quotePath=false", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
 function resolveBase(explicit) {
@@ -191,13 +213,40 @@ function resolveBase(explicit) {
   return "HEAD";
 }
 
+// R and C keep lines added to a renamed or copied file in the check.
+const DIFF = ["diff", "-U1", "--no-color", "--no-ext-diff", "--diff-filter=ACMR"];
+
+/** `git diff --no-index` exits 1 when the files differ, which is the expected case here. */
+function diffUntracked(file) {
+  try {
+    return git([...DIFF.slice(0, -1), "--no-index", "--", "/dev/null", file]);
+  } catch (error) {
+    if (error.status === 1 && typeof error.stdout === "string") return error.stdout;
+    throw error;
+  }
+}
+
 function readDiff(argv) {
-  const common = ["diff", "-U1", "--no-color", "--no-ext-diff", "--diff-filter=AM"];
-  if (argv.includes("--staged")) return git([...common, "--cached"]);
+  if (argv.includes("--staged")) return git([...DIFF, "--cached"]);
   const baseIndex = argv.indexOf("--base");
   const base = resolveBase(baseIndex >= 0 ? argv[baseIndex + 1] : undefined);
-  // Working tree against the base, so uncommitted work by an agent is checked too.
-  return git([...common, base]);
+  // Working tree against the base, plus new files git does not track yet, so all uncommitted
+  // work by an agent is checked.
+  const untracked = git(["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
+  return [git([...DIFF, base]), ...untracked.map(diffUntracked)].join("\n");
+}
+
+/** Reads each changed Rust file in the version under check and finds its inline test module. */
+function readTestStarts(lines, staged) {
+  const starts = new Map();
+  for (const file of new Set(lines.map((entry) => entry.file).filter((file) => file.endsWith(".rs")))) {
+    try {
+      starts.set(file, inlineTestStart(staged ? git(["show", `:${file}`]) : readFileSync(file, "utf8")));
+    } catch {
+      // A file that cannot be read is checked as production code.
+    }
+  }
+  return starts;
 }
 
 function report(findings) {
@@ -211,7 +260,8 @@ function report(findings) {
 }
 
 function main(argv) {
-  const findings = checkLines(parseAddedLines(readDiff(argv)));
+  const lines = parseAddedLines(readDiff(argv));
+  const findings = checkLines(lines, RULES, readTestStarts(lines, argv.includes("--staged")));
   process.exitCode = report(findings) > 0 ? 1 : 0;
 }
 

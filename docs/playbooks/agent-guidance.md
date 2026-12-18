@@ -69,7 +69,6 @@ Follow [Writing Documentation](workflows/writing-documentation.md) when creating
 - **Claude Code.** See the [Claude adapter](../../crates/hub/src/agents/providers/claude.rs) for turns and sessions, and the [sign-in flow](../../crates/hub/src/agents/login.rs) for login. Preserve the `TempMcpConfig` lifetime in the [adapter reference](../architecture/technical-spec.md#6-agents-launched-by-strix-agents) and the lock order in [Permissions and Approval](../domain/permissions.md).
 - **Antigravity.** See the [Antigravity adapter](../../crates/hub/src/agents/providers/antigravity.rs) for `agy` arguments, session resume, and output parsing. Preserve the tests for legacy JSON and streaming results when editing the parser.
 
-<a name="kiểm-thử"></a>
 ## Quality Gates
 
 These gates apply to every provider, because they run as repository scripts and Git hooks rather than provider settings.
@@ -78,6 +77,7 @@ These gates apply to every provider, because they run as repository scripts and 
 - `npm install` enables the hooks in `.githooks/` through the `prepare` script. The pre-commit hook checks staged lines, `rustfmt` and ESLint. The pre-push hook runs `check.sh --changed`. Never bypass them with `--no-verify`.
 - `rules-check` checks only added lines against the playbook rules that Clippy and ESLint do not enforce. Each finding names its rule. Fix errors. Fix warnings unless the rule does not fit the code, then add `// rules-check: allow <rule-id> <reason>` on or above the line.
 
+<a name="kiểm-thử"></a>
 ## Testing
 
 Run checks from the repository root. Choose them by the files and behavior affected. See the [README](../../README.md#desktop-app) for desktop setup and startup.
