@@ -46,6 +46,11 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     await act(() => render(rooms));
     const nav = document.querySelector("nav");
     const more = nav.querySelector('[aria-haspopup="menu"]');
+    // Pin and More sit in the overlay, so the name is the only in-flow item and keeps the row width.
+    for (const row of nav.querySelectorAll(".nav-row")) {
+      assert.deepEqual(Array.from(row.children, child => child.className), ["nav-item", "nav-row-actions"]);
+      assert.equal(row.querySelectorAll(".nav-row-actions > button.nav-pin").length, 2);
+    }
     let restored = false;
     more.focus = () => { restored = true; };
     const key = (target, key) => act(async () => {

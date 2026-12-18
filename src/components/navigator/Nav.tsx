@@ -53,12 +53,14 @@ export default function Nav(props: RoomHandlers & {
         <span className="nav-title"><span>{room.name}</span>
           {room.pending_permissions > 0 && <span className="badge">{room.pending_permissions}</span>}</span>
       </button>
-      <button className="nav-pin" aria-label={pinLabel} title={pinLabel} aria-pressed={room.pinned}
-        onClick={() => {
-          setPinError(null);
-          props.onPin(room.code, !room.pinned).catch(error => setPinError(String(error)));
-        }}>{Icon.pin(16)}</button>
-      <RoomActions room={room} onRename={props.onRename} onDelete={props.onDelete} />
+      <div className="nav-row-actions">
+        <button className="nav-pin" aria-label={pinLabel} title={pinLabel} aria-pressed={room.pinned}
+          onClick={() => {
+            setPinError(null);
+            props.onPin(room.code, !room.pinned).catch(error => setPinError(String(error)));
+          }}>{Icon.pin(16)}</button>
+        <RoomActions room={room} onRename={props.onRename} onDelete={props.onDelete} />
+      </div>
     </div>;
   }
   return <>
