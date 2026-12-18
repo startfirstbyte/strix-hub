@@ -2390,11 +2390,25 @@ async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room(
 #[test]
 fn room_decisions_follow_the_read_position_and_render_as_quoted_data() {
     let h = hub();
-    let room = h.create_room("", "Work", None, "review").unwrap();
-    let (author, _) = seat(&h, &room.code, "Coder");
+    let folder = tempfile::tempdir().unwrap();
+    let room = h
+        .create_room("", "Work", folder.path().to_str(), "review")
+        .unwrap();
+    let author_id = h
+        .launch_agent(
+            &room.code,
+            crate::agents::Provider::Claude,
+            "Coder",
+            None,
+            None,
+        )
+        .unwrap();
+    let mut author_job = h.agent_job(author_id).unwrap().unwrap();
+    let author = author_job.key.clone();
     let (resume, resume_id) = seat(&h, &room.code, "Reviewer");
     let (fresh, _) = seat(&h, &room.code, "Tester");
     let latest = h.post_user(&room.code, "Decision reached").unwrap();
+    h.read(&author).unwrap();
     h.read(&resume).unwrap();
     assert_eq!(h.member(&resume).unwrap().read_upto, Some(latest));
     let updated = h
@@ -2420,6 +2434,7 @@ fn room_decisions_follow_the_read_position_and_render_as_quoted_data() {
         .unwrap();
     assert_eq!(wakes, 0);
     assert!(!h.has_wake(resume_id).unwrap());
+    assert!(!h.read(&author).unwrap().contains("## Decisions updated"));
 
     let fresh_brief = h.read(&fresh).unwrap();
     let label = h.member(&author).unwrap().label;
@@ -2442,6 +2457,14 @@ fn room_decisions_follow_the_read_position_and_render_as_quoted_data() {
     assert!(resumed_brief.contains(&format!("## Decisions updated (#{})", next.id)));
     assert!(resumed_brief.contains(">Revised without another chat message."));
     assert!(!h.read(&resume).unwrap().contains("## Decisions updated"));
+
+    let limit = 2_000;
+    h.note_session_size(author_id, crate::agents::SessionSize::Exact(limit))
+        .unwrap();
+    assert!(h.roll_large_session(&mut author_job, limit).unwrap());
+    let author_fresh = h.read(&author).unwrap();
+    assert!(author_fresh.contains("### Decisions"));
+    assert!(author_fresh.contains(">Revised without another chat message."));
 }
 
 fn handoff_row(hub: &Hub, member: i64) -> Option<(i64, String, i64)> {

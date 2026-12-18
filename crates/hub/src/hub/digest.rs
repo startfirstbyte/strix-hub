@@ -84,16 +84,21 @@ impl RoomDecisions {
 
 pub(super) fn room_decisions(
     conn: &Connection,
-    room_id: i64,
-    after: Option<i64>,
+    member: &Member,
     through: Option<i64>,
 ) -> Result<Option<RoomDecisions>> {
     Ok(conn
         .query_row(
             "SELECT d.through_msg_id, COALESCE(m.label, 'former member'), d.decisions
          FROM room_digests d LEFT JOIN members m ON m.id = d.updated_by
-         WHERE d.room_id = ?1 AND d.through_msg_id > ?2 AND d.through_msg_id <= ?3",
-            params![room_id, after.unwrap_or(-1), through.unwrap_or(i64::MAX)],
+         WHERE d.room_id = ?1 AND d.through_msg_id > COALESCE(?2, -1) AND d.through_msg_id <= ?3
+           AND (?2 IS NULL OR d.updated_by IS NOT ?4)",
+            params![
+                member.room_id,
+                member.read_upto,
+                through.unwrap_or(i64::MAX),
+                member.id
+            ],
             |row| {
                 Ok(RoomDecisions {
                     through: row.get(0)?,
