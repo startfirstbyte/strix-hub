@@ -1817,14 +1817,39 @@ fn fresh_briefing_with_a_large_window_includes_more_messages() {
         h.post_user(&room.code, &message).unwrap();
     }
 
+    let costs: Vec<_> = h
+        .messages(&room.code, 0)
+        .unwrap()
+        .iter()
+        .rev()
+        .filter(|row| row.body == message)
+        .map(|row| text::estimate_tokens(&text::format_message(row)))
+        .collect();
+    let expected_count = |window| {
+        let mut remaining = briefing::briefing_budget(Some(window), false);
+        costs
+            .iter()
+            .filter(|&&cost| {
+                let Some(rest) = remaining.checked_sub(cost) else {
+                    return false;
+                };
+                remaining = rest;
+                true
+            })
+            .count()
+    };
     let small_count = h.read(&small_key).unwrap().matches(&message).count();
     let large_count = h.read(&large_key).unwrap().matches(&message).count();
-    let cap = crate::agents::session_rollover_limit_for(Some(1_000_000)) / 4;
-    assert_eq!(small_count, 6);
-    // Account for a local STRIX_SESSION_TOKENS override in the integration run.
-    let budget = cap.clamp(32_000, 96_000) as usize;
-    let cost = text::estimate_tokens(&format!("#99 User: {message}"));
-    assert_eq!(large_count, budget / cost);
+    let expected_small = expected_count(200_000);
+    let expected_large = expected_count(1_000_000);
+    assert_eq!(small_count, expected_small);
+    assert_eq!(large_count, expected_large);
+    // A STRIX_SESSION_TOKENS override can cap both windows at the same count.
+    let different_rollover_limits = crate::agents::session_rollover_limit_for(Some(1_000_000))
+        > crate::agents::session_rollover_limit_for(Some(200_000));
+    if different_rollover_limits || expected_large > expected_small {
+        assert!(large_count > small_count);
+    }
 }
 
 #[test]

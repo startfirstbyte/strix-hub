@@ -754,7 +754,7 @@ fn briefing_messages(
     })
 }
 
-fn briefing_budget(window: Option<i64>, resumed: bool) -> usize {
+pub(super) fn briefing_budget(window: Option<i64>, resumed: bool) -> usize {
     let (floor, percent, ceiling) = if resumed {
         (RESUMED_CONTEXT_BUDGET_TOKENS, 3, 24_000)
     } else {
