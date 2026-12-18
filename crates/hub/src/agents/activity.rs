@@ -3,7 +3,7 @@
 //! (`--output-format stream-json`) and `hub_plan` and is cleared when the turn ends.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -11,7 +11,10 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::hub::Hub;
+use crate::hub::{Hub, find_member};
+use crate::text::estimate_tokens;
+
+use super::Provider;
 
 /// The number of tools is kept.
 pub(crate) const MAX_RECENT: usize = 20;
@@ -112,6 +115,8 @@ struct Running {
 pub(crate) struct TurnActivity {
     started_at: i64,
     total_tools: i64,
+    served_tokens: i64,
+    agy_tool_steps: HashSet<String>,
     steps: Vec<Step>,
     /// The order in which they started.
     running: Vec<Running>,
@@ -190,6 +195,8 @@ impl TurnActivity {
         Self {
             started_at: unix_now(),
             total_tools: 0,
+            served_tokens: 0,
+            agy_tool_steps: HashSet::new(),
             steps: Vec::new(),
             running: Vec::new(),
             recent: VecDeque::new(),
@@ -356,13 +363,24 @@ impl TurnActivity {
         };
         let mut name = name.to_string();
         let mut params = s["tool_info"]["parameters"].clone();
+        let mut external_tool = !name.starts_with("mcp__strix__");
         // The MCP tool is called by `call_mcp_tool` (ServerName, ToolName, Arguments).
         if name == "call_mcp_tool" {
             let (server, tool) = (unquote(&params["ServerName"]), unquote(&params["ToolName"]));
+            external_tool = !server.is_empty() && server != "strix";
             if !tool.is_empty() {
                 name = format!("mcp__{server}__{tool}");
                 params = decoded(&params["Arguments"]);
             }
+        }
+        // A child conversation has its own step indices. Count each tool step only once.
+        let id = format!(
+            "{}:{}",
+            s["conversation_id"].as_str().unwrap_or(""),
+            s["step_index"]
+        );
+        if external_tool && !s["step_index"].is_null() {
+            self.agy_tool_steps.insert(id.clone());
         }
         let tool = tool_name(&name);
         if tool == "update_steps" {
@@ -379,12 +397,6 @@ impl TurnActivity {
         if is_plan_tool(&tool) {
             return;
         }
-        // My grandson has his own `step_index`, so I'm gonna need to add a conversation ID.
-        let id = format!(
-            "{}:{}",
-            s["conversation_id"].as_str().unwrap_or(""),
-            s["step_index"]
-        );
         self.start(&id, tool, detail(&params));
         if matches!(
             s["state"].as_str(),
@@ -440,6 +452,28 @@ impl Hub {
         crate::lock_or_recover(&self.activity, "activity")
             .get(&member_id)
             .map(TurnActivity::snapshot)
+    }
+
+    /// Account for MCP text returned to a running Antigravity turn.
+    pub(crate) fn note_served(&self, member_key: &str, text: &str) {
+        let Ok(Some(member)) = find_member(&self.conn(), member_key) else {
+            return;
+        };
+        if Provider::from_stored_app(&member.app) != Provider::Antigravity {
+            return;
+        }
+        if let Some(turn) = crate::lock_or_recover(&self.activity, "activity").get_mut(&member.id) {
+            turn.served_tokens = turn
+                .served_tokens
+                .saturating_add(estimate_tokens(text) as i64);
+        }
+    }
+
+    /// Return the measured MCP tokens and distinct non-Strix tool steps for the turn.
+    pub(crate) fn turn_measure(&self, member_id: i64) -> Option<(i64, i64)> {
+        crate::lock_or_recover(&self.activity, "activity")
+            .get(&member_id)
+            .map(|turn| (turn.served_tokens, turn.agy_tool_steps.len() as i64))
     }
 
     #[cfg(any(windows, test))]
@@ -632,6 +666,37 @@ mod tests {
         // Steps are not tools.
         a.apply(&json!({"event":"step_update","step_update":{"step_index":7,"state":"ACTIVE","step_type":"agent_response"}}));
         assert_eq!(a.view().current.unwrap().tool, "hub_search");
+    }
+
+    #[test]
+    fn agy_counts_distinct_non_strix_tool_steps() {
+        let mut turn = TurnActivity::new();
+        for index in 1..=2 {
+            for state in ["ACTIVE", "DONE"] {
+                turn.apply(&agy_tool(index, state, "read_file", json!({})));
+            }
+        }
+        let mut child = agy_tool(
+            1,
+            "DONE",
+            "call_mcp_tool",
+            json!({
+                "ServerName":"external", "ToolName":"read_document"
+            }),
+        );
+        child["step_update"]["conversation_id"] = json!("child");
+        turn.apply(&child);
+        for state in ["ACTIVE", "DONE"] {
+            turn.apply(&agy_tool(
+                3,
+                state,
+                "call_mcp_tool",
+                json!({
+                    "ServerName":"\"strix\"", "ToolName":"hub_read"
+                }),
+            ));
+        }
+        assert_eq!(turn.agy_tool_steps.len(), 3);
     }
 
     #[test]

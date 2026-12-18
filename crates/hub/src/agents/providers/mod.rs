@@ -225,7 +225,7 @@ pub(super) fn build_command(
 pub(super) fn session_size(hub: &Hub, job: &AgentJob, stdout: &[u8]) -> Option<SessionSize> {
     match job.provider {
         Provider::Claude => claude::session_size(job, stdout),
-        Provider::Antigravity => antigravity::session_size(),
+        Provider::Antigravity => antigravity::session_size(hub, job, stdout),
         Provider::Codex => codex::session_size(hub, job, stdout),
     }
 }
