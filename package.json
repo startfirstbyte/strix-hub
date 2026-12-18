@@ -13,6 +13,7 @@
     "lint": "eslint . --max-warnings 0",
     "test": "node --test \"src/**/*.test.mjs\" \"scripts/**/*.test.mjs\"",
     "check": "bash scripts/check.sh",
+    "prepare": "git config core.hooksPath .githooks || true",
     "tauri": "tauri"
   },
   "dependencies": {

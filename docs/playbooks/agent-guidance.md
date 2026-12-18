@@ -74,8 +74,8 @@ Follow [Writing Documentation](workflows/writing-documentation.md) when creating
 
 These gates apply to every provider, because they run as repository scripts and Git hooks rather than provider settings.
 
-- Run `./scripts/check.sh` (`.\scripts\check.ps1` on Windows) before you report work as done. It runs the CI gates and [`rules-check`](../../scripts/rules-check.mjs). Add `--changed` to run only the gates for the areas you touched.
-- Run `./scripts/install-hooks.sh` once per clone. The pre-commit hook checks staged lines, `rustfmt` and ESLint. The pre-push hook runs `check.sh --changed`. Never bypass them with `--no-verify`.
+- Run `./scripts/check.sh` (or `npm run check`; on Windows use the Git Bash that ships with Git) before you report work as done. It runs the CI gates and [`rules-check`](../../scripts/rules-check.mjs). Add `--changed` to run only the gates for the areas you touched.
+- `npm install` enables the hooks in `.githooks/` through the `prepare` script. The pre-commit hook checks staged lines, `rustfmt` and ESLint. The pre-push hook runs `check.sh --changed`. Never bypass them with `--no-verify`.
 - `rules-check` checks only added lines against the playbook rules that Clippy and ESLint do not enforce. Each finding names its rule. Fix errors. Fix warnings unless the rule does not fit the code, then add `// rules-check: allow <rule-id> <reason>` on or above the line.
 
 ## Testing
