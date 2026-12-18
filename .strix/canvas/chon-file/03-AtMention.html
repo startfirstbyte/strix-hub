@@ -5,89 +5,71 @@
 <meta name="strix:kit" content="kit.css">
 <meta name="strix:size" content="1440x900">
 <title>Strix — Mention a provider or file</title>
-<script>{const q=matchMedia('(prefers-color-scheme: dark)'),s=()=>q.matches?document.documentElement.dataset.theme='night':delete document.documentElement.dataset.theme;s();q.addEventListener('change',s)}</script>
+<script>
+  const scheme = matchMedia("(prefers-color-scheme: dark)");
+  const root = document.documentElement;
+  if (!root.hasAttribute("data-theme")) {
+    const followSystem = () => root.dataset.theme = scheme.matches ? "night" : "morning";
+    followSystem();
+    scheme.addEventListener("change", followSystem);
+  }
+</script>
 <style>
-html,body{margin:0;height:100%;overflow:hidden}
-svg{flex:none}
-.task[open] @media (prefers-reduced-motion:reduce){}
-.app{display:flex;height:100vh}
-main{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
-.head{padding:12px 32px 10px;display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--line)}
-.head h1{font-size:22px;font-weight:600}
-.scroll{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
-.cf-timeline{width:100%;max-width:900px;margin:0 auto;padding:16px 32px;display:flex;flex-direction:column;gap:14px}
-.composer{width:100%;max-width:900px;margin:0 auto;padding:8px 32px 20px;position:relative}
-.inputrow{display:flex;align-items:center;gap:8px}
-.input{flex:1;min-width:0;background:var(--sunk);border:1px solid transparent;border-radius:var(--r);padding:8px 14px;min-height:44px;display:flex;align-items:center;white-space:pre}
-.input.focus{border-color:var(--accent)}
-.caret{display:inline-block;width:1.5px;height:20px;background:var(--ink)}
-/* Two types of attachments: project reference (breached, mono track) and upload (concentrated, capacity) */
-.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
-.ref{display:inline-flex;align-items:center;gap:8px;border:1px dashed var(--accent);border-radius:var(--r-md);padding:4px 8px 4px 10px;min-height:44px;max-width:100%}
-.ref > svg{color:var(--accent)}
-.up{display:inline-flex;align-items:center;gap:8px;background:var(--ground);border:1px solid var(--line);border-radius:var(--r-md);padding:4px 8px 4px 5px;min-height:44px;max-width:100%}
-.thumb{width:34px;height:34px;border-radius:var(--r-sm);background:var(--sunk);color:var(--ink-2);display:inline-flex;align-items:center;justify-content:center;flex:none}
-.two{display:flex;flex-direction:column;min-width:0;line-height:1.35}
-.two .n{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.two .s{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.two .p{font-family:var(--font-mono);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rm{border:0;background:none;color:var(--muted);padding:4px;border-radius:var(--r-sm);display:inline-flex;cursor:pointer}
-.cf-me .chips{justify-content:flex-end;margin:4px 0 0}
-.cf-me .ref,.cf-me .up{background:var(--surface)}
-.pop{position:absolute;z-index:10;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:var(--shadow)}
-.mi{display:flex;align-items:center;gap:12px;width:100%;border:0;background:none;border-radius:var(--r);padding:8px 10px;text-align:left;cursor:pointer}
-.mi[aria-selected="true"]{background:var(--accent-soft)}
-.pop h2{font-size:12px;font-weight:500;color:var(--muted);padding:6px 10px 2px}
-.pop hr{border:0;border-top:1px solid var(--line);margin:4px 0}
-kbd{font:11px var(--font-mono);color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 5px;white-space:nowrap}
-.cf-dialog{width:760px;background:var(--surface);border-radius:var(--r-lg);display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--shadow);padding:0;max-width:none;gap:0;}
-.dhead{display:flex;align-items:center;gap:12px;padding:12px 12px 8px 20px}
-.dhead h1{font-size:18px;font-weight:600}
-.search{display:flex;align-items:center;gap:10px;margin:0 20px;background:var(--sunk);border:1px solid transparent;border-radius:var(--r);padding:0 12px;min-height:40px;color:var(--muted)}
-.sec{display:flex;align-items:center;gap:6px;padding:10px 20px 4px;font-size:13px;font-weight:500;color:var(--muted);min-height:36px}
-.crumbs{border-top:1px solid var(--line);margin-top:8px}
-.crumbs button{border:0;background:none;padding:2px 6px;border-radius:var(--r-sm);cursor:pointer;font-size:13px;color:var(--ink-2)}
-.crumbs button[aria-current]{color:var(--ink);font-weight:600}
-.cf-list{padding:0 12px}
-.f{display:flex;align-items:center;gap:10px;padding:0 8px;min-height:36px;border-radius:var(--r);font-size:14px;white-space:nowrap}
-.f > svg{color:var(--ink-2)}
-.f .where{margin-left:auto;padding-left:12px;font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;min-width:0}
-.f[aria-selected="true"]{background:var(--accent-soft)}
-.f.focus{outline:2px solid var(--accent);outline-offset:-2px}
-.f.ignored{color:var(--muted)}
-.box{width:18px;height:18px;border-radius:5px;border:1.5px solid var(--muted);flex:none;display:inline-flex;align-items:center;justify-content:center}
-.f[aria-selected="true"] .box{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
-.nobox{width:18px;flex:none}
-.toggle{display:flex;align-items:center;gap:10px;padding:8px 20px;font-size:13px;color:var(--muted)}
-.dfoot{display:flex;align-items:center;gap:12px;padding:10px 16px 12px 20px;border-top:1px solid var(--line)}
-.keys{display:flex;gap:12px;padding:0 20px 8px;font-size:12px;color:var(--muted);flex-wrap:wrap}
+html, body { margin: 0; height: 100%; overflow: hidden; }
+svg { flex: none; }
+.cf-app { display: flex; height: 100%; }
+.cf-room { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.cf-room-title { flex: 1; }
+.cf-room-title h1 { font-size: var(--fs-sm); }
+.cf-history { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.cf-timeline { width: 100%; max-width: 944px; margin: auto auto 0; padding: var(--sp-4) var(--sp-8); }
+.cf-composer { position: relative; width: 100%; max-width: 944px; margin: 0 auto; padding: var(--sp-2) var(--sp-8) var(--sp-5); }
+.cf-composer textarea { background: transparent; border: 0; padding: var(--sp-2); outline: none; }
+.cf-composer form[data-mention] { border-color: var(--accent); }
+.cf-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-1); }
+.cf-file-details { display: grid; gap: 0; min-width: 0; line-height: 1.35; }
+.cf-file-details > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-copy { min-height: 44px; }
+.cf-pop { position: absolute; z-index: 10; bottom: calc(100% - var(--sp-1)); left: var(--sp-8); width: min(340px, calc(100% - 2 * var(--sp-8))); padding: var(--sp-2); }
+.cf-mention-path { text-align: end; }
+.cf-mentions mark { background: var(--accent-soft); color: var(--ink); border-radius: var(--r-sm); }
+.cf-mentions { width: min(480px, calc(100% - 2 * var(--sp-8))); }
+.cf-option { display: flex; align-items: center; gap: var(--sp-3); width: 100%; border: 0; background: transparent; border-radius: var(--r); padding: var(--sp-2); text-align: left; cursor: pointer; }
+.cf-option:hover, .cf-option[aria-selected="true"], .cf-option[data-current] { background: var(--accent-soft); }
+.cf-pop h2 { font-size: var(--fs-xs); color: var(--muted); padding: var(--sp-1) var(--sp-2); }
+.cf-pop hr { border: 0; border-top: 1px solid var(--line); margin: var(--sp-1) 0; }
+kbd { font: var(--fs-xs) var(--font-mono); color: var(--muted); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 var(--sp-1); white-space: nowrap; }
 </style>
 </head>
 <body>
-<div class="app">
-<!-- strix-sidebar {"active": "Làm lại màn hình đăng nhập", "groups": {"shop-web": ["Làm lại màn hình đăng nhập"], "shop-api": ["Thêm Apple Pay", "Sửa webhook retry"]}} -->
-<header class="app-header" data-tauri-drag-region=""><button class="btn icon-btn-sm nav-toggle" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><rect x="2" y="3.5" width="20" height="17" rx="3"></rect><path d="M7 9v6"></path></svg></button><div class="header-content" data-tauri-drag-region=""></div><div class="window-controls"><button class="win-btn" aria-label="Minimize" title="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"></path></svg></button><button class="win-btn" aria-label="Maximize" title="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z" data-restore="M3 3V1h8v8H9 M1 3h8v8H1Z"></path></svg></button><button class="win-btn is-close" aria-label="Close" title="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"></path></svg></button></div></header><nav class="nav chat-sidebar" aria-label="Rooms">
-<div class="nav-actions"><button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
+<div class="cf-app">
+<!-- strix-sidebar {"active":"Làm lại màn hình đăng nhập","groups":{"Pinned":["Làm lại màn hình đăng nhập","Fix webhook retry"],"shop-web":["Thêm Apple Pay","Clean up payment logs"],"strix":["Chat sidebar","Update Connections"]},"pending":{"Fix webhook retry":1}} -->
+<header class="app-header" data-tauri-drag-region=""><button class="btn icon-btn-sm nav-toggle" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.5" width="20" height="17" rx="3"></rect><path d="M7 9v6"></path></svg></button><div class="header-content" data-tauri-drag-region=""></div><div class="window-controls"><button class="win-btn" aria-label="Minimize" title="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"></path></svg></button><button class="win-btn" aria-label="Maximize" title="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z" data-restore="M3 3V1h8v8H9 M1 3h8v8H1Z"></path></svg></button><button class="win-btn is-close" aria-label="Close" title="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"></path></svg></button></div></header><nav class="nav chat-sidebar" aria-label="Rooms">
+<div class="nav-actions"><button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button></div>
 <div class="nav-groups">
-<div class="nav-group"><button class="nav-project" aria-expanded="true">shop-web<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
-<div class="nav-row"><button class="nav-item" title="Làm lại màn hình đăng nhập" aria-label="Làm lại màn hình đăng nhập" aria-current="page"><span class="nav-title"><span>Làm lại màn hình đăng nhập</span></span></button><button class="nav-pin" aria-label="Pin Làm lại màn hình đăng nhập" title="Pin Làm lại màn hình đăng nhập" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
-<div class="nav-group"><button class="nav-project" aria-expanded="true">shop-api<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
-<div class="nav-row"><button class="nav-item" title="Thêm Apple Pay" aria-label="Thêm Apple Pay"><span class="nav-title"><span>Thêm Apple Pay</span></span></button><button class="nav-pin" aria-label="Pin Thêm Apple Pay" title="Pin Thêm Apple Pay" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
-<div class="nav-row"><button class="nav-item" title="Sửa webhook retry" aria-label="Sửa webhook retry"><span class="nav-title"><span>Sửa webhook retry</span></span></button><button class="nav-pin" aria-label="Pin Sửa webhook retry" title="Pin Sửa webhook retry" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">Pinned<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Làm lại màn hình đăng nhập" aria-label="Làm lại màn hình đăng nhập" aria-current="page"><span class="nav-title"><span>Làm lại màn hình đăng nhập</span></span></button><button class="nav-pin" aria-label="Unpin Làm lại màn hình đăng nhập" title="Unpin Làm lại màn hình đăng nhập" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Fix webhook retry" aria-label="Fix webhook retry, 1 waiting for permission"><span class="nav-title"><span>Fix webhook retry</span><span class="badge">1</span></span></button><button class="nav-pin" aria-label="Unpin Fix webhook retry" title="Unpin Fix webhook retry" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">shop-web<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Thêm Apple Pay" aria-label="Thêm Apple Pay"><span class="nav-title"><span>Thêm Apple Pay</span></span></button><button class="nav-pin" aria-label="Pin Thêm Apple Pay" title="Pin Thêm Apple Pay" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Clean up payment logs" aria-label="Clean up payment logs"><span class="nav-title"><span>Clean up payment logs</span></span></button><button class="nav-pin" aria-label="Pin Clean up payment logs" title="Pin Clean up payment logs" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">strix<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Chat sidebar" aria-label="Chat sidebar"><span class="nav-title"><span>Chat sidebar</span></span></button><button class="nav-pin" aria-label="Pin Chat sidebar" title="Pin Chat sidebar" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Update Connections" aria-label="Update Connections"><span class="nav-title"><span>Update Connections</span></span></button><button class="nav-pin" aria-label="Pin Update Connections" title="Pin Update Connections" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
 <div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
 <!-- /strix-sidebar -->
-<main>
-  <header class="head">
+<main class="cf-room flat-chat">
+  <header class="room-crumb cf-room-title">
     <div class="grow"><div class="small muted">shop-web</div><h1 class="cut">Làm lại màn hình đăng nhập</h1></div>
-    <div class="row" style="gap:2px">
+    <div class="row">
       <button class="btn icon-btn" aria-label="Environment and changes"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-12 8"/></svg></button>
       <button class="btn icon-btn" aria-label="Open canvas"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/><path d="M17 8h1M17 11h1"/></svg></button>
     </div>
   </header>
-  <div class="scroll"><div class="timeline cf-timeline">
-      <div class="me cf-me">
+  <div class="cf-history"><div class="timeline cf-timeline">
+      <div class="me">
         <div class="bubble">Đăng nhập xong bị đá về trang cũ. Xem giúp file này và ảnh lỗi.</div>
-        <div class="chips"><span class="ref" title="Reference to src/pages/LoginPage.tsx in the project. Nothing is copied."><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg><span class="two"><span class="p">src/pages/LoginPage.tsx</span><span class="s">Project file · linked</span></span></span><span class="up"><span class="thumb"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></span><span class="two"><span class="n">login-error.png</span><span class="s">Uploaded copy · 184 KB</span></span></span></div>
+        <div class="cf-files"><span class="file-chip" data-linked title="Reference to src/pages/LoginPage.tsx in the project. Nothing is copied."><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg><span class="cf-file-details"><span class="cut">src/pages/LoginPage.tsx</span><span class="ln xs muted">Project file · linked</span></span></span><span class="chat-composer-file cf-copy"><span class="row"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></span><span class="cf-file-details"><span class="small cut">login-error.png</span><span class="ln xs muted">Uploaded copy · 184 KB</span></span></span></div>
         <div class="meta">14:20</div>
       </div>
       <article class="provider-reply">
@@ -98,26 +80,29 @@ kbd{font:11px var(--font-mono);color:var(--muted);border:1px solid var(--line);b
         <div class="msg-foot"><time class="msg-foot-time">14:21</time></div>
       </article>
   </div></div>
-  <div class="composer">
-    <div class="pop" role="listbox" aria-label="Mention" style="left:80px;bottom:124px;width:480px">
+  <div class="composer cf-composer">
+    <div class="popover cf-pop cf-mentions" role="listbox" aria-label="Mention">
       <h2>Providers</h2>
-      <button class="mi" role="option" aria-selected="true" style="padding:6px 10px"><span class="pdot c-claude" style="margin:0 3px"></span><b style="font-size:14px;font-weight:600">Cl<mark style="background:none;color:inherit;font-weight:700">a</mark>ude</b><span class="small muted cut">Master · Planning, Code</span></button>
-      <button class="mi" role="option" aria-selected="false" style="padding:6px 10px"><span class="pdot c-agy" style="margin:0 3px"></span><b style="font-size:14px;font-weight:600"><mark style="background:none;color:inherit;font-weight:700">A</mark>ntigravity</b><span class="small muted cut">Design, Design review</span></button>
+      <button class="cf-option" role="option" aria-selected="true"><span class="pdot c-claude"></span><strong class="small">Cl<mark>a</mark>ude</strong><span class="small muted cut">Master · Planning, Code</span></button>
+      <button class="cf-option" role="option" aria-selected="false"><span class="pdot c-agy"></span><strong class="small"><mark>A</mark>ntigravity</strong><span class="small muted cut">Design, Design review</span></button>
       <hr>
       <h2>Project files</h2>
-      <button class="mi" role="option" aria-selected="false" style="padding:6px 10px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg><span style="font-size:14px;white-space:nowrap"><mark style="background:none;color:inherit;font-weight:700">a</mark>uth.ts</span><span class="grow cut muted" style="font-size:12.5px;text-align:right">src/api</span></button>
-      <button class="mi" role="option" aria-selected="false" style="padding:6px 10px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg><span style="font-size:14px;white-space:nowrap"><mark style="background:none;color:inherit;font-weight:700">A</mark>pp.tsx</span><span class="grow cut muted" style="font-size:12.5px;text-align:right">src</span></button>
-      <button class="mi" role="option" aria-selected="false" style="padding:6px 10px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg><span style="font-size:14px;white-space:nowrap"><mark style="background:none;color:inherit;font-weight:700">A</mark>uthForm.tsx</span><span class="grow cut muted" style="font-size:12.5px;text-align:right">src/components</span></button>
-      <button class="mi" role="option" aria-selected="false" style="padding:6px 10px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg><span style="font-size:14px;white-space:nowrap"><mark style="background:none;color:inherit;font-weight:700">a</mark>vatar-default.svg</span><span class="grow cut muted" style="font-size:12.5px;text-align:right">public</span></button>
+      <button class="cf-option" role="option" aria-selected="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg><span class="small cut"><mark>a</mark>uth.ts</span><span class="grow cut muted xs cf-mention-path">src/api</span></button>
+      <button class="cf-option" role="option" aria-selected="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg><span class="small cut"><mark>A</mark>pp.tsx</span><span class="grow cut muted xs cf-mention-path">src</span></button>
+      <button class="cf-option" role="option" aria-selected="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg><span class="small cut"><mark>A</mark>uthForm.tsx</span><span class="grow cut muted xs cf-mention-path">src/components</span></button>
+      <button class="cf-option" role="option" aria-selected="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg><span class="small cut"><mark>a</mark>vatar-default.svg</span><span class="grow cut muted xs cf-mention-path">public</span></button>
       <hr>
-      <button class="mi" role="option" aria-selected="false" style="padding:6px 10px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="grow" style="font-size:14px">Browse project folder…</span><kbd>Enter</kbd></button>
+      <button class="cf-option" role="option" aria-selected="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="grow small">Browse project folder…</span><kbd>Enter</kbd></button>
     </div>
-    <div class="chips" style="padding-left:48px"><span class="ref" title="Reference to src/pages/LoginPage.tsx in the project. Nothing is copied."><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg><span class="two"><span class="p">src/pages/LoginPage.tsx</span><span class="s">Project file · linked</span></span><button class="rm" aria-label="Remove LoginPage.tsx"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span><span class="up"><span class="thumb"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></span><span class="two"><span class="n">login-error.png</span><span class="s">Uploaded copy · 184 KB</span></span><button class="rm" aria-label="Remove login-error.png"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span></div>
-    <div class="inputrow">
-      <button class="btn icon-btn" aria-label="Attach files" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
-      <div class="input focus" role="textbox" aria-label="Message">Lỗi token nằm ở @a<span class="caret"></span></div>
-      <button class="pri icon-btn" aria-label="Send" style="padding:0"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-2-7z"/></svg></button>
-    </div></div>
+<form class="chat-composer chat-composer-inline" data-mention>
+          <div class="chat-composer-files"><span class="file-chip" data-linked title="Reference to src/pages/LoginPage.tsx in the project. Nothing is copied."><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg><span class="cf-file-details"><span class="cut">src/pages/LoginPage.tsx</span><span class="ln xs muted">Project file · linked</span></span><button type="button" class="btn icon-btn-sm" aria-label="Remove LoginPage.tsx"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span><span class="chat-composer-file cf-copy"><span class="row"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></span><span class="cf-file-details"><span class="small cut">login-error.png</span><span class="ln xs muted">Uploaded copy · 184 KB</span></span><button type="button" class="btn icon-btn-sm" aria-label="Remove login-error.png"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span></div>
+    <textarea rows="1" aria-label="Message" placeholder="Message Claude, or @ a provider or file">Lỗi token nằm ở @a</textarea>
+    <div class="row chat-composer-actions">
+      <button type="button" class="btn icon-btn chat-composer-attach" aria-label="Attach files" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+      <button type="button" class="pri icon-btn chat-composer-submit" aria-label="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-2-7z"/></svg></button>
+    </div>
+    </form>
+  </div>
 </main>
 </div>
 <script data-strix-sidebar>
