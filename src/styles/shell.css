@@ -95,7 +95,8 @@
 .settings { position: relative; flex: none; }
 .settings .icon-btn-sm { width: 36px; height: 36px; min-height: 36px; }
 @media (prefers-reduced-motion: no-preference) { .settings-menu .btn { transition: background-color .15s ease; } }
-.settings-menu { top: 38px; left: auto; right: 0; width: 248px; z-index: 30; }
+/* Two classes beat the generic .menu in canvas.css, which loads later and would open it off the right edge. */
+.menu.settings-menu { top: 38px; left: auto; right: 0; width: 248px; z-index: 30; }
 .settings-title { padding: 4px 8px 6px; }
 /* Two compact columns: a swatch previews each theme and the hint moves to the tooltip. */
 .theme-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
