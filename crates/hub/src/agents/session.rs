@@ -44,6 +44,28 @@ impl Hub {
         Ok(())
     }
 
+    /// Save a measurement only for the session that produced it.
+    pub(super) fn note_session_size_if_current(
+        &self,
+        member_id: i64,
+        session: &str,
+        size: SessionSize,
+    ) -> Result<()> {
+        let (SessionSize::Exact(tokens) | SessionSize::Grew(tokens)) = size;
+        self.conn().execute(
+            "UPDATE members
+             SET session_tokens = CASE WHEN ?4 THEN session_tokens + ?3 ELSE ?3 END
+             WHERE id = ?1 AND cli_session_id IS ?2",
+            params![
+                member_id,
+                session,
+                tokens.max(0),
+                matches!(size, SessionSize::Grew(_))
+            ],
+        )?;
+        Ok(())
+    }
+
     #[cfg(any(windows, test))]
     pub(super) fn note_isolated_session_growth(
         &self,
