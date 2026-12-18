@@ -732,3 +732,52 @@ async fn isolated_actions_log_access_lost_after_approval() {
         capture.check(source, tool, Some((job.member_id, job.room_id)), None, None);
     }
 }
+
+#[tokio::test]
+async fn isolated_digest_action_uses_room_authority_without_an_approval_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let room = hub
+        .create_room("", "Decisions", dir.path().to_str(), "review")
+        .unwrap();
+    let member_id = hub
+        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .unwrap();
+    let mut job = hub.agent_job(member_id).unwrap().unwrap();
+    job.permission_mode = Some(RoomPermissionMode::Manual);
+    job.can_write = false;
+
+    let mut member = hub.member(&job.key).unwrap();
+    assert!(digest_action_hint(&member).contains("digest_update"));
+    member.flow = "labels".into();
+    assert!(digest_action_hint(&member).is_empty());
+    member.is_master = true;
+    assert!(digest_action_hint(&member).contains("digest_update"));
+
+    let request =
+        || parse_action(r#"{"action":"digest_update","decisions":"Store the decision."}"#).unwrap();
+    assert_eq!(
+        request().activity(),
+        Some(("hub_digest_update", "Update room decisions"))
+    );
+    let ActionResult::NextPrompt(response) = handle_action(&hub, &job, request()).await.unwrap()
+    else {
+        panic!("Expected a digest update result");
+    };
+    assert!(response.contains("Room decisions updated through #"));
+    let requests: i64 = hub
+        .conn()
+        .query_row("SELECT count(*) FROM permission_requests", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(requests, 0);
+
+    hub.assign_role(member_id, None).unwrap();
+    assert!(digest_action_hint(&hub.member(&job.key).unwrap()).is_empty());
+    let ActionResult::NextPrompt(response) = handle_action(&hub, &job, request()).await.unwrap()
+    else {
+        panic!("Expected a digest update error");
+    };
+    assert!(response.contains("Observers cannot update room decisions"));
+}
