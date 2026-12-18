@@ -9,6 +9,7 @@ import { providerCatalogOptions } from "../../stores/providerCatalog";
 import { saveDraft } from "./chatDrafts";
 import FolderPicker, { recentFolders, rememberFolder } from "./lobby/FolderPicker";
 import { resolveRoomProviders } from "./lobby/roomProviders";
+import { PERMISSION_MODES } from "./PermissionModeMenu";
 
 export default function Lobby({ onCreated, request }: {
   onCreated: (r: RoomInfo) => void;
@@ -20,6 +21,7 @@ export default function Lobby({ onCreated, request }: {
   const [task, setTask] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [permissionMode, setPermissionMode] = useState<"auto" | "full_access">("auto");
   // Pasted images wait here: a room has to exist before a file can be uploaded to it.
   const [files, setFiles] = useState<{ id: string; file: File; url: string }[]>([]);
   const filesRef = useRef(files);
@@ -28,7 +30,7 @@ export default function Lobby({ onCreated, request }: {
   }, [files]);
   useEffect(() => () => filesRef.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
   // A failed send keeps the room and the uploads, so a retry does not create a second room or upload twice.
-  const pendingRoom = useRef<{ room: RoomInfo; uploaded: Map<string, number> } | null>(null);
+  const pendingRoom = useRef<{ room: RoomInfo; uploaded: Map<string, number>; granted: boolean } | null>(null);
 
   function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
     const pasted = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
@@ -97,9 +99,15 @@ export default function Lobby({ onCreated, request }: {
       if (!pendingRoom.current) {
         const created = await hub.createLabelsRoom(cleanFolder, team);
         rememberFolder(cleanFolder);
-        pendingRoom.current = { room: created, uploaded: new Map() };
+        pendingRoom.current = { room: created, uploaded: new Map(), granted: false };
       }
-      const { room, uploaded } = pendingRoom.current;
+      const pending = pendingRoom.current;
+      if (permissionMode === "full_access" && !pending.granted) {
+        // A failed grant leaves the room in Auto, which its permission menu shows; the room still opens.
+        await hub.setPermissionMode(pending.room.code, "full_access", { confirmFullAccess: true }).catch(() => undefined);
+        pending.granted = true;
+      }
+      const { room, uploaded } = pending;
       const text = task.trim();
       // Upload one at a time; an upload that fails stops here and the images stay in the Lobby for a retry.
       for (const [i, f] of files.entries()) {
@@ -161,6 +169,15 @@ export default function Lobby({ onCreated, request }: {
           )}
           <div className="row" style={{ gap: 4 }}>
             <FolderPicker folder={folder} busy={busy} onSelect={setFolder} onError={setError} />
+            <div className="lobby-permission" role="radiogroup" aria-label="Permission mode">
+              {PERMISSION_MODES.map((mode) => (
+                <button key={mode.value} type="button" role="radio" className="lobby-permission-option" data-mode={mode.value}
+                  aria-checked={permissionMode === mode.value} title={mode.description} disabled={busy}
+                  onClick={() => setPermissionMode(mode.value)}>
+                  {mode.value === "full_access" ? Icon.shield(12) : null}{mode.label}
+                </button>
+              ))}
+            </div>
             <span className="small muted grow" style={{ paddingLeft: 6 }}>
               {team && team.length > 0 ? `With ${team.map((p) => PROVIDERS.find((meta) => meta.id === p.provider)?.title).join(", ")}` : ""}
             </span>
@@ -169,6 +186,11 @@ export default function Lobby({ onCreated, request }: {
             </button>
           </div>
         </div>
+        {permissionMode === "full_access" && (
+          <p className="small muted" role="note" style={{ margin: 0 }}>
+            Full access lasts until you revoke it or Strix restarts.
+          </p>
+        )}
         {status && (
           <p className={status.err ? "small err" : "small muted"} role={status.err ? "alert" : "status"} style={{ margin: 0 }}>
             {status.text}
