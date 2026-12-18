@@ -735,6 +735,12 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 }
 .file-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
 .file-chip .ln { color: var(--muted); font-size: 11.5px; }
+.file-chip[data-linked] {
+  gap: var(--sp-2); padding: var(--sp-1) var(--sp-2); min-height: 44px;
+  border-style: dashed; border-color: var(--accent); background: var(--surface);
+}
+.file-chip[data-linked] .ln { font-family: var(--font-sans); }
+
 .jump-bottom {
   position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 6;
   width: 34px; height: 34px; border-radius: var(--r-pill);
