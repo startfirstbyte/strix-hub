@@ -603,14 +603,28 @@ fn briefing_messages(
     })
 }
 
+fn briefing_budget(window: Option<i64>, resumed: bool) -> usize {
+    let (floor, percent, ceiling) = if resumed {
+        (RESUMED_CONTEXT_BUDGET_TOKENS, 3, 24_000)
+    } else {
+        (CONTEXT_BUDGET_TOKENS, 12, 96_000)
+    };
+    let Some(window) = window.filter(|&window| window > 0) else {
+        return floor;
+    };
+    let mut budget = (window.saturating_mul(percent) / 100).clamp(floor as i64, ceiling);
+    if !resumed {
+        let rollover = crate::agents::session_rollover_limit_for(Some(window));
+        budget = budget.min((rollover / 4).max(floor as i64));
+    }
+    budget as usize
+}
+
 // Select newest first, then display in chronological order. Task context can
 // skip replies that were already shown in full.
 fn append_messages(m: &Member, messages: &BriefingMessages, out: &mut String) -> HashSet<i64> {
-    let budget = if m.read_upto.is_none() {
-        CONTEXT_BUDGET_TOKENS
-    } else {
-        RESUMED_CONTEXT_BUDGET_TOKENS
-    };
+    let budget = briefing_budget(m.session_context_window, m.read_upto.is_some());
+    let own_budget = budget / 4;
     let mut lines: Vec<String> = vec![];
     let mut used = 0usize;
     let mut own_used = 0usize;
@@ -627,7 +641,7 @@ fn append_messages(m: &Member, messages: &BriefingMessages, out: &mut String) ->
             whole.clone()
         };
         let t = text::estimate_tokens(&line);
-        if used + t > budget || (mine && own_used + t > OWN_BUDGET_TOKENS) {
+        if used + t > budget || (mine && own_used + t > own_budget) {
             dropped.push(msg.id);
             continue;
         }
@@ -659,4 +673,37 @@ fn append_messages(m: &Member, messages: &BriefingMessages, out: &mut String) ->
         ));
     }
     shown_whole
+}
+
+#[cfg(test)]
+mod tests {
+    use super::briefing_budget;
+    use crate::agents::session_rollover_limit_for;
+
+    #[test]
+    fn briefing_budget_scales_above_the_fallbacks() {
+        for (window, fresh, resumed) in [
+            (None, 32_000, 8_000),
+            (Some(-1), 32_000, 8_000),
+            (Some(0), 32_000, 8_000),
+            (Some(10_000), 32_000, 8_000),
+            (Some(200_000), 32_000, 8_000),
+            (Some(500_000), 60_000, 15_000),
+            (Some(1_000_000), 96_000, 24_000),
+            (Some(i64::MAX), 96_000, 24_000),
+        ] {
+            let cap = (session_rollover_limit_for(window) / 4).max(32_000) as usize;
+            assert_eq!(briefing_budget(window, false), fresh.min(cap), "{window:?}");
+            assert_eq!(briefing_budget(window, true), resumed, "{window:?}");
+        }
+    }
+
+    #[test]
+    fn briefing_budgets_respect_floors_and_the_fresh_rollover_cap() {
+        for window in (1_000..=2_000_000).step_by(1_000).map(Some) {
+            let cap = (session_rollover_limit_for(window) / 4).max(32_000) as usize;
+            assert!((32_000..=cap.min(96_000)).contains(&briefing_budget(window, false)));
+            assert!((8_000..=24_000).contains(&briefing_budget(window, true)));
+        }
+    }
 }

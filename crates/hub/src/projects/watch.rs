@@ -414,6 +414,7 @@ impl Hub {
             "agents": members.len(),
             "agents_connected": connected,
             "members": members,
+            // The room-wide indicator uses the fallback fresh briefing budget.
             "context": {"used": self.context_estimate(rid)?, "budget": CONTEXT_BUDGET_TOKENS},
             "prs": self.room_prs(rid)?,
             "canvas_version": self.canvas_version(rid),

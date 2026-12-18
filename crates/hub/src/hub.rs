@@ -52,14 +52,12 @@ pub(crate) const MASTER_TEMPLATE: &str = "master";
 /// Open the first round of the handover event.
 const HANDOFF_EVENT_PREFIX: &str = "Assigned work to @";
 const LEGACY_HANDOFF_EVENT_PREFIX: &str = "Giao việc cho @";
-/// Nudge the messages section at the opening of the new session.
+/// Fallback and minimum message budget for a fresh session.
 pub(crate) const CONTEXT_BUDGET_TOKENS: usize = 32_000;
-/// The sequence has context, just a new piece of messages.
+/// Fallback and minimum message budget for a resumed session.
 const RESUMED_CONTEXT_BUDGET_TOKENS: usize = 8_000;
-/// The new version gets its own messages: naked tokens for each messages story, and the total is no more than a quarter.
-/// [`CONTEXT_BUDGET_TOKENS`] to leave room for other people's information.
+/// Maximum tokens per own message in a fresh briefing.
 const OWN_MESSAGE_TOKENS: usize = 2_000;
-const OWN_BUDGET_TOKENS: usize = CONTEXT_BUDGET_TOKENS / 4;
 /// Maximum tokens per peer message in a briefing unless it woke the recipient.
 const PEER_MESSAGE_TOKENS: usize = 2_000;
 /// The token describes the final answer of a dependence, and of everything dependent combined.
@@ -158,6 +156,7 @@ pub(crate) struct Member {
     pub(crate) status: String,
     pub(crate) flow: String,
     pub(crate) is_master: bool,
+    pub(crate) session_context_window: Option<i64>,
     /// You need to get the full context packet at the next reading (column `summary_seen_version` = -1).
     needs_full: bool,
 }
