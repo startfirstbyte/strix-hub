@@ -373,15 +373,6 @@ impl TurnActivity {
                 params = decoded(&params["Arguments"]);
             }
         }
-        // A child conversation has its own step indices. Count each tool step only once.
-        let id = format!(
-            "{}:{}",
-            s["conversation_id"].as_str().unwrap_or(""),
-            s["step_index"]
-        );
-        if external_tool && !s["step_index"].is_null() {
-            self.agy_tool_steps.insert(id.clone());
-        }
         let tool = tool_name(&name);
         if tool == "update_steps" {
             if let Some(steps) = decoded(&params["steps"]).as_array() {
@@ -396,6 +387,15 @@ impl TurnActivity {
         }
         if is_plan_tool(&tool) {
             return;
+        }
+        // A child conversation has its own step indices. Count each tool step only once.
+        let id = format!(
+            "{}:{}",
+            s["conversation_id"].as_str().unwrap_or(""),
+            s["step_index"]
+        );
+        if external_tool && !s["step_index"].is_null() {
+            self.agy_tool_steps.insert(id.clone());
         }
         self.start(&id, tool, detail(&params));
         if matches!(
@@ -697,6 +697,14 @@ mod tests {
             ));
         }
         assert_eq!(turn.agy_tool_steps.len(), 3);
+        turn.apply(&agy_tool(
+            4,
+            "DONE",
+            "update_steps",
+            json!({"steps":[{"title":"Read the file","status":"done"}]}),
+        ));
+        assert_eq!(turn.agy_tool_steps.len(), 3);
+        assert_eq!(turn.view().steps[0].status, StepStatus::Done);
     }
 
     #[test]
