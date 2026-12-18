@@ -1,11 +1,13 @@
 use super::digest::{RoomDecisions, room_decisions};
 use super::handoff::append_session_handoff;
 use super::*;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 const ROOM_DIGEST_TOKENS: usize = 3_000;
 const ROOM_DIGEST_WITH_DECISIONS_TOKENS: usize = 4_500;
 const DIGEST_TASK_TITLE_TOKENS: usize = 500;
 const DIGEST_MESSAGE_FLOOR: usize = 16_000;
+const OMITTED_LIST_LIMIT: usize = 5;
 
 impl Hub {
     /// Take the unreadable messages immediately, with a change of context.
@@ -783,7 +785,7 @@ fn append_messages(
     let mut lines: Vec<String> = vec![];
     let mut used = 0usize;
     let mut own_used = 0usize;
-    let mut dropped: Vec<i64> = vec![];
+    let mut dropped: Vec<&MessageView> = vec![];
     let mut shown_whole: HashSet<i64> = HashSet::new();
     for msg in messages.msgs.iter().rev() {
         let mine = messages.own.contains(&msg.id);
@@ -797,7 +799,7 @@ fn append_messages(
         };
         let t = text::estimate_tokens(&line);
         if used + t > budget || (mine && own_used + t > own_budget) {
-            dropped.push(msg.id);
+            dropped.push(msg);
             continue;
         }
         used += t;
@@ -820,14 +822,51 @@ fn append_messages(
         out.push_str("No new messages.\n");
     }
     // `dropped` ranks from new to old.
-    if let (Some(&max), Some(&min)) = (dropped.first(), dropped.last()) {
+    if let (Some(newest), Some(oldest)) = (dropped.first(), dropped.last()) {
+        let (max, min) = (newest.id, oldest.id);
         out.push_str(&format!(
-            "({} messages omitted to fit the context budget, from #{min} to #{max}. Use hub_history after_id={} through_id={max} to list them or hub_history message_id=N to read one in full.)\n",
+            "({} messages omitted to fit the context budget, from #{min} to #{max}. Use hub_history after_id={} through_id={max} to list them or hub_history message_id=N to read one in full. {})\n",
             dropped.len(),
-            min - 1
+            min - 1,
+            omitted_breakdown(&dropped)
         ));
     }
     shown_whole
+}
+
+/// Who sent the omitted messages and which tasks they belong to, so the agent can
+/// judge whether to read them. The user comes first, then the largest counts.
+pub(super) fn omitted_breakdown(dropped: &[&MessageView]) -> String {
+    let mut senders: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut tasks: BTreeMap<i64, usize> = BTreeMap::new();
+    for msg in dropped {
+        *senders.entry(text::sender_label(msg)).or_default() += 1;
+        if let Some(task) = msg.task_id {
+            *tasks.entry(task).or_default() += 1;
+        }
+    }
+    let mut senders: Vec<_> = senders.into_iter().collect();
+    // The sort is stable and the map is ordered by name, so ties stay alphabetical.
+    senders.sort_by_key(|&(name, count)| (name != text::USER_LABEL, Reverse(count)));
+    let mut tasks: Vec<_> = tasks.into_iter().collect();
+    tasks.sort_by_key(|&(_, count)| Reverse(count));
+    let senders = senders.iter().map(|(name, n)| format!("{name} {n}"));
+    let mut summary = format!("Senders: {}.", limited_list(senders));
+    if !tasks.is_empty() {
+        let tasks = tasks.iter().map(|(id, n)| format!("#{id} ({n})"));
+        summary.push_str(&format!(" Tasks: {}.", limited_list(tasks)));
+    }
+    summary
+}
+
+/// Join the first [`OMITTED_LIST_LIMIT`] entries and count the rest.
+fn limited_list(entries: impl ExactSizeIterator<Item = String>) -> String {
+    let total = entries.len();
+    let mut shown: Vec<String> = entries.take(OMITTED_LIST_LIMIT).collect();
+    if total > OMITTED_LIST_LIMIT {
+        shown.push(format!("and {} more", total - OMITTED_LIST_LIMIT));
+    }
+    shown.join(", ")
 }
 
 #[cfg(test)]
