@@ -184,8 +184,8 @@ async fn two_agents_meet_in_a_room() {
     let b = agent(&base).await;
     let tools = a.list_all_tools().await.unwrap();
     assert!(tools.iter().any(|t| t.name == "hub_read"));
-    assert!(tools.iter().any(|t| t.name == "hub_handoff"));
-    for removed in ["hub_join", "hub_wait"] {
+    assert!(tools.iter().any(|t| t.name == "hub_session_handoff"));
+    for removed in ["hub_join", "hub_wait", "hub_handoff"] {
         assert!(tools.iter().all(|t| t.name != removed), "{tools:?}");
     }
 
@@ -779,7 +779,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert!(tools.iter().any(|t| t.name == "hub_task_update"));
     assert!(tools.iter().any(|t| t.name == "hub_history"));
     assert!(tools.iter().any(|t| t.name == "hub_digest_update"));
-    assert!(tools.iter().any(|t| t.name == "hub_handoff"));
+    assert!(tools.iter().any(|t| t.name == "hub_session_handoff"));
 
     // The agent opened by Strix receives member_key in the turn message.
     let kc = hub.agent_job(claude_id).unwrap().unwrap().key;
@@ -812,7 +812,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
 
     let handoff = call(
         &agy,
-        "hub_handoff",
+        "hub_session_handoff",
         json!({ "member_key": ka, "text": "Continue the design." }),
     )
     .await;

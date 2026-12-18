@@ -31,7 +31,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
 - For agents launched by Strix, the final response is posted to the room automatically. Avoid posting it again with hub_post.
 - Mention an agent by role or provider (Claude, Antigravity, or Codex) to wake it. Agents read messages without a mention on their next turn.
 - Use hub_history to read omitted or truncated messages.
-- When the turn prompt asks for a session handoff, save it with hub_handoff before finishing.
+- When the turn prompt asks for a session handoff, save it with hub_session_handoff before finishing.
 - Master (labels rooms) or any non-observer (roles rooms) can replace the room decisions with hub_digest_update.
 - In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Every task in a default plan needs done_when acceptance criteria and can choose light, standard, or deep (default standard). Members use hub_task_update to report done with evidence for each criterion, waiting, or blocked. Use hub_task_review when assigned an independent review round. The Master can also report cancelled.
 - Send files such as images, documents, or designs by path with hub_attach. Keep file contents out of room messages.
@@ -355,7 +355,10 @@ impl HubMcp {
     #[tool(
         description = "Save a short handoff for your next session, replacing your previous handoff."
     )]
-    async fn hub_handoff(&self, Parameters(r): Parameters<HandoffReq>) -> Result<String, String> {
+    async fn hub_session_handoff(
+        &self,
+        Parameters(r): Parameters<HandoffReq>,
+    ) -> Result<String, String> {
         out(self.hub.save_handoff(&r.member_key, &r.text))
     }
 

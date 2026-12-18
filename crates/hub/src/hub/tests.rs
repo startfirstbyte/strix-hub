@@ -2445,6 +2445,20 @@ fn session_handoff_replaces_one_snapshot_and_cascades_with_member() {
 }
 
 #[test]
+fn fresh_briefing_shows_the_last_character_of_a_maximal_session_handoff() {
+    let h = hub();
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    let (key, _) = seat(&h, &room.code, "Coder");
+    h.post_user(&room.code, "Current task").unwrap();
+    let handoff = "界".repeat(1_499) + "終";
+    assert_eq!(text::estimate_tokens(&handoff), 1_500);
+    h.save_handoff(&key, &handoff).unwrap();
+
+    let briefing = h.read(&key).unwrap();
+    assert!(briefing.contains(&format!("\n>{handoff}\n")));
+}
+
+#[test]
 fn isolated_acknowledge_preserves_a_newer_session_handoff() {
     let h = hub();
     let room = h.create_room("", "Work", None, "review").unwrap();

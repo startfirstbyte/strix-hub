@@ -52,9 +52,7 @@ pub(super) fn append_session_handoff(
         &format!("## Your handoff from the previous session (written at #{through})"),
         &handoff,
     );
-    let section = text::take_tokens(&section, MAX_HANDOFF_TOKENS);
-    out.push_str(section.trim_end());
-    out.push('\n');
-    *budget = budget.saturating_sub(text::estimate_tokens(section));
+    out.push_str(&section);
+    *budget = budget.saturating_sub(text::estimate_tokens(&section));
     Ok(Some(id))
 }
