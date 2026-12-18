@@ -1937,6 +1937,34 @@ fn fresh_briefing_uses_a_digest_and_a_smaller_message_budget() {
 }
 
 #[test]
+fn isolated_room_digest_bounds_task_result_links_at_turn_start() {
+    let h = hub();
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    let (key, member) = seat(&h, &room.code, "Coder");
+    let inside = h.post_user(&room.code, "At admission").unwrap();
+    h.begin_task_turn(member, &h.turn_start(member).unwrap())
+        .unwrap();
+    let outside = h.post_user(&room.code, "After admission").unwrap();
+    let label = label_id(&h, "Code");
+    let conn = h.conn();
+    conn.execute("INSERT INTO plans(room_id) VALUES (?1)", [room.id])
+        .unwrap();
+    let plan = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO tasks(plan_id, member_id, label_id, title, status, result_msg_id)
+         VALUES (?1, ?2, ?3, 'Earlier task', 'done', ?4), (?1, ?2, ?3, 'Later task', 'done', ?5)",
+        params![plan, member, label, inside, outside],
+    )
+    .unwrap();
+    drop(conn);
+
+    let preview = h.preview_isolated_briefing(&key).unwrap().text;
+    assert!(preview.contains(&format!("Earlier task (result #{inside})")));
+    assert!(preview.contains("[done] Code: Later task"));
+    assert!(!preview.contains(&format!("(result #{outside})")));
+}
+
+#[test]
 fn room_digest_keeps_recent_rows_within_its_budget() {
     let h = hub();
     let room = h.create_room("", "Work", None, "review").unwrap();
