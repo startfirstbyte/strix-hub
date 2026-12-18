@@ -31,6 +31,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
 - For agents launched by Strix, the final response is posted to the room automatically. Avoid posting it again with hub_post.
 - Mention an agent by role or provider (Claude, Antigravity, or Codex) to wake it. Agents read messages without a mention on their next turn.
 - Use hub_history to read omitted or truncated messages.
+- Master (labels rooms) or any non-observer (roles rooms) can replace the room decisions with hub_digest_update.
 - In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Every task in a default plan needs done_when acceptance criteria and can choose light, standard, or deep (default standard). Members use hub_task_update to report done with evidence for each criterion, waiting, or blocked. Use hub_task_review when assigned an independent review round. The Master can also report cancelled.
 - Send files such as images, documents, or designs by path with hub_attach. Keep file contents out of room messages.
 - For UI designs, write self-contained HTML to .strix/canvas/<page>/<Name>.html in the project folder. Keep scripts and fonts local. Report DONE with the path. Declare the artboard size at the top with <meta name=\"strix:size\" content=\"1440x1024\"> (width x height in pixels). Without it, filenames containing mobile or phone use 390x844 and others use 1440x900. To group artboards by topic, add <meta name=\"strix:group\" content=\"Header\">; the canvas puts each named group in its own row and groups the others as Desktop, Tablet, or Mobile by width.
@@ -113,6 +114,13 @@ pub(crate) struct HistoryReq {
     pub(crate) after_id: Option<i64>,
     /// The final messages of the listing period
     pub(crate) through_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct DigestUpdateReq {
+    pub(crate) member_key: String,
+    /// Complete replacement for the room's decisions, up to 1,500 estimated tokens.
+    pub(crate) decisions: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -324,6 +332,16 @@ impl HubMcp {
         out(self
             .hub
             .history(&r.member_key, r.message_id, r.after_id, r.through_id))
+    }
+
+    #[tool(
+        description = "Replace the room decisions. In labels rooms only the Master can update them. In roles rooms any non-observer can update them."
+    )]
+    async fn hub_digest_update(
+        &self,
+        Parameters(r): Parameters<DigestUpdateReq>,
+    ) -> Result<String, String> {
+        out(self.hub.update_digest(&r.member_key, &r.decisions))
     }
 
     #[tool(

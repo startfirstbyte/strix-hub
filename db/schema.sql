@@ -315,6 +315,14 @@ CREATE TABLE project_memory (
 );
 CREATE INDEX idx_memory_project ON project_memory(project_id, status);
 
+CREATE TABLE room_digests (
+  room_id        INTEGER PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+  decisions      TEXT NOT NULL,
+  through_msg_id INTEGER NOT NULL,
+  updated_by     INTEGER REFERENCES members(id) ON DELETE SET NULL,
+  updated_at     INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
 -- Files sent to a room by an agent via hub_attach
 CREATE TABLE attachments (
   id          INTEGER PRIMARY KEY,

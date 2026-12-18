@@ -1747,11 +1747,19 @@ fn prompts_are_byte_stable_for_unchanged_inputs() {
             job.provider = provider;
             job.flow = flow.into();
             job.labels = vec!["Planning".into(), "Code".into()];
-            let expected = prompt(&job);
-            assert_eq!(prompt(&job), expected, "{provider:?} {flow}");
-            assert_eq!(prompt(&job), expected, "{provider:?} {flow}");
-            job.session = Some("resumed-session".into());
-            assert_eq!(prompt(&job), expected, "{provider:?} {flow} resumed");
+            for is_master in [false, true] {
+                job.is_master = is_master;
+                job.session = None;
+                let expected = prompt(&job);
+                assert_eq!(
+                    expected.matches("hub_digest_update").count(),
+                    usize::from(flow == "labels" && is_master),
+                    "{provider:?} {flow}"
+                );
+                assert_eq!(prompt(&job), expected, "{provider:?} {flow}");
+                job.session = Some("resumed-session".into());
+                assert_eq!(prompt(&job), expected, "{provider:?} {flow} resumed");
+            }
         }
     }
 }
@@ -1765,6 +1773,7 @@ fn toggling_write_access_with_default_permissions_changes_only_the_writer_hint()
             let mut job = prompt_test_job();
             job.provider = provider;
             job.flow = flow.into();
+            job.is_master = true;
             let writable = prompt(&job);
             job.can_write = false;
             let hint = writer_hint(&job);

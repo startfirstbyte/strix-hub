@@ -199,6 +199,9 @@ enum Request {
         after_id: Option<i64>,
         through_id: Option<i64>,
     },
+    DigestUpdate {
+        decisions: String,
+    },
     Read {
         path: String,
     },
@@ -320,6 +323,17 @@ fn task_response(result: Result<String>) -> String {
     .to_string()
 }
 
+fn digest_action_hint(member: &crate::hub::Member) -> &'static str {
+    if member.check_digest_update_access().is_err() {
+        return "";
+    }
+    if member.flow == "labels" {
+        r#"When a decision is made or a task completes, update the room decisions with {"action":"digest_update","decisions":"Complete room decisions"} (hub_digest_update)."#
+    } else {
+        r#"For hub_digest_update use {"action":"digest_update","decisions":"Complete room decisions"}."#
+    }
+}
+
 async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<ActionResult> {
     let next = match request {
         Request::Answer { text } => return Ok(ActionResult::Answer(text)),
@@ -346,6 +360,9 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
                 ),
             };
             task_response(result)
+        }
+        Request::DigestUpdate { decisions } => {
+            task_response(hub.update_digest(&job.key, &decisions))
         }
         Request::Read { path } => read_project_file(hub, job, &path)
             .unwrap_or_else(|error| json!({"error":error.to_string()}).to_string()),
@@ -419,6 +436,7 @@ impl Request {
         match self {
             Self::List { path, .. } => Some(("List", path.as_deref().unwrap_or("."))),
             Self::History { .. } => Some(("hub_history", "Read room history")),
+            Self::DigestUpdate { .. } => Some(("hub_digest_update", "Update room decisions")),
             Self::Read { path } => Some(("Read", path)),
             Self::Write { path, .. } => Some(("Write", path)),
             Self::Delete { path } => Some(("Delete", path)),
@@ -618,6 +636,7 @@ States: done, waiting (waiting_on user or provider), blocked, cancelled (Master 
     } else {
         ""
     };
+    let digest_action = digest_action_hint(&hub.member(&job.key)?);
     let mut text = format!(
         r#"Start a NEW turn. Previous actions have ended. Follow the latest user request in the briefing. {policy}
 You are {} in a Strix room. Your local directory is isolated. Use only the Strix action protocol below, never native tools. Reply with exactly one JSON object without markdown. Paths are relative to the project. Strix handles approvals and sends results. Available actions:
@@ -630,6 +649,7 @@ For hub_history use {{"action":"history","message_id":1}} for a full message or 
 {{"action":"command","script":"PowerShell command"}}
 {{"action":"answer","text":"final room message"}}
 {task_actions}
+{digest_action}
 Room briefing:
 {}
 Use list to find project files and directories. If a list is truncated, refine the name prefix. If a file is missing, list its parent directory and try another path.

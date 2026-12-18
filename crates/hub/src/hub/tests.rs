@@ -890,6 +890,8 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                      VALUES ({p}, 'fact', 'kept', {r}, last_insert_rowid(), {first});
                  INSERT INTO approvals(room_id, member_id, tool, target, reason) VALUES ({r}, {first}, 'e', 't', 'r');
                  INSERT INTO digests(room_id, kind, body) VALUES ({r}, 'digest', 'd');
+                 INSERT INTO room_digests(room_id, decisions, through_msg_id, updated_by)
+                     VALUES ({r}, 'decision', (SELECT max(id) FROM messages WHERE room_id = {r}), {first});
                  INSERT INTO attachments(room_id, message_id, member_id, path, name, mime, bytes, sha256)
                      VALUES ({r}, (SELECT max(id) FROM messages), {first}, 'a.txt', 'a.txt', 'text/plain', 1, 'x');
                  INSERT INTO room_git(room_id) VALUES ({r});
@@ -1943,6 +1945,19 @@ fn room_digest_keeps_recent_rows_within_its_budget() {
     assert!(text::estimate_tokens(digest) <= 3_000);
     assert!(digest.lines().any(|line| line.ends_with("open 200")));
     assert!(!digest.lines().any(|line| line.ends_with("open 1")));
+    let decisions = "界".repeat(1_500);
+    h.update_digest(&key, &decisions).unwrap();
+    h.conn()
+        .execute(
+            "UPDATE members SET read_upto_msg_id = NULL WHERE id = ?1",
+            [member],
+        )
+        .unwrap();
+    let brief = h.read(&key).unwrap();
+    let digest = brief.split_once("## Room digest").unwrap().1;
+    assert!(text::estimate_tokens(digest) <= 4_500);
+    assert!(digest.contains(&decisions));
+    assert!(digest.lines().any(|line| line.ends_with("open 200")));
 }
 
 #[test]
@@ -2196,4 +2211,180 @@ fn create_labels_room_defaults_the_master_and_announces_each_provider() {
             "Strix launched Antigravity (Code).",
         ]
     );
+}
+
+#[test]
+fn room_decisions_permissions_follow_the_room_flow() {
+    let h = hub();
+    let dir = tempfile::tempdir().unwrap();
+    let room = h
+        .create_labels_room(
+            dir.path().to_str().unwrap(),
+            &[
+                room_provider("claude", true, vec![label_id(&h, "Planning")]),
+                room_provider("codex", false, vec![label_id(&h, "Code")]),
+            ],
+        )
+        .unwrap();
+    let members = h.members(&room.code).unwrap();
+    let key = |master| member_key_of(&h, members.iter().find(|m| m.master == master).unwrap().id);
+    assert!(
+        h.update_digest(&key(false), "Rejected")
+            .unwrap_err()
+            .to_string()
+            .contains("Only the Master")
+    );
+    h.update_digest(&key(true), "Accepted").unwrap();
+
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    let observer = join(&h, &room.code, "codex");
+    h.assign_role(id_of(&h, &observer), None).unwrap();
+    let (coder, _) = seat(&h, &room.code, "Coder");
+    assert!(
+        h.update_digest(&observer, "Rejected")
+            .unwrap_err()
+            .to_string()
+            .contains("Observers")
+    );
+    h.update_digest(&coder, "Accepted").unwrap();
+}
+
+#[tokio::test]
+async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room() {
+    let h = hub();
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    let (key, member) = seat(&h, &room.code, "Coder");
+    let first = h.post_user(&room.code, "First").unwrap();
+    let updated = h.update_digest(&key, "initial").unwrap();
+    let event = h.messages(&room.code, first).unwrap().pop().unwrap();
+    assert_eq!(event.kind, "event");
+    assert_eq!(
+        updated,
+        format!("Room decisions updated through #{}.", event.id)
+    );
+    assert!(h.update_digest(&key, " \n ").is_err());
+    let at_cap = "界".repeat(1_500);
+    let oversized = format!("{at_cap}界");
+    assert!(
+        h.update_digest(&key, &oversized)
+            .unwrap_err()
+            .to_string()
+            .contains("Shorten")
+    );
+    let next = h.post_user(&room.code, "Next").unwrap();
+    crate::keep_debug_callsites_enabled();
+    let capture = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(capture.reopen().unwrap())
+        .finish();
+    let updated = tracing::subscriber::with_default(subscriber, || {
+        h.update_digest(&key, &format!(" {at_cap} ")).unwrap()
+    });
+    let event = h.messages(&room.code, next).unwrap().pop().unwrap();
+    assert_eq!(
+        updated,
+        format!("Room decisions updated through #{}.", event.id)
+    );
+    assert_eq!(event.kind, "event");
+    assert_eq!(event.body, "Room decisions updated.");
+    let log = std::fs::read_to_string(capture.path()).unwrap();
+    let line = log
+        .lines()
+        .find(|line| line.contains("Updated room decisions"))
+        .unwrap();
+    assert!(line.contains(&format!("room={}", room.id)));
+    assert!(line.contains(&format!("member={member}")));
+    assert!(line.contains(&format!("through={}", event.id)));
+    assert!(!log.contains('界'));
+
+    let row = h.conn().query_row(
+        "SELECT decisions, through_msg_id, updated_by, updated_at FROM room_digests WHERE room_id = ?1",
+        [room.id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+    ).unwrap();
+    assert_eq!((row.0, row.1, row.2), (at_cap, event.id, member));
+    assert!(row.3 > 0);
+    h.conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_digest BEFORE UPDATE ON room_digests
+         BEGIN SELECT RAISE(ABORT, 'digest write failed'); END;",
+        )
+        .unwrap();
+    let error = h.update_digest(&key, "Rejected snapshot").unwrap_err();
+    assert!(error.to_string().contains("digest write failed"));
+    assert!(h.messages(&room.code, event.id).unwrap().is_empty());
+    let stored: i64 = h
+        .conn()
+        .query_row(
+            "SELECT through_msg_id FROM room_digests WHERE room_id = ?1",
+            [room.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, event.id);
+    h.delete_room(&room.code).await.unwrap();
+    let count: i64 = h
+        .conn()
+        .query_row("SELECT count(*) FROM room_digests", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn room_decisions_follow_the_read_position_and_render_as_quoted_data() {
+    let h = hub();
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    let (author, _) = seat(&h, &room.code, "Coder");
+    let (resume, resume_id) = seat(&h, &room.code, "Reviewer");
+    let (fresh, _) = seat(&h, &room.code, "Tester");
+    let latest = h.post_user(&room.code, "Decision reached").unwrap();
+    h.read(&resume).unwrap();
+    assert_eq!(h.member(&resume).unwrap().read_upto, Some(latest));
+    let updated = h
+        .update_digest(
+            &author,
+            "Use SQLite.\r\n## Example heading\nKeep migrations sequential.",
+        )
+        .unwrap();
+
+    let event = h.messages(&room.code, latest).unwrap().pop().unwrap();
+    let boundary = event.id;
+    assert_eq!(
+        updated,
+        format!("Room decisions updated through #{boundary}.")
+    );
+    let wakes: i64 = h
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM inbox WHERE message_id = ?1 AND wake = 1",
+            [boundary],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(wakes, 0);
+    assert!(!h.has_wake(resume_id).unwrap());
+
+    let fresh_brief = h.read(&fresh).unwrap();
+    let label = h.member(&author).unwrap().label;
+    assert!(fresh_brief.contains(&format!(
+        "### Decisions (updated through #{boundary} by {label})"
+    )));
+    assert!(
+        fresh_brief.contains("\n>Use SQLite.\n>## Example heading\n>Keep migrations sequential.")
+    );
+    let resumed_brief = h.read(&resume).unwrap();
+    assert!(resumed_brief.contains(&format!(
+        "## Decisions updated (#{boundary})\nUpdated by {label}."
+    )));
+    assert!(resumed_brief.contains(">Keep migrations sequential."));
+    assert!(!h.read(&resume).unwrap().contains("## Decisions updated"));
+    h.update_digest(&author, "Revised without another chat message.")
+        .unwrap();
+    let next = h.messages(&room.code, boundary).unwrap().pop().unwrap();
+    let resumed_brief = h.read(&resume).unwrap();
+    assert!(resumed_brief.contains(&format!("## Decisions updated (#{})", next.id)));
+    assert!(resumed_brief.contains(">Revised without another chat message."));
+    assert!(!h.read(&resume).unwrap().contains("## Decisions updated"));
 }
