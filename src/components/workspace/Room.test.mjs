@@ -837,3 +837,11 @@ test("Room confirms Full access for all eligible writers, handles grant errors, 
     client.clear();
   }
 });
+
+test("the settings menu opens leftward from its button despite the later generic .menu rule", () => {
+  // canvas.css loads after shell.css and sets .menu { left: 0 }, so one class alone would lose.
+  const menu = ruleBody(".menu.settings-menu");
+  assert.match(menu, /left:\s*auto;/);
+  assert.match(menu, /right:\s*0;/);
+  assert.doesNotMatch(readStylesCss(), /(?:^|\n)\.settings-menu\s*\{/, "a single-class rule would be overridden by .menu");
+});
