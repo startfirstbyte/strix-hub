@@ -2598,6 +2598,16 @@ fn retry_failure_and_recovery_preserve_their_column_effects() {
         .unwrap();
     assert_eq!(retry, "Retrying task #1 for @Antigravity (Design): Design");
     assert!(h.has_wake(worker).unwrap());
+    // A queued task has no turn yet, so waiting on it would hide it from dispatch.
+    assert!(
+        h.update_task(&key, 1, "waiting", Some("provider"), Some("review"))
+            .unwrap_err()
+            .to_string()
+            .contains("has not started")
+    );
+    assert_task_row(&h, "queued", None, None, false, None);
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
     h.update_task(&key, 1, "waiting", Some("provider"), Some("review"))
         .unwrap();
     assert_task_row(&h, "running", Some("provider"), Some("review"), false, None);
