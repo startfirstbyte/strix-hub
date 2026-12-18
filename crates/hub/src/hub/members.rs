@@ -302,7 +302,8 @@ const MEMBER_SELECT: &str = "SELECT m.id, m.room_id, m.label, m.app, m.role_id,
     CASE WHEN r.flow = 'labels' THEN m.label ELSE ro.name END,
     m.observer, m.read_upto_msg_id, m.session_key,
     m.summary_seen_version < 0, m.status, r.flow,
-    CASE WHEN r.flow = 'labels' THEN (r.master_member_id IS m.id) ELSE (ro.template_id IS 'master') END
+    CASE WHEN r.flow = 'labels' THEN (r.master_member_id IS m.id) ELSE (ro.template_id IS 'master') END,
+    m.session_context_window
     FROM members m JOIN rooms r ON r.id = m.room_id LEFT JOIN roles ro ON ro.id = m.role_id";
 
 fn row_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
@@ -320,6 +321,7 @@ fn row_member(r: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         status: r.get(10)?,
         flow: r.get(11)?,
         is_master: r.get(12)?,
+        session_context_window: r.get(13)?,
     })
 }
 

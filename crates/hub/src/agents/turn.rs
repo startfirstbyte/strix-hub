@@ -249,9 +249,7 @@ fn save_session_details(
     session: Option<String>,
     stdout: &[u8],
 ) -> Result<()> {
-    if let Some(s) = session {
-        hub.set_agent_session(job.member_id, &s)?;
-    }
+    // Match the session that started this turn before storing a replacement ID.
     if let Some(window) = job.provider.context_window(stdout)
         && let Err(e) = hub.conn().execute(
             "UPDATE members SET session_context_window = ?2
@@ -260,6 +258,9 @@ fn save_session_details(
         )
     {
         tracing::warn!(target: super::LOG_TARGET, "{}: could not save the context window: {e}", job.label);
+    }
+    if let Some(s) = session {
+        hub.set_agent_session(job.member_id, &s)?;
     }
     if let Some(size) = session_size(hub, job, stdout)
         && let Err(e) = hub.note_session_size(job.member_id, size)
@@ -287,5 +288,42 @@ fn provider_reply(
             }
             Ok(final_reply(job.provider, &out.stdout))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::Provider;
+
+    #[test]
+    fn first_turn_saves_the_window_when_it_also_sets_a_session_id() {
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let folder = tempfile::tempdir().unwrap();
+        let room = hub
+            .create_room("", "Work", folder.path().to_str(), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+            .unwrap();
+        hub.conn()
+            .execute(
+                "UPDATE members SET cli_session_id = NULL WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+        let job = hub.agent_job(id).unwrap().unwrap();
+        assert!(job.session.is_none());
+        let output = br#"{"type":"result","modelUsage":{"claude-opus":{"contextWindow":1000000}}}"#;
+        save_session_details(&hub, &job, Some("new-session".into()), output).unwrap();
+
+        assert_eq!(
+            hub.member(&job.key).unwrap().session_context_window,
+            Some(1_000_000)
+        );
+        assert_eq!(
+            hub.agent_job(id).unwrap().unwrap().session.as_deref(),
+            Some("new-session")
+        );
     }
 }

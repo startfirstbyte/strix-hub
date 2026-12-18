@@ -14,7 +14,7 @@ pub(crate) fn session_rollover_limit() -> i64 {
     session_rollover_limit_for(None)
 }
 
-pub(super) fn session_rollover_limit_for(window: Option<i64>) -> i64 {
+pub(crate) fn session_rollover_limit_for(window: Option<i64>) -> i64 {
     rollover_limit_from(
         std::env::var("STRIX_SESSION_TOKENS").ok().as_deref(),
         window,
@@ -225,9 +225,7 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     }
 }
 
-/// Set new session for the agent: new session id (or empty), recount the session size, and turn
-/// `hub_read` will pay full background packages (rooms, roles) with the latest messages, due to the new session
-/// I can't remember.
+/// Reset the session and request a full briefing, retaining the configured model's known window.
 pub(super) fn start_fresh_session(
     conn: &rusqlite::Connection,
     member_id: i64,
@@ -235,7 +233,7 @@ pub(super) fn start_fresh_session(
 ) -> Result<()> {
     conn.execute(
         "UPDATE members SET cli_session_id = ?2, session_tokens = 0, summary_seen_version = -1,
-                read_upto_msg_id = NULL, session_context_window = NULL
+                read_upto_msg_id = NULL
          WHERE id = ?1",
         params![member_id, session],
     )?;
