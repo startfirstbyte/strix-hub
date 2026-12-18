@@ -28,6 +28,7 @@ fn hub_and_job(provider: Provider, session: Option<&str>) -> (Hub, AgentJob) {
         turn_access: None,
         can_write: true,
         turn_rules: Vec::new(),
+        handoff_due: false,
         claude_rules: Vec::new(),
     };
     (hub, job)

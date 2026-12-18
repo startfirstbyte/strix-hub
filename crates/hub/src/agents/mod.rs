@@ -174,6 +174,7 @@ pub struct AgentJob {
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
     pub session: Option<String>,
+    pub(crate) handoff_due: bool,
     pub(crate) folder: PathBuf,
     pub(crate) mode: String,
     pub(crate) permission_mode: Option<RoomPermissionMode>,
