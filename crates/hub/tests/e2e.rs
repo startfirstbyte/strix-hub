@@ -777,6 +777,7 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert!(tools.iter().any(|t| t.name == "hub_tasks"));
     assert!(tools.iter().any(|t| t.name == "hub_task_update"));
     assert!(tools.iter().any(|t| t.name == "hub_history"));
+    assert!(tools.iter().any(|t| t.name == "hub_digest_update"));
 
     // The agent opened by Strix receives member_key in the turn message.
     let kc = hub.agent_job(claude_id).unwrap().unwrap().key;
@@ -785,6 +786,27 @@ async fn hub_tasks_requires_master_and_updates_in_labels_room() {
     assert!(read_claude.contains("Claude (Master)"), "{read_claude}");
     let read_agy = call(&agy, "hub_read", json!({ "member_key": ka })).await;
     assert!(read_agy.contains("Antigravity (Member)"), "{read_agy}");
+
+    let updated = call(
+        &claude,
+        "hub_digest_update",
+        json!({ "member_key": kc, "decisions": "Keep the checkout flow." }),
+    )
+    .await;
+    assert!(
+        updated.contains("Room decisions updated through #"),
+        "{updated}"
+    );
+    let (is_err, error) = call_raw(
+        &agy,
+        "hub_digest_update",
+        json!({ "member_key": ka, "decisions": "Replace the checkout flow." }),
+    )
+    .await;
+    assert!(
+        is_err == Some(true) && error.contains("Only the Master"),
+        "{error}"
+    );
 
     // Non-Master (Antigravity) is not created via hub_tasks.
     let (is_err, err_text) = call_raw(

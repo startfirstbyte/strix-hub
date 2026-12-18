@@ -1,6 +1,8 @@
+use super::digest::{RoomDecisions, room_decisions};
 use super::*;
 
 const ROOM_DIGEST_TOKENS: usize = 3_000;
+const ROOM_DIGEST_WITH_DECISIONS_TOKENS: usize = 4_500;
 const DIGEST_TASK_TITLE_TOKENS: usize = 500;
 const DIGEST_MESSAGE_FLOOR: usize = 16_000;
 
@@ -318,7 +320,20 @@ fn briefing(
     let folders = work_folders(conn, m.id)?;
     let resumed = m.read_upto.is_some();
     let mut budget = briefing_budget(m.session_context_window, resumed);
-    if !resumed && append_room_digest(conn, m, &folders, inbox_through, &mut out)? > 0 {
+    let decisions = room_decisions(conn, m.room_id, m.read_upto, inbox_through)?;
+    if resumed {
+        if let Some(decisions) = decisions {
+            out.push_str(&decisions.resumed_section());
+        }
+    } else if append_room_digest(
+        conn,
+        m,
+        &folders,
+        inbox_through,
+        decisions.as_ref(),
+        &mut out,
+    )? > 0
+    {
         budget = (budget / 2).max(DIGEST_MESSAGE_FLOOR);
     }
 
@@ -343,10 +358,21 @@ fn append_room_digest(
     m: &Member,
     folders: &Option<(PathBuf, PathBuf)>,
     inbox_through: Option<i64>,
+    decisions: Option<&RoomDecisions>,
     out: &mut String,
 ) -> Result<usize> {
     let heading = "\n## Room digest\n";
-    let budget = ROOM_DIGEST_TOKENS - text::estimate_tokens(heading);
+    let decisions = decisions
+        .map(RoomDecisions::fresh_section)
+        .unwrap_or_default();
+    let cap = if decisions.is_empty() {
+        ROOM_DIGEST_TOKENS
+    } else {
+        ROOM_DIGEST_WITH_DECISIONS_TOKENS
+    };
+    let budget = (cap - text::estimate_tokens(heading))
+        .saturating_sub(text::estimate_tokens(&decisions))
+        .min(ROOM_DIGEST_TOKENS - text::estimate_tokens(heading));
     // Keep room for useful paths even when a large plan fills the task section.
     let mut file_query = conn.prepare(
         "SELECT name, path FROM attachments
@@ -362,11 +388,12 @@ fn append_room_digest(
     )?;
     let files = digest_section("Recent files", file_rows, budget)?;
     let tasks = digest_tasks(conn, m.room_id, budget - text::estimate_tokens(&files))?;
-    if tasks.is_empty() && files.is_empty() {
+    if decisions.is_empty() && tasks.is_empty() && files.is_empty() {
         return Ok(0);
     }
     let start = out.len();
     out.push_str(heading);
+    out.push_str(&decisions);
     out.push_str(&tasks);
     out.push_str(&files);
     Ok(text::estimate_tokens(&out[start..]))

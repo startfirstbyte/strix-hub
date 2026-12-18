@@ -17,7 +17,7 @@ pub(crate) fn prompt(job: &AgentJob) -> String {
         };
         let master = if job.is_master { " (Master)" } else { "" };
         let master_tasks = if job.is_master {
-            " Delegate work across multiple steps or providers with hub_tasks. For each task, supply done_when criteria and choose light, standard, or deep when needed. Write each task brief in enough detail that a small model such as Haiku can complete it without asking: name the exact files, symbols, or commands; state the expected change and any constraints or decisions already made; list ordered steps for non-trivial work; and say how to verify the result. Tasks assigned this way need no extra mentions."
+            " Delegate work across multiple steps or providers with hub_tasks. For each task, supply done_when criteria and choose light, standard, or deep when needed. Write each task brief in enough detail that a small model such as Haiku can complete it without asking: name the exact files, symbols, or commands; state the expected change and any constraints or decisions already made; list ordered steps for non-trivial work; and say how to verify the result. Tasks assigned this way need no extra mentions. Update the room decisions with hub_digest_update when a decision is made or a task completes."
         } else {
             ""
         };
