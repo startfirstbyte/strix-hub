@@ -1297,11 +1297,11 @@ fn v5_baseline_schema() -> String {
         &stripped_columns[..labels_start],
         &stripped_columns[notes_start..]
     );
-    let attachments_start = without_labels.find("CREATE TABLE attachments (").unwrap();
+    let digest_start = without_labels.find("CREATE TABLE room_digests (").unwrap();
     let settings_start = without_labels.find("CREATE TABLE settings (").unwrap();
     format!(
         "{}{}",
-        &without_labels[..attachments_start],
+        &without_labels[..digest_start],
         &without_labels[settings_start..]
     )
 }
@@ -1319,6 +1319,7 @@ fn assert_schema_is_current(conn: &Connection) {
     assert_eq!(fk_errors, 0);
     for table in [
         "attachments",
+        "room_digests",
         "room_git",
         "room_prs",
         "permission_requests",
@@ -1355,6 +1356,10 @@ fn assert_schema_is_current(conn: &Connection) {
         ("rooms", "permission_mode"),
         ("rooms", "plan_follow_up_required"),
         ("messages", "task_id"),
+        ("room_digests", "decisions"),
+        ("room_digests", "through_msg_id"),
+        ("room_digests", "updated_by"),
+        ("room_digests", "updated_at"),
         ("tasks", "result_msg_id"),
         ("tasks", "step_id"),
         ("permission_rules", "role_id"),

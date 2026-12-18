@@ -116,6 +116,13 @@ pub(crate) struct HistoryReq {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct DigestUpdateReq {
+    pub(crate) member_key: String,
+    /// Complete replacement for the room's decisions, up to 1,500 estimated tokens.
+    pub(crate) decisions: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct PermissionReq {
     pub(crate) member_key: String,
     /// Rejected tools, for example Bash, Edit, Write
@@ -324,6 +331,16 @@ impl HubMcp {
         out(self
             .hub
             .history(&r.member_key, r.message_id, r.after_id, r.through_id))
+    }
+
+    #[tool(
+        description = "Replace the room decisions. In labels rooms only the Master can update them. In roles rooms any non-observer can update them."
+    )]
+    async fn hub_digest_update(
+        &self,
+        Parameters(r): Parameters<DigestUpdateReq>,
+    ) -> Result<String, String> {
+        out(self.hub.update_digest(&r.member_key, &r.decisions))
     }
 
     #[tool(
