@@ -85,8 +85,8 @@ export function attachmentsOf(m: Message, roomFiles: Attachment[]): Attachment[]
 
 export default function MessageAttachments({ items, onOpen }: { items: Attachment[]; onOpen: (f: Attachment) => void }) {
   if (!items.length) return null;
-  const images = items.filter((f) => f.mime.startsWith("image/"));
-  const others = items.filter((f) => !f.mime.startsWith("image/"));
+  const images = items.filter((f) => !f.linked && f.mime.startsWith("image/"));
+  const others = items.filter((f) => f.linked || !f.mime.startsWith("image/"));
 
   return (
     <div className="msg-attachments">
@@ -108,11 +108,11 @@ export default function MessageAttachments({ items, onOpen }: { items: Attachmen
         </div>
       )}
       {others.map((f) => (
-        <button key={f.id} type="button" className="card-file" onClick={() => onOpen(f)}>
+        <button key={f.id} type="button" className={f.linked ? "card-file linked-file" : "card-file"} onClick={() => onOpen(f)}>
           <span style={{ color: "var(--ink-2)" }}>{Icon.file(18)}</span>
           <span className="grow">
             <span style={{ display: "block", fontWeight: 500 }}>{f.name}</span>
-            <span className="small muted">{formatBytes(f.bytes)} · {f.path}</span>
+            <span className="small muted">{f.linked ? "Project file · linked" : formatBytes(f.bytes)} · {f.path}</span>
           </span>
         </button>
       ))}

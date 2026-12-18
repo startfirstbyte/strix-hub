@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import type { Member } from "../../../lib/api";
+import type { Member, ProjectFile } from "../../../lib/api";
+import { useProjectFiles } from "./ProjectPicker";
 
 /** Find the `@query` token right in front of the pointer (at the beginning of the line or behind the white space). */
 function matchMention(value: string, pos: number): { start: number; end: number; query: string } | null {
@@ -12,12 +13,20 @@ function matchMention(value: string, pos: number): { start: number; end: number;
 }
 
 export function useMentions({
+  code,
+  hasFolder,
+  onFile,
+  onBrowse,
   text,
   isLabels,
   providers,
   inputRef,
   onEdit,
 }: {
+  code: string;
+  hasFolder?: boolean;
+  onFile: (file: ProjectFile) => void;
+  onBrowse: () => void;
   text: string;
   isLabels?: boolean;
   providers: Member[];
@@ -29,13 +38,21 @@ export function useMentions({
   const [dismissedStart, setDismissedStart] = useState<number | null>(null);
   const pendingCursor = useRef<number | null>(null);
 
-  const mention = isLabels ? matchMention(text, cursor) : null;
-  const suggestMatches = mention
-    ? providers.filter((m) => m.label.toLowerCase().startsWith(mention.query.toLowerCase()))
-    : [];
+  const mention = matchMention(text, cursor);
   const isDismissed = mention !== null && dismissedStart === mention.start;
-  const suggestOpen = !!isLabels && !!mention && !isDismissed && suggestMatches.length > 0;
-  const activeSuggestIdx = suggestMatches.length > 0 ? Math.min(suggestIdx, suggestMatches.length - 1) : 0;
+  const showProjectFiles = hasFolder === true && !!mention && !isDismissed;
+  const lookup = useProjectFiles(code, "", mention?.query ?? "", false, showProjectFiles && !!mention?.query);
+  const fileMatches = lookup?.data?.entries.filter(file => !file.dir).slice(0, 5) ?? [];
+  const mentionName = (member: Member) => isLabels ? member.label : member.role?.replace(/\s/g, "") ?? "";
+  const suggestMatches = mention
+    ? providers.filter(member => {
+      const name = mentionName(member);
+      return name && name.toLowerCase().startsWith(mention.query.toLowerCase());
+    })
+    : [];
+  const count = suggestMatches.length + fileMatches.length + Number(showProjectFiles);
+  const suggestOpen = !!mention && !isDismissed && count > 0;
+  const activeSuggestIdx = Math.min(suggestIdx, Math.max(count - 1, 0));
 
   useLayoutEffect(() => {
     const pos = pendingCursor.current;
@@ -96,21 +113,36 @@ export function useMentions({
     setDismissedStart(null);
   }
 
+  function selectSuggestion(index: number) {
+    const provider = suggestMatches[index];
+    if (provider) {
+      insertAutocompleteMention(mentionName(provider));
+      return;
+    }
+    const file = fileMatches[index - suggestMatches.length];
+    if (file) onFile(file);
+    else if (showProjectFiles) onBrowse();
+  }
+
+  function dismissMention() {
+    setDismissedStart(mention?.start ?? null);
+  }
+
   function handleMentionKeyDown(e: KeyboardEvent<HTMLTextAreaElement>): boolean {
     if (!suggestOpen || !mention || e.nativeEvent.isComposing) return false;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSuggestIdx((activeSuggestIdx + 1) % suggestMatches.length);
+      setSuggestIdx((activeSuggestIdx + 1) % count);
       return true;
     }
     if (e.key === "ArrowUp") {
       e.preventDefault();
-      setSuggestIdx((activeSuggestIdx - 1 + suggestMatches.length) % suggestMatches.length);
+      setSuggestIdx((activeSuggestIdx - 1 + count) % count);
       return true;
     }
     if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
       e.preventDefault();
-      insertAutocompleteMention(suggestMatches[activeSuggestIdx].label);
+      selectSuggestion(activeSuggestIdx);
       return true;
     }
     if (e.key === "Escape") {
@@ -124,6 +156,10 @@ export function useMentions({
   return {
     suggestOpen,
     suggestMatches,
+    fileMatches,
+    showProjectFiles,
+    selectSuggestion,
+    dismissMention,
     activeSuggestIdx,
     setCursor,
     setSuggestIdx,
