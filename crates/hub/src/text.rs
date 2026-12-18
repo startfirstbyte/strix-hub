@@ -2,9 +2,38 @@
 
 use crate::hub::MessageView;
 
-/// Rough estimate: Vietnamese has more tokens than English, so take three characters per token.
+const ASCII_CHARS_PER_TOKEN: usize = 4;
+
+/// Roughly four ASCII characters or one non-ASCII character per token.
+/// This errs high for Vietnamese and CJK text.
 pub(crate) fn estimate_tokens(s: &str) -> usize {
-    s.chars().count().div_ceil(3)
+    let mut ascii: usize = 0;
+    let mut non_ascii = 0;
+    for ch in s.chars() {
+        if ch.is_ascii() {
+            ascii += 1;
+        } else {
+            non_ascii += 1;
+        }
+    }
+    ascii.div_ceil(ASCII_CHARS_PER_TOKEN) + non_ascii
+}
+
+/// The longest prefix of `s` that fits in `max_tokens` under [`estimate_tokens`].
+pub(crate) fn take_tokens(s: &str, max_tokens: usize) -> &str {
+    let mut remaining = max_tokens.saturating_mul(ASCII_CHARS_PER_TOKEN);
+    for (index, ch) in s.char_indices() {
+        let cost = if ch.is_ascii() {
+            1
+        } else {
+            ASCII_CHARS_PER_TOKEN
+        };
+        if cost > remaining {
+            return &s[..index];
+        }
+        remaining -= cost;
+    }
+    s
 }
 
 /// Take the names after `@`, for example "@Coder does next" → ["Coder"].
@@ -173,6 +202,54 @@ pub(crate) fn pr_refs(body: &str) -> Vec<(Option<String>, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn estimates_tokens_by_character_class() {
+        for (input, expected) in [
+            ("", 0),
+            ("abcd", 1),
+            ("abcde", 2),
+            ("Tôi muốn bạn thiết kế chi tiết", 12),
+            ("日本語の文章".repeat(5).as_str(), 30),
+            ("🎉", 1),
+            ("ab日cd🎉e", 4),
+        ] {
+            assert_eq!(estimate_tokens(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn takes_tokens_at_character_boundaries() {
+        assert_eq!(take_tokens("a日", 0), "");
+        assert_eq!(take_tokens("a日", 1), "a");
+        assert_eq!(take_tokens("日🎉", 1), "日");
+        assert_eq!(take_tokens("abcd日", 1), "abcd");
+        assert_eq!(take_tokens("a日", 2), "a日");
+        assert_eq!(take_tokens("a日", usize::MAX), "a日");
+    }
+
+    #[test]
+    fn take_tokens_returns_the_longest_prefix_that_fits() {
+        let alphabet = ['a', 'ế', '日', '🎉'];
+        for length in 0..=4 {
+            for mut index in 0..alphabet.len().pow(length) {
+                let mut input = String::new();
+                for _ in 0..length {
+                    input.push(alphabet[index % alphabet.len()]);
+                    index /= alphabet.len();
+                }
+                for budget in 0..=5 {
+                    let prefix = take_tokens(&input, budget);
+                    assert!(input.starts_with(prefix), "{input:?}, {prefix:?}");
+                    assert!(estimate_tokens(prefix) <= budget, "{prefix:?}, {budget}");
+                    if let Some(next) = input[prefix.len()..].chars().next() {
+                        let longer = &input[..prefix.len() + next.len_utf8()];
+                        assert!(estimate_tokens(longer) > budget, "{longer:?}, {budget}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn mentions_are_found() {
