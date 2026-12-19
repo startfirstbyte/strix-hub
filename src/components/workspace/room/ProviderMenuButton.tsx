@@ -59,7 +59,7 @@ export default function ProviderMenuButton(props: ProviderMenuButtonProps) {
         {Icon.chevronDown(12)}
         {(failed || waiting) && <span className={failed ? "dot-sm is-err" : "dot-sm"} />}
       </button>
-      <UsageButton open={open === "usage"} setOpen={setOpen} onOpenConnections={onOpenConnections} />
+      <UsageButton code={info?.code} open={open === "usage"} setOpen={setOpen} onOpenConnections={onOpenConnections} />
       {popover && info && (
         <ProvidersMenuPopover
           room={info}

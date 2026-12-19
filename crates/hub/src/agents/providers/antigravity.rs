@@ -194,6 +194,7 @@ pub(crate) fn reported_usage(stdout: &[u8]) -> Option<crate::agents::turn_usage:
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .map(String::from),
+        models: Vec::new(),
     })
 }
 

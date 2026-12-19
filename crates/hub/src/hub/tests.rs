@@ -880,6 +880,8 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                      VALUES ((SELECT max(id) FROM tasks), 'plan');
                  INSERT INTO turn_usage(member_id, room_id, provider, status, source)
                      VALUES ({first}, {r}, 'claude_code', 'ok', 'result.usage');
+                 INSERT INTO turn_model_usage(turn_id, model)
+                     VALUES ((SELECT max(id) FROM turn_usage), 'claude-opus-5-5');
                  INSERT INTO task_quota_failures(task_id, member_id, unknown_resets)
                      VALUES ((SELECT max(id) FROM tasks), {first}, 1);
                  UPDATE messages SET task_id = (SELECT max(id) FROM tasks) WHERE room_id = {r};

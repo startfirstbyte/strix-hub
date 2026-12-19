@@ -3,6 +3,12 @@
 //! Claude reports the usage of the whole turn in its `result` event. Antigravity reports a counter
 //! that accumulates over its conversation, so the turn's share is the difference from the previous
 //! row of the same conversation. A figure that cannot be established stays NULL.
+//!
+//! Claude's `result.usage` leaves out subagents that run on other models, so each Claude run also
+//! gets one `turn_model_usage` row per model. Those rows come from the `result` event's
+//! `model_usage_since_last_result`. Its `modelUsage` accumulates over the whole session and would
+//! count earlier turns again when a session is resumed, so it is only used for a fresh session
+//! when an older CLI does not send the per-turn field. Otherwise the figure stays unknown.
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -50,7 +56,7 @@ impl Counters {
         ]
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.fields().iter().all(Option::is_none)
     }
 
@@ -69,6 +75,21 @@ impl Counters {
             cache_read: n("cache_read"),
             cache_write: n("cache_write"),
             thinking: n("thinking"),
+        }
+    }
+
+    /// The sum of two sets of counters. A figure stays `None` only when both sides lack it.
+    pub(crate) fn plus(self, other: Counters) -> Counters {
+        let add = |a: Option<i64>, b: Option<i64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.saturating_add(b)),
+            (a, b) => a.or(b),
+        };
+        Counters {
+            input: add(self.input, other.input),
+            output: add(self.output, other.output),
+            cache_read: add(self.cache_read, other.cache_read),
+            cache_write: add(self.cache_write, other.cache_write),
+            thinking: add(self.thinking, other.thinking),
         }
     }
 
@@ -137,6 +158,16 @@ pub(crate) struct Reported {
     pub(crate) cumulative: bool,
     /// The conversation the cumulative counters belong to.
     pub(crate) conversation: Option<String>,
+    /// What each model used in this run, for providers that report it.
+    pub(crate) models: Vec<ModelUsage>,
+}
+
+/// What one model used in a run. `cost_usd` is the API list price, not what a plan is billed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ModelUsage {
+    pub(crate) model: String,
+    pub(crate) counters: Counters,
+    pub(crate) cost_usd: Option<f64>,
 }
 
 /// Read an Anthropic-style `usage` object (Claude Code).
@@ -208,52 +239,26 @@ impl<'a> TurnUsageRow<'a> {
     /// Complete the row. `stdout` is empty when the run produced none.
     pub(super) fn finish(&mut self, end: TurnEnd, stdout: &[u8]) {
         let Some(id) = self.id.take() else { return };
-        let reported = providers::reported_usage(self.job.provider, stdout);
+        let reported = providers::reported_usage(self.job, stdout);
         if let Err(e) = self.save(id, end, reported) {
             tracing::warn!(target: super::LOG_TARGET, "{}: could not save the turn usage: {e}", self.job.label);
         }
     }
 
-    fn save(&self, id: i64, end: TurnEnd, reported: Option<Reported>) -> rusqlite::Result<()> {
+    fn save(&self, id: i64, end: TurnEnd, mut reported: Option<Reported>) -> rusqlite::Result<()> {
         let job = self.job;
         let conn = self.hub.conn();
         let session = reported
             .as_ref()
             .and_then(|r| r.conversation.clone())
             .or_else(|| job.session.clone());
-        let (turn, source, raw) = match reported {
-            None => (Counters::default(), "none", None),
-            Some(r) if !r.cumulative => (r.counters, "result.usage", None),
-            Some(r) => {
-                // Counters accumulate: the turn's share is the difference from the run before it.
-                // That run may have reported nothing, and then there is no baseline at all.
-                let before: Option<Option<String>> = conn
-                    .query_row(
-                        "SELECT counters FROM turn_usage
-                         WHERE member_id = ?1 AND session IS ?2 AND id < ?3 AND status != 'running'
-                         ORDER BY id DESC LIMIT 1",
-                        params![job.member_id, session, id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                let (turn, source) = match before {
-                    Some(Some(b)) => match serde_json::from_str::<Value>(&b)
-                        .ok()
-                        .and_then(|b| r.counters.since(&Counters::from_json(&b)))
-                    {
-                        Some(d) => (d, "result.usage.delta"),
-                        None => (Counters::default(), "result.usage.reset"),
-                    },
-                    // The run before it reported nothing: the counter covers more than this turn.
-                    Some(None) => (Counters::default(), "result.usage.no_baseline"),
-                    // A conversation the Hub just started has nothing before it.
-                    None if job.session.is_none() => (r.counters, "result.usage.first"),
-                    None => (Counters::default(), "result.usage.no_baseline"),
-                };
-                (turn, source, Some(r.counters.to_json().to_string()))
-            }
-        };
-        conn.execute(
+        let models = reported
+            .as_mut()
+            .map(|r| std::mem::take(&mut r.models))
+            .unwrap_or_default();
+        let (turn, source, raw) = turn_figures(&conn, job, id, session.as_deref(), reported)?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE turn_usage SET session = ?2, status = ?3, source = ?4, input_tokens = ?5,
                 output_tokens = ?6, cache_read_tokens = ?7, cache_write_tokens = ?8,
                 thinking_tokens = ?9, counters = ?10
@@ -271,8 +276,79 @@ impl<'a> TurnUsageRow<'a> {
                 raw,
             ],
         )?;
-        Ok(())
+        save_models(&tx, id, &models)?;
+        tx.commit()
     }
+}
+
+/// The turn's counters, where they came from, and the raw cumulative counters to keep.
+fn turn_figures(
+    conn: &rusqlite::Connection,
+    job: &AgentJob,
+    id: i64,
+    session: Option<&str>,
+    reported: Option<Reported>,
+) -> rusqlite::Result<(Counters, &'static str, Option<String>)> {
+    Ok(match reported {
+        None => (Counters::default(), "none", None),
+        // Only per-model figures were reported: the turn's own counters are unknown.
+        Some(r) if !r.cumulative && r.counters.is_empty() => (Counters::default(), "none", None),
+        Some(r) if !r.cumulative => (r.counters, "result.usage", None),
+        Some(r) => {
+            // Counters accumulate: the turn's share is the difference from the run before it.
+            // That run may have reported nothing, and then there is no baseline at all.
+            let before: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT counters FROM turn_usage
+                     WHERE member_id = ?1 AND session IS ?2 AND id < ?3 AND status != 'running'
+                     ORDER BY id DESC LIMIT 1",
+                    params![job.member_id, session, id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let (turn, source) = match before {
+                Some(Some(b)) => match serde_json::from_str::<Value>(&b)
+                    .ok()
+                    .and_then(|b| r.counters.since(&Counters::from_json(&b)))
+                {
+                    Some(d) => (d, "result.usage.delta"),
+                    None => (Counters::default(), "result.usage.reset"),
+                },
+                // The run before it reported nothing: the counter covers more than this turn.
+                Some(None) => (Counters::default(), "result.usage.no_baseline"),
+                // A conversation the Hub just started has nothing before it.
+                None if job.session.is_none() => (r.counters, "result.usage.first"),
+                None => (Counters::default(), "result.usage.no_baseline"),
+            };
+            (turn, source, Some(r.counters.to_json().to_string()))
+        }
+    })
+}
+
+fn save_models(
+    tx: &rusqlite::Transaction<'_>,
+    turn_id: i64,
+    models: &[ModelUsage],
+) -> rusqlite::Result<()> {
+    let mut insert = tx.prepare_cached(
+        "INSERT OR REPLACE INTO turn_model_usage (turn_id, model, input_tokens, output_tokens,
+            cache_read_tokens, cache_write_tokens, thinking_tokens, cost_usd)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    for m in models {
+        let c = m.counters;
+        insert.execute(params![
+            turn_id,
+            m.model,
+            c.input,
+            c.output,
+            c.cache_read,
+            c.cache_write,
+            c.thinking,
+            m.cost_usd,
+        ])?;
+    }
+    Ok(())
 }
 
 impl Drop for TurnUsageRow<'_> {

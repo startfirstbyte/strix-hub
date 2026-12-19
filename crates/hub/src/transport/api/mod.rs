@@ -84,6 +84,7 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
                 .with_state(cache),
         )
         .route("/providers/{provider}/usage", get(agents::provider_usage))
+        .route("/rooms/{code}/usage", get(rooms::room_usage))
         .route(
             "/labels",
             get(members::list_labels).post(members::create_label),

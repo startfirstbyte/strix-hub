@@ -1267,6 +1267,51 @@ fn migrates_v16_database_drops_window_members() {
     );
 }
 
+fn v34_schema() -> String {
+    let start = SCHEMA.find("CREATE INDEX idx_turn_usage_room").unwrap();
+    let before = &SCHEMA[..start];
+    format!("{before}PRAGMA user_version = 34;")
+}
+
+#[test]
+fn migrates_v34_keeping_turn_usage_and_adding_empty_model_usage() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(&v34_schema()).unwrap();
+    assert!(!has_column(&conn, "turn_model_usage", "turn_id").unwrap());
+    conn.execute_batch(
+        "INSERT INTO rooms(id, code, name, flow) VALUES (1, 'old', 'Old room', 'labels');
+         INSERT INTO members(id, room_id, app, label, session_key)
+             VALUES (1, 1, 'claude_code', 'Coder', 'old');
+         INSERT INTO turn_usage(id, member_id, room_id, provider, status, source, input_tokens)
+             VALUES (7, 1, 1, 'claude_code', 'ok', 'result.usage', 42);",
+    )
+    .unwrap();
+
+    let conn = prepare(conn).unwrap();
+
+    assert_schema_is_current(&conn);
+    let kept: (i64, i64) = conn
+        .query_row("SELECT id, input_tokens FROM turn_usage", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(kept, (7, 42));
+    let model_rows: i64 = conn
+        .query_row("SELECT count(*) FROM turn_model_usage", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(model_rows, 0);
+    let room_index: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'idx_turn_usage_room'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(room_index, 1);
+}
+
 fn v5_baseline_schema() -> String {
     let stripped_columns: String = SCHEMA
         .replace("\r\n", "\n")
@@ -1321,6 +1366,7 @@ fn assert_schema_is_current(conn: &Connection) {
         "attachments",
         "room_digests",
         "member_handoffs",
+        "turn_model_usage",
         "room_git",
         "room_prs",
         "permission_requests",
@@ -1366,6 +1412,9 @@ fn assert_schema_is_current(conn: &Connection) {
         ("member_handoffs", "text"),
         ("member_handoffs", "through_msg_id"),
         ("member_handoffs", "created_at"),
+        ("turn_model_usage", "turn_id"),
+        ("turn_model_usage", "model"),
+        ("turn_model_usage", "cost_usd"),
         ("tasks", "result_msg_id"),
         ("tasks", "step_id"),
         ("permission_rules", "role_id"),

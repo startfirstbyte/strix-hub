@@ -246,12 +246,9 @@ pub(super) fn session_size(hub: &Hub, job: &AgentJob, stdout: &[u8]) -> Option<S
 }
 
 /// The usage the provider reported at the end of a run, if any.
-pub(super) fn reported_usage(
-    provider: Provider,
-    stdout: &[u8],
-) -> Option<super::turn_usage::Reported> {
-    match provider {
-        Provider::Claude => claude::reported_usage(stdout),
+pub(super) fn reported_usage(job: &AgentJob, stdout: &[u8]) -> Option<super::turn_usage::Reported> {
+    match job.provider {
+        Provider::Claude => claude::reported_usage(job, stdout),
         Provider::Antigravity => antigravity::reported_usage(stdout),
         Provider::Codex => None,
     }
