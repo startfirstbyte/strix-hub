@@ -14,6 +14,7 @@ concurrency:
 
 env:
   # Pinned so that a new stable release cannot add lints and break `main`.
+  # Keep in sync with RUST_VERSION in release.yml.
   RUST_VERSION: "1.100.1"
 
 jobs:
