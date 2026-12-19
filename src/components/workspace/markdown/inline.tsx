@@ -1,8 +1,8 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { MarkedToken, Token } from "marked";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Icon } from "../../../lib/icons";
 import { linkTarget, type FileRef } from "../../../lib/reply";
+import ExternalLink from "./ExternalLink";
 
 /** Strix doesn't open files with an external program. */
 export const OpenFileContext = createContext<((f: FileRef) => void) | null>(null);
@@ -38,12 +38,7 @@ function renderLink(href: string, tokens: Token[] | undefined, text: string, key
   if (target.kind === "file") return <FileChip key={key} file={target.file} text={plain(tokens) || text} />;
   const children = tokens?.length ? inline(tokens) : text;
   if (target.kind === "url") {
-    // Button instead of <a href>: right-clicking on the a tag will navigate the entire app window.
-    return (
-      <button key={key} type="button" className="md-link" title={target.url} onClick={() => void openUrl(target.url).catch((e) => console.warn("Could not open link", target.url, e))}>
-        {children}
-      </button>
-    );
+    return <ExternalLink key={key} url={target.url}>{children}</ExternalLink>;
   }
   return <span key={key}>{children}</span>;
 }

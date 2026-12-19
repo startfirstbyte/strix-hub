@@ -1,10 +1,10 @@
 import { memo, type ReactNode } from "react";
 import { marked, type MarkedToken, type Token } from "marked";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Attachment, Member, Message } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { linkTarget, splitStatus, type FileRef } from "../../../lib/reply";
 import { providerMeta } from "./providerMeta";
+import ExternalLink from "../markdown/ExternalLink";
 import TaskFile, { isCanvasPath } from "./TaskFile";
 
 const MAX_TALK_CHARS = 240;
@@ -135,12 +135,7 @@ function renderTalkBody(
         return;
       }
       if (target.kind === "url") {
-        out.push(
-          <button key={key} type="button" className="md-link" title={target.url}
-            onClick={() => void openUrl(target.url).catch((e) => console.warn("Could not open link", target.url, e))}>
-            {label}
-          </button>,
-        );
+        out.push(<ExternalLink key={key} url={target.url}>{label}</ExternalLink>);
         return;
       }
       pushText(label, key);
