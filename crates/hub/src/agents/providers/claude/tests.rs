@@ -237,11 +237,17 @@ fn auto_writer_keeps_permission_restrictions_and_asks_before_shell_or_web() {
             .any(|pair| pair == ["--permission-mode", "acceptEdits"])
     );
     assert!(!args.iter().any(|arg| arg == "Bash(*)"));
+    assert!(args.windows(2).any(|pair| pair
+        == [
+            "--tools",
+            "Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit,Bash,PowerShell,WebFetch,WebSearch,Agent"
+        ]));
     let settings = args
         .windows(2)
         .find(|pair| pair[0] == "--settings")
         .unwrap();
     let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+    // Exact equality keeps `Agent` out of the "ask" list.
     assert_eq!(
         settings["permissions"],
         json!({
