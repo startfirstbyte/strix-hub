@@ -37,10 +37,21 @@
   padding: 8px 12px; border-radius: 8px; cursor: pointer; color: var(--ink);
 }
 .nav-row { border-radius: 8px; min-height: 37px; }
-.nav-row:hover { background: var(--sunk); }
+.nav-row:hover, .nav-row:has(.nav-row-actions :focus-visible, .nav-row-actions [aria-expanded="true"]) { background: var(--sunk); }
 .nav-row:has(.nav-item[aria-current="page"]) { background: var(--accent-soft); }
-.nav-row { display: flex; align-items: center; gap: 2px; }
+.nav-row { display: flex; align-items: center; gap: 2px; position: relative; }
 .nav-row .nav-item { flex: 1; min-width: 0; }
+/* Room actions float above the name, so the name keeps the full row width until hover or focus.
+   Absolute positioning already paints them over the in-flow name; a z-index would trap the fixed menu below later rows.
+   `inherit` copies the row's opaque hover or current background to hide the text underneath.
+   Keyboard focus or an open menu keeps them shown; focus on the name alone does not, or a clicked room would stay covered.
+   Hidden buttons ignore the pointer, so a tap on the end of the name opens the room. The menu and dialog inside always take it. */
+.nav-row-actions {
+  position: absolute; top: 0; right: 0; bottom: 0;
+  display: flex; align-items: center; gap: 2px; padding: 0 2px; border-radius: 8px; pointer-events: none;
+}
+.nav-row-actions > :not(.nav-pin) { pointer-events: auto; }
+.nav-row:hover .nav-row-actions, .nav-row-actions:has(:focus-visible, [aria-expanded="true"]) { background: inherit; }
 .nav-title { display: flex; align-items: center; width: 100%; justify-content: space-between; }
 .nav-title > :first-child { min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .nav-title .badge { flex: none; }
@@ -50,7 +61,7 @@
 }
 .nav-pin:hover { background: var(--sunk); color: var(--ink); }
 /* The opacity is equal to the button still receiving the Tab. */
-.nav-row:hover .nav-pin, .nav-row:focus-within .nav-pin { opacity: 1; }
+.nav-row:hover .nav-pin, .nav-row-actions:has(:focus-visible, [aria-expanded="true"]) .nav-pin { opacity: 1; pointer-events: auto; }
 .nav-pin[aria-pressed="true"] { color: var(--accent); }
 .nav-project {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; text-align: left; border: 0;
@@ -84,5 +95,22 @@
 .settings { position: relative; flex: none; }
 .settings .icon-btn-sm { width: 36px; height: 36px; min-height: 36px; }
 @media (prefers-reduced-motion: no-preference) { .settings-menu .btn { transition: background-color .15s ease; } }
-.settings-menu { top: 38px; left: auto; right: 0; width: 280px; z-index: 30; }
-.settings-title { padding: 6px 12px 2px; }
+/* Two classes beat the generic .menu in canvas.css, which loads later and would open it off the right edge. */
+.menu.settings-menu { top: 38px; left: auto; right: 0; width: 248px; z-index: 30; }
+.settings-title { padding: 4px 8px 6px; }
+/* Two compact columns: a swatch previews each theme and the hint moves to the tooltip. */
+.theme-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
+.menu .theme-opt {
+  justify-content: flex-start; gap: 8px; min-height: 32px; padding: 4px 8px;
+  border: 1px solid transparent; font-size: 13px; color: var(--ink-2);
+}
+.menu .theme-opt:hover { color: var(--ink); }
+.menu .theme-opt[aria-checked="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); }
+.theme-swatch {
+  position: relative; flex: none; width: 18px; height: 18px; border-radius: 50%;
+  border: 1px solid var(--line); background: linear-gradient(135deg, var(--sw-a) 50%, var(--sw-b) 50%);
+}
+.theme-swatch::after {
+  content: ""; position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--sw-dot);
+}

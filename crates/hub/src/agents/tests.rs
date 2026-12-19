@@ -1,6 +1,6 @@
 use super::agy_config::{add_agy_rule_at, release_turn_rules, remove_agy_rule_at};
 use super::cli::parse_cli_version;
-use super::prompts::RESPONSE_GUIDANCE;
+use super::prompts::{HISTORY_GUIDANCE, RESPONSE_GUIDANCE};
 use super::providers::{build_command, final_reply};
 use super::runner;
 use super::scheduler::{apply_wake_now, note_turn_done, should_defer_code_turn};
@@ -2017,6 +2017,11 @@ fn prompts_include_shared_guidance_and_flow_specific_tools() {
             let text = prompt(&job);
             assert_eq!(
                 text.matches(RESPONSE_GUIDANCE).count(),
+                1,
+                "{provider:?} {flow}"
+            );
+            assert_eq!(
+                text.matches(HISTORY_GUIDANCE).count(),
                 1,
                 "{provider:?} {flow}"
             );
