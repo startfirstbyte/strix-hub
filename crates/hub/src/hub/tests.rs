@@ -1941,14 +1941,39 @@ fn fresh_briefing_with_a_large_window_includes_more_messages() {
         h.post_user(&room.code, &message).unwrap();
     }
 
+    let costs: Vec<_> = h
+        .messages(&room.code, 0)
+        .unwrap()
+        .iter()
+        .rev()
+        .filter(|row| row.body == message)
+        .map(|row| text::estimate_tokens(&text::format_message(row)))
+        .collect();
+    let expected_count = |window| {
+        let mut remaining = briefing::briefing_budget(Some(window), false);
+        costs
+            .iter()
+            .filter(|&&cost| {
+                let Some(rest) = remaining.checked_sub(cost) else {
+                    return false;
+                };
+                remaining = rest;
+                true
+            })
+            .count()
+    };
     let small_count = h.read(&small_key).unwrap().matches(&message).count();
     let large_count = h.read(&large_key).unwrap().matches(&message).count();
-    let cap = crate::agents::session_rollover_limit_for(Some(1_000_000)) / 4;
-    assert_eq!(small_count, 6);
-    // Account for a local STRIX_SESSION_TOKENS override in the integration run.
-    let budget = cap.clamp(32_000, 96_000) as usize;
-    let cost = text::estimate_tokens(&format!("#99 User: {message}"));
-    assert_eq!(large_count, budget / cost);
+    let expected_small = expected_count(200_000);
+    let expected_large = expected_count(1_000_000);
+    assert_eq!(small_count, expected_small);
+    assert_eq!(large_count, expected_large);
+    // A STRIX_SESSION_TOKENS override can cap both windows at the same count.
+    let different_rollover_limits = crate::agents::session_rollover_limit_for(Some(1_000_000))
+        > crate::agents::session_rollover_limit_for(Some(200_000));
+    if different_rollover_limits || expected_large > expected_small {
+        assert!(large_count > small_count);
+    }
 }
 
 #[test]
@@ -2033,6 +2058,34 @@ fn fresh_briefing_uses_a_digest_and_a_smaller_message_budget() {
     assert_eq!(messages.matches(&message).count(), 3);
     assert!(messages.contains("messages omitted"));
     assert!(messages.contains("Use hub_history"));
+}
+
+#[test]
+fn isolated_room_digest_bounds_task_result_links_at_turn_start() {
+    let h = hub();
+    let room = h.create_room("", "Work", None, "review").unwrap();
+    let (key, member) = seat(&h, &room.code, "Coder");
+    let inside = h.post_user(&room.code, "At admission").unwrap();
+    h.begin_task_turn(member, &h.turn_start(member).unwrap())
+        .unwrap();
+    let outside = h.post_user(&room.code, "After admission").unwrap();
+    let label = label_id(&h, "Code");
+    let conn = h.conn();
+    conn.execute("INSERT INTO plans(room_id) VALUES (?1)", [room.id])
+        .unwrap();
+    let plan = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO tasks(plan_id, member_id, label_id, title, status, result_msg_id)
+         VALUES (?1, ?2, ?3, 'Earlier task', 'done', ?4), (?1, ?2, ?3, 'Later task', 'done', ?5)",
+        params![plan, member, label, inside, outside],
+    )
+    .unwrap();
+    drop(conn);
+
+    let preview = h.preview_isolated_briefing(&key).unwrap().text;
+    assert!(preview.contains(&format!("Earlier task (result #{inside})")));
+    assert!(preview.contains("[done] Code: Later task"));
+    assert!(!preview.contains(&format!("(result #{outside})")));
 }
 
 #[test]
@@ -2461,11 +2514,25 @@ async fn room_decisions_replace_the_previous_snapshot_and_cascade_with_the_room(
 #[test]
 fn room_decisions_follow_the_read_position_and_render_as_quoted_data() {
     let h = hub();
-    let room = h.create_room("", "Work", None, "review").unwrap();
-    let (author, _) = seat(&h, &room.code, "Coder");
+    let folder = tempfile::tempdir().unwrap();
+    let room = h
+        .create_room("", "Work", folder.path().to_str(), "review")
+        .unwrap();
+    let author_id = h
+        .launch_agent(
+            &room.code,
+            crate::agents::Provider::Claude,
+            "Coder",
+            None,
+            None,
+        )
+        .unwrap();
+    let mut author_job = h.agent_job(author_id).unwrap().unwrap();
+    let author = author_job.key.clone();
     let (resume, resume_id) = seat(&h, &room.code, "Reviewer");
     let (fresh, _) = seat(&h, &room.code, "Tester");
     let latest = h.post_user(&room.code, "Decision reached").unwrap();
+    h.read(&author).unwrap();
     h.read(&resume).unwrap();
     assert_eq!(h.member(&resume).unwrap().read_upto, Some(latest));
     let updated = h
@@ -2491,6 +2558,7 @@ fn room_decisions_follow_the_read_position_and_render_as_quoted_data() {
         .unwrap();
     assert_eq!(wakes, 0);
     assert!(!h.has_wake(resume_id).unwrap());
+    assert!(!h.read(&author).unwrap().contains("## Decisions updated"));
 
     let fresh_brief = h.read(&fresh).unwrap();
     let label = h.member(&author).unwrap().label;
@@ -2513,6 +2581,14 @@ fn room_decisions_follow_the_read_position_and_render_as_quoted_data() {
     assert!(resumed_brief.contains(&format!("## Decisions updated (#{})", next.id)));
     assert!(resumed_brief.contains(">Revised without another chat message."));
     assert!(!h.read(&resume).unwrap().contains("## Decisions updated"));
+
+    let limit = 2_000;
+    h.note_session_size(author_id, crate::agents::SessionSize::Exact(limit))
+        .unwrap();
+    assert!(h.roll_large_session(&mut author_job, limit).unwrap());
+    let author_fresh = h.read(&author).unwrap();
+    assert!(author_fresh.contains("### Decisions"));
+    assert!(author_fresh.contains(">Revised without another chat message."));
 }
 
 fn handoff_row(hub: &Hub, member: i64) -> Option<(i64, String, i64)> {
