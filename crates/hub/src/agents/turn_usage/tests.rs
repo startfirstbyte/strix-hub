@@ -269,6 +269,179 @@ fn agy_turn_after_one_without_usage_has_no_baseline_and_rebuilds_it() {
     );
 }
 
+/// `(model, input, output, cache read, cache write, cost)` of every stored model row.
+type ModelRow = (
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<f64>,
+);
+
+fn model_rows(hub: &Hub) -> Vec<ModelRow> {
+    let conn = hub.conn();
+    let mut stmt = conn
+        .prepare(
+            "SELECT model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd
+             FROM turn_model_usage ORDER BY turn_id, model",
+        )
+        .unwrap();
+    stmt.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+fn row(model: &str, figures: [i64; 4], cost: Option<f64>) -> ModelRow {
+    let [input, output, read, write] = figures;
+    (
+        model.into(),
+        Some(input),
+        Some(output),
+        Some(read),
+        Some(write),
+        cost,
+    )
+}
+
+const TWO_MODELS: &str = r#"{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":20,"output_tokens":100,"cache_read_input_tokens":500,"cache_creation_input_tokens":30},"model_usage_since_last_result":{"claude-opus-5-5":{"inputTokens":18,"outputTokens":90,"cacheReadInputTokens":400,"cacheCreationInputTokens":25,"costUSD":0.5,"thinkingTokens":7,"canonicalModel":"claude-opus-5-5"},"claude-haiku-5-5":{"inputTokens":2,"outputTokens":10,"cacheReadInputTokens":100,"cacheCreationInputTokens":5,"costUSD":0.01}}}"#;
+
+#[test]
+fn a_turn_with_subagents_stores_each_model_with_its_cost() {
+    let (hub, job) = hub_and_job(Provider::Claude, None);
+    record(&hub, &job, TurnEnd::Ok, TWO_MODELS.as_bytes());
+    assert_eq!(
+        model_rows(&hub),
+        vec![
+            row("claude-haiku-5-5", [2, 10, 100, 5], Some(0.01)),
+            row("claude-opus-5-5", [18, 90, 400, 25], Some(0.5)),
+        ]
+    );
+    let thinking: Option<i64> = hub
+        .conn()
+        .query_row(
+            "SELECT thinking_tokens FROM turn_model_usage WHERE model = 'claude-opus-5-5'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(thinking, Some(7));
+    assert_eq!(rows(&hub)[0].2, Some(20));
+}
+
+#[test]
+fn a_resumed_turn_stores_only_the_work_since_the_last_result() {
+    let (hub, job) = hub_and_job(Provider::Claude, Some("s1"));
+    let out = r#"{"type":"result","usage":{"input_tokens":2,"output_tokens":3},"model_usage_since_last_result":{"claude-haiku-5-5":{"inputTokens":2,"outputTokens":3,"cacheReadInputTokens":10147,"cacheCreationInputTokens":593,"costUSD":0.00022}},"modelUsage":{"claude-haiku-5-5":{"inputTokens":6,"outputTokens":223,"cacheReadInputTokens":19469,"cacheCreationInputTokens":7611,"costUSD":0.01},"claude-sonnet-5-5":{"inputTokens":2,"outputTokens":4,"cacheReadInputTokens":0,"cacheCreationInputTokens":7218,"costUSD":0.03}}}"#;
+    record(&hub, &job, TurnEnd::Ok, out.as_bytes());
+    assert_eq!(
+        model_rows(&hub),
+        vec![row("claude-haiku-5-5", [2, 3, 10147, 593], Some(0.00022))]
+    );
+}
+
+#[test]
+fn model_usage_without_the_per_turn_field_is_trusted_only_for_a_fresh_session() {
+    let out = r#"{"type":"result","usage":{"input_tokens":6,"output_tokens":223},"modelUsage":{"claude-haiku-5-5":{"inputTokens":6,"outputTokens":223,"cacheReadInputTokens":19469,"cacheCreationInputTokens":7611,"costUSD":0.01}}}"#;
+    let (fresh, job) = hub_and_job(Provider::Claude, None);
+    record(&fresh, &job, TurnEnd::Ok, out.as_bytes());
+    assert_eq!(
+        model_rows(&fresh),
+        vec![row("claude-haiku-5-5", [6, 223, 19469, 7611], Some(0.01))]
+    );
+
+    let (resumed, job) = hub_and_job(Provider::Claude, Some("s1"));
+    record(&resumed, &job, TurnEnd::Ok, out.as_bytes());
+    assert!(model_rows(&resumed).is_empty());
+    assert_eq!(rows(&resumed)[0].2, Some(6));
+}
+
+#[test]
+fn two_result_events_in_one_run_add_up() {
+    let (hub, job) = hub_and_job(Provider::Claude, Some("s1"));
+    let out = concat!(
+        r#"{"type":"result","model_usage_since_last_result":{"claude-opus-5-5":{"inputTokens":1,"outputTokens":10,"costUSD":0.1},"claude-haiku-5-5":{"inputTokens":4,"outputTokens":5}}}"#,
+        "
+",
+        r#"{"type":"assistant","message":"between"}"#,
+        "
+",
+        r#"{"type":"result","usage":{"input_tokens":3,"output_tokens":30},"model_usage_since_last_result":{"claude-opus-5-5":{"inputTokens":2,"outputTokens":20,"cacheReadInputTokens":7,"costUSD":0.2}}}"#,
+    );
+    record(&hub, &job, TurnEnd::Ok, out.as_bytes());
+    let opus = &model_rows(&hub)[1];
+    assert_eq!(opus.0, "claude-opus-5-5");
+    assert_eq!(
+        (opus.1, opus.2, opus.3, opus.4),
+        (Some(3), Some(30), Some(7), None)
+    );
+    assert!((opus.5.unwrap() - 0.3).abs() < 1e-9);
+    // A figure one result lacks does not erase the model, and a cost it lacks stays unknown.
+    assert_eq!(
+        model_rows(&hub)[0],
+        (
+            "claude-haiku-5-5".into(),
+            Some(4),
+            Some(5),
+            None,
+            None,
+            None
+        )
+    );
+}
+
+#[test]
+fn a_one_million_token_variant_merges_with_its_base_model() {
+    let (hub, job) = hub_and_job(Provider::Claude, None);
+    let out = r#"{"type":"result","model_usage_since_last_result":{"claude-opus-5-5[1m]":{"inputTokens":1,"outputTokens":2,"costUSD":0.5,"canonicalModel":"claude-opus-5-5"},"claude-opus-5-5":{"inputTokens":10,"outputTokens":20,"costUSD":0.25,"canonicalModel":"claude-opus-5-5"}}}"#;
+    record(&hub, &job, TurnEnd::Ok, out.as_bytes());
+    let stored = model_rows(&hub);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].0, "claude-opus-5-5");
+    assert_eq!((stored[0].1, stored[0].2), (Some(11), Some(22)));
+    assert_eq!(stored[0].5, Some(0.75));
+    // Without usage, the per-model figures still get recorded and the turn keeps no figures.
+    assert_eq!(rows(&hub)[0].1, "none");
+    assert_eq!(rows(&hub)[0].2, None);
+}
+
+#[test]
+fn unusable_model_figures_are_ignored() {
+    let (hub, job) = hub_and_job(Provider::Claude, None);
+    let out = r#"[{"type":"system"},{"type":"result","model_usage_since_last_result":{"claude-a":{"inputTokens":-5,"outputTokens":8,"costUSD":-1.0},"claude-b":{"inputTokens":-1},"":{"inputTokens":3}}}]"#;
+    record(&hub, &job, TurnEnd::Ok, out.as_bytes());
+    assert_eq!(
+        model_rows(&hub),
+        vec![("claude-a".into(), None, Some(8), None, None, None)]
+    );
+}
+
+#[test]
+fn a_single_result_object_records_models() {
+    let (hub, job) = hub_and_job(Provider::Claude, None);
+    let out = r#"{"type":"result","usage":{"input_tokens":1,"output_tokens":2},"model_usage_since_last_result":{"claude-a":{"inputTokens":1,"outputTokens":2}}}"#;
+    record(&hub, &job, TurnEnd::Ok, out.as_bytes());
+    assert_eq!(model_rows(&hub).len(), 1);
+}
+
+#[test]
+fn model_rows_go_away_with_their_turn() {
+    let (hub, job) = hub_and_job(Provider::Claude, None);
+    record(&hub, &job, TurnEnd::Ok, TWO_MODELS.as_bytes());
+    hub.conn().execute("DELETE FROM turn_usage", []).unwrap();
+    assert!(model_rows(&hub).is_empty());
+}
+
 #[test]
 fn a_run_dropped_before_finishing_is_marked_interrupted() {
     let (hub, job) = hub_and_job(Provider::Claude, None);

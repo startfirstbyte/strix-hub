@@ -17,6 +17,7 @@ mod rooms;
 #[cfg(test)]
 mod tests;
 mod turns;
+mod usage;
 
 pub(crate) use briefing::*;
 pub(crate) use members::{

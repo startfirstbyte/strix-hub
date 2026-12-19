@@ -1724,6 +1724,62 @@ async fn room_rename_and_delete_routes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn room_usage_route_lists_models_and_unmeasured_runs() {
+    let hub = Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    let code = hub.create_room("Usage", "", None, "review").unwrap().code;
+    let (room, key) = hub.add_test_member(&code, "claude_code", None).unwrap();
+    let member = hub.member(&key).unwrap().id;
+    {
+        let conn = hub.conn();
+        conn.execute_batch(&format!(
+            "INSERT INTO turn_usage (id, member_id, room_id, provider, status, source)
+                 VALUES (1, {member}, {room}, 'claude_code', 'ok', 'fixture'),
+                        (2, {member}, {room}, 'claude_code', 'stopped', 'none');
+             INSERT INTO turn_model_usage (turn_id, model, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, cost_usd)
+                 VALUES (1, 'claude-opus-5-5', 10, 20, 100, 5, 0.5);"
+        ))
+        .unwrap();
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+
+    tokio::task::spawn_blocking(move || {
+        let client: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let get = |path: &str| -> (u16, serde_json::Value) {
+            let mut r = client.get(&format!("http://{addr}{path}")).call().unwrap();
+            let status = r.status().as_u16();
+            (status, r.body_mut().read_json().unwrap())
+        };
+
+        assert_eq!(
+            get(&format!("/rooms/{code}/usage")),
+            (
+                200,
+                json!({
+                    "models": [{
+                        "provider": "claude", "model": "claude-opus-5-5", "turns": 1,
+                        "input_tokens": 115, "cached_tokens": 100, "output_tokens": 20,
+                        "cost_usd": 0.5,
+                    }],
+                    "unmeasured": [{"provider": "claude", "turns": 1}],
+                })
+            )
+        );
+        assert_eq!(get("/rooms/nope/usage").0, 404);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn roles_members_and_agent_lifecycle_routes() {
     let proj = tempfile::tempdir().unwrap();
     let hub = Arc::new(Hub::new(

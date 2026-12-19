@@ -107,7 +107,7 @@ Each root keeps its Rust module path. Its sibling directory contains `tests.rs` 
 | `agents/proctree.rs` | Process supervision and output capture. [win.rs](../../crates/hub/src/agents/proctree/win.rs) manages Windows Job Objects. |
 | `agents/providers/antigravity_review.rs` | Isolated worker actions. [project.rs](../../crates/hub/src/agents/providers/antigravity_review/project.rs) checks project paths and applies edits. |
 | `agents/providers/codex.rs` | Codex command and review adapter. [discovery.rs](../../crates/hub/src/agents/providers/codex/discovery.rs) selects the installed CLI. |
-| `agents/providers/claude.rs` | Claude command and output adapter. [transcript.rs](../../crates/hub/src/agents/providers/claude/transcript.rs) finds session transcripts and reads context usage. |
+| `agents/providers/claude.rs` | Claude command and output adapter. [transcript.rs](../../crates/hub/src/agents/providers/claude/transcript.rs) finds session transcripts and reads context usage. [model_usage.rs](../../crates/hub/src/agents/providers/claude/model_usage.rs) reads the tokens of each model in a run. |
 | `agents/providers/review_rpc.rs` | Shared RPC and turn supervision. [live.rs](../../crates/hub/src/agents/providers/review_rpc/live.rs) holds the opt-in live review test. |
 
 ### Hub Domain Code and Agents
@@ -230,15 +230,16 @@ These paths describe `main` at the reviewed revision. A local checkout with `pro
 
 SQLite (rusqlite) stores data in `%LOCALAPPDATA%\Strix\strix.db`. Set `STRIX_HOME` to change the directory. The old `AgentHub` directory moves on first startup. The `Hub` owns a `Mutex<rusqlite::Connection>` and writes to the database.
 
-For a fresh database, [`storage/db.rs`](../../crates/hub/src/storage/db.rs) uses the embedded `db/schema.sql`. For an existing database, it reads `PRAGMA user_version` and runs one ordered migration table (`MIGRATIONS`) from version 5 onward to version 34, wrapping each migration's SQL, any Rust hook (v10 rule revocation, v17 legacy window-member cleanup), and `PRAGMA user_version` update in a single transaction.[^storage]
+For a fresh database, [`storage/db.rs`](../../crates/hub/src/storage/db.rs) uses the embedded `db/schema.sql`. For an existing database, it reads `PRAGMA user_version` and runs one ordered migration table (`MIGRATIONS`) from version 5 onward to version 35, wrapping each migration's SQL, any Rust hook (v10 rule revocation, v17 legacy window-member cleanup), and `PRAGMA user_version` update in a single transaction.[^storage]
 
 - Migration `018` adds `tasks.result_msg_id` for the task result. [Task result migration](../../db/migrations/018_task_result.sql).
 - Migration `019` adds `members.session_context_window` for the measured context window. [Session context window migration](../../db/migrations/019_session_context_window.sql).
 
 - Migration `023` links a permission decision to its originating task through [permission_requests.task_id](../../db/migrations/023_permission_task.sql). The Hub copies that ID to the decision message so the next turn can resume the same task.
 - Migration `034` stores the latest session handoff for each member. [Session handoff migration](../../db/migrations/034_member_handoffs.sql).
+- Migration `035` adds `turn_model_usage`, the tokens and list price of each model in a Claude run, and an index on `turn_usage(room_id)`. The rows come from the `result` event's `model_usage_since_last_result`. `modelUsage` accumulates over the session and would count earlier turns again on a resumed session, so the Hub uses it only for a fresh session on a CLI that lacks the per-turn field. [Model usage migration](../../db/migrations/035_turn_model_usage.sql).
 
-The main tables are `projects`, `rooms`, `members`, `roles`, `labels`, `member_labels`, `messages`, `inbox`, `plans`, `tasks`, `task_deps`, `permission_requests`, `permission_rules`, `attachments`, `room_digests`, and `member_handoffs`. `messages_fts` uses FTS5 with diacritic removal for Vietnamese search. `room_notes`, `digests`, and `project_memory` retain data from older features.
+The main tables are `projects`, `rooms`, `members`, `roles`, `labels`, `member_labels`, `messages`, `inbox`, `plans`, `tasks`, `task_deps`, `permission_requests`, `permission_rules`, `attachments`, `room_digests`, `member_handoffs`, `turn_usage`, and `turn_model_usage`. `messages_fts` uses FTS5 with diacritic removal for Vietnamese search. `room_notes`, `digests`, and `project_memory` retain data from older features.
 
 The seeded roles are Architect, Coder, Reviewer, Tester, Designer, and Master. A room has at most one Master, identified by `template_id = 'master'` in the role-based flow.
 
@@ -272,6 +273,7 @@ The desktop UI uses the Tauri `api` command because the Hub rejects requests con
 - **Canvas** uses `GET /api/rooms/{code}/canvas`, `POST /api/rooms/{code}/canvas/comments`, and `GET /api/rooms/{code}/canvas/{page}/{file}`.
 - **Agents** launch through `POST /api/rooms/{code}/agents`. List providers with `GET /api/providers`. Member actions use `POST /api/members/{id}/restart`, `POST /api/members/{id}/resume`, `POST /api/members/{id}/role`, and `POST /api/members/{id}/remove`.
 - **Usage limits** use `GET /api/providers/{provider}/usage`; `?refresh=1` skips the cache. The reply holds `status` (`ok`, `stale`, `not_installed`, `signed_out`, or `unavailable`), `plan`, `groups` of `windows` (`window_minutes`, `used_percent`, `resets_at` in Unix seconds), `checked_at`, and `message`. The adapters live in [`agents/usage/`](../../crates/hub/src/agents/usage/).
+- **Room usage** uses `GET /api/rooms/{code}/usage`. The reply holds `models` (`provider`, `model`, `turns`, `input_tokens` including cached tokens, `cached_tokens`, `output_tokens`, `cost_usd`, which is `null` when any turn lacks it) and `unmeasured` (`provider`, `turns`) for finished runs without figures. An unknown room answers 404. [`hub/usage.rs`](../../crates/hub/src/hub/usage.rs) reads it.
 - **Roles** use `GET` or `POST /api/roles` and `POST /api/roles/{id}`.
 - **Handoff approvals** use `POST /api/handoffs/{id}`.
 - **Tasks** use `GET /api/rooms/{code}/tasks` and `POST /api/tasks/{id}`.

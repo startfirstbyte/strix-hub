@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-20
+
+- Record how Strix [stores tokens for each Claude model](architecture/technical-spec.md#3-data) and shows a room's usage by model in the Usage popover.
+
 ## 2026-12-19
 
 - Let Claude writers in Auto mode start subagents. Update the [Auto permission rules](domain/permissions.md), the [design decision](design/decisions.md), and the [subagent guidance](playbooks/agent-guidance.md) to allow one editing subagent at a time when the user authorizes it.
