@@ -151,8 +151,8 @@ export default function CanvasPanel(props: {
           title={listOpen ? "Hide artboard list" : "Show artboard list"} onClick={() => setListOpen(!listOpen)}>
           {Icon.sidebar()}
         </button>
-        <div style={{ position: "relative" }}>
-          <button className="btn" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)} style={{ fontWeight: 500 }}>
+        <div className="canvas-pages">
+          <button className="btn" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
             {current?.name ?? "No pages"}{Icon.chevronDown(14)}
           </button>
           {menu && (
@@ -173,7 +173,7 @@ export default function CanvasPanel(props: {
                   <span>{p.name}</span><span className="small muted">{p.boards.length}</span>
                 </button>
               ))}
-              <p className="small muted" style={{ padding: "6px 12px", margin: 0 }}>New page: ask the Designer to write into .strix/canvas/&lt;page&gt;/.</p>
+              <p className="small muted canvas-menu-note">New page: ask the Designer to write into .strix/canvas/&lt;page&gt;/.</p>
             </div>
           )}
         </div>
@@ -182,7 +182,7 @@ export default function CanvasPanel(props: {
           <button aria-pressed={view === "one"} onClick={() => { touchedRef.current = false; setView("one"); }}>One</button>
         </div>
         {view === "one" && current && (
-          <select className="field" style={{ width: "auto", padding: "6px 10px" }} value={one ?? current.boards[0]?.file ?? ""}
+          <select className="field canvas-select" value={one ?? current.boards[0]?.file ?? ""}
             onChange={(e) => { touchedRef.current = false; setOne(e.target.value); }} aria-label="Artboard">
             {current.boards.map((b) => <option key={b.file}>{b.file}</option>)}
           </select>
@@ -265,25 +265,25 @@ export default function CanvasPanel(props: {
             <button className="btn icon-btn" aria-pressed={tool === "pan"} aria-label="Pan" title="Pan" onClick={() => setTool("pan")}>{Icon.hand()}</button>
             <button className="btn icon-btn" aria-pressed={tool === "comment"} aria-label="Comment" title="Comment" onClick={() => setTool("comment")}>{Icon.comment()}</button>
             <button className="btn icon-btn" aria-label="Fit to view" title="Fit to view (Shift+1)" onClick={fit}>{Icon.target()}</button>
-            <span style={{ width: 1, height: 24, background: "var(--line)", margin: "0 4px" }} />
+            <span className="toolbar-sep" />
             {ask.open ? (
               <form className="row" onSubmit={(e) => { e.preventDefault(); sendAsk(); }}>
-                <input className="field" autoFocus style={{ width: 260, padding: "6px 10px" }} value={ask.draft.text}
+                <input className="field canvas-ask" autoFocus value={ask.draft.text}
                   onChange={(e) => setAsk({ open: true, draft: { text: e.target.value } })}
                   placeholder={props.isLabels ? `Ask ${askMention}` : "Ask the Designer"}
                   onKeyDown={(e) => { if (e.key === "Escape") setAsk((latest) => ({ ...latest, open: false })); }} />
                 <button className="pri" disabled={askSubmission.pending || !ask.draft.text.trim()}>Send</button>
               </form>
             ) : (
-              <button className="btn" style={{ background: "var(--sunk)" }} onClick={() => setAsk((latest) => ({ ...latest, open: true }))}>Ask Designer</button>
+              <button className="btn canvas-ask-open" onClick={() => setAsk((latest) => ({ ...latest, open: true }))}>Ask Designer</button>
             )}
           </div>
           <div className="zoom" onPointerDown={(e) => e.stopPropagation()}>
             <button className="btn icon-btn" aria-label="Zoom out" title="Zoom out (Ctrl -)" onClick={() => zoomBy(1 / ZOOM_STEP)}>{Icon.minus(16)}</button>
-            <button className="btn" style={{ minWidth: 52, padding: "4px 6px" }} aria-label="Fit to view" title="Fit to view (Ctrl+0)" onClick={fit}>{Math.round(vp.s * 100)}%</button>
+            <button className="btn canvas-zoom" aria-label="Fit to view" title="Fit to view (Ctrl+0)" onClick={fit}>{Math.round(vp.s * 100)}%</button>
             <button className="btn icon-btn" aria-label="Zoom in" title="Zoom in (Ctrl +)" onClick={() => zoomBy(ZOOM_STEP)}>{Icon.plus(16)}</button>
           </div>
-          {flash && <div className="event" style={{ position: "absolute", left: 16, bottom: 20, background: "var(--surface)", padding: "4px 10px", borderRadius: 8 }}>{flash.message}</div>}
+          {flash && <div className="event canvas-flash">{flash.message}</div>}
         </div>
       </div>
     </section>

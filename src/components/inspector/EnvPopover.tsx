@@ -58,6 +58,7 @@ export default function EnvPopover(props: {
   }
 
   const git = env?.git;
+  const folder = env?.folder;
   const prs = (env?.prs ?? []).filter((p) => filter === "all" || p.linked_by !== "branch");
   const used = env ? Math.min(100, Math.round((env.context.used / env.context.budget) * 100)) : 0;
 
@@ -93,8 +94,8 @@ export default function EnvPopover(props: {
         {!env && <p className="muted small">Loading…</p>}
         {env && (
           <>
-            {env.folder && (
-              <button className="env-row env-btn btn" title="Open folder" onClick={() => void openPath(env.folder!)}>
+            {folder && (
+              <button className="env-row env-btn btn" title="Open folder" onClick={() => void openPath(folder)}>
                 <span className="ic">{Icon.folder()}</span>
                 <span className="grow env-ellipsis">
                   {env.project} <span className="muted small">{env.folder}</span>
