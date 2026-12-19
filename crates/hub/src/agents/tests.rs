@@ -1987,6 +1987,32 @@ fn toggling_write_access_with_default_permissions_changes_only_the_writer_hint()
 }
 
 #[test]
+fn only_a_claude_master_with_the_subagent_tool_is_told_to_delegate() {
+    let mut job = prompt_test_job();
+    for provider in [Provider::Claude, Provider::Codex, Provider::Antigravity] {
+        job.provider = provider;
+        for flow in ["roles", "labels"] {
+            job.flow = flow.into();
+            for is_master in [false, true] {
+                job.is_master = is_master;
+                for access in [TurnAccess::Read, TurnAccess::Write] {
+                    job.turn_access = Some(access);
+                    job.can_write = access.can_write();
+                    assert_eq!(
+                        prompt(&job).contains("with the Agent tool"),
+                        provider == Provider::Claude
+                            && flow == "labels"
+                            && is_master
+                            && job.can_write,
+                        "{provider:?} {flow} master={is_master} {access:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn permission_mode_guides_codex_writers_to_native_approvals() {
     use RoomPermissionMode::*;
     let mut job = prompt_test_job();

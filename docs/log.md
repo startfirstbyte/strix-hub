@@ -1,5 +1,10 @@
 # Strix Documentation Log
 
+## 2026-12-19
+
+- Let Claude writers in Auto mode start subagents. Update the [Auto permission rules](domain/permissions.md), the [design decision](design/decisions.md), and the [subagent guidance](playbooks/agent-guidance.md) to allow one editing subagent at a time when the user authorizes it.
+- Authorize a Claude Master to [hand execution to Sonnet or Haiku subagents](design/decisions.md#master-and-chat-replies) from its turn prompt.
+
 ## 2026-12-16
 
 - Enforce parts of the Rust playbook with Clippy and list the [lint coverage](playbooks/code/rust-clean-code.md#lint-coverage) of each rule.

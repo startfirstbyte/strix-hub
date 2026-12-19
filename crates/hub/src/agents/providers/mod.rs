@@ -153,6 +153,21 @@ pub(super) fn plan_hint(provider: Provider) -> &'static str {
     }
 }
 
+/// Let a Claude Master hand execution to cheaper models in the same turn.
+/// Read turns get nothing because their tool list has no subagent tool.
+pub(super) fn subagent_hint(job: &AgentJob) -> &'static str {
+    if job.provider != Provider::Claude || job.has_restricted_label_access() {
+        return "";
+    }
+    "Subagents
+- Before you edit, decide who executes. If the work creates or changes three or more files and you can specify it, start a subagent with the Agent tool and have it do the edits. You are authorized to do this without asking the user. Your own model is for planning, risky changes, and review.
+- Set model to sonnet for that work, or to haiku when it only repeats a pattern. Choose a model no stronger than your own.
+- Make smaller changes yourself, because a subagent has to load its own context. Use hub_tasks instead when another provider should do the work or the user needs tracked status.
+- Let one subagent at a time edit files, with run_in_background false. Brief it like a hub_tasks task, and tell it to leave commits, pushes, and other external actions to you.
+- Review its diff and run the checks yourself before you report, and name the model that did the work.
+"
+}
+
 fn uses_codex_review(job: &AgentJob) -> bool {
     job.provider == Provider::Codex
         && (job.has_restricted_label_access()
