@@ -131,6 +131,7 @@ export function useProviderLogin(
       unlisten?.();
       const attempt = activeAttempt.current;
       activeAttempt.current = null;
+      // Unmounting: nothing is left to show a failed cancel to, and the CLI login times out on its own.
       if (attempt) void transport.cancelLogin(attempt.provider).catch(() => {});
     };
   }, [launchBrowser, refreshOne, transport]);
@@ -172,6 +173,7 @@ export function useProviderLogin(
     activeAttempt.current = null;
     setCodeInput("");
     dispatch({ type: "cancel" });
+    // A failed cancel is harmless: the sign-in state is already reset above and the CLI login times out on its own.
     const cancel = transport.cancelLogin(attempt.provider).catch(() => {});
     pendingCancel.current = cancel;
     void cancel.then(() => {
