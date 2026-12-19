@@ -39,7 +39,7 @@ jobs:
     steps:
       - name: Check actor permission
         id: check_permission
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -61,7 +61,7 @@ jobs:
 
       - name: Parse release issue
         id: parse_issue
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -161,7 +161,7 @@ jobs:
           fetch-depth: 0
 
       - name: Require the commit to belong to this repository
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           SHA: ${{ steps.parse_issue.outputs.sha }}
           REF: ${{ steps.parse_issue.outputs.ref }}
@@ -188,7 +188,7 @@ jobs:
 
       - name: Resolve version and validate tag
         id: resolve_version
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           EXPLICIT_VERSION: ${{ steps.parse_issue.outputs.explicit_version }}
           PRERELEASE_CHECKBOX: ${{ steps.parse_issue.outputs.prerelease_checkbox }}
@@ -296,7 +296,7 @@ jobs:
             core.setOutput("prerelease", prerelease ? "true" : "false");
 
       - name: Comment build started
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           VERSION: ${{ steps.resolve_version.outputs.version }}
           TAG: ${{ steps.resolve_version.outputs.tag }}
@@ -519,7 +519,7 @@ jobs:
           ls -lh
 
       - name: Compose release notes
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           SHA: ${{ needs.prepare.outputs.sha }}
@@ -600,7 +600,7 @@ jobs:
           gh release create "${args[@]}"
 
       - name: Comment success and close issue
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           SHA: ${{ needs.prepare.outputs.sha }}
@@ -652,7 +652,7 @@ jobs:
 
     steps:
       - name: Comment failure details
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { owner, repo } = context.repo;
