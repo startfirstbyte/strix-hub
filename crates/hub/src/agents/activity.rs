@@ -163,6 +163,25 @@ fn tool_name(name: &str) -> String {
     )
 }
 
+/// Add the model to Claude subagent work, so it reads apart from the member's own.
+/// An `Agent` call has the requested model. A subagent's event has the one it runs on.
+fn with_subagent_model(tool: String, event: &Value, input: &Value) -> String {
+    let model = if tool == "Agent" {
+        &input["model"]
+    } else if event["parent_tool_use_id"].is_string() {
+        &event["message"]["model"]
+    } else {
+        return tool;
+    };
+    match model.as_str() {
+        Some(model) => {
+            let model = model.strip_prefix("claude-").unwrap_or(model);
+            one_line(&format!("{tool} ({model})"), MAX_TOOL_CHARS)
+        }
+        None => tool,
+    }
+}
+
 /// Plan update call: current at `steps`, not available as a tool.
 fn is_plan_tool(tool: &str) -> bool {
     matches!(tool, "hub_plan" | "update_steps")
@@ -335,6 +354,7 @@ impl TurnActivity {
                     };
                     let tool = tool_name(name);
                     if !is_plan_tool(&tool) {
+                        let tool = with_subagent_model(tool, v, &c["input"]);
                         self.start(id, tool, detail(&c["input"]));
                     }
                 }
@@ -585,6 +605,40 @@ mod tests {
             v.recent.iter().map(|r| r.tool.as_str()).collect::<Vec<_>>(),
             ["Grep", "Bash"]
         );
+    }
+
+    #[test]
+    fn claude_subagent_work_names_its_model() {
+        let mut a = TurnActivity::new();
+        let current = |a: &TurnActivity| a.view().current.unwrap().tool;
+
+        let mut own = tool_use("own", "Read", json!({"file_path":"a.rs"}));
+        own["message"]["model"] = json!("claude-opus-5-5");
+        own["parent_tool_use_id"] = json!(null);
+        a.apply(&own);
+        assert_eq!(current(&a), "Read");
+        a.apply(&tool_result("own"));
+
+        a.apply(&tool_use(
+            "agent",
+            "Agent",
+            json!({"model":"sonnet","description":"Build the CLI"}),
+        ));
+        assert_eq!(current(&a), "Agent (sonnet)");
+        assert_eq!(a.view().current.unwrap().detail, "Build the CLI");
+
+        let mut child = tool_use("child", "Write", json!({"file_path":"b.rs"}));
+        child["message"]["model"] = json!("claude-sonnet-5-5");
+        child["parent_tool_use_id"] = json!("agent");
+        a.apply(&child);
+        assert_eq!(current(&a), "Write (sonnet-5-5)");
+        a.apply(&tool_result("child"));
+        assert_eq!(current(&a), "Agent (sonnet)");
+        a.apply(&tool_result("agent"));
+
+        // Without a requested model the row shows the tool name alone.
+        a.apply(&tool_use("default", "Agent", json!({"description":"x"})));
+        assert_eq!(current(&a), "Agent");
     }
 
     #[test]
