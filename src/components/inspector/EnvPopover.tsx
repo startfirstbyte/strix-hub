@@ -89,31 +89,31 @@ export default function EnvPopover(props: {
     <>
       <div className="backdrop" onClick={props.onClose} />
       <div className="popover" role="dialog" aria-label="Environment and changes">
-        <div className="row" style={{ minHeight: 32 }}><h3 className="grow">Environment</h3></div>
+        <div className="row env-head"><h3 className="grow">Environment</h3></div>
         {!env && <p className="muted small">Loading…</p>}
         {env && (
           <>
             {env.folder && (
-              <button className="env-row btn" style={{ padding: 0, width: "100%" }} title="Open folder" onClick={() => void openPath(env.folder!)}>
+              <button className="env-row env-btn btn" title="Open folder" onClick={() => void openPath(env.folder!)}>
                 <span className="ic">{Icon.folder()}</span>
-                <span className="grow" style={{ textAlign: "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <span className="grow env-ellipsis">
                   {env.project} <span className="muted small">{env.folder}</span>
                 </span>
               </button>
             )}
             <div className="env-row" title={git ? `${git.ahead} commits not pushed, ${git.dirty} files changed` : "Not a git repository"}>
               <span className="ic">{Icon.branch()}</span>
-              <span className="grow mono" style={{ fontSize: 15 }}>{git?.branch ?? (git ? "(detached)" : "No git")}</span>
+              <span className="grow mono env-branch">{git?.branch ?? (git ? "(detached)" : "No git")}</span>
               {git && <span className="small muted">↑{git.ahead} •{git.dirty}</span>}
             </div>
             {git?.repo && (
-              <button className="env-row btn" style={{ padding: 0, width: "100%" }} onClick={() => void openUrl(`https://github.com/${git.repo}`)}>
-                <span className="ic">{Icon.link()}</span><span className="grow" style={{ textAlign: "left" }}>{git.repo}</span>
+              <button className="env-row env-btn btn" onClick={() => void openUrl(`https://github.com/${git.repo}`)}>
+                <span className="ic">{Icon.link()}</span><span className="grow env-left">{git.repo}</span>
               </button>
             )}
             {!props.isLabels && (
-              <button className="env-row btn" style={{ padding: 0, width: "100%" }} onClick={props.onRoles}>
-                <span className="ic">{Icon.file()}</span><span className="grow" style={{ textAlign: "left" }}>Instructions</span>
+              <button className="env-row env-btn btn" onClick={props.onRoles}>
+                <span className="ic">{Icon.file()}</span><span className="grow env-left">Instructions</span>
               </button>
             )}
             <div className="hr" />
@@ -123,17 +123,17 @@ export default function EnvPopover(props: {
               <span className="bar"><span style={{ width: `${used}%` }} /></span>
             </div>
             <div className="hr" />
-            <button className="env-row btn" style={{ padding: 0, width: "100%" }} onClick={props.onMembers}>
-              <span className="grow" style={{ textAlign: "left" }}>Agents</span>
+            <button className="env-row env-btn btn" onClick={props.onMembers}>
+              <span className="grow env-left">Agents</span>
               <span className="small muted">{env.agents_connected} connected</span>
             </button>
             <div className="hr" />
-            <div className="row" style={{ minHeight: 32 }}><h3 className="grow">Permissions</h3></div>
+            <div className="row env-head"><h3 className="grow">Permissions</h3></div>
             {rules.length === 0 && <p className="small muted">No saved rules</p>}
             {rules.map((r) => (
-              <div key={r.id} className="env-row" style={{ gap: 8 }}>
-                <span className="grow" style={{ minWidth: 0 }}>
-                  <span className="mono" style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.rule}>{r.rule}</span>
+              <div key={r.id} className="env-row env-rule-row">
+                <span className="grow env-min0">
+                  <span className="mono env-rule" title={r.rule}>{r.rule}</span>
                   <span className="small muted">
                     {r.provider === "antigravity"
                       ? "Antigravity, applies to all Antigravity sessions on this computer"
@@ -144,35 +144,35 @@ export default function EnvPopover(props: {
               </div>
             ))}
             <div className="hr" />
-            <div className="row" style={{ minHeight: 32 }}>
+            <div className="row env-head">
               <h3 className="grow">Changes</h3>
               <button className="btn icon-btn" aria-label="Refresh" title="Refresh git and PRs" disabled={busy} onClick={() => void refresh()}>{Icon.refresh(18)}</button>
             </div>
-            {msg && <p className="small err" style={{ margin: "0 0 6px" }}>{msg}</p>}
+            {msg && <p className="small err env-msg">{msg}</p>}
             {prs.map((p) => {
               const [color, label] = ciDot(p);
               return (
                 <div key={`${p.repo}#${p.number}`} className="pr-row">
                   {prIcon(p)}
-                  <button className="btn" style={{ padding: 0, minHeight: 0, display: "block", textAlign: "left", minWidth: 0 }}
+                  <button className="btn pr-open"
                     onClick={() => p.url && void openUrl(p.url)}>
-                    <span className="title" style={{ display: "block", color: "var(--ink)" }}>{p.title || `PR #${p.number}`}</span>
-                    <span className="row small muted" style={{ gap: 8 }}>
+                    <span className="title pr-title">{p.title || `PR #${p.number}`}</span>
+                    <span className="row small muted pr-meta">
                       #{p.number}<span className="add">+{p.additions}</span><span className="del">−{p.deletions}</span>
-                      {p.comments > 0 && <span className="row" style={{ gap: 3 }}>{Icon.comment(14)}{p.comments}</span>}
+                      {p.comments > 0 && <span className="row pr-comments">{Icon.comment(14)}{p.comments}</span>}
                       {p.review === "approved" && <span>approved</span>}
                       {p.review === "changes_requested" && <span className="err">changes requested</span>}
                     </span>
                   </button>
-                  <span title={label} aria-label={label} style={{ width: 8, height: 8, borderRadius: "50%", background: color, marginTop: 8 }} />
+                  <span title={label} aria-label={label} className="pr-dot" style={{ background: color }} />
                 </div>
               );
             })}
             {prs.length === 0 && <p className="small muted">No pull requests linked to this room.</p>}
-            <form className="row" style={{ marginTop: 8 }} onSubmit={(e) => { e.preventDefault(); void addPr(); }}>
-              <input className="field" style={{ padding: "6px 10px" }} placeholder="Link a PR: number or URL" value={link} onChange={(e) => setLink(e.target.value)} />
+            <form className="row env-gap-top" onSubmit={(e) => { e.preventDefault(); void addPr(); }}>
+              <input className="field env-link-field" placeholder="Link a PR: number or URL" value={link} onChange={(e) => setLink(e.target.value)} />
             </form>
-            <div className="seg" role="group" aria-label="Filter" style={{ marginTop: 8 }}>
+            <div className="seg env-gap-top" role="group" aria-label="Filter">
               <button aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All PRs for this room</button>
               <button aria-pressed={filter === "agents"} onClick={() => setFilter("agents")}>Linked by agents</button>
             </div>
