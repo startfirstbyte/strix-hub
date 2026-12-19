@@ -918,3 +918,5 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .nav-item { padding: 5px 10px; font-size: 14px; }
 .nav-project { min-height: 26px; padding: 3px 10px; font-size: 11px; }
 .nav-pin { padding: 4px; }
+/* Room row actions get a 28px square target, matching src/styles/shell.css. */
+.nav-row .nav-pin { min-width: 28px; min-height: 28px; align-items: center; justify-content: center; }
