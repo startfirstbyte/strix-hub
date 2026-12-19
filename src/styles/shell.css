@@ -83,6 +83,8 @@
 .nav-item { padding: 5px 10px; font-size: 14px; }
 .nav-project { min-height: 26px; padding: 3px 10px; font-size: 11px; }
 .nav-pin { padding: 4px; }
+/* Room row actions get a 28px square target; the narrow ⋮ glyph alone left a 14px-wide button. */
+.nav-row-actions .nav-pin { min-width: 28px; min-height: 28px; align-items: center; justify-content: center; }
 
 /* Screen change: the main area cross-fades and the new screen rises slightly. See docs/design/view-transition.md. */
 @media (prefers-reduced-motion: no-preference) {
