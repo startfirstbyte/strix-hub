@@ -83,28 +83,28 @@ export default function Roles() {
   }
 
   return (
-    <section className="page" style={{ maxWidth: 1000 }}>
-      <h1 style={{ fontSize: 24, fontWeight: 600 }}>Roles</h1>
-      <p className="muted" style={{ margin: 0 }}>Each agent gets its role's instructions in its context pack. Changes reach agents on their next turn.</p>
+    <section className="page roles-page">
+      <h1 className="roles-title">Roles</h1>
+      <p className="muted roles-lead">Each agent gets its role's instructions in its context pack. Changes reach agents on their next turn.</p>
       {error && <p className="small err" role="alert">{String(error)}</p>}
-      <div style={{ display: "grid", gridTemplateColumns: "220px minmax(0, 1fr)", gap: 24 }}>
+      <div className="roles-layout">
         <div>
           {roles.map((r) => (
             <button key={r.id} className="nav-item" aria-current={r.id === current?.id ? "page" : undefined}
               onClick={() => { editorRevision.current += 1; setSelectedId(r.id); }}>
-              <span style={{ color: roleColor(r.name), fontWeight: 500 }}>{r.name}</span>
+              <span className="role-name" style={{ color: roleColor(r.name) }}>{r.name}</span>
               <span className="sub">{r.template ? (r.edited ? "Edited template" : "Template") : "Custom"}</span>
             </button>
           ))}
-          <form className="row" style={{ marginTop: 12 }} onSubmit={(e) => { e.preventDefault(); addCustomRole(); }}>
-            <input className="field" style={{ padding: "6px 10px" }} placeholder="New role name" value={newName} onChange={(e) => setNewName(e.target.value)} />
+          <form className="row roles-add" onSubmit={(e) => { e.preventDefault(); addCustomRole(); }}>
+            <input className="field compact-field" placeholder="New role name" value={newName} onChange={(e) => setNewName(e.target.value)} />
             <button className="btn" disabled={loading || busy || !newName.trim()}>Add</button>
           </form>
-          <h2 style={{ fontSize: 15, margin: "24px 0 8px" }}>Library</h2>
+          <h2 className="roles-library-title">Library</h2>
           {library.map((r) => (
-            <div key={r.id} className="row" style={{ alignItems: "flex-start", marginBottom: 12 }} title={r.instructions}>
+            <div key={r.id} className="row roles-library-item" title={r.instructions}>
               <div className="grow">
-                <div style={{ color: roleColor(r.name), fontWeight: 500 }}>{r.name}</div>
+                <div className="role-name" style={{ color: roleColor(r.name) }}>{r.name}</div>
                 <div className="small muted">{r.summary}</div>
               </div>
               {r.added
@@ -114,8 +114,8 @@ export default function Roles() {
           ))}
         </div>
         {current && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <h2 style={{ fontSize: 18 }}>@{current.name}</h2>
+          <div className="roles-editor">
+            <h2 className="roles-editor-title">@{current.name}</h2>
             <textarea className="field" rows={14} value={text} onChange={(e) => {
               editorRevision.current += 1;
               const value = e.target.value;

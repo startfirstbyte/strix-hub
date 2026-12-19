@@ -53,3 +53,13 @@
 .room-action-dialog .row { justify-content: flex-end; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 100%; color: var(--muted); text-align: center; padding: 24px; }
 
+.canvas-pages { position: relative; }
+.canvas-pages > .btn { font-weight: 500; }
+.canvas-menu-note { padding: 6px 12px; margin: 0; }
+.field.canvas-select { width: auto; padding: 6px 10px; }
+.toolbar-sep { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
+.field.canvas-ask { width: 260px; padding: 6px 10px; }
+.btn.canvas-ask-open { background: var(--sunk); }
+.btn.canvas-ask-open:hover { background: var(--sunk); }
+.btn.canvas-zoom { min-width: 52px; padding: 4px 6px; }
+.event.canvas-flash { position: absolute; left: 16px; bottom: 20px; background: var(--surface); padding: 4px 10px; border-radius: 8px; }
