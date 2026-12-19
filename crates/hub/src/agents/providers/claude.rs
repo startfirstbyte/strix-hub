@@ -182,6 +182,10 @@ pub(super) fn requires_restricted_profile(job: &AgentJob) -> bool {
 
 const AUTO_REVIEW_TOOLS: [&str; 4] = ["Bash", "PowerShell", "WebFetch", "WebSearch"];
 const EDIT_TOOLS: &str = "Read,Grep,Glob,Edit,Write,MultiEdit,NotebookEdit";
+/// Kept out of `AUTO_REVIEW_TOOLS` because that list becomes "ask" rules. A
+/// subagent inherits the turn's tools and permission callback, so starting one
+/// needs no approval of its own.
+const SUBAGENT_TOOL: &str = "Agent";
 
 // Restricted mode disables unmanaged settings. Retain their permission
 // restrictions for this turn. Native Windows resolves both project files in cwd.
@@ -327,7 +331,10 @@ fn configure_permissions(
         let tools = if job.is_label_read_turn() {
             "Read,Grep,Glob".to_owned()
         } else if job.can_write {
-            format!("{EDIT_TOOLS},{}", AUTO_REVIEW_TOOLS.join(","))
+            format!(
+                "{EDIT_TOOLS},{},{SUBAGENT_TOOL}",
+                AUTO_REVIEW_TOOLS.join(",")
+            )
         } else {
             EDIT_TOOLS.to_owned()
         };

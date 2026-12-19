@@ -47,7 +47,7 @@ Check the room history and linked work before asking for clarification. Ask once
 
 Review a specific PR or commit. Include the PR link or commit SHA in the brief and in the findings. In an active labels-room turn, use [`hub_review_diff`](../../crates/hub/src/transport/mcp/review_diff.rs) with `target.kind = "pull_request"` and the PR `number`, or `target.kind = "commit"` and the commit `sha`. Report any part of the diff you could not verify.
 
-When delegation is authorized, scope subagents to read-only work. Give each subagent the paths or review target it should inspect and have it return findings with evidence. The assigned writer makes repository changes and verifies the result.
+When delegation is authorized, scope subagents to read-only work. Give each subagent the paths or review target it should inspect and have it return findings with evidence. The assigned writer makes repository changes and verifies the result. The assigned writer may let one subagent at a time edit the working tree when the user authorizes it. In a `labels` room, the turn prompt gives a Claude Master this authorization. The brief names the files and checks. The writer reviews the diff and verifies the result before reporting it. [Subagent guidance in the turn prompt](../../crates/hub/src/agents/providers/mod.rs).
 
 ## Clean Code
 
