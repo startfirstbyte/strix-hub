@@ -593,12 +593,14 @@ async fn open_isolated_session(
     Ok(session)
 }
 
-async fn isolated_turn(
+/// Opens the session for this isolated turn and records it. The previous session is resumed unless
+/// it outgrew the rollover limit. Returns the Antigravity session ID and the ID Strix stores for it.
+async fn start_isolated_session(
     hub: &Hub,
     job: &AgentJob,
     rpc: &mut Rpc,
     cancel: &CancellationToken,
-) -> Result<Option<String>> {
+) -> Result<(String, String)> {
     let previous_session = crate::agents::isolated_antigravity_session(job);
     let rollover = if previous_session.is_some() {
         crate::agents::oversized_session(
@@ -623,6 +625,16 @@ async fn isolated_turn(
             crate::agents::start_fresh_session(&conn, job.member_id, Some(&session_id))?;
         }
     }
+    Ok((session, session_id))
+}
+
+async fn isolated_turn(
+    hub: &Hub,
+    job: &AgentJob,
+    rpc: &mut Rpc,
+    cancel: &CancellationToken,
+) -> Result<Option<String>> {
+    let (session, session_id) = start_isolated_session(hub, job, rpc, cancel).await?;
     let policy = match job.permission_mode {
         Some(RoomPermissionMode::Auto) => {
             "Auto. Implement requested ordinary file writes. Commands and deletions are unavailable."
