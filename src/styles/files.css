@@ -15,3 +15,16 @@
 /* Enter text in the Connections screen. */
 .field { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-size: 13px; }
 .field.field-sm { padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--sunk); font-size: 12px; }
+
+/* Roles page */
+.page.roles-page { max-width: 1000px; }
+.roles-title { font-size: 24px; font-weight: 600; }
+.roles-lead { margin: 0; }
+.roles-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; }
+.role-name { font-weight: 500; }
+.roles-add { margin-top: 12px; }
+.field.compact-field { padding: 6px 10px; }
+.roles-library-title { font-size: 15px; margin: 24px 0 8px; }
+.roles-library-item { align-items: flex-start; margin-bottom: 12px; }
+.roles-editor { display: flex; flex-direction: column; gap: 12px; }
+.roles-editor-title { font-size: 18px; }
