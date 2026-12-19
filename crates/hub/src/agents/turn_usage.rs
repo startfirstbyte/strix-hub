@@ -94,6 +94,7 @@ impl Counters {
 ///
 /// Codex input includes cached tokens. For Claude and the Antigravity breakdown,
 /// count the reported input, cache read, and cache write separately.
+/// The Codex formula has not been verified against live Codex usage.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "cache analysis has no runtime consumer yet")
@@ -113,14 +114,14 @@ pub(super) fn cache_hit_ratio(
         return None;
     }
 
-    let (input, read, write) = (counters.input?, counters.cache_read?, counters.cache_write?);
-    if input < 0 || read < 0 || write < 0 {
+    let (input, read) = (counters.input?, counters.cache_read?);
+    if input < 0 || read < 0 || counters.cache_write.is_some_and(|write| write < 0) {
         return None;
     }
     let total = match provider {
         Provider::Codex => i128::from(input),
         Provider::Claude | Provider::Antigravity => {
-            i128::from(input) + i128::from(read) + i128::from(write)
+            i128::from(input) + i128::from(read) + i128::from(counters.cache_write?)
         }
     };
     if total == 0 || i128::from(read) > total {

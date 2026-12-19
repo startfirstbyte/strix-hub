@@ -192,6 +192,18 @@ async fn run_spawned(
         Ok(finished) => finished,
         Err(e) => {
             usage.finish(TurnEnd::TimedOut, &[]);
+            if let Some(session) = job.session.as_deref()
+                && let Some(size) = session_size(hub, job, &[])
+                && hub
+                    .note_session_size_if_current(job.member_id, session, size)
+                    .is_err()
+            {
+                tracing::warn!(target: super::LOG_TARGET,
+                    room = job.room_id,
+                    member = job.member_id,
+                    "Could not save the timed-out session size",
+                );
+            }
             return Err(e);
         }
     };
@@ -325,5 +337,68 @@ mod tests {
             hub.agent_job(id).unwrap().unwrap().session.as_deref(),
             Some("new-session")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_timeout_accounts_for_growth_only_in_the_original_session() {
+        use crate::agents::{AGY_TURN_TOKENS, SessionSize};
+        use crate::text::estimate_tokens;
+        use std::time::Duration;
+
+        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let folder = tempfile::tempdir().unwrap();
+        let room = hub
+            .create_room("", "Work", folder.path().to_str(), "review")
+            .unwrap();
+        let id = hub
+            .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+            .unwrap();
+        let eng = AgentEngine {
+            claude: None,
+            antigravity: None,
+            codex: None,
+            claude_mcp: folder.path().join("mcp.json"),
+            timeout: Duration::from_millis(500),
+        };
+        let initial = 3_000;
+        for (served, replace) in [(0, false), (60_000, false), (60_000, true)] {
+            hub.set_agent_session(id, "original").unwrap();
+            hub.note_session_size(id, SessionSize::Exact(initial))
+                .unwrap();
+            let job = hub.agent_job(id).unwrap().unwrap();
+            let mut cmd = tokio::process::Command::new("/bin/sleep");
+            cmd.arg("30").kill_on_drop(true);
+            let mut started = false;
+            let mut report = TurnReport::default();
+            let (result, ()) = tokio::join!(
+                biased;
+                run_spawned(&hub, &eng, &job, cmd, CancellationToken::new(), &mut started, &mut report),
+                async {
+                    assert_eq!(hub.turn_measure(id), Some((0, 0)));
+                    hub.note_served(&job.key, &"字".repeat(served));
+                    if replace {
+                        hub.set_agent_session(id, "replacement").unwrap();
+                    }
+                },
+            );
+            assert!(started);
+            assert!(result.unwrap_err().to_string().contains("timeout"));
+            let stored: i64 = hub
+                .conn()
+                .query_row(
+                    "SELECT session_tokens FROM members WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let growth = (served + estimate_tokens(&prompt(&job))) as i64;
+            let expected = if replace {
+                initial
+            } else {
+                initial + growth.max(AGY_TURN_TOKENS)
+            };
+            assert_eq!(stored, expected);
+        }
     }
 }

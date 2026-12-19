@@ -649,7 +649,17 @@ States: done, waiting (waiting_on user or provider), blocked, cancelled (Master 
     } else {
         ""
     };
-    let digest_action = digest_action_hint(&hub.member(&job.key)?);
+    let digest_action = match hub.member(&job.key) {
+        Ok(member) => digest_action_hint(&member),
+        Err(_) => {
+            tracing::warn!(target: crate::agents::LOG_TARGET,
+                room = job.room_id,
+                member = job.member_id,
+                "Could not load member for the isolated digest hint",
+            );
+            ""
+        }
+    };
     let mut text = format!(
         r#"Start a NEW turn. Previous actions have ended. Follow the latest user request in the briefing. {policy}
 You are {} in a Strix room. Your local directory is isolated. Use only the Strix action protocol below, never native tools. Reply with exactly one JSON object without markdown. Paths are relative to the project. Strix handles approvals and sends results. Available actions:

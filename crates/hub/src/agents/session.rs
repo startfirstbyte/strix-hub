@@ -44,6 +44,28 @@ impl Hub {
         Ok(())
     }
 
+    /// Save a measurement only for the session that produced it.
+    pub(super) fn note_session_size_if_current(
+        &self,
+        member_id: i64,
+        session: &str,
+        size: SessionSize,
+    ) -> Result<()> {
+        let (SessionSize::Exact(tokens) | SessionSize::Grew(tokens)) = size;
+        self.conn().execute(
+            "UPDATE members
+             SET session_tokens = CASE WHEN ?4 THEN session_tokens + ?3 ELSE ?3 END
+             WHERE id = ?1 AND cli_session_id IS ?2",
+            params![
+                member_id,
+                session,
+                tokens.max(0),
+                matches!(size, SessionSize::Grew(_))
+            ],
+        )?;
+        Ok(())
+    }
+
     #[cfg(any(windows, test))]
     pub(super) fn note_isolated_session_growth(
         &self,
@@ -266,7 +288,11 @@ fn discard_session_handoff(conn: &rusqlite::Connection, member_id: i64) -> Resul
     Ok(())
 }
 
-/// Reset the session and request a full briefing, retaining the configured model's known window.
+/// Set the new CLI session ID, or clear it when the provider chooses the ID.
+/// Reset `session_tokens` to zero, `summary_seen_version` to -1, and
+/// `read_upto_msg_id` to NULL to request a full briefing.
+/// Keep `session_context_window` for the same model and preserve any handoff.
+/// Manual Restart discards the handoff separately.
 pub(super) fn start_fresh_session(
     conn: &rusqlite::Connection,
     member_id: i64,
