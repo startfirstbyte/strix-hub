@@ -335,7 +335,7 @@ fn briefing(
     let folders = work_folders(conn, m.id)?;
     let resumed = m.read_upto.is_some();
     let mut budget = briefing_budget(m.session_context_window, resumed);
-    let decisions = room_decisions(conn, m.room_id, m.read_upto, inbox_through)?;
+    let decisions = room_decisions(conn, m, inbox_through)?;
     if resumed {
         if let Some(decisions) = decisions {
             out.push_str(&decisions.resumed_section());
@@ -349,6 +349,7 @@ fn briefing(
         &mut out,
     )? > 0
     {
+        // The own-message share in append_messages is a quarter of this reduced budget.
         budget = (budget / 2).max(DIGEST_MESSAGE_FLOOR);
     }
 
@@ -404,7 +405,12 @@ fn append_room_digest(
         },
     )?;
     let files = digest_section("Recent files", file_rows, budget)?;
-    let tasks = digest_tasks(conn, m.room_id, budget - text::estimate_tokens(&files))?;
+    let tasks = digest_tasks(
+        conn,
+        m.room_id,
+        inbox_through,
+        budget - text::estimate_tokens(&files),
+    )?;
     if decisions.is_empty() && tasks.is_empty() && files.is_empty() {
         return Ok(0);
     }
@@ -416,10 +422,19 @@ fn append_room_digest(
     Ok(text::estimate_tokens(&out[start..]))
 }
 
-fn digest_tasks(conn: &Connection, room_id: i64, budget: usize) -> Result<String> {
+/// Show current task state, with open tasks by newest ID first, then the ten most
+/// recently finished tasks. `digest_section` stops at the first line that does
+/// not fit, dropping the rest in this order.
+fn digest_tasks(
+    conn: &Connection,
+    room_id: i64,
+    inbox_through: Option<i64>,
+    budget: usize,
+) -> Result<String> {
     let mut query = conn.prepare(
         "WITH room_tasks AS (
-             SELECT t.id, t.status, l.name, t.title, t.finished_at, t.result_msg_id,
+             SELECT t.id, t.status, l.name, t.title, t.finished_at,
+                    CASE WHEN t.result_msg_id <= ?2 THEN t.result_msg_id END AS result_msg_id,
                     substr(t.note, 1, 200) AS note, t.status IN ('done', 'cancelled') AS finished
              FROM tasks t JOIN plans p ON p.id = t.plan_id JOIN labels l ON l.id = t.label_id
              WHERE p.room_id = ?1
@@ -431,7 +446,7 @@ fn digest_tasks(conn: &Connection, room_id: i64, budget: usize) -> Result<String
              UNION ALL SELECT * FROM recent_finished
          ) ORDER BY finished, CASE WHEN finished THEN finished_at END DESC, id DESC",
     )?;
-    let rows = query.query_map([room_id], |row| {
+    let rows = query.query_map(params![room_id, inbox_through.unwrap_or(i64::MAX)], |row| {
         let id: i64 = row.get("id")?;
         let status: String = row.get("status")?;
         let label: String = row.get("name")?;
@@ -756,7 +771,7 @@ fn briefing_messages(
     })
 }
 
-fn briefing_budget(window: Option<i64>, resumed: bool) -> usize {
+pub(super) fn briefing_budget(window: Option<i64>, resumed: bool) -> usize {
     let (floor, percent, ceiling) = if resumed {
         (RESUMED_CONTEXT_BUDGET_TOKENS, 3, 24_000)
     } else {

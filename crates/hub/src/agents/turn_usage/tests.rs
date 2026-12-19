@@ -105,6 +105,19 @@ fn cache_hit_ratio_uses_the_provider_input_breakdown() {
             Some(expected)
         );
     }
+    let without_write = Counters {
+        cache_read: Some(40),
+        cache_write: None,
+        ..counters
+    };
+    assert_eq!(
+        cache_hit_ratio(Provider::Codex, "ok", "result.usage.delta", without_write),
+        Some(0.4)
+    );
+    assert_eq!(
+        cache_hit_ratio(Provider::Claude, "ok", "result.usage", without_write),
+        None
+    );
 }
 
 #[test]
