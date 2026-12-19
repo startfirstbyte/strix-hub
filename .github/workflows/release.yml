@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Same pinned toolchain as CI, so a release is built with the compiler that was tested.
+  # Keep in sync with RUST_VERSION in ci.yml, so a release is built with the compiler that CI tested.
   RUST_VERSION: "1.100.1"
 
 jobs:
@@ -170,11 +170,13 @@ jobs:
             const { execFileSync } = require("node:child_process");
             const { owner, repo } = context.repo;
             const sha = process.env.SHA;
+            // The ref comes from the issue body: strip what could break out of the code span below.
+            const ref = (process.env.REF || "").replace(/[`\r\n]/g, "").slice(0, 100);
             // `getCommit` also resolves commits that only exist in a fork, so insist on a branch or tag here.
             const onBranch = execFileSync("git", ["branch", "-r", "--contains", sha], { encoding: "utf8" }).trim();
             const onTag = execFileSync("git", ["tag", "--contains", sha], { encoding: "utf8" }).trim();
             if (!onBranch && !onTag) {
-              const message = `Commit \`${sha.slice(0, 7)}\` (\`${process.env.REF}\`) không nằm trên branch hay tag nào của repository này nên không được phát hành.`;
+              const message = `Commit \`${sha.slice(0, 7)}\` (\`${ref}\`) không nằm trên branch hay tag nào của repository này nên không được phát hành.`;
               await github.rest.issues.createComment({
                 owner,
                 repo,
@@ -307,7 +309,8 @@ jobs:
             const issue_number = context.payload.issue.number;
             const version = process.env.VERSION;
             const tag = process.env.TAG;
-            const ref = process.env.REF;
+            // The ref comes from the issue body: strip what could break out of the code span below.
+            const ref = (process.env.REF || "").replace(/[`\r\n]/g, "").slice(0, 100);
             const shortSha = (process.env.SHA || "").slice(0, 7);
             const isPre = process.env.PRERELEASE === "true";
             const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
