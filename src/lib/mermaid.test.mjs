@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canRenderGraph, graphImage, isMermaidLang, MAX_GRAPH_SOURCE, ZOOM_MAX, ZOOM_MIN, zoomLevel } from "./mermaid.ts";
+import { canRenderGraph, graphImage, isMermaidLang, MAX_GRAPH_SOURCE, MERMAID_OPTIONS, ZOOM_MAX, ZOOM_MIN, zoomLevel } from "./mermaid.ts";
 
 test("only the mermaid fence language and a bounded source are drawn", () => {
   assert.equal(isMermaidLang("mermaid"), true);
@@ -28,4 +28,12 @@ test("zoom steps stay between 60% and 200% and reset returns to 100%", () => {
   assert.equal(level, ZOOM_MIN);
   assert.equal(zoomLevel(ZOOM_MIN, "reset"), 1);
   assert.equal(zoomLevel(1, "in"), 1.2);
+});
+
+test("labels are plain SVG text set by the root option that Mermaid 12 reads", () => {
+  // HTML labels put <br> and &nbsp; in a <foreignObject>, and the <img> then fails to load the SVG.
+  assert.equal(MERMAID_OPTIONS.htmlLabels, false);
+  for (const [name, value] of Object.entries(MERMAID_OPTIONS)) {
+    if (value && typeof value === "object") assert.equal("htmlLabels" in value, false, `${name}.htmlLabels is ignored`);
+  }
 });

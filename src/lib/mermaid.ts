@@ -1,3 +1,5 @@
+import type { MermaidConfig } from "mermaid";
+
 // Mermaid is loaded on first use, so chats without a diagram never download it.
 // The SVG is shown through an <img> data URL, not injected into the page: an image cannot run
 // scripts or fetch resources, and the CSP already allows `img-src data:`.
@@ -63,20 +65,28 @@ function themeVariables(): Record<string, string> {
   return out;
 }
 
+/** Mermaid settings that do not depend on the current theme. */
+export const MERMAID_OPTIONS = {
+  startOnLoad: false,
+  securityLevel: "strict",
+  theme: "base",
+  // Plain SVG text: an <img> cannot show <foreignObject> labels in every WebView, and HTML labels
+  // hold `<br>` and `&nbsp;`, which make the SVG invalid XML so the image does not load at all.
+  // Mermaid 12 reads only this root setting; `flowchart.htmlLabels` is deprecated and overridden.
+  htmlLabels: false,
+  flowchart: { useMaxWidth: false },
+  sequence: { useMaxWidth: false },
+  state: { useMaxWidth: false },
+} satisfies MermaidConfig;
+
 /** Renders Mermaid source to an SVG string. Rejects when the source is invalid. */
 export async function renderMermaid(code: string): Promise<string> {
   const { default: mermaid } = await import("mermaid");
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: "strict",
-    theme: "base",
-    themeVariables: themeVariables(),
-    // Plain SVG text: an <img> cannot show <foreignObject> labels in every WebView.
-    flowchart: { htmlLabels: false, useMaxWidth: false },
-    sequence: { useMaxWidth: false },
-    class: { htmlLabels: false },
-    state: { useMaxWidth: false },
-  });
+  mermaid.initialize({ ...MERMAID_OPTIONS, themeVariables: themeVariables() });
   const { svg } = await mermaid.render(`strix-graph-${++counter}`, code);
+  // An image that is not well-formed XML shows nothing, so show the source instead.
+  if (new DOMParser().parseFromString(svg, "image/svg+xml").querySelector("parsererror")) {
+    throw new Error("The diagram is not valid SVG.");
+  }
   return svg;
 }
