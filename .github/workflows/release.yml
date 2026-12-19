@@ -4,19 +4,31 @@ on:
   issues:
     types: [labeled]
 
+# Read-only by default; each job below opts in to the writes it needs.
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 concurrency:
   group: release-issue-${{ github.event.issue.number }}
   cancel-in-progress: false
 
+env:
+  # Same pinned toolchain as CI, so a release is built with the compiler that was tested.
+  RUST_VERSION: "1.100.1"
+
 jobs:
   prepare:
     name: Prepare release
-    if: github.event.label.name == 'release' && github.event.issue.state == 'open'
+    # Only issues written by the owner, a member or a collaborator can start a release. The issue body
+    # decides what is built and published, so a stranger's issue must never reach this job.
+    if: >-
+      github.event.label.name == 'release'
+      && github.event.issue.state == 'open'
+      && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     outputs:
       version: ${{ steps.resolve_version.outputs.version }}
       tag: ${{ steps.resolve_version.outputs.tag }}
@@ -27,7 +39,7 @@ jobs:
     steps:
       - name: Check actor permission
         id: check_permission
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -49,7 +61,7 @@ jobs:
 
       - name: Parse release issue
         id: parse_issue
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -142,14 +154,39 @@ jobs:
             core.setOutput("prerelease_checkbox", prereleaseCheckbox ? "true" : "false");
 
       - name: Checkout target commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ steps.parse_issue.outputs.sha }}
           fetch-depth: 0
 
+      - name: Require the commit to belong to this repository
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          SHA: ${{ steps.parse_issue.outputs.sha }}
+          REF: ${{ steps.parse_issue.outputs.ref }}
+        with:
+          script: |
+            const { execFileSync } = require("node:child_process");
+            const { owner, repo } = context.repo;
+            const sha = process.env.SHA;
+            // `getCommit` also resolves commits that only exist in a fork, so insist on a branch or tag here.
+            const onBranch = execFileSync("git", ["branch", "-r", "--contains", sha], { encoding: "utf8" }).trim();
+            const onTag = execFileSync("git", ["tag", "--contains", sha], { encoding: "utf8" }).trim();
+            if (!onBranch && !onTag) {
+              const message = `Commit \`${sha.slice(0, 7)}\` (\`${process.env.REF}\`) không nằm trên branch hay tag nào của repository này nên không được phát hành.`;
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: context.payload.issue.number,
+                body: `❌ ${message}`,
+              });
+              core.setFailed(message);
+            }
+
       - name: Resolve version and validate tag
         id: resolve_version
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           EXPLICIT_VERSION: ${{ steps.parse_issue.outputs.explicit_version }}
           PRERELEASE_CHECKBOX: ${{ steps.parse_issue.outputs.prerelease_checkbox }}
@@ -257,7 +294,7 @@ jobs:
             core.setOutput("prerelease", prerelease ? "true" : "false");
 
       - name: Comment build started
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           VERSION: ${{ steps.resolve_version.outputs.version }}
           TAG: ${{ steps.resolve_version.outputs.tag }}
@@ -300,6 +337,9 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     needs: prepare
+    # This job runs code from the commit being released, so it gets a read-only token.
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -323,23 +363,25 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.prepare.outputs.sha }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.name }}
 
@@ -347,7 +389,9 @@ jobs:
         run: npm ci
 
       - name: Sync release version
-        run: node .github/scripts/set-version.mjs "${{ needs.prepare.outputs.version }}"
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: node .github/scripts/set-version.mjs "$VERSION"
 
       - name: Build Tauri desktop bundles
         shell: bash
@@ -433,7 +477,7 @@ jobs:
           ls -lh release-assets
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-assets-${{ matrix.name }}
           path: release-assets/*
@@ -444,16 +488,21 @@ jobs:
     name: Publish GitHub Release
     needs: [prepare, build]
     runs-on: ubuntu-latest
+    # Only this job writes: it creates the release and closes the issue.
+    permissions:
+      contents: write
+      issues: write
 
     steps:
       - name: Checkout target commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.prepare.outputs.sha }}
           fetch-depth: 0
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: release-assets-*
           merge-multiple: true
@@ -466,7 +515,7 @@ jobs:
           ls -lh
 
       - name: Compose release notes
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           SHA: ${{ needs.prepare.outputs.sha }}
@@ -547,7 +596,7 @@ jobs:
           gh release create "${args[@]}"
 
       - name: Comment success and close issue
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           SHA: ${{ needs.prepare.outputs.sha }}
@@ -594,10 +643,12 @@ jobs:
     needs: [prepare, build, publish]
     if: ${{ always() && needs.prepare.result == 'success' && (needs.build.result == 'failure' || needs.publish.result == 'failure') }}
     runs-on: ubuntu-latest
+    permissions:
+      issues: write
 
     steps:
       - name: Comment failure details
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const { owner, repo } = context.repo;
