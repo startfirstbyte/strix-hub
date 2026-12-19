@@ -232,7 +232,7 @@ For background launches on Windows, `cli_shim::resolve()` can bypass npm/pnpm `.
 | Attach a PR to a room from the room branch, an agent message containing a PR link or `PR #số`, or explicit user linking. | Implemented |
 | Check PRs when a branch was just pushed or a PR was linked, and every two minutes while the room is active. Manual refresh is available. Stop polling merged or closed PRs. Authentication and network errors produce a warning while Git monitoring continues. ETag support is pending. | Implemented |
 | Changes in CI, review, conflicts, merge, and close state create a short room event for agents to read on their next turn. | Implemented |
-| The room header has a branch icon with a PR status dot. It opens Environment and changes, which shows the directory, branch, repository, Instructions, Context, Agents, Permissions, and Changes. | Implemented |
+| The room header has a branch icon with a PR status dot. It opens Environment and changes, which shows the directory, branch, repository, Instructions, Agents, Permissions, and Changes. It leaves out the size of the fixed instructions, which told users nothing about a session. | Implemented |
 
 ## Disconnected Members
 

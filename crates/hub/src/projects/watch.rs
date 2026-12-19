@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     git::{self, GitStatus, PrState},
-    hub::{CONTEXT_BUDGET_TOKENS, Hub, insert_event, room_id},
+    hub::{Hub, insert_event, room_id},
     text,
 };
 
@@ -334,24 +334,6 @@ impl Hub {
         changed
     }
 
-    /// Estimates of the fixed portion of the context pack (room target, role guide or label).
-    fn context_estimate(&self, room: i64) -> Result<usize> {
-        let conn = self.conn();
-        let mut parts: Vec<String> = vec![];
-        parts.push(conn.query_row("SELECT goal FROM rooms WHERE id=?1", [room], |r| r.get(0))?);
-        for sql in [
-            "SELECT DISTINCT ro.instructions FROM members m JOIN roles ro ON ro.id = m.role_id WHERE m.room_id = ?1 AND m.status != 'removed'",
-            "SELECT DISTINCT l.instructions FROM member_labels ml JOIN labels l ON l.id = ml.label_id JOIN members m ON m.id = ml.member_id WHERE m.room_id = ?1 AND m.status != 'removed'",
-        ] {
-            let mut stmt = conn.prepare(sql)?;
-            let rows: Vec<String> = stmt
-                .query_map([room], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            parts.extend(rows);
-        }
-        Ok(parts.iter().map(|p| text::estimate_tokens(p)).sum())
-    }
-
     /// All the information for popover Environment and changes.
     pub fn environment(&self, code: &str) -> Result<Value> {
         let info = self.room_info(code)?;
@@ -414,8 +396,6 @@ impl Hub {
             "agents": members.len(),
             "agents_connected": connected,
             "members": members,
-            // The room-wide indicator uses the fallback fresh briefing budget.
-            "context": {"used": self.context_estimate(rid)?, "budget": CONTEXT_BUDGET_TOKENS},
             "prs": self.room_prs(rid)?,
             "canvas_version": self.canvas_version(rid),
             "pending_permissions": self.pending_permission_count(rid)?,
@@ -867,72 +847,25 @@ mod tests {
     }
 
     #[test]
-    fn context_estimate_sums_distinct_label_instructions() {
+    fn environment_lists_the_members_still_in_the_room() {
         let hub = Hub::new(
             crate::db::open_in_memory().unwrap(),
             "http://127.0.0.1:7777",
         );
-        let goal = "Add label-based assignments";
-        let room = hub.create_room("", goal, None, "review").unwrap();
-        let (plan_instr, code_instr): (String, String) = {
-            let conn = hub.conn();
-            conn.execute("UPDATE rooms SET flow = 'labels' WHERE id = ?1", [room.id])
-                .unwrap();
-            let (pid, pi): (i64, String) = conn
-                .query_row(
-                    "SELECT id, instructions FROM labels WHERE name = 'Planning'",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
-            let (cid, ci): (i64, String) = conn
-                .query_row(
-                    "SELECT id, instructions FROM labels WHERE name = 'Code'",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
-            conn.execute(
-                "INSERT INTO members(room_id, app, label, session_key, status) VALUES (?1, 'claude_code', 'Claude', 'mk_c', 'waiting')",
-                [room.id],
-            )
-            .unwrap();
-            let c_id = conn.last_insert_rowid();
-            conn.execute(
-                "INSERT INTO members(room_id, app, label, session_key, status) VALUES (?1, 'antigravity', 'Antigravity', 'mk_a', 'waiting')",
-                [room.id],
-            )
-            .unwrap();
-            let a_id = conn.last_insert_rowid();
-            for (mid, lid) in [(c_id, pid), (c_id, cid), (a_id, cid)] {
-                conn.execute(
-                    "INSERT INTO member_labels(member_id, label_id) VALUES (?1, ?2)",
-                    params![mid, lid],
-                )
-                .unwrap();
-            }
-            (pi, ci)
-        };
-        let want = text::estimate_tokens(goal)
-            + text::estimate_tokens(&plan_instr)
-            + text::estimate_tokens(&code_instr);
-        assert_eq!(hub.context_estimate(room.id).unwrap(), want);
-
-        let env = hub.environment(&room.code).unwrap();
-        assert_eq!(env["context"]["used"], want);
-        let members = env["members"].as_array().unwrap();
-        assert_eq!(members.len(), 2);
-        assert!(members[0]["role"].is_null());
-        assert_eq!(members[0]["label"], "Claude");
-
-        // Members left the room without contributing label instructions.
+        let room = hub.create_room("", "Work", None, "review").unwrap();
         hub.conn()
             .execute(
-                "UPDATE members SET status = 'removed' WHERE session_key = 'mk_c'",
-                [],
+                "INSERT INTO members(room_id, app, label, session_key, status)
+                 VALUES (?1, 'claude_code', 'Claude', 'mk_c', 'waiting'),
+                        (?1, 'antigravity', 'Antigravity', 'mk_a', 'removed')",
+                [room.id],
             )
             .unwrap();
-        let want_after_remove = text::estimate_tokens(goal) + text::estimate_tokens(&code_instr);
-        assert_eq!(hub.context_estimate(room.id).unwrap(), want_after_remove);
+
+        let env = hub.environment(&room.code).unwrap();
+        let members = env["members"].as_array().unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0]["label"], "Claude");
+        assert!(members[0]["role"].is_null());
     }
 }

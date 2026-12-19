@@ -3,6 +3,7 @@
 ## 2026-12-20
 
 - Record how Strix [stores tokens for each Claude model](architecture/technical-spec.md#3-data) and shows a room's usage by model in the Usage popover.
+- Record that [Environment and changes](design/decisions.md#git-branches-and-pull-requests) no longer shows a **Context** figure.
 
 ## 2026-12-19
 

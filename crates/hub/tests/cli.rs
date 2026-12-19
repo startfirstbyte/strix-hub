@@ -222,7 +222,7 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
             "GET",
             "rooms/r/env",
             "{}",
-            "Folder: (none)\nGit status unavailable (not a repository or the first poll is pending)\nAgents: 0 online / 0   Context: 0 / 0 tokens\n",
+            "Folder: (none)\nGit status unavailable (not a repository or the first poll is pending)\nAgents: 0 online / 0\n",
         ),
         (
             "allow 1 role --rule abc",
@@ -243,8 +243,8 @@ fn commands_use_the_expected_endpoint_and_print_the_hub_response() {
             "env r --refresh",
             "POST",
             "rooms/r/env/refresh",
-            r#"{"agents_connected":1,"agents":2,"context":{"used":5,"budget":9}}"#,
-            "Folder: (none)\nGit status unavailable (not a repository or the first poll is pending)\nAgents: 1 online / 2   Context: 5 / 9 tokens\n",
+            r#"{"agents_connected":1,"agents":2}"#,
+            "Folder: (none)\nGit status unavailable (not a repository or the first poll is pending)\nAgents: 1 online / 2\n",
         ),
         (
             "pr r 1",
