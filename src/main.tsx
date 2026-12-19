@@ -9,8 +9,11 @@ import "./styles.css";
 import App from "./App";
 import ErrorBoundary from "./components/shared/ErrorBoundary";
 import { installGlobalErrorHandlers } from "./lib/uiErrors";
+import { applyTheme, savedTheme } from "./lib/theme";
 
 installGlobalErrorHandlers();
+// Before the first render, so a saved theme does not flash the Auto palette on startup.
+applyTheme(savedTheme());
 
 // The two fingers on the touchpad come in the form of a wheel + Ctrl. Block
 // everywhere so that the interface is not magnified; the canvas handles this event itself to zoom artboard.
