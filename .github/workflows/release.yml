@@ -392,6 +392,7 @@ jobs:
         run: npm ci
 
       - name: Sync release version
+        shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: node .github/scripts/set-version.mjs "$VERSION"
