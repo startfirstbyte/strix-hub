@@ -17,10 +17,26 @@
 .popover h3 { font-size: 16px; font-weight: 600; }
 .env-row { display: flex; align-items: center; gap: 14px; min-height: 40px; color: var(--ink); text-decoration: none; }
 .env-row .ic { color: var(--ink-2); display: inline-flex; }
+.env-head { min-height: 32px; }
+.env-btn { padding: 0; width: 100%; }
+.env-left { text-align: left; }
+.env-ellipsis { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.env-branch { font-size: 15px; }
+.env-rule-row { gap: 8px; }
+.env-min0 { min-width: 0; }
+.env-rule { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.env-msg { margin: 0 0 6px; }
+.env-gap-top { margin-top: 8px; }
+.popover .env-link-field { padding: 6px 10px; }
+.pr-open { padding: 0; min-height: 0; display: block; text-align: left; min-width: 0; }
+.pr-title { display: block; color: var(--ink); }
+.pr-meta { gap: 8px; }
+.pr-comments { gap: 3px; }
+.pr-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 8px; }
 .hr { height: 1px; background: var(--line); margin: 8px 0; }
 .bar { width: 48px; height: 6px; border-radius: 3px; background: var(--sunk); overflow: hidden; }
 .bar span { display: block; height: 100%; background: var(--accent); }
 .pr-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) 12px; column-gap: 12px; align-items: start; padding: 6px 0; }
 .pr-row .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .add { color: var(--accent); } .del { color: var(--err); }
-
+
