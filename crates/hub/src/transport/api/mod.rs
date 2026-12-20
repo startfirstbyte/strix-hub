@@ -8,6 +8,7 @@ mod members;
 mod permissions;
 mod projects;
 mod rooms;
+mod skills;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -26,7 +27,10 @@ use axum::{
 };
 use serde_json::json;
 
-use crate::hub::{Hub, ProjectNotFound, RoomNotFound};
+use crate::{
+    hub::{Hub, ProjectNotFound, RoomNotFound},
+    skills::SkillNotFound,
+};
 
 const LOG_TARGET: &str = module_path!();
 
@@ -97,6 +101,13 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
             get(members::role_library).post(members::add_library_role),
         )
         .route("/roles/{id}", post(members::update_role))
+        .route(
+            "/skills",
+            get(skills::list_skills).post(skills::create_skill),
+        )
+        .route("/skills/{id}", get(skills::skill).post(skills::edit_skill))
+        .route("/skills/{id}/archive", post(skills::archive_skill))
+        .route("/skills/{id}/restore", post(skills::restore_skill))
         .route("/members/{id}/restart", post(agents::restart_agent))
         .route("/members/{id}/resume", post(agents::resume_agent))
         .route("/members/{id}/role", post(members::assign_role))
@@ -177,10 +188,11 @@ impl IntoResponse for ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
-        if error
-            .chain()
-            .any(|cause| cause.is::<RoomNotFound>() || cause.is::<ProjectNotFound>())
-        {
+        if error.chain().any(|cause| {
+            cause.is::<RoomNotFound>()
+                || cause.is::<ProjectNotFound>()
+                || cause.is::<SkillNotFound>()
+        }) {
             return Self::NotFound(error.to_string());
         }
         if error

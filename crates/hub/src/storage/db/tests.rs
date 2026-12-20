@@ -50,6 +50,56 @@ fn upgrades_v30_and_both_v31_schemas() {
 }
 
 #[test]
+fn upgrades_v35_to_the_skills_library() {
+    let fresh = open_in_memory().unwrap();
+    for table in ["skills", "skill_revisions"] {
+        assert!(
+            has_column(&fresh, table, "id").unwrap(),
+            "{table} is missing"
+        );
+    }
+
+    let conn = open_in_memory().unwrap();
+    conn.execute_batch(
+        "DROP TABLE skill_revisions;
+         DROP TABLE skills;
+         INSERT INTO rooms(id, code, name) VALUES (1, 'aaa', 'Old room');",
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", 35).unwrap();
+    assert!(!has_column(&conn, "skills", "id").unwrap());
+
+    run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
+
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 36);
+    assert_eq!(SCHEMA_VERSION, 36);
+    for (table, column) in [
+        ("skills", "current_revision_id"),
+        ("skills", "archived_at"),
+        ("skill_revisions", "instructions"),
+    ] {
+        assert!(
+            has_column(&conn, table, column).unwrap(),
+            "{table}.{column}"
+        );
+    }
+    let room: String = conn
+        .query_row("SELECT name FROM rooms WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(room, "Old room");
+    conn.execute_batch(
+        "INSERT INTO skills DEFAULT VALUES;
+         INSERT INTO skill_revisions(skill_id, revision, name, instructions)
+           VALUES (1, 1, 'Skill', 'Text');
+         UPDATE skills SET current_revision_id = 1 WHERE id = 1;",
+    )
+    .unwrap();
+}
+
+#[test]
 fn schema_applies_and_seeds_roles() {
     let conn = open_in_memory().unwrap();
     let n: i64 = conn

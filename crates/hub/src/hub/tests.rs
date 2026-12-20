@@ -920,7 +920,8 @@ fn row_counts(h: &Hub) -> Vec<(String, i64)> {
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%_fts%'
                  AND name NOT IN ('app_connections', 'projects', 'roles', 'labels', 'settings',
-                                  'project_memory', 'permission_rules', 'sqlite_sequence')",
+                                  'project_memory', 'permission_rules', 'skills', 'skill_revisions',
+                                  'sqlite_sequence')",
         )
         .unwrap()
         .query_map([], |r| r.get(0))

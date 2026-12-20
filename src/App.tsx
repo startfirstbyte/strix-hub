@@ -7,6 +7,7 @@ import Lobby from "./components/workspace/Lobby";
 import Room from "./components/workspace/Room";
 import Connections from "./components/workspace/Connections";
 import Roles from "./components/workspace/Roles";
+import Skills from "./components/workspace/Skills";
 import { useQueryClient } from "@tanstack/react-query";
 import { hub, type RoomDetail, type RoomInfo } from "./lib/api";
 import { useHubQuery } from "./stores/hubQueries";
@@ -14,7 +15,7 @@ import { setUiRoute } from "./lib/uiErrors";
 import { noProviderConnected } from "./lib/providers";
 import { fetchProviderCatalog, providerCatalogOptions } from "./stores/providerCatalog";
 
-export type View = { kind: "lobby"; folder?: string } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" };
+export type View = { kind: "lobby"; folder?: string } | { kind: "room"; code: string } | { kind: "connections" } | { kind: "roles" } | { kind: "skills" };
 
 /** Run a view change inside the shared main-area transition (docs/design/view-transition.md). */
 function withViewTransition(change: () => void) {
@@ -112,6 +113,7 @@ export default function App() {
             onOpenConnections={() => showView({ kind: "connections" })} />}
           {view.kind === "connections" && <Connections />}
           {view.kind === "roles" && <Roles />}
+          {view.kind === "skills" && <Skills />}
         </main>
       </div>
     </div>
