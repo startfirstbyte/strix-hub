@@ -2,18 +2,21 @@ import { useEffect, useRef } from "react";
 import type { ProviderUsage, UsageWindow } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import type { useProviderUsage } from "../../stores/providerUsage";
+import type { useRoomUsage } from "../../stores/roomUsage";
+import RoomUsageSection from "./RoomUsageSection";
 import { clockTime, hasReset, resetText, usageLevel, windowName } from "./usage";
 
 type UsageEntry = ReturnType<typeof useProviderUsage>["entries"][number];
 
-/** The account limits of every provider, side by side. */
+/** The account limits of every provider, side by side, and the tokens this room used. */
 export default function UsagePopover(props: {
   usage: ReturnType<typeof useProviderUsage>;
+  roomUsage: ReturnType<typeof useRoomUsage>;
   now: number;
   onClose: (returnFocus?: boolean) => void;
   onOpenConnections: () => void;
 }) {
-  const { usage, now, onClose, onOpenConnections } = props;
+  const { usage, roomUsage, now, onClose, onOpenConnections } = props;
   const { entries, fetching, refresh } = usage;
   const dialogRef = useRef<HTMLDivElement>(null);
 
@@ -39,13 +42,15 @@ export default function UsagePopover(props: {
           <span className="prov-pop-title">Usage</span>
           <span className="usage-note" role="status">{headNote(entries, fetching)}</span>
           <button type="button" className={fetching ? "btn icon-btn-sm is-spinning" : "btn icon-btn-sm"}
-            aria-label="Refresh usage" title="Refresh usage" aria-busy={fetching} onClick={refresh}>
+            aria-label="Refresh usage" title="Refresh usage" aria-busy={fetching}
+            onClick={() => { refresh(); void roomUsage.reload(); }}>
             {Icon.refresh(16)}
           </button>
         </div>
         {entries.map((entry) => (
           <ProviderSection key={entry.meta.id} entry={entry} now={now} onOpenConnections={onOpenConnections} />
         ))}
+        <RoomUsageSection usage={roomUsage} />
       </div>
     </>
   );

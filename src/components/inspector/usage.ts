@@ -1,4 +1,5 @@
-import type { ProviderUsage, UsageWindow } from "../../lib/api";
+import type { ProviderUsage, RoomModelUsage, RoomUnmeasuredUsage, UsageWindow } from "../../lib/api";
+import { PROVIDERS } from "../../lib/providers.ts";
 
 const WARN_PERCENT = 80;
 
@@ -56,4 +57,60 @@ export function usageAlert(usages: { title: string; usage: ProviderUsage | undef
     }
   }
   return worst && { level: usageLevel(worst.percent), text: worst.text };
+}
+
+const TOKEN_UNITS = [["K", 1e3], ["M", 1e6], ["B", 1e9]] as const;
+
+/** A token count in at most four characters: 999, 4.7K, 150K, 1.3M. A count never rounds up into "1000K". */
+export function tokenCount(count: number): string {
+  if (count < 1000) return String(count);
+  for (const [index, [suffix, size]] of TOKEN_UNITS.entries()) {
+    const tenths = Math.round(count / (size / 10));
+    if (tenths < 100) return `${tenths / 10}${suffix}`;
+    const whole = Math.round(count / size);
+    if (whole < 1000 || index === TOKEN_UNITS.length - 1) return `${whole}${suffix}`;
+  }
+  return String(count);
+}
+
+/** The API list price of a model's tokens. It is not what a subscription is billed. */
+export function listPrice(cost: number | null): string {
+  if (cost === null) return "—";
+  if (cost > 0 && cost < 0.01) return "<$0.01";
+  return `$${cost.toFixed(2)}`;
+}
+
+/** A model id without the vendor prefix. A run that did not name its model used the provider's default. */
+export function modelName(model: string | null): string {
+  return model === null ? "Default model" : model.replace(/^claude-/, "");
+}
+
+const providerTitle = (id: string) => PROVIDERS.find((meta) => meta.id === id)?.title ?? id;
+
+/** The hover text of a model row: the full name, the turns, and the exact counts. */
+export function modelDetails(usage: RoomModelUsage): string {
+  const turns = `${usage.turns} ${usage.turns === 1 ? "turn" : "turns"}`;
+  const exact = (count: number) => count.toLocaleString("en-US");
+  return [
+    `${providerTitle(usage.provider)} · ${usage.model ?? "Default model"} · ${turns}`,
+    `Input ${exact(usage.input_tokens)} (cached ${exact(usage.cached_tokens)})`,
+    `Output ${exact(usage.output_tokens)}`,
+  ].join("\n");
+}
+
+/** The Claude cost of the room: only when more than one row has a cost and every Claude row has one. */
+export function claudeTotal(models: readonly RoomModelUsage[]): number | null {
+  const claude = models.filter((usage) => usage.provider === "claude");
+  const costs = claude.flatMap((usage) => (usage.cost_usd === null ? [] : [usage.cost_usd]));
+  const costed = models.filter((usage) => usage.cost_usd !== null);
+  if (costed.length < 2 || costs.length !== claude.length) return null;
+  return costs.reduce((sum, cost) => sum + cost, 0);
+}
+
+/** "Not counted: 2 Codex turns, 1 Claude turn." for the turns that left no figures. */
+export function unmeasuredText(unmeasured: readonly RoomUnmeasuredUsage[]): string | null {
+  const parts = unmeasured
+    .filter((entry) => entry.turns > 0)
+    .map((entry) => `${entry.turns} ${providerTitle(entry.provider)} ${entry.turns === 1 ? "turn" : "turns"}`);
+  return parts.length ? `Not counted: ${parts.join(", ")}.` : null;
 }

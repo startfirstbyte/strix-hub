@@ -46,7 +46,6 @@ export interface Env {
   members: EnvMember[];
   agents: number;
   agents_connected: number;
-  context: { used: number; budget: number };
   prs: Pr[];
   canvas_version: number;
   warning?: string | null;

@@ -363,7 +363,7 @@ test("Labels room renders compact breadcrumb header and the provider menu", asyn
         return Promise.resolve({
           room: "lab", project: "strix", folder: "/repo/strix", project_id: 1,
           pending_permissions: 0, git: { branch: "main", upstream: null, ahead: 0, behind: 0, dirty: 0, repo: null, checked_at: 1 },
-          members: [], agents: members.length, agents_connected: members.length, context: { used: 1000, budget: 32000 },
+          members: [], agents: members.length, agents_connected: members.length,
           prs: [], canvas_version: 0,
         });
       }

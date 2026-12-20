@@ -386,6 +386,7 @@ fn configure_tool_rules(cmd: &mut tokio::process::Command, job: &AgentJob) {
     }
 }
 
+mod model_usage;
 mod transcript;
 pub(crate) use transcript::*;
 /// The result of a turn of Claude Code: the last `result` event in NDJSON (`stream-json`),
@@ -409,13 +410,21 @@ fn claude_result(stdout: &[u8]) -> Option<Value> {
     }
 }
 
-/// Usage of the whole turn, from the `result` event.
-pub(crate) fn reported_usage(stdout: &[u8]) -> Option<crate::agents::turn_usage::Reported> {
-    let result = claude_result(stdout)?;
-    Some(crate::agents::turn_usage::Reported {
-        counters: crate::agents::turn_usage::anthropic_counters(&result["usage"])?,
+/// Usage of the whole turn, from the `result` event, and what each model used.
+/// `result.usage` leaves out subagents on other models, which only the per-model figures show.
+pub(crate) fn reported_usage(
+    job: &AgentJob,
+    stdout: &[u8],
+) -> Option<crate::agents::turn_usage::Reported> {
+    let counters = claude_result(stdout)
+        .and_then(|result| crate::agents::turn_usage::anthropic_counters(&result["usage"]))
+        .unwrap_or_default();
+    let models = model_usage::per_turn(stdout, job.session.is_some());
+    (!counters.is_empty() || !models.is_empty()).then_some(crate::agents::turn_usage::Reported {
+        counters,
         cumulative: false,
         conversation: None,
+        models,
     })
 }
 

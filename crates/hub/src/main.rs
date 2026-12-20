@@ -327,10 +327,7 @@ fn print_env(e: &Environment) {
     } else {
         println!("Git status unavailable (not a repository or the first poll is pending)");
     }
-    println!(
-        "Agents: {} online / {}   Context: {} / {} tokens",
-        e.agents_connected, e.agents, e.context.used, e.context.budget
-    );
+    println!("Agents: {} online / {}", e.agents_connected, e.agents);
     for m in &e.members {
         if let Some(b) = m.branch.as_deref() {
             println!("  {} is working on branch {b}", m.label);

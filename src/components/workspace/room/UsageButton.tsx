@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Icon } from "../../../lib/icons";
 import { useProviderUsage } from "../../../stores/providerUsage";
+import { useRoomUsage } from "../../../stores/roomUsage";
 import { usageAlert } from "../../inspector/usage";
 import UsagePopover from "../../inspector/UsagePopover";
 import type { HeaderPopover } from "./headerPopover";
@@ -16,13 +17,16 @@ function useNow(intervalMs: number) {
 }
 
 /** The header button that opens provider usage, marked when a limit is near or reached. */
-export default function UsageButton({ open, setOpen, onOpenConnections }: {
+export default function UsageButton({ code, open, setOpen, onOpenConnections }: {
+  /** The room whose tokens the popover lists. */
+  code: string | undefined;
   open: boolean;
   setOpen: Dispatch<SetStateAction<HeaderPopover | null>>;
   onOpenConnections: () => void;
 }) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const usage = useProviderUsage();
+  const roomUsage = useRoomUsage(code, open);
   const now = useNow(30_000);
   const alert = usageAlert(usage.entries.map(({ meta, usage: read }) => ({ title: meta.title, usage: read })), now);
   const label = alert ? `Usage, ${alert.text}` : "Usage";
@@ -40,7 +44,7 @@ export default function UsageButton({ open, setOpen, onOpenConnections }: {
         {Icon.gauge(16)}
         {alert && <span className={alert.level === "err" ? "dot-sm is-err" : "dot-sm"} />}
       </button>
-      {open && <UsagePopover usage={usage} now={now} onClose={close} onOpenConnections={onOpenConnections} />}
+      {open && <UsagePopover usage={usage} roomUsage={roomUsage} now={now} onClose={close} onOpenConnections={onOpenConnections} />}
     </>
   );
 }
