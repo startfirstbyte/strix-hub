@@ -4,9 +4,10 @@ import type { RoomInfo } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 import Splitter from "../shared/Splitter";
+import ProjectActions, { type ProjectHandlers } from "./ProjectActions";
 import RoomActions, { type RoomHandlers } from "./RoomActions";
 
-export default function Nav(props: RoomHandlers & {
+export default function Nav(props: RoomHandlers & ProjectHandlers & {
   open: boolean;
   rooms: RoomInfo[];
   error: string | null;
@@ -24,17 +25,19 @@ export default function Nav(props: RoomHandlers & {
     return 272;
   });
   const [pinError, setPinError] = useState<string | null>(null);
-  const groups = new Map<string, { title: string; folder: string | null; rooms: RoomInfo[] }>();
-  groups.set("pinned", { title: "Pinned", folder: null, rooms: [] });
+  const groups = new Map<string, { title: string; folder: string | null; projectId: number | null; rooms: RoomInfo[] }>();
+  // A pinned room stays in its project group and moves to the top of it.
   for (const room of rooms) {
-    const key = room.pinned ? "pinned" : room.project_id == null ? "unfiled" : String(room.project_id);
+    const key = room.project_id == null ? "unfiled" : String(room.project_id);
     let group = groups.get(key);
     if (!group) {
-      group = { title: room.project ?? room.folder ?? "No folder", folder: room.folder, rooms: [] };
+      group = { title: room.project ?? room.folder ?? "No folder", folder: room.folder,
+        projectId: room.project_id ?? null, rooms: [] };
       groups.set(key, group);
     }
     group.rooms.push(room);
   }
+  for (const group of groups.values()) group.rooms.sort((a, b) => Number(b.pinned) - Number(a.pinned));
   function toggleGroup(key: string) {
     setCollapsed(previous => {
       const next = new Set(previous);
@@ -83,6 +86,11 @@ export default function Nav(props: RoomHandlers & {
             {group.folder && <button className="nav-pin nav-project-add" aria-label={`New room in ${group.title}`}
               title={`New room in ${group.title}`}
               onClick={() => onView({ kind: "lobby", folder: group.folder ?? undefined })}>{Icon.plus(16)}</button>}
+            {group.folder && group.projectId != null && <ProjectActions
+              project={{ id: group.projectId, name: group.title, folder: group.folder,
+                openRooms: group.rooms.length,
+                folderMissing: group.rooms.some(room => room.folder_missing) }}
+              onUpdateProject={props.onUpdateProject} onDeleteProject={props.onDeleteProject} />}
           </div>
           {!collapsed.has(key) && group.rooms.map(renderRoom)}
         </div>
