@@ -110,7 +110,6 @@ pub(crate) struct Environment {
     pub(crate) git: Option<Git>,
     pub(crate) agents_connected: i64,
     pub(crate) agents: i64,
-    pub(crate) context: Context,
     pub(crate) members: Vec<Member>,
     pub(crate) prs: Vec<PullRequest>,
 }
@@ -123,13 +122,6 @@ pub(crate) struct Git {
     pub(crate) behind: i64,
     pub(crate) dirty: i64,
     pub(crate) repo: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub(crate) struct Context {
-    pub(crate) used: i64,
-    pub(crate) budget: i64,
 }
 
 #[derive(Default, Deserialize)]

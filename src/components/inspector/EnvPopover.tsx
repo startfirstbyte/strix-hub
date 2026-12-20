@@ -60,7 +60,6 @@ export default function EnvPopover(props: {
   const git = env?.git;
   const folder = env?.folder;
   const prs = (env?.prs ?? []).filter((p) => filter === "all" || p.linked_by !== "branch");
-  const used = env ? Math.min(100, Math.round((env.context.used / env.context.budget) * 100)) : 0;
 
   async function refresh() {
     setBusy(true);
@@ -117,12 +116,6 @@ export default function EnvPopover(props: {
                 <span className="ic">{Icon.file()}</span><span className="grow env-left">Instructions</span>
               </button>
             )}
-            <div className="hr" />
-            <div className="env-row" title="Fixed part of each agent's context pack: room goal, role instructions">
-              <span className="grow">Context</span>
-              <span className="small muted">{(env.context.used / 1000).toFixed(1)}k of {env.context.budget / 1000}k</span>
-              <span className="bar"><span style={{ width: `${used}%` }} /></span>
-            </div>
             <div className="hr" />
             <button className="env-row env-btn btn" onClick={props.onMembers}>
               <span className="grow env-left">Agents</span>

@@ -49,6 +49,10 @@ pub(super) async fn create_room(
     )?)))
 }
 
+pub(super) async fn room_usage(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
+    Ok(Json(json!(h.room_usage(&code)?)))
+}
+
 pub(super) async fn list_rooms(State(h): State<Arc<Hub>>) -> ApiResult {
     Ok(Json(json!(h.list_rooms()?)))
 }

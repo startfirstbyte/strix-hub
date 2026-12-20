@@ -23,6 +23,7 @@ const CALLS = {
   room: [["a/b"], get("/rooms/a%2Fb")],
   setPermissionMode: [["c", "full_access", { confirmFullAccess: true }], post("/rooms/c/permission-mode", { permission_mode: "full_access", confirm_full_access: true })],
   clearFullAccess: [["c"], del("/rooms/c/permission-mode")],
+  roomUsage: [["a/b"], get("/rooms/a%2Fb/usage")],
   setPinned: [["c", false], post("/rooms/c/pin", { pinned: false })],
   renameRoom: [["c", "n"], post("/rooms/c/name", { name: "n" })],
   deleteRoom: [["c"], del("/rooms/c")],

@@ -73,6 +73,32 @@ export interface MemoryPause {
   resume_percent: number;
 }
 
+/** What one model read and wrote in a room, over its finished turns. */
+export interface RoomModelUsage {
+  provider: Provider;
+  /** `null` for a run that used the provider's default model and did not name it. */
+  model: string | null;
+  turns: number;
+  /** Everything the model read: input, cache reads and cache writes. */
+  input_tokens: number;
+  /** The part of the input that came from the cache. */
+  cached_tokens: number;
+  output_tokens: number;
+  /** API list price. `null` when it is unknown for any of the turns. */
+  cost_usd: number | null;
+}
+
+/** Turns of a provider that left no token figures. */
+export interface RoomUnmeasuredUsage {
+  provider: Provider;
+  turns: number;
+}
+
+export interface RoomUsage {
+  models: RoomModelUsage[];
+  unmeasured: RoomUnmeasuredUsage[];
+}
+
 export const roomsApi = {
   rooms: () => call<RoomInfo[]>("GET", "/rooms"),
   createRoom: (goal: string, folder: string | null, mode: Mode) =>
@@ -82,6 +108,7 @@ export const roomsApi = {
     call<RoomInfo>("POST", "/rooms", { folder, providers }),
   room: (code: string) =>
     call<RoomDetail>("GET", `/rooms/${enc(code)}`),
+  roomUsage: (code: string) => call<RoomUsage>("GET", `/rooms/${enc(code)}/usage`),
   setPinned: (code: string, pinned: boolean) => call("POST", `/rooms/${enc(code)}/pin`, { pinned }),
   renameRoom: (code: string, name: string) => call<RoomInfo>("POST", `/rooms/${enc(code)}/name`, { name }),
   deleteRoom: (code: string) => call("DELETE", `/rooms/${enc(code)}`),
