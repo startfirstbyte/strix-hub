@@ -2,4 +2,7 @@
 # Full gate for the changed areas before code leaves the machine. Enabled by the npm `prepare` script.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+# In a linked worktree Git exports GIT_DIR to hooks. Tests that run git in a temporary folder would
+# inherit it and write to this repository.
+unset $(git rev-parse --local-env-vars)
 exec ./scripts/check.sh --changed
