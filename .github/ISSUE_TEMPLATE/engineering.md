@@ -3,6 +3,8 @@ name: Engineering issue
 about: Report a bug, propose a feature, or describe a refactor.
 ---
 
+<!-- If this issue belongs to an Epic, start the title with the Epic name in square brackets, such as "[MCP Local] Store MCP server definitions and secrets". Remove this comment before submitting. -->
+
 ## Summary
 
 <!-- In English, describe the current situation, who is affected, and the outcome you want. Add a Mermaid diagram if it helps explain the behavior or dependencies. -->
