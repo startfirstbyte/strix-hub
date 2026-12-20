@@ -351,9 +351,10 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .canvas-flash { position: absolute; left: var(--sp-4); bottom: var(--sp-5); padding: var(--sp-1) 10px; border-radius: var(--r); background: var(--surface); color: var(--muted); font-size: var(--fs-sm); }
 .fs-overlay { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; background: var(--ground); color: var(--ink); }
 .fs-overlay:not([open]) { display: none; }
-.fs-bar { display: flex; align-items: center; gap: var(--sp-2); padding: 10px var(--sp-4); border-bottom: 1px solid var(--line); background: var(--surface); }
-.fs-stage { flex: 1; min-height: 0; overflow: auto; display: flex; padding: var(--sp-6); }
+.fs-bar { display: flex; align-items: center; gap: var(--sp-2); flex: none; height: 40px; padding-left: var(--sp-3); background: var(--surface); box-shadow: inset 0 -1px var(--line); user-select: none; }
+.fs-stage { flex: 1; min-height: 0; overflow: hidden; display: flex; }
 .fs-frame { margin: auto; flex: none; }
+.room-preview .fs-overlay .board { border-radius: 0; }
 .toolbar-sep { width: 1px; height: 24px; margin: 0 var(--sp-1); background: var(--line); }
 .room-preview .board-group { display: flex; flex-direction: column; gap: 16px; }
 .room-preview .group-title { font-size: 28px; font-weight: 600; color: var(--ink-2); }
