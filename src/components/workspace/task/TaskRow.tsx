@@ -2,7 +2,8 @@ import { useState, type ReactNode } from "react";
 import type { ActivityStep, Attachment, Member, TaskView } from "../../../lib/api";
 import type { FileRef } from "../../../lib/reply";
 import { Icon } from "../../../lib/icons";
-import { groupRuns, shortDetail } from "../../../lib/activity";
+import { groupRuns } from "../../../lib/activity";
+import { ToolText } from "../ToolText";
 import { providerMeta } from "./providerMeta";
 import TaskFile, { stopSummaryKey } from "./TaskFile";
 import { duration, Elapsed, taskStatus } from "./taskStatus";
@@ -149,14 +150,14 @@ export default function TaskRow({
                   {groupRuns(tools).map((t, i) => (
                     <li key={i}>
                       <b>{t.tool}</b>
-                      <span className="mono" title={t.detail}>{shortDetail(t.detail)}{t.count > 1 && ` ×${t.count}`}</span>
+                      <ToolText run={t} suffix={t.count > 1 ? ` ×${t.count}` : undefined} />
                       <span className="num">{t.seconds >= 1 ? duration(t.seconds) : ""}</span>
                     </li>
                   ))}
                   {currentTool && (
                     <li className="cur">
                       <b>{currentTool.tool}</b>
-                      <span className="mono" title={currentTool.detail}>{shortDetail(currentTool.detail)}</span>
+                      <ToolText run={currentTool} />
                       <Elapsed key={currentTool.started_at} since={currentTool.started_at} className="num" />
                     </li>
                   )}

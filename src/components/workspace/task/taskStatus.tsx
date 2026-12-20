@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Member, TaskView } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
-import { shortDetail } from "../../../lib/activity";
+import { ToolText } from "../ToolText";
 
 export function duration(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -48,7 +48,7 @@ export function taskStatus(task: TaskView, member?: Member) {
         statusContent = (
           <>
             <span>Running {cur.tool}</span>
-            {cur.detail && <span className="mono" title={cur.detail}>{shortDetail(cur.detail)}</span>}
+            {(cur.detail || cur.title) && <ToolText run={cur} />}
             {since !== undefined && <Elapsed key={since} since={since} />}
           </>
         );

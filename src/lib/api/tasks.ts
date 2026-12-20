@@ -34,7 +34,7 @@ export interface TaskView {
   run_seconds: number;
   tool_count: number;
   steps: ActivityStep[];
-  tools: { tool: string; detail: string; seconds: number }[];
+  tools: { tool: string; detail: string; title?: string | null; seconds: number }[];
 }
 
 export interface PlanView {
