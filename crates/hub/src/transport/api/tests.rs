@@ -48,6 +48,48 @@ async fn upload_yields_while_waiting_for_the_files_lock() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn project_routes_rename_and_delete() {
+    let (proj, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let hub = Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    let room = hub
+        .create_room("", "projects", proj.path().to_str(), "review")
+        .unwrap();
+    let id = room.project_id.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+    let moved_to = other.path().to_str().unwrap().to_string();
+    let (renamed, deleted, missing) = tokio::task::spawn_blocking(move || {
+        let renamed: serde_json::Value = ureq::post(&format!("http://{addr}/projects/{id}"))
+            .send_json(json!({ "name": "Shop", "folder": moved_to }))
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap();
+        let deleted: serde_json::Value = ureq::delete(&format!("http://{addr}/projects/{id}"))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap();
+        let missing = ureq::delete(&format!("http://{addr}/projects/{id}")).call();
+        (renamed, deleted, missing)
+    })
+    .await
+    .unwrap();
+    assert_eq!(renamed["name"], "Shop");
+    assert_eq!(renamed["folder"], other.path().to_str().unwrap());
+    assert_eq!(deleted, json!({ "deleted_rooms": 1 }));
+    assert!(
+        matches!(missing, Err(ureq::Error::StatusCode(404))),
+        "{missing:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn upload_file_and_send_message_route_works() {
     let proj = tempfile::tempdir().unwrap();
     let hub = Arc::new(Hub::new(
@@ -2059,6 +2101,13 @@ async fn api_error_maps_bad_request_not_found_and_internal_without_logging_priva
     let (status, body) = response_parts(ApiError::from(wrapped_room).into_response()).await;
     assert_eq!(status, 404);
     assert!(body["error"].as_str().unwrap().contains("lookup failed"));
+
+    let missing_project = anyhow::Error::new(crate::hub::ProjectNotFound(7));
+    let (status, body) = response_parts(ApiError::from(missing_project).into_response()).await;
+    assert_eq!(
+        (status, body),
+        (404, json!({ "error": "Project #7 does not exist" }))
+    );
 
     let query_miss = ApiError::from(anyhow::Error::new(rusqlite::Error::QueryReturnedNoRows));
     let (status, _) = response_parts(query_miss.into_response()).await;

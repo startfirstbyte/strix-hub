@@ -78,6 +78,22 @@ export default function App() {
             client.setQueryData<RoomInfo[]>(["rooms"], list => list?.filter(r => r.code !== code));
             client.removeQueries({ queryKey: ["room", code] });
           }}
+          onUpdateProject={async (id, change) => {
+            await hub.updateProject(id, change);
+            await rooms.reload();
+            // Room headers show the project folder, so refetch the open room details too.
+            void client.invalidateQueries({ queryKey: ["room"] });
+          }}
+          onDeleteProject={async id => {
+            const gone = new Set((rooms.data ?? []).filter(r => r.project_id === id).map(r => r.code));
+            await hub.deleteProject(id);
+            // Leave a deleted room with the same transition as any other screen change.
+            const current = viewRef.current;
+            if (current.kind === "room" && gone.has(current.code)) open({ kind: "lobby" });
+            void client.cancelQueries({ queryKey: ["rooms"] });
+            client.setQueryData<RoomInfo[]>(["rooms"], list => list?.filter(r => r.project_id !== id));
+            for (const code of gone) client.removeQueries({ queryKey: ["room", code] });
+          }}
           onPin={async (code, pinned) => {
             await hub.setPinned(code, pinned);
             await rooms.reload();

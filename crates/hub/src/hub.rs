@@ -13,6 +13,7 @@ mod labels;
 mod maintenance;
 mod members;
 mod messages;
+mod projects;
 mod rooms;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ pub(crate) use members::{
     RoomMember, check_single_master, find_member, member_by_id, remove_window_members, room_members,
 };
 pub(crate) use messages::*;
+pub(crate) use projects::ProjectChange;
 pub(crate) use turns::{TurnStart, starts_with_keyword};
 
 use std::{
@@ -132,6 +134,18 @@ impl std::fmt::Display for RoomNotFound {
 
 impl std::error::Error for RoomNotFound {}
 
+/// An unknown project id. The management API answers it with HTTP 404.
+#[derive(Debug)]
+pub(crate) struct ProjectNotFound(pub i64);
+
+impl std::fmt::Display for ProjectNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Project #{} does not exist", self.0)
+    }
+}
+
+impl std::error::Error for ProjectNotFound {}
+
 /// Maximum length of a room name set by renaming, in Unicode scalar values.
 const MAX_ROOM_NAME_CHARS: usize = 100;
 /// How long a deletion waits for a cancelled turn to end before it continues.
@@ -229,6 +243,8 @@ pub struct RoomInfo {
     pub(crate) pending_permissions: i64,
     /// The user has the room in the top left of the menu.
     pub(crate) pinned: bool,
+    /// The project folder is gone from disk, for example after the user moved it.
+    pub(crate) folder_missing: bool,
 }
 
 impl RoomInfo {
@@ -243,7 +259,9 @@ impl RoomInfo {
     }
 
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let folder: Option<String> = row.get(7)?;
         Ok(Self {
+            folder_missing: folder.as_deref().is_some_and(|f| !Path::new(f).is_dir()),
             id: row.get(0)?,
             code: row.get(1)?,
             name: row.get(2)?,
@@ -251,7 +269,7 @@ impl RoomInfo {
             mode: row.get(4)?,
             flow: row.get(5)?,
             project: row.get(6)?,
-            folder: row.get(7)?,
+            folder,
             project_id: row.get(8)?,
             pinned: row.get(9)?,
             pending_permissions: row.get(10)?,
