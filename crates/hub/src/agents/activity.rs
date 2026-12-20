@@ -22,6 +22,7 @@ pub(crate) const MAX_RECENT: usize = 20;
 pub(crate) const MAX_STEPS: usize = 30;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_DETAIL_CHARS: usize = 120;
+const MAX_TOOL_TITLE_CHARS: usize = 100;
 const MAX_TOOL_CHARS: usize = 80;
 
 /// The numerator carries the short description portion of a tool call, in order of priority.
@@ -71,6 +72,9 @@ pub(crate) struct Step {
 pub(crate) struct CurrentTool {
     pub(crate) tool: String,
     pub(crate) detail: String,
+    /// The short title the provider wrote for a shell call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
     pub(crate) started_at: i64,
 }
 
@@ -78,6 +82,9 @@ pub(crate) struct CurrentTool {
 pub(crate) struct DoneTool {
     pub(crate) tool: String,
     pub(crate) detail: String,
+    /// The short title the provider wrote for a shell call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
     pub(crate) seconds: i64,
 }
 
@@ -106,6 +113,7 @@ struct Running {
     id: String,
     tool: String,
     detail: String,
+    title: Option<String>,
     started_at: i64,
     since: Instant,
 }
@@ -196,6 +204,18 @@ fn detail(params: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// The short title a provider wrote for a shell call, if any.
+fn shell_title(name: &str, params: &Value) -> Option<String> {
+    let raw = match name {
+        "Bash" | "PowerShell" => &params["description"],
+        "run_command" => &params["toolSummary"],
+        // rules-check: allow rust-5-wildcard-arm tool names are an open set of provider strings
+        _ => return None,
+    };
+    let title = one_line(&unquote(raw), MAX_TOOL_TITLE_CHARS);
+    (!title.is_empty()).then_some(title)
+}
+
 /// The string can also be wrapped in a JSON flash.
 fn unquote(v: &Value) -> String {
     let s = v.as_str().unwrap_or("");
@@ -229,6 +249,7 @@ impl TurnActivity {
             current: self.running.last().map(|r| CurrentTool {
                 tool: r.tool.clone(),
                 detail: r.detail.clone(),
+                title: r.title.clone(),
                 started_at: r.started_at,
             }),
             recent: self.recent.iter().cloned().collect(),
@@ -257,16 +278,18 @@ impl TurnActivity {
             .collect();
     }
 
-    fn start(&mut self, id: &str, tool: String, detail: String) {
+    fn start(&mut self, id: &str, tool: String, detail: String, title: Option<String>) {
         if let Some(r) = self.running.iter_mut().find(|r| r.id == id) {
             r.tool = tool;
             r.detail = detail;
+            r.title = title;
             return;
         }
         self.running.push(Running {
             id: id.to_string(),
             tool,
             detail,
+            title,
             started_at: unix_now(),
             since: Instant::now(),
         });
@@ -283,6 +306,7 @@ impl TurnActivity {
         self.recent.push_back(DoneTool {
             tool: r.tool,
             detail: r.detail,
+            title: r.title,
             seconds: seconds.max(0.0).round() as i64,
         });
         while self.recent.len() > MAX_RECENT {
@@ -342,7 +366,7 @@ impl TurnActivity {
                 if is_plan_tool(&tool) {
                     return;
                 }
-                self.start(id, tool, one_line(&description, MAX_DETAIL_CHARS));
+                self.start(id, tool, one_line(&description, MAX_DETAIL_CHARS), None);
                 if matches!(event, Some("item.completed" | "item/completed")) {
                     self.finish(id, None);
                 }
@@ -355,7 +379,8 @@ impl TurnActivity {
                     let tool = tool_name(name);
                     if !is_plan_tool(&tool) {
                         let tool = with_subagent_model(tool, v, &c["input"]);
-                        self.start(id, tool, detail(&c["input"]));
+                        let title = shell_title(name, &c["input"]);
+                        self.start(id, tool, detail(&c["input"]), title);
                     }
                 }
             }
@@ -417,7 +442,8 @@ impl TurnActivity {
         if external_tool && !s["step_index"].is_null() {
             self.agy_tool_steps.insert(id.clone());
         }
-        self.start(&id, tool, detail(&params));
+        let title = shell_title(&name, &params);
+        self.start(&id, tool, detail(&params), title);
         if matches!(
             s["state"].as_str(),
             Some("DONE" | "ERROR" | "FAILED" | "CANCELED" | "CANCELLED")
@@ -499,7 +525,12 @@ impl Hub {
     #[cfg(any(windows, test))]
     pub(crate) fn start_tool_activity(&self, member_id: i64, id: &str, tool: &str, detail: &str) {
         if let Some(turn) = crate::lock_or_recover(&self.activity, "activity").get_mut(&member_id) {
-            turn.start(id, tool_name(tool), one_line(detail, MAX_DETAIL_CHARS));
+            turn.start(
+                id,
+                tool_name(tool),
+                one_line(detail, MAX_DETAIL_CHARS),
+                None,
+            );
         }
     }
 
@@ -592,10 +623,13 @@ mod tests {
             (cur.tool.as_str(), cur.detail.as_str()),
             ("Grep", "fn main")
         );
+        assert_eq!(cur.title, None);
         // The newer tool is done first: go back to the tool still running.
         a.apply(&tool_result("2"));
         let v = a.view();
-        assert_eq!(v.current.unwrap().detail, "cargo test --all");
+        let cur = v.current.unwrap();
+        assert_eq!(cur.detail, "cargo test --all");
+        assert_eq!(cur.title.as_deref(), Some("run tests"));
         assert_eq!(v.recent.len(), 1);
         assert_eq!(v.recent[0].tool, "Grep");
         a.apply(&tool_result("1"));
@@ -605,6 +639,133 @@ mod tests {
             v.recent.iter().map(|r| r.tool.as_str()).collect::<Vec<_>>(),
             ["Grep", "Bash"]
         );
+        assert_eq!(v.recent[1].title.as_deref(), Some("run tests"));
+        assert_eq!(v.recent[1].detail, "cargo test --all");
+    }
+
+    #[test]
+    fn claude_powershell_description_becomes_title() {
+        let mut a = TurnActivity::new();
+        a.apply(&tool_use(
+            "1",
+            "PowerShell",
+            json!({"command":"Get-ChildItem","description":"List files"}),
+        ));
+        let cur = a.view().current.unwrap();
+        assert_eq!(cur.title.as_deref(), Some("List files"));
+        assert_eq!(cur.detail, "Get-ChildItem");
+    }
+
+    #[test]
+    fn shell_without_a_usable_description_has_no_title() {
+        let mut a = TurnActivity::new();
+        a.apply(&tool_use("1", "Bash", json!({"command":"ls"})));
+        let cur = a.view().current.unwrap();
+        assert_eq!((cur.title, cur.detail.as_str()), (None, "ls"));
+        a.apply(&tool_use(
+            "2",
+            "Bash",
+            json!({"command":"pwd","description":"   "}),
+        ));
+        let cur = a.view().current.unwrap();
+        assert_eq!((cur.title, cur.detail.as_str()), (None, "pwd"));
+    }
+
+    #[test]
+    fn only_shell_tools_carry_a_title() {
+        let mut a = TurnActivity::new();
+        a.apply(&tool_use("1", "Read", json!({"file_path":"a.rs"})));
+        assert_eq!(a.view().current.unwrap().title, None);
+        a.apply(&tool_use("2", "Grep", json!({"pattern":"fn main"})));
+        assert_eq!(a.view().current.unwrap().title, None);
+        a.apply(&tool_use(
+            "3",
+            "Agent",
+            json!({"description":"Build the CLI"}),
+        ));
+        let cur = a.view().current.unwrap();
+        assert_eq!((cur.title, cur.detail.as_str()), (None, "Build the CLI"));
+    }
+
+    #[test]
+    fn subagent_shell_call_keeps_its_title() {
+        let mut a = TurnActivity::new();
+        let mut child = tool_use(
+            "child",
+            "Bash",
+            json!({"command":"ls","description":"List"}),
+        );
+        child["message"]["model"] = json!("claude-sonnet-5-5");
+        child["parent_tool_use_id"] = json!("agent");
+        a.apply(&child);
+        let cur = a.view().current.unwrap();
+        assert_eq!(cur.tool, "Bash (sonnet-5-5)");
+        assert_eq!(cur.title.as_deref(), Some("List"));
+    }
+
+    #[test]
+    fn agy_run_command_summary_becomes_title() {
+        let mut a = TurnActivity::new();
+        a.apply(&agy_tool(
+            1,
+            "ACTIVE",
+            "run_command",
+            json!({"CommandLine":"echo hi","toolSummary":"Echo hi"}),
+        ));
+        let cur = a.view().current.unwrap();
+        assert_eq!(cur.title.as_deref(), Some("Echo hi"));
+        assert_eq!(cur.detail, "echo hi");
+
+        a.apply(&agy_tool(
+            2,
+            "ACTIVE",
+            "run_command",
+            json!({"CommandLine":"\"echo hi\"","toolSummary":"\"Echo hi\""}),
+        ));
+        assert_eq!(a.view().current.unwrap().title.as_deref(), Some("Echo hi"));
+
+        let mut done = agy_tool(
+            2,
+            "DONE",
+            "run_command",
+            json!({"CommandLine":"echo hi","toolSummary":"Echo hi"}),
+        );
+        done["step_update"]["duration_seconds"] = json!(1.0);
+        a.apply(&done);
+        assert_eq!(a.view().recent[0].title.as_deref(), Some("Echo hi"));
+    }
+
+    #[test]
+    fn codex_commands_have_no_title() {
+        let mut a = TurnActivity::new();
+        a.apply(&json!({"type":"item.started","item":{"id":"1","type":"command_execution","command":"cargo test"}}));
+        assert_eq!(a.view().current.unwrap().title, None);
+    }
+
+    #[test]
+    fn tool_title_is_one_short_line() {
+        let long = format!("line one\nline two {}", "x".repeat(300));
+        let title = shell_title("Bash", &json!({"description": long})).unwrap();
+        assert_eq!(title.chars().count(), MAX_TOOL_TITLE_CHARS);
+        assert!(title.starts_with("line one line two x") && title.ends_with('…'));
+    }
+
+    #[test]
+    fn saved_tools_without_a_title_still_load() {
+        let old: Vec<DoneTool> =
+            serde_json::from_str(r#"[{"tool":"Bash","detail":"ls","seconds":1}]"#).unwrap();
+        assert_eq!(old[0].title, None);
+
+        let tool = |title: Option<&str>| DoneTool {
+            tool: "Bash".into(),
+            detail: "ls".into(),
+            title: title.map(String::from),
+            seconds: 1,
+        };
+        let plain = serde_json::to_value(tool(None)).unwrap();
+        assert!(plain.get("title").is_none());
+        let titled = serde_json::to_value(tool(Some("List"))).unwrap();
+        assert_eq!(titled["title"], "List");
     }
 
     #[test]

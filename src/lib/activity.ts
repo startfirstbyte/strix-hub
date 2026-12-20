@@ -2,6 +2,8 @@
 export interface ToolRun {
   tool: string;
   detail: string;
+  /** The short title the provider wrote for a shell call; the detail stays the command. */
+  title?: string | null;
   seconds: number;
 }
 
@@ -28,12 +30,19 @@ export function shortDetail(detail: string): string {
     .trim();
 }
 
+/** Text for a tool row: the provider's title when present, else the short command. Hover shows the full command. */
+export function toolLabel(run: { detail: string; title?: string | null }): { text: string; hover: string; titled: boolean } {
+  const title = run.title?.trim();
+  if (title) return { text: title, hover: run.detail, titled: true };
+  return { text: shortDetail(run.detail), hover: run.detail, titled: false };
+}
+
 /** Collect the same consecutive calls (e.g. four times Edit the same file) into a line ×N. */
 export function groupRuns(runs: ToolRun[]): ToolRow[] {
   const rows: ToolRow[] = [];
   for (const r of runs) {
     const prev = rows[rows.length - 1];
-    if (prev && prev.tool === r.tool && prev.detail === r.detail) {
+    if (prev && prev.tool === r.tool && prev.detail === r.detail && (prev.title ?? null) === (r.title ?? null)) {
       prev.count += 1;
       prev.seconds += r.seconds;
     } else {
