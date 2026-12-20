@@ -14,7 +14,7 @@ Before running `gh` commands in this repository, switch to the `startfirstbyte` 
 
 ## Create an Issue
 
-1. Check for an existing issue or open PR that already tracks the work.
+1. Check for an existing issue or open PR that already tracks the work. Decide whether the new issue belongs to an open Epic, then title it as described in [Group Issues into Epics](#group-issues-into-epics).
 2. On GitHub, choose **Issues → New issue → Engineering issue** for a bug, feature, or refactor. Use the [Release form](../../../.github/ISSUE_TEMPLATE/release.yml) for release requests.
 3. Describe the current situation, who it affects, and the desired result in **Summary**. Use **Scope** to identify what the work covers and what is outside it.
 4. For a bug, add the version or commit, relevant environment, steps, and observed result in **Reproduction**. In **Acceptance Criteria**, describe what someone should be able to observe when the work is complete.
@@ -23,7 +23,30 @@ Before running `gh` commands in this repository, switch to the `startfirstbyte` 
 For CLI use, copy the body of the [engineering template](../../../.github/ISSUE_TEMPLATE/engineering.md) into a temporary Markdown file, leaving out the template's YAML frontmatter. Fill in the relevant rows and remove unused placeholders.
 
 ~~~sh
-gh issue create --repo startfirstbyte/strix --title "Make Lobby Master reassignment easier to follow" --body-file issue-body.md
+gh issue create --repo startfirstbyte/strix-hub --title "Make Lobby Master reassignment easier to follow" --body-file issue-body.md
+~~~
+
+### Group Issues into Epics
+
+The title alone must show which Epic an issue belongs to. Start the title of an Epic and of each of its sub-issues with the same Epic name in square brackets.
+
+| Issue | Title format | Example |
+| --- | --- | --- |
+| Epic | `[Name] Epic: Outcome` | `[MCP Local] Epic: Connect local MCP servers in Strix and share them with every provider` |
+| Sub-issue | `[Name] Behavior or change` | `[MCP Local] Store MCP server definitions and secrets` |
+| Standalone issue | `Behavior or change` | `Add a user-managed Skills library to Strix` |
+
+- Create an Epic when at least three issues serve one outcome. For two related issues, link them to each other and keep them standalone.
+- Choose an Epic name of one or two words that no other Epic uses, including closed ones. Use square brackets at the start of a title only for an Epic name.
+- Leave sequence numbers such as `3/8` out of titles, because they change when a sub-issue is added or removed. State the order and dependencies in the issue bodies.
+- Add the `Epic` label to the Epic. Attach each sub-issue to it with GitHub's sub-issue relationship, because the title prefix does not track progress. [GitHub sub-issues](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues).
+- When an issue joins, leaves, or moves between Epics, update its title and its sub-issue relationship together.
+
+To attach an issue from the CLI, pass its database ID, not its issue number. This example attaches #17 to Epic #15.
+
+~~~sh
+id="$(gh api repos/startfirstbyte/strix-hub/issues/17 --jq .id)"
+gh api -X POST repos/startfirstbyte/strix-hub/issues/15/sub_issues -F sub_issue_id="$id"
 ~~~
 
 ## Create a Pull Request
@@ -38,7 +61,7 @@ gh issue create --repo startfirstbyte/strix --title "Make Lobby Master reassignm
 For CLI use, fill in a temporary Markdown body file and use `--body-file` to preserve the formatting. The example assumes the compare branch is already pushed to the repository.
 
 ~~~sh
-gh pr create --repo startfirstbyte/strix --base main --head refactor/lobby-master-selection --title "Clarify how the Lobby selects a replacement Master" --body-file pr-body.md
+gh pr create --repo startfirstbyte/strix-hub --base main --head refactor/lobby-master-selection --title "Clarify how the Lobby selects a replacement Master" --body-file pr-body.md
 ~~~
 
 ## Format for Review
