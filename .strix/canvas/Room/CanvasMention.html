@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x960">
+<meta name="strix:group" content="Main screens">
+<title>Strix — Room · Canvas mention</title>
+<link rel="stylesheet" href="../_kit/kit.css">
+<style>
+  /* Layout and demo behavior only. Visual values come from kit.css. */
+  .i { flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .mock-label { font-size: 22px; }
+</style>
+</head>
+<body class="room-preview compact-room flat-chat app-shell">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-canvas" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16M17 8h1M17 11h1"/></symbol>
+  <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="2" y="3.5" width="20" height="17" rx="3"/><path d="M7 9v6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m20 11-8 8a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-7z"/></symbol>
+  <symbol id="i-claude" viewBox="0 0 24 24"><path d="M12 2.5v19M4.2 6.8l15.6 10.4M19.8 6.8L4.2 17.2M2.5 12h19"/></symbol>
+</svg>
+
+<header class="app-header">
+  <button type="button" class="btn icon-btn-sm nav-toggle" aria-expanded="false" aria-label="Expand sidebar" title="Expand sidebar"><svg class="i" width="16" height="16"><use href="#i-sidebar"/></svg></button>
+  <div class="header-content">
+  <header class="room-head">
+    <div class="room-crumb"><span class="crumb-folder">api-server</span><span class="crumb-sep" aria-hidden="true">/</span><h1 class="crumb-title">Payment redesign</h1></div>
+    <div class="header-add"></div>
+    <div class="header-providers"><button type="button" class="compact-pill">Providers <span class="provider-count">2</span><svg class="i" width="14" height="14"><use href="#i-down"/></svg></button></div>
+    <div class="head-actions"><button type="button" id="canvas-toggle" class="btn icon-btn-sm" aria-pressed="true" aria-label="Close canvas" title="Close canvas"><svg class="i" width="16" height="16"><use href="#i-canvas"/></svg></button></div>
+  </header>
+  </div>
+  <div class="window-controls">
+    <button type="button" class="win-btn" aria-label="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"/></svg></button>
+    <button type="button" class="win-btn" aria-label="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z"/></svg></button>
+    <button type="button" class="win-btn is-close" aria-label="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
+  </div>
+</header>
+<div class="app-body">
+<main>
+  <section class="room split" id="room" aria-label="Room">
+    <div class="chat-shell">
+      <div class="scroll">
+        <div class="timeline">
+          <div class="me">
+            <div class="bubble"><div class="msg-body">Add a payment step that matches <button type="button" class="file-chip" data-board="Checkout/Cart.html"></button></div></div>
+            <div class="meta">10:02</div>
+          </div>
+
+          <article class="them provider-reply">
+            <div class="msg-head"><span class="prov-badge c-claude"><svg class="i"><use href="#i-claude"/></svg></span><b class="c-claude">Claude</b></div>
+            <div class="msg-content">
+              <div class="status-row"><span class="badge-status st-done">Done</span><div class="lead">The payment step is ready for review.</div></div>
+              <div class="md-reply">
+                <ul>
+                  <li>New screen: <button type="button" class="file-chip" data-board="Checkout/Payment.html"></button></li>
+                  <li>Phone layout: <button type="button" class="file-chip" data-board="Checkout/PaymentMobile.html"></button></li>
+                  <li>The order total moved to the shared header, on another page: <button type="button" class="file-chip" data-board="Header/OrderTotal.html"></button></li>
+                  <li>It replaces <button type="button" class="file-chip" data-board="Checkout/OldPayment.html"></button>, which I deleted.</li>
+                </ul>
+                <p>Spacing comes from <code class="inline-code">.strix/canvas/_kit/kit.css</code>.</p>
+              </div>
+              <div class="msg-attachments">
+                <button type="button" class="card-file" data-open="Checkout/Receipt.html" title="Open in Canvas">
+                  <svg class="i muted" width="18" height="18"><use href="#i-canvas"/></svg>
+                  <span class="grow"><b class="small">Receipt.html</b><br><span class="small muted">6 KB · .strix/canvas/Checkout/Receipt.html</span></span>
+                </button>
+              </div>
+            </div>
+            <div class="msg-foot"><button type="button" class="mini-act">Copy</button><button type="button" class="mini-act">Raw</button><span class="msg-foot-time">10:09</span></div>
+          </article>
+        </div>
+      </div>
+      <div class="composer">
+        <form class="chat-composer">
+          <label class="sr" for="msg">Message</label>
+          <textarea class="field" id="msg" rows="1" placeholder="Write a message or @mention…"></textarea>
+          <div class="row chat-composer-actions">
+            <div class="row"><button type="button" class="btn icon-btn" aria-label="Attach files"><svg class="i" width="18" height="18"><use href="#i-clip"/></svg></button><span class="muted small">Default: Claude</span></div>
+            <div class="row chat-composer-submit"><button type="button" class="pri icon-btn" aria-label="Send" disabled><svg class="i" width="20" height="20"><use href="#i-send"/></svg></button></div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <div class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize chat"></div>
+
+  <section class="canvas" id="canvas" aria-label="Canvas">
+    <div class="canvas-bar">
+      <button type="button" class="btn icon-btn" aria-pressed="true" id="list-toggle" aria-label="Artboard list"><svg class="i" width="20" height="20"><use href="#i-sidebar"/></svg></button>
+      <button type="button" class="btn" id="page" title="Switch page"></button>
+      <div class="seg" role="group" aria-label="View"><button type="button" id="view-all" aria-pressed="true">All</button><button type="button" aria-pressed="false" disabled>One</button></div>
+      <span class="grow"></span>
+      <button type="button" class="btn" id="run"><svg class="i" width="16" height="16"><use href="#i-play"/></svg> Run</button>
+      <button type="button" class="btn icon-btn" id="canvas-close" aria-label="Close canvas" title="Close canvas"><svg class="i" width="20" height="20"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="canvas-body">
+      <nav class="board-list" id="list" aria-label="Artboards"></nav>
+      <div class="canvas-area" id="area">
+        <div class="boards" id="boards"></div>
+        <div class="toolbar">
+          <button type="button" class="btn icon-btn" aria-pressed="true" aria-label="Select"><svg class="i" width="20" height="20"><use href="#i-select"/></svg></button>
+          <button type="button" class="btn icon-btn" id="fit" aria-label="Fit to view" title="Fit to view"><svg class="i" width="20" height="20"><use href="#i-target"/></svg></button>
+          <span class="toolbar-sep"></span>
+          <button type="button" class="btn">Ask Designer</button>
+        </div>
+        <div class="zoom"><span class="btn small" id="zoom"></span></div>
+        <div class="canvas-flash" id="flash" role="status" hidden></div>
+      </div>
+    </div>
+  </section>
+</main>
+</div>
+<dialog class="fs-overlay" id="run-view" aria-label="Run artboard">
+  <div class="fs-bar">
+    <b id="run-title"></b>
+    <span class="grow"></span>
+    <button type="button" class="btn" id="run-close" title="Close (Esc)"><svg class="i" width="16" height="16"><use href="#i-x"/></svg> Close</button>
+  </div>
+  <div class="fs-stage" id="run-stage"><div class="fs-frame" id="run-frame"></div></div>
+</dialog>
+
+<script>
+  const get = (id) => document.getElementById(id);
+  const PAGES = {
+    Checkout: [
+      { title: "Desktop", boards: [["Cart", 1200, 800], ["Payment", 1200, 800], ["Receipt", 1200, 800]], columns: 2 },
+      { title: "Mobile", boards: [["PaymentMobile", 390, 800]], columns: 1 },
+    ],
+    Header: [{ title: "Desktop", boards: [["OrderTotal", 1200, 320], ["Navigation", 1200, 320]], columns: 1 }],
+  };
+  const state = { page: "Checkout", file: "Cart", focused: null };
+  let flashTimer = 0;
+
+  const rect = (x, y, w, h, fill, r = 10) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="var(--${fill})"/>`;
+  const text = (x, y, value) => `<text class="mock-label" x="${x}" y="${y}">${value}</text>`;
+  function mock(name, w, h) {
+    const bar = rect(0, 0, w, 72, "sunk", 0) + text(32, 45, name === "PaymentMobile" ? "Payment" : name);
+    if (h < 400) return bar + rect(32, 112, 380, 40, "sunk") + rect(32, 172, 620, 28, "sunk") + rect(w - 292, 112, 260, 88, "accent-soft") + text(w - 262, 165, "Total $128.00");
+    if (w < 500) return bar + text(24, 130, "Card number") + rect(24, 148, 342, 60, "ground") + text(24, 256, "Expires") + rect(24, 274, 162, 60, "ground") + text(204, 256, "CVC") + rect(204, 274, 162, 60, "ground") + rect(24, 380, 342, 130, "sunk") + rect(24, 690, 342, 68, "accent");
+    const side = rect(800, 120, 360, 420, "sunk") + text(832, 172, "Order summary") + rect(832, 210, 296, 22, "line") + rect(832, 250, 220, 22, "line") + rect(832, 440, 296, 64, "accent");
+    if (name === "Cart") return bar + [120, 270, 420].map((y) => rect(40, y, 720, 124, "ground") + rect(64, y + 20, 84, 84, "accent-soft") + rect(176, y + 30, 300, 22, "line") + rect(176, y + 70, 180, 18, "line")).join("") + side;
+    if (name === "Payment") return bar + text(40, 150, "Card number") + rect(40, 170, 720, 68, "ground") + text(40, 290, "Expires") + rect(40, 310, 348, 68, "ground") + text(412, 290, "CVC") + rect(412, 310, 348, 68, "ground") + text(40, 430, "Name on card") + rect(40, 450, 720, 68, "ground") + side;
+    return bar + `<circle cx="600" cy="230" r="64" fill="var(--accent-soft)"/><path d="M572 230l20 20 38-40" fill="none" stroke="var(--accent)" stroke-width="8"/>` + `<text class="mock-label" x="600" y="350" text-anchor="middle">Payment received</text>` + rect(360, 400, 480, 240, "sunk");
+  }
+
+  function render() {
+    const groups = PAGES[state.page];
+    get("page").innerHTML = `${state.page}<svg class="i" width="14" height="14"><use href="#i-down"/></svg>`;
+    get("list").innerHTML = groups.map((g) => `<div class="board-list-title small muted">${g.title} <span>${g.boards.length}</span></div><ul>${g.boards.map(([name]) =>
+      `<li><button type="button" class="btn" data-open="${state.page}/${name}.html"${name === state.file ? ' aria-current="true"' : ""}><span>${name}</span></button></li>`).join("")}</ul>`).join("");
+    get("boards").innerHTML = groups.map((g) => `<div class="board-group"><div class="group-title">${g.title} <span>${g.boards.length}</span></div><div class="board-grid" style="grid-template-columns: repeat(${g.columns}, max-content)">${g.boards.map(([name, w, h]) =>
+      `<div class="board-item" data-name="${name}"${name === state.file ? " data-selected" : ""}><div class="board-label" style="width:${w}px;font-size:${Math.max(16, Math.round(w / 45))}px"><b>${name}</b></div><svg class="board checkout" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${name} screen">${mock(name, w, h)}</svg></div>`).join("")}</div></div>`).join("");
+    get("run").title = `Run ${state.file}.html`;
+  }
+
+  // The same as the app's Run: the artboard in a dialog over the whole window, at no more than 100% and fitted to the stage.
+  function run(name) {
+    const [, w, h] = PAGES[state.page].flatMap((g) => g.boards).find(([board]) => board === name);
+    const view = get("run-view");
+    get("run-title").textContent = name;
+    get("run-frame").innerHTML = `<svg class="board checkout" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${name} screen">${mock(name, w, h)}</svg>`;
+    view.showModal();
+    const stage = get("run-stage");
+    const scale = Math.min(1, (stage.clientWidth - 48) / w, (stage.clientHeight - 48) / h);
+    get("run-frame").firstElementChild.setAttribute("style", `width:${w * scale}px;height:${h * scale}px`);
+  }
+  get("run").addEventListener("click", () => run(state.file));
+  get("boards").addEventListener("dblclick", (event) => {
+    const item = event.target.closest(".board-item");
+    if (item) run(item.dataset.name);
+  });
+  get("run-close").addEventListener("click", () => get("run-view").close());
+
+  // The same math as the app: one artboard at no more than 100%, centered above the toolbar; otherwise the whole page.
+  function place() {
+    const area = get("area");
+    const layer = get("boards");
+    const w = area.clientWidth;
+    const h = area.clientHeight - 64;
+    const item = state.focused && layer.querySelector(`[data-name="${state.focused}"]`);
+    const box = item
+      ? { x: item.offsetLeft, y: item.offsetTop, w: item.offsetWidth, h: item.offsetHeight, pad: 48 }
+      : { x: 0, y: 0, w: layer.offsetWidth, h: layer.offsetHeight, pad: 0 };
+    const scale = Math.min(1, (w - box.pad) / box.w, (h - box.pad) / box.h);
+    layer.style.transform = `translate(${(w - box.w * scale) / 2 - box.x * scale}px, ${(h - box.h * scale) / 2 - box.y * scale}px) scale(${scale})`;
+    get("zoom").textContent = `${Math.round(scale * 100)}%`;
+  }
+
+  function showCanvas(open) {
+    document.querySelector(".splitter").hidden = !open;
+    get("canvas").hidden = !open;
+    get("room").classList.toggle("split", open);
+    const toggle = get("canvas-toggle");
+    toggle.setAttribute("aria-pressed", String(open));
+    toggle.title = open ? "Close canvas" : "Open canvas";
+    toggle.setAttribute("aria-label", toggle.title);
+    if (open) place();
+  }
+
+  function openBoard(path) {
+    const [page, file] = path.split("/");
+    const name = file.replace(/\.html$/, "");
+    showCanvas(true);
+    if (!PAGES[page]?.some((g) => g.boards.some(([board]) => board === name))) {
+      get("flash").textContent = `${path} is not in the canvas`;
+      get("flash").hidden = false;
+      clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => { get("flash").hidden = true; }, 2500);
+      return;
+    }
+    get("flash").hidden = true;
+    get("boards").classList.toggle("is-moving", page === state.page);
+    Object.assign(state, { page, file: name, focused: name });
+    render();
+    place();
+  }
+
+  for (const chip of document.querySelectorAll("[data-board]")) {
+    chip.dataset.open = chip.dataset.board;
+    chip.title = `.strix/canvas/${chip.dataset.board}\nOpen in Canvas`;
+    chip.innerHTML = `<svg class="i" width="13" height="13"><use href="#i-canvas"/></svg><span class="fc-name">${chip.dataset.board}</span>`;
+  }
+  document.addEventListener("click", (event) => {
+    const opener = event.target.closest("[data-open]");
+    if (opener) openBoard(opener.dataset.open);
+  });
+  get("page").addEventListener("click", () => {
+    const page = state.page === "Checkout" ? "Header" : "Checkout";
+    Object.assign(state, { page, file: PAGES[page][0].boards[0][0], focused: null });
+    render();
+    place();
+  });
+  function fit() { state.focused = null; place(); }
+  get("fit").addEventListener("click", fit);
+  get("view-all").addEventListener("click", fit);
+  get("list-toggle").addEventListener("click", () => {
+    const list = get("list");
+    list.hidden = !list.hidden;
+    get("list-toggle").setAttribute("aria-pressed", String(!list.hidden));
+    place();
+  });
+  get("canvas-toggle").addEventListener("click", () => showCanvas(get("canvas").hidden));
+  get("canvas-close").addEventListener("click", () => showCanvas(false));
+  addEventListener("resize", place);
+
+  // Start on the result of clicking the first mention in the reply.
+  openBoard("Checkout/Payment.html");
+  document.querySelector(".provider-reply [data-board]").focus({ preventScroll: true });
+</script>
+</body>
+</html>
