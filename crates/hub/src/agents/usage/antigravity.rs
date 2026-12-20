@@ -10,7 +10,7 @@ use super::{Limits, UsageGroup, UsageWindow};
 use crate::agents::cli;
 
 pub(super) async fn limits(program: &Path) -> Result<Limits> {
-    let mut command = cli::command(program);
+    let mut command = cli::agy_check_command(program);
     command
         .args(["usage", "--json"])
         .current_dir(super::probe_folder())
