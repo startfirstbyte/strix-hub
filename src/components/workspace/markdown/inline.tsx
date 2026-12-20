@@ -2,6 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import type { MarkedToken, Token } from "marked";
 import { Icon } from "../../../lib/icons";
 import { linkTarget, type FileRef } from "../../../lib/reply";
+import { CanvasChip, CanvasPath, CanvasText, OpenCanvasContext, useCanvasTarget } from "./CanvasLink";
 import ExternalLink from "./ExternalLink";
 
 /** Strix doesn't open files with an external program. */
@@ -9,6 +10,8 @@ export const OpenFileContext = createContext<((f: FileRef) => void) | null>(null
 
 function FileChip({ file, text }: { file: FileRef; text: string }) {
   const onOpen = useContext(OpenFileContext);
+  const canvas = useCanvasTarget(file.path);
+  if (canvas) return <CanvasChip canvasRef={canvas.ref} path={file.path} onOpen={canvas.open} />;
   const label = (
     <>
       {Icon.file(13)}
@@ -28,6 +31,10 @@ function FileChip({ file, text }: { file: FileRef; text: string }) {
   );
 }
 
+function CodeSpan({ text }: { text: string }) {
+  return <CanvasPath path={text} fallback={<code className="inline-code">{text}</code>} />;
+}
+
 /** The mere letter of an inline sequence of tokens, used for the title of the chip. */
 function plain(tokens: Token[] | undefined): string {
   return (tokens ?? []).map((t) => ("tokens" in t && t.tokens ? plain(t.tokens) : "text" in t ? String(t.text) : "")).join("");
@@ -36,7 +43,10 @@ function plain(tokens: Token[] | undefined): string {
 function renderLink(href: string, tokens: Token[] | undefined, text: string, key: number): ReactNode {
   const target = linkTarget(href);
   if (target.kind === "file") return <FileChip key={key} file={target.file} text={plain(tokens) || text} />;
-  const children = tokens?.length ? inline(tokens) : text;
+  // A chip is a button, which must not sit inside the button of an external link.
+  const children = (
+    <OpenCanvasContext.Provider value={null}>{tokens?.length ? inline(tokens) : text}</OpenCanvasContext.Provider>
+  );
   if (target.kind === "url") {
     return <ExternalLink key={key} url={target.url}>{children}</ExternalLink>;
   }
@@ -49,7 +59,8 @@ export function inline(tokens: Token[] | undefined): ReactNode[] {
     const t = tok as MarkedToken;
     switch (t.type) {
       case "text":
-        return t.tokens?.length ? <span key={i}>{inline(t.tokens)}</span> : t.text;
+        // rules-check: allow ts-12-index-key tokens of one parsed message never move
+        return t.tokens?.length ? <span key={i}>{inline(t.tokens)}</span> : <CanvasText key={i} text={t.text} />;
       case "escape":
         return t.text;
       case "strong":
@@ -59,7 +70,8 @@ export function inline(tokens: Token[] | undefined): ReactNode[] {
       case "del":
         return <del key={i}>{inline(t.tokens)}</del>;
       case "codespan":
-        return <code key={i} className="inline-code">{t.text}</code>;
+        // rules-check: allow ts-12-index-key tokens of one parsed message never move
+        return <CodeSpan key={i} text={t.text} />;
       case "br":
         return <br key={i} />;
       case "link":

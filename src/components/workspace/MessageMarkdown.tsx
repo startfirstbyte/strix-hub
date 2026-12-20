@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { MarkedToken, Token, Tokens } from "marked";
+import { CanvasText } from "./markdown/CanvasLink";
 import { CodeOrGraph } from "./markdown/CodeBlock";
 import { inline } from "./markdown/inline";
 import TableFrame from "./markdown/TableFrame";
@@ -18,8 +19,11 @@ export function blocks(tokens: Token[], tight = false): ReactNode[] {
         return null;
       case "paragraph":
         return <p key={i}>{inline(t.tokens)}</p>;
-      case "text":
-        return tight ? <span key={i}>{t.tokens ? inline(t.tokens) : t.text}</span> : <p key={i}>{t.tokens ? inline(t.tokens) : t.text}</p>;
+      case "text": {
+        const content = t.tokens ? inline(t.tokens) : <CanvasText text={t.text} />;
+        // rules-check: allow ts-12-index-key tokens of one parsed message never move
+        return tight ? <span key={i}>{content}</span> : <p key={i}>{content}</p>;
+      }
       case "heading": {
         const H = `h${Math.min(Math.max(t.depth, 1), 6)}` as "h1";
         return <H key={i} className="md-h">{inline(t.tokens)}</H>;

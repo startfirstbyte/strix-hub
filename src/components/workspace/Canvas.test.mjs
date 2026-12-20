@@ -5,10 +5,16 @@ import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createServer } from "vite";
 
-test("Canvas keeps the initial page across refreshes and preserves Ask and comment drafts", async (t) => {
+/** A DOM without layout, with 800x600 for every element's client size. */
+function installDom(t) {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   document.oninput = null;
   window.HTMLElement.prototype.getBoundingClientRect = () => ({ left: 0, top: 0 });
+  // Linkedom has no modal dialog: record the open state and the call.
+  Object.assign(window.HTMLElement.prototype, {
+    showModal() { this.setAttribute("open", ""); this.modal = true; },
+    close() { this.removeAttribute("open"); },
+  });
   Object.defineProperties(window.HTMLElement.prototype, {
     clientWidth: { configurable: true, value: 800 },
     clientHeight: { configurable: true, value: 600 },
@@ -30,6 +36,23 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
       else delete globalThis[name];
     });
   }
+  return { window, document };
+}
+
+async function loadCanvas(t) {
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+  t.after(() => server.close());
+  const { default: Canvas } = await server.ssrLoadModule("/src/components/workspace/Canvas.tsx");
+  const { createRoot } = await import("react-dom/client");
+  return { Canvas, createRoot };
+}
+
+test("Canvas keeps the initial page across refreshes and preserves Ask and comment drafts", async (t) => {
+  const { window, document } = installDom(t);
 
   const pendingAsk = Promise.withResolvers();
   const sent = [];
@@ -48,14 +71,7 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
     },
   };
 
-  const server = await createServer({
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, watch: null, ws: false },
-  });
-  t.after(() => server.close());
-  const { default: Canvas } = await server.ssrLoadModule("/src/components/workspace/Canvas.tsx");
-  const { createRoot } = await import("react-dom/client");
+  const { Canvas, createRoot } = await loadCanvas(t);
   const client = new QueryClient();
   const root = createRoot(document.getElementById("root"));
   notifyManager.setScheduler(queueMicrotask);
@@ -91,12 +107,23 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
     const area = document.querySelector(".canvas-area");
     const transform = () => document.querySelector(".boards").style.transform;
     const initial = transform();
+    const overlay = () => document.querySelector(".fs-overlay");
     await act(async () => dispatch(document.querySelector(".board-wrap"), "dblclick"));
-    assert.ok(document.querySelector(".fs-overlay"));
+    assert.equal(overlay().tagName, "DIALOG");
+    assert.equal(overlay().modal, true);
+    assert.ok(overlay().hasAttribute("open"));
     await act(async () => dispatch(area, "wheel", { deltaX: 10, deltaY: 10 }));
     assert.equal(transform(), initial);
     await act(async () => dispatch(window, "keydown", { key: "Escape" }));
-    assert.equal(document.querySelector(".fs-overlay"), null);
+    assert.equal(overlay(), null);
+    // Run opens the same dialog; the native cancel event (Esc) and Close both close it.
+    await act(async () => button("Run").click());
+    assert.ok(overlay().hasAttribute("open"));
+    await act(async () => dispatch(overlay(), "cancel"));
+    assert.equal(overlay(), null);
+    await act(async () => button("Run").click());
+    await act(async () => button("Close").click());
+    assert.equal(overlay(), null);
     await act(async () => dispatch(area, "wheel", { deltaX: 10, deltaY: 10 }));
     assert.notEqual(transform(), initial);
 
@@ -173,6 +200,88 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
     await act(async () => button("E").click());
     assert.equal(current(), "E");
     assert.deepEqual([...document.querySelectorAll("iframe.board")].map((f) => f.dataset.file), ["E.html"]);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+  }
+});
+
+test("Canvas shows a revealed artboard from a fresh read, keeps it centered, and reports an unknown one", async (t) => {
+  const { window, document } = installDom(t);
+  const home = { name: "Home", boards: [{ file: "index.html", width: 100, height: 100 }] };
+  const flow = { name: "Flow", boards: ["Login.html", "Other.html"].map((file) => ({ file, width: 100, height: 100 })) };
+  let reads = 0;
+  window.__TAURI_INTERNALS__ = {
+    convertFileSrc: () => "about:blank",
+    async invoke(command, { path }) {
+      assert.equal(command, "api");
+      assert.equal(path, "/rooms/demo/canvas");
+      // The Flow page is written after the first read, so only a new read finds it.
+      return { version: ++reads, pages: reads === 1 ? [home] : [home, flow] };
+    },
+  };
+  const { Canvas, createRoot } = await loadCanvas(t);
+  const client = new QueryClient();
+  const root = createRoot(document.getElementById("root"));
+  notifyManager.setScheduler(queueMicrotask);
+  const show = (reveal) => act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Canvas, {
+    code: "demo", folder: "project", version: 1, full: false, reveal, onExpand() {}, onClose() {},
+  }))));
+  const transform = () => document.querySelector(".boards").style.transform;
+  const run = () => [...document.querySelectorAll("button")].find((node) => node.textContent.includes("Run"))
+    .getAttribute("title");
+  const place = (left) => {
+    for (const [name, value] of Object.entries({ offsetWidth: 200, offsetHeight: 100, offsetLeft: left, offsetTop: 500 })) {
+      Object.defineProperty(window.HTMLElement.prototype, name, { configurable: true, value });
+    }
+  };
+  const key = ["room", "demo", "canvas"];
+  /** The board moves and its group changes, as when artboards report their size. */
+  const relayout = (left, id) => {
+    place(left);
+    return act(async () => client.setQueryData(key, {
+      version: id, pages: [home, { ...flow, boards: flow.boards.map((b) => ({ ...b, group: `Layout ${id}` })) }],
+    }));
+  };
+
+  try {
+    place(1000);
+    await show(null);
+    assert.equal(document.querySelector("iframe.board").dataset.page, "Home");
+    assert.deepEqual(client.getQueryData(key).pages.map((p) => p.name), ["Home"]);
+    const fitted = transform();
+    assert.equal(fitted, "translate(300px, 218px) scale(1)");
+
+    await show({ page: "Flow", file: "Login.html" });
+    assert.equal(document.querySelector(".canvas-pages button").textContent, "Flow");
+    assert.deepEqual([...document.querySelectorAll("iframe.board")].map((f) => f.dataset.file), ["Login.html", "Other.html"]);
+    assert.match(run(), /^Run Login\.html/);
+    // 800x600 area less the 64 px toolbar: the board is centered at 100%.
+    assert.equal(transform(), "translate(-700px, -282px) scale(1)");
+
+    assert.equal(reads, 2);
+    // Artboards report their height after mounting, which moves the board: it stays centered.
+    await relayout(1100, 11);
+    assert.equal(transform(), "translate(-800px, -282px) scale(1)");
+
+    await act(async () => document.querySelector(".canvas-area").dispatchEvent(
+      Object.assign(new window.Event("wheel", { bubbles: true, cancelable: true }), { deltaX: 10, deltaY: 10 })));
+    const panned = transform();
+    assert.equal(panned, "translate(-810px, -292px) scale(1)");
+    await relayout(1200, 12);
+    assert.equal(transform(), panned);
+
+    await show({ page: "Flow", file: "Missing.html" });
+    assert.equal(document.querySelector(".canvas-flash").textContent, "Flow/Missing.html is not in the canvas");
+    assert.equal(document.querySelector(".canvas-pages button").textContent, "Flow");
+    assert.match(run(), /^Run Login\.html/);
+    assert.equal(transform(), panned);
+
+    // A new object for the same board selects it again and centers it.
+    await show({ page: "Flow", file: "Other.html" });
+    assert.match(run(), /^Run Other\.html/);
+    assert.equal(transform(), "translate(-900px, -282px) scale(1)");
   } finally {
     await act(async () => root.unmount());
     client.clear();

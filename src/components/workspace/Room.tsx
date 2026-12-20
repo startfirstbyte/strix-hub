@@ -9,7 +9,9 @@ import Members, { type MemberEvent } from "../inspector/Members";
 import AddAgent from "../inspector/AddAgent";
 import { useProviderChanges } from "../inspector/useProviderChanges";
 import FileViewer from "../inspector/FileViewer";
+import type { CanvasRef } from "../../lib/canvasRef";
 import type { FileRef } from "../../lib/reply";
+import { OpenCanvasContext, type CanvasOpener } from "./markdown/CanvasLink";
 import RoomHeader from "./room/RoomHeader";
 import type { HeaderPopover } from "./room/headerPopover";
 import { usePermissionMode } from "./room/usePermissionMode";
@@ -38,8 +40,12 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
   const chatPane = useRef<HTMLElement>(null);
-  // Stable, so memoized chat messages are not rendered again.
-  const openCanvas = useCallback(() => setCanvasState("open"), []);
+  // A new object per click, so a second click on the same mention selects it again.
+  const [revealBoard, setRevealBoard] = useState<CanvasRef | null>(null);
+  const openCanvas = useCallback((ref: CanvasRef) => {
+    setRevealBoard({ ...ref });
+    setCanvasState("open");
+  }, []);
 
   useLayoutEffect(() => {
     const first = chatPane.current?.nextElementSibling;
@@ -47,6 +53,7 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
     const finishClose = () => {
       setCanvasState("closed");
       setCanvasFull(false);
+      setRevealBoard(null);
     };
     const previous = slideOffset.current;
     slideOffset.current = null;
@@ -83,6 +90,9 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
   const permissions = useHubQuery(["room", code, "permissions"], () => hub.permissions(code), 2000);
 
   const info = room.data?.room;
+  const folder = info?.folder ?? null;
+  // Stable, so memoized chat messages are not rendered again.
+  const canvasOpener = useMemo<CanvasOpener>(() => ({ folder, open: openCanvas }), [folder, openCanvas]);
   const isLabels = info?.flow === "labels";
   const lowMemory = room.data?.memory_pause;
   const agents = room.data?.members ?? EMPTY_MEMBERS;
@@ -173,19 +183,21 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
             Low memory ({lowMemory.free_percent}% free): Strix is not starting new turns. Running turns continue and messages are kept; agents wake again at {lowMemory.resume_percent}% free.
           </div>
         )}
-        <Chat key={code} code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
-          compact={canvasMounted} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
-          permissionMode={permissionModeProps}
-          loadErrors={chatLoadErrors}
-          queued={room.data?.queued ?? EMPTY_QUEUED}
-          permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
-          onChatEvent={handleChatEvent}
-          onOpenFile={setFile} onOpenPath={setLocalFile} onOpenCanvas={openCanvas} />
+        <OpenCanvasContext.Provider value={canvasOpener}>
+          <Chat key={code} code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
+            compact={canvasMounted} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
+            permissionMode={permissionModeProps}
+            loadErrors={chatLoadErrors}
+            queued={room.data?.queued ?? EMPTY_QUEUED}
+            permissions={permissions.data ?? EMPTY_PERMISSIONS} onPermissionDecided={handlePermissionDecided}
+            onChatEvent={handleChatEvent}
+            onOpenFile={setFile} onOpenPath={setLocalFile} />
+        </OpenCanvasContext.Provider>
       </section>
       {canvasMounted && !canvasFull && <Splitter onResize={setChatWidth} />}
       {canvasMounted && (
         <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={canvasFull}
-          isLabels={isLabels} members={activeAgents} folder={info?.folder ?? null}
+          isLabels={isLabels} members={activeAgents} folder={folder} reveal={revealBoard}
           onExpand={() => { if (canvasOpen) setCanvasFull(!canvasFull); }} onClose={() => { setCanvasState("closing"); }} />
       )}
       {!isLabels && dialog === "members" && (

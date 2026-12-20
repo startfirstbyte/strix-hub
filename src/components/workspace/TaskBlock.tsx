@@ -12,7 +12,6 @@ export interface TaskBlockProps {
   onAction: (taskId: number, action: "retry" | "cancel" | "done") => Promise<void>;
   onOpenFile: (a: Attachment) => void;
   onOpenPath: (f: FileRef) => void;
-  onOpenCanvas?: () => void;
 }
 
 export function TaskBlock({
@@ -23,7 +22,6 @@ export function TaskBlock({
   onAction,
   onOpenFile,
   onOpenPath,
-  onOpenCanvas,
 }: TaskBlockProps) {
   const byTaskId = useMemo(() => groupTaskMessages(messages), [messages]);
   if (!plan.tasks.length) return null;
@@ -42,7 +40,6 @@ export function TaskBlock({
           onAction={onAction}
           onOpenFile={onOpenFile}
           onOpenPath={onOpenPath}
-          onOpenCanvas={onOpenCanvas}
         />
       ))}
     </div>

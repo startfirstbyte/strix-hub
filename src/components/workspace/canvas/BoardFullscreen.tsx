@@ -1,10 +1,21 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../../../lib/icons";
 
-/** Look at a full-frame canvas artboard: the screen is both framed and narrow, the long page fits in width and is vertical. */
+/**
+ * Run a canvas artboard in a modal dialog that covers the whole app window.
+ * A framed screen fits both ways; a long page fits the width and scrolls vertically.
+ */
 export default function BoardFullscreen(props: { title: string; src: string; size: { w: number; h: number }; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const [k, setK] = useState(1);
+  // Open before the measuring effect so the stage has a size; close() returns focus to the opener.
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
+    el.showModal();
+    return () => el.close();
+  }, []);
   useLayoutEffect(() => {
     const el = stage.current;
     if (!el) return;
@@ -22,10 +33,13 @@ export default function BoardFullscreen(props: { title: string; src: string; siz
     return () => ro.disconnect();
   }, [props.size.w, props.size.h]);
   return (
-    <div className="fs-overlay" onPointerDown={(e) => e.stopPropagation()}>
-      <div className="fs-bar">
-        <b>{props.title}</b>
-        <span className="grow" />
+    <dialog ref={dialog} className="fs-overlay" aria-label={props.title}
+      onCancel={(e) => { e.preventDefault(); props.onClose(); }}
+      onPointerDown={(e) => e.stopPropagation()}>
+      {/* The dialog covers the frameless window's title bar, so the bar keeps dragging the window. */}
+      <div className="fs-bar" data-tauri-drag-region="">
+        <b data-tauri-drag-region="">{props.title}</b>
+        <span className="grow" data-tauri-drag-region="" />
         <button className="board-btn" onClick={props.onClose} title="Close (Esc)">{Icon.x(16)} Close</button>
       </div>
       <div className="fs-stage" ref={stage}>
@@ -34,6 +48,6 @@ export default function BoardFullscreen(props: { title: string; src: string; siz
             style={{ width: props.size.w, height: props.size.h, transform: `scale(${k})`, transformOrigin: "0 0" }} />
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

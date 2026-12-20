@@ -24,7 +24,6 @@ export const Icon = {
   x: (s?: number) => <I size={s}><path d="M6 6l12 12M18 6L6 18" /></I>,
   send: (s?: number) => <I size={s}><path d="M4 12l16-8-6 16-2-7z" /></I>,
   play: (s?: number) => <I size={s}><path d="M7 5l12 7-12 7z" /></I>,
-  stop: (s?: number) => <I size={s}><rect x="6" y="6" width="12" height="12" rx="1.5" /></I>,
   gauge: (s?: number) => <I size={s}><path d="M4 18a9 9 0 1 1 16 0" /><path d="m12 14 4-5" /></I>,
   clock: (s?: number) => <I size={s}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></I>,
   refresh: (s?: number) => <I size={s}><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /></I>,

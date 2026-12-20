@@ -26,8 +26,8 @@
 .board-btn { display: inline-flex; align-items: center; gap: 0.3em; padding: 0.15em 0.7em; font-size: 0.85em; border: 1px solid var(--line); border-radius: 0.5em; background: var(--surface); color: var(--ink-2); cursor: pointer; }
 .board-btn:hover { background: var(--sunk); color: var(--ink); }
 .board-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); }
-.fs-overlay { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: var(--ground); }
-.fs-bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.fs-overlay { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; background: var(--ground); color: var(--ink); }
+.fs-bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); user-select: none; }
 .fs-stage { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; display: flex; padding: 24px; }
 .fs-frame { margin: auto; flex: none; }
 .board-label b { color: var(--ink-2); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

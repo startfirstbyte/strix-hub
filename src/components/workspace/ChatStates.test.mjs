@@ -31,7 +31,7 @@ const globals = {
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
 };
 const previous = new Map();
-let server, Chat, hub, createRoot;
+let server, Chat, OpenCanvasContext, hub, createRoot;
 
 before(async () => {
   for (const [name, value] of Object.entries(globals)) {
@@ -44,6 +44,7 @@ before(async () => {
     server: { middlewareMode: true, watch: null, ws: false },
   });
   ({ default: Chat } = await server.ssrLoadModule("/src/components/workspace/Chat.tsx"));
+  ({ OpenCanvasContext } = await server.ssrLoadModule("/src/components/workspace/markdown/CanvasLink.tsx"));
   ({ hub } = await server.ssrLoadModule("/src/lib/api.ts"));
   ({ createRoot } = await import("react-dom/client"));
   notifyManager.setScheduler(queueMicrotask);
@@ -58,7 +59,7 @@ after(async () => {
   }
 });
 
-async function renderChat(t, overrides = {}) {
+async function renderChat(t, overrides = {}, opener = null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const root = createRoot(document.getElementById("root"));
   t.after(async () => {
@@ -72,7 +73,7 @@ async function renderChat(t, overrides = {}) {
     ...overrides,
   };
   const render = (next = {}) => act(async () => root.render(createElement(QueryClientProvider, { client },
-    createElement(Chat, Object.assign(props, next)),
+    createElement(OpenCanvasContext.Provider, { value: opener }, createElement(Chat, Object.assign(props, next))),
   )));
   await render();
   return { client, render };
@@ -389,6 +390,54 @@ test("user messages without tables preserve literal Markdown, whitespace and lin
   assert.equal(user.querySelector("button, a, em, ol, h1, .md-reply"), null);
   assert.ok(document.querySelector(".them h1"));
   assert.ok(document.querySelector(".them ol .md-link"));
+});
+
+test("artboard paths in messages become chips that open Canvas, and a web link never nests a button", async (t) => {
+  const opened = [];
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t, {}, { folder: "C:\\proj", open: (ref) => opened.push(ref) });
+  const login = ".strix/canvas/Home/Login.html";
+  await act(async () => read.resolve([
+    {
+      id: 1, from: "You", kind: "chat", role: null, created_at: 1,
+      body: `Look at ${login}, then C:\\proj\\.strix\\canvas\\Home\\Other.html but not C:\\other\\.strix\\canvas\\Home\\X.html.`,
+    },
+    {
+      id: 2, from: "Codex", kind: "chat", role: null, created_at: 2,
+      body: `Plain ${login} and \`${login}\` and [the design](${login}) and [see ${login}](https://example.com/x).`,
+    },
+  ]));
+  const chips = (root) => [...root.querySelectorAll("button.file-chip")].map((chip) => chip.textContent);
+
+  const user = document.querySelector(".me .msg-body");
+  assert.deepEqual(chips(user), ["Home/Login.html", "Home/Other.html"]);
+  assert.match(user.textContent, /Look at Home\/Login\.html, then Home\/Other\.html but not C:\\other\\\.strix.*X\.html\.$/);
+  await act(async () => user.querySelector("button.file-chip").click());
+  assert.deepEqual(opened, [{ page: "Home", file: "Login.html" }]);
+
+  const reply = document.querySelector(".them .reply-content");
+  assert.deepEqual(chips(reply), ["Home/Login.html", "Home/Login.html", "Home/Login.html"]);
+  assert.equal(reply.querySelector("code.inline-code"), null);
+  const link = reply.querySelector("button.md-link");
+  assert.equal(link.querySelector("button"), null);
+  assert.match(link.textContent, /see \.strix\/canvas\/Home\/Login\.html/);
+  assert.equal(reply.querySelectorAll("button button").length, 0);
+  await act(async () => reply.querySelectorAll("button.file-chip")[1].click());
+  assert.equal(opened.length, 2);
+});
+
+test("artboard paths stay plain text outside a room", async (t) => {
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  await act(async () => read.resolve([
+    { id: 1, from: "You", kind: "chat", role: null, created_at: 1, body: "See .strix/canvas/Home/Login.html" },
+    { id: 2, from: "Codex", kind: "chat", role: null, created_at: 2, body: "`.strix/canvas/Home/Login.html`" },
+  ]));
+  assert.equal(document.querySelector(".me .msg-body").textContent, "See .strix/canvas/Home/Login.html");
+  assert.equal(document.querySelector(".them code.inline-code").textContent, ".strix/canvas/Home/Login.html");
+  assert.equal(document.querySelector("button.file-chip"), null);
 });
 
 test("expanding and closing a table leaves the message formatted", async (t) => {
