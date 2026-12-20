@@ -95,12 +95,11 @@
 
   <section class="canvas" id="canvas" aria-label="Canvas">
     <div class="canvas-bar">
-      <button type="button" class="btn icon-btn" aria-pressed="true" id="list-toggle" aria-label="Artboard list"><svg class="i" width="20" height="20"><use href="#i-sidebar"/></svg></button>
+      <button type="button" class="btn icon-btn-sm" aria-pressed="true" id="list-toggle" aria-label="Artboard list"><svg class="i" width="16" height="16"><use href="#i-sidebar"/></svg></button>
       <button type="button" class="btn" id="page" title="Switch page"></button>
-      <div class="seg" role="group" aria-label="View"><button type="button" id="view-all" aria-pressed="true">All</button><button type="button" aria-pressed="false" disabled>One</button></div>
       <span class="grow"></span>
-      <button type="button" class="btn" id="run"><svg class="i" width="16" height="16"><use href="#i-play"/></svg> Run</button>
-      <button type="button" class="btn icon-btn" id="canvas-close" aria-label="Close canvas" title="Close canvas"><svg class="i" width="20" height="20"><use href="#i-x"/></svg></button>
+      <button type="button" class="btn" id="run"><svg class="i" width="14" height="14"><use href="#i-play"/></svg> Run</button>
+      <button type="button" class="btn icon-btn-sm" id="canvas-close" aria-label="Close canvas" title="Close canvas"><svg class="i" width="16" height="16"><use href="#i-x"/></svg></button>
     </div>
     <div class="canvas-body">
       <nav class="board-list" id="list" aria-label="Artboards"></nav>
@@ -159,7 +158,7 @@
 
   function render() {
     const groups = PAGES[state.page];
-    get("page").innerHTML = `${state.page}<svg class="i" width="14" height="14"><use href="#i-down"/></svg>`;
+    get("page").innerHTML = `<span>${state.page}</span><svg class="i" width="14" height="14"><use href="#i-down"/></svg>`;
     get("list").innerHTML = groups.map((g) => `<div class="board-list-title small muted">${g.title} <span>${g.boards.length}</span></div><ul>${g.boards.map(([name]) =>
       `<li><button type="button" class="btn" data-open="${state.page}/${name}.html"${name === state.file ? ' aria-current="true"' : ""}><span>${name}</span></button></li>`).join("")}</ul>`).join("");
     get("boards").innerHTML = groups.map((g) => `<div class="board-group"><div class="group-title">${g.title} <span>${g.boards.length}</span></div><div class="board-grid" style="grid-template-columns: repeat(${g.columns}, max-content)">${g.boards.map(([name, w, h]) =>
@@ -248,7 +247,6 @@
   });
   function fit() { state.focused = null; place(); }
   get("fit").addEventListener("click", fit);
-  get("view-all").addEventListener("click", fit);
   get("list-toggle").addEventListener("click", () => {
     const list = get("list");
     list.hidden = !list.hidden;

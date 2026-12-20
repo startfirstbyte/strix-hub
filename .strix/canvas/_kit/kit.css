@@ -334,7 +334,10 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .room-preview .bar span { display: block; height: 100%; background: var(--accent); }
 .room-preview .add { color: var(--accent); }
 .room-preview .canvas { flex: 1; min-width: 360px; display: flex; flex-direction: column; background: var(--surface); }
-.room-preview .canvas-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.room-preview .canvas-bar { display: flex; flex: none; align-items: center; gap: 4px; height: 40px; padding: 0 var(--sp-2); border-bottom: 1px solid var(--line); }
+.room-preview .canvas-bar > .btn { flex: none; }
+.room-preview .canvas-bar > .btn:not(.icon-btn-sm) { min-height: 30px; padding: 4px var(--sp-2); font-size: 14px; }
+.room-preview .canvas-bar > .btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .room-preview .canvas-bar .btn:disabled { opacity: .5; cursor: default; }
 .room-preview .canvas-area { position: relative; flex: 1; min-height: 0; overflow: hidden; background-color: var(--ground); container-type: inline-size; background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
 .room-preview .boards { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: flex; flex-direction: column; align-items: flex-start; gap: 96px; padding: 48px; }

@@ -110,7 +110,7 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Canvas, {
-      code: "demo", folder: "project", version: 1, full: false, onExpand() {}, onClose() {},
+      code: "demo", version: 1, full: false, onExpand() {}, onClose() {},
     }))));
 
     const key = ["room", "demo", "canvas"];
@@ -187,7 +187,7 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
     assert.deepEqual(titles(), ["Desktop 1", "Part 2 2", "Part 10 1", "Desktop 1", "Mobile 1"]);
     assert.match(document.querySelectorAll(".board-grid")[1].getAttribute("style"), /repeat\(2, max-content\)/);
 
-    // The list starts hidden in a narrow window and shows every board, also in One view.
+    // The list starts hidden in a narrow window and shows every board.
     assert.equal(document.querySelector(".board-list"), null);
     await act(async () => button("Artboard list").click());
     assert.equal(button("Artboard list").getAttribute("aria-pressed"), "true");
@@ -211,11 +211,12 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
     assert.deepEqual(titles(), ["All 6"]);
     assert.equal(transform(), centered);
 
-    await act(async () => button("One").click());
-    assert.equal(document.querySelectorAll(".board-list button").length, boards.length);
+    // The toolbar has no All | One switch, artboard select or folder button.
+    for (const name of ["All", "One", "Show in folder"]) assert.equal(button(name), undefined);
+    assert.equal(document.querySelector(".canvas-bar select"), null);
     await act(async () => button("E").click());
     assert.equal(current(), "E");
-    assert.deepEqual([...document.querySelectorAll("iframe.board")].map((f) => f.dataset.file), ["E.html"]);
+    assert.equal(document.querySelectorAll("iframe.board").length, boards.length);
   } finally {
     await act(async () => root.unmount());
     client.clear();
@@ -238,7 +239,7 @@ test("Canvas shows a revealed artboard from a fresh read, keeps it centered, and
   const root = createRoot(document.getElementById("root"));
   notifyManager.setScheduler(queueMicrotask);
   const show = (reveal) => act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Canvas, {
-    code: "demo", folder: "project", version: 1, full: false, reveal, onExpand() {}, onClose() {},
+    code: "demo", version: 1, full: false, reveal, onExpand() {}, onClose() {},
   }))));
   const transform = () => document.querySelector(".boards").style.transform;
   const run = () => [...document.querySelectorAll("button")].find((node) => node.textContent.includes("Run"))
@@ -342,7 +343,7 @@ test("Run shows a desktop artboard edge to edge and keeps a phone artboard at it
 
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Canvas, {
-      code: "demo", folder: "project", version: 1, full: false, onExpand() {}, onClose() {},
+      code: "demo", version: 1, full: false, onExpand() {}, onClose() {},
     }))));
     await act(async () => button("Artboard list").click());
 
