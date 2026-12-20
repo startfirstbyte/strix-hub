@@ -4,15 +4,23 @@ import { call } from "./client.ts";
 export const SKILL_NAME_MAX_CHARS = 80;
 /** Largest skill instructions text, in UTF-8 bytes (matches Hub). */
 export const SKILL_INSTRUCTIONS_MAX_BYTES = 32 * 1024;
+/** Longest "When to use" text, counted in Unicode scalar values after trimming (matches Hub). */
+export const SKILL_DESCRIPTION_MAX_CHARS = 300;
 
 export interface SkillDraft {
   name: string;
+  /** The "When to use" text agents read to decide whether the skill fits. */
+  description: string;
   instructions: string;
 }
 
 export interface SkillSummary {
   id: number;
   name: string;
+  /** The "When to use" text; empty when the skill has none yet. */
+  description: string;
+  /** Whether agents may choose this skill. Only a skill with a description can be on. */
+  enabled: boolean;
   revision: number;
   revision_id: number;
   archived: boolean;
@@ -28,6 +36,7 @@ export interface SkillDetail extends SkillSummary {
 
 export interface SkillFieldErrors {
   name?: string;
+  description?: string;
   instructions?: string;
 }
 
@@ -44,9 +53,12 @@ export const skillsApi = {
   editSkill: (id: number, draft: SkillDraft, baseRevisionId: number) =>
     call<SaveOutcome>("POST", `/skills/${id}`, {
       name: draft.name,
+      description: draft.description,
       instructions: draft.instructions,
       base_revision_id: baseRevisionId,
     }),
   archiveSkill: (id: number) => call<SkillSummary>("POST", `/skills/${id}/archive`, {}),
   restoreSkill: (id: number) => call<SkillSummary>("POST", `/skills/${id}/restore`, {}),
+  setSkillEnabled: (id: number, enabled: boolean) =>
+    call<SkillSummary>("POST", `/skills/${id}/enabled`, { enabled }),
 };

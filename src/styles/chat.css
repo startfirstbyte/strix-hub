@@ -51,6 +51,12 @@ body.resizing iframe { pointer-events: none !important; }
   border: 1px solid color-mix(in srgb, currentColor 28%, var(--line));
 }
 .reply-footer { font-size: 12px; }
+.skill-used-tag {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--sunk); color: var(--ink-2); font-size: 12px; line-height: 1.45;
+}
+.skill-used-tag svg { flex: none; color: var(--accent); }
 .msg-actions { display: inline-flex; gap: 2px; opacity: .85; }
 .them:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
 .mini-act {

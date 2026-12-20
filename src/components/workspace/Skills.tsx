@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { foldText, type SkillDetail, type SkillSummary } from "../../lib/api";
+import { foldText, hub, type SkillDetail, type SkillSummary } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { useStickyError } from "../../stores/hubQueries";
 import { skillListOptions, skillOptions } from "../../stores/libraryQueries";
 import SkillEditor from "./skills/SkillEditor";
 import { formatSkillDate } from "./skills/format";
+import SkillSwitch, { needsDescription, NEEDS_DESCRIPTION_HINT } from "./skills/SkillSwitch";
 
 type Selection = { kind: "new" } | { kind: "skill"; id: number } | null;
 
@@ -16,6 +17,9 @@ export default function Skills() {
   const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<Selection>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
+  const togglingRef = useRef(false);
 
   useEffect(() => {
     if (!toast) return;
@@ -61,6 +65,8 @@ export default function Skills() {
     const summary: SkillSummary = {
       id: saved.id,
       name: saved.name,
+      description: saved.description,
+      enabled: saved.enabled,
       revision: saved.revision,
       revision_id: saved.revision_id,
       archived: saved.archived,
@@ -113,6 +119,37 @@ export default function Skills() {
     setToast("Skill restored");
   }
 
+  function applyEnabledChange(summary: SkillSummary) {
+    client.setQueryData(skillOptions(summary.id).queryKey, (prev) =>
+      prev ? { ...prev, ...summary } : prev,
+    );
+    client.setQueryData(skillListOptions(false).queryKey, (existing) =>
+      existing?.map((item) => (item.id === summary.id ? summary : item)),
+    );
+    void client.invalidateQueries({ queryKey: ["skills"] });
+  }
+
+  /** Saves the switch at once. It never touches the open editor's draft or the selection. */
+  async function setSkillEnabled(skill: Pick<SkillSummary, "id" | "name">, enabled: boolean) {
+    if (togglingRef.current) return;
+    togglingRef.current = true;
+    setTogglingId(skill.id);
+    setToggleError(null);
+    try {
+      applyEnabledChange(await hub.setSkillEnabled(skill.id, enabled));
+      setToast(
+        enabled
+          ? `${skill.name} is on. Agents can choose it from their next turn.`
+          : `${skill.name} is off. Agents will not use it from their next turn.`,
+      );
+    } catch (error) {
+      setToggleError(String(error));
+    } finally {
+      togglingRef.current = false;
+      setTogglingId(null);
+    }
+  }
+
   const listLoading = listQuery.isPending && !listError;
   const listFailed = listError !== null && listQuery.data === undefined;
   const showLibraryEmpty = !creating && !listLoading && !listFailed && !archived && skills.length === 0;
@@ -133,6 +170,16 @@ export default function Skills() {
             <span>New skill</span>
           </button>
         </div>
+        <p className="split-list-note">Agents choose from skills that are on.</p>
+
+        {toggleError && (
+          <div className="row skill-error-bar" role="alert">
+            <span className="small err">{toggleError}</span>
+            <button type="button" className="btn-sm" onClick={() => setToggleError(null)}>
+              Dismiss
+            </button>
+          </div>
+        )}
 
         <div className="split-list-controls">
           <div className="seg" role="group" aria-label="Skill filter">
@@ -184,17 +231,36 @@ export default function Skills() {
             )}
             {filteredSkills.map((item) => (
               <li key={item.id}>
-                <button
-                  type="button"
-                  className="list-item-btn"
-                  aria-current={!creating && item.id === selectedId ? "true" : undefined}
-                  onClick={() => setSelection({ kind: "skill", id: item.id })}
-                >
-                  <span className="list-item-title cut">{item.name}</span>
-                  <span className="list-item-meta">
-                    Revision {item.revision} · edited {formatSkillDate(item.updated_at)}
-                  </span>
-                </button>
+                <div className={`skill-list-row${!archived && !item.enabled ? " is-off" : ""}`}>
+                  <button
+                    type="button"
+                    className="list-item-btn"
+                    aria-current={!creating && item.id === selectedId ? "true" : undefined}
+                    onClick={() => setSelection({ kind: "skill", id: item.id })}
+                  >
+                    <span className="list-item-title cut">{item.name}</span>
+                    <span className="list-item-meta">
+                      {!archived && !item.enabled && <><span className="skill-state-off">Off</span> · </>}
+                      Revision {item.revision} · edited {formatSkillDate(item.updated_at)}
+                    </span>
+                  </button>
+                  {!archived && (
+                    <>
+                      <SkillSwitch
+                        name={item.name}
+                        enabled={item.enabled}
+                        disabled={togglingId !== null || needsDescription(item)}
+                        describedBy={needsDescription(item) ? `skill-switch-hint-${item.id}` : undefined}
+                        onToggle={() => void setSkillEnabled(item, !item.enabled)}
+                      />
+                      {needsDescription(item) && (
+                        <span id={`skill-switch-hint-${item.id}`} className="visually-hidden">
+                          {NEEDS_DESCRIPTION_HINT}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
               </li>
             ))}
           </ul>
@@ -206,6 +272,9 @@ export default function Skills() {
           <SkillEditor
             key="new"
             skill={null}
+            enabled={false}
+            toggling={false}
+            onToggleEnabled={setSkillEnabled}
             onEditStart={handleEditStart}
             onSaved={handleSaved}
             onLoadLatest={handleLoadLatest}
@@ -231,7 +300,7 @@ export default function Skills() {
             </div>
             <h2>No skills yet</h2>
             <p className="soft small">
-              Reusable Markdown instructions you can pick when sending a room message.
+              Reusable Markdown instructions. Turn a skill on and agents use it when it fits.
             </p>
             <button type="button" className="pri" onClick={startNewSkill}>
               {Icon.plus(16)}
@@ -261,6 +330,9 @@ export default function Skills() {
           <SkillEditor
             key={`skill-${detailQuery.data.id}-${detailQuery.data.archived ? "archived" : "active"}`}
             skill={detailQuery.data}
+            enabled={detailQuery.data.enabled}
+            toggling={togglingId !== null}
+            onToggleEnabled={setSkillEnabled}
             onEditStart={handleEditStart}
             onSaved={handleSaved}
             onLoadLatest={handleLoadLatest}

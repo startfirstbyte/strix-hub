@@ -1,6 +1,13 @@
 import { call, enc } from "./client.ts";
 import type { Attachment } from "./files.ts";
 
+/** A skill revision an agent loaded for one reply. */
+export interface MessageSkill {
+  skill_id: number;
+  revision: number;
+  name: string;
+}
+
 export interface Message {
   id: number;
   kind: "chat" | "event" | "handoff";
@@ -11,6 +18,8 @@ export interface Message {
   created_at: number;
   attachments?: Attachment[];
   task_id?: number | null;
+  /** Skill revisions the agent loaded for this reply; absent when it used none. */
+  skills?: MessageSkill[];
 }
 
 export const messagesApi = {
