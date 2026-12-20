@@ -355,6 +355,28 @@ test("only user messages use bubbles and provider controls follow the reply", as
   assert.equal(replies[0].querySelector(".reply-raw").textContent, "**hello**");
 });
 
+test("a reply shows the skills the agent used before its time, and a reply without skills shows none", async (t) => {
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  await renderChat(t);
+  await act(async () => read.resolve([
+    { id: 1, from: "Claude", kind: "chat", role: null, created_at: 1, body: "Done.",
+      skills: [{ skill_id: 4, revision: 3, name: "Reply style" }, { skill_id: 5, revision: 1, name: "Code review" }] },
+    { id: 2, from: "Codex", kind: "chat", role: null, created_at: 2, body: "Plain reply." },
+  ]));
+  const [withSkills, without] = [...document.querySelectorAll(".them")];
+  const tags = [...withSkills.querySelectorAll(".reply-footer .skill-used-tag")];
+  assert.deepEqual(tags.map((tag) => tag.textContent), [
+    "Used skill: Reply style \u00b7 Rev 3",
+    "Used skill: Code review \u00b7 Rev 1",
+  ]);
+  assert.equal(tags[0].getAttribute("title"), "Used skill: Reply style \u00b7 Rev 3");
+  assert.ok(tags[0].querySelector("svg"));
+  assert.equal(tags[1].nextElementSibling.className, "", "the timestamp comes after the tags");
+  assert.equal(without.querySelector(".skill-used-tag"), null);
+  assert.equal(document.querySelector(".composer-box .skill-used-tag"), null);
+});
+
 test("both senders render safe Markdown tables and only table users get a raw toggle", async (t) => {
   const read = Promise.withResolvers();
   t.mock.method(hub, "messages", () => read.promise);

@@ -323,6 +323,7 @@ mod tests {
             created_at: 0,
             attachments: vec![att.clone()],
             task_id: None,
+            skills: vec![],
         };
         assert_eq!(
             format_message(&with_text),

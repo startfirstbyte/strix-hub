@@ -1,11 +1,16 @@
 //! The user's Skills library: reusable instructions kept as immutable revisions.
 //!
-//! A skill is a row that points at its current revision. Every save that changes the name or the
-//! instructions inserts a new revision and moves the pointer, so a revision a message pinned
-//! later still reads back exactly as it was. A skill is archived and restored, never deleted.
+//! A skill is a row that points at its current revision. Every save that changes the name, the
+//! "When to use" description or the instructions inserts a new revision and moves the pointer, so
+//! a revision a reply recorded later still reads back exactly as it was. A skill is archived and
+//! restored, never deleted. The user turns a skill on or off. Only skills that are on and not
+//! archived are offered to agents, which load one with `hub_skill` (see [`agent`]).
 
+mod agent;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use agent::{AgentSkill, LoadedSkill, agent_skills, library_has_skills, tag_message};
 
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -17,14 +22,20 @@ const LOG_TARGET: &str = module_path!();
 
 /// Longest skill name, counted in Unicode scalar values after trimming.
 pub(crate) const SKILL_NAME_MAX_CHARS: usize = 80;
+/// Longest "When to use" description, counted in Unicode scalar values after trimming.
+pub(crate) const SKILL_DESCRIPTION_MAX_CHARS: usize = 300;
 /// Largest skill instructions text, in UTF-8 bytes.
 pub(crate) const SKILL_INSTRUCTIONS_MAX_BYTES: usize = 32 * 1024;
 
 const NAME_REQUIRED: &str = "Enter a name";
 const NAME_TOO_LONG: &str = "Name must be 80 characters or fewer";
+const DESCRIPTION_TOO_LONG: &str = "When to use must be 300 characters or fewer";
+const DESCRIPTION_REQUIRED_WHILE_ON: &str = "Describe when to use this skill, or turn it off first";
 const INSTRUCTIONS_REQUIRED: &str = "Enter instructions";
 const INSTRUCTIONS_TOO_LARGE: &str = "Instructions must be 32 KB or smaller";
 const RESTORE_TO_EDIT: &str = "Restore the skill to edit it";
+const RESTORE_TO_SWITCH: &str = "Restore the skill to turn it on or off";
+const DESCRIPTION_REQUIRED_TO_ENABLE: &str = "Add when to use this skill before turning it on";
 
 /// A skill or skill revision that does not exist. The management API answers it with HTTP 404.
 #[derive(Debug)]
@@ -41,10 +52,11 @@ impl std::fmt::Display for SkillNotFound {
 
 impl std::error::Error for SkillNotFound {}
 
-/// The name and instructions the user typed for a new skill.
+/// The name, "When to use" description and instructions the user typed for a skill.
 #[derive(Debug, Deserialize)]
 pub(crate) struct SkillDraft {
     pub name: String,
+    pub description: String,
     pub instructions: String,
 }
 
@@ -61,10 +73,14 @@ pub(crate) struct SkillEdit {
 pub(crate) struct SkillSummary {
     pub id: i64,
     pub name: String,
+    /// When to use the skill. Empty until the user writes one.
+    pub description: String,
     /// Number of the current revision, starting at 1.
     pub revision: i64,
     pub revision_id: i64,
     pub archived: bool,
+    /// The user turned the skill on. An archived skill is never offered to agents, whatever this is.
+    pub enabled: bool,
     /// When the current revision was saved, in Unix seconds.
     pub updated_at: i64,
 }
@@ -78,33 +94,33 @@ pub(crate) struct SkillDetail {
     pub created_at: i64,
 }
 
-/// One saved revision of a skill. It never changes after it is written.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct SkillRevision {
-    pub id: i64,
-    pub skill_id: i64,
-    pub revision: i64,
-    pub name: String,
-    pub instructions: String,
-    pub created_at: i64,
-}
-
 /// A message for each field that failed validation.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct FieldErrors {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
 }
 
 impl FieldErrors {
-    fn of(draft: &SkillDraft) -> Self {
+    /// Check a draft. A skill that is on must keep a description, so agents can tell when it fits.
+    fn of(draft: &SkillDraft, enabled: bool) -> Self {
         let name = draft.name.trim();
         let name = if name.is_empty() {
             Some(NAME_REQUIRED)
         } else if name.chars().count() > SKILL_NAME_MAX_CHARS {
             Some(NAME_TOO_LONG)
+        } else {
+            None
+        };
+        let description = draft.description.trim();
+        let description = if description.chars().count() > SKILL_DESCRIPTION_MAX_CHARS {
+            Some(DESCRIPTION_TOO_LONG)
+        } else if enabled && description.is_empty() {
+            Some(DESCRIPTION_REQUIRED_WHILE_ON)
         } else {
             None
         };
@@ -117,12 +133,13 @@ impl FieldErrors {
         };
         Self {
             name: name.map(str::to_string),
+            description: description.map(str::to_string),
             instructions: instructions.map(str::to_string),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.name.is_none() && self.instructions.is_none()
+        self.name.is_none() && self.description.is_none() && self.instructions.is_none()
     }
 }
 
@@ -139,8 +156,8 @@ pub(crate) enum SaveOutcome {
     Conflict { skill: SkillDetail },
 }
 
-const SUMMARY_COLUMNS: &str =
-    "s.id, r.name, r.revision, r.id, s.archived_at IS NOT NULL, r.created_at";
+const SUMMARY_COLUMNS: &str = "s.id, r.name, r.description, r.revision, r.id,
+     s.archived_at IS NOT NULL, s.enabled, r.created_at";
 const CURRENT_REVISION: &str = "skills s JOIN skill_revisions r ON r.id = s.current_revision_id";
 
 impl Hub {
@@ -167,7 +184,8 @@ impl Hub {
 
     /// Save a new skill as revision 1, or report which fields are invalid.
     pub(crate) fn create_skill(&self, draft: &SkillDraft) -> Result<SaveOutcome> {
-        let fields = FieldErrors::of(draft);
+        // A new skill starts off, so it may be saved without a description.
+        let fields = FieldErrors::of(draft, false);
         if !fields.is_empty() {
             return Ok(SaveOutcome::Invalid { fields });
         }
@@ -192,7 +210,7 @@ impl Hub {
         if current.summary.archived {
             bail!(RESTORE_TO_EDIT);
         }
-        let fields = FieldErrors::of(&edit.draft);
+        let fields = FieldErrors::of(&edit.draft, current.summary.enabled);
         if !fields.is_empty() {
             return Ok(SaveOutcome::Invalid { fields });
         }
@@ -200,6 +218,7 @@ impl Hub {
             return Ok(SaveOutcome::Conflict { skill: current });
         }
         let unchanged = edit.draft.name.trim() == current.summary.name
+            && edit.draft.description.trim() == current.summary.description
             && edit.draft.instructions == current.instructions;
         if unchanged {
             return Ok(SaveOutcome::Saved { skill: current });
@@ -222,39 +241,31 @@ impl Hub {
         self.set_archived(id, false)
     }
 
-    /// One revision of a skill, old or current, whether or not the skill is archived.
+    /// Turn a skill on or off. Setting the state it already has changes nothing.
     ///
-    /// Fails with `SkillNotFound` for an unknown revision id.
-    // Used by #9 to resolve a message's pinned revision.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the first caller arrives with #9")
-    )]
-    pub(crate) fn skill_revision(&self, revision_id: i64) -> Result<SkillRevision> {
-        self.conn()
-            .query_row(
-                "SELECT id, skill_id, revision, name, instructions, created_at
-                 FROM skill_revisions WHERE id = ?1",
-                [revision_id],
-                |r| {
-                    Ok(SkillRevision {
-                        id: r.get(0)?,
-                        skill_id: r.get(1)?,
-                        revision: r.get(2)?,
-                        name: r.get(3)?,
-                        instructions: r.get(4)?,
-                        created_at: r.get(5)?,
-                    })
-                },
-            )
-            .optional()?
-            .ok_or_else(|| {
-                SkillNotFound {
-                    subject: "Skill revision",
-                    id: revision_id,
-                }
-                .into()
-            })
+    /// Turning a skill on needs a "When to use" description. It never writes a revision. Fails with
+    /// `SkillNotFound` for an unknown id, and when the skill is archived.
+    pub(crate) fn set_skill_enabled(&self, id: i64, enabled: bool) -> Result<SkillSummary> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let current = detail_in(&tx, id)?.summary;
+        if current.archived {
+            bail!(RESTORE_TO_SWITCH);
+        }
+        if current.enabled == enabled {
+            return Ok(current);
+        }
+        if enabled && current.description.is_empty() {
+            bail!(DESCRIPTION_REQUIRED_TO_ENABLE);
+        }
+        tx.execute(
+            "UPDATE skills SET enabled = ?2 WHERE id = ?1",
+            params![id, enabled],
+        )?;
+        let summary = detail_in(&tx, id)?.summary;
+        tx.commit()?;
+        tracing::debug!(target: LOG_TARGET, skill = id, enabled, "Skill switched");
+        Ok(summary)
     }
 
     fn set_archived(&self, id: i64, archived: bool) -> Result<SkillSummary> {
@@ -282,10 +293,12 @@ fn summary_of(row: &Row<'_>) -> rusqlite::Result<SkillSummary> {
     Ok(SkillSummary {
         id: row.get(0)?,
         name: row.get(1)?,
-        revision: row.get(2)?,
-        revision_id: row.get(3)?,
-        archived: row.get(4)?,
-        updated_at: row.get(5)?,
+        description: row.get(2)?,
+        revision: row.get(3)?,
+        revision_id: row.get(4)?,
+        archived: row.get(5)?,
+        enabled: row.get(6)?,
+        updated_at: row.get(7)?,
     })
 }
 
@@ -299,8 +312,8 @@ fn detail_in(conn: &Connection, id: i64) -> Result<SkillDetail> {
         |r| {
             Ok(SkillDetail {
                 summary: summary_of(r)?,
-                instructions: r.get(6)?,
-                created_at: r.get(7)?,
+                instructions: r.get(8)?,
+                created_at: r.get(9)?,
             })
         },
     )
@@ -318,9 +331,15 @@ fn detail_in(conn: &Connection, id: i64) -> Result<SkillDetail> {
 /// draft and holds the transaction.
 fn insert_revision(conn: &Connection, skill: i64, revision: i64, draft: &SkillDraft) -> Result<()> {
     conn.execute(
-        "INSERT INTO skill_revisions(skill_id, revision, name, instructions)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![skill, revision, draft.name.trim(), draft.instructions],
+        "INSERT INTO skill_revisions(skill_id, revision, name, description, instructions)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            skill,
+            revision,
+            draft.name.trim(),
+            draft.description.trim(),
+            draft.instructions
+        ],
     )?;
     conn.execute(
         "UPDATE skills SET current_revision_id = ?2 WHERE id = ?1",

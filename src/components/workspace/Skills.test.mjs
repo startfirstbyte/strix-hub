@@ -75,6 +75,8 @@ async function mountSkills(t, client) {
 const activeSkill = {
   id: 1,
   name: "Reply style",
+  description: "Use when replying with a status update.",
+  enabled: true,
   revision: 3,
   revision_id: 30,
   archived: false,
@@ -86,6 +88,8 @@ const activeSkill = {
 const secondActiveSkill = {
   id: 3,
   name: "Code review",
+  description: "Use when reviewing a diff.",
+  enabled: false,
   revision: 1,
   revision_id: 31,
   archived: false,
@@ -97,6 +101,8 @@ const secondActiveSkill = {
 const archivedSkill = {
   id: 2,
   name: "Legacy standup",
+  description: "Use for the daily standup.",
+  enabled: false,
   revision: 2,
   revision_id: 20,
   archived: true,
@@ -112,7 +118,7 @@ test("renders empty state when there are no active skills", async (t) => {
   await mountSkills(t, client);
 
   assert.match(text(), /No skills yet/);
-  assert.match(text(), /Reusable Markdown instructions you can pick when sending a room message/);
+  assert.match(text(), /Reusable Markdown instructions\. Turn a skill on and agents use it when it fits/);
   assert.ok(button("New skill"));
 });
 
@@ -129,7 +135,7 @@ test("create with blank fields shows both inline field errors from an invalid ou
   await click(button("Save"));
 
   assert.equal(created.mock.callCount(), 1);
-  assert.deepEqual(created.mock.calls[0].arguments[0], { name: "", instructions: "" });
+  assert.deepEqual(created.mock.calls[0].arguments[0], { name: "", description: "", instructions: "" });
   assert.match(text(), /Enter a name/);
   assert.match(text(), /Enter instructions/);
   assert.equal(document.getElementById("skill-name").getAttribute("aria-invalid"), "true");
@@ -165,7 +171,7 @@ test("stale save conflict shows notice, keeps draft, disables Save, and Load lat
   assert.equal(edited.mock.callCount(), 1);
   assert.deepEqual(edited.mock.calls[0].arguments, [
     1,
-    { name: "Reply style", instructions: "My unsaved draft text." },
+    { name: "Reply style", description: "Use when replying with a status update.", instructions: "My unsaved draft text." },
     30,
   ]);
   assert.match(text(), /This skill changed since you opened it\. It is now revision 4\. Your draft is kept\./);
@@ -200,7 +206,7 @@ test("archived skill opens read-only with Restore and restores back to active", 
   await mountSkills(t, client);
   await click(button("Archived"));
 
-  assert.match(text(), /Archived skills are hidden from the composer\. Revision history is kept\./);
+  assert.match(text(), /Archived skills are not offered to agents\. Revision history is kept\./);
   assert.equal(isReadOnly(document.getElementById("skill-name")), true);
   assert.equal(isReadOnly(document.getElementById("skill-instructions")), true);
   assert.ok(button("Restore"));
@@ -283,4 +289,245 @@ test("keeps the selected skill and unsaved draft in the editor when search hides
   assert.deepEqual(visibleTitles(), []);
   assert.equal(document.getElementById("skill-name").value, "Reply style draft");
   assert.match(text(), /No matching skills\./);
+});
+
+const listSwitch = (name) =>
+  Array.from(document.querySelectorAll(".split-items button[role='switch']")).find((item) =>
+    item.getAttribute("aria-label").endsWith(` ${name}`),
+  );
+const editorSwitch = () => document.querySelector(".editor-head button[role='switch']");
+const descriptionBox = () => document.getElementById("skill-description");
+
+test("the list shows the note, a switch for each active skill, and Off in the meta of an off skill", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill, secondActiveSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+
+  await mountSkills(t, client);
+
+  assert.match(text(), /Agents choose from skills that are on\./);
+  const on = listSwitch("Reply style");
+  assert.equal(on.getAttribute("aria-label"), "Turn off Reply style");
+  assert.equal(on.getAttribute("aria-checked"), "true");
+  assert.equal(on.disabled, false);
+  const off = listSwitch("Code review");
+  assert.equal(off.getAttribute("aria-label"), "Turn on Code review");
+  assert.equal(off.getAttribute("aria-checked"), "false");
+  const rows = Array.from(document.querySelectorAll(".split-items li"), (row) => row.textContent);
+  assert.doesNotMatch(rows[0], /Off/);
+  assert.match(rows[1], /Off · Revision 1 · edited/);
+  assert.equal(document.querySelector(".split-items .list-item-btn button"), null, "no nested buttons");
+});
+
+test("a skill without a description has a disabled switch that explains itself in the list and the editor", async (t) => {
+  const client = newClient(t);
+  const bare = { ...secondActiveSkill, description: "" };
+  t.mock.method(hub, "skills", async () => [bare, activeSkill]);
+  t.mock.method(hub, "skill", async () => bare);
+  const toggled = t.mock.method(hub, "setSkillEnabled", async () => bare);
+
+  await mountSkills(t, client);
+
+  const rowSwitch = listSwitch("Code review");
+  assert.equal(rowSwitch.disabled, true);
+  const hint = document.getElementById(rowSwitch.getAttribute("aria-describedby"));
+  assert.equal(hint.textContent, "Add when to use this skill before turning it on.");
+  assert.equal(listSwitch("Reply style").getAttribute("aria-describedby"), null);
+  assert.equal(editorSwitch().disabled, true);
+  assert.equal(
+    document.getElementById(editorSwitch().getAttribute("aria-describedby")).textContent,
+    "Add when to use this skill before turning it on.",
+  );
+  assert.match(document.querySelector(".editor-head").textContent, /Off/);
+
+  await click(rowSwitch);
+  assert.equal(toggled.mock.callCount(), 0);
+});
+
+test("turning a skill on from the list saves at once, updates the editor and shows a toast", async (t) => {
+  const client = newClient(t);
+  let current = { ...secondActiveSkill };
+  t.mock.method(hub, "skills", async () => [current]);
+  t.mock.method(hub, "skill", async () => current);
+  const toggled = t.mock.method(hub, "setSkillEnabled", async (_id, enabled) => {
+    current = { ...current, enabled };
+    return current;
+  });
+
+  await mountSkills(t, client);
+  assert.match(document.querySelector(".editor-head").textContent, /Off/);
+
+  await click(listSwitch("Code review"));
+
+  assert.deepEqual(toggled.mock.calls[0].arguments, [3, true]);
+  assert.match(text(), /Code review is on\. Agents can choose it from their next turn\./);
+  assert.equal(listSwitch("Code review").getAttribute("aria-checked"), "true");
+  assert.equal(editorSwitch().getAttribute("aria-checked"), "true");
+  assert.match(document.querySelector(".editor-head").textContent, /On/);
+  assert.doesNotMatch(document.querySelector(".split-items").textContent, /Off/);
+
+  await click(editorSwitch());
+
+  assert.deepEqual(toggled.mock.calls[1].arguments, [3, false]);
+  assert.match(text(), /Code review is off\. Agents will not use it from their next turn\./);
+  assert.equal(listSwitch("Code review").getAttribute("aria-checked"), "false");
+});
+
+test("turning a skill off keeps the unsaved draft and the selection", async (t) => {
+  const client = newClient(t);
+  const byId = new Map([
+    [activeSkill.id, { ...activeSkill }],
+    [secondActiveSkill.id, { ...secondActiveSkill }],
+  ]);
+  t.mock.method(hub, "skills", async () => [...byId.values()]);
+  t.mock.method(hub, "skill", async (id) => byId.get(id));
+  t.mock.method(hub, "setSkillEnabled", async (id, enabled) => {
+    byId.set(id, { ...byId.get(id), enabled });
+    return byId.get(id);
+  });
+
+  await mountSkills(t, client);
+  await setValue(document.getElementById("skill-name"), "Reply style draft");
+  await setValue(descriptionBox(), "My unsaved description.");
+
+  await click(listSwitch("Reply style"));
+
+  assert.equal(listSwitch("Reply style").getAttribute("aria-checked"), "false");
+  assert.equal(document.getElementById("skill-name").value, "Reply style draft");
+  assert.equal(descriptionBox().value, "My unsaved description.");
+  assert.equal(button("Save").disabled, false, "the draft is still dirty");
+  assert.equal(document.querySelector(".list-item-btn[aria-current='true']").textContent.includes("Reply style"), true);
+  assert.equal(editorSwitch().getAttribute("aria-checked"), "false");
+});
+
+test("a draft description does not turn the switch on before it is saved", async (t) => {
+  const client = newClient(t);
+  const bare = { ...secondActiveSkill, description: "" };
+  t.mock.method(hub, "skills", async () => [bare]);
+  t.mock.method(hub, "skill", async () => bare);
+
+  await mountSkills(t, client);
+  await setValue(descriptionBox(), "Use when reviewing a diff.");
+
+  assert.equal(editorSwitch().disabled, true);
+});
+
+test("a failed switch request shows the error and keeps the old state", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  t.mock.method(hub, "setSkillEnabled", async () => {
+    throw new Error("Restore the skill to turn it on or off");
+  });
+
+  await mountSkills(t, client);
+  await click(listSwitch("Reply style"));
+
+  const alert = document.querySelector(".split-list [role='alert']");
+  assert.match(alert.textContent, /Restore the skill to turn it on or off/);
+  assert.equal(listSwitch("Reply style").getAttribute("aria-checked"), "true");
+  assert.equal(listSwitch("Reply style").disabled, false, "the switch works again after the error");
+  assert.doesNotMatch(text(), /is off\./);
+
+  await click(button("Dismiss"));
+  assert.equal(document.querySelector(".split-list [role='alert']"), null);
+});
+
+test("a second click on a switch is ignored while its request runs", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  const pending = Promise.withResolvers();
+  const toggled = t.mock.method(hub, "setSkillEnabled", () => pending.promise);
+
+  await mountSkills(t, client);
+  await click(listSwitch("Reply style"));
+  await click(listSwitch("Reply style"));
+
+  assert.equal(toggled.mock.callCount(), 1);
+  assert.equal(listSwitch("Reply style").disabled, true);
+  assert.equal(editorSwitch().disabled, true);
+
+  await act(async () => pending.resolve({ ...activeSkill, enabled: false }));
+  assert.equal(listSwitch("Reply style").disabled, false);
+});
+
+test("the When to use counter turns red over 300 characters and counts trimmed characters", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+
+  await mountSkills(t, client);
+  const counter = () => descriptionBox().parentElement.querySelector(".field-count");
+
+  await setValue(descriptionBox(), "  ab  ");
+  assert.equal(counter().textContent, "2/300");
+  assert.equal(counter().className.includes("is-err"), false);
+  assert.match(text(), /Agents read this to decide when the skill fits\./);
+  assert.equal(descriptionBox().getAttribute("placeholder"), "Describe when agents should pick this skill…");
+
+  await setValue(descriptionBox(), "x".repeat(301));
+  assert.equal(counter().textContent, "301/300");
+  assert.equal(counter().className.includes("is-err"), true);
+  assert.equal(descriptionBox().getAttribute("aria-invalid"), "true");
+
+  await setValue(descriptionBox(), "x".repeat(300));
+  assert.equal(counter().className.includes("is-err"), false);
+});
+
+test("saving sends the description and shows a Hub field error under the field", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  const edited = t.mock.method(hub, "editSkill", async () => ({
+    status: "invalid",
+    fields: { description: "Describe when to use this skill, or turn it off first" },
+  }));
+
+  await mountSkills(t, client);
+  // linkedom does not report a textarea cleared to "" as a change, so use blank text.
+  await setValue(descriptionBox(), "   ");
+  await click(button("Save"));
+
+  assert.deepEqual(edited.mock.calls[0].arguments, [
+    1,
+    { name: "Reply style", description: "   ", instructions: "Be concise." },
+    30,
+  ]);
+  assert.match(text(), /Describe when to use this skill, or turn it off first/);
+  assert.equal(descriptionBox().getAttribute("aria-invalid"), "true");
+
+  await setValue(descriptionBox(), "Use for status.");
+  assert.doesNotMatch(text(), /or turn it off first/);
+});
+
+test("saving a new description enables the switch and keeps the skill's on state", async (t) => {
+  const client = newClient(t);
+  const bare = { ...secondActiveSkill, description: "" };
+  const saved = { ...bare, description: "Use when reviewing a diff.", revision: 2, revision_id: 41 };
+  t.mock.method(hub, "skills", async () => [bare]);
+  t.mock.method(hub, "skill", async () => bare);
+  t.mock.method(hub, "editSkill", async () => ({ status: "saved", skill: saved }));
+
+  await mountSkills(t, client);
+  assert.equal(editorSwitch().disabled, true);
+  await setValue(descriptionBox(), "Use when reviewing a diff.");
+  await click(button("Save"));
+
+  assert.equal(editorSwitch().disabled, false);
+  assert.equal(document.querySelector(".editor-switch-hint"), null);
+});
+
+test("an archived skill has no switch and a read-only description", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async (archived) => (archived ? [archivedSkill] : []));
+  t.mock.method(hub, "skill", async () => archivedSkill);
+
+  await mountSkills(t, client);
+  await click(button("Archived"));
+
+  assert.equal(document.querySelector("button[role='switch']"), null);
+  assert.equal(isReadOnly(descriptionBox()), true);
+  assert.match(text(), /Restore this skill to edit it or turn it on again\./);
+  assert.doesNotMatch(document.querySelector(".split-items").textContent, /Off/);
 });

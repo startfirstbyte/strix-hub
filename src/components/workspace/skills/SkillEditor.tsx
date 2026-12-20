@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   hub,
+  SKILL_DESCRIPTION_MAX_CHARS,
   SKILL_INSTRUCTIONS_MAX_BYTES,
   SKILL_NAME_MAX_CHARS,
   type SaveOutcome,
@@ -9,9 +10,15 @@ import {
   type SkillSummary,
 } from "../../../lib/api";
 import { countTrimmedChars, countUtf8Bytes, formatByteCount, formatSkillDateTime } from "./format";
+import SkillSwitch, { needsDescription, NEEDS_DESCRIPTION_HINT } from "./SkillSwitch";
 
 export interface SkillEditorProps {
   skill: SkillDetail | null;
+  /** Whether the saved skill is on. It comes from the list state, so a draft never changes it. */
+  enabled: boolean;
+  /** True while a switch request runs, so the switch cannot be clicked twice. */
+  toggling: boolean;
+  onToggleEnabled: (skill: Pick<SkillSummary, "id" | "name">, enabled: boolean) => void;
   onEditStart: (id: number) => void;
   onSaved: (skill: SkillDetail, wasNew: boolean) => void;
   onLoadLatest: (skill: SkillDetail) => void;
@@ -19,6 +26,8 @@ export interface SkillEditorProps {
   onRestored: (summary: SkillSummary) => void;
   onDiscardNew: () => void;
 }
+
+const SWITCH_HINT_ID = "skill-switch-hint";
 
 function ConflictNotice({
   serverSkill,
@@ -73,6 +82,9 @@ function ConflictNotice({
  */
 export default function SkillEditor({
   skill,
+  enabled,
+  toggling,
+  onToggleEnabled,
   onEditStart,
   onSaved,
   onLoadLatest,
@@ -82,6 +94,7 @@ export default function SkillEditor({
 }: SkillEditorProps) {
   const [base, setBase] = useState<SkillDetail | null>(skill);
   const [name, setName] = useState(skill?.name ?? "");
+  const [description, setDescription] = useState(skill?.description ?? "");
   const [instructions, setInstructions] = useState(skill?.instructions ?? "");
   const [fieldErrors, setFieldErrors] = useState<SkillFieldErrors>({});
   const [conflict, setConflict] = useState<SkillDetail | null>(null);
@@ -101,12 +114,17 @@ export default function SkillEditor({
   const archived = base?.archived ?? false;
   const isNew = base === null;
   const dirty = isNew
-    ? name.length > 0 || instructions.length > 0
-    : name.trim() !== base.name || instructions !== base.instructions;
+    ? name.length > 0 || description.length > 0 || instructions.length > 0
+    : name.trim() !== base.name ||
+      description.trim() !== base.description ||
+      instructions !== base.instructions;
 
   const nameChars = countTrimmedChars(name);
+  const descriptionChars = countTrimmedChars(description);
   const instructionsBytes = countUtf8Bytes(instructions);
   const nameInvalid = Boolean(fieldErrors.name) || nameChars > SKILL_NAME_MAX_CHARS;
+  const descriptionInvalid =
+    Boolean(fieldErrors.description) || descriptionChars > SKILL_DESCRIPTION_MAX_CHARS;
   const instructionsInvalid =
     Boolean(fieldErrors.instructions) || instructionsBytes > SKILL_INSTRUCTIONS_MAX_BYTES;
   const canSave = !busy && !archived && conflict === null && (isNew || dirty);
@@ -117,6 +135,7 @@ export default function SkillEditor({
       case "saved":
         setBase(outcome.skill);
         setName(outcome.skill.name);
+        setDescription(outcome.skill.description);
         setInstructions(outcome.skill.instructions);
         setFieldErrors({});
         setConflict(null);
@@ -158,7 +177,7 @@ export default function SkillEditor({
 
   function submitSave() {
     if (!canSave) return;
-    const draft = { name, instructions };
+    const draft = { name, description, instructions };
     const current = base;
     void runAction(async () => {
       const outcome = current
@@ -178,6 +197,7 @@ export default function SkillEditor({
     const target = conflict ?? base;
     setBase(target);
     setName(target.name);
+    setDescription(target.description);
     setInstructions(target.instructions);
     setFieldErrors({});
     setConflict(null);
@@ -191,6 +211,7 @@ export default function SkillEditor({
     const latest = conflict;
     setBase(latest);
     setName(latest.name);
+    setDescription(latest.description);
     setInstructions(latest.instructions);
     setFieldErrors({});
     setConflict(null);
@@ -200,7 +221,9 @@ export default function SkillEditor({
   }
 
   function copyMyDraft() {
-    const payload = name.trim() ? `${name.trim()}\n\n${instructions}` : instructions;
+    const payload = [name.trim(), description.trim(), instructions]
+      .filter((part) => part.length > 0)
+      .join("\n\n");
     const clipboard = globalThis.navigator?.clipboard;
     if (!clipboard?.writeText) {
       setActionError("Clipboard is unavailable in this window.");
@@ -237,11 +260,21 @@ export default function SkillEditor({
     });
   }
 
+  const switchNeedsDescription =
+    base !== null && !archived && needsDescription({ description: base.description, enabled });
+  const descriptionDescribedBy = [
+    "skill-description-help",
+    fieldErrors.description ? "skill-description-err" : null,
+    switchNeedsDescription ? SWITCH_HINT_ID : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   const footerNote = conflict
     ? "Unsaved changes · Copy your draft if you need it, then load the latest revision to continue."
     : dirty
       ? "Unsaved changes"
-      : isNew && (fieldErrors.name || fieldErrors.instructions)
+      : isNew && (fieldErrors.name || fieldErrors.description || fieldErrors.instructions)
         ? "Fix the highlighted fields to save."
         : null;
 
@@ -254,8 +287,29 @@ export default function SkillEditor({
           {archived && <span className="chip">Archived</span>}
         </div>
         {archived && <span className="muted xs">Read-only</span>}
-        {!archived && base && !dirty && !conflict && (
-          <span className="muted xs">Saved · {formatSkillDateTime(base.updated_at)}</span>
+        {!archived && base && (
+          <div className="editor-head-meta">
+            {!dirty && !conflict && (
+              <span className="muted xs">Saved · {formatSkillDateTime(base.updated_at)}</span>
+            )}
+            <div className="editor-switch-group">
+              <div className="editor-switch-row">
+                <span className="editor-switch-label">{enabled ? "On" : "Off"}</span>
+                <SkillSwitch
+                  name={base.name}
+                  enabled={enabled}
+                  disabled={toggling || switchNeedsDescription}
+                  describedBy={switchNeedsDescription ? SWITCH_HINT_ID : undefined}
+                  onToggle={() => onToggleEnabled(base, !enabled)}
+                />
+              </div>
+              {switchNeedsDescription && (
+                <span id={SWITCH_HINT_ID} className="editor-switch-hint">
+                  {NEEDS_DESCRIPTION_HINT}
+                </span>
+              )}
+            </div>
+          </div>
         )}
       </header>
 
@@ -281,7 +335,7 @@ export default function SkillEditor({
       {archived && (
         <div className="panel row">
           <p className="small muted">
-            Archived skills are hidden from the composer. Revision history is kept.
+            Archived skills are not offered to agents. Revision history is kept.
           </p>
         </div>
       )}
@@ -311,6 +365,38 @@ export default function SkillEditor({
           {fieldErrors.name && (
             <span id="skill-name-err" className="field-error" role="alert">
               {fieldErrors.name}
+            </span>
+          )}
+        </div>
+
+        <div className="field-group">
+          <div className="field-head">
+            <label className="label" htmlFor="skill-description">When to use</label>
+            <span className={`field-count${descriptionInvalid ? " is-err" : ""}`}>
+              {descriptionChars}/{SKILL_DESCRIPTION_MAX_CHARS}
+            </span>
+          </div>
+          <textarea
+            id="skill-description"
+            className={`field field-desc${archived ? " field-readonly" : ""}${descriptionInvalid ? " field-invalid" : ""}`}
+            rows={2}
+            value={description}
+            readOnly={archived}
+            aria-invalid={descriptionInvalid || undefined}
+            aria-describedby={descriptionDescribedBy}
+            placeholder="Describe when agents should pick this skill…"
+            onChange={(event) => {
+              if (base && !archived) onEditStart(base.id);
+              setDescription(event.target.value);
+              if (fieldErrors.description) setFieldErrors((prev) => ({ ...prev, description: undefined }));
+            }}
+          />
+          <span id="skill-description-help" className="field-help">
+            Agents read this to decide when the skill fits.
+          </span>
+          {fieldErrors.description && (
+            <span id="skill-description-err" className="field-error" role="alert">
+              {fieldErrors.description}
             </span>
           )}
         </div>
@@ -349,7 +435,7 @@ export default function SkillEditor({
       <footer className="editor-foot">
         {archived ? (
           <>
-            <span className="muted xs">Restore this skill to edit it or pick it in rooms again.</span>
+            <span className="muted xs">Restore this skill to edit it or turn it on again.</span>
             <button type="button" className="pri" disabled={busy} onClick={restore}>
               Restore
             </button>
@@ -362,7 +448,7 @@ export default function SkillEditor({
               </button>
             ) : (
               <span className="muted xs">
-                {fieldErrors.name || fieldErrors.instructions
+                {fieldErrors.name || fieldErrors.description || fieldErrors.instructions
                   ? "Fix the highlighted fields to save."
                   : ""}
               </span>

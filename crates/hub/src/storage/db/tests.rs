@@ -49,37 +49,53 @@ fn upgrades_v30_and_both_v31_schemas() {
     }
 }
 
-#[test]
-fn upgrades_v35_to_the_skills_library() {
-    let fresh = open_in_memory().unwrap();
-    for table in ["skills", "skill_revisions"] {
-        assert!(
-            has_column(&fresh, table, "id").unwrap(),
-            "{table} is missing"
-        );
-    }
-
+/// A current database taken back to the shape it had at v35, before the Skills library.
+fn database_at_v35() -> Connection {
     let conn = open_in_memory().unwrap();
     conn.execute_batch(
-        "DROP TABLE skill_revisions;
+        "DROP TABLE message_skills;
+         DROP TABLE skill_revisions;
          DROP TABLE skills;
          INSERT INTO rooms(id, code, name) VALUES (1, 'aaa', 'Old room');",
     )
     .unwrap();
     conn.pragma_update(None, "user_version", 35).unwrap();
     assert!(!has_column(&conn, "skills", "id").unwrap());
+    conn
+}
 
+fn user_version(conn: &Connection) -> i64 {
+    conn.pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn upgrades_v35_to_the_skills_library() {
+    let fresh = open_in_memory().unwrap();
+    for (table, column) in [
+        ("skills", "enabled"),
+        ("skill_revisions", "description"),
+        ("message_skills", "message_id"),
+        ("message_skills", "skill_revision_id"),
+    ] {
+        assert!(
+            has_column(&fresh, table, column).unwrap(),
+            "{table}.{column}"
+        );
+    }
+
+    let conn = database_at_v35();
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
-    let version: i64 = conn
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 36);
-    assert_eq!(SCHEMA_VERSION, 36);
+    assert_eq!(user_version(&conn), 37);
+    assert_eq!(SCHEMA_VERSION, 37);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
+        ("skills", "enabled"),
         ("skill_revisions", "instructions"),
+        ("skill_revisions", "description"),
+        ("message_skills", "message_id"),
     ] {
         assert!(
             has_column(&conn, table, column).unwrap(),
@@ -97,6 +113,106 @@ fn upgrades_v35_to_the_skills_library() {
          UPDATE skills SET current_revision_id = 1 WHERE id = 1;",
     )
     .unwrap();
+    let (enabled, description): (bool, String) = conn
+        .query_row(
+            "SELECT s.enabled, r.description FROM skills s
+             JOIN skill_revisions r ON r.id = s.current_revision_id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(!enabled && description.is_empty());
+}
+
+#[test]
+fn upgrades_v36_keeping_skills_off_with_an_empty_description() {
+    let conn = database_at_v35();
+    conn.execute_batch(include_str!("../../../../../db/migrations/036_skills.sql"))
+        .unwrap();
+    conn.pragma_update(None, "user_version", 36).unwrap();
+    conn.execute_batch(
+        "INSERT INTO skills(id, archived_at, created_at) VALUES (1, NULL, 100), (2, 150, 110);
+         INSERT INTO skill_revisions(id, skill_id, revision, name, instructions, created_at)
+           VALUES (1, 1, 1, 'Review', 'First text', 200),
+                  (2, 1, 2, 'Review PRs', 'Second text', 300),
+                  (3, 2, 1, 'Old', 'Archived text', 250);
+         UPDATE skills SET current_revision_id = 2 WHERE id = 1;
+         UPDATE skills SET current_revision_id = 3 WHERE id = 2;",
+    )
+    .unwrap();
+    assert!(!has_column(&conn, "skills", "enabled").unwrap());
+
+    run_migrations(&conn, 36, SCHEMA_VERSION).unwrap();
+
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    let skills: Vec<(i64, i64, bool, Option<i64>, i64)> = conn
+        .prepare("SELECT id, current_revision_id, enabled, archived_at, created_at FROM skills ORDER BY id")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        skills,
+        [(1, 2, false, None, 100), (2, 3, false, Some(150), 110)],
+        "every skill keeps its pointer and archive state and starts off"
+    );
+    let revisions: Vec<(i64, i64, String, String, String, i64)> = conn
+        .prepare(
+            "SELECT id, revision, name, description, instructions, created_at
+             FROM skill_revisions ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let revision = |id, number, name: &str, text: &str, at| {
+        (
+            id,
+            number,
+            name.to_string(),
+            String::new(),
+            text.to_string(),
+            at,
+        )
+    };
+    assert_eq!(
+        revisions,
+        [
+            revision(1, 1, "Review", "First text", 200),
+            revision(2, 2, "Review PRs", "Second text", 300),
+            revision(3, 1, "Old", "Archived text", 250),
+        ]
+    );
+    // The new table works and its rows follow their message.
+    conn.execute_batch(
+        "INSERT INTO messages(id, room_id, body) VALUES (1, 1, 'Reply');
+         INSERT INTO message_skills(message_id, skill_revision_id) VALUES (1, 2);",
+    )
+    .unwrap();
+    assert!(
+        conn.execute("UPDATE skills SET enabled = 2 WHERE id = 1", [])
+            .is_err(),
+        "enabled accepts only 0 and 1"
+    );
+    conn.execute("DELETE FROM messages WHERE id = 1", [])
+        .unwrap();
+    let tags: i64 = conn
+        .query_row("SELECT count(*) FROM message_skills", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tags, 0);
 }
 
 #[test]
@@ -1434,6 +1550,9 @@ fn assert_schema_is_current(conn: &Connection) {
         "task_gate_state",
         "software_task_checks",
         "software_reviews",
+        "skills",
+        "skill_revisions",
+        "message_skills",
     ] {
         conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
             r.get::<_, i64>(0)
@@ -1470,6 +1589,9 @@ fn assert_schema_is_current(conn: &Connection) {
         ("permission_rules", "role_id"),
         ("permission_requests", "delivery"),
         ("permission_requests", "task_id"),
+        ("skills", "enabled"),
+        ("skill_revisions", "description"),
+        ("message_skills", "skill_revision_id"),
     ] {
         assert!(
             has_column(conn, table, column).unwrap(),

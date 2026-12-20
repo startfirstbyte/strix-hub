@@ -67,10 +67,11 @@ const CALLS = {
   updateRole: [[1, "i"], post("/roles/1", { instructions: "i" })],
   skills: [[true], get("/skills?archived=true")],
   skill: [[2], get("/skills/2")],
-  createSkill: [[{ name: "n", instructions: "i" }], post("/skills", { name: "n", instructions: "i" })],
-  editSkill: [[2, { name: "n", instructions: "i" }, 10], post("/skills/2", { name: "n", instructions: "i", base_revision_id: 10 })],
+  createSkill: [[{ name: "n", description: "d", instructions: "i" }], post("/skills", { name: "n", description: "d", instructions: "i" })],
+  editSkill: [[2, { name: "n", description: "d", instructions: "i" }, 10], post("/skills/2", { name: "n", description: "d", instructions: "i", base_revision_id: 10 })],
   archiveSkill: [[2], post("/skills/2/archive", {})],
   restoreSkill: [[2], post("/skills/2/restore", {})],
+  setSkillEnabled: [[2, true], post("/skills/2/enabled", { enabled: true })],
   file: [[3], ["api_file", { path: "/files/3" }]],
   localFile: [["p"], ["read_local_file", { path: "p" }]],
 };

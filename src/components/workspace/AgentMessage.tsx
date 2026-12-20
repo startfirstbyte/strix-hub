@@ -1,5 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import type { Tokens } from "marked";
+import type { MessageSkill } from "../../lib/api";
+import { Icon } from "../../lib/icons";
 import { splitStatus, type FileRef, type ReplyStatus } from "../../lib/reply";
 import { GraphContext } from "./markdown/CodeBlock";
 import { inline, OpenFileContext } from "./markdown/inline";
@@ -12,10 +14,12 @@ const STATUS_LABEL: Record<ReplyStatus, string> = {
 };
 
 /** Provider reply with Markdown content and actions below the message. */
-export default function AgentMessage({ meta, timestamp, body, onOpenFile, children }: {
+export default function AgentMessage({ meta, timestamp, body, skills, onOpenFile, children }: {
   meta: ReactNode;
   timestamp: string;
   body: string;
+  /** Skill revisions the agent loaded for this reply. */
+  skills?: MessageSkill[];
   /** Click on the chip file: open the viewframe. Otherwise the chip won't click. */
   onOpenFile?: (f: FileRef) => void;
   children?: ReactNode;
@@ -57,6 +61,15 @@ export default function AgentMessage({ meta, timestamp, body, onOpenFile, childr
             <CopyButton text={body} />
           </span>
         )}
+        {skills?.map((skill) => {
+          const label = `Used skill: ${skill.name} · Rev ${skill.revision}`;
+          return (
+            <span key={skill.skill_id} className="skill-used-tag" title={label}>
+              {Icon.book(13)}
+              <span>{label}</span>
+            </span>
+          );
+        })}
         <span>{timestamp}</span>
       </div>
     </div>

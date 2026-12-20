@@ -480,13 +480,15 @@ CREATE TABLE turn_model_usage (
   cost_usd REAL,
   PRIMARY KEY (turn_id, model)
 );
--- Revisions are immutable: a save that changes the name or instructions inserts a new row.
+-- Revisions are immutable: a save that changes the name, description or instructions inserts a new row.
 -- `skills.current_revision_id` points forward at `skill_revisions`. SQLite allows the forward
 -- reference, and a new skill is inserted with NULL before its first revision sets the pointer.
+-- `enabled` is the user's on/off switch. Only skills that are on and not archived reach agents.
 CREATE TABLE skills (
   id                  INTEGER PRIMARY KEY,
   current_revision_id INTEGER REFERENCES skill_revisions(id),
   archived_at         INTEGER,
+  enabled             INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
   created_at          INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE TABLE skill_revisions (
@@ -494,7 +496,14 @@ CREATE TABLE skill_revisions (
   skill_id     INTEGER NOT NULL REFERENCES skills(id),
   revision     INTEGER NOT NULL,
   name         TEXT NOT NULL,
+  description  TEXT NOT NULL DEFAULT '',    -- "When to use": tells an agent when the skill fits
   instructions TEXT NOT NULL,
   created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
   UNIQUE (skill_id, revision)
+);
+-- The skill revision an agent loaded for the final reply of a turn, kept as it was loaded.
+CREATE TABLE message_skills (
+  message_id        INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  skill_revision_id INTEGER NOT NULL REFERENCES skill_revisions(id),
+  PRIMARY KEY (message_id, skill_revision_id)
 );

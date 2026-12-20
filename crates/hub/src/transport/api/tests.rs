@@ -119,9 +119,11 @@ async fn skill_routes_save_archive_and_restore() {
 
         let created = post(
             "/skills",
-            json!({ "name": "Review", "instructions": "Be strict." }),
+            json!({ "name": "Review", "description": "When reviewing.", "instructions": "Be strict." }),
         );
         assert_eq!(created["status"], "saved");
+        assert_eq!(created["skill"]["description"], "When reviewing.");
+        assert_eq!(created["skill"]["enabled"], false);
         let id = created["skill"]["id"].as_i64().unwrap();
         let rev1 = created["skill"]["revision_id"].as_i64().unwrap();
         assert_eq!(created["skill"]["revision"], 1);
@@ -131,14 +133,14 @@ async fn skill_routes_save_archive_and_restore() {
 
         let edited = post(
             &format!("/skills/{id}"),
-            json!({ "name": "Review PRs", "instructions": "Be kind.", "base_revision_id": rev1 }),
+            json!({ "name": "Review PRs", "description": "When reviewing.", "instructions": "Be kind.", "base_revision_id": rev1 }),
         );
         assert_eq!(edited["status"], "saved");
         assert_eq!(edited["skill"]["revision"], 2);
 
         let stale = post(
             &format!("/skills/{id}"),
-            json!({ "name": "Stale", "instructions": "Stale.", "base_revision_id": rev1 }),
+            json!({ "name": "Stale", "description": "x", "instructions": "Stale.", "base_revision_id": rev1 }),
         );
         assert_eq!(stale["status"], "conflict");
         assert_eq!(stale["skill"]["name"], "Review PRs");
@@ -146,7 +148,7 @@ async fn skill_routes_save_archive_and_restore() {
 
         let invalid = post(
             &format!("/skills/{id}"),
-            json!({ "name": " ", "instructions": "ok", "base_revision_id": rev2 }),
+            json!({ "name": " ", "description": "x", "instructions": "ok", "base_revision_id": rev2 }),
         );
         assert_eq!(
             invalid,
@@ -158,7 +160,7 @@ async fn skill_routes_save_archive_and_restore() {
         assert_eq!(get("/skills").as_array().unwrap().len(), 0);
         assert_eq!(get("/skills?archived=true").as_array().unwrap().len(), 1);
         let refused = ureq::post(&format!("{base}/skills/{id}"))
-            .send_json(json!({ "name": "A", "instructions": "b", "base_revision_id": rev2 }));
+            .send_json(json!({ "name": "A", "description": "x", "instructions": "b", "base_revision_id": rev2 }));
         assert!(
             matches!(refused, Err(ureq::Error::StatusCode(400))),
             "{refused:?}"
@@ -178,6 +180,78 @@ async fn skill_routes_save_archive_and_restore() {
         assert!(
             matches!(missing, Err(ureq::Error::StatusCode(404))),
             "{missing:?}"
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skill_enabled_route_turns_a_skill_on_and_off() {
+    let hub = Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let base = format!("http://{addr}");
+        let send = |path: &str, body: serde_json::Value| {
+            ureq::post(&format!("{base}{path}")).send_json(body)
+        };
+        let post = |path: &str, body: serde_json::Value| -> serde_json::Value {
+            send(path, body).unwrap().body_mut().read_json().unwrap()
+        };
+        let status = |result: Result<_, ureq::Error>| match result {
+            Err(ureq::Error::StatusCode(code)) => code,
+            other => panic!("expected an HTTP error status, got {other:?}"),
+        };
+
+        let created = post(
+            "/skills",
+            json!({ "name": "Review", "description": "When reviewing.", "instructions": "Be strict." }),
+        );
+        let id = created["skill"]["id"].as_i64().unwrap();
+        let rev1 = created["skill"]["revision_id"].as_i64().unwrap();
+
+        let on = post(&format!("/skills/{id}/enabled"), json!({ "enabled": true }));
+        assert_eq!(on["id"], id);
+        assert_eq!(on["enabled"], true);
+        assert_eq!(on["description"], "When reviewing.");
+        assert_eq!(on["revision_id"], rev1, "switching writes no revision");
+        let off = post(&format!("/skills/{id}/enabled"), json!({ "enabled": false }));
+        assert_eq!(off["enabled"], false);
+
+        // A skill that is on cannot lose its description.
+        post(&format!("/skills/{id}/enabled"), json!({ "enabled": true }));
+        let blank = post(
+            &format!("/skills/{id}"),
+            json!({ "name": "Review", "description": " ", "instructions": "Be strict.", "base_revision_id": rev1 }),
+        );
+        assert_eq!(
+            blank,
+            json!({ "status": "invalid", "fields": { "description": "Describe when to use this skill, or turn it off first" } })
+        );
+
+        // 400 for a request the Hub refuses, 404 for an unknown skill.
+        let empty = post(
+            "/skills",
+            json!({ "name": "Plain", "description": "", "instructions": "Text." }),
+        );
+        let empty_id = empty["skill"]["id"].as_i64().unwrap();
+        assert_eq!(
+            status(send(&format!("/skills/{empty_id}/enabled"), json!({ "enabled": true }))),
+            400
+        );
+        post(&format!("/skills/{id}/archive"), json!({}));
+        assert_eq!(
+            status(send(&format!("/skills/{id}/enabled"), json!({ "enabled": false }))),
+            400
+        );
+        assert_eq!(
+            status(send("/skills/999999/enabled", json!({ "enabled": true }))),
+            404
         );
     })
     .await
