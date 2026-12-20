@@ -8,7 +8,7 @@ status: stable
 
 # Switch to the `startfirstbyte` Git and GitHub Profile
 
-Always ensure Git and GitHub CLI (`gh`) operations in this repository (`startfirstbyte/strix`) run under the `startfirstbyte` profile before pushing branches, creating or editing pull requests and issues, or inspecting private workflow runs.
+Always ensure Git and GitHub CLI (`gh`) operations in this repository (`startfirstbyte/strix-hub`) run under the `startfirstbyte` profile before pushing branches, creating or editing pull requests and issues, or inspecting private workflow runs.
 
 This playbook applies to developers and coding agents working on machines that have multiple Git or GitHub accounts configured.
 
@@ -61,21 +61,21 @@ if [ -n "$prev_account" ] && [ "$prev_account" != "startfirstbyte" ]; then
   gh auth switch --hostname github.com --user startfirstbyte
 fi
 
-# Run GitHub CLI or HTTPS Git commands for startfirstbyte/strix here
-gh pr status --repo startfirstbyte/strix
+# Run GitHub CLI or HTTPS Git commands for startfirstbyte/strix-hub here
+gh pr status --repo startfirstbyte/strix-hub
 ```
 
-Always pass `--repo startfirstbyte/strix` to `gh` subcommands that accept it.
+Always pass `--repo startfirstbyte/strix-hub` to `gh` subcommands that accept it.
 
 ## 2. Verify Git Remote and SSH Transport
 
-Confirm `origin` points to `startfirstbyte/strix`:
+Confirm `origin` points to `startfirstbyte/strix-hub`:
 
 ```sh
 git remote -v
 ```
 
-Verify that the remote transport can authenticate against `startfirstbyte/strix` before pushing:
+Verify that the remote transport can authenticate against `startfirstbyte/strix-hub` before pushing:
 
 ```sh
 git ls-remote --heads origin
@@ -107,7 +107,7 @@ Do not commit personal usernames, personal email addresses, tokens, or machine-s
 | Check | Command | Expected Result |
 | --- | --- | --- |
 | Active `gh` account | `gh auth status --hostname github.com --active --json hosts --jq '.hosts["github.com"][0].login'` | `startfirstbyte` |
-| Remote repository | `git remote -v` | Points to `startfirstbyte/strix` |
+| Remote repository | `git remote -v` | Points to `startfirstbyte/strix-hub` |
 | Remote authentication | `git ls-remote --heads origin` | Lists remote branches without permission errors |
 | Commit author | `git config --show-origin user.name && git config --show-origin user.email` | Resolves to the intended `startfirstbyte` identity |
 | Working branch | `git branch --show-current` | The branch you mean to change. Check it before every commit and push instead of assuming the branch the turn started on |
