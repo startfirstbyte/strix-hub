@@ -9,7 +9,7 @@ export type BoardGroup = {
 };
 
 const KINDS = ["Desktop", "Tablet", "Mobile"] as const;
-function kindOf(width: number): (typeof KINDS)[number] {
+export function kindOf(width: number): (typeof KINDS)[number] {
   if (width <= 600) return "Mobile";
   if (width <= 1100) return "Tablet";
   return "Desktop";

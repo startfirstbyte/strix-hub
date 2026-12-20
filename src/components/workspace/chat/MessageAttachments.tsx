@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { hub, type Attachment, type Message } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
+import { useCanvasLink } from "../markdown/CanvasLink";
 import { formatBytes } from "./useAttachments";
 
 const IMAGE_CACHE = new Map<string, string>();
@@ -83,6 +84,21 @@ export function attachmentsOf(m: Message, roomFiles: Attachment[]): Attachment[]
   return [...map.values()].sort((a, b) => a.id - b.id);
 }
 
+/** An attached file that is not shown as an image. An artboard opens in Canvas instead of the file viewer. */
+function AttachmentCard({ file, onOpen }: { file: Attachment; onOpen: (f: Attachment) => void }) {
+  const openCanvas = useCanvasLink(file.path);
+  return (
+    <button type="button" className={file.linked ? "card-file linked-file" : "card-file"}
+      title={openCanvas ? "Open in Canvas" : undefined} onClick={openCanvas ?? (() => onOpen(file))}>
+      <span style={{ color: "var(--ink-2)" }}>{openCanvas ? Icon.canvas(18) : Icon.file(18)}</span>
+      <span className="grow">
+        <span style={{ display: "block", fontWeight: 500 }}>{file.name}</span>
+        <span className="small muted">{file.linked ? "Project file · linked" : formatBytes(file.bytes)} · {file.path}</span>
+      </span>
+    </button>
+  );
+}
+
 export default function MessageAttachments({ items, onOpen }: { items: Attachment[]; onOpen: (f: Attachment) => void }) {
   if (!items.length) return null;
   const images = items.filter((f) => !f.linked && f.mime.startsWith("image/"));
@@ -107,15 +123,7 @@ export default function MessageAttachments({ items, onOpen }: { items: Attachmen
           ))}
         </div>
       )}
-      {others.map((f) => (
-        <button key={f.id} type="button" className={f.linked ? "card-file linked-file" : "card-file"} onClick={() => onOpen(f)}>
-          <span style={{ color: "var(--ink-2)" }}>{Icon.file(18)}</span>
-          <span className="grow">
-            <span style={{ display: "block", fontWeight: 500 }}>{f.name}</span>
-            <span className="small muted">{f.linked ? "Project file · linked" : formatBytes(f.bytes)} · {f.path}</span>
-          </span>
-        </button>
-      ))}
+      {others.map((f) => <AttachmentCard key={f.id} file={f} onOpen={onOpen} />)}
     </div>
   );
 }

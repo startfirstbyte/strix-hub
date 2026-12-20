@@ -2,9 +2,11 @@
 
 ## 2026-12-20
 
+- Record that an [artboard path in chat](design/decisions.md#design-canvas) opens Canvas on that artboard, and that **Run** opens it edge to edge in a dialog that covers the whole window.
 - Record how Strix [stores tokens for each Claude model](architecture/technical-spec.md#3-data) and shows a room's usage by model in the Usage popover.
 - Record that [Environment and changes](design/decisions.md#git-branches-and-pull-requests) no longer shows a **Context** figure.
 - Point the [Git profile](playbooks/workflows/git-and-github-profile.md) and [issue and PR](playbooks/workflows/github-issues-and-pull-requests.md) playbooks at `startfirstbyte/strix-hub`, the current repository, instead of `startfirstbyte/strix`.
+- Record that the [Canvas toolbar](design/decisions.md#design-canvas) is one compact row without the **All | One** switch and the open-folder button.
 
 ## 2026-12-19
 
