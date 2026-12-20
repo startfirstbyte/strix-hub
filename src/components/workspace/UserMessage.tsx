@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import type { FileRef } from "../../lib/reply";
+import { CanvasText } from "./markdown/CanvasLink";
 import { OpenFileContext } from "./markdown/inline";
 import { RawToggle } from "./markdown/MessageActions";
 import { blocks } from "./MessageMarkdown";
@@ -24,7 +25,7 @@ export default function UserMessage({ body, timestamp, status, onOpenFile, child
           <OpenFileContext.Provider value={onOpenFile}>
             {raw ? <pre className="mono reply-raw">{body}</pre> : <div className="md-reply">{blocks(tokens)}</div>}
           </OpenFileContext.Provider>
-        ) : body.trim() && <div className="msg-body">{body}</div>}
+        ) : body.trim() && <div className="msg-body"><CanvasText text={body} /></div>}
         {children}
       </div>
       {(wide || timestamp) && (

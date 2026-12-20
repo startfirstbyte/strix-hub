@@ -4,8 +4,9 @@ import type { Attachment, Member, Message } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import { linkTarget, splitStatus, type FileRef } from "../../../lib/reply";
 import { providerMeta } from "./providerMeta";
+import { CanvasChip, CanvasPath, CanvasText, useCanvasTarget } from "../markdown/CanvasLink";
 import ExternalLink from "../markdown/ExternalLink";
-import TaskFile, { isCanvasPath } from "./TaskFile";
+import TaskFile from "./TaskFile";
 
 const MAX_TALK_CHARS = 240;
 
@@ -77,11 +78,25 @@ function conciseMessageBody(m: Message, mentionToken: string | null): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function renderTalkBody(
-  text: string,
-  onOpenPath: (f: FileRef) => void,
-  onOpenCanvas?: () => void,
-): ReactNode[] {
+function TalkFileChip({ file, onOpenPath }: { file: FileRef; onOpenPath: (f: FileRef) => void }) {
+  const canvas = useCanvasTarget(file.path);
+  if (canvas) return <CanvasChip canvasRef={canvas.ref} path={file.path} onOpen={canvas.open} />;
+  const label = (
+    <>
+      {Icon.file(13)}
+      <span className="fc-name">{file.name}</span>
+      {file.lines && <span className="ln">:{file.lines}</span>}
+    </>
+  );
+  if (!file.absolute) return <span className="file-chip off" title={file.path}>{label}</span>;
+  return (
+    <button type="button" className="file-chip" title={`${file.path}${file.lines ? `:${file.lines}` : ""}\nClick to view`} onClick={() => onOpenPath(file)}>
+      {label}
+    </button>
+  );
+}
+
+function renderTalkBody(text: string, onOpenPath: (f: FileRef) => void): ReactNode[] {
   const rawTokens = marked.lexer(text, { gfm: true, breaks: false });
   const tokens = flattenInlineTokens(rawTokens);
   const out: ReactNode[] = [];
@@ -90,15 +105,20 @@ function renderTalkBody(
   const pushText = (s: string, key: string, bold = false, code = false) => {
     if (!s || charBudget <= 0) return;
     let piece = s;
+    // A cut piece may name a different path than the full text did, so it never becomes a chip.
+    let cut = false;
     if (piece.length > charBudget) {
       piece = `${piece.slice(0, Math.max(0, charBudget - 1)).trimEnd()}…`;
       charBudget = 0;
+      cut = true;
     } else {
       charBudget -= piece.length;
     }
-    if (code) out.push(<code key={key} className="inline-code">{piece}</code>);
-    else if (bold) out.push(<strong key={key}>{piece}</strong>);
-    else out.push(<span key={key}>{piece}</span>);
+    if (code) {
+      const plain = <code key={key} className="inline-code">{piece}</code>;
+      out.push(cut ? plain : <CanvasPath key={key} path={piece} fallback={plain} />);
+    } else if (bold) out.push(<strong key={key}>{piece}</strong>);
+    else out.push(<span key={key}>{cut ? piece : <CanvasText text={piece} />}</span>);
   };
 
   tokens.forEach((tok, i) => {
@@ -108,30 +128,7 @@ function renderTalkBody(
       const target = linkTarget(t.href);
       const label = t.type === "link" ? t.text : (t.text || t.href);
       if (target.kind === "file") {
-        const f = target.file;
-        const canCanvas = isCanvasPath(f.path) && !!onOpenCanvas;
-        const chipLabel = (
-          <>
-            {canCanvas ? Icon.canvas(13) : Icon.file(13)}
-            <span className="fc-name">{f.name}</span>
-            {f.lines && <span className="ln">:{f.lines}</span>}
-          </>
-        );
-        if (canCanvas) {
-          out.push(
-            <button key={key} type="button" className="file-chip" title={`${f.path}\nOpen Canvas`} onClick={() => onOpenCanvas()}>
-              {chipLabel}
-            </button>,
-          );
-        } else if (f.absolute) {
-          out.push(
-            <button key={key} type="button" className="file-chip" title={`${f.path}${f.lines ? `:${f.lines}` : ""}\nClick to view`} onClick={() => onOpenPath(f)}>
-              {chipLabel}
-            </button>,
-          );
-        } else {
-          out.push(<span key={key} className="file-chip off" title={f.path}>{chipLabel}</span>);
-        }
+        out.push(<TalkFileChip key={key} file={target.file} onOpenPath={onOpenPath} />);
         return;
       }
       if (target.kind === "url") {
@@ -164,14 +161,13 @@ function renderTalkBody(
  * Memoized because task and member updates re-render the task rows. Member data arrives as strings, so a
  * rename or a new color still renders. The callbacks must be stable.
  */
-const TalkMessage = memo(function TalkMessage({ m, mentionToken, target, colorClass, onOpenFile, onOpenPath, onOpenCanvas }: {
+const TalkMessage = memo(function TalkMessage({ m, mentionToken, target, colorClass, onOpenFile, onOpenPath }: {
   m: Message;
   mentionToken: string | null;
   target: string | null;
   colorClass: string;
   onOpenFile: (file: Attachment) => void;
   onOpenPath: (file: FileRef) => void;
-  onOpenCanvas?: () => void;
 }) {
   const body = conciseMessageBody(m, mentionToken);
   return (
@@ -180,21 +176,20 @@ const TalkMessage = memo(function TalkMessage({ m, mentionToken, target, colorCl
         {target ? `${m.from} → ${target}` : m.from}
       </b>
       <span className="task-talk-body">
-        {body ? renderTalkBody(body, onOpenPath, onOpenCanvas) : null}
+        {body ? renderTalkBody(body, onOpenPath) : null}
         {(m.attachments ?? []).map((att) => (
-          <TaskFile key={att.id} file={att} onOpenFile={onOpenFile} onOpenCanvas={onOpenCanvas} />
+          <TaskFile key={att.id} file={att} onOpenFile={onOpenFile} />
         ))}
       </span>
     </div>
   );
 });
 
-export default function TaskTalk({ taskMessages, members, onOpenFile, onOpenPath, onOpenCanvas }: {
+export default function TaskTalk({ taskMessages, members, onOpenFile, onOpenPath }: {
   taskMessages: Message[];
   members: Member[];
   onOpenFile: (file: Attachment) => void;
   onOpenPath: (file: FileRef) => void;
-  onOpenCanvas?: () => void;
 }) {
   if (!taskMessages.length) return null;
   return (
@@ -206,8 +201,7 @@ export default function TaskTalk({ taskMessages, members, onOpenFile, onOpenPath
         const mention = findMentionedTarget(m.body, m.from, members);
         return (
           <TalkMessage key={m.id} m={m} mentionToken={mention?.token ?? null} target={mention?.target ?? null}
-            colorClass={memberColorClass(m.from, members)} onOpenFile={onOpenFile} onOpenPath={onOpenPath}
-            onOpenCanvas={onOpenCanvas} />
+            colorClass={memberColorClass(m.from, members)} onOpenFile={onOpenFile} onOpenPath={onOpenPath} />
         );
       })}
     </div>

@@ -13,7 +13,6 @@
     "core:window:allow-internal-toggle-maximize",
     "dialog:allow-open",
     "opener:allow-open-path",
-    { "identifier": "opener:allow-open-url", "allow": [{ "url": "http://*" }, { "url": "https://*" }] },
-    "opener:allow-reveal-item-in-dir"
+    { "identifier": "opener:allow-open-url", "allow": [{ "url": "http://*" }, { "url": "https://*" }] }
   ]
 }

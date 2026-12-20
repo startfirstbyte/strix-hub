@@ -41,13 +41,15 @@ function zoomAt(v: { s: number; x: number; y: number }, next: number, cx: number
   return { s, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k };
 }
 
-export function useCanvasViewport(boards: CanvasBoard[], page: string | undefined, view: "grid" | "one", one: string | null, tool: Tool) {
+export function useCanvasViewport(boards: CanvasBoard[], page: string | undefined, tool: Tool) {
   // Looking angle: s = ratio (1 = 100%), (x, y) = movement of the artboard layer in the canvas area.
   const [vp, setVp] = useState({ s: 1, x: 0, y: 0 });
   const areaRef = useRef<HTMLDivElement>(null);
   const boardsRef = useRef<HTMLDivElement>(null);
-  // true when users self-zoom/pan: stop self-fit until they click the fit button or change the page/artboard.
+  // true when users self-zoom/pan: stop auto-fit and auto-centering until they click the fit button or change the page/artboard.
   const touchedRef = useRef(false);
+  // The artboard being kept centered, as the layout settles, until the user zooms or pans.
+  const focusedRef = useRef<string | null>(null);
   // The artboard is in Play mode. The default artboard is for viewing only: the iframe
   // does not accept mouse/keyboard so it must always be pushed, scratched, pulled and controlled canvas.
   // The static (no script) page has a full-screen view button; the script/handler page has a Play button.
@@ -62,7 +64,7 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
   const [auto, setAuto] = useState<Record<string, number>>({});
 
   /** Extend so that the entire artboard appears to be narrowing the canvas area (not oversizing 100%). */
-  const fit = useCallback(() => {
+  const fitAll = useCallback(() => {
     const area = areaRef.current;
     const layer = boardsRef.current;
     if (!area || !layer) return;
@@ -75,20 +77,49 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
     setVp({ s, x: (aw - bw * s) / 2, y: Math.max(0, (ah - bh * s) / 2) });
   }, []);
 
-  /** Center one artboard, fully visible at no more than 100%, and keep auto-fit from undoing it. */
-  const focusBoard = useCallback((file: string) => {
+  /** Center one artboard, fully visible at no more than 100%. False when it is not mounted or has no size yet. */
+  const center = useCallback((file: string): boolean => {
     const area = areaRef.current;
     const frame = Array.from(boardsRef.current?.querySelectorAll<HTMLIFrameElement>("iframe.board") ?? [])
       .find((f) => f.dataset.file === file);
     // Nothing between `.board-item` and `.boards` is positioned, so these offsets are in the unscaled layer.
     const item = frame?.closest<HTMLElement>(".board-item");
-    if (!area || !item) return;
+    if (!area || !item) return false;
     const { w: aw, h: ah } = visibleSize(area);
     const { offsetLeft: left, offsetTop: top, offsetWidth: w, offsetHeight: h } = item;
-    if (aw <= 0 || ah <= 0 || !w || !h) return;
+    if (aw <= 0 || ah <= 0 || !w || !h) return false;
     const s = clampScale(Math.min(1, (aw - 2 * FOCUS_PADDING) / w, (ah - 2 * FOCUS_PADDING) / h));
-    touchedRef.current = true;
     setVp({ s, x: (aw - w * s) / 2 - left * s, y: (ah - h * s) / 2 - top * s });
+    return true;
+  }, []);
+
+  /**
+   * Center one artboard and keep it centered as the layout settles (its frame mounts after a page change, and
+   * artboards without a declared size report their height late), until the user zooms or pans.
+   */
+  const focusBoard = useCallback((file: string) => {
+    focusedRef.current = file;
+    touchedRef.current = false;
+    center(file);
+  }, [center]);
+
+  /** Auto-fit after a layout change: keep the focused artboard centered, otherwise fit everything. */
+  const refit = useCallback(() => {
+    const file = focusedRef.current;
+    if (file && center(file)) return;
+    fitAll();
+  }, [center, fitAll]);
+
+  /** The fit button and shortcuts: fit everything. */
+  const fit = useCallback(() => {
+    focusedRef.current = null;
+    fitAll();
+  }, [fitAll]);
+
+  /** Hand the view back to auto-fit, for a new page or artboard. */
+  const resetView = useCallback(() => {
+    focusedRef.current = null;
+    touchedRef.current = false;
   }, []);
 
   /** Zoom by button/key: around the center of the canvas. */
@@ -148,26 +179,26 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
   const groups = groupBoards(boards, (b) => sizeOf(b).w);
   const sig = boards.map((b) => `${b.file}:${sizeOf(b).w}x${sizeOf(b).h}:${b.group ?? ""}`).join("|");
 
-  // Change the page/view/tool and lock the entire screen.
+  // Change the page/tool and lock the entire screen.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- leaves full screen when the view under it changes.
     setFullscreen(null);
-  }, [page, view, one, tool]);
+  }, [page, tool]);
 
   // Self-fitting: the entire artboard looks like a frame, right, not a scroll.
   useLayoutEffect(() => {
-    if (!touchedRef.current) fit();
-  }, [fit, sig, view, one, page]);
+    if (!touchedRef.current) refit();
+  }, [refit, sig, page]);
 
   useEffect(() => {
     const area = areaRef.current;
     if (!area) return;
     const ro = new ResizeObserver(() => {
-      if (!touchedRef.current) fit();
+      if (!touchedRef.current) refit();
     });
     ro.observe(area);
     return () => ro.disconnect();
-  }, [fit]);
+  }, [refit]);
 
   // Wheel: Ctrl/Cmd (or pinch) = zoom around the pointer, the rest = pan.
   useEffect(() => {
@@ -239,5 +270,5 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
     return () => window.removeEventListener("message", onMessage);
   }, [wheelZoom, zoomKey]);
 
-  return { vp, setVp, areaRef, boardsRef, touchedRef, live, fullscreen, setFullscreen, fit, focusBoard, zoomBy, groups, sizeOf };
+  return { vp, setVp, areaRef, boardsRef, touchedRef, resetView, live, fullscreen, setFullscreen, fit, focusBoard, zoomBy, groups, sizeOf };
 }

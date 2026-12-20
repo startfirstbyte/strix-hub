@@ -1,8 +1,10 @@
 /* Canvas */
 .canvas { flex: 1; min-width: 360px; display: flex; flex-direction: column; background: var(--surface); }
-.canvas-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.canvas-bar { display: flex; flex: none; align-items: center; gap: 4px; height: 40px; padding: 0 8px; border-bottom: 1px solid var(--line); }
+.canvas-bar > .btn:not(.icon-btn-sm), .canvas-pages > .btn { min-height: 30px; padding: 4px 8px; font-size: 14px; }
+.canvas-bar > .btn { flex: none; }
 .canvas-bar .btn:disabled { opacity: .5; cursor: default; }
-.canvas-bar .menu { max-height: calc(100vh - 110px); overflow-y: auto; }
+.canvas-bar .menu { top: calc(100% + 4px); max-height: calc(100vh - 110px); overflow-y: auto; }
 .canvas-body { flex: 1; min-height: 0; display: flex; }
 .board-list { flex: none; width: 200px; overflow-y: auto; padding: 8px; border-right: 1px solid var(--line); }
 .board-list ul { list-style: none; margin: 0 0 12px; padding: 0; }
@@ -26,12 +28,24 @@
 .board-btn { display: inline-flex; align-items: center; gap: 0.3em; padding: 0.15em 0.7em; font-size: 0.85em; border: 1px solid var(--line); border-radius: 0.5em; background: var(--surface); color: var(--ink-2); cursor: pointer; }
 .board-btn:hover { background: var(--sunk); color: var(--ink); }
 .board-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); }
-.fs-overlay { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: var(--ground); }
-.fs-bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
-.fs-stage { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; display: flex; padding: 24px; }
+.fs-overlay { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; background: var(--ground); color: var(--ink); }
+.fs-overlay:focus { outline: none; }
+/* Floats over the artboard: only Stop shows until the pointer or the keyboard reaches it. */
+.fs-controls { position: absolute; top: 8px; left: 8px; z-index: 1; display: flex; align-items: center; height: 32px; overflow: hidden; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); box-shadow: 0 2px 8px var(--shadow); user-select: none; }
+.fs-stop { display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: inherit; }
+.fs-stop:hover { background: var(--sunk); }
+.fs-more { display: flex; align-items: center; height: 100%; }
+.fs-more b { max-width: 240px; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 30px; cursor: grab; }
+.fs-controls .win-btn { width: 36px; height: 30px; box-shadow: none; }
+.fs-controls .win-btn.is-close { display: none; }
+.fs-stop:focus-visible, .fs-controls .win-btn:focus-visible { outline-offset: -2px; }
+.fs-controls:not(:hover, :has(:focus-visible)) { opacity: .7; }
+.fs-controls:not(:hover, :has(:focus-visible)) .fs-more { display: none; }
+.fs-stage { flex: 1; min-height: 0; overflow: hidden; display: flex; }
 .fs-frame { margin: auto; flex: none; }
 .board-label b { color: var(--ink-2); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .board { border: 0; border-radius: 12px; background: #fff; box-shadow: 0 0 0 1px var(--line); display: block; }
+.fs-overlay .board { border-radius: 0; }
 .board-wrap { position: relative; }
 .board-wrap .shield { position: absolute; inset: 0; cursor: crosshair; }
 .toolbar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 16px); white-space: nowrap; display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px; align-items: center; }
@@ -53,10 +67,11 @@
 .room-action-dialog .row { justify-content: flex-end; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 100%; color: var(--muted); text-align: center; padding: 24px; }
 
-.canvas-pages { position: relative; }
-.canvas-pages > .btn { font-weight: 500; }
+.canvas-pages { position: relative; min-width: 0; }
+.canvas-pages > .btn { font-weight: 500; max-width: 100%; }
+.canvas-pages > .btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-pages > .btn svg { flex: none; }
 .canvas-menu-note { padding: 6px 12px; margin: 0; }
-.field.canvas-select { width: auto; padding: 6px 10px; }
 .toolbar-sep { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
 .field.canvas-ask { width: 260px; padding: 6px 10px; }
 .btn.canvas-ask-open { background: var(--sunk); }

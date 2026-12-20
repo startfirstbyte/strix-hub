@@ -246,6 +246,126 @@ test("Room portals controls into the shared header and resets expanded Canvas on
   }
 });
 
+test("an artboard mentioned in chat opens in Canvas, and reopening Canvas from the header does not jump back", async (t) => {
+  const { window, document } = parseHTML("<html><body><div id='header'></div><div id='root'></div></body></html>");
+  document.oninput = null;
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  // linkedom has no layout: the virtualized timeline needs a viewport and row heights to mount rows.
+  Object.defineProperties(window.HTMLElement.prototype, {
+    offsetHeight: { configurable: true, get: () => 40 },
+    offsetWidth: { configurable: true, get: () => 600 },
+    offsetLeft: { configurable: true, get: () => 0 },
+    offsetTop: { configurable: true, get: () => 0 },
+    clientWidth: { configurable: true, get: () => 600 },
+    clientHeight: { configurable: true, get: () => 800 },
+  });
+  window.HTMLElement.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, right: 600 });
+  window.matchMedia = () => ({ matches: true });
+  const globals = {
+    window,
+    document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    getComputedStyle: () => ({ minWidth: "320px" }),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    });
+  }
+  const login = ".strix/canvas/Flow/Login.html";
+  const messages = [
+    { id: 1, from: "You", kind: "chat", role: null, created_at: 1, body: `Please review ${login}` },
+    {
+      id: 2, from: "Codex", kind: "chat", role: null, created_at: 2,
+      body: `Done: \`${login}\` and [the other one](.strix/canvas/Flow/Other.html).`,
+    },
+  ];
+  const board = (file) => ({ file, width: 100, height: 100 });
+  window.__TAURI_INTERNALS__ = {
+    convertFileSrc: () => "about:blank",
+    invoke(command, { path }) {
+      assert.equal(command, "api");
+      if (path === "/rooms/demo") {
+        return Promise.resolve({
+          room: { name: "Demo", folder: "C:\\proj", flow: "roles", permission_mode: "auto" },
+          members: [], handoffs: [], permission_mode_limits: {},
+        });
+      }
+      if (path === "/rooms/demo/canvas") {
+        return Promise.resolve({
+          version: 1,
+          pages: [
+            { name: "Home", boards: [board("index.html")] },
+            { name: "Flow", boards: [board("Login.html"), board("Other.html")] },
+          ],
+        });
+      }
+      if (path === "/rooms/demo/messages?after=0") return Promise.resolve(messages);
+      if (path.endsWith("/env")) return Promise.resolve(null);
+      return Promise.resolve([]);
+    },
+  };
+
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false },
+  });
+  t.after(() => server.close());
+  const { default: Room } = await server.ssrLoadModule("/src/components/workspace/Room.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const client = new QueryClient();
+  const header = document.getElementById("header");
+  const rootEl = document.getElementById("root");
+  const root = createRoot(rootEl);
+  notifyManager.setScheduler(queueMicrotask);
+  t.after(() => notifyManager.setScheduler((callback) => setTimeout(callback, 0)));
+  const chip = (scope, label) => [...scope.querySelectorAll("button.file-chip")].find((node) => node.textContent === label);
+  const shown = () => [
+    rootEl.querySelector(".canvas-pages button").textContent,
+    [...rootEl.querySelectorAll("button")].find((node) => node.textContent.includes("Run")).getAttribute("title"),
+  ];
+
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client },
+      createElement(Room, { code: "demo", header, onOpenRoles() {} }),
+    )));
+    assert.equal(rootEl.querySelector(".canvas"), null);
+    const user = rootEl.querySelector(".me .msg-body");
+    const reply = rootEl.querySelector(".them .reply-content");
+    assert.deepEqual([...user.querySelectorAll("button")].map((node) => node.textContent), ["Flow/Login.html"]);
+    assert.deepEqual([...reply.querySelectorAll("button.file-chip")].map((node) => node.textContent),
+      ["Flow/Login.html", "Flow/Other.html"]);
+
+    await act(async () => chip(reply, "Flow/Login.html").click());
+    assert.ok(rootEl.querySelector(".canvas"));
+    assert.deepEqual(shown(), ["Flow", "Run Login.html: try it interactively"]);
+
+    await act(async () => chip(reply, "Flow/Other.html").click());
+    assert.deepEqual(shown(), ["Flow", "Run Other.html: try it interactively"]);
+    await act(async () => chip(user, "Flow/Login.html").click());
+    assert.deepEqual(shown(), ["Flow", "Run Login.html: try it interactively"]);
+
+    // The mention is forgotten on close, so the header shows the canvas as it opens by default.
+    await act(async () => header.querySelector('[aria-label="Close canvas"]').click());
+    assert.equal(rootEl.querySelector(".canvas"), null);
+    await act(async () => header.querySelector('[aria-label="Open canvas"]').click());
+    assert.deepEqual(shown(), ["Home", "Run index.html: try it interactively"]);
+
+    // Clicking again after closing still selects the artboard.
+    await act(async () => chip(reply, "Flow/Other.html").click());
+    assert.deepEqual(shown(), ["Flow", "Run Other.html: try it interactively"]);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});
+
 test("Labels room renders compact breadcrumb header and the provider menu", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='header'></div><div id='root'></div></body></html>");
   document.oninput = null;
