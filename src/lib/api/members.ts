@@ -42,9 +42,9 @@ export interface Activity {
   started_at: number;
   steps: ActivityStep[];
   /** The tool is running; null = agent is thinking. */
-  current: { tool: string; detail: string; started_at: number } | null;
+  current: { tool: string; detail: string; title?: string | null; started_at: number } | null;
   /** A maximum of 20 jobs, old ones. */
-  recent: { tool: string; detail: string; seconds: number }[];
+  recent: { tool: string; detail: string; title?: string | null; seconds: number }[];
 }
 
 export const membersApi = {
