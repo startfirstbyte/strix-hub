@@ -350,8 +350,19 @@ body.room-preview { display: flex; height: 100vh; overflow: hidden; }
 .board-list .btn[aria-current="true"] { background: var(--accent-soft); color: var(--ink); }
 .canvas-flash { position: absolute; left: var(--sp-4); bottom: var(--sp-5); padding: var(--sp-1) 10px; border-radius: var(--r); background: var(--surface); color: var(--muted); font-size: var(--fs-sm); }
 .fs-overlay { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; background: var(--ground); color: var(--ink); }
+.fs-overlay:focus { outline: none; }
 .fs-overlay:not([open]) { display: none; }
-.fs-bar { display: flex; align-items: center; gap: var(--sp-2); flex: none; height: 40px; padding-left: var(--sp-3); background: var(--surface); box-shadow: inset 0 -1px var(--line); user-select: none; }
+/* Floats over the artboard: only Stop shows until the pointer or the keyboard reaches it. */
+.fs-controls { position: absolute; top: var(--sp-2); left: var(--sp-2); z-index: 1; display: flex; align-items: center; height: 32px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); user-select: none; }
+.fs-stop { display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--r-pill); background: transparent; color: inherit; }
+.fs-stop:hover { background: var(--sunk); }
+.fs-more { display: flex; align-items: center; height: 100%; }
+.fs-more b { max-width: 240px; padding: 0 var(--sp-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 30px; cursor: grab; }
+.fs-controls .win-btn { width: 36px; height: 30px; box-shadow: none; }
+.fs-controls .win-btn.is-close { display: none; }
+.fs-stop:focus-visible, .fs-controls .win-btn:focus-visible { outline-offset: -2px; }
+.fs-controls:not(:hover, :has(:focus-visible)) { opacity: .7; }
+.fs-controls:not(:hover, :has(:focus-visible)) .fs-more { display: none; }
 .fs-stage { flex: 1; min-height: 0; overflow: hidden; display: flex; }
 .fs-frame { margin: auto; flex: none; }
 .room-preview .fs-overlay .board { border-radius: 0; }

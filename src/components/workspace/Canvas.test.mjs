@@ -354,8 +354,9 @@ test("Run shows a desktop artboard edge to edge and keeps a phone artboard at it
     near(m.frame[0], 800);
     near(m.frame[1], 600);
     for (const name of ["Minimize", "Maximize"]) assert.ok(dialog().querySelector(`button[aria-label="${name}"]`), name);
-    assert.deepEqual([...dialog().querySelectorAll(".fs-bar > *")].map((n) => n.className.split(" ")[0]),
-      ["board-btn", "", "grow", "window-controls"]);
+    assert.equal(dialog().querySelector(".fs-bar"), null);
+    assert.equal(dialog().querySelector("button").getAttribute("aria-label"), "Stop");
+    assert.equal(dialog().querySelector("[data-tauri-drag-region]").textContent, "Wide");
     await act(async () => button("Stop").click());
 
     // A desktop board narrower than the stage still fills it, at 100%.

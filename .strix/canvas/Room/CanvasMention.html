@@ -119,15 +119,15 @@
   </section>
 </main>
 </div>
-<dialog class="fs-overlay" id="run-view" aria-label="Run artboard">
-  <div class="fs-bar">
-    <button type="button" class="btn" id="run-close" title="Stop (Esc)"><svg class="i" width="16" height="16"><use href="#i-x"/></svg> Stop</button>
-    <b id="run-title"></b>
-    <span class="grow"></span>
-    <div class="window-controls">
-      <button type="button" class="win-btn" aria-label="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"/></svg></button>
-      <button type="button" class="win-btn" aria-label="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z"/></svg></button>
-      <button type="button" class="win-btn is-close" aria-label="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"/></svg></button>
+<dialog class="fs-overlay" id="run-view" tabindex="-1" autofocus aria-label="Run artboard">
+  <div class="fs-controls">
+    <button type="button" class="fs-stop" id="run-close" aria-label="Stop" title="Stop (Esc)"><svg class="i" width="16" height="16"><use href="#i-x"/></svg></button>
+    <div class="fs-more">
+      <b id="run-title" title="Drag to move the window"></b>
+      <div class="window-controls">
+        <button type="button" class="win-btn" aria-label="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"/></svg></button>
+        <button type="button" class="win-btn" aria-label="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z"/></svg></button>
+      </div>
     </div>
   </div>
   <div class="fs-stage" id="run-stage"><div class="fs-frame" id="run-frame"></div></div>
