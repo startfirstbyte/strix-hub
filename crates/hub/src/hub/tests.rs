@@ -907,6 +907,11 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                  INSERT INTO permission_rules(project_id, provider, rule, scope, created_from_request)
                      VALUES ({p}, 'claude_code', 'always {marker}', 'always',
                              (SELECT max(id) FROM permission_requests));
+                 INSERT INTO skills DEFAULT VALUES;
+                 INSERT INTO skill_revisions(skill_id, revision, name, instructions)
+                     VALUES (last_insert_rowid(), 1, 'Skill {marker}', 'Text');
+                 INSERT INTO message_skills(message_id, skill_revision_id)
+                     VALUES ((SELECT max(id) FROM messages WHERE room_id = {r}), last_insert_rowid());
                  UPDATE rooms SET writer_member_id = {first}, master_member_id = {second} WHERE id = {r};"
             ))
             .unwrap();
@@ -1705,6 +1710,7 @@ fn dropped_view(id: i64, role: Option<&str>, kind: &str, task_id: Option<i64>) -
         created_at: 0,
         attachments: vec![],
         task_id,
+        skills: vec![],
     }
 }
 

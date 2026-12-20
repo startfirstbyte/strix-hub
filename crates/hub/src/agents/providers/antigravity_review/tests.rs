@@ -820,3 +820,84 @@ async fn isolated_handoff_action_saves_without_an_approval_request() {
         .unwrap();
     assert_eq!(requests, 0);
 }
+
+#[tokio::test]
+async fn isolated_skill_action_loads_an_enabled_skill_even_in_a_read_only_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let room = hub
+        .create_room("", "Skills", dir.path().to_str(), "review")
+        .unwrap();
+    let member_id = hub
+        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .unwrap();
+    let mut job = hub.agent_job(member_id).unwrap().unwrap();
+    job.permission_mode = Some(RoomPermissionMode::Auto);
+    job.can_write = false;
+    let crate::skills::SaveOutcome::Saved { skill } = hub
+        .create_skill(&crate::skills::SkillDraft {
+            name: "Review".into(),
+            description: "When reviewing.".into(),
+            instructions: "Be strict.".into(),
+        })
+        .unwrap()
+    else {
+        panic!("Expected a saved skill");
+    };
+    let id = skill.summary.id;
+    let request = || parse_action(&format!(r#"{{"action":"skill","skill_id":{id}}}"#)).unwrap();
+    assert_eq!(request().activity(), Some(("hub_skill", "Load a skill")));
+    assert!(parse_action(r#"{"action":"skill"}"#).is_err());
+
+    let result = |action: Request| {
+        let hub = &hub;
+        let job = &job;
+        async move {
+            let ActionResult::NextPrompt(response) = handle_action(hub, job, action).await.unwrap()
+            else {
+                panic!("Expected a skill result");
+            };
+            serde_json::from_str::<serde_json::Value>(&response).unwrap()
+        }
+    };
+    // A skill that is off is refused.
+    let refused = result(request()).await;
+    assert_eq!(
+        refused["error"],
+        format!(
+            "Skill #{id} is not available. Choose one from the latest Skills list in hub_read."
+        )
+    );
+
+    hub.set_skill_enabled(id, true).unwrap();
+    hub.begin_task_turn(member_id, &hub.turn_start(member_id).unwrap())
+        .unwrap();
+    let loaded = result(request()).await;
+    let text = loaded["result"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!("Skill #{id}: Review (revision 1)\n")),
+        "{text}"
+    );
+    assert!(text.ends_with("\n\nBe strict."), "{text}");
+    // The load is recorded on the active turn, so the final reply is tagged.
+    assert_eq!(
+        hub.active_turns.lock().unwrap()[&member_id].skill_revisions,
+        [crate::skills::LoadedSkill {
+            skill_id: id,
+            revision_id: skill.summary.revision_id
+        }]
+    );
+    let preview = hub.preview_isolated_briefing(&job.key).unwrap();
+    assert!(
+        preview
+            .text
+            .contains(&format!("- #{id} Review: When reviewing."))
+    );
+    let requests: i64 = hub
+        .conn()
+        .query_row("SELECT count(*) FROM permission_requests", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(requests, 0);
+}

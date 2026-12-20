@@ -16,6 +16,11 @@ use crate::{
 };
 
 #[derive(Deserialize)]
+pub(super) struct SkillEnabled {
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
 pub(super) struct SkillListQuery {
     #[serde(default)]
     archived: bool,
@@ -53,4 +58,12 @@ pub(super) async fn archive_skill(State(h): State<Arc<Hub>>, Path(id): Path<i64>
 
 pub(super) async fn restore_skill(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
     Ok(Json(json!(h.restore_skill(id)?)))
+}
+
+pub(super) async fn set_skill_enabled(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(body): Json<SkillEnabled>,
+) -> ApiResult {
+    Ok(Json(json!(h.set_skill_enabled(id, body.enabled)?)))
 }
