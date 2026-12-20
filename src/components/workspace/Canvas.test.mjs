@@ -39,6 +39,26 @@ function installDom(t) {
   return { window, document };
 }
 
+/**
+ * The Tauri bridge for Canvas tests: the app command goes to `api`, and the window and event
+ * commands that WindowControls issues get a plain answer. Any other command fails the test.
+ */
+function installTauri(window, api) {
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" } },
+    convertFileSrc: () => "about:blank",
+    transformCallback: () => 1,
+    async invoke(command, args) {
+      if (command === "plugin:window|is_maximized") return false;
+      if (command === "plugin:event|listen") return 1;
+      if (command === "plugin:event|unlisten") return null;
+      assert.equal(command, "api");
+      return api(args);
+    },
+  };
+}
+
 async function loadCanvas(t) {
   const server = await createServer({
     configFile: false,
@@ -56,20 +76,16 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
 
   const pendingAsk = Promise.withResolvers();
   const sent = [];
-  window.__TAURI_INTERNALS__ = {
-    convertFileSrc: () => "about:blank",
-    async invoke(command, { path, body }) {
-      assert.equal(command, "api");
-      if (path === "/rooms/demo/canvas") {
-        return { version: 1, pages: [{ name: "Home", boards: [{ file: "index.html", width: 100, height: 100 }] }] };
-      }
-      if (path === "/rooms/demo/messages") {
-        sent.push(body.text);
-        return pendingAsk.promise;
-      }
-      assert.fail(`Unexpected API path: ${path}`);
-    },
-  };
+  installTauri(window, async ({ path, body }) => {
+    if (path === "/rooms/demo/canvas") {
+      return { version: 1, pages: [{ name: "Home", boards: [{ file: "index.html", width: 100, height: 100 }] }] };
+    }
+    if (path === "/rooms/demo/messages") {
+      sent.push(body.text);
+      return pendingAsk.promise;
+    }
+    assert.fail(`Unexpected API path: ${path}`);
+  });
 
   const { Canvas, createRoot } = await loadCanvas(t);
   const client = new QueryClient();
@@ -116,13 +132,13 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
     assert.equal(transform(), initial);
     await act(async () => dispatch(window, "keydown", { key: "Escape" }));
     assert.equal(overlay(), null);
-    // Run opens the same dialog; the native cancel event (Esc) and Close both close it.
+    // Run opens the same dialog; the native cancel event (Esc) and Stop both close it.
     await act(async () => button("Run").click());
     assert.ok(overlay().hasAttribute("open"));
     await act(async () => dispatch(overlay(), "cancel"));
     assert.equal(overlay(), null);
     await act(async () => button("Run").click());
-    await act(async () => button("Close").click());
+    await act(async () => button("Stop").click());
     assert.equal(overlay(), null);
     await act(async () => dispatch(area, "wheel", { deltaX: 10, deltaY: 10 }));
     assert.notEqual(transform(), initial);
@@ -212,15 +228,11 @@ test("Canvas shows a revealed artboard from a fresh read, keeps it centered, and
   const home = { name: "Home", boards: [{ file: "index.html", width: 100, height: 100 }] };
   const flow = { name: "Flow", boards: ["Login.html", "Other.html"].map((file) => ({ file, width: 100, height: 100 })) };
   let reads = 0;
-  window.__TAURI_INTERNALS__ = {
-    convertFileSrc: () => "about:blank",
-    async invoke(command, { path }) {
-      assert.equal(command, "api");
-      assert.equal(path, "/rooms/demo/canvas");
-      // The Flow page is written after the first read, so only a new read finds it.
-      return { version: ++reads, pages: reads === 1 ? [home] : [home, flow] };
-    },
-  };
+  installTauri(window, async ({ path }) => {
+    assert.equal(path, "/rooms/demo/canvas");
+    // The Flow page is written after the first read, so only a new read finds it.
+    return { version: ++reads, pages: reads === 1 ? [home] : [home, flow] };
+  });
   const { Canvas, createRoot } = await loadCanvas(t);
   const client = new QueryClient();
   const root = createRoot(document.getElementById("root"));
@@ -282,6 +294,81 @@ test("Canvas shows a revealed artboard from a fresh read, keeps it centered, and
     await show({ page: "Flow", file: "Other.html" });
     assert.match(run(), /^Run Other\.html/);
     assert.equal(transform(), "translate(-900px, -282px) scale(1)");
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+  }
+});
+
+test("Run shows a desktop artboard edge to edge and keeps a phone artboard at its width", async (t) => {
+  const { window, document } = installDom(t);
+  const board = (file, width, height) => ({ file, width, height });
+  installTauri(window, async ({ path }) => {
+    assert.equal(path, "/rooms/demo/canvas");
+    return { version: 1, pages: [{ name: "Home", boards: [
+      board("Wide.html", 1440, 900), board("Mid.html", 1200, 800), board("Phone.html", 390, 2000),
+    ] }] };
+  });
+  const { Canvas, createRoot } = await loadCanvas(t);
+  const client = new QueryClient();
+  const root = createRoot(document.getElementById("root"));
+  notifyManager.setScheduler(queueMicrotask);
+  const button = (name) => [...document.querySelectorAll("button")]
+    .find((node) => (node.getAttribute("aria-label") ?? node.textContent.trim()) === name);
+  const dialog = () => document.querySelector(".fs-overlay");
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.01, `${actual} is not ${expected}`);
+  const measure = () => {
+    const frame = dialog().querySelector(".fs-frame");
+    const iframe = dialog().querySelector("iframe");
+    return {
+      frame: [parseFloat(frame.style.width), parseFloat(frame.style.height)],
+      iframe: [parseFloat(iframe.style.width), parseFloat(iframe.style.height)],
+      scale: parseFloat(/scale\(([\d.]+)\)/.exec(iframe.style.transform)[1]),
+    };
+  };
+  const setStage = (width, height) => {
+    Object.defineProperties(window.HTMLElement.prototype, {
+      clientWidth: { configurable: true, value: width },
+      clientHeight: { configurable: true, value: height },
+    });
+  };
+  /** Pick a board from the artboard list, run it, and measure the dialog. */
+  async function run(file) {
+    await act(async () => button(file.replace(".html", "")).click());
+    await act(async () => button("Run").click());
+    return measure();
+  }
+
+  try {
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Canvas, {
+      code: "demo", folder: "project", version: 1, full: false, onExpand() {}, onClose() {},
+    }))));
+    await act(async () => button("Artboard list").click());
+
+    // 1440 wide in an 800x600 window: shrink to the width, fill the height at the window's real size.
+    let m = await run("Wide.html");
+    near(m.scale, 800 / 1440);
+    near(m.iframe[0], 1440);
+    near(m.iframe[1], 1080);
+    near(m.frame[0], 800);
+    near(m.frame[1], 600);
+    for (const name of ["Minimize", "Maximize"]) assert.ok(dialog().querySelector(`button[aria-label="${name}"]`), name);
+    assert.deepEqual([...dialog().querySelectorAll(".fs-bar > *")].map((n) => n.className.split(" ")[0]),
+      ["board-btn", "", "grow", "window-controls"]);
+    await act(async () => button("Stop").click());
+
+    // A desktop board narrower than the stage still fills it, at 100%.
+    setStage(1600, 900);
+    m = await run("Mid.html");
+    assert.deepEqual([m.iframe, m.frame, m.scale], [[1600, 900], [1600, 900], 1]);
+    await act(async () => button("Stop").click());
+
+    // A phone board keeps its width, and its height is cut to the stage.
+    setStage(800, 600);
+    m = await run("Phone.html");
+    assert.deepEqual([m.iframe, m.frame, m.scale], [[390, 600], [390, 600], 1]);
+    await act(async () => button("Stop").click());
   } finally {
     await act(async () => root.unmount());
     client.clear();

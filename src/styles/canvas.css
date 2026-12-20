@@ -27,11 +27,12 @@
 .board-btn:hover { background: var(--sunk); color: var(--ink); }
 .board-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); }
 .fs-overlay { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; background: var(--ground); color: var(--ink); }
-.fs-bar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); user-select: none; }
-.fs-stage { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; display: flex; padding: 24px; }
+.fs-bar { display: flex; align-items: center; gap: 8px; flex: none; height: 40px; padding-left: 12px; background: var(--surface); box-shadow: inset 0 -1px var(--line); user-select: none; }
+.fs-stage { flex: 1; min-height: 0; overflow: hidden; display: flex; }
 .fs-frame { margin: auto; flex: none; }
 .board-label b { color: var(--ink-2); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .board { border: 0; border-radius: 12px; background: #fff; box-shadow: 0 0 0 1px var(--line); display: block; }
+.fs-overlay .board { border-radius: 0; }
 .board-wrap { position: relative; }
 .board-wrap .shield { position: absolute; inset: 0; cursor: crosshair; }
 .toolbar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 16px); white-space: nowrap; display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px; align-items: center; }
