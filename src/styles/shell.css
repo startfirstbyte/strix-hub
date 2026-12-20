@@ -74,7 +74,10 @@
 .main { flex: 1; min-width: 320px; display: flex; }
 .nav-project-row { display: flex; align-items: center; gap: 2px; }
 .nav-project-row .nav-project { flex: 1; min-width: 0; width: auto; }
-.nav-project-row:hover .nav-pin, .nav-project-row:focus-within .nav-pin { opacity: 1; }
+.nav-project-row:hover .nav-pin, .nav-project-row:focus-within .nav-pin, .nav-project-row:has(.nav-project-more[aria-expanded="true"]) .nav-pin { opacity: 1; }
+.nav-project-more, .nav-project-warning { min-width: 28px; align-items: center; justify-content: center; }
+/* The missing-folder warning stays visible without hover. */
+.nav-project-row .nav-project-warning { opacity: 1; color: var(--warn); }
 /* Compact sidebar: smaller type and tighter rows. */
 .nav { padding: 12px 8px; gap: 10px; font-size: 14px; }
 .nav-actions .btn { min-height: 32px; padding: 4px 10px; font-size: 14px; }

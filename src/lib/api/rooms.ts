@@ -16,12 +16,21 @@ export interface RoomInfo {
   flow: "roles" | "labels";
   project: string | null;
   folder: string | null;
+  /** The project folder no longer exists on disk. Rooms without a folder report false. */
+  folder_missing: boolean;
   /** License request number waiting for user approval. */
   pending_permissions: number;
   /** Project ID of the room (see permission rule); missing if the Hub has not yet paid. */
   project_id?: number | null;
   /** The user has the room in the top left of the menu. */
   pinned: boolean;
+}
+
+/** A project as the Hub stores it: a named working folder that groups rooms. */
+export interface ProjectInfo {
+  id: number;
+  name: string;
+  folder: string;
 }
 
 /** A saved user request that has not been delivered to this member. */
@@ -112,4 +121,7 @@ export const roomsApi = {
   setPinned: (code: string, pinned: boolean) => call("POST", `/rooms/${enc(code)}/pin`, { pinned }),
   renameRoom: (code: string, name: string) => call<RoomInfo>("POST", `/rooms/${enc(code)}/name`, { name }),
   deleteRoom: (code: string) => call("DELETE", `/rooms/${enc(code)}`),
+  updateProject: (id: number, change: { name?: string; folder?: string }) =>
+    call<ProjectInfo>("POST", `/projects/${id}`, change),
+  deleteProject: (id: number) => call<{ deleted_rooms: number }>("DELETE", `/projects/${id}`),
 };

@@ -313,19 +313,11 @@ impl Hub {
 }
 
 pub(super) fn upsert_project(conn: &Connection, folder: &str) -> Result<i64> {
-    if let Some(id) = conn
-        .query_row("SELECT id FROM projects WHERE folder=?1", [folder], |r| {
-            r.get(0)
-        })
-        .optional()?
-    {
+    let folder = super::projects::normalize_folder(folder);
+    if let Some((id, _)) = super::projects::project_by_folder(conn, folder)? {
         return Ok(id);
     }
-    let name = folder
-        .trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(folder);
+    let name = super::projects::folder_name(folder);
     conn.execute(
         "INSERT INTO projects(name, folder) VALUES (?1, ?2)",
         params![name, folder],
