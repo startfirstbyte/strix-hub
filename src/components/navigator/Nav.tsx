@@ -74,6 +74,8 @@ export default function Nav(props: RoomHandlers & ProjectHandlers & {
           onClick={() => onView({ kind: "lobby" })}>{Icon.plus()}<span>New room</span></button>
         <button className="btn" aria-label="Connections" title="Connections" aria-current={view.kind === "connections" ? "page" : undefined}
           onClick={() => onView({ kind: "connections" })}>{Icon.plug()}<span>Connections</span></button>
+        <button className="btn" aria-label="Skills" title="Skills" aria-current={view.kind === "skills" ? "page" : undefined}
+          onClick={() => onView({ kind: "skills" })}>{Icon.book()}<span>Skills</span></button>
       </div>
       {props.error && <p className="small err">Hub not reachable: {props.error}</p>}
       {pinError && <p className="small err" role="alert">Could not pin: {pinError}</p>}

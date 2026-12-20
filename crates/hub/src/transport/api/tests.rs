@@ -90,6 +90,101 @@ async fn project_routes_rename_and_delete() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn skill_routes_save_archive_and_restore() {
+    let hub = Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let base = format!("http://{addr}");
+        let post = |path: &str, body: serde_json::Value| -> serde_json::Value {
+            ureq::post(&format!("{base}{path}"))
+                .send_json(body)
+                .unwrap()
+                .body_mut()
+                .read_json()
+                .unwrap()
+        };
+        let get = |path: &str| -> serde_json::Value {
+            ureq::get(&format!("{base}{path}"))
+                .call()
+                .unwrap()
+                .body_mut()
+                .read_json()
+                .unwrap()
+        };
+
+        let created = post(
+            "/skills",
+            json!({ "name": "Review", "instructions": "Be strict." }),
+        );
+        assert_eq!(created["status"], "saved");
+        let id = created["skill"]["id"].as_i64().unwrap();
+        let rev1 = created["skill"]["revision_id"].as_i64().unwrap();
+        assert_eq!(created["skill"]["revision"], 1);
+        assert_eq!(created["skill"]["instructions"], "Be strict.");
+        assert_eq!(get("/skills").as_array().unwrap().len(), 1);
+        assert_eq!(get(&format!("/skills/{id}"))["name"], "Review");
+
+        let edited = post(
+            &format!("/skills/{id}"),
+            json!({ "name": "Review PRs", "instructions": "Be kind.", "base_revision_id": rev1 }),
+        );
+        assert_eq!(edited["status"], "saved");
+        assert_eq!(edited["skill"]["revision"], 2);
+
+        let stale = post(
+            &format!("/skills/{id}"),
+            json!({ "name": "Stale", "instructions": "Stale.", "base_revision_id": rev1 }),
+        );
+        assert_eq!(stale["status"], "conflict");
+        assert_eq!(stale["skill"]["name"], "Review PRs");
+        let rev2 = stale["skill"]["revision_id"].as_i64().unwrap();
+
+        let invalid = post(
+            &format!("/skills/{id}"),
+            json!({ "name": " ", "instructions": "ok", "base_revision_id": rev2 }),
+        );
+        assert_eq!(
+            invalid,
+            json!({ "status": "invalid", "fields": { "name": "Enter a name" } })
+        );
+
+        let archived = post(&format!("/skills/{id}/archive"), json!({}));
+        assert_eq!(archived["archived"], true);
+        assert_eq!(get("/skills").as_array().unwrap().len(), 0);
+        assert_eq!(get("/skills?archived=true").as_array().unwrap().len(), 1);
+        let refused = ureq::post(&format!("{base}/skills/{id}"))
+            .send_json(json!({ "name": "A", "instructions": "b", "base_revision_id": rev2 }));
+        assert!(
+            matches!(refused, Err(ureq::Error::StatusCode(400))),
+            "{refused:?}"
+        );
+
+        let restored = post(&format!("/skills/{id}/restore"), json!({}));
+        assert_eq!(restored["archived"], false);
+        assert_eq!(restored["revision"], 2);
+        assert_eq!(get("/skills").as_array().unwrap().len(), 1);
+
+        let missing = ureq::get(&format!("{base}/skills/999999")).call();
+        assert!(
+            matches!(missing, Err(ureq::Error::StatusCode(404))),
+            "{missing:?}"
+        );
+        let missing = ureq::post(&format!("{base}/skills/999999/archive")).send_json(json!({}));
+        assert!(
+            matches!(missing, Err(ureq::Error::StatusCode(404))),
+            "{missing:?}"
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn upload_file_and_send_message_route_works() {
     let proj = tempfile::tempdir().unwrap();
     let hub = Arc::new(Hub::new(

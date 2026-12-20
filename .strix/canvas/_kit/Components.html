@@ -334,6 +334,49 @@
       <div class="col"><span class="toast">✓ .toast — Copied link</span><code class="muted xs">.menu .hr .toast</code></div>
     </div>
   </section>
+
+  <section class="sec">
+    <h2>Two-pane workspace &amp; form validation (#8)</h2>
+    <p class="small">Used by the Skills library artboards (<a href="../skills/01-List.html">01-List</a>, <a href="../skills/02-Empty.html">02-Empty</a>, <a href="../skills/03-NewSkill-Errors.html">03-NewSkill-Errors</a>, <a href="../skills/04-Conflict.html">04-Conflict</a>, <a href="../skills/05-Archived.html">05-Archived</a>).</p>
+    <code class="muted xs">.nav-actions .btn[aria-current=page] .page-shell .page-main .split-page .split-list .split-detail .split-items .list-item-btn .editor-head .editor-body .editor-code .editor-foot .field-group .field-head .field-count .field-error .field-invalid .field-readonly .notice-body .notice-actions .empty-state .empty-icon .toast-dock</code>
+    <div class="col" style="gap: var(--sp-3)">
+      <div class="panel">
+        <ul class="list split-items">
+          <li><button type="button" class="list-item-btn" aria-current="true"><span class="list-item-title cut">Reply style</span><span class="list-item-meta">Revision 4 · edited Dec 20</span></button></li>
+          <li><button type="button" class="list-item-btn"><span class="list-item-title cut">Code review checklist</span><span class="list-item-meta">Revision 3 · edited Dec 19</span></button></li>
+        </ul>
+      </div>
+      <div class="field-group">
+        <div class="field-head"><span class="label">Name</span><span class="field-count is-err">86/80</span></div>
+        <input class="field field-invalid" value="Very long skill name that exceeds the eighty character limit for local skills" readonly>
+        <span class="field-error">Name must be 80 characters or fewer</span>
+      </div>
+      <div class="field-group">
+        <div class="field-head"><span class="label">Archived name</span><span class="field-count">11/80</span></div>
+        <input class="field field-readonly" value="Reply style" readonly>
+      </div>
+      <div class="notice">
+        <span>⚠</span>
+        <div class="notice-body">
+          <span class="small">This skill changed since you opened it. It is now revision 4. Your draft is kept.</span>
+          <div class="notice-actions">
+            <button type="button" class="btn-sm">Load latest</button>
+            <button type="button" class="btn-sm">Copy my draft</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="empty-state">
+          <div class="empty-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+          </div>
+          <h3>No skills yet</h3>
+          <p class="soft small">Reusable Markdown instructions you can pick when sending a room message.</p>
+          <button type="button" class="pri">New skill</button>
+        </div>
+      </div>
+    </div>
+  </section>
   <section class="sec">
     <h2>Utilities</h2>
     <ul class="list small">
