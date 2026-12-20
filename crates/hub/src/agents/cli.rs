@@ -189,6 +189,14 @@ pub(crate) fn command(program: &Path) -> tokio::process::Command {
     cmd
 }
 
+/// `agy` for a background check, without its self-updater. On Windows the updater opens a terminal
+/// window that `CREATE_NO_WINDOW` cannot hide. `agy` ignores `1` here, only `true` works.
+pub(crate) fn agy_check_command(program: &Path) -> tokio::process::Command {
+    let mut cmd = command(program);
+    cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    cmd
+}
+
 /// CLI results from the supplier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CliProbe {
@@ -272,7 +280,7 @@ pub(super) async fn version(prog: &Path) -> Option<String> {
 }
 
 pub(super) async fn agy_models(prog: &Path, models: &mut Vec<String>) -> Option<AuthStatus> {
-    let mut cmd = command(prog);
+    let mut cmd = agy_check_command(prog);
     cmd.arg("models").stdin(Stdio::null());
     let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
         .await
