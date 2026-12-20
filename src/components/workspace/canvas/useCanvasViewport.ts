@@ -41,7 +41,7 @@ function zoomAt(v: { s: number; x: number; y: number }, next: number, cx: number
   return { s, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k };
 }
 
-export function useCanvasViewport(boards: CanvasBoard[], page: string | undefined, view: "grid" | "one", one: string | null, tool: Tool) {
+export function useCanvasViewport(boards: CanvasBoard[], page: string | undefined, tool: Tool) {
   // Looking angle: s = ratio (1 = 100%), (x, y) = movement of the artboard layer in the canvas area.
   const [vp, setVp] = useState({ s: 1, x: 0, y: 0 });
   const areaRef = useRef<HTMLDivElement>(null);
@@ -116,7 +116,7 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
     fitAll();
   }, [fitAll]);
 
-  /** Hand the view back to auto-fit, for a new page, view or artboard. */
+  /** Hand the view back to auto-fit, for a new page or artboard. */
   const resetView = useCallback(() => {
     focusedRef.current = null;
     touchedRef.current = false;
@@ -179,16 +179,16 @@ export function useCanvasViewport(boards: CanvasBoard[], page: string | undefine
   const groups = groupBoards(boards, (b) => sizeOf(b).w);
   const sig = boards.map((b) => `${b.file}:${sizeOf(b).w}x${sizeOf(b).h}:${b.group ?? ""}`).join("|");
 
-  // Change the page/view/tool and lock the entire screen.
+  // Change the page/tool and lock the entire screen.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- leaves full screen when the view under it changes.
     setFullscreen(null);
-  }, [page, view, one, tool]);
+  }, [page, tool]);
 
   // Self-fitting: the entire artboard looks like a frame, right, not a scroll.
   useLayoutEffect(() => {
     if (!touchedRef.current) refit();
-  }, [refit, sig, view, one, page]);
+  }, [refit, sig, page]);
 
   useEffect(() => {
     const area = areaRef.current;

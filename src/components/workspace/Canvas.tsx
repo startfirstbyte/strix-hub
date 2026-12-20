@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { canvasUrl, hub, type Canvas as CanvasData, type Member } from "../../lib/api";
 import type { CanvasRef } from "../../lib/canvasRef";
 import { Icon } from "../../lib/icons";
@@ -47,7 +46,6 @@ export default function CanvasPanel(props: {
   code: string;
   version: number;
   full: boolean;
-  folder: string | null;
   isLabels?: boolean;
   members?: Member[];
   /** An artboard to show: each new object selects it, also when it names the board shown before. */
@@ -55,11 +53,10 @@ export default function CanvasPanel(props: {
   onExpand: () => void;
   onClose: () => void;
 }) {
-  const { code, folder, reveal } = props;
+  const { code, reveal } = props;
   const canvas = useHubQuery(["room", code, "canvas"], () => hub.canvas(code), 3000);
   const [page, setPage] = useState<string | null>(null);
-  const [view, setView] = useState<"grid" | "one">("grid");
-  const [one, setOne] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>("select");
   const [menu, setMenu] = useState(false);
   const [listOpen, setListOpen] = useState(() => window.innerWidth >= LIST_OPEN_MIN_WIDTH);
@@ -79,8 +76,7 @@ export default function CanvasPanel(props: {
   const pages = useMemo(() => canvas.data?.pages ?? [], [canvas.data?.pages]);
   const current = pages.find((p) => p.name === page) ?? pages[0];
   const version = canvas.data?.version ?? props.version;
-  const available = current?.boards ?? [];
-  const boards = view === "one" ? available.filter((b) => b.file === (one ?? available[0]?.file)) : available;
+  const boards = current?.boards ?? [];
 
   // Pin the initial page so a newly added page earlier in the list cannot steal selection.
   useEffect(() => {
@@ -90,7 +86,7 @@ export default function CanvasPanel(props: {
 
   const {
     vp, setVp, areaRef, boardsRef, touchedRef, resetView, live, fullscreen, setFullscreen, fit, focusBoard, zoomBy, groups, sizeOf,
-  } = useCanvasViewport(boards, current?.name, view, one, tool);
+  } = useCanvasViewport(boards, current?.name, tool);
 
   function say(msg: string) {
     setFlash({ message: msg });
@@ -118,16 +114,14 @@ export default function CanvasPanel(props: {
 
   function pickBoard(file: string) {
     setFullscreen(null);
-    setOne(file);
-    // One view fits the picked board; grid view pans to it.
-    if (view === "one") resetView();
-    else focusBoard(file);
+    setSelected(file);
+    focusBoard(file);
   }
 
   function selectPage(name: string) {
     resetView();
     setPage(name);
-    setOne(null);
+    setSelected(null);
     setDraft(null);
     // The Ask draft now points at the new page, even when the form is hidden.
     if (name !== current?.name) {
@@ -148,7 +142,7 @@ export default function CanvasPanel(props: {
     }
     setFullscreen(null);
     if (ref.page !== current?.name) selectPage(ref.page);
-    setOne(ref.file);
+    setSelected(ref.file);
     focusBoard(ref.file);
   });
   useEffect(() => {
@@ -178,21 +172,21 @@ export default function CanvasPanel(props: {
     });
   }
 
-  // Artboard running Run button: the one being selected (click Select, or select in One mode), default head.
-  const target = current?.boards.find((x) => x.file === one) ?? current?.boards[0];
+  // Artboard running Run button: the one being selected (click Select, or pick it in the list), default head.
+  const target = current?.boards.find((x) => x.file === selected) ?? current?.boards[0];
   const scale = vp.s;
   const fsBoard = fullscreen && current ? current.boards.find((x) => x.file === fullscreen) : undefined;
 
   return (
     <section className="canvas" aria-label="Canvas">
       <div className="canvas-bar">
-        <button className="btn icon-btn" aria-pressed={listOpen} aria-label="Artboard list"
+        <button className="btn icon-btn-sm" aria-pressed={listOpen} aria-label="Artboard list"
           title={listOpen ? "Hide artboard list" : "Show artboard list"} onClick={() => setListOpen(!listOpen)}>
-          {Icon.sidebar()}
+          {Icon.sidebar(16)}
         </button>
         <div className="canvas-pages">
-          <button className="btn" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
-            {current?.name ?? "No pages"}{Icon.chevronDown(14)}
+          <button className="btn" aria-haspopup="menu" aria-expanded={menu} title={current?.name} onClick={() => setMenu(!menu)}>
+            <span>{current?.name ?? "No pages"}</span>{Icon.chevronDown(14)}
           </button>
           {menu && (
             <div className="menu" role="menu">
@@ -209,41 +203,19 @@ export default function CanvasPanel(props: {
             </div>
           )}
         </div>
-        <div className="seg" role="group" aria-label="View">
-          <button aria-pressed={view === "grid"} onClick={() => { resetView(); setView("grid"); }}>All</button>
-          <button aria-pressed={view === "one"} onClick={() => { resetView(); setView("one"); }}>One</button>
-        </div>
-        {view === "one" && current && (
-          <select className="field canvas-select" value={one ?? current.boards[0]?.file ?? ""}
-            onChange={(e) => { resetView(); setOne(e.target.value); }} aria-label="Artboard">
-            {current.boards.map((b) => <option key={b.file}>{b.file}</option>)}
-          </select>
-        )}
         <span className="grow" />
         <button className="btn" disabled={!target}
           title={target ? `Run ${target.file}: try it interactively` : "No artboard to run"}
           onClick={() => { if (target) setFullscreen(target.file); }}>
-          {Icon.play(16)} Run
+          {Icon.play(14)} Run
         </button>
-        {folder && (
-          <button className="btn icon-btn" aria-label="Show in folder" title={`${folder}/.strix/canvas`}
-            onClick={() => {
-              const sep = folder.includes("\\") ? "\\" : "/";
-              // The old project might have the original canvas: try the .strix/canvas first, then the canvas/.
-              void revealItemInDir(`${folder}${sep}.strix${sep}canvas`)
-                .catch(() => revealItemInDir(`${folder}${sep}canvas`))
-                .catch((e) => say(String(e)));
-            }}>
-            {Icon.folder()}
-          </button>
-        )}
-        <button className="btn icon-btn" aria-pressed={props.full} aria-label={props.full ? "Show chat" : "Expand canvas"}
-          title={props.full ? "Show chat" : "Expand canvas"} onClick={props.onExpand}>{Icon.expand()}</button>
-        <button className="btn icon-btn" aria-label="Close canvas" title="Close canvas" onClick={props.onClose}>{Icon.x()}</button>
+        <button className="btn icon-btn-sm" aria-pressed={props.full} aria-label={props.full ? "Show chat" : "Expand canvas"}
+          title={props.full ? "Show chat" : "Expand canvas"} onClick={props.onExpand}>{Icon.expand(16)}</button>
+        <button className="btn icon-btn-sm" aria-label="Close canvas" title="Close canvas" onClick={props.onClose}>{Icon.x(16)}</button>
       </div>
       <div className="canvas-body">
         {listOpen && current && (
-          <BoardList groups={groupBoards(available, (b) => sizeOf(b).w)} selected={target?.file} onPick={pickBoard} />
+          <BoardList groups={groupBoards(boards, (b) => sizeOf(b).w)} selected={target?.file} onPick={pickBoard} />
         )}
         <div className="canvas-area" ref={areaRef}
           style={{ cursor: tool === "pan" ? (dragging ? "grabbing" : "grab") : undefined }}
@@ -273,12 +245,12 @@ export default function CanvasPanel(props: {
                         scale={scale}
                         tool={tool}
                         live={live[`${current.name}/${board.file}`]}
-                        highlighted={view === "grid" && boards.length > 1 && board.file === target?.file}
+                        highlighted={boards.length > 1 && board.file === target?.file}
                         draft={draft}
                         setDraft={setDraft}
                         pending={commentSubmission.pending}
                         onComment={sendComment}
-                        onSelect={() => setOne(board.file)}
+                        onSelect={() => setSelected(board.file)}
                         onFullscreen={() => setFullscreen(board.file)}
                       />
                     ))}

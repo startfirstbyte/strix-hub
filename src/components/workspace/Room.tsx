@@ -197,7 +197,7 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
       {canvasMounted && !canvasFull && <Splitter onResize={setChatWidth} />}
       {canvasMounted && (
         <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={canvasFull}
-          isLabels={isLabels} members={activeAgents} folder={folder} reveal={revealBoard}
+          isLabels={isLabels} members={activeAgents} reveal={revealBoard}
           onExpand={() => { if (canvasOpen) setCanvasFull(!canvasFull); }} onClose={() => { setCanvasState("closing"); }} />
       )}
       {!isLabels && dialog === "members" && (
