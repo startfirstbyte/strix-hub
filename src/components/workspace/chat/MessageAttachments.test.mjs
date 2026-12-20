@@ -7,7 +7,7 @@ import { createServer } from "vite";
 const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
 const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true };
 const previous = new Map();
-let server, MessageAttachments, hub, createRoot;
+let server, MessageAttachments, OpenCanvasContext, hub, createRoot;
 
 before(async () => {
   for (const [name, value] of Object.entries(globals)) {
@@ -20,6 +20,7 @@ before(async () => {
     server: { middlewareMode: true, watch: null, ws: false },
   });
   ({ default: MessageAttachments } = await server.ssrLoadModule("/src/components/workspace/chat/MessageAttachments.tsx"));
+  ({ OpenCanvasContext } = await server.ssrLoadModule("/src/components/workspace/markdown/CanvasLink.tsx"));
   ({ hub } = await server.ssrLoadModule("/src/lib/api.ts"));
   ({ createRoot } = await import("react-dom/client"));
 });
@@ -103,4 +104,28 @@ test("attachments with equal hashes do not share a thumbnail when one file has c
   await show([image({ id: 201, sha256: "ddd" })]);
   await show([image({ id: 202, sha256: "ddd" })]);
   assert.equal(src(), "data:image/png;base64,file202");
+});
+
+test("a file card for an artboard opens Canvas instead of the file viewer", async (t) => {
+  const root = createRoot(document.getElementById("root"));
+  t.after(() => act(async () => root.unmount()));
+  const opened = [];
+  const viewed = [];
+  const board = image({ id: 31, name: "Login.html", path: ".strix/canvas/Flow/Login.html", mime: "text/html" });
+  const notes = image({ id: 32, name: "notes.md", path: "docs/notes.md", mime: "text/markdown" });
+  const show = (opener) => act(async () => root.render(createElement(OpenCanvasContext.Provider, { value: opener },
+    createElement(MessageAttachments, { items: [board, notes], onOpen: (f) => viewed.push(f.id) }),
+  )));
+  const cards = () => [...document.querySelectorAll(".card-file")];
+
+  await show({ folder: null, open: (ref) => opened.push(ref) });
+  await act(async () => cards()[0].click());
+  await act(async () => cards()[1].click());
+  assert.deepEqual(opened, [{ page: "Flow", file: "Login.html" }]);
+  assert.deepEqual(viewed, [32]);
+
+  // Outside a room the same card opens the file.
+  await show(null);
+  await act(async () => cards()[0].click());
+  assert.deepEqual(viewed, [32, 31]);
 });

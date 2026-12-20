@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { canvasUrl, hub, type Member } from "../../lib/api";
+import { canvasUrl, hub, type Canvas as CanvasData, type Member } from "../../lib/api";
+import type { CanvasRef } from "../../lib/canvasRef";
 import { Icon } from "../../lib/icons";
 import { useHubQuery } from "../../stores/hubQueries";
 import Artboard, { type CommentDraft } from "./canvas/Artboard";
@@ -49,10 +50,12 @@ export default function CanvasPanel(props: {
   folder: string | null;
   isLabels?: boolean;
   members?: Member[];
+  /** An artboard to show: each new object selects it, also when it names the board shown before. */
+  reveal?: CanvasRef | null;
   onExpand: () => void;
   onClose: () => void;
 }) {
-  const { code, folder } = props;
+  const { code, folder, reveal } = props;
   const canvas = useHubQuery(["room", code, "canvas"], () => hub.canvas(code), 3000);
   const [page, setPage] = useState<string | null>(null);
   const [view, setView] = useState<"grid" | "one">("grid");
@@ -86,7 +89,7 @@ export default function CanvasPanel(props: {
   }, [page, pages]);
 
   const {
-    vp, setVp, areaRef, boardsRef, touchedRef, live, fullscreen, setFullscreen, fit, focusBoard, zoomBy, groups, sizeOf,
+    vp, setVp, areaRef, boardsRef, touchedRef, resetView, live, fullscreen, setFullscreen, fit, focusBoard, zoomBy, groups, sizeOf,
   } = useCanvasViewport(boards, current?.name, view, one, tool);
 
   function say(msg: string) {
@@ -117,9 +120,45 @@ export default function CanvasPanel(props: {
     setFullscreen(null);
     setOne(file);
     // One view fits the picked board; grid view pans to it.
-    if (view === "one") touchedRef.current = false;
+    if (view === "one") resetView();
     else focusBoard(file);
   }
+
+  function selectPage(name: string) {
+    resetView();
+    setPage(name);
+    setOne(null);
+    setDraft(null);
+    // The Ask draft now points at the new page, even when the form is hidden.
+    if (name !== current?.name) {
+      setAsk((latest) => latest.draft.text ? { ...latest, draft: { ...latest.draft } } : latest);
+    }
+  }
+
+  // The cached list can miss an artboard written a moment ago, so read the canvas again first.
+  const reloadCanvas = useEffectEvent(async () => (await canvas.reload()) ? canvas.getData() : null);
+  const showBoard = useEffectEvent((ref: CanvasRef, data: CanvasData | null) => {
+    if (!data) {
+      say("Could not load the canvas");
+      return;
+    }
+    if (!data.pages.some((p) => p.name === ref.page && p.boards.some((b) => b.file === ref.file))) {
+      say(`${ref.page}/${ref.file} is not in the canvas`);
+      return;
+    }
+    setFullscreen(null);
+    if (ref.page !== current?.name) selectPage(ref.page);
+    setOne(ref.file);
+    focusBoard(ref.file);
+  });
+  useEffect(() => {
+    if (!reveal) return;
+    let stale = false;
+    void reloadCanvas().then((data) => {
+      if (!stale) showBoard(reveal, data);
+    });
+    return () => { stale = true; };
+  }, [reveal]);
 
   const askMention = props.isLabels ? askDesignerTarget(props.members) : "Designer";
 
@@ -160,14 +199,7 @@ export default function CanvasPanel(props: {
               {pages.map((p) => (
                 <button key={p.name} className="btn" role="menuitemradio" aria-checked={p.name === current?.name}
                   onClick={() => {
-                    touchedRef.current = false;
-                    setPage(p.name);
-                    setOne(null);
-                    setDraft(null);
-                    // The Ask draft now points at the new page, even when the form is hidden.
-                    if (p.name !== current?.name) {
-                      setAsk((latest) => latest.draft.text ? { ...latest, draft: { ...latest.draft } } : latest);
-                    }
+                    selectPage(p.name);
                     setMenu(false);
                   }}>
                   <span>{p.name}</span><span className="small muted">{p.boards.length}</span>
@@ -178,20 +210,20 @@ export default function CanvasPanel(props: {
           )}
         </div>
         <div className="seg" role="group" aria-label="View">
-          <button aria-pressed={view === "grid"} onClick={() => { touchedRef.current = false; setView("grid"); }}>All</button>
-          <button aria-pressed={view === "one"} onClick={() => { touchedRef.current = false; setView("one"); }}>One</button>
+          <button aria-pressed={view === "grid"} onClick={() => { resetView(); setView("grid"); }}>All</button>
+          <button aria-pressed={view === "one"} onClick={() => { resetView(); setView("one"); }}>One</button>
         </div>
         {view === "one" && current && (
           <select className="field canvas-select" value={one ?? current.boards[0]?.file ?? ""}
-            onChange={(e) => { touchedRef.current = false; setOne(e.target.value); }} aria-label="Artboard">
+            onChange={(e) => { resetView(); setOne(e.target.value); }} aria-label="Artboard">
             {current.boards.map((b) => <option key={b.file}>{b.file}</option>)}
           </select>
         )}
         <span className="grow" />
-        <button className="btn" aria-pressed={!!fsBoard} disabled={!target}
-          title={fsBoard ? "Stop (Esc)" : target ? `Run ${target.file}: try it interactively` : "No artboard to run"}
-          onClick={() => setFullscreen(fsBoard ? null : target!.file)}>
-          {fsBoard ? <>{Icon.stop(16)} Stop</> : <>{Icon.play(16)} Run</>}
+        <button className="btn" disabled={!target}
+          title={target ? `Run ${target.file}: try it interactively` : "No artboard to run"}
+          onClick={() => { if (target) setFullscreen(target.file); }}>
+          {Icon.play(16)} Run
         </button>
         {folder && (
           <button className="btn icon-btn" aria-label="Show in folder" title={`${folder}/.strix/canvas`}

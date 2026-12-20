@@ -36,7 +36,6 @@ export type ChatProps = {
   onOpenFile: (f: Attachment) => void;
   /** Click the chip file in the agent's message: view the contents of the file on the machine. */
   onOpenPath: (f: FileRef) => void;
-  onOpenCanvas?: () => void;
 };
 
 /** State here and below belongs to one room: the caller must remount it (`key={code}`) when `code` changes. */
@@ -85,7 +84,6 @@ export default function Chat(props: ChatProps) {
         onChatEvent={props.onChatEvent}
         onOpenFile={props.onOpenFile}
         onOpenPath={props.onOpenPath}
-        onOpenCanvas={props.onOpenCanvas}
         messages={messages}
         messagesById={messagesById}
         queued={queued}

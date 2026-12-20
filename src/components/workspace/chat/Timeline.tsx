@@ -16,7 +16,7 @@ const EMPTY_TASK_MESSAGES: Message[] = [];
 
 type TimelineProps = Pick<ChatProps,
   | "members" | "handoffs" | "files" | "permissions" | "compact" | "isLabels"
-  | "onPermissionDecided" | "onChatEvent" | "onOpenFile" | "onOpenPath" | "onOpenCanvas"
+  | "onPermissionDecided" | "onChatEvent" | "onOpenFile" | "onOpenPath"
 > & {
   messages: readonly Message[];
   messagesById: ReadonlyMap<number, Message>;
@@ -140,7 +140,6 @@ export default function Timeline(props: TimelineProps) {
         onAction={handleTaskAction}
         onOpenFile={props.onOpenFile}
         onOpenPath={props.onOpenPath}
-        onOpenCanvas={props.onOpenCanvas}
       />
     );
   }

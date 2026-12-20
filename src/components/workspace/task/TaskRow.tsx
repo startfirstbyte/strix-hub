@@ -33,7 +33,6 @@ export default function TaskRow({
   onAction,
   onOpenFile,
   onOpenPath,
-  onOpenCanvas,
 }: {
   task: TaskView;
   member?: Member;
@@ -43,7 +42,6 @@ export default function TaskRow({
   onAction: (taskId: number, action: TaskAction) => Promise<void>;
   onOpenFile: (a: Attachment) => void;
   onOpenPath: (f: FileRef) => void;
-  onOpenCanvas?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -70,7 +68,7 @@ export default function TaskRow({
 
   const { statusIcon, statusIconClass, statusClass, statusContent } = taskStatus(task, member);
   const fileChips = state === "done" && taskAttachments.map((file) => (
-    <TaskFile key={file.id} summary file={file} onOpenFile={onOpenFile} onOpenCanvas={onOpenCanvas} />
+    <TaskFile key={file.id} summary file={file} onOpenFile={onOpenFile} />
   ));
 
   const quickRetry = isErrorState && (
@@ -178,7 +176,7 @@ export default function TaskRow({
           <div className="small muted">Cancelled.</div>
         )}
         <TaskTalk taskMessages={taskMessages} members={members} onOpenFile={onOpenFile}
-          onOpenPath={onOpenPath} onOpenCanvas={onOpenCanvas} />
+          onOpenPath={onOpenPath} />
         {actionError && <div className="small err">{actionError}</div>}
         {!isTerminal && (
           <div className="task-acts">
