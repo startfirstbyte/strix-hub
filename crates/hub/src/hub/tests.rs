@@ -2689,3 +2689,278 @@ fn isolated_acknowledge_preserves_a_newer_session_handoff() {
     assert_eq!(handoff_row(&h, member), Some(newer));
     assert!(!h.read(&key).unwrap().contains("Newer handoff"));
 }
+
+fn folders_and_sessions(h: &Hub, room: i64) -> Vec<(Option<String>, Option<String>)> {
+    h.conn()
+        .prepare("SELECT folder, cli_session_id FROM members WHERE room_id = ?1 ORDER BY id")
+        .unwrap()
+        .query_map([room], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn moving_a_project_moves_its_agents_and_keeps_worktrees() {
+    let (old, new, worktree) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (old_path, new_path) = (old.path().to_str().unwrap(), new.path().to_str().unwrap());
+    let worktree_path = worktree.path().to_str().unwrap();
+    let h = hub();
+    let room = h.create_room("Shop", "", Some(old_path), "review").unwrap();
+    let project = room.project_id.unwrap();
+    let agent = h
+        .launch_agent(&room.code, Provider::Claude, "Coder", None, None)
+        .unwrap();
+    let apart = h
+        .launch_agent(&room.code, Provider::Claude, "Tester", None, None)
+        .unwrap();
+    h.conn()
+        .execute(
+            "UPDATE members SET folder = ?2 WHERE id = ?1",
+            params![apart, worktree_path],
+        )
+        .unwrap();
+    let before = folders_and_sessions(&h, room.id);
+
+    let moved = h
+        .update_project(
+            project,
+            &ProjectChange {
+                name: None,
+                folder: Some(format!("  {new_path}/ ")),
+            },
+        )
+        .unwrap();
+
+    assert_eq!(moved.folder, new_path);
+    // The name followed the folder because it was the old folder's name.
+    assert_eq!(moved.name, projects::folder_name(new_path));
+    assert_eq!(
+        h.room_info(&room.code).unwrap().folder.as_deref(),
+        Some(new_path)
+    );
+    let after = folders_and_sessions(&h, room.id);
+    let index = |id: i64| (id - agent) as usize;
+    assert_eq!(after[index(agent)].0.as_deref(), Some(new_path));
+    assert_ne!(
+        after[index(agent)].1,
+        before[index(agent)].1,
+        "a Claude session is per folder"
+    );
+    assert_eq!(
+        after[index(apart)],
+        before[index(apart)],
+        "a worktree agent stays"
+    );
+    let notice: String = h
+        .conn()
+        .query_row(
+            "SELECT body FROM messages WHERE room_id = ?1 AND kind = 'event' ORDER BY id DESC LIMIT 1",
+            [room.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        notice.contains(old_path) && notice.contains(new_path),
+        "{notice}"
+    );
+
+    // A chosen name stays when the folder moves back.
+    let renamed = h
+        .update_project(
+            project,
+            &ProjectChange {
+                name: Some(" Shop API ".into()),
+                folder: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (renamed.name.as_str(), renamed.folder.as_str()),
+        ("Shop API", new_path)
+    );
+    let back = h
+        .update_project(
+            project,
+            &ProjectChange {
+                name: None,
+                folder: Some(old_path.into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (back.name.as_str(), back.folder.as_str()),
+        ("Shop API", old_path)
+    );
+}
+
+#[test]
+fn project_changes_are_validated_and_refused_while_agents_run() {
+    let (dir, other, free) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let folder = dir.path().to_str().unwrap();
+    let other_path = other.path().to_str().unwrap();
+    let h = hub();
+    let room = h.create_room("A", "", Some(folder), "review").unwrap();
+    h.create_room("B", "", Some(other_path), "review").unwrap();
+    let project = room.project_id.unwrap();
+    let change = |name: Option<&str>, folder: Option<&str>| ProjectChange {
+        name: name.map(String::from),
+        folder: folder.map(String::from),
+    };
+
+    for name in ["", "   ", &"x".repeat(101)] {
+        assert!(
+            h.update_project(project, &change(Some(name), None))
+                .is_err(),
+            "{name:?}"
+        );
+    }
+    let missing = dir.path().join("missing");
+    let error = h
+        .update_project(project, &change(None, missing.to_str()))
+        .unwrap_err();
+    assert!(error.to_string().contains("does not exist"), "{error}");
+    let error = h
+        .update_project(project, &change(None, Some(other_path)))
+        .unwrap_err();
+    assert!(error.to_string().contains("already uses"), "{error}");
+    let error = h
+        .update_project(9999, &change(Some("X"), None))
+        .unwrap_err();
+    assert!(error.is::<ProjectNotFound>(), "{error}");
+
+    let (member, _) = h.add_test_member(&room.code, "claude_code", None).unwrap();
+    h.agent_runs
+        .lock()
+        .unwrap()
+        .insert(member, tokio_util::sync::CancellationToken::new());
+    let error = h
+        .update_project(project, &change(None, free.path().to_str()))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Stop the running agents"),
+        "{error}"
+    );
+    assert_eq!(
+        h.room_info(&room.code).unwrap().folder.as_deref(),
+        Some(folder)
+    );
+    // Renaming or saving the same folder does not touch the running turn.
+    let same = h
+        .update_project(project, &change(Some("Renamed"), Some(folder)))
+        .unwrap();
+    assert_eq!(
+        (same.name.as_str(), same.folder.as_str()),
+        ("Renamed", folder)
+    );
+}
+
+#[tokio::test]
+async fn delete_project_removes_open_and_closed_rooms_and_keeps_other_projects() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = Arc::new(hub());
+    fill_room(&h, other.path().to_str().unwrap(), "stays");
+    let before = row_counts(&h);
+    let folder = dir.path().to_str().unwrap();
+    let open = fill_room(&h, folder, "open");
+    let closed = fill_room(&h, folder, "closed");
+    h.conn()
+        .execute(
+            "UPDATE rooms SET status = 'closed', closed_at = unixepoch() WHERE id = ?1",
+            [closed.id],
+        )
+        .unwrap();
+    let project = open.project_id.unwrap();
+
+    assert_eq!(h.delete_project(project).await.unwrap(), 2);
+
+    let counts = row_counts(&h);
+    assert_eq!(counts, before);
+    {
+        let conn = h.conn();
+        let projects: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM projects WHERE id = ?1",
+                [project],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(projects, 0);
+        let rules: Vec<String> = conn
+            .prepare("SELECT rule FROM permission_rules ORDER BY rule")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rules, ["always stays", "once stays"]);
+    }
+    let missing = h.delete_project(project).await.unwrap_err();
+    assert!(missing.is::<ProjectNotFound>(), "{missing}");
+    assert!(dir.path().is_dir(), "the folder stays on disk");
+}
+
+#[test]
+fn project_folders_are_normalized_and_match_legacy_trailing_separators() {
+    let (dir, legacy) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let path = dir.path().to_str().unwrap();
+    let h = hub();
+    let first = h
+        .create_room("A", "", Some(&format!("{path}/")), "review")
+        .unwrap();
+    let second = h.create_room("B", "", Some(path), "review").unwrap();
+    assert_eq!(first.project_id, second.project_id);
+    assert_eq!(first.folder.as_deref(), Some(path));
+
+    // A project saved before normalization keeps its rooms and may drop its separator.
+    let legacy_path = legacy.path().to_str().unwrap();
+    h.conn()
+        .execute(
+            "INSERT INTO projects(name, folder) VALUES ('old', ?1)",
+            [format!("{legacy_path}/")],
+        )
+        .unwrap();
+    let old: i64 = h
+        .conn()
+        .query_row("SELECT max(id) FROM projects", [], |r| r.get(0))
+        .unwrap();
+    let joined = h.create_room("C", "", Some(legacy_path), "review").unwrap();
+    assert_eq!(joined.project_id, Some(old));
+    let fixed = h
+        .update_project(
+            old,
+            &ProjectChange {
+                name: None,
+                folder: Some(legacy_path.into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(fixed.folder, legacy_path);
+}
+
+#[test]
+fn room_info_reports_a_missing_project_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap().to_string();
+    let h = hub();
+    let room = h.create_room("A", "", Some(&path), "review").unwrap();
+    assert!(!room.folder_missing);
+    let no_folder = h.create_room("B", "goal", None, "review").unwrap();
+    assert!(!no_folder.folder_missing);
+    drop(dir);
+    assert!(h.room_info(&room.code).unwrap().folder_missing);
+    let listed = h.list_rooms().unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|r| r.code == room.code && r.folder_missing)
+    );
+}

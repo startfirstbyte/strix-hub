@@ -9,6 +9,9 @@ import { emit, TauriEvent } from "@tauri-apps/api/event";
 test("sidebar preserves Hub order, renders each room once and restores expanded width", async (t) => {
   const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
   class ResizeObserver { observe() {} disconnect() {} }
+  // react-dom checks input event support once, when this first test loads it, and keeps the result for the file.
+  // Without it, onChange falls back to a polyfill that linkedom cannot run.
+  document.oninput = null;
   const storage = new Map([["strix.sidebarWidth", "350"]]);
   for (const [name, value] of Object.entries({ window, document, ResizeObserver, IS_REACT_ACT_ENVIRONMENT: true,
     localStorage: { getItem: key => storage.get(key), setItem: (key, next) => storage.set(key, next) } })) {
@@ -39,13 +42,14 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
     createElement(AppHeader, { key: "header", open, onToggle() { open = !open; render(ordered); } }),
     createElement(Nav, {
       key: "nav", open, rooms: ordered, view: { kind: "room", code: "1" }, onView() {}, onPin: async () => {},
-      onRename: async (...args) => actions.push(args), onDelete: async code => actions.push(code)
+      onRename: async (...args) => actions.push(args), onDelete: async code => actions.push(code),
+      onUpdateProject: async () => {}, onDeleteProject: async () => {}
     })
   ]);
   try {
     await act(() => render(rooms));
     const nav = document.querySelector("nav");
-    const more = nav.querySelector('[aria-haspopup="menu"]');
+    const more = nav.querySelector('.nav-row [aria-haspopup="menu"]');
     // Pin and More sit in the overlay, so the name is the only in-flow item and keeps the row width.
     for (const row of nav.querySelectorAll(".nav-row")) {
       assert.deepEqual(Array.from(row.children, child => child.className), ["nav-item", "nav-row-actions"]);
@@ -83,10 +87,14 @@ test("sidebar preserves Hub order, renders each room once and restores expanded 
       ["Pinned room", "New activity", "Older room"]);
     assert.equal(document.querySelector('[aria-current="page"]').title, "Older room");
     assert.equal(document.querySelector("select"), null);
+    // A pinned room stays in its project group, at the top, even when the Hub lists it later.
     assert.deepEqual(Array.from(document.querySelectorAll(".nav-project"), group => group.textContent),
-      ["Pinned", "strix"]);
+      ["strix"]);
+    await act(() => render([rooms[2], rooms[1], rooms[0]]));
+    assert.deepEqual(Array.from(document.querySelectorAll(".nav-item"), row => row.title),
+      ["Pinned room", "New activity", "Older room"]);
     await act(() => document.querySelector(".nav-project").click());
-    assert.equal(document.querySelectorAll(".nav-item").length, 2);
+    assert.equal(document.querySelectorAll(".nav-item").length, 0);
     const width = document.querySelector("nav").style.flexBasis;
     assert.match(width, /350px/);
     assert.equal(document.querySelector(".brand"), null);
@@ -136,13 +144,104 @@ test("project shortcut opens the Lobby with that folder and is absent without on
   try {
     await act(() => root.render(createElement(Nav, {
       open: true, view: { kind: "lobby" }, onView: view => views.push(view), onPin: async () => {},
-      onRename: async () => {}, onDelete: async () => {},
+      onRename: async () => {}, onDelete: async () => {}, onUpdateProject: async () => {}, onDeleteProject: async () => {},
       rooms: [room("a", 1, "shop", "/work/shop", true), room("b", 1, "shop", "/work/shop"), room("c", null, null, null)]
     })));
     const shortcuts = document.querySelectorAll(".nav-project-add");
     assert.deepEqual(Array.from(shortcuts, button => button.getAttribute("aria-label")), ["New room in shop"]);
     await act(() => shortcuts[0].click());
     assert.deepEqual(views, [{ kind: "lobby", folder: "/work/shop" }]);
+  } finally {
+    await act(() => root.unmount());
+  }
+});
+
+test("project menu renames, changes the folder and deletes the project", async (t) => {
+  const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+  class ResizeObserver { observe() {} disconnect() {} }
+  for (const [name, value] of Object.entries({ window, document, ResizeObserver, IS_REACT_ACT_ENVIRONMENT: true,
+    localStorage: { getItem: () => null, setItem() {} } })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => descriptor ? Object.defineProperty(globalThis, name, descriptor) : delete globalThis[name]);
+  }
+  window.HTMLElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+    this.querySelector("input, button").dispatchEvent(new window.Event("focusin", { bubbles: true }));
+  };
+  window.HTMLElement.prototype.close = function () { this.removeAttribute("open"); };
+  window.HTMLInputElement.prototype.select = () => {};
+  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false } });
+  t.after(() => server.close());
+  const { default: Nav } = await server.ssrLoadModule("/src/components/navigator/Nav.tsx");
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const room = (code, folder_missing = false) => ({ code, name: code, project_id: 1, project: "strix",
+    folder: "/tmp/strix", folder_missing, pinned: false, pending_permissions: 0 });
+  const updates = [];
+  const deletes = [];
+  const render = rooms => root.render(createElement(Nav, {
+    open: true, view: { kind: "lobby" }, onView() {}, onPin: async () => {}, onRename: async () => {},
+    onDelete: async () => {}, onUpdateProject: async (...args) => updates.push(args),
+    onDeleteProject: async id => deletes.push(id), rooms
+  }));
+  try {
+    await act(() => render([room("a"), room("b")]));
+    const nav = document.querySelector("nav");
+    assert.equal(nav.querySelector(".nav-project-warning"), null);
+    const more = nav.querySelector(".nav-project-row [aria-haspopup='menu']");
+    assert.equal(more.getAttribute("aria-label"), "More actions for project strix");
+    const key = (target, key) => act(async () => {
+      target.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true }), { key }));
+    });
+    await key(more, "ArrowDown");
+    assert.deepEqual(Array.from(nav.querySelectorAll('[role="menuitem"]'), item => item.textContent),
+      ["Rename", "Change folder", "Delete"]);
+    await act(() => nav.querySelector('[role="menuitem"]').click());
+    const input = nav.querySelector("dialog input");
+    assert.equal(input.value, "strix");
+    // linkedom reports no input type, and React only wires onChange for known text types.
+    input.type = "text";
+    await act(async () => {
+      // React tracks the value itself, so set it through the prototype setter.
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, "New");
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await key(input, "Enter");
+    assert.deepEqual(updates, [[1, { name: "New" }]]);
+    await act(() => more.click());
+    await act(() => nav.querySelectorAll('[role="menuitem"]')[1].click());
+    assert.match(nav.querySelector("dialog").textContent, /Change project folder/);
+    assert.equal(nav.querySelector("dialog input").value, "/tmp/strix");
+    assert.equal(Array.from(nav.querySelectorAll("dialog button")).find(b => b.textContent === "Save").disabled, true);
+    await act(async () => Array.from(nav.querySelectorAll("dialog button")).find(b => b.textContent === "Cancel").click());
+    await act(() => more.click());
+    await act(() => nav.querySelector(".room-delete").click());
+    const dialog = nav.querySelector("dialog");
+    assert.match(dialog.textContent, /Delete project\?/);
+    assert.match(dialog.textContent, /2 open rooms/);
+    assert.match(dialog.textContent, /\/tmp\/strix/);
+    await act(async () => Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "Delete project").click());
+    assert.deepEqual(deletes, [1]);
+    // One room with a missing folder is enough to flag the project and open "Change folder" from the badge.
+    await act(() => render([room("a"), room("b", true)]));
+    const warning = nav.querySelector(".nav-project-warning");
+    assert.equal(warning.getAttribute("aria-label"), "Folder of strix is missing. Change folder");
+    assert.equal(warning.title, "Folder not found — change folder");
+    assert.equal(nav.querySelector('[role="menu"]'), null);
+    await act(() => warning.click());
+    const folderDialog = nav.querySelector("dialog");
+    assert.equal(folderDialog.querySelector("h2").textContent, "Change project folder");
+    assert.equal(folderDialog.querySelector("input").value, "/tmp/strix");
+    assert.match(folderDialog.textContent, /The folder \/tmp\/strix no longer exists\. Choose where the project moved\./);
+    await act(async () => Array.from(folderDialog.querySelectorAll("button")).find(b => b.textContent === "Cancel").click());
+    assert.equal(nav.querySelector("dialog"), null);
+    await act(() => render([room("a"), room("b")]));
+    assert.equal(nav.querySelector(".nav-project-warning"), null);
+    await act(() => more.click());
+    await act(() => nav.querySelectorAll('[role="menuitem"]')[1].click());
+    assert.doesNotMatch(nav.querySelector("dialog").textContent, /no longer exists/);
   } finally {
     await act(() => root.unmount());
   }

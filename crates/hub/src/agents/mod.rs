@@ -28,6 +28,7 @@ pub use scheduler::agent_loop;
 pub(crate) use scheduler::label_turn_access;
 use serde::Serialize;
 use serde_json::Value;
+pub(crate) use session::move_project_agents;
 #[cfg(test)]
 pub(crate) use session::session_rollover_limit;
 pub(crate) use session::session_rollover_limit_for;

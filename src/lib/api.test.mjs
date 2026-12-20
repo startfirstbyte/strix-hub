@@ -27,6 +27,8 @@ const CALLS = {
   setPinned: [["c", false], post("/rooms/c/pin", { pinned: false })],
   renameRoom: [["c", "n"], post("/rooms/c/name", { name: "n" })],
   deleteRoom: [["c"], del("/rooms/c")],
+  updateProject: [[4, { name: "n" }], post("/projects/4", { name: "n" })],
+  deleteProject: [[4], del("/projects/4")],
   messages: [["c", 0], get("/rooms/c/messages?after=0")],
   say: [["c", "t"], post("/rooms/c/messages", { text: "t", attachment_ids: [] })],
   files: [["c"], get("/rooms/c/files")],

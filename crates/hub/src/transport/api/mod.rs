@@ -6,6 +6,7 @@ mod canvas;
 mod files;
 mod members;
 mod permissions;
+mod projects;
 mod rooms;
 mod tasks;
 #[cfg(test)]
@@ -25,7 +26,7 @@ use axum::{
 };
 use serde_json::json;
 
-use crate::hub::{Hub, RoomNotFound};
+use crate::hub::{Hub, ProjectNotFound, RoomNotFound};
 
 const LOG_TARGET: &str = module_path!();
 
@@ -105,6 +106,10 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
         .route("/rooms/{code}/permissions", get(permissions::permissions))
         .route("/permissions/{id}", post(permissions::decide_permission))
         .route(
+            "/projects/{id}",
+            post(projects::update_project).delete(projects::delete_project),
+        )
+        .route(
             "/projects/{id}/permission-rules",
             get(permissions::permission_rules),
         )
@@ -172,7 +177,10 @@ impl IntoResponse for ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
-        if error.chain().any(|cause| cause.is::<RoomNotFound>()) {
+        if error
+            .chain()
+            .any(|cause| cause.is::<RoomNotFound>() || cause.is::<ProjectNotFound>())
+        {
             return Self::NotFound(error.to_string());
         }
         if error
