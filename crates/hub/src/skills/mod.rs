@@ -1,0 +1,330 @@
+//! The user's Skills library: reusable instructions kept as immutable revisions.
+//!
+//! A skill is a row that points at its current revision. Every save that changes the name or the
+//! instructions inserts a new revision and moves the pointer, so a revision a message pinned
+//! later still reads back exactly as it was. A skill is archived and restored, never deleted.
+
+#[cfg(test)]
+mod tests;
+
+use anyhow::{Result, bail};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+
+use crate::hub::Hub;
+
+const LOG_TARGET: &str = module_path!();
+
+/// Longest skill name, counted in Unicode scalar values after trimming.
+pub(crate) const SKILL_NAME_MAX_CHARS: usize = 80;
+/// Largest skill instructions text, in UTF-8 bytes.
+pub(crate) const SKILL_INSTRUCTIONS_MAX_BYTES: usize = 32 * 1024;
+
+const NAME_REQUIRED: &str = "Enter a name";
+const NAME_TOO_LONG: &str = "Name must be 80 characters or fewer";
+const INSTRUCTIONS_REQUIRED: &str = "Enter instructions";
+const INSTRUCTIONS_TOO_LARGE: &str = "Instructions must be 32 KB or smaller";
+const RESTORE_TO_EDIT: &str = "Restore the skill to edit it";
+
+/// A skill or skill revision that does not exist. The management API answers it with HTTP 404.
+#[derive(Debug)]
+pub(crate) struct SkillNotFound {
+    subject: &'static str,
+    id: i64,
+}
+
+impl std::fmt::Display for SkillNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} #{} does not exist", self.subject, self.id)
+    }
+}
+
+impl std::error::Error for SkillNotFound {}
+
+/// The name and instructions the user typed for a new skill.
+#[derive(Debug, Deserialize)]
+pub(crate) struct SkillDraft {
+    pub name: String,
+    pub instructions: String,
+}
+
+/// An edit of a skill, made on top of the revision the user saw.
+#[derive(Debug, Deserialize)]
+pub(crate) struct SkillEdit {
+    #[serde(flatten)]
+    pub draft: SkillDraft,
+    pub base_revision_id: i64,
+}
+
+/// What the skills list shows for one skill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SkillSummary {
+    pub id: i64,
+    pub name: String,
+    /// Number of the current revision, starting at 1.
+    pub revision: i64,
+    pub revision_id: i64,
+    pub archived: bool,
+    /// When the current revision was saved, in Unix seconds.
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SkillDetail {
+    #[serde(flatten)]
+    pub summary: SkillSummary,
+    pub instructions: String,
+    /// When the skill was first created, in Unix seconds.
+    pub created_at: i64,
+}
+
+/// One saved revision of a skill. It never changes after it is written.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct SkillRevision {
+    pub id: i64,
+    pub skill_id: i64,
+    pub revision: i64,
+    pub name: String,
+    pub instructions: String,
+    pub created_at: i64,
+}
+
+/// A message for each field that failed validation.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct FieldErrors {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+}
+
+impl FieldErrors {
+    fn of(draft: &SkillDraft) -> Self {
+        let name = draft.name.trim();
+        let name = if name.is_empty() {
+            Some(NAME_REQUIRED)
+        } else if name.chars().count() > SKILL_NAME_MAX_CHARS {
+            Some(NAME_TOO_LONG)
+        } else {
+            None
+        };
+        let instructions = if draft.instructions.trim().is_empty() {
+            Some(INSTRUCTIONS_REQUIRED)
+        } else if draft.instructions.len() > SKILL_INSTRUCTIONS_MAX_BYTES {
+            Some(INSTRUCTIONS_TOO_LARGE)
+        } else {
+            None
+        };
+        Self {
+            name: name.map(str::to_string),
+            instructions: instructions.map(str::to_string),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.name.is_none() && self.instructions.is_none()
+    }
+}
+
+/// The result of a create or an edit. It is a normal response, not an error, because the desktop
+/// app only forwards the text of an error.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum SaveOutcome {
+    /// The skill is saved, or the edit changed nothing.
+    Saved { skill: SkillDetail },
+    /// A field failed validation. Nothing was written.
+    Invalid { fields: FieldErrors },
+    /// Another save came first. Carries the skill as it is now. Nothing was written.
+    Conflict { skill: SkillDetail },
+}
+
+const SUMMARY_COLUMNS: &str =
+    "s.id, r.name, r.revision, r.id, s.archived_at IS NOT NULL, r.created_at";
+const CURRENT_REVISION: &str = "skills s JOIN skill_revisions r ON r.id = s.current_revision_id";
+
+impl Hub {
+    /// Active skills, or archived ones when `archived` is set, the most recently saved first.
+    pub(crate) fn list_skills(&self, archived: bool) -> Result<Vec<SkillSummary>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM {CURRENT_REVISION}
+             WHERE (s.archived_at IS NOT NULL) = ?1
+             ORDER BY r.created_at DESC, r.id DESC"
+        ))?;
+        let skills = stmt
+            .query_map([archived], summary_of)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(skills)
+    }
+
+    /// The current state of a skill, archived or not.
+    ///
+    /// Fails with `SkillNotFound` for an unknown id.
+    pub(crate) fn skill(&self, id: i64) -> Result<SkillDetail> {
+        detail_in(&self.conn(), id)
+    }
+
+    /// Save a new skill as revision 1, or report which fields are invalid.
+    pub(crate) fn create_skill(&self, draft: &SkillDraft) -> Result<SaveOutcome> {
+        let fields = FieldErrors::of(draft);
+        if !fields.is_empty() {
+            return Ok(SaveOutcome::Invalid { fields });
+        }
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("INSERT INTO skills DEFAULT VALUES", [])?;
+        let id = tx.last_insert_rowid();
+        insert_revision(&tx, id, 1, draft)?;
+        let skill = detail_in(&tx, id)?;
+        tx.commit()?;
+        tracing::debug!(target: LOG_TARGET, skill = id, revision = 1, "Skill created");
+        Ok(SaveOutcome::Saved { skill })
+    }
+
+    /// Save an edit as the next revision. An edit that changes nothing writes nothing.
+    ///
+    /// Fails with `SkillNotFound` for an unknown id, and when the skill is archived.
+    pub(crate) fn edit_skill(&self, id: i64, edit: &SkillEdit) -> Result<SaveOutcome> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let current = detail_in(&tx, id)?;
+        if current.summary.archived {
+            bail!(RESTORE_TO_EDIT);
+        }
+        let fields = FieldErrors::of(&edit.draft);
+        if !fields.is_empty() {
+            return Ok(SaveOutcome::Invalid { fields });
+        }
+        if edit.base_revision_id != current.summary.revision_id {
+            return Ok(SaveOutcome::Conflict { skill: current });
+        }
+        let unchanged = edit.draft.name.trim() == current.summary.name
+            && edit.draft.instructions == current.instructions;
+        if unchanged {
+            return Ok(SaveOutcome::Saved { skill: current });
+        }
+        let revision = current.summary.revision + 1;
+        insert_revision(&tx, id, revision, &edit.draft)?;
+        let skill = detail_in(&tx, id)?;
+        tx.commit()?;
+        tracing::debug!(target: LOG_TARGET, skill = id, revision, "Skill edited");
+        Ok(SaveOutcome::Saved { skill })
+    }
+
+    /// Move a skill out of the active list. Archiving an archived skill changes nothing.
+    pub(crate) fn archive_skill(&self, id: i64) -> Result<SkillSummary> {
+        self.set_archived(id, true)
+    }
+
+    /// Put an archived skill back in the active list, with its history.
+    pub(crate) fn restore_skill(&self, id: i64) -> Result<SkillSummary> {
+        self.set_archived(id, false)
+    }
+
+    /// One revision of a skill, old or current, whether or not the skill is archived.
+    ///
+    /// Fails with `SkillNotFound` for an unknown revision id.
+    // Used by #9 to resolve a message's pinned revision.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the first caller arrives with #9")
+    )]
+    pub(crate) fn skill_revision(&self, revision_id: i64) -> Result<SkillRevision> {
+        self.conn()
+            .query_row(
+                "SELECT id, skill_id, revision, name, instructions, created_at
+                 FROM skill_revisions WHERE id = ?1",
+                [revision_id],
+                |r| {
+                    Ok(SkillRevision {
+                        id: r.get(0)?,
+                        skill_id: r.get(1)?,
+                        revision: r.get(2)?,
+                        name: r.get(3)?,
+                        instructions: r.get(4)?,
+                        created_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| {
+                SkillNotFound {
+                    subject: "Skill revision",
+                    id: revision_id,
+                }
+                .into()
+            })
+    }
+
+    fn set_archived(&self, id: i64, archived: bool) -> Result<SkillSummary> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let changed = detail_in(&tx, id)?.summary.archived != archived;
+        if changed {
+            let sql = if archived {
+                "UPDATE skills SET archived_at = unixepoch() WHERE id = ?1"
+            } else {
+                "UPDATE skills SET archived_at = NULL WHERE id = ?1"
+            };
+            tx.execute(sql, [id])?;
+        }
+        let summary = detail_in(&tx, id)?.summary;
+        tx.commit()?;
+        if changed {
+            tracing::debug!(target: LOG_TARGET, skill = id, archived, "Skill archive state changed");
+        }
+        Ok(summary)
+    }
+}
+
+fn summary_of(row: &Row<'_>) -> rusqlite::Result<SkillSummary> {
+    Ok(SkillSummary {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        revision: row.get(2)?,
+        revision_id: row.get(3)?,
+        archived: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
+fn detail_in(conn: &Connection, id: i64) -> Result<SkillDetail> {
+    conn.query_row(
+        &format!(
+            "SELECT {SUMMARY_COLUMNS}, r.instructions, s.created_at FROM {CURRENT_REVISION}
+             WHERE s.id = ?1"
+        ),
+        [id],
+        |r| {
+            Ok(SkillDetail {
+                summary: summary_of(r)?,
+                instructions: r.get(6)?,
+                created_at: r.get(7)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| {
+        SkillNotFound {
+            subject: "Skill",
+            id,
+        }
+        .into()
+    })
+}
+
+/// Write the next revision of a skill and make it the current one. The caller has validated the
+/// draft and holds the transaction.
+fn insert_revision(conn: &Connection, skill: i64, revision: i64, draft: &SkillDraft) -> Result<()> {
+    conn.execute(
+        "INSERT INTO skill_revisions(skill_id, revision, name, instructions)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![skill, revision, draft.name.trim(), draft.instructions],
+    )?;
+    conn.execute(
+        "UPDATE skills SET current_revision_id = ?2 WHERE id = ?1",
+        params![skill, conn.last_insert_rowid()],
+    )?;
+    Ok(())
+}

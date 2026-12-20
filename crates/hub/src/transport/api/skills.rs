@@ -1,0 +1,56 @@
+//! The user manages the Skills library from the desktop app.
+
+use std::sync::Arc;
+
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::ApiResult;
+use crate::{
+    hub::Hub,
+    skills::{SkillDraft, SkillEdit},
+};
+
+#[derive(Deserialize)]
+pub(super) struct SkillListQuery {
+    #[serde(default)]
+    archived: bool,
+}
+
+pub(super) async fn list_skills(
+    State(h): State<Arc<Hub>>,
+    Query(query): Query<SkillListQuery>,
+) -> ApiResult {
+    Ok(Json(json!(h.list_skills(query.archived)?)))
+}
+
+pub(super) async fn skill(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    Ok(Json(json!(h.skill(id)?)))
+}
+
+pub(super) async fn create_skill(
+    State(h): State<Arc<Hub>>,
+    Json(draft): Json<SkillDraft>,
+) -> ApiResult {
+    Ok(Json(json!(h.create_skill(&draft)?)))
+}
+
+pub(super) async fn edit_skill(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+    Json(edit): Json<SkillEdit>,
+) -> ApiResult {
+    Ok(Json(json!(h.edit_skill(id, &edit)?)))
+}
+
+pub(super) async fn archive_skill(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    Ok(Json(json!(h.archive_skill(id)?)))
+}
+
+pub(super) async fn restore_skill(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
+    Ok(Json(json!(h.restore_skill(id)?)))
+}

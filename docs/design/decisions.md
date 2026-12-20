@@ -27,6 +27,7 @@ This record summarizes the [original specification](https://claude.ai/artifact/D
 - Product scope and UI choices. [Product](#product) · [Desktop app](#desktop-app).
 - Agent connections, sessions, and recovery. [Connections](#connections) · [CLI sign-in](#cli-sign-in) · [Disconnected members](#disconnected-members) · [Host resources](#host-resources).
 - Room setup, assignments, and approvals. [Rooms, roles, and permissions](#rooms-roles-and-permissions).
+- Reusable instructions. [Skills library](#skills-library).
 - Chat, context, and agent replies. [Messages and token budget](#messages-and-token-budget) · [Context and storage](#context-and-storage) · [Secretary and Memo](#secretary-and-memo) · [Master and chat replies](#master-and-chat-replies).
 - Files and project state. [Attachments](#attachments) · [Design canvas](#design-canvas) · [Git branches and pull requests](#git-branches-and-pull-requests).
 - Work still outstanding. [Remaining limits](#remaining-limits).
@@ -222,6 +223,17 @@ For background launches on Windows, `cli_shim::resolve()` can bypass npm/pnpm `.
 | The design kit rule is written once as `DESIGN_KIT_RULE` in `rooms/design_rules.rs` and reused by the MCP server instructions, the built-in `Design` label, and the default `Designer` role. Stock Designer instructions upgrade only when `edited = 0`. The context pack of a `Design` label member or a `Designer` role adds a **Design kit** section with the class list from the project's `_kit/kit.css`. | Implemented (#64) |
 | In projects with `_kit/`, the watcher lints artboards added or changed since the previous scan, outside the `_kit` page: missing `strix:kit` meta, a declared kit that serving would not apply, hard-coded colors (`#hex`, `rgb(`, `hsl(`) or `font-family` in `<style>` and `style` attributes, and classes redeclared from the declared kit. Values built from `var(...)`, CSS-wide keywords, `url(#id)`, content inside `<svg>`, and HTML comments are ignored. Nested CSS rules are checked. Each artboard with problems adds one room event. The lint neither blocks saving nor edits files, and does not wake agents. The first scan after Hub startup reports nothing. | Implemented (#64) |
 | A Canvas comment or **Ask Designer** form sends once per submission. A pending send preserves a draft created or edited afterward. Escape hides the Ask form and preserves its draft. Moving a comment pin within its page keeps the comment text. | Implemented |
+
+## Skills Library
+
+| Decision | Status |
+|---|---|
+| Users keep reusable Markdown instructions as skills in the local Strix installation (#8). A `skills` row holds identity and archive state and points at its current `skill_revisions` row. A save that changes the name or instructions inserts a new revision in one transaction and never rewrites an old one, so a later message reference (#9) and per-revision files (#45, #46) can pin a revision ID. A save that changes nothing writes no revision. | Implemented. Desktop verification pending. |
+| The desktop **Skills** view (sidebar button after Connections) lists active or archived skills with search, edits name and Markdown instructions with live 80-character and 32 KB counters, shows field errors and a stale-save notice that keeps the draft and blocks Save until the latest revision is loaded, and opens archived skills read-only with Restore. | Implemented. Desktop verification pending. |
+| Names are trimmed and must have 1 to 80 characters. Instructions must contain non-whitespace and be at most 32 KB of UTF-8, stored as sent. Names need not be unique. | Implemented in Hub |
+| `POST /api/skills` and `POST /api/skills/{id}` answer HTTP 200 with `status` `saved`, `invalid` (per-field messages) or `conflict` (the current skill, when `base_revision_id` is stale), because the desktop `api` command forwards only the error text. Nothing is written for `invalid` or `conflict`. An unknown skill is 404. | Implemented |
+| Skills are archived and restored, never deleted. Archived skills leave the active list, keep their revisions, and refuse edits until restored. | Implemented |
+| Only the desktop app manages skills. Agents get no MCP tools that create or change skills. | Implemented |
 
 ## Git Branches and Pull Requests
 
