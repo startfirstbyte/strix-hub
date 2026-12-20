@@ -15,6 +15,9 @@ mod members;
 mod messages;
 mod projects;
 mod rooms;
+mod skill_list;
+#[cfg(test)]
+mod skill_tests;
 #[cfg(test)]
 mod tests;
 mod turns;
@@ -290,6 +293,18 @@ pub struct MessageView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) attachments: Vec<crate::files::AttachmentView>,
     pub(crate) task_id: Option<i64>,
+    /// Skills the agent followed for this reply, as the revisions it loaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) skills: Vec<MessageSkill>,
+}
+
+/// A skill revision recorded on a reply. The name and revision are those of the revision the agent
+/// loaded, not the skill's current ones.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct MessageSkill {
+    pub(crate) skill_id: i64,
+    pub(crate) revision: i64,
+    pub(crate) name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

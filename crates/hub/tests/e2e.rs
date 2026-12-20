@@ -188,6 +188,13 @@ async fn two_agents_meet_in_a_room() {
     for removed in ["hub_join", "hub_wait", "hub_handoff"] {
         assert!(tools.iter().all(|t| t.name != removed), "{tools:?}");
     }
+    // Agents can load a skill but never create, edit or switch one.
+    let skill_tools: Vec<&str> = tools
+        .iter()
+        .map(|t| t.name.as_ref())
+        .filter(|name| name.contains("skill"))
+        .collect();
+    assert_eq!(skill_tools, ["hub_skill"]);
 
     let (ia, ka) = member(&hub, &code, "claude_code");
     let (ib, kb) = member(&hub, &code, "antigravity");
@@ -210,6 +217,47 @@ async fn two_agents_meet_in_a_room() {
     let got = call(&b, "hub_read", json!({"member_key": kb})).await;
     assert!(got.contains("You are the Coder"), "{got}");
     call(&a, "hub_read", json!({"member_key": ka})).await;
+
+    // A skill is off until the user turns it on. Then it is listed and an agent can load it.
+    let skill = api(
+        &base,
+        "POST",
+        "/skills",
+        json!({"name": "Review", "description": "When reviewing a diff.", "instructions": "Be strict."}),
+    )
+    .await;
+    let skill_id = skill["skill"]["id"].as_i64().unwrap();
+    let (is_err, refused) = call_raw(
+        &a,
+        "hub_skill",
+        json!({"member_key": ka, "skill_id": skill_id}),
+    )
+    .await;
+    assert_eq!(is_err, Some(true), "{refused}");
+    assert!(refused.contains("is not available"), "{refused}");
+    api(
+        &base,
+        "POST",
+        &format!("/skills/{skill_id}/enabled"),
+        json!({"enabled": true}),
+    )
+    .await;
+    let listed = call(&a, "hub_read", json!({"member_key": ka})).await;
+    assert!(
+        listed.contains(&format!("- #{skill_id} Review: When reviewing a diff.")),
+        "{listed}"
+    );
+    let loaded = call(
+        &a,
+        "hub_skill",
+        json!({"member_key": ka, "skill_id": skill_id}),
+    )
+    .await;
+    assert!(
+        loaded.starts_with(&format!("Skill #{skill_id}: Review (revision 1)\n"))
+            && loaded.ends_with("\n\nBe strict."),
+        "{loaded}"
+    );
 
     // Architect sent a plan to call Coder; Coder read it.
     let sent = call(

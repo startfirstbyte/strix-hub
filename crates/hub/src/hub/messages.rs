@@ -653,6 +653,7 @@ pub(super) fn load_messages(
                     created_at: r.get(6)?,
                     attachments: vec![],
                     task_id: r.get(7)?,
+                    skills: vec![],
                 })
             },
         )?
@@ -690,6 +691,47 @@ pub(super) fn load_messages(
                 msg.attachments = list;
             }
         }
+        attach_skills(conn, room_id, &mut rows, first, last)?;
     }
     Ok(rows)
+}
+
+/// Tag each message in `rows` with the skill revisions its reply recorded. One query covers the
+/// message ids from `first` to `last`.
+fn attach_skills(
+    conn: &Connection,
+    room_id: i64,
+    rows: &mut [MessageView],
+    first: i64,
+    last: i64,
+) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT ms.message_id, r.skill_id, r.revision, r.name
+         FROM message_skills ms
+         JOIN messages m ON m.id = ms.message_id
+         JOIN skill_revisions r ON r.id = ms.skill_revision_id
+         WHERE m.room_id = ?1 AND ms.message_id BETWEEN ?2 AND ?3
+         ORDER BY ms.message_id, r.skill_id",
+    )?;
+    let mut by_msg: HashMap<i64, Vec<MessageSkill>> = HashMap::new();
+    let tags = stmt.query_map(params![room_id, first, last], |r| {
+        Ok((
+            r.get(0)?,
+            MessageSkill {
+                skill_id: r.get(1)?,
+                revision: r.get(2)?,
+                name: r.get(3)?,
+            },
+        ))
+    })?;
+    for tag in tags {
+        let (message_id, skill) = tag?;
+        by_msg.entry(message_id).or_default().push(skill);
+    }
+    for msg in rows {
+        if let Some(list) = by_msg.remove(&msg.id) {
+            msg.skills = list;
+        }
+    }
+    Ok(())
 }

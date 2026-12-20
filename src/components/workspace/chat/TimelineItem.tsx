@@ -74,7 +74,7 @@ const MessageContent = memo(function MessageContent({ m, files, onOpenFile, onOp
     );
   }
   return (
-    <AgentMessage body={m.body} timestamp={timeOf(m.created_at)} onOpenFile={onOpenPath} meta={<>
+    <AgentMessage body={m.body} timestamp={timeOf(m.created_at)} skills={m.skills} onOpenFile={onOpenPath} meta={<>
       <ProviderBadge name={m.from} />
       <b style={{ color: roleColor(m.role) }}>{m.role ?? m.from}</b>
       {m.role && <span>{m.from}</span>}
