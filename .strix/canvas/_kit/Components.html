@@ -378,6 +378,63 @@
     </div>
   </section>
   <section class="sec">
+    <h2>Skills on and off</h2>
+    <p class="small">Used by the Skills on and off artboards (<a href="../skill-enable/01-List.html">01-List</a>, <a href="../skill-enable/02-NeedsDescription.html">02-NeedsDescription</a>, <a href="../skill-enable/03-Off.html">03-Off</a>, <a href="../skill-enable/04-Chat.html">04-Chat</a>).</p>
+    <code class="muted xs">.split-list-note .skill-list-row .skill-list-row.is-off .skill-state-off .editor-head-meta .editor-switch-group .editor-switch-row .editor-switch-label .editor-switch-hint .field-help .field-desc .editor-code-compact .editor-body-compact .skill-used-tag .btn-fixed .skill-example-card .skill-example-head</code>
+    <div class="col">
+      <p class="split-list-note">Agents choose from skills that are on.</p>
+      <div class="panel">
+        <ul class="list split-items">
+          <li>
+            <div class="skill-list-row">
+              <button type="button" class="list-item-btn" aria-current="true">
+                <span class="list-item-title cut">Reply style</span>
+                <span class="list-item-meta">Revision 4 · edited Dec 20</span>
+              </button>
+              <button type="button" class="switch" role="switch" aria-checked="true" aria-label="Enable Reply style"><i></i></button>
+            </div>
+          </li>
+          <li>
+            <div class="skill-list-row is-off">
+              <button type="button" class="list-item-btn">
+                <span class="list-item-title cut">SQL migration safety</span>
+                <span class="list-item-meta"><span class="skill-state-off">Off</span> · Revision 1 · edited Dec 12</span>
+              </button>
+              <button type="button" class="switch" role="switch" aria-checked="false" aria-label="Enable SQL migration safety" disabled><i></i></button>
+            </div>
+          </li>
+        </ul>
+      </div>
+      <div class="demo">
+        <div class="editor-switch-row">
+          <span class="editor-switch-label">On</span>
+          <button type="button" class="switch" role="switch" aria-checked="true" aria-label="Enable Reply style"><i></i></button>
+        </div>
+        <div class="editor-switch-group">
+          <div class="editor-switch-row">
+            <span class="editor-switch-label">Off</span>
+            <button type="button" class="switch" role="switch" aria-checked="false" aria-label="Enable SQL migration safety" disabled><i></i></button>
+          </div>
+          <span class="editor-switch-hint">Add when to use this skill before turning it on.</span>
+        </div>
+      </div>
+      <div class="field-group">
+        <div class="field-head">
+          <span class="label">When to use</span>
+          <span class="field-count">47/300</span>
+        </div>
+        <textarea class="field field-desc" rows="2" readonly>Use when summarizing status or review findings.</textarea>
+        <span class="field-help">Agents read this to decide when the skill fits.</span>
+      </div>
+      <div class="demo">
+        <span class="skill-used-tag">
+          <svg class="svg-fixed" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+          <span>Used skill: Reply style · Rev 3</span>
+        </span>
+      </div>
+    </div>
+  </section>
+  <section class="sec">
     <h2>Utilities</h2>
     <ul class="list small">
       <li><code>.row</code> flex row, centered, 8 px gap · <code>.col</code> flex column, 8 px gap · <code>.grow</code> fills the remaining space</li>
