@@ -1639,6 +1639,18 @@ fn parses_claude_auth_status() {
 }
 
 #[test]
+fn agy_checks_turn_off_the_self_updater() {
+    let cmd = super::cli::agy_check_command(Path::new("agy"));
+    let value = cmd
+        .as_std()
+        .get_envs()
+        .find(|(name, _)| *name == "AGY_CLI_DISABLE_AUTO_UPDATE")
+        .and_then(|(_, value)| value);
+    // `agy` 1.6.1 still starts the updater when the value is `1`.
+    assert_eq!(value, Some(std::ffi::OsStr::new("true")));
+}
+
+#[test]
 fn parses_agy_models_auth_status() {
     let models = vec!["gemini-4-neon-high".to_string()];
     assert_eq!(
