@@ -31,6 +31,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
 - For agents launched by Strix, the final response is posted to the room automatically. Avoid posting it again with hub_post.
 - Mention an agent by role or provider (Claude, Antigravity, or Codex) to wake it. Agents read messages without a mention on their next turn.
 - Use hub_history to read omitted or truncated messages.
+- When hub_read lists skills and one fits the request, load it with hub_skill and follow it for this turn only.
 - When the turn prompt asks for a session handoff, save it with hub_session_handoff before finishing.
 - Master (labels rooms) or any non-observer (roles rooms) can replace the room decisions with hub_digest_update.
 - In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Every task in a default plan needs done_when acceptance criteria and can choose light, standard, or deep (default standard). Members use hub_task_update to report done with evidence for each criterion, waiting, or blocked. Use hub_task_review when assigned an independent review round. The Master can also report cancelled.
@@ -115,6 +116,13 @@ pub(crate) struct HistoryReq {
     pub(crate) after_id: Option<i64>,
     /// The final messages of the listing period
     pub(crate) through_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct SkillReq {
+    pub(crate) member_key: String,
+    /// ID from the Skills list in hub_read
+    pub(crate) skill_id: i64,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -351,6 +359,16 @@ impl HubMcp {
     }
 
     #[tool(
+        description = "Load the full instructions of a skill that the user turned on. Use an ID from the Skills list in hub_read."
+    )]
+    async fn hub_skill(&self, Parameters(r): Parameters<SkillReq>) -> Result<String, String> {
+        self.served(
+            &r.member_key,
+            self.hub.load_skill(&r.member_key, r.skill_id),
+        )
+    }
+
+    #[tool(
         description = "Replace the room decisions. In labels rooms only the Master can update them. In roles rooms any non-observer can update them."
     )]
     async fn hub_digest_update(
@@ -464,8 +482,34 @@ mod tests {
         };
         let message = mcp.hub_history(history(message_id)).await.unwrap();
         assert!(mcp.hub_history(history(i64::MAX)).await.is_err());
-        let expected =
-            estimate_tokens(&briefing) + estimate_tokens(&matches) + estimate_tokens(&message);
+        let skill_id = match hub
+            .create_skill(&crate::skills::SkillDraft {
+                name: "Review".into(),
+                description: "When reviewing.".into(),
+                instructions: "Be strict.".into(),
+            })
+            .unwrap()
+        {
+            crate::skills::SaveOutcome::Saved { skill } => skill.summary.id,
+            other => panic!("expected Saved, got {other:?}"),
+        };
+        let skill = |id| {
+            Parameters(SkillReq {
+                member_key: key.clone(),
+                skill_id: id,
+            })
+        };
+        assert!(
+            mcp.hub_skill(skill(skill_id)).await.is_err(),
+            "a skill that is off is refused and not counted"
+        );
+        hub.set_skill_enabled(skill_id, true).unwrap();
+        let loaded = mcp.hub_skill(skill(skill_id)).await.unwrap();
+        assert!(loaded.ends_with("\n\nBe strict."), "{loaded}");
+        let expected = estimate_tokens(&briefing)
+            + estimate_tokens(&matches)
+            + estimate_tokens(&message)
+            + estimate_tokens(&loaded);
         assert_eq!(hub.turn_measure(id), Some((expected as i64, 0)));
     }
 }

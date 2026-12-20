@@ -1,4 +1,5 @@
 use super::*;
+use crate::skills::LoadedSkill;
 
 /// The information check begins with the state key (`ASK`, `BLOCKED`...) followed by
 /// white space, `:`, horizontal or end-chain tiles (accept wrapping of `**...**`).
@@ -331,6 +332,9 @@ pub(crate) struct TurnStart {
     pub(crate) exec_task_id: Option<i64>,
     pub(crate) inherited_task_id: Option<i64>,
     pub(crate) ask_asker_member_id: Option<i64>,
+    /// Skill revisions the agent loaded in this turn, one entry per skill. The final reply is
+    /// tagged with them. Only the copy in `Hub::active_turns` changes.
+    pub(crate) skill_revisions: Vec<LoadedSkill>,
 }
 
 impl Hub {
@@ -439,7 +443,27 @@ impl Hub {
             exec_task_id,
             inherited_task_id,
             ask_asker_member_id,
+            skill_revisions: Vec::new(),
         })
+    }
+
+    /// Remember a skill the agent loaded in its active turn. Loading the same skill again replaces
+    /// the earlier entry, so the skill is recorded once with the latest revision. Without an active
+    /// turn there is nothing to tag, so nothing is recorded.
+    pub(crate) fn record_loaded_skill(&self, member_id: i64, skill: LoadedSkill) {
+        let mut turns = crate::lock_or_recover(&self.active_turns, "active_turns");
+        if let Some(turn) = turns.get_mut(&member_id) {
+            turn.skill_revisions
+                .retain(|s| s.skill_id != skill.skill_id);
+            turn.skill_revisions.push(skill);
+        }
+    }
+
+    fn loaded_skills(&self, member_id: i64) -> Vec<LoadedSkill> {
+        crate::lock_or_recover(&self.active_turns, "active_turns")
+            .get(&member_id)
+            .map(|turn| turn.skill_revisions.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn active_turn_access(&self, member_id: i64) -> Option<crate::agents::TurnAccess> {
@@ -472,6 +496,9 @@ impl Hub {
         if reply.is_empty() {
             return Ok(None);
         }
+        // `start` is a snapshot from the turn's start. The skills loaded since then are in the map.
+        // Read them before taking the connection lock: `active_turns` is never held across it.
+        let loaded_skills = self.loaded_skills(member_id);
         let (id, woken, room_id, body) = {
             let conn = self.conn();
             let m = member_by_id(&conn, member_id)?;
@@ -491,6 +518,10 @@ impl Hub {
                 })?
                 .collect::<Result<_, _>>()?;
             if let Some((id, _)) = posted.into_iter().find(|(_, body)| body.trim() == reply) {
+                // The reply repeats a message the agent already posted, so that message carries the tag.
+                let tx = conn.unchecked_transaction()?;
+                crate::skills::tag_message(&tx, id, &loaded_skills)?;
+                tx.commit()?;
                 return Ok(Some(id));
             }
             let body = cap_reply(reply);
@@ -512,6 +543,7 @@ impl Hub {
             };
             let (id, woken) =
                 write_routed_message(&tx, &m, &body, None, &routing, |rm| !muted && calls(rm))?;
+            crate::skills::tag_message(&tx, id, &loaded_skills)?;
             if muted {
                 note_muted_calls(&tx, &m, calls)?;
             }

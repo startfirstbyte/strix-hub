@@ -1,5 +1,6 @@
 use super::digest::{RoomDecisions, room_decisions};
 use super::handoff::append_session_handoff;
+use super::skill_list::append_skill_list;
 use super::*;
 use std::{cmp::Reverse, collections::BTreeMap};
 
@@ -335,6 +336,12 @@ fn briefing(
     let folders = work_folders(conn, m.id)?;
     let resumed = m.read_upto.is_some();
     let mut budget = briefing_budget(m.session_context_window, resumed);
+    // The least the messages may get once the skill list takes its share.
+    let mut message_floor = if resumed {
+        RESUMED_CONTEXT_BUDGET_TOKENS
+    } else {
+        CONTEXT_BUDGET_TOKENS
+    };
     let decisions = room_decisions(conn, m, inbox_through)?;
     if resumed {
         if let Some(decisions) = decisions {
@@ -351,9 +358,14 @@ fn briefing(
     {
         // The own-message share in append_messages is a quarter of this reduced budget.
         budget = (budget / 2).max(DIGEST_MESSAGE_FLOOR);
+        message_floor = DIGEST_MESSAGE_FLOOR;
     }
 
     let handoff_id = append_session_handoff(conn, m, &mut out, &mut budget)?;
+    let skill_tokens = append_skill_list(conn, m, &mut out)?;
+    budget = budget
+        .saturating_sub(skill_tokens)
+        .max(message_floor.min(budget));
     let mut messages = briefing_messages(conn, m, inbox_through)?;
     localize_attachments(&mut messages.msgs, &folders);
     let shown_whole = append_messages(m, &messages, budget, &mut out);

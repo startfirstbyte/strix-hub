@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub(crate) const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub(crate) const SCHEMA_VERSION: i64 = 36;
+pub(crate) const SCHEMA_VERSION: i64 = 37;
 
 /// Earliest schema version that can be upgraded in place.
 const MIN_MIGRATABLE_VERSION: i64 = 5;
@@ -246,6 +246,13 @@ const MIGRATIONS: &[Migration] = &[
         version: 36,
         sql: include_str!("../../../../db/migrations/036_skills.sql"),
         skip_if_column: Some(("skill_revisions", "instructions")),
+        after: None,
+    },
+    // v36 to v37: skills the user turns on, a "When to use" description, and skills used by replies.
+    Migration {
+        version: 37,
+        sql: include_str!("../../../../db/migrations/037_agent_chosen_skills.sql"),
+        skip_if_column: Some(("message_skills", "message_id")),
         after: None,
     },
 ];

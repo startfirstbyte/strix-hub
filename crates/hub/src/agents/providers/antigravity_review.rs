@@ -199,6 +199,9 @@ enum Request {
         after_id: Option<i64>,
         through_id: Option<i64>,
     },
+    Skill {
+        skill_id: i64,
+    },
     DigestUpdate {
         decisions: String,
     },
@@ -372,6 +375,8 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
             };
             task_response(result)
         }
+        // Loading a skill writes nothing, so it is open to read-only turns as well.
+        Request::Skill { skill_id } => task_response(hub.load_skill(&job.key, skill_id)),
         Request::DigestUpdate { decisions } => {
             task_response(hub.update_digest(&job.key, &decisions))
         }
@@ -448,6 +453,7 @@ impl Request {
         match self {
             Self::List { path, .. } => Some(("List", path.as_deref().unwrap_or("."))),
             Self::History { .. } => Some(("hub_history", "Read room history")),
+            Self::Skill { .. } => Some(("hub_skill", "Load a skill")),
             Self::DigestUpdate { .. } => Some(("hub_digest_update", "Update room decisions")),
             Self::SessionHandoff { .. } => Some(("hub_session_handoff", "Save session handoff")),
             Self::Read { path } => Some(("Read", path)),
@@ -679,6 +685,7 @@ You are {} in a Strix room. Your local directory is isolated. Use only the Strix
 {{"action":"read","path":"name"}}
 Use read for shared text attachments under .strix/files/ too.
 For hub_history use {{"action":"history","message_id":1}} for a full message or {{"action":"history","after_id":0,"through_id":10}} for a page. Retrieve omitted requests before answering.
+For hub_skill use {{"action":"skill","skill_id":1}}.
 {{"action":"write","path":"name","content":"complete text"}}
 {{"action":"delete","path":"name"}}
 {{"action":"command","script":"PowerShell command"}}
