@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="strix:kit" content="kit.css">
+<meta name="strix:size" content="1440x900">
+<meta name="strix:group" content="Skills">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strix — Skills · New skill &amp; validation errors</title>
+</head>
+<body>
+<div class="page-shell">
+  <!-- strix-sidebar {"active": "skills", "groups": {"Pinned": ["Shared component kit"], "strix": ["Chat sidebar", "Update Connections"]}} -->
+<header class="app-header" data-tauri-drag-region=""><button class="btn icon-btn-sm nav-toggle" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><rect x="2" y="3.5" width="20" height="17" rx="3"></rect><path d="M7 9v6"></path></svg></button><div class="header-content" data-tauri-drag-region=""></div><div class="window-controls"><button class="win-btn" aria-label="Minimize" title="Minimize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6h10"></path></svg></button><button class="win-btn" aria-label="Maximize" title="Maximize"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1h10v10H1Z" data-restore="M3 3V1h8v8H9 M1 3h8v8H1Z"></path></svg></button><button class="win-btn is-close" aria-label="Close" title="Close"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"></path></svg></button></div></header><nav class="nav chat-sidebar" aria-label="Rooms">
+<div class="nav-actions"><button class="btn" aria-label="New room" title="New room"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg><span>New room</span></button><button class="btn" aria-label="Connections" title="Connections"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0z"></path><path d="M12 16v5"></path></svg><span>Connections</span></button><button class="btn" aria-label="Skills" title="Skills" aria-current="page"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path><path d="M8 7h8M8 11h6"></path></svg><span>Skills</span></button></div>
+<div class="nav-groups">
+<div class="nav-group"><button class="nav-project" aria-expanded="true">Pinned<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Shared component kit" aria-label="Shared component kit"><span class="nav-title"><span>Shared component kit</span></span></button><button class="nav-pin" aria-label="Unpin Shared component kit" title="Unpin Shared component kit" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div>
+<div class="nav-group"><button class="nav-project" aria-expanded="true">strix<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button>
+<div class="nav-row"><button class="nav-item" title="Chat sidebar" aria-label="Chat sidebar"><span class="nav-title"><span>Chat sidebar</span></span></button><button class="nav-pin" aria-label="Pin Chat sidebar" title="Pin Chat sidebar" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div>
+<div class="nav-row"><button class="nav-item" title="Update Connections" aria-label="Update Connections"><span class="nav-title"><span>Update Connections</span></span></button><button class="nav-pin" aria-label="Pin Update Connections" title="Pin Update Connections" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v6"></path></svg></button></div></div></div></nav>
+<div class="nav-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="180" aria-valuemax="272" aria-valuenow="272" title="Drag to resize, double-click to reset"></div>
+<!-- /strix-sidebar -->
+  <main class="page-main">
+    <div class="split-page">
+      <aside class="split-list" aria-label="Skills list">
+        <div class="split-list-head">
+          <h1>Skills</h1>
+          <button type="button" class="btn-sm" style="flex:none" aria-pressed="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+            <span>New skill</span>
+          </button>
+        </div>
+        <div class="split-list-controls">
+          <div class="seg" role="group" aria-label="Skill filter">
+            <button type="button" aria-pressed="true">Active</button>
+            <button type="button" aria-pressed="false">Archived</button>
+          </div>
+          <input class="field sm" type="search" placeholder="Search skills…" aria-label="Search skills">
+        </div>
+        <ul class="list split-items">
+          <li>
+            <button type="button" class="list-item-btn" aria-current="true">
+              <span class="list-item-title cut">Untitled skill</span>
+              <span class="list-item-meta">Draft · unsaved</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="list-item-btn">
+              <span class="list-item-title cut">Reply style</span>
+              <span class="list-item-meta">Revision 4 · edited Dec 20</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="list-item-btn">
+              <span class="list-item-title cut">Code review checklist</span>
+              <span class="list-item-meta">Revision 3 · edited Dec 19</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="list-item-btn">
+              <span class="list-item-title cut">Release notes format</span>
+              <span class="list-item-meta">Revision 2 · edited Dec 16</span>
+            </button>
+          </li>
+        </ul>
+      </aside>
+
+      <section class="split-detail" aria-label="New skill editor with validation errors">
+        <header class="editor-head">
+          <div class="editor-title">
+            <h2>New skill</h2>
+            <span class="chip plain">Draft</span>
+          </div>
+          <span class="muted xs">Unsaved changes</span>
+        </header>
+
+        <div class="col" style="gap:var(--sp-4)">
+          <div class="field-group">
+            <div class="field-head">
+              <label class="label" for="new-name">Name</label>
+              <span class="field-count is-err">0/80</span>
+            </div>
+            <input id="new-name" class="field field-invalid" aria-invalid="true" aria-describedby="new-name-err" placeholder="e.g. Concise status reply" value="">
+            <span id="new-name-err" class="field-error" role="alert">Enter a name</span>
+          </div>
+
+          <div class="field-group">
+            <div class="field-head">
+              <label class="label" for="new-body">Instructions (Markdown)</label>
+              <span class="field-count is-err">0 B / 32 KB</span>
+            </div>
+            <textarea id="new-body" class="field mono field-invalid" rows="5" aria-invalid="true" aria-describedby="new-body-err" placeholder="Write Markdown instructions for agents…"></textarea>
+            <span id="new-body-err" class="field-error" role="alert">Enter instructions</span>
+          </div>
+        </div>
+
+        <footer class="editor-foot">
+          <span class="muted xs">Fix the highlighted fields to save.</span>
+          <div class="row">
+            <button type="button" class="btn">Discard changes</button>
+            <button type="button" class="pri">Save</button>
+          </div>
+        </footer>
+
+        <div class="card col" style="gap:var(--sp-3);margin-top:var(--sp-1)" aria-label="Over-limit validation example">
+          <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+            <h3>Over-limit counters</h3>
+            <span class="chip plain">Example · over limit</span>
+          </div>
+          <div class="field-group">
+            <div class="field-head">
+              <label class="label" for="over-name">Name</label>
+              <span class="field-count is-err">86/80</span>
+            </div>
+            <input id="over-name" class="field field-invalid" aria-invalid="true" aria-describedby="over-name-err" value="Quarterly engineering architecture review checklist and production release guidelines!">
+            <span id="over-name-err" class="field-error" role="alert">Name must be 80 characters or fewer</span>
+          </div>
+          <div class="field-group">
+            <div class="field-head">
+              <label class="label" for="over-body">Instructions (Markdown)</label>
+              <span class="field-count is-err">34.2 KB / 32 KB</span>
+            </div>
+            <textarea id="over-body" class="field mono field-invalid" rows="3" aria-invalid="true" aria-describedby="over-body-err">## Full architecture audit playbook
+- Check every service boundary, migration rollback plan, and API contract…
+[content exceeds the 32 KB limit by 2.2 KB]</textarea>
+            <span id="over-body-err" class="field-error" role="alert">Instructions must be 32 KB or smaller</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+<script>
+  const scheme = matchMedia("(prefers-color-scheme: dark)");
+  function setTheme() {
+    document.documentElement.dataset.theme = scheme.matches ? "night" : "mist";
+  }
+  setTheme();
+  scheme.addEventListener("change", setTheme);
+</script>
+<script data-strix-sidebar>
+document.querySelectorAll(".chat-sidebar").forEach(function bindSidebar(nav) {
+  const divider = nav.nextElementSibling;
+  const header = nav.previousElementSibling;
+  const toggle = header.querySelector(".nav-toggle");
+  const shell = nav.parentElement;
+  const body = document.createElement("div");
+  body.className = "app-body";
+  shell.classList.add("app-shell");
+  while (header.nextElementSibling) body.append(header.nextElementSibling);
+  shell.append(body);
+  const roomHeader = divider.nextElementSibling?.querySelector(":scope > header:first-child");
+  if (roomHeader) header.querySelector(".header-content").append(roomHeader);
+  const projects = nav.querySelector(".nav-groups");
+  const groups = [...projects.children];
+  let pinned = groups.find(group => group.firstElementChild.textContent === "Pinned");
+  if (!pinned) {
+    pinned = groups[0].cloneNode(false);
+    const title = groups[0].firstElementChild.cloneNode(true);
+    title.firstChild.textContent = "Pinned";
+    pinned.append(title);
+    projects.prepend(pinned);
+    groups.unshift(pinned);
+  }
+  const project = groups.find(group => group !== pinned);
+  for (const group of groups) {
+    const header = group.firstElementChild;
+    header.onclick = () => header.ariaExpanded = String(header.ariaExpanded !== "true");
+    for (const row of group.querySelectorAll(".nav-row")) {
+      const pin = row.querySelector(".nav-pin");
+      const name = row.querySelector(".nav-item").title;
+      const home = group === pinned ? project : group;
+      pin.onclick = () => {
+        const adding = pin.ariaPressed !== "true";
+        const target = adding ? pinned : home;
+        target.append(row);
+        target.firstElementChild.ariaExpanded = "true";
+        pin.ariaPressed = String(adding);
+        pin.title = (adding ? "Unpin " : "Pin ") + name;
+        pin.setAttribute("aria-label", pin.title);
+        pin.focus();
+      };
+    }
+  }
+
+  toggle.onclick = () => {
+    nav.inert = !nav.inert;
+    toggle.setAttribute("aria-expanded", String(!nav.inert));
+    toggle.title = nav.inert ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+  };
+
+  function resize(width) {
+    const max = Math.max(180, Math.min(420, nav.parentElement.clientWidth - (nav.closest("[data-sidebar-demo]") ? 7 : 327)));
+    const size = Math.round(Math.max(180, Math.min(max, width)));
+    nav.style.setProperty("--sidebar-width", size + "px");
+    divider.setAttribute("aria-valuemax", max);
+    divider.setAttribute("aria-valuenow", size);
+  }
+  if (nav.offsetWidth) resize(272);
+  let start;
+  divider.onpointerdown = event => {
+    start = event.clientX - nav.offsetWidth;
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = event => {
+    if (divider.hasPointerCapture(event.pointerId)) resize(event.clientX - start);
+  };
+  divider.ondblclick = () => resize(272);
+  divider.onkeydown = event => {
+    if (event.key === "ArrowLeft") resize(nav.offsetWidth - 16);
+    if (event.key === "ArrowRight") resize(nav.offsetWidth + 16);
+  };
+});
+document.querySelectorAll(".window-controls").forEach(function bindWindowPreview(controls) {
+  const header = controls.closest(".app-header") ?? controls;
+  const icon = header.querySelector("path[data-restore]");
+  const button = icon.closest("button");
+  const maximizeIcon = icon.getAttribute("d");
+  function setMaximized(maximized) {
+    button.title = maximized ? "Restore" : "Maximize";
+    button.setAttribute("aria-label", button.title);
+    icon.setAttribute("d", maximized ? icon.dataset.restore : maximizeIcon);
+    header.dispatchEvent(new CustomEvent("window-preview", { bubbles: true, detail: maximized }));
+  }
+  function toggle() {
+    setMaximized(button.title === "Maximize");
+  }
+  button.addEventListener("click", toggle);
+  header.addEventListener("dblclick", event => {
+    if (event.target.matches("[data-tauri-drag-region]") || event.target.closest(".room-crumb") &&
+        !event.target.closest("button, a, input, [role=button], .chip")) toggle();
+  });
+  if (!document.querySelector('[data-preview="win-normal"]')) return;
+  document.addEventListener("click", event => {
+    const choice = event.target.closest('[data-preview="win-normal"], [data-preview="win-max"]');
+    if (choice) setMaximized(choice.dataset.preview === "win-max");
+  });
+});
+</script>
+</body>
+</html>

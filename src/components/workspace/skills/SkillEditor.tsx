@@ -1,0 +1,385 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  hub,
+  SKILL_INSTRUCTIONS_MAX_BYTES,
+  SKILL_NAME_MAX_CHARS,
+  type SaveOutcome,
+  type SkillDetail,
+  type SkillFieldErrors,
+  type SkillSummary,
+} from "../../../lib/api";
+import { countTrimmedChars, countUtf8Bytes, formatByteCount, formatSkillDateTime } from "./format";
+
+export interface SkillEditorProps {
+  skill: SkillDetail | null;
+  onEditStart: (id: number) => void;
+  onSaved: (skill: SkillDetail, wasNew: boolean) => void;
+  onLoadLatest: (skill: SkillDetail) => void;
+  onArchived: (summary: SkillSummary) => void;
+  onRestored: (summary: SkillSummary) => void;
+  onDiscardNew: () => void;
+}
+
+function ConflictNotice({
+  serverSkill,
+  copied,
+  busy,
+  onLoadLatest,
+  onCopyDraft,
+}: {
+  serverSkill: SkillDetail;
+  copied: boolean;
+  busy: boolean;
+  onLoadLatest: () => void;
+  onCopyDraft: () => void;
+}) {
+  return (
+    <div className="notice" role="alert">
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        style={{ flex: "none", marginTop: 2 }}
+      >
+        <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+        <path d="M12 9v4M12 17h.01" />
+      </svg>
+      <div className="notice-body">
+        <span className="small">
+          This skill changed since you opened it. It is now revision {serverSkill.revision}. Your draft is kept.
+        </span>
+        <div className="notice-actions">
+          <button type="button" className="btn-sm" disabled={busy} onClick={onLoadLatest}>
+            Load latest
+          </button>
+          <button type="button" className="btn-sm" disabled={busy} onClick={onCopyDraft}>
+            {copied ? "Draft copied" : "Copy my draft"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Keyed editor leaf for creating, editing, or viewing one skill.
+ * Per-keystroke draft state lives here so typing does not re-render the list pane.
+ */
+export default function SkillEditor({
+  skill,
+  onEditStart,
+  onSaved,
+  onLoadLatest,
+  onArchived,
+  onRestored,
+  onDiscardNew,
+}: SkillEditorProps) {
+  const [base, setBase] = useState<SkillDetail | null>(skill);
+  const [name, setName] = useState(skill?.name ?? "");
+  const [instructions, setInstructions] = useState(skill?.instructions ?? "");
+  const [fieldErrors, setFieldErrors] = useState<SkillFieldErrors>({});
+  const [conflict, setConflict] = useState<SkillDetail | null>(null);
+  const [copiedDraft, setCopiedDraft] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const writingRef = useRef(false);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const archived = base?.archived ?? false;
+  const isNew = base === null;
+  const dirty = isNew
+    ? name.length > 0 || instructions.length > 0
+    : name.trim() !== base.name || instructions !== base.instructions;
+
+  const nameChars = countTrimmedChars(name);
+  const instructionsBytes = countUtf8Bytes(instructions);
+  const nameInvalid = Boolean(fieldErrors.name) || nameChars > SKILL_NAME_MAX_CHARS;
+  const instructionsInvalid =
+    Boolean(fieldErrors.instructions) || instructionsBytes > SKILL_INSTRUCTIONS_MAX_BYTES;
+  const canSave = !busy && !archived && conflict === null && (isNew || dirty);
+  const canDiscard = !busy && !archived && (isNew || dirty || conflict !== null);
+
+  function applyOutcome(outcome: SaveOutcome, wasNew: boolean) {
+    switch (outcome.status) {
+      case "saved":
+        setBase(outcome.skill);
+        setName(outcome.skill.name);
+        setInstructions(outcome.skill.instructions);
+        setFieldErrors({});
+        setConflict(null);
+        setCopiedDraft(false);
+        setActionError(null);
+        onSaved(outcome.skill, wasNew);
+        return;
+      case "invalid":
+        setFieldErrors(outcome.fields);
+        setActionError(null);
+        return;
+      case "conflict":
+        setConflict(outcome.skill);
+        setFieldErrors({});
+        setCopiedDraft(false);
+        setActionError(null);
+        return;
+      default: {
+        const unreachable: never = outcome;
+        return unreachable;
+      }
+    }
+  }
+
+  async function runAction(work: () => Promise<void>) {
+    if (writingRef.current) return;
+    writingRef.current = true;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await work();
+    } catch (error) {
+      if (aliveRef.current) setActionError(String(error));
+    } finally {
+      writingRef.current = false;
+      if (aliveRef.current) setBusy(false);
+    }
+  }
+
+  function submitSave() {
+    if (!canSave) return;
+    const draft = { name, instructions };
+    const current = base;
+    void runAction(async () => {
+      const outcome = current
+        ? await hub.editSkill(current.id, draft, current.revision_id)
+        : await hub.createSkill(draft);
+      if (!aliveRef.current) return;
+      applyOutcome(outcome, current === null);
+    });
+  }
+
+  function discardChanges() {
+    if (!canDiscard) return;
+    if (base === null) {
+      onDiscardNew();
+      return;
+    }
+    const target = conflict ?? base;
+    setBase(target);
+    setName(target.name);
+    setInstructions(target.instructions);
+    setFieldErrors({});
+    setConflict(null);
+    setCopiedDraft(false);
+    setActionError(null);
+    if (conflict) onLoadLatest(conflict);
+  }
+
+  function loadLatest() {
+    if (!conflict) return;
+    const latest = conflict;
+    setBase(latest);
+    setName(latest.name);
+    setInstructions(latest.instructions);
+    setFieldErrors({});
+    setConflict(null);
+    setCopiedDraft(false);
+    setActionError(null);
+    onLoadLatest(latest);
+  }
+
+  function copyMyDraft() {
+    const payload = name.trim() ? `${name.trim()}\n\n${instructions}` : instructions;
+    const clipboard = globalThis.navigator?.clipboard;
+    if (!clipboard?.writeText) {
+      setActionError("Clipboard is unavailable in this window.");
+      return;
+    }
+    void clipboard.writeText(payload).then(
+      () => {
+        if (aliveRef.current) {
+          setCopiedDraft(true);
+          setActionError(null);
+        }
+      },
+      (error: unknown) => {
+        if (aliveRef.current) setActionError(`Could not copy draft: ${String(error)}`);
+      },
+    );
+  }
+
+  function archive() {
+    if (!base || base.archived) return;
+    const id = base.id;
+    void runAction(async () => {
+      const summary = await hub.archiveSkill(id);
+      if (aliveRef.current) onArchived(summary);
+    });
+  }
+
+  function restore() {
+    if (!base || !base.archived) return;
+    const id = base.id;
+    void runAction(async () => {
+      const summary = await hub.restoreSkill(id);
+      if (aliveRef.current) onRestored(summary);
+    });
+  }
+
+  const footerNote = conflict
+    ? "Unsaved changes · Copy your draft if you need it, then load the latest revision to continue."
+    : dirty
+      ? "Unsaved changes"
+      : isNew && (fieldErrors.name || fieldErrors.instructions)
+        ? "Fix the highlighted fields to save."
+        : null;
+
+  return (
+    <>
+      <header className="editor-head">
+        <div className="editor-title">
+          <h2>{base ? base.name : "New skill"}</h2>
+          <span className="chip plain">{base ? `Revision ${base.revision}` : "Draft"}</span>
+          {archived && <span className="chip">Archived</span>}
+        </div>
+        {archived && <span className="muted xs">Read-only</span>}
+        {!archived && base && !dirty && !conflict && (
+          <span className="muted xs">Saved · {formatSkillDateTime(base.updated_at)}</span>
+        )}
+      </header>
+
+      {actionError && (
+        <div className="row skill-error-bar" role="alert">
+          <span className="small err">{actionError}</span>
+          <button type="button" className="btn-sm" onClick={() => setActionError(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {conflict && (
+        <ConflictNotice
+          serverSkill={conflict}
+          copied={copiedDraft}
+          busy={busy}
+          onLoadLatest={loadLatest}
+          onCopyDraft={copyMyDraft}
+        />
+      )}
+
+      {archived && (
+        <div className="panel row">
+          <p className="small muted">
+            Archived skills are hidden from the composer. Revision history is kept.
+          </p>
+        </div>
+      )}
+
+      <div className="editor-body">
+        <div className="field-group">
+          <div className="field-head">
+            <label className="label" htmlFor="skill-name">Name</label>
+            <span className={`field-count${nameInvalid ? " is-err" : ""}`}>
+              {nameChars}/{SKILL_NAME_MAX_CHARS}
+            </span>
+          </div>
+          <input
+            id="skill-name"
+            className={`field${archived ? " field-readonly" : ""}${nameInvalid ? " field-invalid" : ""}`}
+            value={name}
+            readOnly={archived}
+            aria-invalid={nameInvalid || undefined}
+            aria-describedby={fieldErrors.name ? "skill-name-err" : undefined}
+            placeholder="e.g. Concise status reply"
+            onChange={(event) => {
+              if (base && !archived) onEditStart(base.id);
+              setName(event.target.value);
+              if (fieldErrors.name) setFieldErrors((prev) => ({ ...prev, name: undefined }));
+            }}
+          />
+          {fieldErrors.name && (
+            <span id="skill-name-err" className="field-error" role="alert">
+              {fieldErrors.name}
+            </span>
+          )}
+        </div>
+
+        <div className="field-group field-group-grow">
+          <div className="field-head">
+            <label className="label" htmlFor="skill-instructions">Instructions (Markdown)</label>
+            <span className={`field-count${instructionsInvalid ? " is-err" : ""}`}>
+              {formatByteCount(instructionsBytes)} / 32 KB
+            </span>
+          </div>
+          <textarea
+            id="skill-instructions"
+            className={`field mono editor-code${archived ? " field-readonly" : ""}${instructionsInvalid ? " field-invalid" : ""}`}
+            value={instructions}
+            readOnly={archived}
+            aria-invalid={instructionsInvalid || undefined}
+            aria-describedby={fieldErrors.instructions ? "skill-instructions-err" : undefined}
+            placeholder="Write Markdown instructions for agents…"
+            onChange={(event) => {
+              if (base && !archived) onEditStart(base.id);
+              setInstructions(event.target.value);
+              if (fieldErrors.instructions) {
+                setFieldErrors((prev) => ({ ...prev, instructions: undefined }));
+              }
+            }}
+          />
+          {fieldErrors.instructions && (
+            <span id="skill-instructions-err" className="field-error" role="alert">
+              {fieldErrors.instructions}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <footer className="editor-foot">
+        {archived ? (
+          <>
+            <span className="muted xs">Restore this skill to edit it or pick it in rooms again.</span>
+            <button type="button" className="pri" disabled={busy} onClick={restore}>
+              Restore
+            </button>
+          </>
+        ) : (
+          <>
+            {base ? (
+              <button type="button" className="btn danger" disabled={busy} onClick={archive}>
+                Archive
+              </button>
+            ) : (
+              <span className="muted xs">
+                {fieldErrors.name || fieldErrors.instructions
+                  ? "Fix the highlighted fields to save."
+                  : ""}
+              </span>
+            )}
+            <div className="editor-foot-actions">
+              {footerNote && base && <span className="muted xs">{footerNote}</span>}
+              {!base && dirty && <span className="muted xs">Unsaved changes</span>}
+              <button type="button" className="btn" disabled={!canDiscard} onClick={discardChanges}>
+                Discard changes
+              </button>
+              <button type="button" className="pri" disabled={!canSave} onClick={submitSave}>
+                Save
+              </button>
+            </div>
+          </>
+        )}
+      </footer>
+    </>
+  );
+}

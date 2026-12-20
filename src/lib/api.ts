@@ -2,6 +2,7 @@
 import { roomsApi } from "./api/rooms.ts";
 import { membersApi } from "./api/members.ts";
 import { rolesApi } from "./api/roles.ts";
+import { skillsApi } from "./api/skills.ts";
 import { messagesApi } from "./api/messages.ts";
 import { tasksApi } from "./api/tasks.ts";
 import { permissionsApi } from "./api/permissions.ts";
@@ -14,6 +15,7 @@ import { diagnosticsApi } from "./api/diagnostics.ts";
 export * from "./api/rooms.ts";
 export * from "./api/members.ts";
 export * from "./api/roles.ts";
+export * from "./api/skills.ts";
 export * from "./api/messages.ts";
 export * from "./api/tasks.ts";
 export * from "./api/permissions.ts";
@@ -28,6 +30,7 @@ export const hub = {
   ...roomsApi,
   ...membersApi,
   ...rolesApi,
+  ...skillsApi,
   ...messagesApi,
   ...tasksApi,
   ...permissionsApi,

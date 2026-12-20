@@ -122,6 +122,7 @@ Each root keeps its Rust module path. Its sibling directory contains `tests.rs` 
 | [`crates/hub/src/permissions/`](../../crates/hub/src/permissions/) | [Permissions and Approval](../domain/permissions.md). Start with [decision.rs](../../crates/hub/src/permissions/decision.rs) for approval decisions and [policy.rs](../../crates/hub/src/permissions/policy.rs) for write access.[^permission-modules] |
 | [`crates/hub/src/agents/`](../../crates/hub/src/agents/) | [Agent Execution](../domain/agent-execution.md). [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) schedules turns. [providers/mod.rs](../../crates/hub/src/agents/providers/mod.rs) selects the adapter. See the [agent module map](#agent-modules). |
 | [`crates/hub/src/projects/`](../../crates/hub/src/projects/) | [Project Resources](../domain/project-resources.md). `git.rs` reads Git and PR information, and `watch.rs` monitors changes. |
+| [`crates/hub/src/skills/`](../../crates/hub/src/skills/) | The user's Skills library: `skills` rows point at immutable `skill_revisions`. The desktop app manages it through `/api/skills`; agents have no skill tools. See [Design Decisions](../design/decisions.md#skills-library). |
 
 #### Hub Modules
 

@@ -18,6 +18,7 @@ pub mod logging;
 pub(crate) mod permissions;
 mod projects;
 mod rooms;
+mod skills;
 mod storage;
 mod sync;
 pub(crate) mod tasks;
