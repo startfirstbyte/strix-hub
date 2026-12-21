@@ -83,6 +83,9 @@ const activeSkill = {
   updated_at: 1734700000,
   created_at: 1734600000,
   instructions: "Be concise.",
+  proposed_by: null,
+  document_count: 0,
+  documents: [],
 };
 
 const secondActiveSkill = {
@@ -96,6 +99,9 @@ const secondActiveSkill = {
   updated_at: 1734650000,
   created_at: 1734650000,
   instructions: "Cite file and line.",
+  proposed_by: null,
+  document_count: 0,
+  documents: [],
 };
 
 const archivedSkill = {
@@ -109,6 +115,9 @@ const archivedSkill = {
   updated_at: 1734500000,
   created_at: 1734400000,
   instructions: "## Standup\n- Yesterday\n- Today",
+  proposed_by: null,
+  document_count: 0,
+  documents: [],
 };
 
 test("renders empty state when there are no active skills", async (t) => {
@@ -135,7 +144,12 @@ test("create with blank fields shows both inline field errors from an invalid ou
   await click(button("Save"));
 
   assert.equal(created.mock.callCount(), 1);
-  assert.deepEqual(created.mock.calls[0].arguments[0], { name: "", description: "", instructions: "" });
+  assert.deepEqual(created.mock.calls[0].arguments[0], {
+    name: "",
+    description: "",
+    instructions: "",
+    documents: [],
+  });
   assert.match(text(), /Enter a name/);
   assert.match(text(), /Enter instructions/);
   assert.equal(document.getElementById("skill-name").getAttribute("aria-invalid"), "true");
@@ -171,7 +185,12 @@ test("stale save conflict shows notice, keeps draft, disables Save, and Load lat
   assert.equal(edited.mock.callCount(), 1);
   assert.deepEqual(edited.mock.calls[0].arguments, [
     1,
-    { name: "Reply style", description: "Use when replying with a status update.", instructions: "My unsaved draft text." },
+    {
+      name: "Reply style",
+      description: "Use when replying with a status update.",
+      instructions: "My unsaved draft text.",
+      documents: [],
+    },
     30,
   ]);
   assert.match(text(), /This skill changed since you opened it\. It is now revision 4\. Your draft is kept\./);
@@ -206,7 +225,7 @@ test("archived skill opens read-only with Restore and restores back to active", 
   await mountSkills(t, client);
   await click(button("Archived"));
 
-  assert.match(text(), /Archived skills are not offered to agents\. Revision history is kept\./);
+  assert.match(text(), /Archived skills are not offered to agents\. Revision history, reference documents, and the on\/off switch are kept\./);
   assert.equal(isReadOnly(document.getElementById("skill-name")), true);
   assert.equal(isReadOnly(document.getElementById("skill-instructions")), true);
   assert.ok(button("Restore"));
@@ -511,7 +530,7 @@ test("saving sends the description and shows a Hub field error under the field",
 
   assert.deepEqual(edited.mock.calls[0].arguments, [
     1,
-    { name: "Reply style", description: "   ", instructions: "Be concise." },
+    { name: "Reply style", description: "   ", instructions: "Be concise.", documents: [] },
     30,
   ]);
   assert.match(text(), /Describe when to use this skill, or turn it off first/);
@@ -550,4 +569,328 @@ test("an archived skill has no switch and a read-only description", async (t) =>
   assert.equal(isReadOnly(descriptionBox()), true);
   assert.match(text(), /Restore this skill to edit it or turn it on again\./);
   assert.doesNotMatch(document.querySelector(".split-items").textContent, /Off/);
+});
+
+const utf8Bytes = (value) => new TextEncoder().encode(value);
+const fakeFile = (name, bytesOrText) => {
+  const bytes = typeof bytesOrText === "string" ? utf8Bytes(bytesOrText) : bytesOrText;
+  return {
+    name,
+    size: bytes.byteLength,
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  };
+};
+
+async function pickFiles(input, files) {
+  Object.defineProperty(input, "files", { configurable: true, value: files });
+  await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
+  // Wait for async File.arrayBuffer() reads and state flush.
+  await act(async () => Promise.resolve());
+}
+
+const sampleDocs = [
+  { id: 101, name: "release-template.md", media_type: "text/markdown", size_bytes: 1200, sha256: "aaa" },
+  { id: 102, name: "labels.json", media_type: "application/json", size_bytes: 400, sha256: "bbb" },
+];
+
+test("documents can be added, replaced, removed, undone, previewed, and saved as the full set", async (t) => {
+  const client = newClient(t);
+  const withDocs = { ...activeSkill, document_count: 2, documents: sampleDocs };
+  const afterSave = {
+    ...withDocs,
+    revision: 4,
+    revision_id: 40,
+    document_count: 2,
+    documents: [
+      sampleDocs[0],
+      { id: 103, name: "checklist.md", media_type: "text/markdown", size_bytes: 18, sha256: "ccc" },
+    ],
+  };
+  t.mock.method(hub, "skills", async () => [withDocs]);
+  t.mock.method(hub, "skill", async () => withDocs);
+  const loadedDoc = t.mock.method(hub, "skillDocument", async (_id, _rev, docId) => ({
+    ...sampleDocs.find((d) => d.id === docId),
+    content: docId === 101 ? "# Release template" : "{\"bug\":\"Bug\"}",
+  }));
+  const edited = t.mock.method(hub, "editSkill", async () => ({ status: "saved", skill: afterSave }));
+
+  await mountSkills(t, client);
+
+  assert.match(document.querySelector(".split-items").textContent, /Revision 3 · 2 documents · edited/);
+  assert.match(text(), /2 of 10 · 2 KB of 256 KB/);
+
+  // Preview a saved document.
+  await click(document.querySelector('button[aria-label="Preview release-template.md"]'));
+  assert.equal(loadedDoc.mock.callCount(), 1);
+  assert.match(document.querySelector(".doc-preview-code").textContent, /# Release template/);
+  await click(button("Close"));
+  assert.equal(document.querySelector(".doc-preview"), null);
+
+  // Remove labels.json, then Undo, then Remove again.
+  await click(document.querySelector('button[aria-label="Remove labels.json"]'));
+  assert.match(text(), /Removed/);
+  assert.equal(button("Save").disabled, false);
+  await click(document.querySelector('button[aria-label="Undo removing labels.json"]'));
+  assert.equal(button("Save").disabled, true);
+  await click(document.querySelector('button[aria-label="Remove labels.json"]'));
+
+  // Add a new document and replace release-template.md.
+  const addInput = document.querySelector('input[aria-label="Add reference document file"]');
+  await pickFiles(addInput, [fakeFile("checklist.md", "- Check migrations")]);
+  assert.match(text(), /checklist\.md/);
+  assert.match(text(), /New/);
+
+  // Preview the draft document without calling Hub.
+  await click(document.querySelector('button[aria-label="Preview checklist.md"]'));
+  assert.equal(loadedDoc.mock.callCount(), 1);
+  assert.equal(document.querySelector(".doc-preview-code").textContent, "- Check migrations");
+  await click(button("Close"));
+
+  // Replace release-template.md with new content.
+  await click(document.querySelector('button[aria-label="Replace release-template.md"]'));
+  const replaceInput = document.querySelector('input[aria-label="Replace reference document file"]');
+  await pickFiles(replaceInput, [fakeFile("release-template.md", "# Updated template")]);
+  assert.match(text(), /Replaced/);
+
+  // Save sends the full active document set.
+  await click(button("Save"));
+  assert.equal(edited.mock.callCount(), 1);
+  assert.deepEqual(edited.mock.calls[0].arguments[1].documents, [
+    { name: "release-template.md", content: "# Updated template" },
+    { name: "checklist.md", content: "- Check migrations" },
+  ]);
+  assert.match(text(), /Saved - revision 4/);
+});
+
+test("saving a skill with unchanged saved documents fetches their content before sending the full set", async (t) => {
+  const client = newClient(t);
+  const withDocs = { ...activeSkill, document_count: 1, documents: [sampleDocs[0]] };
+  t.mock.method(hub, "skills", async () => [withDocs]);
+  t.mock.method(hub, "skill", async () => withDocs);
+  const fetched = t.mock.method(hub, "skillDocument", async () => ({
+    ...sampleDocs[0],
+    content: "# Stored template",
+  }));
+  const edited = t.mock.method(hub, "editSkill", async () => ({
+    status: "saved",
+    skill: { ...withDocs, revision: 4, revision_id: 40, instructions: "Updated body." },
+  }));
+
+  await mountSkills(t, client);
+  await setValue(document.getElementById("skill-instructions"), "Updated body.");
+  await click(button("Save"));
+
+  assert.equal(fetched.mock.callCount(), 1);
+  assert.deepEqual(fetched.mock.calls[0].arguments, [1, 3, 101]);
+  assert.deepEqual(edited.mock.calls[0].arguments[1].documents, [
+    { name: "release-template.md", content: "# Stored template" },
+  ]);
+});
+
+test("document validation rejects oversize, unsupported type, case-insensitive duplicates, and invalid UTF-8", async (t) => {
+  const client = newClient(t);
+  const withDocs = { ...activeSkill, document_count: 1, documents: [sampleDocs[0]] };
+  t.mock.method(hub, "skills", async () => [withDocs]);
+  t.mock.method(hub, "skill", async () => withDocs);
+
+  await mountSkills(t, client);
+  const addInput = document.querySelector('input[aria-label="Add reference document file"]');
+  let unexpectedReads = 0;
+  const oversize = {
+    name: "style-guide.md",
+    size: 65 * 1024,
+    arrayBuffer: async () => {
+      unexpectedReads += 1;
+      return utf8Bytes("a".repeat(65 * 1024)).buffer;
+    },
+  };
+  const binaryPng = {
+    name: "diagram.png",
+    size: 5,
+    arrayBuffer: async () => {
+      unexpectedReads += 1;
+      return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff]).buffer;
+    },
+  };
+
+  await pickFiles(addInput, [
+    oversize,
+    binaryPng,
+    fakeFile("Release-Template.md", "duplicate"),
+    fakeFile("contacts.csv", new Uint8Array([0xff, 0xfe, 0x00])),
+  ]);
+
+  const errors = document.querySelector(".doc-errors")?.textContent ?? "";
+  assert.equal(unexpectedReads, 0, "oversize and unsupported files are rejected before reading their bytes");
+  assert.match(errors, /Each document must be 64 KB or smaller/);
+  assert.match(errors, /diagram\.png is not supported/);
+  assert.doesNotMatch(errors, /diagram\.png is not valid UTF-8/);
+  assert.match(errors, /Release-Template\.md is already attached/);
+  assert.match(errors, /contacts\.csv is not valid UTF-8 text/);
+  assert.equal(button("Save").disabled, true, "rejected files do not dirty the draft");
+});
+
+test("discarding a draft ignores a file read that finishes afterward", async (t) => {
+  const client = newClient(t);
+  const withDocs = { ...activeSkill, document_count: 1, documents: [sampleDocs[0]] };
+  t.mock.method(hub, "skills", async () => [withDocs]);
+  t.mock.method(hub, "skill", async () => withDocs);
+
+  await mountSkills(t, client);
+  await setValue(document.getElementById("skill-instructions"), "Edited body.");
+  const pendingRead = Promise.withResolvers();
+  const slowFile = {
+    name: "late-notes.md",
+    size: 12,
+    arrayBuffer: () => pendingRead.promise,
+  };
+  const addInput = document.querySelector('input[aria-label="Add reference document file"]');
+  Object.defineProperty(addInput, "files", { configurable: true, value: [slowFile] });
+  await act(async () => addInput.dispatchEvent(new window.Event("change", { bubbles: true })));
+
+  // Discard resets the draft epoch before the file finishes reading.
+  await click(button("Discard changes"));
+  assert.equal(button("Save").disabled, true);
+
+  await act(async () => {
+    const bytes = utf8Bytes("Late content");
+    pendingRead.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    await Promise.resolve();
+  });
+
+  assert.doesNotMatch(text(), /late-notes\.md/);
+  assert.equal(button("Save").disabled, true);
+});
+
+/** A picked file whose bytes arrive only when the test calls `finish` or `fail`. */
+function slowFile(name, content) {
+  const read = Promise.withResolvers();
+  const bytes = utf8Bytes(content);
+  return {
+    file: { name, size: bytes.byteLength, arrayBuffer: () => read.promise },
+    finish: () =>
+      act(async () => {
+        read.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+        await Promise.resolve();
+      }),
+    fail: (error) =>
+      act(async () => {
+        read.reject(error);
+        await Promise.resolve();
+      }),
+  };
+}
+
+async function startPick(input, files) {
+  Object.defineProperty(input, "files", { configurable: true, value: files });
+  await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
+}
+
+test("Save waits for a picked file that is still being read and then saves it", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  const edited = t.mock.method(hub, "editSkill", async () => ({
+    status: "saved",
+    skill: { ...activeSkill, revision: 4, revision_id: 40, instructions: "Edited body." },
+  }));
+
+  await mountSkills(t, client);
+  await setValue(document.getElementById("skill-instructions"), "Edited body.");
+  const pending = slowFile("late-notes.md", "Late content");
+  await startPick(document.querySelector('input[aria-label="Add reference document file"]'), [pending.file]);
+
+  assert.equal(button("Save").disabled, true, "Save waits while the file is read");
+  assert.match(text(), /Reading files…/);
+  await click(button("Save"));
+  assert.equal(edited.mock.callCount(), 0);
+
+  await pending.finish();
+  assert.doesNotMatch(text(), /Reading files…/);
+  assert.match(text(), /late-notes\.md/);
+  assert.equal(button("Save").disabled, false);
+  await click(button("Save"));
+  assert.deepEqual(edited.mock.calls[0].arguments[1].documents, [
+    { name: "late-notes.md", content: "Late content" },
+  ]);
+});
+
+test("Remove drops a Replace whose file finishes reading afterward", async (t) => {
+  const client = newClient(t);
+  const withDocs = { ...activeSkill, document_count: 1, documents: [sampleDocs[0]] };
+  t.mock.method(hub, "skills", async () => [withDocs]);
+  t.mock.method(hub, "skill", async () => withDocs);
+  const edited = t.mock.method(hub, "editSkill", async () => ({
+    status: "saved",
+    skill: { ...withDocs, revision: 4, revision_id: 40, document_count: 0, documents: [] },
+  }));
+
+  await mountSkills(t, client);
+  await click(document.querySelector('button[aria-label="Replace release-template.md"]'));
+  const pending = slowFile("release-template.md", "# Late replacement");
+  await startPick(document.querySelector('input[aria-label="Replace reference document file"]'), [pending.file]);
+  await click(document.querySelector('button[aria-label="Remove release-template.md"]'));
+  await pending.finish();
+
+  const row = document.querySelector(".doc-row");
+  assert.match(row.className, /is-removed/);
+  assert.doesNotMatch(text(), /Replaced/);
+  await click(button("Save"));
+  assert.deepEqual(edited.mock.calls[0].arguments[1].documents, []);
+});
+
+test("a picked file that cannot be read shows an error and lets Save run again", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+
+  await mountSkills(t, client);
+  await setValue(document.getElementById("skill-instructions"), "Edited body.");
+  const pending = slowFile("locked.md", "never read");
+  await startPick(document.querySelector('input[aria-label="Add reference document file"]'), [pending.file]);
+  await pending.fail(new Error("The file is locked"));
+
+  assert.match(document.querySelector(".doc-errors")?.textContent ?? "", /Could not read locked\.md: Error: The file is locked/);
+  assert.doesNotMatch(text(), /Reading files…/);
+  assert.equal(button("Save").disabled, false);
+});
+
+test("stale save conflict with draft document changes warns that Load latest discards them", async (t) => {
+  const client = newClient(t);
+  const serverLatest = {
+    ...activeSkill,
+    revision: 4,
+    revision_id: 40,
+    document_count: 1,
+    documents: [sampleDocs[0]],
+  };
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  t.mock.method(hub, "editSkill", async () => ({ status: "conflict", skill: serverLatest }));
+
+  await mountSkills(t, client);
+  const addInput = document.querySelector('input[aria-label="Add reference document file"]');
+  await pickFiles(addInput, [fakeFile("notes.md", "Draft note")]);
+  await click(button("Save"));
+
+  assert.match(text(), /Load latest will discard your unsaved text and draft document changes\./);
+  await click(button("Load latest"));
+  assert.match(text(), /release-template\.md/);
+  assert.doesNotMatch(text(), /notes\.md/);
+});
+
+test("archived skill shows read-only documents that can still be previewed", async (t) => {
+  const client = newClient(t);
+  const archivedWithDocs = { ...archivedSkill, document_count: 1, documents: [sampleDocs[0]] };
+  t.mock.method(hub, "skills", async (archived) => (archived ? [archivedWithDocs] : []));
+  t.mock.method(hub, "skill", async () => archivedWithDocs);
+  t.mock.method(hub, "skillDocument", async () => ({ ...sampleDocs[0], content: "Archived doc text" }));
+
+  await mountSkills(t, client);
+  await click(button("Archived"));
+
+  assert.equal(document.querySelector('button[aria-label="Remove release-template.md"]'), null);
+  assert.equal(document.querySelector(".doc-add-btn"), null);
+  await click(document.querySelector('button[aria-label="Preview release-template.md"]'));
+  assert.equal(document.querySelector(".doc-preview-code").textContent, "Archived doc text");
 });

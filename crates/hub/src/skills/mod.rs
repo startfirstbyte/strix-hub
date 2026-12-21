@@ -1,22 +1,25 @@
 //! The user's Skills library: reusable instructions kept as immutable revisions.
 //!
 //! A skill is a row that points at its current revision. Every save that changes the name, the
-//! "When to use" description or the instructions inserts a new revision and moves the pointer, so
-//! a revision a reply recorded later still reads back exactly as it was. A skill is archived and
-//! restored, never deleted. The user turns a skill on or off. Only skills that are on and not
+//! "When to use" description, the instructions or the reference documents (see [`documents`])
+//! inserts a new revision and moves the pointer, so a revision a reply recorded later still reads
+//! back exactly as it was. A skill is archived and restored, never deleted. The user turns a skill on or off. Only skills that are on and not
 //! archived are offered to agents, which load one with `hub_skill` (see [`agent`]).
 
 mod agent;
+mod documents;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use agent::{AgentSkill, LoadedSkill, agent_skills, library_has_skills, tag_message};
+pub(crate) use documents::{SkillDocument, SkillDocumentInput, SkillDocumentMeta};
 
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::hub::Hub;
+use documents::CheckedDocument;
 
 const LOG_TARGET: &str = module_path!();
 
@@ -52,12 +55,14 @@ impl std::fmt::Display for SkillNotFound {
 
 impl std::error::Error for SkillNotFound {}
 
-/// The name, "When to use" description and instructions the user typed for a skill.
+/// What the user entered for a skill. A save replaces the whole document set with `documents`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct SkillDraft {
     pub name: String,
     pub description: String,
     pub instructions: String,
+    #[serde(default)]
+    pub documents: Vec<SkillDocumentInput>,
 }
 
 /// An edit of a skill, made on top of the revision the user saw.
@@ -85,6 +90,8 @@ pub(crate) struct SkillSummary {
     pub updated_at: i64,
     /// Label of the agent that proposed the skill. None when the user made it.
     pub proposed_by: Option<String>,
+    /// Number of reference documents of this revision.
+    pub document_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -92,6 +99,7 @@ pub(crate) struct SkillDetail {
     #[serde(flatten)]
     pub summary: SkillSummary,
     pub instructions: String,
+    pub documents: Vec<SkillDocumentMeta>,
     /// When the skill was first created, in Unix seconds.
     pub created_at: i64,
 }
@@ -105,10 +113,13 @@ pub(crate) struct FieldErrors {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// One message for each problem with the documents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<String>>,
 }
 
 impl FieldErrors {
-    /// Check a draft. A skill that is on must keep a description, so agents can tell when it fits.
+    /// Check the text fields of a draft. A skill that is on must keep a description, so agents can tell when it fits.
     pub(super) fn of(draft: &SkillDraft, enabled: bool) -> Self {
         let name = draft.name.trim();
         let name = if name.is_empty() {
@@ -137,11 +148,31 @@ impl FieldErrors {
             name: name.map(str::to_string),
             description: description.map(str::to_string),
             instructions: instructions.map(str::to_string),
+            documents: None,
         }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.name.is_none() && self.description.is_none() && self.instructions.is_none()
+        self.name.is_none()
+            && self.description.is_none()
+            && self.instructions.is_none()
+            && self.documents.is_none()
+    }
+}
+
+/// Check a whole draft and return its documents ready to store, or every field that is invalid.
+fn check_draft(
+    draft: &SkillDraft,
+    enabled: bool,
+) -> std::result::Result<Vec<CheckedDocument<'_>>, FieldErrors> {
+    let fields = FieldErrors::of(draft, enabled);
+    match documents::check(&draft.documents) {
+        Ok(documents) if fields.is_empty() => Ok(documents),
+        Ok(_) => Err(fields),
+        Err(problems) => Err(FieldErrors {
+            documents: Some(problems),
+            ..fields
+        }),
     }
 }
 
@@ -159,7 +190,8 @@ pub(crate) enum SaveOutcome {
 }
 
 const SUMMARY_COLUMNS: &str = "s.id, r.name, r.description, r.revision, r.id,
-     s.archived_at IS NOT NULL, s.enabled, r.created_at, s.proposed_by";
+     s.archived_at IS NOT NULL, s.enabled, r.created_at, s.proposed_by,
+     (SELECT count(*) FROM skill_revision_files f WHERE f.revision_id = r.id)";
 const CURRENT_REVISION: &str = "skills s JOIN skill_revisions r ON r.id = s.current_revision_id";
 
 impl Hub {
@@ -184,25 +216,57 @@ impl Hub {
         detail_in(&self.conn(), id)
     }
 
+    /// A skill as it was at `revision`. Its archive state and switch are the current ones.
+    ///
+    /// Fails with `SkillNotFound` when the skill has no such revision.
+    pub(crate) fn skill_revision(&self, id: i64, revision: i64) -> Result<SkillDetail> {
+        revision_in(&self.conn(), id, revision)
+    }
+
+    /// A reference document of a skill revision with its text.
+    ///
+    /// Fails with `SkillNotFound` when that revision of the skill has no such document.
+    pub(crate) fn skill_document(
+        &self,
+        id: i64,
+        revision: i64,
+        document_id: i64,
+    ) -> Result<SkillDocument> {
+        let conn = self.conn();
+        let revision_id = revision_in(&conn, id, revision)?.summary.revision_id;
+        documents::find(&conn, revision_id, document_id)?.ok_or_else(|| {
+            SkillNotFound {
+                subject: "Skill document",
+                id: document_id,
+            }
+            .into()
+        })
+    }
+
     /// Save a new skill as revision 1, or report which fields are invalid.
     pub(crate) fn create_skill(&self, draft: &SkillDraft) -> Result<SaveOutcome> {
         // A new skill starts off, so it may be saved without a description.
-        let fields = FieldErrors::of(draft, false);
-        if !fields.is_empty() {
-            return Ok(SaveOutcome::Invalid { fields });
-        }
-        let skill = self.insert_skill(draft, None)?;
-        tracing::debug!(target: LOG_TARGET, skill = skill.summary.id, revision = 1, "Skill created");
+        let documents = match check_draft(draft, false) {
+            Ok(documents) => documents,
+            Err(fields) => return Ok(SaveOutcome::Invalid { fields }),
+        };
+        let skill = self.insert_skill(draft, &documents, None)?;
+        tracing::debug!(target: LOG_TARGET, skill = skill.summary.id, revision = 1, documents = documents.len(), "Skill created");
         Ok(SaveOutcome::Saved { skill })
     }
 
     /// Insert a skill and its revision 1 in one transaction. The caller has validated the draft.
-    fn insert_skill(&self, draft: &SkillDraft, proposed_by: Option<&str>) -> Result<SkillDetail> {
+    fn insert_skill(
+        &self,
+        draft: &SkillDraft,
+        documents: &[CheckedDocument<'_>],
+        proposed_by: Option<&str>,
+    ) -> Result<SkillDetail> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         tx.execute("INSERT INTO skills(proposed_by) VALUES (?1)", [proposed_by])?;
         let id = tx.last_insert_rowid();
-        insert_revision(&tx, id, 1, draft)?;
+        insert_revision(&tx, id, 1, draft, documents)?;
         let skill = detail_in(&tx, id)?;
         tx.commit()?;
         Ok(skill)
@@ -218,24 +282,25 @@ impl Hub {
         if current.summary.archived {
             bail!(RESTORE_TO_EDIT);
         }
-        let fields = FieldErrors::of(&edit.draft, current.summary.enabled);
-        if !fields.is_empty() {
-            return Ok(SaveOutcome::Invalid { fields });
-        }
+        let documents = match check_draft(&edit.draft, current.summary.enabled) {
+            Ok(documents) => documents,
+            Err(fields) => return Ok(SaveOutcome::Invalid { fields }),
+        };
         if edit.base_revision_id != current.summary.revision_id {
             return Ok(SaveOutcome::Conflict { skill: current });
         }
         let unchanged = edit.draft.name.trim() == current.summary.name
             && edit.draft.description.trim() == current.summary.description
-            && edit.draft.instructions == current.instructions;
+            && edit.draft.instructions == current.instructions
+            && documents::same_documents(&documents, &current.documents);
         if unchanged {
             return Ok(SaveOutcome::Saved { skill: current });
         }
         let revision = current.summary.revision + 1;
-        insert_revision(&tx, id, revision, &edit.draft)?;
+        insert_revision(&tx, id, revision, &edit.draft, &documents)?;
         let skill = detail_in(&tx, id)?;
         tx.commit()?;
-        tracing::debug!(target: LOG_TARGET, skill = id, revision, "Skill edited");
+        tracing::debug!(target: LOG_TARGET, skill = id, revision, documents = documents.len(), "Skill edited");
         Ok(SaveOutcome::Saved { skill })
     }
 
@@ -308,37 +373,70 @@ fn summary_of(row: &Row<'_>) -> rusqlite::Result<SkillSummary> {
         enabled: row.get(6)?,
         updated_at: row.get(7)?,
         proposed_by: row.get(8)?,
+        document_count: row.get(9)?,
     })
 }
 
+/// The current revision of a skill.
 fn detail_in(conn: &Connection, id: i64) -> Result<SkillDetail> {
-    conn.query_row(
-        &format!(
-            "SELECT {SUMMARY_COLUMNS}, r.instructions, s.created_at FROM {CURRENT_REVISION}
-             WHERE s.id = ?1"
-        ),
-        [id],
-        |r| {
-            Ok(SkillDetail {
-                summary: summary_of(r)?,
-                instructions: r.get(9)?,
-                created_at: r.get(10)?,
-            })
-        },
-    )
-    .optional()?
-    .ok_or_else(|| {
-        SkillNotFound {
-            subject: "Skill",
-            id,
-        }
-        .into()
-    })
+    let missing = SkillNotFound {
+        subject: "Skill",
+        id,
+    };
+    detail_from(conn, &format!("{CURRENT_REVISION} WHERE s.id = ?1"), [id])?
+        .ok_or_else(|| missing.into())
+}
+
+/// One numbered revision of a skill.
+fn revision_in(conn: &Connection, id: i64, revision: i64) -> Result<SkillDetail> {
+    let missing = SkillNotFound {
+        subject: "Skill revision",
+        id: revision,
+    };
+    detail_from(
+        conn,
+        "skills s JOIN skill_revisions r ON r.skill_id = s.id WHERE s.id = ?1 AND r.revision = ?2",
+        [id, revision],
+    )?
+    .ok_or_else(|| missing.into())
+}
+
+/// The skill revision that `source`, the rest of a query after `FROM`, selects.
+fn detail_from(
+    conn: &Connection,
+    source: &str,
+    params: impl rusqlite::Params,
+) -> Result<Option<SkillDetail>> {
+    let detail = conn
+        .query_row(
+            &format!("SELECT {SUMMARY_COLUMNS}, r.instructions, s.created_at FROM {source}"),
+            params,
+            |r| {
+                Ok(SkillDetail {
+                    summary: summary_of(r)?,
+                    instructions: r.get(10)?,
+                    documents: Vec::new(),
+                    created_at: r.get(11)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(mut detail) = detail else {
+        return Ok(None);
+    };
+    detail.documents = documents::list(conn, detail.summary.revision_id)?;
+    Ok(Some(detail))
 }
 
 /// Write the next revision of a skill and make it the current one. The caller has validated the
 /// draft and holds the transaction.
-fn insert_revision(conn: &Connection, skill: i64, revision: i64, draft: &SkillDraft) -> Result<()> {
+fn insert_revision(
+    conn: &Connection,
+    skill: i64,
+    revision: i64,
+    draft: &SkillDraft,
+    documents: &[CheckedDocument<'_>],
+) -> Result<()> {
     conn.execute(
         "INSERT INTO skill_revisions(skill_id, revision, name, description, instructions)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -350,9 +448,11 @@ fn insert_revision(conn: &Connection, skill: i64, revision: i64, draft: &SkillDr
             draft.instructions
         ],
     )?;
+    let revision_id = conn.last_insert_rowid();
+    documents::insert(conn, revision_id, documents)?;
     conn.execute(
         "UPDATE skills SET current_revision_id = ?2 WHERE id = ?1",
-        params![skill, conn.last_insert_rowid()],
+        params![skill, revision_id],
     )?;
     Ok(())
 }

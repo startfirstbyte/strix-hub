@@ -54,8 +54,11 @@ body.resizing iframe { pointer-events: none !important; }
 .skill-used-tag {
   display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
   padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px;
-  background: var(--sunk); color: var(--ink-2); font-size: 12px; line-height: 1.45;
+  background: var(--sunk); color: var(--ink-2); font: inherit; font-size: 12px; line-height: 1.45;
 }
+button.skill-used-tag { cursor: pointer; }
+button.skill-used-tag:hover { border-color: var(--accent); color: var(--ink); }
+button.skill-used-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .skill-used-tag svg { flex: none; color: var(--accent); }
 .msg-actions { display: inline-flex; gap: 2px; opacity: .85; }
 .them:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }

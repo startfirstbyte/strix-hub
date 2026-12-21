@@ -1,3 +1,4 @@
+use super::documents::DOCUMENT_MAX_BYTES;
 use super::*;
 use crate::db;
 
@@ -14,6 +15,7 @@ fn described(name: &str, description: &str, instructions: &str) -> SkillDraft {
         name: name.into(),
         description: description.into(),
         instructions: instructions.into(),
+        documents: Vec::new(),
     }
 }
 
@@ -242,6 +244,7 @@ fn validation_messages_and_limits() {
             name: Some("Enter a name".into()),
             description: None,
             instructions: Some("Enter instructions".into()),
+            documents: None,
         }
     );
     assert_eq!(revision_rows(&hub), 0, "invalid drafts write nothing");
@@ -663,20 +666,22 @@ fn change_events_carry_ids_but_no_skill_text() {
     let text = "Private instructions 界";
     let key = member_key(&h);
     let member_id = h.member(&key).unwrap().id;
+    open_turn(&h, member_id);
     let (skill, proposed_id) = tracing::subscriber::with_default(subscriber, || {
         let skill = saved(
             h.create_skill(&described(name, "Private description 界", text))
                 .unwrap(),
         );
-        let skill = saved(
-            h.edit_skill(skill.summary.id, &edit(&skill, name, "Changed 界"))
-                .unwrap(),
-        );
-        // Switching, loading, and proposing log ids and state, never the text. Repeating a
+        let mut change = edit(&skill, name, "Changed 界");
+        change.draft.documents = vec![document("secret 界.md", "Private document 界")];
+        let skill = saved(h.edit_skill(skill.summary.id, &change).unwrap());
+        // Switching, loading, reading, and proposing log ids and state, never the text. Repeating a
         // switch changes nothing and logs nothing.
         h.set_skill_enabled(skill.summary.id, true).unwrap();
         h.set_skill_enabled(skill.summary.id, true).unwrap();
         h.load_skill(&key, skill.summary.id).unwrap();
+        h.read_skill_document(&key, skill.summary.id, "secret 界.md", None)
+            .unwrap();
         h.propose_skill(&key, &described(name, "Private description 界", text))
             .unwrap();
         let proposed_id = h
@@ -689,10 +694,8 @@ fn change_events_carry_ids_but_no_skill_text() {
         h.set_skill_enabled(skill.summary.id, false).unwrap();
         h.set_skill_enabled(skill.summary.id, false).unwrap();
         // A no-op edit and a repeated archive or restore change nothing and log nothing.
-        saved(
-            h.edit_skill(skill.summary.id, &edit(&skill, name, "Changed 界"))
-                .unwrap(),
-        );
+        change.base_revision_id = skill.summary.revision_id;
+        saved(h.edit_skill(skill.summary.id, &change).unwrap());
         h.archive_skill(skill.summary.id).unwrap();
         h.archive_skill(skill.summary.id).unwrap();
         h.restore_skill(skill.summary.id).unwrap();
@@ -714,7 +717,7 @@ fn change_events_carry_ids_but_no_skill_text() {
     let edited = lines("Skill edited");
     assert_eq!(edited.len(), 1, "a no-op edit must not log a change");
     assert!(edited[0].contains(&format!("skill={id}")));
-    assert!(edited[0].contains("revision=2"));
+    assert!(edited[0].contains("revision=2") && edited[0].contains("documents=1"));
     let archive = lines("Skill archive state changed");
     assert_eq!(
         archive.len(),
@@ -730,6 +733,16 @@ fn change_events_carry_ids_but_no_skill_text() {
     let loaded = lines("Skill loaded");
     assert_eq!(loaded.len(), 1);
     assert!(loaded[0].contains(&format!("skill={id}")) && loaded[0].contains("revision=2"));
+    let read = lines("Skill document read");
+    assert_eq!(read.len(), 1);
+    for field in [
+        format!("member={member_id}"),
+        format!("skill={id}"),
+        format!("document={}", skill.documents[0].id),
+        "page=1".to_string(),
+    ] {
+        assert!(read[0].contains(&field), "{field}: {}", read[0]);
+    }
     let proposed = lines("Skill proposed");
     assert_eq!(proposed.len(), 1);
     assert!(
@@ -820,4 +833,409 @@ fn observers_cannot_propose_skills() {
         .unwrap_err();
     assert_eq!(error.to_string(), "Observers cannot propose skills");
     assert_eq!(skill_count(&hub), before);
+}
+
+// ---------------------------------------------------------------- reference documents
+
+fn document(name: &str, content: &str) -> SkillDocumentInput {
+    SkillDocumentInput {
+        name: name.into(),
+        content: content.into(),
+    }
+}
+
+fn with_documents(name: &str, documents: Vec<SkillDocumentInput>) -> SkillDraft {
+    SkillDraft {
+        documents,
+        ..draft(name, "Follow the files.")
+    }
+}
+
+/// Save `documents` as the whole document set of a skill.
+fn attach(hub: &Hub, skill: &SkillDetail, documents: Vec<SkillDocumentInput>) -> SkillDetail {
+    let edit = SkillEdit {
+        draft: with_documents(&skill.summary.name, documents),
+        base_revision_id: skill.summary.revision_id,
+    };
+    saved(hub.edit_skill(skill.summary.id, &edit).unwrap())
+}
+
+/// A skill with documents that is on.
+fn create_on_with(hub: &Hub, documents: Vec<SkillDocumentInput>) -> SkillDetail {
+    let skill = saved(
+        hub.create_skill(&with_documents("Release", documents))
+            .unwrap(),
+    );
+    hub.set_skill_enabled(skill.summary.id, true).unwrap();
+    skill
+}
+
+fn open_turn(hub: &Hub, member: i64) {
+    let turn = hub.turn_start(member).unwrap();
+    hub.register_turn(&hub.conn(), member, &turn).unwrap();
+}
+
+fn document_names(skill: &SkillDetail) -> Vec<&str> {
+    skill.documents.iter().map(|d| d.name.as_str()).collect()
+}
+
+fn blob_rows(hub: &Hub) -> i64 {
+    hub.conn()
+        .query_row("SELECT count(*) FROM skill_blobs", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn each_revision_keeps_its_own_documents() {
+    let hub = hub();
+    let first = saved(
+        hub.create_skill(&with_documents(
+            "Release",
+            vec![
+                document("  template.MD ", "# Release"),
+                document("labels.json", "{}"),
+            ],
+        ))
+        .unwrap(),
+    );
+    let id = first.summary.id;
+    assert_eq!(document_names(&first), ["template.MD", "labels.json"]);
+    assert_eq!(first.summary.document_count, 2);
+    assert_eq!(hub.list_skills(false).unwrap()[0].document_count, 2);
+    assert_eq!(first.documents[0].media_type, "text/markdown");
+    assert_eq!(first.documents[0].size_bytes, 9);
+
+    // The same set in another order is not a change.
+    let same = attach(
+        &hub,
+        &first,
+        vec![
+            document("labels.json", "{}"),
+            document("template.MD", "# Release"),
+        ],
+    );
+    assert_eq!(same, first);
+
+    // Replacing the content of one document is, and the other one is not stored again.
+    let second = attach(
+        &hub,
+        &first,
+        vec![
+            document("template.MD", "# Release 2"),
+            document("labels.json", "{}"),
+        ],
+    );
+    assert_eq!(second.summary.revision, 2);
+    assert_eq!(blob_rows(&hub), 3);
+    // So are a rename and a removal.
+    let third = attach(
+        &hub,
+        &second,
+        vec![
+            document("template.MD", "# Release 2"),
+            document("tags.json", "{}"),
+        ],
+    );
+    assert_eq!(third.summary.revision, 3);
+    let fourth = attach(&hub, &third, Vec::new());
+    assert_eq!(
+        (fourth.summary.revision, fourth.summary.document_count),
+        (4, 0)
+    );
+
+    hub.archive_skill(id).unwrap();
+    let old = hub.skill_revision(id, 1).unwrap();
+    assert_eq!(old.documents, first.documents);
+    assert!(old.summary.archived, "the archive state is the current one");
+    let text = hub.skill_document(id, 1, first.documents[0].id).unwrap();
+    assert_eq!(text.content, "# Release");
+}
+
+#[test]
+fn revisions_and_documents_must_belong_to_the_skill() {
+    let hub = hub();
+    let skill = create_on_with(&hub, vec![document("a.md", "A")]);
+    let other = create(&hub, "Other");
+    let id = skill.summary.id;
+    let document = skill.documents[0].id;
+    let missing = |error: anyhow::Error| error.is::<SkillNotFound>();
+
+    assert!(missing(hub.skill_revision(id, 2).unwrap_err()));
+    assert!(missing(hub.skill_revision(999, 1).unwrap_err()));
+    assert!(missing(
+        hub.skill_document(id, 1, document + 1).unwrap_err()
+    ));
+    assert!(missing(hub.skill_document(id, 2, document).unwrap_err()));
+    assert!(missing(
+        hub.skill_document(other.summary.id, 1, document)
+            .unwrap_err()
+    ));
+}
+
+#[test]
+fn document_problems_are_reported_together_and_write_nothing() {
+    let hub = hub();
+    let big = "a".repeat(DOCUMENT_MAX_BYTES + 1);
+    let fields = invalid(
+        hub.create_skill(&SkillDraft {
+            documents: vec![
+                document("guide.md", "Guide"),
+                document("GUIDE.md", "Guide"),
+                document("big.md", &big),
+                document("diagram.png", "x"),
+                document("zero.txt", "a\0b"),
+            ],
+            ..draft(" ", "Text")
+        })
+        .unwrap(),
+    );
+    assert_eq!(fields.name.as_deref(), Some("Enter a name"));
+    assert_eq!(
+        fields.documents.unwrap(),
+        [
+            "GUIDE.md is already attached. Rename or replace the existing document.",
+            "big.md is 65 KB. Each document must be 64 KB or smaller.",
+            "diagram.png is not supported. Add .md, .txt, .csv, or .json files.",
+            "zero.txt is not a text file.",
+        ]
+    );
+    assert_eq!(
+        (revision_rows(&hub), skill_count(&hub), blob_rows(&hub)),
+        (0, 0, 0)
+    );
+
+    // An invalid edit keeps the current revision.
+    let skill = create(&hub, "Review");
+    let mut change = edit(&skill, "Review", "Changed");
+    change.draft.documents = vec![document("diagram.png", "x")];
+    invalid(hub.edit_skill(skill.summary.id, &change).unwrap());
+    assert_eq!(hub.skill(skill.summary.id).unwrap(), skill);
+}
+
+#[test]
+fn document_names_must_work_on_every_system() {
+    let hub = hub();
+    let accepted = |name: &str| {
+        let outcome = hub
+            .create_skill(&with_documents("Skill", vec![document(name, "x")]))
+            .unwrap();
+        matches!(outcome, SaveOutcome::Saved { .. })
+    };
+    let longest = format!("{}.md", "é".repeat(117));
+    for name in ["a.md", "Đăng nhập.csv", "com10.txt", "console.md", &longest] {
+        assert!(accepted(name), "{name}");
+    }
+    let too_long = format!("a{longest}");
+    for name in [
+        "",
+        "  ",
+        ".md",
+        "notes",
+        "../a.md",
+        "a/b.md",
+        "a\\b.md",
+        "a..b.md",
+        "a:b.md",
+        "a?.md",
+        "a\nb.md",
+        "a.md.",
+        "CON.md",
+        "nul.txt",
+        "Com1.json",
+        "lpt9.csv",
+        "aux .md",
+        "con.notes.md",
+        &too_long,
+    ] {
+        assert!(!accepted(name), "{name:?}");
+    }
+
+    // A decomposed name, as macOS can send it, is the same name as the composed one.
+    let twice = vec![
+        document("caf\u{e9}.md", "x"),
+        document("cafe\u{301}.md", "y"),
+    ];
+    assert!(
+        invalid(hub.create_skill(&with_documents("Skill", twice)).unwrap())
+            .documents
+            .is_some()
+    );
+}
+
+#[test]
+fn document_limits_accept_the_boundary() {
+    let hub = hub();
+    let full = "a".repeat(DOCUMENT_MAX_BYTES);
+    let four = || {
+        (0..4)
+            .map(|n| document(&format!("{n}.md"), &full))
+            .collect::<Vec<_>>()
+    };
+    saved(hub.create_skill(&with_documents("Full", four())).unwrap());
+    let mut over = four();
+    over.push(document("extra.md", "a"));
+    over.push(document("more.md", "a"));
+    assert_eq!(
+        invalid(hub.create_skill(&with_documents("Over", over)).unwrap())
+            .documents
+            .unwrap(),
+        ["Adding extra.md (1 KB) exceeds the 256 KB limit for this revision."]
+    );
+
+    let many = |count: usize| {
+        (0..count)
+            .map(|n| document(&format!("{n}.txt"), ""))
+            .collect::<Vec<_>>()
+    };
+    saved(hub.create_skill(&with_documents("Ten", many(10))).unwrap());
+    assert_eq!(
+        invalid(
+            hub.create_skill(&with_documents("Eleven", many(11)))
+                .unwrap()
+        )
+        .documents
+        .unwrap(),
+        ["A revision can have 10 documents. Remove one to add another."]
+    );
+}
+
+#[test]
+fn a_loaded_skill_includes_the_documents_that_fit_and_lists_the_rest() {
+    let hub = hub();
+    let (member, key) = proposer(&hub);
+    let long = "0123456789abcde\n".repeat(4096);
+    let skill = create_on_with(
+        &hub,
+        vec![
+            document("first.md", "First text"),
+            document("long.csv", &long),
+            document("last.json", "{\"last\":true}"),
+        ],
+    );
+    let id = skill.summary.id;
+    open_turn(&hub, member);
+    let text = hub.load_skill(&key, id).unwrap();
+    assert!(text.contains("\n\nFollow the files.\n\n## Reference documents\n"));
+    assert!(text.contains("- first.md: included below\n"));
+    assert!(text.contains(
+        "- long.csv (64 KB, 3 page(s)): not included, read it with hub_skill_document\n"
+    ));
+    assert!(text.contains("\n--- Start of first.md ---\nFirst text\n--- End of first.md ---\n"));
+    assert!(text.contains("{\"last\":true}"));
+    assert!(!text.contains("0123456789"));
+    assert_eq!(hub.load_skill(&key, id).unwrap(), text);
+
+    // The pages put together are the document, whatever case the agent writes its name in.
+    let mut joined = String::new();
+    for page in 1..=3 {
+        let text = hub
+            .read_skill_document(&key, id, "LONG.csv", Some(page))
+            .unwrap();
+        assert!(crate::text::estimate_tokens(&text) <= 8_000);
+        let (header, body) = text.split_once("\n\n").unwrap();
+        let next = match page {
+            3 => String::new(),
+            _ => format!(" Continue with page {}.", page + 1),
+        };
+        assert_eq!(
+            header,
+            format!("long.csv from skill #{id}, page {page} of 3.{next}")
+        );
+        assert!(body.ends_with('\n'), "a page ends at a line break");
+        joined.push_str(body);
+    }
+    assert_eq!(joined, long);
+
+    for page in [0, 4] {
+        let error = hub
+            .read_skill_document(&key, id, "long.csv", Some(page))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Page must be between 1 and 3.");
+    }
+    let error = hub
+        .read_skill_document(&key, id, "other.md", None)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("no document named other.md"),
+        "{error}"
+    );
+}
+
+#[test]
+fn responses_stay_within_the_token_limit_and_never_cut_instructions() {
+    let hub = hub();
+    let (member, key) = proposer(&hub);
+    open_turn(&hub, member);
+    // Ten documents that each fit alone, with the longest names, in text that costs the most.
+    let documents = (0..10)
+        .map(|n| document(&format!("{n}{}.md", "名".repeat(116)), &"界".repeat(1_500)))
+        .collect();
+    let skill = create_on_with(&hub, documents);
+    let text = hub.load_skill(&key, skill.summary.id).unwrap();
+    assert!(crate::text::estimate_tokens(&text) <= 8_000);
+    let included = text.matches(": included below\n").count();
+    assert!((1..10).contains(&included), "{included}");
+    assert_eq!(
+        text.matches("read it with hub_skill_document").count(),
+        10 - included
+    );
+
+    // One line without a break still pages, and the pages lose nothing.
+    let name = format!("{}.md", "名".repeat(117));
+    let wide = "界".repeat(DOCUMENT_MAX_BYTES / 3);
+    let skill = create_on_with(&hub, vec![document(&name, &wide)]);
+    hub.load_skill(&key, skill.summary.id).unwrap();
+    let mut joined = String::new();
+    for page in 1..=3 {
+        let text = hub
+            .read_skill_document(&key, skill.summary.id, &name, Some(page))
+            .unwrap();
+        assert!(crate::text::estimate_tokens(&text) <= 8_000);
+        joined.push_str(text.split_once("\n\n").unwrap().1);
+    }
+    assert_eq!(joined, wide);
+
+    // Instructions that use up the limit arrive whole, and the document is only listed.
+    let instructions = "界".repeat(SKILL_INSTRUCTIONS_MAX_BYTES / 3);
+    let skill = saved(
+        hub.create_skill(&SkillDraft {
+            documents: vec![document("a.md", "Short")],
+            ..draft("Long", &instructions)
+        })
+        .unwrap(),
+    );
+    hub.set_skill_enabled(skill.summary.id, true).unwrap();
+    let text = hub.load_skill(&key, skill.summary.id).unwrap();
+    assert!(text.contains(&instructions));
+    assert!(text.contains("- a.md (1 KB, 1 page(s)): not included"));
+}
+
+#[test]
+fn documents_come_from_the_revision_loaded_in_the_turn() {
+    let hub = hub();
+    let (member, key) = proposer(&hub);
+    let skill = create_on_with(&hub, vec![document("a.md", "Old text")]);
+    let id = skill.summary.id;
+    let read = || {
+        hub.read_skill_document(&key, id, "a.md", None)
+            .map_err(|e| e.to_string())
+    };
+    let refused =
+        format!("Load skill #{id} with hub_skill in this turn before you read its documents.");
+    assert_eq!(read().unwrap_err(), refused, "no active turn");
+    open_turn(&hub, member);
+    assert_eq!(read().unwrap_err(), refused, "not loaded in this turn");
+
+    hub.load_skill(&key, id).unwrap();
+    attach(&hub, &skill, vec![document("a.md", "New text")]);
+    assert!(read().unwrap().ends_with("\n\nOld text"));
+    // Loading again moves the turn to the new revision.
+    hub.load_skill(&key, id).unwrap();
+    assert!(read().unwrap().ends_with("\n\nNew text"));
+    hub.set_skill_enabled(id, false).unwrap();
+    hub.archive_skill(id).unwrap();
+    assert!(read().unwrap().ends_with("\n\nNew text"));
+
+    open_turn(&hub, member);
+    assert_eq!(read().unwrap_err(), refused, "the next turn starts over");
 }

@@ -202,6 +202,11 @@ enum Request {
     Skill {
         skill_id: i64,
     },
+    SkillDocument {
+        skill_id: i64,
+        name: String,
+        page: Option<usize>,
+    },
     SkillPropose {
         name: String,
         description: String,
@@ -345,6 +350,7 @@ fn propose_skill(
         name,
         description,
         instructions,
+        documents: Vec::new(),
     };
     hub.propose_skill(key, &draft)
 }
@@ -405,8 +411,13 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
         } => task_response(isolated_history(
             hub, job, message_id, after_id, through_id,
         )?),
-        // Loading a skill writes nothing, so it is open to read-only turns as well.
+        // Loading a skill or its documents writes nothing, so it is open to read-only turns as well.
         Request::Skill { skill_id } => task_response(hub.load_skill(&job.key, skill_id)),
+        Request::SkillDocument {
+            skill_id,
+            name,
+            page,
+        } => task_response(hub.read_skill_document(&job.key, skill_id, &name, page)),
         // Proposing writes only an Off skill to the Hub database, so it is open to read-only turns too.
         Request::SkillPropose {
             name,
@@ -496,6 +507,7 @@ impl Request {
             Self::List { path, .. } => Some(("List", path.as_deref().unwrap_or("."))),
             Self::History { .. } => Some(("hub_history", "Read room history")),
             Self::Skill { .. } => Some(("hub_skill", "Load a skill")),
+            Self::SkillDocument { .. } => Some(("hub_skill_document", "Read a skill document")),
             Self::SkillPropose { .. } => Some(("hub_skill_propose", "Propose a skill")),
             Self::DigestUpdate { .. } => Some(("hub_digest_update", "Update room decisions")),
             Self::SessionHandoff { .. } => Some(("hub_session_handoff", "Save session handoff")),
@@ -729,6 +741,7 @@ You are {} in a Strix room. Your local directory is isolated. Use only the Strix
 Use read for shared text attachments under .strix/files/ too.
 For hub_history use {{"action":"history","message_id":1}} for a full message or {{"action":"history","after_id":0,"through_id":10}} for a page. Retrieve omitted requests before answering.
 For hub_skill use {{"action":"skill","skill_id":1}}.
+For hub_skill_document use {{"action":"skill_document","skill_id":1,"name":"name","page":1}}.
 For hub_skill_propose use {{"action":"skill_propose","name":"…","description":"…","instructions":"…"}}.
 {{"action":"write","path":"name","content":"complete text"}}
 {{"action":"delete","path":"name"}}
