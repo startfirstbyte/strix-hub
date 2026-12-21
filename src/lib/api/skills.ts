@@ -26,6 +26,8 @@ export interface SkillSummary {
   archived: boolean;
   /** When the current revision was saved, in Unix seconds. */
   updated_at: number;
+  /** Label of the agent that proposed the skill; null when the user made it. */
+  proposed_by: string | null;
 }
 
 export interface SkillDetail extends SkillSummary {
