@@ -14,7 +14,7 @@ const STATUS_LABEL: Record<ReplyStatus, string> = {
 };
 
 /** Provider reply with Markdown content and actions below the message. */
-export default function AgentMessage({ meta, timestamp, body, skills, onOpenFile, children }: {
+export default function AgentMessage({ meta, timestamp, body, skills, onOpenFile, onOpenSkill, children }: {
   meta: ReactNode;
   timestamp: string;
   body: string;
@@ -22,6 +22,8 @@ export default function AgentMessage({ meta, timestamp, body, skills, onOpenFile
   skills?: MessageSkill[];
   /** Click on the chip file: open the viewframe. Otherwise the chip won't click. */
   onOpenFile?: (f: FileRef) => void;
+  /** Click on a Used skill tag: open a read-only viewer for that revision and its documents. */
+  onOpenSkill?: (skill: MessageSkill) => void;
   children?: ReactNode;
 }) {
   const [raw, setRaw] = useState(false);
@@ -63,8 +65,23 @@ export default function AgentMessage({ meta, timestamp, body, skills, onOpenFile
         )}
         {skills?.map((skill) => {
           const label = `Used skill: ${skill.name} · Rev ${skill.revision}`;
+          const key = `${skill.skill_id}-${skill.revision}`;
+          if (onOpenSkill) {
+            return (
+              <button
+                key={key}
+                type="button"
+                className="skill-used-tag"
+                title={label}
+                onClick={() => onOpenSkill(skill)}
+              >
+                {Icon.book(13)}
+                <span>{label}</span>
+              </button>
+            );
+          }
           return (
-            <span key={skill.skill_id} className="skill-used-tag" title={label}>
+            <span key={key} className="skill-used-tag" title={label}>
               {Icon.book(13)}
               <span>{label}</span>
             </span>

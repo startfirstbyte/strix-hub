@@ -53,7 +53,10 @@ fn upgrades_v30_and_both_v31_schemas() {
 fn database_at_v35() -> Connection {
     let conn = open_in_memory().unwrap();
     conn.execute_batch(
-        "DROP TABLE message_skills;
+        "DROP TABLE message_skill_documents;
+         DROP TABLE skill_revision_files;
+         DROP TABLE skill_blobs;
+         DROP TABLE message_skills;
          DROP TABLE skill_revisions;
          DROP TABLE skills;
          INSERT INTO rooms(id, code, name) VALUES (1, 'aaa', 'Old room');",
@@ -87,8 +90,8 @@ fn upgrades_v35_to_the_skills_library() {
     let conn = database_at_v35();
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
-    assert_eq!(user_version(&conn), 38);
-    assert_eq!(SCHEMA_VERSION, 38);
+    assert_eq!(user_version(&conn), 39);
+    assert_eq!(SCHEMA_VERSION, 39);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
@@ -1784,4 +1787,46 @@ fn upgrades_v37_leaving_existing_skills_made_by_the_user() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(proposed, [None, None]);
+}
+
+#[test]
+fn upgrades_v38_to_the_same_document_tables_as_a_fresh_database() {
+    let tables = |conn: &Connection| -> Vec<(String, String)> {
+        conn.prepare(
+            "SELECT name, sql FROM sqlite_schema WHERE name IN
+               ('skill_blobs', 'skill_revision_files', 'message_skill_documents') ORDER BY name",
+        )
+        .unwrap()
+        // A Windows checkout can give the two SQL files different line endings.
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get::<_, String>(1)?.replace("\r\n", "\n")))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    };
+    let conn = open_in_memory().unwrap();
+    let fresh = tables(&conn);
+    assert_eq!(fresh.len(), 3);
+    conn.execute_batch(
+        "DROP TABLE message_skill_documents;
+         DROP TABLE skill_revision_files;
+         DROP TABLE skill_blobs;
+         INSERT INTO skills(id, enabled, proposed_by) VALUES (1, 1, 'Claude');
+         INSERT INTO skill_revisions(id, skill_id, revision, name, description, instructions)
+           VALUES (1, 1, 1, 'Review', 'When reviewing.', 'Be strict.');
+         UPDATE skills SET current_revision_id = 1;",
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", 38).unwrap();
+
+    run_migrations(&conn, 38, SCHEMA_VERSION).unwrap();
+
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(tables(&conn), fresh);
+    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    let skill = hub.skill(1).unwrap();
+    assert!(skill.summary.enabled && skill.documents.is_empty());
+    assert_eq!(skill.summary.document_count, 0);
+    assert_eq!(skill.instructions, "Be strict.");
 }

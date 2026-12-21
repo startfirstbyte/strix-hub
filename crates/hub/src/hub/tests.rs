@@ -912,6 +912,11 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                      VALUES (last_insert_rowid(), 1, 'Skill {marker}', 'Text');
                  INSERT INTO message_skills(message_id, skill_revision_id)
                      VALUES ((SELECT max(id) FROM messages WHERE room_id = {r}), last_insert_rowid());
+                 INSERT INTO skill_blobs(sha256, content, size_bytes) VALUES ('{marker}', 'd', 1);
+                 INSERT INTO skill_revision_files(revision_id, name, media_type, size_bytes, sha256)
+                     VALUES ((SELECT max(id) FROM skill_revisions), 'a.md', 'text/markdown', 1, '{marker}');
+                 INSERT INTO message_skill_documents(message_id, skill_revision_file_id)
+                     VALUES ((SELECT max(id) FROM messages WHERE room_id = {r}), last_insert_rowid());
                  UPDATE rooms SET writer_member_id = {first}, master_member_id = {second} WHERE id = {r};"
             ))
             .unwrap();
@@ -926,7 +931,7 @@ fn row_counts(h: &Hub) -> Vec<(String, i64)> {
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%_fts%'
                  AND name NOT IN ('app_connections', 'projects', 'roles', 'labels', 'settings',
                                   'project_memory', 'permission_rules', 'skills', 'skill_revisions',
-                                  'sqlite_sequence')",
+                                  'skill_blobs', 'skill_revision_files', 'sqlite_sequence')",
         )
         .unwrap()
         .query_map([], |r| r.get(0))

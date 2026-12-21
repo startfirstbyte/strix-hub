@@ -106,6 +106,14 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
             get(skills::list_skills).post(skills::create_skill),
         )
         .route("/skills/{id}", get(skills::skill).post(skills::edit_skill))
+        .route(
+            "/skills/{id}/revisions/{revision}",
+            get(skills::skill_revision),
+        )
+        .route(
+            "/skills/{id}/revisions/{revision}/documents/{document_id}",
+            get(skills::skill_document),
+        )
         .route("/skills/{id}/archive", post(skills::archive_skill))
         .route("/skills/{id}/restore", post(skills::restore_skill))
         .route("/skills/{id}/enabled", post(skills::set_skill_enabled))

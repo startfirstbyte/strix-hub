@@ -332,13 +332,36 @@ pub(crate) struct TurnStart {
     pub(crate) exec_task_id: Option<i64>,
     pub(crate) inherited_task_id: Option<i64>,
     pub(crate) ask_asker_member_id: Option<i64>,
-    /// Skill revisions the agent loaded in this turn, one entry per skill. The final reply is
-    /// tagged with them. Only the copy in `Hub::active_turns` changes.
+    /// Skill revisions the agent loaded in this turn, one entry per skill, with the documents it
+    /// received. The final reply is tagged with them. Only the copy in `Hub::active_turns` changes.
     pub(crate) skill_revisions: Vec<LoadedSkill>,
 }
 
 impl Hub {
-    #[cfg(test)]
+    /// Just for integration tests: open a turn for `member_id` the way the runner does before the
+    /// agent starts, so tools called with the member's key run inside that turn.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn open_test_turn(&self, member_id: i64) -> Result<()> {
+        let turn = self.turn_start(member_id)?;
+        self.register_turn(&self.conn(), member_id, &turn)
+    }
+
+    /// Just for integration tests: post the final reply of the turn [`Hub::open_test_turn`] opened,
+    /// then close that turn. Returns the id of the message that carries the reply.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn finish_test_turn(&self, member_id: i64, reply: &str) -> Result<Option<i64>> {
+        let turn = crate::lock_or_recover(&self.active_turns, "active_turns")
+            .get(&member_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("Member {member_id} has no open turn"))?;
+        let posted = self.post_turn_reply(member_id, &turn, reply);
+        crate::lock_or_recover(&self.active_turns, "active_turns").remove(&member_id);
+        posted
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn turn_start(&self, member_id: i64) -> Result<TurnStart> {
         let conn = self.conn();
         let room: Option<(i64, Option<RoomPermissionMode>)> = conn
@@ -448,14 +471,49 @@ impl Hub {
     }
 
     /// Remember a skill the agent loaded in its active turn. Loading the same skill again replaces
-    /// the earlier entry, so the skill is recorded once with the latest revision. Without an active
-    /// turn there is nothing to tag, so nothing is recorded.
-    pub(crate) fn record_loaded_skill(&self, member_id: i64, skill: LoadedSkill) {
+    /// the earlier entry, so the skill is recorded once with the latest revision. Documents already
+    /// received from that same revision stay recorded. Without an active turn there is nothing to
+    /// tag, so nothing is recorded.
+    pub(crate) fn record_loaded_skill(&self, member_id: i64, mut skill: LoadedSkill) {
         let mut turns = crate::lock_or_recover(&self.active_turns, "active_turns");
         if let Some(turn) = turns.get_mut(&member_id) {
-            turn.skill_revisions
-                .retain(|s| s.skill_id != skill.skill_id);
+            for earlier in turn
+                .skill_revisions
+                .extract_if(.., |s| s.skill_id == skill.skill_id)
+            {
+                if earlier.revision_id == skill.revision_id {
+                    skill.documents.extend(earlier.documents);
+                }
+            }
+            skill.documents.sort_unstable();
+            skill.documents.dedup();
             turn.skill_revisions.push(skill);
+        }
+    }
+
+    /// The revision of a skill the agent loaded in its active turn, if it loaded the skill.
+    pub(crate) fn loaded_skill_revision(&self, member_id: i64, skill_id: i64) -> Option<i64> {
+        crate::lock_or_recover(&self.active_turns, "active_turns")
+            .get(&member_id)?
+            .skill_revisions
+            .iter()
+            .find(|s| s.skill_id == skill_id)
+            .map(|s| s.revision_id)
+    }
+
+    /// Remember a document the agent read from a revision it loaded in its active turn. Nothing is
+    /// recorded when the agent has loaded another revision since.
+    pub(crate) fn record_skill_document(&self, member_id: i64, revision_id: i64, document_id: i64) {
+        let mut turns = crate::lock_or_recover(&self.active_turns, "active_turns");
+        let loaded = turns.get_mut(&member_id).and_then(|turn| {
+            turn.skill_revisions
+                .iter_mut()
+                .find(|s| s.revision_id == revision_id)
+        });
+        if let Some(skill) = loaded
+            && !skill.documents.contains(&document_id)
+        {
+            skill.documents.push(document_id);
         }
     }
 

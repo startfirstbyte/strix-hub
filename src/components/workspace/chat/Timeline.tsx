@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { hub, type Message, type PermissionDecision, type PlanView, type Member, type QueuedRequest } from "../../../lib/api";
+import { hub, type Message, type MessageSkill, type PermissionDecision, type PlanView, type Member, type QueuedRequest } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import AgentActivity from "../AgentActivity";
 import TaskBlock from "../TaskBlock";
@@ -28,6 +28,7 @@ type TimelineProps = Pick<ChatProps,
   hideTaskMessages: boolean;
   reloadTasks: () => Promise<boolean>;
   stickRef: RefObject<boolean>;
+  onOpenSkill?: (skill: MessageSkill) => void;
   onError: (error: string | null) => void;
 };
 
@@ -168,7 +169,7 @@ export default function Timeline(props: TimelineProps) {
                 <div key={item.key} className="timeline-row" data-index={row.index} ref={measureRow}
                   style={{ top: row.start }} onClickCapture={() => keepRow(item.key)} onFocusCapture={() => keepRow(item.key)}>
                   <TimelineItem item={item} plansByMessageId={plansByMessageId} messagesById={props.messagesById}
-                    renderPlan={renderTaskBlock} files={props.files} onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} />
+                    renderPlan={renderTaskBlock} files={props.files} onOpenFile={props.onOpenFile} onOpenPath={props.onOpenPath} onOpenSkill={props.onOpenSkill} />
                 </div>
               );
             })}
