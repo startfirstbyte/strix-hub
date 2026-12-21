@@ -762,6 +762,99 @@ test("discarding a draft ignores a file read that finishes afterward", async (t)
   assert.equal(button("Save").disabled, true);
 });
 
+/** A picked file whose bytes arrive only when the test calls `finish` or `fail`. */
+function slowFile(name, content) {
+  const read = Promise.withResolvers();
+  const bytes = utf8Bytes(content);
+  return {
+    file: { name, size: bytes.byteLength, arrayBuffer: () => read.promise },
+    finish: () =>
+      act(async () => {
+        read.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+        await Promise.resolve();
+      }),
+    fail: (error) =>
+      act(async () => {
+        read.reject(error);
+        await Promise.resolve();
+      }),
+  };
+}
+
+async function startPick(input, files) {
+  Object.defineProperty(input, "files", { configurable: true, value: files });
+  await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })));
+}
+
+test("Save waits for a picked file that is still being read and then saves it", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  const edited = t.mock.method(hub, "editSkill", async () => ({
+    status: "saved",
+    skill: { ...activeSkill, revision: 4, revision_id: 40, instructions: "Edited body." },
+  }));
+
+  await mountSkills(t, client);
+  await setValue(document.getElementById("skill-instructions"), "Edited body.");
+  const pending = slowFile("late-notes.md", "Late content");
+  await startPick(document.querySelector('input[aria-label="Add reference document file"]'), [pending.file]);
+
+  assert.equal(button("Save").disabled, true, "Save waits while the file is read");
+  assert.match(text(), /Reading files…/);
+  await click(button("Save"));
+  assert.equal(edited.mock.callCount(), 0);
+
+  await pending.finish();
+  assert.doesNotMatch(text(), /Reading files…/);
+  assert.match(text(), /late-notes\.md/);
+  assert.equal(button("Save").disabled, false);
+  await click(button("Save"));
+  assert.deepEqual(edited.mock.calls[0].arguments[1].documents, [
+    { name: "late-notes.md", content: "Late content" },
+  ]);
+});
+
+test("Remove drops a Replace whose file finishes reading afterward", async (t) => {
+  const client = newClient(t);
+  const withDocs = { ...activeSkill, document_count: 1, documents: [sampleDocs[0]] };
+  t.mock.method(hub, "skills", async () => [withDocs]);
+  t.mock.method(hub, "skill", async () => withDocs);
+  const edited = t.mock.method(hub, "editSkill", async () => ({
+    status: "saved",
+    skill: { ...withDocs, revision: 4, revision_id: 40, document_count: 0, documents: [] },
+  }));
+
+  await mountSkills(t, client);
+  await click(document.querySelector('button[aria-label="Replace release-template.md"]'));
+  const pending = slowFile("release-template.md", "# Late replacement");
+  await startPick(document.querySelector('input[aria-label="Replace reference document file"]'), [pending.file]);
+  await click(document.querySelector('button[aria-label="Remove release-template.md"]'));
+  await pending.finish();
+
+  const row = document.querySelector(".doc-row");
+  assert.match(row.className, /is-removed/);
+  assert.doesNotMatch(text(), /Replaced/);
+  await click(button("Save"));
+  assert.deepEqual(edited.mock.calls[0].arguments[1].documents, []);
+});
+
+test("a picked file that cannot be read shows an error and lets Save run again", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+
+  await mountSkills(t, client);
+  await setValue(document.getElementById("skill-instructions"), "Edited body.");
+  const pending = slowFile("locked.md", "never read");
+  await startPick(document.querySelector('input[aria-label="Add reference document file"]'), [pending.file]);
+  await pending.fail(new Error("The file is locked"));
+
+  assert.match(document.querySelector(".doc-errors")?.textContent ?? "", /Could not read locked\.md: Error: The file is locked/);
+  assert.doesNotMatch(text(), /Reading files…/);
+  assert.equal(button("Save").disabled, false);
+});
+
 test("stale save conflict with draft document changes warns that Load latest discards them", async (t) => {
   const client = newClient(t);
   const serverLatest = {

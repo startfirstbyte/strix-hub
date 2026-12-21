@@ -130,11 +130,16 @@ export default function SkillEditor({
   const [copiedDraft, setCopiedDraft] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Files picked with Add or Replace whose bytes are still being read. Save waits for them. */
+  const [readingFiles, setReadingFiles] = useState(0);
   const writingRef = useRef(false);
   const aliveRef = useRef(true);
   const nextNewKeyRef = useRef(1);
   const previewReqRef = useRef(0);
   const draftEpochRef = useRef(0);
+  /** The latest Replace request for each document key. Remove or a newer Replace drops older ones. */
+  const replaceReqsRef = useRef<Map<string, number>>(new Map());
+  const nextReplaceReqRef = useRef(1);
   const documentsRef = useRef<DraftDocument[]>(documents);
   const cachedContentsRef = useRef<Map<number, string>>(new Map());
 
@@ -168,7 +173,7 @@ export default function SkillEditor({
     Boolean(fieldErrors.description) || descriptionChars > SKILL_DESCRIPTION_MAX_CHARS;
   const instructionsInvalid =
     Boolean(fieldErrors.instructions) || instructionsBytes > SKILL_INSTRUCTIONS_MAX_BYTES;
-  const canSave = !busy && !archived && conflict === null && (isNew || dirty);
+  const canSave = !busy && !archived && conflict === null && readingFiles === 0 && (isNew || dirty);
   const canDiscard = !busy && !archived && (isNew || dirty || conflict !== null);
   const combinedDocErrors = [...docErrors, ...(fieldErrors.documents ?? [])];
 
@@ -269,12 +274,22 @@ export default function SkillEditor({
     });
   }
 
+  /** Read picked files while Save stays disabled, so a save never misses a file still being read. */
+  async function readPickedFiles(files: readonly File[]) {
+    setReadingFiles((count) => count + files.length);
+    try {
+      return await Promise.all(files.map((file) => readSelectedFile(file)));
+    } finally {
+      if (aliveRef.current) setReadingFiles((count) => count - files.length);
+    }
+  }
+
   function handleAddFiles(files: FileList) {
     const picked = Array.from(files);
     if (picked.length === 0 || archived) return;
     const epoch = draftEpochRef.current;
     void (async () => {
-      const readResults = await Promise.all(picked.map((file) => readSelectedFile(file)));
+      const readResults = await readPickedFiles(picked);
       if (!aliveRef.current || draftEpochRef.current !== epoch) return;
       const errors: string[] = [];
       const baseline = documentsRef.current;
@@ -315,15 +330,20 @@ export default function SkillEditor({
   function handleReplaceFile(key: string, file: File) {
     if (archived) return;
     const epoch = draftEpochRef.current;
+    const request = nextReplaceReqRef.current++;
+    replaceReqsRef.current.set(key, request);
     void (async () => {
-      const result = await readSelectedFile(file);
+      const [result] = await readPickedFiles([file]);
       if (!aliveRef.current || draftEpochRef.current !== epoch) return;
+      // Remove, or a newer Replace of the same document, makes this read stale.
+      if (replaceReqsRef.current.get(key) !== request) return;
+      replaceReqsRef.current.delete(key);
       if (!result.ok) {
         setDocErrors([result.error]);
         return;
       }
       const currentDocs = documentsRef.current;
-      if (!currentDocs.some((doc) => doc.key === key)) return;
+      if (!currentDocs.some((doc) => doc.key === key && doc.status !== "removed")) return;
       const problem = validateCandidateDocument(result.name, result.content, currentDocs, key);
       if (problem) {
         setDocErrors([problem]);
@@ -359,6 +379,7 @@ export default function SkillEditor({
   function handleRemoveDocument(key: string) {
     if (archived) return;
     if (base && !archived) onEditStart(base.id);
+    replaceReqsRef.current.delete(key);
     replaceDocuments(
       documentsRef.current.flatMap((doc) => {
         if (doc.key !== key) return [doc];
@@ -737,6 +758,11 @@ export default function SkillEditor({
                 <span className="doc-foot-status">
                   <i className="doc-foot-dot" aria-hidden="true" />
                   Unsaved changes
+                </span>
+              )}
+              {readingFiles > 0 && (
+                <span className="muted xs" role="status">
+                  Reading files…
                 </span>
               )}
               <button type="button" className="btn" disabled={!canDiscard} onClick={discardChanges}>

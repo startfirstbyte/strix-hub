@@ -180,7 +180,13 @@ export async function readSelectedFile(
       error: `${name} is ${formatDocSize(file.size)}. Each document must be ${formatDocSize(SKILL_DOCUMENT_MAX_BYTES)} or smaller.`,
     };
   }
-  const buffer = await file.arrayBuffer();
+  let buffer: ArrayBuffer;
+  try {
+    buffer = await file.arrayBuffer();
+  } catch (error) {
+    // The file can be moved, locked, or still downloading after it was picked.
+    return { ok: false, error: `Could not read ${name}: ${String(error)}` };
+  }
   const decoded = decodeUtf8Document(name, new Uint8Array(buffer));
   if (!decoded.ok) return decoded;
   if (decoded.sizeBytes > SKILL_DOCUMENT_MAX_BYTES) {
