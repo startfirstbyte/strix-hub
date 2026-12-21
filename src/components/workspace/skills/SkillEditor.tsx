@@ -285,6 +285,7 @@ export default function SkillEditor({
           <h2>{base ? base.name : "New skill"}</h2>
           <span className="chip plain">{base ? `Revision ${base.revision}` : "Draft"}</span>
           {archived && <span className="chip">Archived</span>}
+          {base?.proposed_by && <span className="chip">Proposed by {base.proposed_by}</span>}
         </div>
         {archived && <span className="muted xs">Read-only</span>}
         {!archived && base && (

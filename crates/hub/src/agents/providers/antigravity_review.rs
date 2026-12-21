@@ -202,6 +202,11 @@ enum Request {
     Skill {
         skill_id: i64,
     },
+    SkillPropose {
+        name: String,
+        description: String,
+        instructions: String,
+    },
     DigestUpdate {
         decisions: String,
     },
@@ -329,6 +334,21 @@ fn task_response(result: Result<String>) -> String {
     .to_string()
 }
 
+fn propose_skill(
+    hub: &Hub,
+    key: &str,
+    name: String,
+    description: String,
+    instructions: String,
+) -> Result<String> {
+    let draft = crate::skills::SkillDraft {
+        name,
+        description,
+        instructions,
+    };
+    hub.propose_skill(key, &draft)
+}
+
 fn digest_action_hint(member: &crate::hub::Member) -> &'static str {
     if member.check_digest_update_access().is_err() {
         return "";
@@ -348,6 +368,29 @@ fn handoff_action_hint(job: &AgentJob) -> &'static str {
     }
 }
 
+/// A page of room history, held to the messages the isolated turn may read.
+fn isolated_history(
+    hub: &Hub,
+    job: &AgentJob,
+    message_id: Option<i64>,
+    after_id: Option<i64>,
+    through_id: Option<i64>,
+) -> Result<Result<String>> {
+    let limit = hub
+        .isolated_read_boundary(job.member_id)
+        .context("No active turn")?;
+    Ok(match message_id {
+        Some(id) if id > limit => Err(anyhow::anyhow!("Message unavailable")),
+        Some(_) => hub.history(&job.key, message_id, after_id, through_id),
+        None => hub.history(
+            &job.key,
+            None,
+            after_id,
+            Some(through_id.unwrap_or(limit).min(limit)),
+        ),
+    })
+}
+
 async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<ActionResult> {
     let next = match request {
         Request::Answer { text } => return Ok(ActionResult::Answer(text)),
@@ -359,24 +402,23 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
             message_id,
             after_id,
             through_id,
-        } => {
-            let limit = hub
-                .isolated_read_boundary(job.member_id)
-                .context("No active turn")?;
-            let result = match message_id {
-                Some(id) if id > limit => Err(anyhow::anyhow!("Message unavailable")),
-                Some(_) => hub.history(&job.key, message_id, after_id, through_id),
-                None => hub.history(
-                    &job.key,
-                    None,
-                    after_id,
-                    Some(through_id.unwrap_or(limit).min(limit)),
-                ),
-            };
-            task_response(result)
-        }
+        } => task_response(isolated_history(
+            hub, job, message_id, after_id, through_id,
+        )?),
         // Loading a skill writes nothing, so it is open to read-only turns as well.
         Request::Skill { skill_id } => task_response(hub.load_skill(&job.key, skill_id)),
+        // Proposing writes only an Off skill to the Hub database, so it is open to read-only turns too.
+        Request::SkillPropose {
+            name,
+            description,
+            instructions,
+        } => task_response(propose_skill(
+            hub,
+            &job.key,
+            name,
+            description,
+            instructions,
+        )),
         Request::DigestUpdate { decisions } => {
             task_response(hub.update_digest(&job.key, &decisions))
         }
@@ -454,6 +496,7 @@ impl Request {
             Self::List { path, .. } => Some(("List", path.as_deref().unwrap_or("."))),
             Self::History { .. } => Some(("hub_history", "Read room history")),
             Self::Skill { .. } => Some(("hub_skill", "Load a skill")),
+            Self::SkillPropose { .. } => Some(("hub_skill_propose", "Propose a skill")),
             Self::DigestUpdate { .. } => Some(("hub_digest_update", "Update room decisions")),
             Self::SessionHandoff { .. } => Some(("hub_session_handoff", "Save session handoff")),
             Self::Read { path } => Some(("Read", path)),
@@ -686,6 +729,7 @@ You are {} in a Strix room. Your local directory is isolated. Use only the Strix
 Use read for shared text attachments under .strix/files/ too.
 For hub_history use {{"action":"history","message_id":1}} for a full message or {{"action":"history","after_id":0,"through_id":10}} for a page. Retrieve omitted requests before answering.
 For hub_skill use {{"action":"skill","skill_id":1}}.
+For hub_skill_propose use {{"action":"skill_propose","name":"…","description":"…","instructions":"…"}}.
 {{"action":"write","path":"name","content":"complete text"}}
 {{"action":"delete","path":"name"}}
 {{"action":"command","script":"PowerShell command"}}

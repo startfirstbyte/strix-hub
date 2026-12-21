@@ -662,7 +662,8 @@ fn change_events_carry_ids_but_no_skill_text() {
     let name = "Secret skill name 界";
     let text = "Private instructions 界";
     let key = member_key(&h);
-    let skill = tracing::subscriber::with_default(subscriber, || {
+    let member_id = h.member(&key).unwrap().id;
+    let (skill, proposed_id) = tracing::subscriber::with_default(subscriber, || {
         let skill = saved(
             h.create_skill(&described(name, "Private description 界", text))
                 .unwrap(),
@@ -671,11 +672,20 @@ fn change_events_carry_ids_but_no_skill_text() {
             h.edit_skill(skill.summary.id, &edit(&skill, name, "Changed 界"))
                 .unwrap(),
         );
-        // Switching and loading log the skill id and the state, never the text. Repeating a
+        // Switching, loading, and proposing log ids and state, never the text. Repeating a
         // switch changes nothing and logs nothing.
         h.set_skill_enabled(skill.summary.id, true).unwrap();
         h.set_skill_enabled(skill.summary.id, true).unwrap();
         h.load_skill(&key, skill.summary.id).unwrap();
+        h.propose_skill(&key, &described(name, "Private description 界", text))
+            .unwrap();
+        let proposed_id = h
+            .list_skills(false)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.proposed_by.is_some())
+            .unwrap()
+            .id;
         h.set_skill_enabled(skill.summary.id, false).unwrap();
         h.set_skill_enabled(skill.summary.id, false).unwrap();
         // A no-op edit and a repeated archive or restore change nothing and log nothing.
@@ -687,7 +697,7 @@ fn change_events_carry_ids_but_no_skill_text() {
         h.archive_skill(skill.summary.id).unwrap();
         h.restore_skill(skill.summary.id).unwrap();
         h.restore_skill(skill.summary.id).unwrap();
-        skill
+        (skill, proposed_id)
     });
     let log = std::fs::read_to_string(capture.path()).unwrap();
     let id = skill.summary.id;
@@ -720,8 +730,94 @@ fn change_events_carry_ids_but_no_skill_text() {
     let loaded = lines("Skill loaded");
     assert_eq!(loaded.len(), 1);
     assert!(loaded[0].contains(&format!("skill={id}")) && loaded[0].contains("revision=2"));
+    let proposed = lines("Skill proposed");
+    assert_eq!(proposed.len(), 1);
+    assert!(
+        proposed[0].contains(&format!("member={member_id}"))
+            && proposed[0].contains(&format!("skill={proposed_id}"))
+    );
     assert!(
         !log.contains('界'),
         "skill names and instructions stay out of the log"
     );
+}
+
+fn skill_count(hub: &Hub) -> i64 {
+    hub.conn()
+        .query_row("SELECT count(*) FROM skills", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// A member that holds a role in a new room: the member id and key.
+fn proposer(hub: &Hub) -> (i64, String) {
+    let code = hub.create_room("", "Work", None, "review").unwrap().code;
+    let (id, key) = hub.add_test_member(&code, "claude_code", None).unwrap();
+    hub.assign_role(id, Some("Coder")).unwrap();
+    (id, key)
+}
+
+#[test]
+fn a_proposed_skill_is_off_and_credited_until_the_user_turns_it_on() {
+    let hub = hub();
+    let (_, key) = proposer(&hub);
+    let label = hub.member(&key).unwrap().label;
+    let reply = hub
+        .propose_skill(
+            &key,
+            &described("Triage", "When triaging bugs.", "Ask first."),
+        )
+        .unwrap();
+    let skill = hub.list_skills(false).unwrap().remove(0);
+    assert!(
+        reply.contains(&format!("Skill #{} \"Triage\"", skill.id)),
+        "{reply}"
+    );
+    assert!(!skill.enabled);
+    assert_eq!(skill.revision, 1);
+    assert_eq!(skill.proposed_by.as_deref(), Some(label.as_str()));
+    assert!(on_names(&hub).is_empty());
+
+    let on = hub.set_skill_enabled(skill.id, true).unwrap();
+    assert_eq!(on.proposed_by.as_deref(), Some(label.as_str()));
+    assert_eq!(on_names(&hub), ["Triage"]);
+
+    let SaveOutcome::Saved { skill: own } = hub.create_skill(&draft("Own", "Text.")).unwrap()
+    else {
+        panic!("expected Saved");
+    };
+    assert_eq!(own.summary.proposed_by, None);
+}
+
+#[test]
+fn a_proposal_needs_when_to_use_and_writes_nothing_when_invalid() {
+    let hub = hub();
+    let (_, key) = proposer(&hub);
+    let before = skill_count(&hub);
+    let error = hub
+        .propose_skill(&key, &described("Triage", "  ", "Ask first."))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, DESCRIPTION_REQUIRED_WHILE_ON);
+    let error = hub
+        .propose_skill(&key, &described("", "", ""))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        format!("{NAME_REQUIRED}; {DESCRIPTION_REQUIRED_WHILE_ON}; {INSTRUCTIONS_REQUIRED}")
+    );
+    assert_eq!(skill_count(&hub), before);
+}
+
+#[test]
+fn observers_cannot_propose_skills() {
+    let hub = hub();
+    let (id, key) = proposer(&hub);
+    hub.assign_role(id, None).unwrap();
+    let before = skill_count(&hub);
+    let error = hub
+        .propose_skill(&key, &described("Triage", "When triaging.", "Ask first."))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Observers cannot propose skills");
+    assert_eq!(skill_count(&hub), before);
 }

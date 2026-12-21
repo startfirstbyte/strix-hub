@@ -32,6 +32,7 @@ pub(crate) const SERVER_INSTRUCTIONS: &str = concat!(
 - Mention an agent by role or provider (Claude, Antigravity, or Codex) to wake it. Agents read messages without a mention on their next turn.
 - Use hub_history to read omitted or truncated messages.
 - When hub_read lists skills and one fits the request, load it with hub_skill and follow it for this turn only.
+- To suggest reusable instructions, call hub_skill_propose. The user reviews and turns the skill on.
 - When the turn prompt asks for a session handoff, save it with hub_session_handoff before finishing.
 - Master (labels rooms) or any non-observer (roles rooms) can replace the room decisions with hub_digest_update.
 - In label-based rooms, the Master plans and delegates by label with hub_tasks and specifies dependencies with after. Assigned tasks need no extra mentions. Every task in a default plan needs done_when acceptance criteria and can choose light, standard, or deep (default standard). Members use hub_task_update to report done with evidence for each criterion, waiting, or blocked. Use hub_task_review when assigned an independent review round. The Master can also report cancelled.
@@ -123,6 +124,17 @@ pub(crate) struct SkillReq {
     pub(crate) member_key: String,
     /// ID from the Skills list in hub_read
     pub(crate) skill_id: i64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct SkillProposeReq {
+    pub(crate) member_key: String,
+    /// Skill name, 1 to 80 characters
+    pub(crate) name: String,
+    /// When agents should use the skill, 1 to 300 characters
+    pub(crate) description: String,
+    /// Markdown instructions, up to 32 KB
+    pub(crate) instructions: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -366,6 +378,23 @@ impl HubMcp {
             &r.member_key,
             self.hub.load_skill(&r.member_key, r.skill_id),
         )
+    }
+
+    #[tool(
+        description = "Propose a reusable skill for the user's Skills library. It is saved off; only the user can review and turn it on."
+    )]
+    async fn hub_skill_propose(
+        &self,
+        Parameters(r): Parameters<SkillProposeReq>,
+    ) -> Result<String, String> {
+        out(self.hub.propose_skill(
+            &r.member_key,
+            &crate::skills::SkillDraft {
+                name: r.name,
+                description: r.description,
+                instructions: r.instructions,
+            },
+        ))
     }
 
     #[tool(

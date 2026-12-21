@@ -71,6 +71,7 @@ export default function Skills() {
       revision_id: saved.revision_id,
       archived: saved.archived,
       updated_at: saved.updated_at,
+      proposed_by: saved.proposed_by,
     };
     client.setQueryData(skillOptions(saved.id).queryKey, saved);
     client.setQueryData(skillListOptions(saved.archived).queryKey, (existing = []) => [
@@ -241,6 +242,7 @@ export default function Skills() {
                     <span className="list-item-title cut">{item.name}</span>
                     <span className="list-item-meta">
                       {!archived && !item.enabled && <><span className="skill-state-off">Off</span> · </>}
+                      {item.proposed_by && `Proposed by ${item.proposed_by} · `}
                       Revision {item.revision} · edited {formatSkillDate(item.updated_at)}
                     </span>
                   </button>

@@ -188,13 +188,13 @@ async fn two_agents_meet_in_a_room() {
     for removed in ["hub_join", "hub_wait", "hub_handoff"] {
         assert!(tools.iter().all(|t| t.name != removed), "{tools:?}");
     }
-    // Agents can load a skill but never create, edit or switch one.
+    // Agents can load a skill or propose one, but never edit or switch one.
     let skill_tools: Vec<&str> = tools
         .iter()
         .map(|t| t.name.as_ref())
         .filter(|name| name.contains("skill"))
         .collect();
-    assert_eq!(skill_tools, ["hub_skill"]);
+    assert_eq!(skill_tools, ["hub_skill", "hub_skill_propose"]);
 
     let (ia, ka) = member(&hub, &code, "claude_code");
     let (ib, kb) = member(&hub, &code, "antigravity");
@@ -1022,4 +1022,113 @@ async fn project_files_link_through_the_user_api_without_copying() {
     );
     assert!(!folder.path().join(".strix/files").exists());
     stop.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_proposed_skill_stays_off_until_user_enables_it() {
+    let (base, ct, hub) = start().await;
+    let room = api(
+        &base,
+        "POST",
+        "/rooms",
+        json!({"name": "Skill proposals", "goal": "Verify proposed skills", "folder": "/tmp/skill-propose"}),
+    )
+    .await;
+    let code = room["code"].as_str().unwrap().to_string();
+
+    let a = agent(&base).await;
+    let (ia, ka) = member(&hub, &code, "claude_code");
+    api(
+        &base,
+        "POST",
+        &format!("/members/{ia}/role"),
+        json!({"role": "Coder"}),
+    )
+    .await;
+    let detail = api(&base, "GET", &format!("/rooms/{code}"), json!(null)).await;
+    let label = detail["members"][0]["label"].as_str().unwrap().to_string();
+
+    // Invalid proposal (blank description) returns a tool error and writes nothing.
+    let (is_err, err_text) = call_raw(
+        &a,
+        "hub_skill_propose",
+        json!({
+            "member_key": ka,
+            "name": "Triage",
+            "description": "   ",
+            "instructions": "Ask clarifying questions first."
+        }),
+    )
+    .await;
+    assert_eq!(is_err, Some(true), "{err_text}");
+    assert_eq!(api(&base, "GET", "/skills", json!(null)).await, json!([]));
+
+    // Valid proposal saves the skill Off with proposed_by set to the member's label.
+    let proposed = call(
+        &a,
+        "hub_skill_propose",
+        json!({
+            "member_key": ka,
+            "name": "Triage",
+            "description": "When triaging bug reports.",
+            "instructions": "Ask clarifying questions first."
+        }),
+    )
+    .await;
+    assert!(proposed.contains("saved as a proposal"), "{proposed}");
+
+    let skills = api(&base, "GET", "/skills", json!(null)).await;
+    let list = skills.as_array().unwrap();
+    assert_eq!(list.len(), 1, "{skills}");
+    let skill_id = list[0]["id"].as_i64().unwrap();
+    assert_eq!(list[0]["name"], "Triage");
+    assert_eq!(list[0]["enabled"], false);
+    assert_eq!(list[0]["revision"], 1);
+    assert_eq!(list[0]["proposed_by"], label);
+
+    // While Off, hub_read does not list the skill and hub_skill refuses to load it.
+    let briefing_off = call(&a, "hub_read", json!({"member_key": ka})).await;
+    assert!(briefing_off.contains("No skills are on."), "{briefing_off}");
+    assert!(
+        !briefing_off.contains(&format!("- #{skill_id} Triage:")),
+        "{briefing_off}"
+    );
+    let (is_err, refused) = call_raw(
+        &a,
+        "hub_skill",
+        json!({"member_key": ka, "skill_id": skill_id}),
+    )
+    .await;
+    assert_eq!(is_err, Some(true), "{refused}");
+    assert!(refused.contains("is not available"), "{refused}");
+
+    // Turning it on through the user API keeps proposed_by, exposes it in hub_read, and allows hub_skill.
+    let enabled = api(
+        &base,
+        "POST",
+        &format!("/skills/{skill_id}/enabled"),
+        json!({"enabled": true}),
+    )
+    .await;
+    assert_eq!(enabled["enabled"], true);
+    assert_eq!(enabled["proposed_by"], label);
+
+    let briefing_on = call(&a, "hub_read", json!({"member_key": ka})).await;
+    assert!(
+        briefing_on.contains(&format!("- #{skill_id} Triage: When triaging bug reports.")),
+        "{briefing_on}"
+    );
+    let loaded = call(
+        &a,
+        "hub_skill",
+        json!({"member_key": ka, "skill_id": skill_id}),
+    )
+    .await;
+    assert!(
+        loaded.starts_with(&format!("Skill #{skill_id}: Triage (revision 1)\n"))
+            && loaded.ends_with("\n\nAsk clarifying questions first."),
+        "{loaded}"
+    );
+
+    ct.cancel();
 }

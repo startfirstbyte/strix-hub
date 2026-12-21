@@ -87,8 +87,8 @@ fn upgrades_v35_to_the_skills_library() {
     let conn = database_at_v35();
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
-    assert_eq!(user_version(&conn), 37);
-    assert_eq!(SCHEMA_VERSION, 37);
+    assert_eq!(user_version(&conn), 38);
+    assert_eq!(SCHEMA_VERSION, 38);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
@@ -1761,4 +1761,27 @@ fn failed_v17_hook_rolls_back_sql_first_room_and_user_version() {
         )
         .unwrap();
     assert_eq!(event_count, 0, "hook event messages must roll back");
+}
+
+#[test]
+fn upgrades_v37_leaving_existing_skills_made_by_the_user() {
+    let conn = open_in_memory().unwrap();
+    conn.execute_batch("ALTER TABLE skills DROP COLUMN proposed_by;")
+        .unwrap();
+    conn.pragma_update(None, "user_version", 37).unwrap();
+    conn.execute_batch("INSERT INTO skills(id) VALUES (1), (2);")
+        .unwrap();
+    assert!(!has_column(&conn, "skills", "proposed_by").unwrap());
+
+    run_migrations(&conn, 37, SCHEMA_VERSION).unwrap();
+
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    let proposed: Vec<Option<String>> = conn
+        .prepare("SELECT proposed_by FROM skills ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(proposed, [None, None]);
 }
