@@ -6,10 +6,24 @@ import {
   SKILL_NAME_MAX_CHARS,
   type SaveOutcome,
   type SkillDetail,
+  type SkillDocumentInput,
   type SkillFieldErrors,
   type SkillSummary,
 } from "../../../lib/api";
+import DocumentPreviewModal from "./DocumentPreviewModal";
+import {
+  activeDraftDocuments,
+  documentName,
+  documentSizeBytes,
+  hasDocumentChanges,
+  initDraftDocuments,
+  readSelectedFile,
+  validateCandidateDocument,
+  validateRestoreDocument,
+  type DraftDocument,
+} from "./documents";
 import { countTrimmedChars, countUtf8Bytes, formatByteCount, formatSkillDateTime } from "./format";
+import SkillDocumentsSection from "./SkillDocumentsSection";
 import SkillSwitch, { needsDescription, NEEDS_DESCRIPTION_HINT } from "./SkillSwitch";
 
 export interface SkillEditorProps {
@@ -29,14 +43,23 @@ export interface SkillEditorProps {
 
 const SWITCH_HINT_ID = "skill-switch-hint";
 
+interface PreviewState {
+  doc: DraftDocument;
+  content: string | null;
+  loading: boolean;
+  error: string | null;
+}
+
 function ConflictNotice({
   serverSkill,
+  hasDocDraftChanges,
   copied,
   busy,
   onLoadLatest,
   onCopyDraft,
 }: {
   serverSkill: SkillDetail;
+  hasDocDraftChanges: boolean;
   copied: boolean;
   busy: boolean;
   onLoadLatest: () => void;
@@ -62,6 +85,9 @@ function ConflictNotice({
       <div className="notice-body">
         <span className="small">
           This skill changed since you opened it. It is now revision {serverSkill.revision}. Your draft is kept.
+          {hasDocDraftChanges
+            ? " Load latest will discard your unsaved text and draft document changes."
+            : " Load latest will discard your unsaved draft changes."}
         </span>
         <div className="notice-actions">
           <button type="button" className="btn-sm" disabled={busy} onClick={onLoadLatest}>
@@ -96,6 +122,9 @@ export default function SkillEditor({
   const [name, setName] = useState(skill?.name ?? "");
   const [description, setDescription] = useState(skill?.description ?? "");
   const [instructions, setInstructions] = useState(skill?.instructions ?? "");
+  const [documents, setDocuments] = useState<DraftDocument[]>(() => initDraftDocuments(skill?.documents));
+  const [docErrors, setDocErrors] = useState<string[]>([]);
+  const [preview, setPreview] = useState<PreviewState | null>(null);
   const [fieldErrors, setFieldErrors] = useState<SkillFieldErrors>({});
   const [conflict, setConflict] = useState<SkillDetail | null>(null);
   const [copiedDraft, setCopiedDraft] = useState(false);
@@ -103,6 +132,16 @@ export default function SkillEditor({
   const [busy, setBusy] = useState(false);
   const writingRef = useRef(false);
   const aliveRef = useRef(true);
+  const nextNewKeyRef = useRef(1);
+  const previewReqRef = useRef(0);
+  const draftEpochRef = useRef(0);
+  const documentsRef = useRef<DraftDocument[]>(documents);
+  const cachedContentsRef = useRef<Map<number, string>>(new Map());
+
+  function replaceDocuments(next: DraftDocument[]) {
+    documentsRef.current = next;
+    setDocuments(next);
+  }
 
   useEffect(() => {
     aliveRef.current = true;
@@ -113,11 +152,13 @@ export default function SkillEditor({
 
   const archived = base?.archived ?? false;
   const isNew = base === null;
+  const docsDirty = hasDocumentChanges(documents);
   const dirty = isNew
-    ? name.length > 0 || description.length > 0 || instructions.length > 0
+    ? name.length > 0 || description.length > 0 || instructions.length > 0 || documents.length > 0
     : name.trim() !== base.name ||
       description.trim() !== base.description ||
-      instructions !== base.instructions;
+      instructions !== base.instructions ||
+      docsDirty;
 
   const nameChars = countTrimmedChars(name);
   const descriptionChars = countTrimmedChars(description);
@@ -129,14 +170,27 @@ export default function SkillEditor({
     Boolean(fieldErrors.instructions) || instructionsBytes > SKILL_INSTRUCTIONS_MAX_BYTES;
   const canSave = !busy && !archived && conflict === null && (isNew || dirty);
   const canDiscard = !busy && !archived && (isNew || dirty || conflict !== null);
+  const combinedDocErrors = [...docErrors, ...(fieldErrors.documents ?? [])];
+
+  function clearDocFieldErrors() {
+    setDocErrors([]);
+    if (fieldErrors.documents) {
+      setFieldErrors((prev) => ({ ...prev, documents: undefined }));
+    }
+  }
 
   function applyOutcome(outcome: SaveOutcome, wasNew: boolean) {
     switch (outcome.status) {
       case "saved":
+        draftEpochRef.current += 1;
+        cachedContentsRef.current.clear();
         setBase(outcome.skill);
         setName(outcome.skill.name);
         setDescription(outcome.skill.description);
         setInstructions(outcome.skill.instructions);
+        replaceDocuments(initDraftDocuments(outcome.skill.documents));
+        setDocErrors([]);
+        setPreview(null);
         setFieldErrors({});
         setConflict(null);
         setCopiedDraft(false);
@@ -175,11 +229,38 @@ export default function SkillEditor({
     }
   }
 
+  async function resolveDocumentInputs(
+    current: SkillDetail | null,
+    draftDocs: readonly DraftDocument[],
+  ): Promise<SkillDocumentInput[]> {
+    const active = activeDraftDocuments(draftDocs);
+    return Promise.all(
+      active.map(async (doc) => {
+        if (doc.status === "new" || doc.status === "replaced") {
+          return { name: doc.name, content: doc.content };
+        }
+        const cached = cachedContentsRef.current.get(doc.meta.id);
+        if (cached !== undefined) {
+          return { name: doc.meta.name, content: cached };
+        }
+        if (!current) {
+          throw new Error(`Could not read ${doc.meta.name}: missing saved revision.`);
+        }
+        const loaded = await hub.skillDocument(current.id, current.revision, doc.meta.id);
+        cachedContentsRef.current.set(doc.meta.id, loaded.content);
+        return { name: doc.meta.name, content: loaded.content };
+      }),
+    );
+  }
+
   function submitSave() {
     if (!canSave) return;
-    const draft = { name, description, instructions };
     const current = base;
+    const snapshotDocs = documents;
     void runAction(async () => {
+      const resolvedDocs = await resolveDocumentInputs(current, snapshotDocs);
+      if (!aliveRef.current) return;
+      const draft = { name, description, instructions, documents: resolvedDocs };
       const outcome = current
         ? await hub.editSkill(current.id, draft, current.revision_id)
         : await hub.createSkill(draft);
@@ -188,17 +269,172 @@ export default function SkillEditor({
     });
   }
 
+  function handleAddFiles(files: FileList) {
+    const picked = Array.from(files);
+    if (picked.length === 0 || archived) return;
+    const epoch = draftEpochRef.current;
+    void (async () => {
+      const readResults = await Promise.all(picked.map((file) => readSelectedFile(file)));
+      if (!aliveRef.current || draftEpochRef.current !== epoch) return;
+      const errors: string[] = [];
+      const baseline = documentsRef.current;
+      let nextDocs = baseline;
+      for (const result of readResults) {
+        if (!result.ok) {
+          errors.push(result.error);
+          continue;
+        }
+        const problem = validateCandidateDocument(result.name, result.content, nextDocs);
+        if (problem) {
+          errors.push(problem);
+          continue;
+        }
+        const key = `new-${nextNewKeyRef.current++}`;
+        nextDocs = [
+          ...nextDocs,
+          {
+            status: "new",
+            key,
+            name: result.name,
+            content: result.content,
+            sizeBytes: result.sizeBytes,
+          },
+        ];
+      }
+      if (nextDocs !== baseline) {
+        if (base && !archived) onEditStart(base.id);
+        replaceDocuments(nextDocs);
+      }
+      setDocErrors(errors);
+      if (fieldErrors.documents) {
+        setFieldErrors((prev) => ({ ...prev, documents: undefined }));
+      }
+    })();
+  }
+
+  function handleReplaceFile(key: string, file: File) {
+    if (archived) return;
+    const epoch = draftEpochRef.current;
+    void (async () => {
+      const result = await readSelectedFile(file);
+      if (!aliveRef.current || draftEpochRef.current !== epoch) return;
+      if (!result.ok) {
+        setDocErrors([result.error]);
+        return;
+      }
+      const currentDocs = documentsRef.current;
+      if (!currentDocs.some((doc) => doc.key === key)) return;
+      const problem = validateCandidateDocument(result.name, result.content, currentDocs, key);
+      if (problem) {
+        setDocErrors([problem]);
+        return;
+      }
+      if (base && !archived) onEditStart(base.id);
+      replaceDocuments(
+        currentDocs.map((doc) => {
+          if (doc.key !== key) return doc;
+          if (doc.status === "new") {
+            return {
+              status: "new",
+              key: doc.key,
+              name: result.name,
+              content: result.content,
+              sizeBytes: result.sizeBytes,
+            };
+          }
+          return {
+            status: "replaced",
+            key: doc.key,
+            meta: doc.meta,
+            name: result.name,
+            content: result.content,
+            sizeBytes: result.sizeBytes,
+          };
+        }),
+      );
+      clearDocFieldErrors();
+    })();
+  }
+
+  function handleRemoveDocument(key: string) {
+    if (archived) return;
+    if (base && !archived) onEditStart(base.id);
+    replaceDocuments(
+      documentsRef.current.flatMap((doc) => {
+        if (doc.key !== key) return [doc];
+        if (doc.status === "new") return [];
+        return [{ status: "removed", key: doc.key, meta: doc.meta }];
+      }),
+    );
+    clearDocFieldErrors();
+  }
+
+  function handleUndoRemove(key: string) {
+    if (archived) return;
+    const currentDocs = documentsRef.current;
+    const target = currentDocs.find((doc) => doc.key === key && doc.status === "removed");
+    if (!target || target.status !== "removed") return;
+    const problem = validateRestoreDocument(target.meta, currentDocs);
+    if (problem) {
+      setDocErrors([problem]);
+      return;
+    }
+    replaceDocuments(
+      currentDocs.map((doc) =>
+        doc.key === key && doc.status === "removed"
+          ? { status: "saved", key: doc.key, meta: doc.meta }
+          : doc,
+      ),
+    );
+    clearDocFieldErrors();
+  }
+
+  function openPreview(doc: DraftDocument) {
+    if (doc.status === "new" || doc.status === "replaced") {
+      setPreview({ doc, content: doc.content, loading: false, error: null });
+      return;
+    }
+    const cached = cachedContentsRef.current.get(doc.meta.id);
+    if (cached !== undefined) {
+      setPreview({ doc, content: cached, loading: false, error: null });
+      return;
+    }
+    if (!base) return;
+    const requestId = ++previewReqRef.current;
+    const skillId = base.id;
+    const revision = base.revision;
+    const docId = doc.meta.id;
+    setPreview({ doc, content: null, loading: true, error: null });
+    void hub
+      .skillDocument(skillId, revision, docId)
+      .then((loaded) => {
+        cachedContentsRef.current.set(docId, loaded.content);
+        if (!aliveRef.current || previewReqRef.current !== requestId) return;
+        setPreview({ doc, content: loaded.content, loading: false, error: null });
+      })
+      .catch((error: unknown) => {
+        if (!aliveRef.current || previewReqRef.current !== requestId) return;
+        setPreview({ doc, content: null, loading: false, error: String(error) });
+      });
+  }
+
   function discardChanges() {
     if (!canDiscard) return;
     if (base === null) {
+      draftEpochRef.current += 1;
       onDiscardNew();
       return;
     }
     const target = conflict ?? base;
+    draftEpochRef.current += 1;
+    cachedContentsRef.current.clear();
     setBase(target);
     setName(target.name);
     setDescription(target.description);
     setInstructions(target.instructions);
+    replaceDocuments(initDraftDocuments(target.documents));
+    setDocErrors([]);
+    setPreview(null);
     setFieldErrors({});
     setConflict(null);
     setCopiedDraft(false);
@@ -209,10 +445,15 @@ export default function SkillEditor({
   function loadLatest() {
     if (!conflict) return;
     const latest = conflict;
+    draftEpochRef.current += 1;
+    cachedContentsRef.current.clear();
     setBase(latest);
     setName(latest.name);
     setDescription(latest.description);
     setInstructions(latest.instructions);
+    replaceDocuments(initDraftDocuments(latest.documents));
+    setDocErrors([]);
+    setPreview(null);
     setFieldErrors({});
     setConflict(null);
     setCopiedDraft(false);
@@ -274,9 +515,21 @@ export default function SkillEditor({
     ? "Unsaved changes · Copy your draft if you need it, then load the latest revision to continue."
     : dirty
       ? "Unsaved changes"
-      : isNew && (fieldErrors.name || fieldErrors.description || fieldErrors.instructions)
+      : isNew &&
+          (fieldErrors.name ||
+            fieldErrors.description ||
+            fieldErrors.instructions ||
+            combinedDocErrors.length > 0)
         ? "Fix the highlighted fields to save."
         : null;
+
+  const previewRevisionLabel = preview
+    ? preview.doc.status === "new" || preview.doc.status === "replaced"
+      ? "Draft"
+      : base
+        ? `Revision ${base.revision}`
+        : "Draft"
+    : "";
 
   return (
     <>
@@ -326,6 +579,7 @@ export default function SkillEditor({
       {conflict && (
         <ConflictNotice
           serverSkill={conflict}
+          hasDocDraftChanges={docsDirty}
           copied={copiedDraft}
           busy={busy}
           onLoadLatest={loadLatest}
@@ -334,9 +588,10 @@ export default function SkillEditor({
       )}
 
       {archived && (
-        <div className="panel row">
-          <p className="small muted">
-            Archived skills are not offered to agents. Revision history is kept.
+        <div className="doc-archived-banner">
+          <p>
+            Archived skills are not offered to agents. Revision history, reference documents, and the on/off
+            switch are kept.
           </p>
         </div>
       )}
@@ -431,6 +686,20 @@ export default function SkillEditor({
             </span>
           )}
         </div>
+
+        <SkillDocumentsSection
+          documents={documents}
+          errors={combinedDocErrors}
+          archived={archived}
+          busy={busy}
+          nextRevision={base ? base.revision + 1 : null}
+          currentRevision={base ? base.revision : null}
+          onAddFiles={handleAddFiles}
+          onReplaceFile={handleReplaceFile}
+          onRemove={handleRemoveDocument}
+          onUndoRemove={handleUndoRemove}
+          onPreview={openPreview}
+        />
       </div>
 
       <footer className="editor-foot">
@@ -449,14 +718,27 @@ export default function SkillEditor({
               </button>
             ) : (
               <span className="muted xs">
-                {fieldErrors.name || fieldErrors.description || fieldErrors.instructions
+                {fieldErrors.name ||
+                fieldErrors.description ||
+                fieldErrors.instructions ||
+                combinedDocErrors.length > 0
                   ? "Fix the highlighted fields to save."
                   : ""}
               </span>
             )}
             <div className="editor-foot-actions">
-              {footerNote && base && <span className="muted xs">{footerNote}</span>}
-              {!base && dirty && <span className="muted xs">Unsaved changes</span>}
+              {footerNote && base && (
+                <span className={dirty && !conflict ? "doc-foot-status" : "muted xs"}>
+                  {dirty && !conflict && <i className="doc-foot-dot" aria-hidden="true" />}
+                  {footerNote}
+                </span>
+              )}
+              {!base && dirty && (
+                <span className="doc-foot-status">
+                  <i className="doc-foot-dot" aria-hidden="true" />
+                  Unsaved changes
+                </span>
+              )}
               <button type="button" className="btn" disabled={!canDiscard} onClick={discardChanges}>
                 Discard changes
               </button>
@@ -467,6 +749,27 @@ export default function SkillEditor({
           </>
         )}
       </footer>
+
+      {preview && (
+        <DocumentPreviewModal
+          name={documentName(preview.doc)}
+          revisionLabel={previewRevisionLabel}
+          skillName={base ? base.name : name.trim() || "New skill"}
+          sizeBytes={documentSizeBytes(preview.doc)}
+          content={preview.content}
+          loading={preview.loading}
+          error={preview.error}
+          onRetry={
+            preview.doc.status === "saved" || preview.doc.status === "removed"
+              ? () => openPreview(preview.doc)
+              : undefined
+          }
+          onClose={() => {
+            previewReqRef.current += 1;
+            setPreview(null);
+          }}
+        />
+      )}
     </>
   );
 }

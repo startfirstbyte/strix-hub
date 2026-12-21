@@ -194,7 +194,10 @@ async fn two_agents_meet_in_a_room() {
         .map(|t| t.name.as_ref())
         .filter(|name| name.contains("skill"))
         .collect();
-    assert_eq!(skill_tools, ["hub_skill", "hub_skill_propose"]);
+    assert_eq!(
+        skill_tools,
+        ["hub_skill", "hub_skill_document", "hub_skill_propose"]
+    );
 
     let (ia, ka) = member(&hub, &code, "claude_code");
     let (ib, kb) = member(&hub, &code, "antigravity");
@@ -1130,5 +1133,267 @@ async fn agent_proposed_skill_stays_off_until_user_enables_it() {
         "{loaded}"
     );
 
+    ct.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skill_documents_reach_an_agent_and_stay_with_their_revision() {
+    let (base, ct, hub) = start().await;
+    let room = api(
+        &base,
+        "POST",
+        "/rooms",
+        json!({"name": "Skill documents", "goal": "Verify documents", "folder": "/tmp/skill-documents"}),
+    )
+    .await;
+    let code = room["code"].as_str().unwrap().to_string();
+    let a = agent(&base).await;
+    let (ia, ka) = member(&hub, &code, "claude_code");
+    api(
+        &base,
+        "POST",
+        &format!("/members/{ia}/role"),
+        json!({"role": "Coder"}),
+    )
+    .await;
+
+    let created = api(
+        &base,
+        "POST",
+        "/skills",
+        json!({
+            "name": "Release", "description": "When shipping.", "instructions": "Use the files.",
+            "documents": [
+                {"name": "template.md", "content": "# Release notes"},
+                {"name": "history.csv", "content": "version,date\n".repeat(5_000)}
+            ]
+        }),
+    )
+    .await;
+    let id = created["skill"]["id"].as_i64().unwrap();
+    let template = created["skill"]["documents"][0]["id"].as_i64().unwrap();
+    api(
+        &base,
+        "POST",
+        &format!("/skills/{id}/enabled"),
+        json!({"enabled": true}),
+    )
+    .await;
+
+    let loaded = call(&a, "hub_skill", json!({"member_key": ka, "skill_id": id})).await;
+    assert!(loaded.contains("# Release notes"), "{loaded}");
+    assert!(
+        loaded.contains("- history.csv (64 KB, 3 page(s)): not included"),
+        "{loaded}"
+    );
+    // This test calls the tools outside a turn, so no revision is loaded to read from.
+    let (is_err, refused) = call_raw(
+        &a,
+        "hub_skill_document",
+        json!({"member_key": ka, "skill_id": id, "name": "history.csv", "page": 1}),
+    )
+    .await;
+    assert_eq!(is_err, Some(true), "{refused}");
+    assert!(refused.contains("with hub_skill in this turn"), "{refused}");
+
+    let edited = api(
+        &base,
+        "POST",
+        &format!("/skills/{id}"),
+        json!({
+            "name": "Release", "description": "When shipping.", "instructions": "Use the files.",
+            "documents": [], "base_revision_id": created["skill"]["revision_id"]
+        }),
+    )
+    .await;
+    assert_eq!(edited["skill"]["revision"], 2);
+    let loaded = call(&a, "hub_skill", json!({"member_key": ka, "skill_id": id})).await;
+    assert!(loaded.ends_with("\n\nUse the files."), "{loaded}");
+    let kept = api(
+        &base,
+        "GET",
+        &format!("/skills/{id}/revisions/1/documents/{template}"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(kept["content"], "# Release notes");
+    ct.cancel();
+}
+
+/// The Hub's token estimate: four ASCII characters or one other character per token.
+fn estimated_tokens(text: &str) -> usize {
+    let ascii = text.chars().filter(char::is_ascii).count();
+    ascii.div_ceil(4) + text.chars().count() - ascii
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_reads_document_pages_from_the_revision_it_loaded() {
+    let (base, ct, hub) = start().await;
+    let room = api(
+        &base,
+        "POST",
+        "/rooms",
+        json!({"name": "Paged documents", "goal": "Verify paging", "folder": "/tmp/skill-pages"}),
+    )
+    .await;
+    let code = room["code"].as_str().unwrap().to_string();
+    let a = agent(&base).await;
+    let (ia, ka) = member(&hub, &code, "claude_code");
+    api(
+        &base,
+        "POST",
+        &format!("/members/{ia}/role"),
+        json!({"role": "Coder"}),
+    )
+    .await;
+
+    let mut history = String::from("Ghi chú phát hành\n");
+    for row in 0..2_300 {
+        history.push_str(&format!("row {row:05},release note line\n"));
+    }
+    let created = api(
+        &base,
+        "POST",
+        "/skills",
+        json!({
+            "name": "Release", "description": "When shipping.", "instructions": "Use the files.",
+            "documents": [
+                {"name": "notes.md", "content": "# Release notes\nShip on Fridays."},
+                {"name": "history.csv", "content": history}
+            ]
+        }),
+    )
+    .await;
+    let id = created["skill"]["id"].as_i64().unwrap();
+    let notes = created["skill"]["documents"][0]["id"].as_i64().unwrap();
+    let paged = created["skill"]["documents"][1]["id"].as_i64().unwrap();
+    api(
+        &base,
+        "POST",
+        &format!("/skills/{id}/enabled"),
+        json!({"enabled": true}),
+    )
+    .await;
+
+    hub.open_test_turn(ia).unwrap();
+    let loaded = call(&a, "hub_skill", json!({"member_key": ka, "skill_id": id})).await;
+    assert!(
+        loaded.starts_with(&format!("Skill #{id}: Release (revision 1)\n")),
+        "{loaded}"
+    );
+    assert!(loaded.contains("- notes.md: included below\n"), "{loaded}");
+    assert!(
+        loaded.contains("\n--- Start of notes.md ---\n# Release notes\nShip on Fridays.\n"),
+        "{loaded}"
+    );
+    assert!(
+        loaded.contains("- history.csv (") && loaded.contains(", 3 page(s)): not included"),
+        "{loaded}"
+    );
+    assert!(!loaded.contains("row 00000"), "{loaded}");
+
+    // The user saves a new revision without documents and turns the skill off during the turn.
+    let edited = api(
+        &base,
+        "POST",
+        &format!("/skills/{id}"),
+        json!({
+            "name": "Release", "description": "When shipping.", "instructions": "Changed.",
+            "documents": [], "base_revision_id": created["skill"]["revision_id"]
+        }),
+    )
+    .await;
+    assert_eq!(edited["skill"]["revision"], 2);
+    api(
+        &base,
+        "POST",
+        &format!("/skills/{id}/enabled"),
+        json!({"enabled": false}),
+    )
+    .await;
+
+    let mut joined = String::new();
+    for page in 1..=3 {
+        let text = call(
+            &a,
+            "hub_skill_document",
+            json!({"member_key": ka, "skill_id": id, "name": "History.CSV", "page": page}),
+        )
+        .await;
+        assert!(estimated_tokens(&text) <= 8_000, "page {page} is too long");
+        let (head, body) = text.split_once("\n\n").unwrap();
+        let next = if page < 3 {
+            format!(" Continue with page {}.", page + 1)
+        } else {
+            String::new()
+        };
+        assert_eq!(
+            head,
+            format!("history.csv from skill #{id}, page {page} of 3.{next}")
+        );
+        joined.push_str(body);
+    }
+    assert_eq!(joined, history);
+    let (is_err, refused) = call_raw(
+        &a,
+        "hub_skill_document",
+        json!({"member_key": ka, "skill_id": id, "name": "history.csv", "page": 4}),
+    )
+    .await;
+    assert_eq!(is_err, Some(true), "{refused}");
+    assert!(
+        refused.contains("Page must be between 1 and 3."),
+        "{refused}"
+    );
+
+    let reply = hub.finish_test_turn(ia, "Shipped.").unwrap().unwrap();
+    let log = api(
+        &base,
+        "GET",
+        &format!("/rooms/{code}/messages"),
+        json!(null),
+    )
+    .await;
+    let message = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == reply)
+        .unwrap();
+    assert_eq!(message["body"], "Shipped.");
+    assert_eq!(
+        message["skills"],
+        json!([{"skill_id": id, "revision": 1, "name": "Release", "documents": ["notes.md", "history.csv"]}])
+    );
+
+    // Revision 1 stays readable with both documents after the edit and the switch-off.
+    let old = api(
+        &base,
+        "GET",
+        &format!("/skills/{id}/revisions/1"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(old["revision"], 1);
+    assert_eq!(old["enabled"], false);
+    assert_eq!(old["instructions"], "Use the files.");
+    assert_eq!(old["documents"].as_array().unwrap().len(), 2);
+    let kept = api(
+        &base,
+        "GET",
+        &format!("/skills/{id}/revisions/1/documents/{paged}"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(kept["content"], history);
+    // A document id from revision 1 does not belong to revision 2.
+    let (status, _) = api_response(
+        &base,
+        "GET",
+        &format!("/skills/{id}/revisions/2/documents/{notes}"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(status, 404);
     ct.cancel();
 }

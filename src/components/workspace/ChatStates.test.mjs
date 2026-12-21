@@ -687,3 +687,68 @@ test("a row measured for the first time across the top edge keeps the text below
   assert.equal(keepsReadingPosition(crossing, 1000, true), true);
   assert.equal(keepsReadingPosition(crossing, 900, false), false);
 });
+
+test("clicking a reply Used skill tag opens a read-only revision modal and previews its documents", async (t) => {
+  const read = Promise.withResolvers();
+  t.mock.method(hub, "messages", () => read.promise);
+  const revMock = t.mock.method(hub, "skillRevision", async () => ({
+    id: 4,
+    name: "Release notes format",
+    description: "Use when writing release notes.",
+    enabled: true,
+    revision: 2,
+    revision_id: 22,
+    archived: false,
+    updated_at: 1734700000,
+    created_at: 1734600000,
+    proposed_by: null,
+    document_count: 2,
+    instructions: "Follow release-template.md.",
+    documents: [
+      { id: 10, name: "release-template.md", media_type: "text/markdown", size_bytes: 512, sha256: "a" },
+      { id: 11, name: "labels.json", media_type: "application/json", size_bytes: 256, sha256: "b" },
+    ],
+  }));
+  const docMock = t.mock.method(hub, "skillDocument", async () => ({
+    id: 10,
+    name: "release-template.md",
+    media_type: "text/markdown",
+    size_bytes: 512,
+    sha256: "a",
+    content: "## Highlights\n- Lead with user changes.",
+  }));
+
+  await renderChat(t);
+  await act(async () => read.resolve([
+    {
+      id: 1,
+      from: "Claude",
+      kind: "chat",
+      role: null,
+      created_at: 1,
+      body: "Done.",
+      skills: [{ skill_id: 4, revision: 2, name: "Release notes format", documents: ["release-template.md"] }],
+    },
+  ]));
+
+  const tag = document.querySelector(".reply-footer button.skill-used-tag");
+  assert.ok(tag, "Used skill tag is a clickable button");
+  await act(async () => tag.click());
+
+  assert.equal(revMock.mock.callCount(), 1);
+  assert.deepEqual(revMock.mock.calls[0].arguments, [4, 2]);
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.ok(dialog);
+  assert.match(dialog.textContent, /Release notes format/);
+  assert.match(dialog.textContent, /Revision 2/);
+  assert.match(dialog.textContent, /Follow release-template\.md\./);
+  assert.match(dialog.textContent, /release-template\.md.*Delivered/);
+  assert.match(dialog.textContent, /labels\.json/);
+
+  await act(async () => document.querySelector('button[aria-label="Preview release-template.md"]').click());
+  assert.equal(docMock.mock.callCount(), 1);
+  assert.deepEqual(docMock.mock.calls[0].arguments, [4, 2, 10]);
+  const dialogs = document.querySelectorAll('[role="dialog"]');
+  assert.equal(dialogs.length, 2);
+  assert.match(dialogs[1].textContent, /## Highlights/);
+});

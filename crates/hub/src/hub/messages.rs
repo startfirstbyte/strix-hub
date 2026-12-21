@@ -696,8 +696,8 @@ pub(super) fn load_messages(
     Ok(rows)
 }
 
-/// Tag each message in `rows` with the skill revisions its reply recorded. One query covers the
-/// message ids from `first` to `last`.
+/// Tag each message in `rows` with the skill revisions its reply recorded and the documents the
+/// agent received. One query covers the message ids from `first` to `last`.
 fn attach_skills(
     conn: &Connection,
     room_id: i64,
@@ -706,12 +706,15 @@ fn attach_skills(
     last: i64,
 ) -> Result<()> {
     let mut stmt = conn.prepare(
-        "SELECT ms.message_id, r.skill_id, r.revision, r.name
+        "SELECT ms.message_id, r.skill_id, r.revision, r.name, f.name
          FROM message_skills ms
          JOIN messages m ON m.id = ms.message_id
          JOIN skill_revisions r ON r.id = ms.skill_revision_id
+         LEFT JOIN skill_revision_files f ON f.revision_id = r.id
+           AND EXISTS (SELECT 1 FROM message_skill_documents d
+                       WHERE d.message_id = ms.message_id AND d.skill_revision_file_id = f.id)
          WHERE m.room_id = ?1 AND ms.message_id BETWEEN ?2 AND ?3
-         ORDER BY ms.message_id, r.skill_id",
+         ORDER BY ms.message_id, r.skill_id, r.revision, f.id",
     )?;
     let mut by_msg: HashMap<i64, Vec<MessageSkill>> = HashMap::new();
     let tags = stmt.query_map(params![room_id, first, last], |r| {
@@ -721,12 +724,21 @@ fn attach_skills(
                 skill_id: r.get(1)?,
                 revision: r.get(2)?,
                 name: r.get(3)?,
+                documents: r.get::<_, Option<String>>(4)?.into_iter().collect(),
             },
         ))
     })?;
     for tag in tags {
         let (message_id, skill) = tag?;
-        by_msg.entry(message_id).or_default().push(skill);
+        let skills = by_msg.entry(message_id).or_default();
+        // A skill with several documents comes as one row for each of them.
+        if let Some(last) = skills.last_mut()
+            && (last.skill_id, last.revision) == (skill.skill_id, skill.revision)
+        {
+            last.documents.extend(skill.documents);
+        } else {
+            skills.push(skill);
+        }
     }
     for msg in rows {
         if let Some(list) = by_msg.remove(&msg.id) {

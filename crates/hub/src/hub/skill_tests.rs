@@ -3,7 +3,7 @@
 use super::skill_list::skill_list_section;
 use super::*;
 use crate::db;
-use crate::skills::{AgentSkill, SkillDraft, SkillEdit};
+use crate::skills::{AgentSkill, SkillDocumentInput, SkillDraft, SkillEdit};
 
 fn hub() -> Hub {
     Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
@@ -23,6 +23,7 @@ fn add_skill(h: &Hub, name: &str, description: &str, instructions: &str, on: boo
             name: name.into(),
             description: description.into(),
             instructions: instructions.into(),
+            documents: Vec::new(),
         })
         .unwrap();
     let crate::skills::SaveOutcome::Saved { skill } = outcome else {
@@ -44,6 +45,7 @@ fn rename(h: &Hub, id: i64, name: &str, instructions: &str) {
                 name: name.into(),
                 description: skill.summary.description,
                 instructions: instructions.into(),
+                documents: Vec::new(),
             },
             base_revision_id: skill.summary.revision_id,
         },
@@ -369,4 +371,105 @@ fn deleting_a_message_removes_its_skill_tags() {
         .unwrap();
     assert_eq!(tag_rows(&h), 0);
     assert_eq!(h.skill(id).unwrap().summary.revision, 1, "the skill stays");
+}
+
+/// Replace the documents of a skill. Each entry is a name and its text.
+fn attach(h: &Hub, id: i64, documents: &[(&str, &str)]) {
+    let skill = h.skill(id).unwrap();
+    let outcome = h
+        .edit_skill(
+            id,
+            &SkillEdit {
+                draft: SkillDraft {
+                    name: skill.summary.name,
+                    description: skill.summary.description,
+                    instructions: skill.instructions,
+                    documents: documents
+                        .iter()
+                        .map(|(name, content)| SkillDocumentInput {
+                            name: (*name).into(),
+                            content: (*content).into(),
+                        })
+                        .collect(),
+                },
+                base_revision_id: skill.summary.revision_id,
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(outcome, crate::skills::SaveOutcome::Saved { .. }),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn the_final_reply_names_the_documents_the_agent_received() {
+    let h = hub();
+    let (code, key, member) = coder(&h);
+    let long = "line\n".repeat(10_000);
+    let id = add_skill(&h, "Release", "When shipping.", "Use the files.", true);
+    attach(
+        &h,
+        id,
+        &[("a.md", "A"), ("long.md", &long), ("unread.md", &long)],
+    );
+    let plain = add_skill(&h, "Review", "When reviewing.", "Be strict.", true);
+    let turn = open_turn(&h, member);
+    h.load_skill(&key, id).unwrap();
+    h.read_skill_document(&key, id, "long.md", Some(2)).unwrap();
+    // Loading the same revision again keeps what the agent already read.
+    h.load_skill(&key, id).unwrap();
+    h.load_skill(&key, plain).unwrap();
+    attach(&h, id, &[]);
+
+    let reply = h
+        .post_turn_reply(member, &turn, "Shipped.")
+        .unwrap()
+        .unwrap();
+    let json = serde_json::to_value(h.messages(&code, reply - 1).unwrap().remove(0)).unwrap();
+    assert_eq!(
+        json["skills"],
+        serde_json::json!([
+            {"skill_id": id, "revision": 2, "name": "Release", "documents": ["a.md", "long.md"]},
+            {"skill_id": plain, "revision": 1, "name": "Review"},
+        ])
+    );
+}
+
+#[test]
+fn a_newer_revision_loaded_in_the_turn_drops_the_documents_of_the_older_one() {
+    let h = hub();
+    let (code, key, member) = coder(&h);
+    let id = add_skill(&h, "Release", "When shipping.", "Use the files.", true);
+    attach(&h, id, &[("old.md", "Old")]);
+    let turn = open_turn(&h, member);
+    h.load_skill(&key, id).unwrap();
+    attach(&h, id, &[("new.md", "New")]);
+    h.load_skill(&key, id).unwrap();
+
+    let reply = h.post_turn_reply(member, &turn, "Done.").unwrap().unwrap();
+    let skills = h.messages(&code, reply - 1).unwrap().remove(0).skills;
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0].revision, 3);
+    assert_eq!(skills[0].documents, ["new.md"]);
+}
+
+#[test]
+fn a_reply_is_not_saved_when_its_documents_cannot_be_recorded() {
+    let h = hub();
+    let (code, key, member) = coder(&h);
+    let id = add_skill(&h, "Release", "When shipping.", "Use the files.", true);
+    attach(&h, id, &[("a.md", "A")]);
+    let turn = open_turn(&h, member);
+    h.load_skill(&key, id).unwrap();
+    let before = h.messages(&code, 0).unwrap().len();
+    h.conn()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON message_skill_documents
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    h.post_turn_reply(member, &turn, "Done.").unwrap_err();
+    assert_eq!(h.messages(&code, 0).unwrap().len(), before);
+    assert_eq!(tag_rows(&h), 0);
 }

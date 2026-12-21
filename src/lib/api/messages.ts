@@ -6,6 +6,8 @@ export interface MessageSkill {
   skill_id: number;
   revision: number;
   name: string;
+  /** Reference document names the agent received in that turn; absent when none were delivered. */
+  documents?: string[];
 }
 
 export interface Message {

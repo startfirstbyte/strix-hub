@@ -2430,3 +2430,98 @@ async fn upload_storage_io_failure_returns_500_with_redacted_log_and_bad_input_s
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skill_revision_routes_return_documents_or_404() {
+    let hub = Arc::new(Hub::new(
+        crate::db::open_in_memory().unwrap(),
+        "http://127.0.0.1:7777",
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let base = format!("http://{addr}");
+        let post = |path: &str, body: serde_json::Value| -> serde_json::Value {
+            ureq::post(&format!("{base}{path}"))
+                .send_json(body)
+                .unwrap()
+                .body_mut()
+                .read_json()
+                .unwrap()
+        };
+        let get = |path: &str| -> serde_json::Value {
+            ureq::get(&format!("{base}{path}"))
+                .call()
+                .unwrap()
+                .body_mut()
+                .read_json()
+                .unwrap()
+        };
+        let draft = |documents: serde_json::Value| {
+            json!({
+                "name": "Release", "description": "When shipping.",
+                "instructions": "Use the files.", "documents": documents,
+            })
+        };
+
+        // The largest set a revision accepts fits in one request, even when JSON escapes every byte.
+        let widest = "\u{1}".repeat(64 * 1024);
+        let documents: Vec<_> = (0..4)
+            .map(|n| json!({ "name": format!("{n}.txt"), "content": widest }))
+            .collect();
+        let full = post("/skills", draft(json!(documents)));
+        assert_eq!(full["skill"]["document_count"], 4, "{}", full["status"]);
+
+        let created = post(
+            "/skills",
+            draft(json!([{ "name": "a.md", "content": "First" }])),
+        );
+        let id = created["skill"]["id"].as_i64().unwrap();
+        let first = &created["skill"]["documents"][0];
+        let document = first["id"].as_i64().unwrap();
+        assert_eq!(first["name"], "a.md");
+        assert_eq!(first["media_type"], "text/markdown");
+        assert_eq!(first["size_bytes"], 5);
+
+        let mut edit = draft(json!([{ "name": "a.md", "content": "Second" }]));
+        edit["base_revision_id"] = created["skill"]["revision_id"].clone();
+        assert_eq!(post(&format!("/skills/{id}"), edit)["skill"]["revision"], 2);
+
+        let old = get(&format!("/skills/{id}/revisions/1"));
+        assert_eq!(old["revision"], 1);
+        assert_eq!(&old["documents"][0], first);
+        let mut expected = first.clone();
+        expected["content"] = json!("First");
+        assert_eq!(
+            get(&format!("/skills/{id}/revisions/1/documents/{document}")),
+            expected
+        );
+
+        let invalid = post(
+            "/skills",
+            draft(json!([{ "name": "a.png", "content": "x" }])),
+        );
+        assert_eq!(
+            invalid,
+            json!({ "status": "invalid", "fields": { "documents": [
+                "a.png is not supported. Add .md, .txt, .csv, or .json files."
+            ] } })
+        );
+
+        for path in [
+            format!("/skills/{id}/revisions/3"),
+            "/skills/999999/revisions/1".to_string(),
+            format!("/skills/{id}/revisions/1/documents/999999"),
+            format!("/skills/{id}/revisions/2/documents/{document}"),
+        ] {
+            let missing = ureq::get(&format!("{base}{path}")).call();
+            assert!(
+                matches!(missing, Err(ureq::Error::StatusCode(404))),
+                "{path}: {missing:?}"
+            );
+        }
+    })
+    .await
+    .unwrap();
+}

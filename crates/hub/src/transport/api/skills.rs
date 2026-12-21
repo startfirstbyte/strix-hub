@@ -37,6 +37,20 @@ pub(super) async fn skill(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> Api
     Ok(Json(json!(h.skill(id)?)))
 }
 
+pub(super) async fn skill_revision(
+    State(h): State<Arc<Hub>>,
+    Path((id, revision)): Path<(i64, i64)>,
+) -> ApiResult {
+    Ok(Json(json!(h.skill_revision(id, revision)?)))
+}
+
+pub(super) async fn skill_document(
+    State(h): State<Arc<Hub>>,
+    Path((id, revision, document_id)): Path<(i64, i64, i64)>,
+) -> ApiResult {
+    Ok(Json(json!(h.skill_document(id, revision, document_id)?)))
+}
+
 pub(super) async fn create_skill(
     State(h): State<Arc<Hub>>,
     Json(draft): Json<SkillDraft>,

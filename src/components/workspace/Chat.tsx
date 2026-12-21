@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { hub, type Attachment, type Handoff, type Member, type PermissionRequest, type QueuedRequest } from "../../lib/api";
+import { hub, type Attachment, type Handoff, type Member, type MessageSkill, type PermissionRequest, type QueuedRequest } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { useHubQuery } from "../../stores/hubQueries";
 import { type PermissionModeMenuProps } from "./PermissionModeMenu";
@@ -9,6 +9,7 @@ import Timeline from "./chat/Timeline";
 import QueuedMessages from "./chat/QueuedMessages";
 import { groupQueuedMessages } from "./chat/queueStatus";
 import { useAttachments } from "./chat/useAttachments";
+import SkillRevisionModal from "./skills/SkillRevisionModal";
 import type { FileRef } from "../../lib/reply";
 
 export type ChatEvent =
@@ -46,6 +47,7 @@ export default function Chat(props: ChatProps) {
   const messagesById = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages]);
   const tasks = useHubQuery(["room", code, "tasks"], () => hub.tasks(code), 2000, !!props.isLabels);
   const [error, setError] = useState<string | null>(null);
+  const [openSkill, setOpenSkill] = useState<MessageSkill | null>(null);
   const stick = useRef(true);
 
   const attachments = useAttachments({
@@ -94,6 +96,7 @@ export default function Chat(props: ChatProps) {
         hideTaskMessages={tasks.data !== null && !tasks.error}
         reloadTasks={tasks.reload}
         stickRef={stick}
+        onOpenSkill={setOpenSkill}
         onError={setError}
       />
       <Composer
@@ -115,6 +118,13 @@ export default function Chat(props: ChatProps) {
           props.onChatEvent({ kind: "messageSent", hasAttachments });
         }}
       />
+      {openSkill && (
+        <SkillRevisionModal
+          key={`${openSkill.skill_id}-${openSkill.revision}`}
+          skill={openSkill}
+          onClose={() => setOpenSkill(null)}
+        />
+      )}
     </div>
   );
 }
