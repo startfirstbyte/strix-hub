@@ -901,3 +901,47 @@ async fn isolated_skill_action_loads_an_enabled_skill_even_in_a_read_only_turn()
         .unwrap();
     assert_eq!(requests, 0);
 }
+
+#[tokio::test]
+async fn isolated_skill_propose_action_saves_an_off_skill_even_in_a_read_only_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let room = hub
+        .create_room("", "Skills", dir.path().to_str(), "review")
+        .unwrap();
+    let member_id = hub
+        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .unwrap();
+    let mut job = hub.agent_job(member_id).unwrap().unwrap();
+    job.permission_mode = Some(RoomPermissionMode::Auto);
+    job.can_write = false;
+    let request = parse_action(
+        r#"{"action":"skill_propose","name":"Triage","description":"When triaging.","instructions":"Ask first."}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        request.activity(),
+        Some(("hub_skill_propose", "Propose a skill"))
+    );
+    assert!(parse_action(r#"{"action":"skill_propose","name":"Triage"}"#).is_err());
+
+    let ActionResult::NextPrompt(response) = handle_action(&hub, &job, request).await.unwrap()
+    else {
+        panic!("Expected a skill result");
+    };
+    let response = serde_json::from_str::<serde_json::Value>(&response).unwrap();
+    assert!(
+        response["result"]
+            .as_str()
+            .unwrap()
+            .contains("saved as a proposal"),
+        "{response}"
+    );
+    let skills = hub.list_skills(false).unwrap();
+    assert_eq!(skills.len(), 1);
+    assert!(!skills[0].enabled);
+    assert_eq!(
+        skills[0].proposed_by.as_deref(),
+        Some(hub.member(&job.key).unwrap().label.as_str())
+    );
+}
