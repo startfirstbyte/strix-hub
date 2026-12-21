@@ -489,6 +489,7 @@ CREATE TABLE skills (
   current_revision_id INTEGER REFERENCES skill_revisions(id),
   archived_at         INTEGER,
   enabled             INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  proposed_by         TEXT,
   created_at          INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE TABLE skill_revisions (

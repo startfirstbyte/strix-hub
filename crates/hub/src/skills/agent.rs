@@ -3,7 +3,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::LOG_TARGET;
+use super::{FieldErrors, LOG_TARGET};
 use crate::hub::Hub;
 
 /// A skill that is on and not archived, as the Skills list in a briefing shows it.
@@ -116,5 +116,31 @@ impl Hub {
         self.record_loaded_skill(member.id, skill.loaded);
         tracing::debug!(target: LOG_TARGET, member = member.id, skill = skill_id, revision = skill.revision, "Skill loaded");
         Ok(skill.render())
+    }
+
+    /// Save a skill an agent proposes, for the agent that holds `key`.
+    ///
+    /// The skill is revision 1, off, and carries the member's label in `proposed_by`. Only the user
+    /// can turn it on. Unlike a skill the user creates, "When to use" is required. Fails for an
+    /// observer and for an invalid draft, and then writes nothing.
+    pub(crate) fn propose_skill(&self, key: &str, draft: &super::SkillDraft) -> Result<String> {
+        let member = self.member(key)?;
+        if member.observer {
+            anyhow::bail!("Observers cannot propose skills");
+        }
+        let fields = FieldErrors::of(draft, true);
+        if !fields.is_empty() {
+            let messages: Vec<String> = [fields.name, fields.description, fields.instructions]
+                .into_iter()
+                .flatten()
+                .collect();
+            anyhow::bail!("{}", messages.join("; "));
+        }
+        let skill = self.insert_skill(draft, Some(&member.label))?;
+        let (id, name) = (skill.summary.id, skill.summary.name);
+        tracing::debug!(target: LOG_TARGET, member = member.id, skill = id, "Skill proposed");
+        Ok(format!(
+            "Skill #{id} \"{name}\" saved as a proposal. It stays off until the user turns it on in Skills. Tell the user in your reply."
+        ))
     }
 }

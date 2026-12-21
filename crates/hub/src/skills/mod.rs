@@ -83,6 +83,8 @@ pub(crate) struct SkillSummary {
     pub enabled: bool,
     /// When the current revision was saved, in Unix seconds.
     pub updated_at: i64,
+    /// Label of the agent that proposed the skill. None when the user made it.
+    pub proposed_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -107,7 +109,7 @@ pub(crate) struct FieldErrors {
 
 impl FieldErrors {
     /// Check a draft. A skill that is on must keep a description, so agents can tell when it fits.
-    fn of(draft: &SkillDraft, enabled: bool) -> Self {
+    pub(super) fn of(draft: &SkillDraft, enabled: bool) -> Self {
         let name = draft.name.trim();
         let name = if name.is_empty() {
             Some(NAME_REQUIRED)
@@ -138,7 +140,7 @@ impl FieldErrors {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.name.is_none() && self.description.is_none() && self.instructions.is_none()
     }
 }
@@ -157,7 +159,7 @@ pub(crate) enum SaveOutcome {
 }
 
 const SUMMARY_COLUMNS: &str = "s.id, r.name, r.description, r.revision, r.id,
-     s.archived_at IS NOT NULL, s.enabled, r.created_at";
+     s.archived_at IS NOT NULL, s.enabled, r.created_at, s.proposed_by";
 const CURRENT_REVISION: &str = "skills s JOIN skill_revisions r ON r.id = s.current_revision_id";
 
 impl Hub {
@@ -189,15 +191,21 @@ impl Hub {
         if !fields.is_empty() {
             return Ok(SaveOutcome::Invalid { fields });
         }
+        let skill = self.insert_skill(draft, None)?;
+        tracing::debug!(target: LOG_TARGET, skill = skill.summary.id, revision = 1, "Skill created");
+        Ok(SaveOutcome::Saved { skill })
+    }
+
+    /// Insert a skill and its revision 1 in one transaction. The caller has validated the draft.
+    fn insert_skill(&self, draft: &SkillDraft, proposed_by: Option<&str>) -> Result<SkillDetail> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        tx.execute("INSERT INTO skills DEFAULT VALUES", [])?;
+        tx.execute("INSERT INTO skills(proposed_by) VALUES (?1)", [proposed_by])?;
         let id = tx.last_insert_rowid();
         insert_revision(&tx, id, 1, draft)?;
         let skill = detail_in(&tx, id)?;
         tx.commit()?;
-        tracing::debug!(target: LOG_TARGET, skill = id, revision = 1, "Skill created");
-        Ok(SaveOutcome::Saved { skill })
+        Ok(skill)
     }
 
     /// Save an edit as the next revision. An edit that changes nothing writes nothing.
@@ -299,6 +307,7 @@ fn summary_of(row: &Row<'_>) -> rusqlite::Result<SkillSummary> {
         archived: row.get(5)?,
         enabled: row.get(6)?,
         updated_at: row.get(7)?,
+        proposed_by: row.get(8)?,
     })
 }
 
@@ -312,8 +321,8 @@ fn detail_in(conn: &Connection, id: i64) -> Result<SkillDetail> {
         |r| {
             Ok(SkillDetail {
                 summary: summary_of(r)?,
-                instructions: r.get(8)?,
-                created_at: r.get(9)?,
+                instructions: r.get(9)?,
+                created_at: r.get(10)?,
             })
         },
     )

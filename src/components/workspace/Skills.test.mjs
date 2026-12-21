@@ -319,6 +319,26 @@ test("the list shows the note, a switch for each active skill, and Off in the me
   assert.equal(document.querySelector(".split-items .list-item-btn button"), null, "no nested buttons");
 });
 
+test("a proposed skill shows who proposed it in the list and the editor", async (t) => {
+  const client = newClient(t);
+  const proposed = { ...secondActiveSkill, proposed_by: "Claude" };
+  t.mock.method(hub, "skills", async () => [activeSkill, proposed]);
+  t.mock.method(hub, "skill", async () => proposed);
+
+  await mountSkills(t, client);
+
+  const rows = Array.from(document.querySelectorAll(".split-items li"), (row) => row.textContent);
+  assert.doesNotMatch(rows[0], /Proposed by/);
+  assert.match(rows[1], /Off · Proposed by Claude · Revision 1/);
+  await act(async () => {
+    Array.from(document.querySelectorAll(".split-items .list-item-btn"))
+      .find((b) => b.textContent.includes("Code review"))
+      .click();
+  });
+  const chips = Array.from(document.querySelectorAll(".editor-head .chip"), (c) => c.textContent);
+  assert.ok(chips.includes("Proposed by Claude"), chips.join("|"));
+});
+
 test("a skill without a description has a disabled switch that explains itself in the list and the editor", async (t) => {
   const client = newClient(t);
   const bare = { ...secondActiveSkill, description: "" };
