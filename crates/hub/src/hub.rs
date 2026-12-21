@@ -305,6 +305,9 @@ pub(crate) struct MessageSkill {
     pub(crate) skill_id: i64,
     pub(crate) revision: i64,
     pub(crate) name: String,
+    /// Names of the revision's documents the agent received, whole or in part.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) documents: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

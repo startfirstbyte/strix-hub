@@ -1,5 +1,5 @@
 import { memo, type ReactNode } from "react";
-import { roleColor, timeOf, type Attachment, type Message, type PermissionRequest, type PlanView } from "../../../lib/api";
+import { roleColor, timeOf, type Attachment, type Message, type MessageSkill, type PermissionRequest, type PlanView } from "../../../lib/api";
 import { ProviderBadge } from "../../../lib/icons";
 import type { FileRef } from "../../../lib/reply";
 import { type buildChatTimeline, PERM_VERB } from "../chatTimeline";
@@ -43,6 +43,7 @@ type MessageProps = {
   files: Attachment[];
   onOpenFile: (file: Attachment) => void;
   onOpenPath: (file: FileRef) => void;
+  onOpenSkill?: (skill: MessageSkill) => void;
 };
 
 /** Attachments are compared field by field, so a reloaded file list re-renders only the messages it changes. */
@@ -56,6 +57,7 @@ function sameAttachments(a: Attachment[], b: Attachment[]): boolean {
 
 function sameMessage(a: MessageProps, b: MessageProps): boolean {
   return a.m === b.m && a.onOpenFile === b.onOpenFile && a.onOpenPath === b.onOpenPath
+    && a.onOpenSkill === b.onOpenSkill
     && (a.files === b.files || sameAttachments(attachmentsOf(a.m, a.files), attachmentsOf(b.m, b.files)));
 }
 
@@ -63,7 +65,7 @@ function sameMessage(a: MessageProps, b: MessageProps): boolean {
  * Memoized because the timeline renders on every room, task and permission update. `m` keeps its identity
  * between polls, and the callbacks must be stable.
  */
-const MessageContent = memo(function MessageContent({ m, files, onOpenFile, onOpenPath }: MessageProps) {
+const MessageContent = memo(function MessageContent({ m, files, onOpenFile, onOpenPath, onOpenSkill }: MessageProps) {
   if (m.kind === "event") return <div className="event">{m.body}</div>;
   const atts = attachmentsOf(m, files);
   if (isMine(m)) {
@@ -74,7 +76,7 @@ const MessageContent = memo(function MessageContent({ m, files, onOpenFile, onOp
     );
   }
   return (
-    <AgentMessage body={m.body} timestamp={timeOf(m.created_at)} skills={m.skills} onOpenFile={onOpenPath} meta={<>
+    <AgentMessage body={m.body} timestamp={timeOf(m.created_at)} skills={m.skills} onOpenFile={onOpenPath} onOpenSkill={onOpenSkill} meta={<>
       <ProviderBadge name={m.from} />
       <b style={{ color: roleColor(m.role) }}>{m.role ?? m.from}</b>
       {m.role && <span>{m.from}</span>}

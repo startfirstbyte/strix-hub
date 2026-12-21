@@ -127,6 +127,17 @@ pub(crate) struct SkillReq {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct SkillDocumentReq {
+    pub(crate) member_key: String,
+    /// ID of a skill you loaded with hub_skill in this turn
+    pub(crate) skill_id: i64,
+    /// Document name from the hub_skill result
+    pub(crate) name: String,
+    /// Page to read, starting at 1. Defaults to 1.
+    pub(crate) page: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct SkillProposeReq {
     pub(crate) member_key: String,
     /// Skill name, 1 to 80 characters
@@ -371,7 +382,7 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Load the full instructions of a skill that the user turned on. Use an ID from the Skills list in hub_read."
+        description = "Load the full instructions of a skill that the user turned on, with its reference documents. Large documents are listed for hub_skill_document. Use an ID from the Skills list in hub_read."
     )]
     async fn hub_skill(&self, Parameters(r): Parameters<SkillReq>) -> Result<String, String> {
         self.served(
@@ -381,7 +392,21 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Propose a reusable skill for the user's Skills library. It is saved off; only the user can review and turn it on."
+        description = "Read one page of a reference document that hub_skill listed but did not include. Load the skill with hub_skill first in the same turn."
+    )]
+    async fn hub_skill_document(
+        &self,
+        Parameters(r): Parameters<SkillDocumentReq>,
+    ) -> Result<String, String> {
+        self.served(
+            &r.member_key,
+            self.hub
+                .read_skill_document(&r.member_key, r.skill_id, &r.name, r.page),
+        )
+    }
+
+    #[tool(
+        description = "Propose a reusable skill for the user's Skills library. It is saved off; only the user can review and turn it on. A proposal has instructions only. The user attaches any reference documents."
     )]
     async fn hub_skill_propose(
         &self,
@@ -393,6 +418,7 @@ impl HubMcp {
                 name: r.name,
                 description: r.description,
                 instructions: r.instructions,
+                documents: Vec::new(),
             },
         ))
     }
@@ -486,6 +512,8 @@ mod tests {
         let message_id = hub.post_user(&room.code, "Measure this reply.").unwrap();
         let mcp = HubMcp::new(Arc::clone(&hub));
         let _turn = hub.begin_activity(id);
+        hub.begin_task_turn(id, &hub.turn_start(id).unwrap())
+            .unwrap();
 
         let briefing = mcp
             .hub_read(Parameters(KeyReq {
@@ -516,6 +544,10 @@ mod tests {
                 name: "Review".into(),
                 description: "When reviewing.".into(),
                 instructions: "Be strict.".into(),
+                documents: vec![crate::skills::SkillDocumentInput {
+                    name: "guide.md".into(),
+                    content: "Check the tests.".into(),
+                }],
             })
             .unwrap()
         {
@@ -534,11 +566,26 @@ mod tests {
         );
         hub.set_skill_enabled(skill_id, true).unwrap();
         let loaded = mcp.hub_skill(skill(skill_id)).await.unwrap();
-        assert!(loaded.ends_with("\n\nBe strict."), "{loaded}");
+        assert!(loaded.contains("\n\nBe strict.\n\n"), "{loaded}");
+        let document = |name: &str| {
+            Parameters(SkillDocumentReq {
+                member_key: key.clone(),
+                skill_id,
+                name: name.into(),
+                page: None,
+            })
+        };
+        assert!(
+            mcp.hub_skill_document(document("other.md")).await.is_err(),
+            "a refused read is not counted"
+        );
+        let read = mcp.hub_skill_document(document("guide.md")).await.unwrap();
+        assert!(read.ends_with("\n\nCheck the tests."), "{read}");
         let expected = estimate_tokens(&briefing)
             + estimate_tokens(&matches)
             + estimate_tokens(&message)
-            + estimate_tokens(&loaded);
+            + estimate_tokens(&loaded)
+            + estimate_tokens(&read);
         assert_eq!(hub.turn_measure(id), Some((expected as i64, 0)));
     }
 }

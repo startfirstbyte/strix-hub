@@ -839,6 +839,7 @@ async fn isolated_skill_action_loads_an_enabled_skill_even_in_a_read_only_turn()
             name: "Review".into(),
             description: "When reviewing.".into(),
             instructions: "Be strict.".into(),
+            documents: Vec::new(),
         })
         .unwrap()
     else {
@@ -884,7 +885,8 @@ async fn isolated_skill_action_loads_an_enabled_skill_even_in_a_read_only_turn()
         hub.active_turns.lock().unwrap()[&member_id].skill_revisions,
         [crate::skills::LoadedSkill {
             skill_id: id,
-            revision_id: skill.summary.revision_id
+            revision_id: skill.summary.revision_id,
+            documents: Vec::new(),
         }]
     );
     let preview = hub.preview_isolated_briefing(&job.key).unwrap();
@@ -943,5 +945,94 @@ async fn isolated_skill_propose_action_saves_an_off_skill_even_in_a_read_only_tu
     assert_eq!(
         skills[0].proposed_by.as_deref(),
         Some(hub.member(&job.key).unwrap().label.as_str())
+    );
+}
+
+#[tokio::test]
+async fn isolated_skill_document_action_reads_pages_in_a_read_only_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let room = hub
+        .create_room("", "Skills", dir.path().to_str(), "review")
+        .unwrap();
+    let member_id = hub
+        .launch_agent(&room.code, Provider::Antigravity, "Coder", None, None)
+        .unwrap();
+    let mut job = hub.agent_job(member_id).unwrap().unwrap();
+    job.permission_mode = Some(RoomPermissionMode::Auto);
+    job.can_write = false;
+    let long = "line\n".repeat(10_000);
+    let crate::skills::SaveOutcome::Saved { skill } = hub
+        .create_skill(&crate::skills::SkillDraft {
+            name: "Release".into(),
+            description: "When shipping.".into(),
+            instructions: "Use the files.".into(),
+            documents: vec![crate::skills::SkillDocumentInput {
+                name: "long.md".into(),
+                content: long.clone(),
+            }],
+        })
+        .unwrap()
+    else {
+        panic!("Expected a saved skill");
+    };
+    let id = skill.summary.id;
+    hub.set_skill_enabled(id, true).unwrap();
+    hub.begin_task_turn(member_id, &hub.turn_start(member_id).unwrap())
+        .unwrap();
+
+    let run = |action: String| {
+        let hub = &hub;
+        let job = &job;
+        async move {
+            let request = parse_action(&action).unwrap();
+            let ActionResult::NextPrompt(response) =
+                handle_action(hub, job, request).await.unwrap()
+            else {
+                panic!("Expected a result");
+            };
+            serde_json::from_str::<serde_json::Value>(&response).unwrap()
+        }
+    };
+    let page = |page: usize| {
+        format!(r#"{{"action":"skill_document","skill_id":{id},"name":"long.md","page":{page}}}"#)
+    };
+    assert_eq!(
+        parse_action(&page(1)).unwrap().activity(),
+        Some(("hub_skill_document", "Read a skill document"))
+    );
+    assert!(parse_action(r#"{"action":"skill_document","skill_id":1}"#).is_err());
+
+    let refused = run(page(1)).await;
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("with hub_skill in this turn"),
+        "{refused}"
+    );
+    let loaded = run(format!(r#"{{"action":"skill","skill_id":{id}}}"#)).await;
+    assert!(
+        loaded["result"]
+            .as_str()
+            .unwrap()
+            .contains("- long.md (49 KB, 2 page(s)): not included"),
+        "{loaded}"
+    );
+    // Leaving the page out reads the first one.
+    let first = run(format!(
+        r#"{{"action":"skill_document","skill_id":{id},"name":"long.md"}}"#
+    ))
+    .await;
+    assert_eq!(first, run(page(1)).await);
+    let second = run(page(2)).await;
+    let body = |response: &serde_json::Value| {
+        let text = response["result"].as_str().unwrap();
+        text.split_once("\n\n").unwrap().1.to_string()
+    };
+    assert_eq!(body(&first) + &body(&second), long);
+    assert_eq!(
+        hub.active_turns.lock().unwrap()[&member_id].skill_revisions[0].documents,
+        [skill.documents[0].id]
     );
 }

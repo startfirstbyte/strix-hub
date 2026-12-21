@@ -1,5 +1,9 @@
 # Strix Documentation Log
 
+## 2026-12-21
+
+- Record how a skill revision [carries reference documents](design/decisions.md#skills-library) and how agents read them (#45).
+
 ## 2026-12-20
 
 - Record that an [artboard path in chat](design/decisions.md#design-canvas) opens Canvas on that artboard, and that **Run** opens it edge to edge in a dialog that covers the whole window.

@@ -480,7 +480,8 @@ CREATE TABLE turn_model_usage (
   cost_usd REAL,
   PRIMARY KEY (turn_id, model)
 );
--- Revisions are immutable: a save that changes the name, description or instructions inserts a new row.
+-- Revisions are immutable: a save that changes the name, description, instructions or documents
+-- inserts a new row.
 -- `skills.current_revision_id` points forward at `skill_revisions`. SQLite allows the forward
 -- reference, and a new skill is inserted with NULL before its first revision sets the pointer.
 -- `enabled` is the user's on/off switch. Only skills that are on and not archived reach agents.
@@ -507,4 +508,25 @@ CREATE TABLE message_skills (
   message_id        INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   skill_revision_id INTEGER NOT NULL REFERENCES skill_revisions(id),
   PRIMARY KEY (message_id, skill_revision_id)
+);
+-- Reference documents belong to one immutable skill revision. Content is stored once per hash.
+CREATE TABLE skill_blobs (
+  sha256     TEXT PRIMARY KEY,
+  content    BLOB NOT NULL,
+  size_bytes INTEGER NOT NULL
+);
+CREATE TABLE skill_revision_files (
+  id          INTEGER PRIMARY KEY,
+  revision_id INTEGER NOT NULL REFERENCES skill_revisions(id),
+  name        TEXT NOT NULL,
+  media_type  TEXT NOT NULL,
+  size_bytes  INTEGER NOT NULL,
+  sha256      TEXT NOT NULL REFERENCES skill_blobs(sha256),
+  UNIQUE (revision_id, name COLLATE NOCASE)
+);
+-- The documents an agent received, whole or in part, during the turn that produced a final reply.
+CREATE TABLE message_skill_documents (
+  message_id             INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  skill_revision_file_id INTEGER NOT NULL REFERENCES skill_revision_files(id),
+  PRIMARY KEY (message_id, skill_revision_file_id)
 );
