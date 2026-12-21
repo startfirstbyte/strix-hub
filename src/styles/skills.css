@@ -112,8 +112,10 @@
 }
 .editor-title { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
 .editor-title h2 { font-size: 18px; font-weight: 600; }
-.editor-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; }
-.editor-code { min-height: 280px; flex: 1; line-height: 1.55; resize: vertical; }
+/* Grow to fill a tall window but never shrink below the content: `.split-detail` scrolls instead,
+   so the instructions box cannot spill over the Reference documents section below it. */
+.editor-body { flex: 1 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.editor-code { min-height: 280px; flex: 1 0 auto; line-height: 1.55; resize: vertical; }
 .editor-foot {
   display: flex;
   align-items: center;
@@ -125,7 +127,7 @@
 }
 .editor-foot-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
 .field-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.field-group-grow { flex: 1; min-height: 0; }
+.field-group-grow { flex: 1 0 auto; }
 .field-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .field-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .field-count.is-err { color: var(--err); font-weight: 600; }
