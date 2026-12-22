@@ -1104,7 +1104,7 @@ fn temp_mcp_config_is_exclusive_and_removed_on_drop() {
 #[tokio::test]
 async fn turn_streams_activity_while_running() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap());
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room("", "Flow", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();

@@ -1,8 +1,10 @@
 use super::*;
 use crate::agents::Provider;
+#[cfg(unix)]
 use crate::agents::memguard::{MemoryGuard, MemoryStatus};
 use crate::hub::RoomInfo;
 use std::path::Path;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 fn hub() -> Arc<Hub> {
@@ -41,6 +43,7 @@ fn events(hub: &Hub, code: &str, part: &str) -> usize {
         .count()
 }
 
+#[cfg(unix)]
 async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while !done() {
