@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { PermissionDecision, PermissionRequest } from "../../../lib/api";
+import { SKILL_SCRIPT_TOOL, type PermissionDecision, type PermissionRequest } from "../../../lib/api";
 
 /**
  * Convert the edited rule to Antigravity's `command(<name>)` form using the same logic as the
@@ -45,6 +45,9 @@ function NoRuleExplanation({ p, denyOnly, noRule, onceNoRule }: {
   function explanation() {
     if (p.provider_approval && p.dangerous) {
       return "Strix blocks approval of risky provider actions. Deny this request and ask for a safer approach.";
+    }
+    if (p.tool_name === SKILL_SCRIPT_TOOL) {
+      return "Every run of a skill script needs your approval. Read the whole script above before you allow it.";
     }
     if (p.provider_approval) return "Approval applies to this action during the current turn.";
     if (onceNoRule) return "This command can't be saved as a rule (multi-line or comma), but you can allow this one run.";
@@ -127,8 +130,10 @@ export default function PermissionCard(props: {
     // rules that cannot be converted. The user can still edit them, for example to `command(<name>)`.
     return opts.map((o) => ({ ...o, orig: o.rule, on: !agy || opts.length === 1 || !!o.agy_rule }));
   });
+  // A skill script run is approved one run at a time: the Hub never saves a rule for it.
+  const scriptRun = p.tool_name === SKILL_SCRIPT_TOOL;
   // Multi-line commands are inseparable: no rules match it (the rules do not contain down the line).
-  const noRule = !p.rules.length && !p.rule.trim();
+  const noRule = scriptRun || (!p.rules.length && !p.rule.trim());
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   // The dangerous command with Antigravity was never entered into the configuration file: only Deny.
@@ -152,7 +157,11 @@ export default function PermissionCard(props: {
 
   return (
     <div className="strip" style={p.dangerous ? { border: "1px solid var(--err)" } : undefined} role="group" aria-label={`Permission request from ${p.from}`}>
-      <div><b>{p.from}</b>{p.role && <> ({p.role})</>} needs permission to run:</div>
+      {scriptRun ? (
+        <div><b>Run skill script</b> · requested by <b>{p.from}</b>{p.role && <> ({p.role})</>}</div>
+      ) : (
+        <div><b>{p.from}</b>{p.role && <> ({p.role})</>} needs permission to run:</div>
+      )}
       {p.dangerous && <div className="err small"><b>Risky command</b></div>}
       <pre className="perm-cmd mono">{p.command}</pre>
       {p.reason && <p className="perm-reason">{p.reason}</p>}

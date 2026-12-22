@@ -14,6 +14,9 @@ export interface PermissionRuleOption {
   agy_rule: string | null;
 }
 
+/** `PermissionRequest.tool_name` of a skill script run. Mirrors the Hub's `SKILL_SCRIPT_TOOL`. */
+export const SKILL_SCRIPT_TOOL = "SkillScript";
+
 /**
  * `rule` is a Claude-style rule, each line one (the combination rule)
  * `rules` is the same list, one by one.
