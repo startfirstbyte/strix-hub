@@ -743,6 +743,7 @@ impl Hub {
                 }
             };
             schedule_wake(&tx, r.member_id)?;
+            crate::tasks::retry::clear_unread(&tx, &[r.member_id])?;
             tx.commit()?;
             tracing::info!(target: super::LOG_TARGET,
                 room = r.room_id,

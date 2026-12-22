@@ -108,7 +108,7 @@ pub(super) fn clear(conn: &Connection, task: i64) -> Result<()> {
     Ok(())
 }
 
-/// A user message wakes these members. Tasks they have yet to read start a new count.
+/// A user message or decision wakes these members. Tasks they have yet to read start a new count.
 pub(crate) fn clear_unread(conn: &Connection, members: &[i64]) -> Result<()> {
     for member in members {
         conn.execute(

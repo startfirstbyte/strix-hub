@@ -4109,6 +4109,30 @@ fn resume_restarts_a_task_that_used_up_its_attempts() {
 }
 
 #[test]
+fn a_permission_decision_restarts_a_task_that_used_up_its_attempts() {
+    let h = hub();
+    let (_, _, worker, key) = assigned_worker(&h, "Code");
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    let denial = serde_json::from_value(
+        serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "ls -la"}}),
+    )
+    .unwrap();
+    let request = h.add_permission_requests(worker, &[denial]).unwrap()[0];
+    for _ in 0..3 {
+        end_turn(&h, worker, &key, None, Some("connection lost"));
+    }
+    h.decide_permission(request, "once", None, None).unwrap();
+    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+    end_turn(&h, worker, &key, None, Some("connection lost"));
+    assert_eq!(
+        pending_wakes(&h, worker),
+        1,
+        "a decision starts a new count"
+    );
+}
+
+#[test]
 fn a_hub_restart_keeps_tasks_that_wait_for_an_answer() {
     for target in ["user", "provider"] {
         let h = hub();
