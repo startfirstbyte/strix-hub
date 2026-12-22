@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { ActivityStep, Attachment, Member, TaskView } from "../../../lib/api";
+import type { ActivityStep, Attachment, Member, TaskAction, TaskView } from "../../../lib/api";
 import type { FileRef } from "../../../lib/reply";
 import { Icon } from "../../../lib/icons";
 import { groupRuns } from "../../../lib/activity";
@@ -10,7 +10,6 @@ import { duration, Elapsed, taskStatus } from "./taskStatus";
 import TaskTalk from "./TaskTalk";
 import type { TaskMessages } from "./taskMessages";
 
-type TaskAction = "retry" | "cancel" | "done";
 const EMPTY_MESSAGES: TaskMessages = { chat: [], attachments: [] };
 
 const STEP_ICON: Record<ActivityStep["status"], () => ReactNode> = {
@@ -178,12 +177,17 @@ export default function TaskRow({
         )}
         <TaskTalk taskMessages={taskMessages} members={members} onOpenFile={onOpenFile}
           onOpenPath={onOpenPath} />
-        {actionError && <div className="small err">{actionError}</div>}
+        {actionError && <div className="small err" role="alert">{actionError}</div>}
         {!isTerminal && (
           <div className="task-acts">
             {isErrorState && (
               <button type="button" className="pri" disabled={busy} onClick={() => void run("retry")}>
                 Retry
+              </button>
+            )}
+            {task.can_request_review && (
+              <button type="button" className="pri" disabled={busy} onClick={() => void run("review")}>
+                Request review
               </button>
             )}
             <button type="button" className="btn" disabled={busy} onClick={() => void run("done")}>

@@ -4,11 +4,15 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::dispatch::{cascade_cancel_dependents, deliver_assignment, dispatch_and_report};
+use super::retry;
 use super::status::{self, Actor, Event, Target, TaskStatus};
 use super::{PlanView, TaskView, UpdateState};
 use crate::{
     activity::{DoneTool, Step},
-    harness::profiles::software::verification::{self, Evidence},
+    harness::profiles::software::{
+        verification::{self, Evidence},
+        workflow,
+    },
     hub::{Hub, insert_message, room_id, room_members},
     permissions::REQUEST_TTL_SECS,
     text,
@@ -244,6 +248,7 @@ fn map_task_view(
     rt: RawTask,
     incomplete_deps: &HashMap<i64, Vec<String>>,
     pending_perm_tasks: &HashSet<i64>,
+    review_decisions: &HashSet<i64>,
 ) -> Result<TaskView> {
     let (state, waiting_for) = match rt.status.as_str() {
         "todo" => match incomplete_deps.get(&rt.id) {
@@ -276,6 +281,7 @@ fn map_task_view(
         brief: rt.brief,
         state,
         waiting_for,
+        can_request_review: review_decisions.contains(&rt.id),
         note: rt.note,
         run_seconds: rt.run_seconds,
         tool_count: rt.tool_count,
@@ -307,12 +313,20 @@ impl Hub {
             )?
             .query_map(params![rid, REQUEST_TTL_SECS], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
+        let review_decisions = workflow::tasks_awaiting_review_decision(&conn, rid)?;
         let raw_tasks = load_raw_tasks(&conn, rid)?;
 
         let mut by_plan: HashMap<i64, Vec<TaskView>> = HashMap::new();
         for rt in raw_tasks {
             let plan_id = rt.plan_id;
-            let view = map_task_view(&conn, rid, rt, &incomplete_deps, &pending_perm_tasks)?;
+            let view = map_task_view(
+                &conn,
+                rid,
+                rt,
+                &incomplete_deps,
+                &pending_perm_tasks,
+                &review_decisions,
+            )?;
             by_plan.entry(plan_id).or_default().push(view);
         }
 
@@ -327,8 +341,11 @@ impl Hub {
             .collect())
     }
 
-    /// User interaction on one thing: `retry`, `cancel` or `done`.
+    /// User interaction on one thing: `retry`, `cancel`, `done` or `review`.
     pub(crate) fn task_action(&self, task_id: i64, action: &str) -> Result<()> {
+        if action == "review" {
+            return self.request_another_review(task_id);
+        }
         let event = match action {
             "retry" => Event::Retry,
             "cancel" => Event::Cancel(None),
@@ -336,14 +353,15 @@ impl Hub {
                 note: None,
                 result: None,
             },
-            _ => bail!("Action must be retry, cancel, or done"),
+            // rules-check: allow rust-5-wildcard-arm the action is text from the request
+            _ => bail!("Action must be retry, cancel, done, or review"),
         };
         let woken = {
             let conn = self.conn();
             let tx = conn.unchecked_transaction()?;
-            let found: Option<(i64, i64, i64, TaskStatus, String, String, String)> = tx
+            let found: Option<(i64, i64, TaskStatus, String, String, String)> = tx
                 .query_row(
-                    "SELECT t.plan_id, t.member_id, p.room_id, t.status, m.label, m.status, l.name
+                    "SELECT t.member_id, p.room_id, t.status, m.label, m.status, l.name
                      FROM tasks t
                      JOIN plans p ON p.id = t.plan_id
                      JOIN members m ON m.id = t.member_id
@@ -358,13 +376,11 @@ impl Hub {
                             r.get(3)?,
                             r.get(4)?,
                             r.get(5)?,
-                            r.get(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((plan_id, member_id, room_id, from, m_label, m_status, label_name)) = found
-            else {
+            let Some((member_id, room_id, from, m_label, m_status, label_name)) = found else {
                 bail!("Task #{task_id} does not exist");
             };
             let title: String =
@@ -381,10 +397,7 @@ impl Hub {
             status::apply(&tx, target, Actor::User, event)?;
             let woken = match action {
                 "retry" => {
-                    tx.execute(
-                        "UPDATE plans SET reported_at = NULL WHERE id = ?1",
-                        [plan_id],
-                    )?;
+                    retry::clear(&tx, task_id)?;
                     let body =
                         format!("Retrying task #{task_id} for @{m_label} ({label_name}): {title}");
                     let msg_id =
@@ -408,7 +421,9 @@ impl Hub {
             }
             woken
         };
-        if !woken.is_empty() {
+        if action == "retry" {
+            self.wake_for_user(&woken);
+        } else {
             self.wake(&woken);
         }
         Ok(())

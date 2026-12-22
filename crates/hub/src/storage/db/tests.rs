@@ -116,7 +116,7 @@ fn upgrades_v35_to_the_skills_library() {
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 44);
+    assert_eq!(SCHEMA_VERSION, 45);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
@@ -1125,12 +1125,6 @@ fn migrates_v16_database_drops_window_members() {
     };
     assert_eq!(task_status(1), "cancelled");
     assert_eq!(task_status(2), "cancelled");
-    let reported: Option<i64> = conn
-        .query_row("SELECT reported_at FROM plans WHERE id = 1", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert!(reported.is_some());
     let events = |room: i64| -> Vec<String> {
         conn.prepare("SELECT body FROM messages WHERE room_id = ?1 AND kind = 'event'")
             .unwrap()
@@ -1160,6 +1154,17 @@ fn migrates_v16_database_drops_window_members() {
     assert_eq!(rows("rooms", "id"), 0);
     assert_eq!(rows("members", "room_id"), 0);
     assert_eq!(rows("messages", "room_id"), 0);
+
+    // The first start after the upgrade reports the cancelled plan.
+    let hub = crate::hub::Hub::new(conn);
+    hub.reset_interrupted_tasks().unwrap();
+    let reported: Option<i64> = hub
+        .conn()
+        .query_row("SELECT reported_at FROM plans WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(reported.is_some());
 }
 
 fn v34_schema() -> String {
@@ -1866,7 +1871,7 @@ fn upgrades_v43_retiring_legacy_permission_modes_and_isolated_sessions() {
     )
     .unwrap();
 
-    run_migrations(&conn, 43, SCHEMA_VERSION).unwrap();
+    run_migrations(&conn, 43, 44).unwrap();
 
     assert_eq!(user_version(&conn), 44);
     let modes: Vec<Option<String>> = conn
@@ -1911,4 +1916,47 @@ fn upgrades_v43_retiring_legacy_permission_modes_and_isolated_sessions() {
         )
         .unwrap();
     assert_eq!(handoff, "Keep");
+}
+
+#[test]
+fn upgrades_v44_keeping_reviews_and_marking_failed_tasks_as_stopped() {
+    let conn = database_v40();
+    run_migrations(&conn, 40, 44).unwrap();
+    conn.execute_batch(
+        r#"INSERT INTO rooms(id, code, name) VALUES (1, 'r1', 'Room');
+         INSERT INTO members(id, room_id, app, label, session_key) VALUES
+           (1, 1, 'codex', 'Codex', 'mk_1'), (2, 1, 'claude_code', 'Claude', 'mk_2');
+         INSERT INTO labels(id, name) VALUES (900, 'Upgrade');
+         INSERT INTO plans(id, room_id) VALUES (1, 1);
+         INSERT INTO tasks(id, plan_id, member_id, label_id, title, status) VALUES
+           (1, 1, 1, 900, 'Failed', 'failed'), (2, 1, 1, 900, 'Running', 'running');
+         INSERT INTO software_task_checks(task_id, criteria) VALUES (2, '["One"]');
+         INSERT INTO software_reviews(task_id, round, reviewer_id, findings) VALUES
+           (2, 1, 2, '["Fix"]'), (2, 2, 2, NULL);"#,
+    )
+    .unwrap();
+
+    run_migrations(&conn, 44, SCHEMA_VERSION).unwrap();
+
+    let rows = |sql: &str| -> Vec<(i64, Option<String>)> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows("SELECT turn_failures, status FROM tasks ORDER BY id"),
+        [(3, Some("failed".into())), (0, Some("running".into()))]
+    );
+    assert_eq!(
+        rows("SELECT round, findings FROM software_reviews ORDER BY round"),
+        [(1, Some("[\"Fix\"]".into())), (2, None)]
+    );
+    conn.execute(
+        "INSERT INTO software_reviews(task_id, round, reviewer_id) VALUES (2, 3, 2)",
+        [],
+    )
+    .unwrap();
 }

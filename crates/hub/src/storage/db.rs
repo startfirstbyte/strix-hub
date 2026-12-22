@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub(crate) const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub(crate) const SCHEMA_VERSION: i64 = 44;
+pub(crate) const SCHEMA_VERSION: i64 = 45;
 
 /// Earliest schema version that can be upgraded in place.
 const MIN_MIGRATABLE_VERSION: i64 = 5;
@@ -301,6 +301,13 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 44,
         sql: include_str!("../../../../db/migrations/044_retire_legacy_permission_modes.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+    // v44 to v45: bounded task retries and extra review rounds.
+    Migration {
+        version: 45,
+        sql: include_str!("../../../../db/migrations/045_task_retries_and_review_rounds.sql"),
         skip_if_column: None,
         after: None,
     },

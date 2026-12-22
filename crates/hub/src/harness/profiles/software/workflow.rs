@@ -1,9 +1,14 @@
+use std::collections::HashSet;
+
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::verification::{self, Decision};
+use super::{
+    gates::NO_REVIEWER,
+    verification::{self, Decision},
+};
 use crate::{
-    harness::context::ReadQueries,
+    harness::{context::ReadQueries, reset_gate_state},
     hub::{Hub, insert_message},
     tasks::{
         TaskStatus, deliver_assignment, dispatch_and_report, requeue_after_turn, return_for_changes,
@@ -84,6 +89,75 @@ pub(crate) fn request_review(conn: &Connection, room: i64, task: i64) -> Result<
     deliver_assignment(conn, room, message, reviewer)
 }
 
+/// Post once that a task waits for the user because nobody can review it.
+pub(crate) fn report_missing_reviewer(conn: &Connection, task: i64) -> Result<()> {
+    let notice = format!("Task #{task}: {NO_REVIEWER}");
+    let unreported: bool = conn.query_row(
+        "SELECT waiting_on = 'user' AND note = ?2 AND ?3 IS NOT (
+             SELECT body FROM messages WHERE task_id = ?1 ORDER BY id DESC LIMIT 1)
+         FROM tasks WHERE id = ?1",
+        params![task, NO_REVIEWER, notice],
+        |row| Ok(row.get::<_, Option<bool>>(0)?.unwrap_or(false)),
+    )?;
+    if unreported {
+        record_notice(conn, task, NO_REVIEWER)?;
+    }
+    Ok(())
+}
+
+/// After a turn of a reviewer: remind it once of a review it did not submit, then skip it so the
+/// next dispatch finds another reviewer or tells the user. An `excused` turn only repeats the
+/// request. Returns the members to wake.
+pub(crate) fn follow_up_reviews(
+    conn: &Connection,
+    room: i64,
+    member: i64,
+    excused: bool,
+) -> Result<Vec<i64>> {
+    let mut woken = Vec::new();
+    for (task, round, reminded) in verification::unsubmitted_reviews(conn, member)? {
+        if reminded && !excused {
+            verification::skip_reviewer(conn, task, member)?;
+            record_notice(
+                conn,
+                task,
+                &format!(
+                    "Member #{member} ended its turns without submitting review round {round}."
+                ),
+            )?;
+            continue;
+        }
+        if !excused {
+            verification::mark_reviewer_reminded(conn, task, round)?;
+        }
+        let message = record_notice(
+            conn,
+            task,
+            &format!(
+                "Independent review round {round} still needs your result. Call hub_task_review with task_id {task}, round {round}, and findings. Send an empty findings list to approve. Another reviewer is assigned if your next turn ends without it."
+            ),
+        )?;
+        woken.extend(deliver_assignment(conn, room, message, member)?);
+    }
+    Ok(woken)
+}
+
+const AWAITS_REVIEW_DECISION: &str = "t.status = 'running' AND t.waiting_on = 'user'
+     AND EXISTS (SELECT 1 FROM harness_completions c WHERE c.task_id = t.id)
+     AND EXISTS (SELECT 1 FROM task_gate_state g WHERE g.task_id = t.id AND g.result = 'wait'
+                   AND g.gate_id IN ('independent_review', 'fix_rounds'))";
+
+/// Tasks of the room whose review is stuck until the user decides.
+pub(crate) fn tasks_awaiting_review_decision(conn: &Connection, room: i64) -> Result<HashSet<i64>> {
+    Ok(conn
+        .prepare(&format!(
+            "SELECT t.id FROM tasks t JOIN plans p ON p.id = t.plan_id
+             WHERE p.room_id = ?1 AND {AWAITS_REVIEW_DECISION}"
+        ))?
+        .query_map([room], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub(crate) fn remind_for_evidence(
     conn: &Connection,
     room: i64,
@@ -109,6 +183,56 @@ pub(crate) fn remind_for_evidence(
 }
 
 impl Hub {
+    /// The user asks for another review of a task that waits for this decision. Open findings of
+    /// the last round go back to the assignee first. Otherwise a reviewer is assigned again.
+    pub(crate) fn request_another_review(&self, task: i64) -> Result<()> {
+        let woken = {
+            let conn = self.conn();
+            let tx = conn.unchecked_transaction()?;
+            let found: Option<(i64, i64)> = tx
+                .query_row(
+                    &format!(
+                        "SELECT p.room_id, t.member_id FROM tasks t JOIN plans p ON p.id = t.plan_id
+                         WHERE t.id = ?1 AND {AWAITS_REVIEW_DECISION}"
+                    ),
+                    [task],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((room, assignee)) = found else {
+                bail!("Task #{task} is not waiting for a review decision");
+            };
+            verification::reopen_assignment(&tx, task)?;
+            let review = verification::latest_review(ReadQueries::new(&tx), task)?;
+            let woken = if let Some(open) = review.as_ref().and_then(|r| r.final_findings()) {
+                verification::allow_extra_round(&tx, task)?;
+                verification::clear_submission(&tx, task)?;
+                return_for_changes(&tx, task)?;
+                let message = record_notice(
+                    &tx,
+                    task,
+                    &format!(
+                        "User allowed another review round. Resolve the findings and submit fresh evidence:\n- {}",
+                        open.join("\n- ")
+                    ),
+                )?;
+                deliver_assignment(&tx, room, message, assignee)?
+            } else {
+                if !verification::has_available_reviewer(ReadQueries::new(&tx), task)? {
+                    bail!(
+                        "No independent reviewer is available yet. Try again after its quota resets, or add another provider"
+                    );
+                }
+                reset_gate_state(&tx, task)?;
+                dispatch_and_report(&tx, room)?
+            };
+            tx.commit()?;
+            woken
+        };
+        self.wake_for_user(&woken);
+        Ok(())
+    }
+
     pub(crate) fn review_task(
         &self,
         key: &str,
@@ -139,7 +263,7 @@ impl Hub {
                     &tx,
                     task,
                     &format!(
-                        "Two independent review rounds are complete. User decision required for the remaining findings:\n- {}",
+                        "Independent review round {round} left open findings. User decision required:\n- {}",
                         open.join("\n- ")
                     ),
                 )?;

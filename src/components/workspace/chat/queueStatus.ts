@@ -5,6 +5,7 @@ const QUEUE_REASONS: Record<QueuedRequest["reason"], string> = {
   working: "Agent is working",
   busy: "Another agent is editing",
   retry: "Waiting to retry",
+  stopped: "Stopped after repeated errors. Send a message or resume the agent",
   quota: "Waiting for quota reset",
 };
 

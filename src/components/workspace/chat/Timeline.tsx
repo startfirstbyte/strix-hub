@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { hub, type Message, type MessageSkill, type PermissionDecision, type PlanView, type Member, type QueuedRequest } from "../../../lib/api";
+import { hub, type Message, type MessageSkill, type PermissionDecision, type PlanView, type Member, type QueuedRequest, type TaskAction } from "../../../lib/api";
 import { Icon } from "../../../lib/icons";
 import AgentActivity from "../AgentActivity";
 import TaskBlock from "../TaskBlock";
@@ -93,7 +93,7 @@ export default function Timeline(props: TimelineProps) {
     }
   }
 
-  async function handleTaskAction(taskId: number, action: "retry" | "cancel" | "done") {
+  async function handleTaskAction(taskId: number, action: TaskAction) {
     setError(null);
     try {
       await hub.taskAction(taskId, action);

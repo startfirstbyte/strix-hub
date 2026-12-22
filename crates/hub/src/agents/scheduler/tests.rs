@@ -253,7 +253,7 @@ async fn a_panicking_turn_still_reports_that_it_ended() {
     let signal = DoneSignal {
         tx,
         member_id: 7,
-        ok: false,
+        result: FAILED,
         started: Instant::now(),
     };
     let turn = tokio::spawn(async move {
@@ -262,7 +262,7 @@ async fn a_panicking_turn_still_reports_that_it_ended() {
     });
     assert!(turn.await.is_err());
     let done = rx.recv().await.unwrap();
-    assert!(done.member_id == 7 && !done.ok);
+    assert!(done.member_id == 7 && done.result == FAILED);
 }
 
 #[cfg(unix)]
@@ -320,4 +320,34 @@ async fn shutdown_ends_running_turns_and_leaves_them_for_the_startup_report() {
     hub.reset_interrupted_turns().unwrap();
     assert_eq!(status(), "waiting");
     assert_eq!(hub.agents_with_work().unwrap(), [member]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_failures_before_hub_read_stop_at_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub();
+    let room = legacy_room(&hub, dir.path());
+    hub.launch_test_agent(&room.code, Provider::Claude, &["Code"])
+        .unwrap();
+    let ct = CancellationToken::new();
+    tokio::spawn(agent_loop(hub.clone(), engine(dir.path()), ct.clone()));
+    let failed = || events(&hub, &room.code, "could not run");
+    let stopped = || events(&hub, &room.code, "stopped after 3 failed attempts");
+
+    hub.post_user(&room.code, "@Claude start").unwrap();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(failed(), 1);
+    tokio::time::sleep(Duration::from_secs(3 * 3600)).await;
+    assert_eq!((failed(), stopped()), (3, 1));
+    assert_eq!(
+        hub.queued_requests(&room.code).unwrap()[0].reason,
+        "stopped"
+    );
+
+    hub.post_user(&room.code, "@Claude try again").unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(failed(), 4, "a new message starts at once");
+    tokio::time::sleep(Duration::from_secs(3 * 3600)).await;
+    assert_eq!((failed(), stopped()), (6, 2));
+    ct.cancel();
 }

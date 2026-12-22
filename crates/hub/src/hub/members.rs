@@ -339,8 +339,7 @@ pub(crate) fn remove_window_members(tx: &rusqlite::Transaction<'_>) -> Result<()
             }
         }
         for m in &members {
-            // Watchlist omitted: agent_loop reads the inbox from DB himself.
-            crate::tasks::on_member_removed(tx, room_id, m.id)?;
+            crate::tasks::cancel_tasks_at_v17(tx, m.id)?;
         }
     }
     Ok(())

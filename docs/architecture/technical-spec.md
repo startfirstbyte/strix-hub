@@ -180,7 +180,7 @@ The [task module root](../../crates/hub/src/tasks/mod.rs) exports shared types, 
 | Handle agent updates, room task views, and user task actions | [actions.rs](../../crates/hub/src/tasks/actions.rs) |
 | Enforce task status transitions and own every `tasks.status` write | [status.rs](../../crates/hub/src/tasks/status.rs) |
 | Recheck pending harness completions when their deadlines arrive and dispatch newly eligible work | [gate_timeouts.rs](../../crates/hub/src/tasks/gate_timeouts.rs) |
-| Record task evidence and review decisions within the task transaction | [Migration 030](../../db/migrations/030_software_checks.sql) stores checks and numbered review rounds. The [software workflow](../../crates/hub/src/harness/profiles/software/workflow.rs) submits outcomes through the task state machine. |
+| Record task evidence and review decisions within the task transaction | [Migration 030](../../db/migrations/030_software_checks.sql) stores checks and numbered review rounds. [Migration 045](../../db/migrations/045_task_retries_and_review_rounds.sql) adds the retry count, extra rounds, and skipped reviewers. The [software workflow](../../crates/hub/src/harness/profiles/software/workflow.rs) submits outcomes through the task state machine. |
 | Interpret provider quota resets, track quota failures per task, and retire the former assignee's task wakes | [quota.rs](../../crates/hub/src/tasks/quota.rs) |
 | Append stage and reason changes to `task_stage_history` | [stage_history.rs](../../crates/hub/src/tasks/stage_history.rs) |
 | Verify plan validation, dependency dispatch, settlement, and recovery | [tests.rs](../../crates/hub/src/tasks/tests.rs) |
@@ -277,7 +277,7 @@ The desktop UI uses the Tauri `api` command because the Hub rejects requests con
 - **Agents** launch through `POST /api/rooms/{code}/agents` with `provider`, `label_ids`, `model` and `effort`. List providers with `GET /api/providers`. Member actions use `POST /api/members/{id}/restart`, `POST /api/members/{id}/resume`, `POST /api/members/{id}/labels`, and `POST /api/members/{id}/remove`. List or create labels with `GET` or `POST /api/labels`.
 - **Usage limits** use `GET /api/providers/{provider}/usage`; `?refresh=1` skips the cache. The reply holds `status` (`ok`, `stale`, `not_installed`, `signed_out`, or `unavailable`), `plan`, `groups` of `windows` (`window_minutes`, `used_percent`, `resets_at` in Unix seconds), `checked_at`, and `message`. The adapters live in [`agents/usage/`](../../crates/hub/src/agents/usage/).
 - **Room usage** uses `GET /api/rooms/{code}/usage`. The reply holds `models` (`provider`, `model`, `turns`, `input_tokens` including cached tokens, `cached_tokens`, `output_tokens`, `cost_usd`, which is `null` when any turn lacks it) and `unmeasured` (`provider`, `turns`) for finished runs without figures. An unknown room answers 404. [`hub/usage.rs`](../../crates/hub/src/hub/usage.rs) reads it.
-- **Tasks** use `GET /api/rooms/{code}/tasks` and `POST /api/tasks/{id}`.
+- **Tasks** use `GET /api/rooms/{code}/tasks` and `POST /api/tasks/{id}` with the action `retry`, `cancel`, `done`, or `review`.
 - **Permissions** use `GET /api/rooms/{code}/permissions` and `POST /api/permissions/{id}`.
 
 <a name="6-agent-do-strix-mở-agents"></a>

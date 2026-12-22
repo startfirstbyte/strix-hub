@@ -475,6 +475,27 @@ test("a row the reader used keeps its state after scrolling away", async (t) => 
   assert.equal(document.querySelector('[data-index="1"]'), null);
 });
 
+test("a task with a stuck review offers another round", async (t) => {
+  const task = {
+    id: 7, member_id: 1, provider: "claude", label: "Code", title: "Build", brief: "", state: "needs_user",
+    waiting_for: null, can_request_review: true, note: "Independent review round 2 left open findings.",
+    run_seconds: 0, tool_count: 0, steps: [], tools: [],
+  };
+  let plans = [{ id: 1, message_id: null, created_at: 400, tasks: [task] }];
+  t.mock.method(hub, "messages", async () => []);
+  t.mock.method(hub, "tasks", async () => plans);
+  const action = t.mock.method(hub, "taskAction", async () => {
+    plans = [{ ...plans[0], tasks: [{ ...task, state: "queued", can_request_review: false }] }];
+  });
+  await renderChat(t);
+  const button = () => [...document.querySelectorAll(".task-acts button")]
+    .find((item) => item.textContent.trim() === "Request review");
+  assert.ok(button(), document.body.textContent);
+  await act(async () => button().click());
+  assert.deepEqual(action.mock.calls.map((call) => call.arguments), [[7, "review"]]);
+  assert.equal(button(), undefined);
+});
+
 test("a long chat renders a message again only when that message changes", async (t) => {
   // Tall enough to mount every row, so this measures memoization rather than virtualization.
   viewportHeight = 100_000;

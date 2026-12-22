@@ -15,10 +15,11 @@ impl Hub {
             let tx = conn.transaction()?;
             let rid = room_id(&tx, code)?;
             let out = post_inner(&tx, rid, None, "chat", body, None)?;
+            crate::tasks::retry::clear_unread(&tx, &out.1)?;
             tx.commit()?;
             out
         };
-        self.wake(&woken);
+        self.wake_for_user(&woken);
         Ok(id)
     }
 
@@ -67,10 +68,11 @@ impl Hub {
                     params![msg_id, aid, rid],
                 )?;
             }
+            crate::tasks::retry::clear_unread(&tx, &woken)?;
             tx.commit()?;
             (msg_id, woken)
         };
-        self.wake(&woken);
+        self.wake_for_user(&woken);
         Ok(id)
     }
 

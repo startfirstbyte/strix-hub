@@ -401,6 +401,13 @@ impl Hub {
         }
     }
 
+    /// Like [`Hub::wake`], after the user acted: end the retry wait and start a new count of
+    /// failed attempts.
+    pub(crate) fn wake_for_user(&self, ids: &[i64]) {
+        crate::lock_or_recover(&self.wake_now, "wake_now").extend(ids);
+        self.wake(ids);
+    }
+
     // ---------------------------------------------------------------- Rooms
 }
 // ------------------------------------------------------------------ helpers

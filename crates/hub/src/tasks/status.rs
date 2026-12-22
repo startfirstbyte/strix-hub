@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{
-    Connection, params_from_iter,
+    Connection, OptionalExtension, params_from_iter,
     types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef},
 };
 
@@ -47,6 +47,10 @@ impl TaskStatus {
 
     pub(super) fn turn_source(self) -> Option<Self> {
         self.accepts_turn().then_some(self)
+    }
+
+    fn is_stopped(self) -> bool {
+        matches!(self, Self::Blocked | Self::Failed)
     }
 
     fn accepts_turn(self) -> bool {
@@ -493,7 +497,9 @@ fn write_change(
             values.extend([Value::from(id), Value::from(member)]);
         }
         Target::Interrupted => {
-            sql.push_str(" AND NOT EXISTS (SELECT 1 FROM harness_completions c WHERE c.task_id = tasks.id)
+            // A task that waits for an answer has no turn to recover.
+            sql.push_str(" AND waiting_on IS NULL
+            AND NOT EXISTS (SELECT 1 FROM harness_completions c WHERE c.task_id = tasks.id)
             AND NOT EXISTS (
                 SELECT 1 FROM permission_requests p
                 WHERE p.task_id = tasks.id AND p.member_id = tasks.member_id
@@ -505,6 +511,13 @@ fn write_change(
         }
     }
     let stage = observed_stage(event);
+    let was_stopped = if let Some(task) = target.task_id()
+        && !change.status.is_stopped()
+    {
+        is_stopped(conn, task)?
+    } else {
+        false
+    };
     let rows = match (target.task_id(), stage) {
         (None, Some(stage)) => apply_bulk_stage(conn, sql, values, stage)?,
         (task_id, stage) => {
@@ -519,6 +532,16 @@ fn write_change(
             rows
         }
     };
+    if rows > 0
+        && was_stopped
+        && let Some(task) = target.task_id()
+    {
+        // The Master heard that the plan was stopped. Its next outcome is news again.
+        conn.execute(
+            "UPDATE plans SET reported_at = NULL WHERE id = (SELECT plan_id FROM tasks WHERE id = ?1)",
+            [task],
+        )?;
+    }
     tracing::debug!(
         task = target.task_id(),
         ?actor,
@@ -528,6 +551,33 @@ fn write_change(
         "Task status changed"
     );
     Ok(rows)
+}
+
+/// Migration v17 only: cancel the open tasks of a member that left, and what depends on them. The
+/// lifecycle functions above need tables and columns that later migrations add. The next Hub start
+/// dispatches and reports the plan.
+pub(crate) fn cancel_tasks_at_v17(conn: &Connection, member: i64) -> Result<()> {
+    conn.execute(
+        "WITH RECURSIVE gone(id) AS (
+             SELECT id FROM tasks WHERE member_id = ?1 AND status NOT IN ('done', 'cancelled')
+             UNION
+             SELECT d.task_id FROM task_deps d JOIN gone ON d.depends_on = gone.id
+         )
+         UPDATE tasks SET status = 'cancelled', waiting_on = NULL,
+                finished_at = COALESCE(finished_at, unixepoch())
+         WHERE id IN gone AND status NOT IN ('done', 'cancelled')",
+        [member],
+    )?;
+    Ok(())
+}
+
+fn is_stopped(conn: &Connection, task: i64) -> Result<bool> {
+    let status: Option<TaskStatus> = conn
+        .query_row("SELECT status FROM tasks WHERE id = ?1", [task], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(status.is_some_and(TaskStatus::is_stopped))
 }
 
 fn apply_bulk_stage(

@@ -20,7 +20,7 @@ The Hub schedules agent turns, resumes saved CLI sessions, and delivers turn res
 - The Hub runs one turn per member, with at most three write turns and three read turns at once across rooms. Read turns have their own slots, so long write turns cannot hold up a review. When slots are full, the member whose message has waited longest goes first. In a room, one turn may hold the writer lock at a time. The Hub uses the executing task to decide access when a task exists. A user chat turn with no executing task is a write turn and takes the same lock. Read turns of every provider run alongside it, because their profiles cannot modify the working tree. Low memory delays new turns. [Write Access](permissions.md#write-access).
 - The default limit is 60 minutes of active time, configurable through `STRIX_TURN_TIMEOUT_MINS`. Waiting for in-turn approval pauses the clock.
 - User and Hub messages, Resume, Restart, and a finished turn wake the scheduler at once. A two-second tick covers quota resets, retry waits, and message batches. A turn that has to wait stays in the inbox and does not start a task.[^runner]
-- A failed turn records an event and retries after 1, 2, or 4 minutes, doubling up to 15 minutes.[^runner]
+- A failed turn records an event and is retried after 1 minute, then 2 minutes. After three failures in a row, the agent stops, one event names the options, and pending requests stay saved. A user message, Resume, Restart, or **Retry** on its task starts again at once.[^runner]
 
 ## Resume, Restart, and Remove
 

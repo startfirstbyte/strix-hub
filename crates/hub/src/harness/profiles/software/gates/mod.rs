@@ -5,6 +5,7 @@ mod independent_review;
 pub(in crate::harness) use evidence::Evidence;
 pub(in crate::harness) use fix_rounds::FixRounds;
 pub(in crate::harness) use independent_review::IndependentReview;
+pub(in crate::harness::profiles::software) use independent_review::NO_REVIEWER;
 
 use anyhow::Result;
 use serde_json::Value;

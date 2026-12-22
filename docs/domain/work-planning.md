@@ -75,6 +75,16 @@ Task lists submitted through `hub_tasks` use the built-in `software` profile. An
 
 Call `hub_task_update` with `state: "done"` and one `evidence` entry per criterion. Each entry includes the 1-based `criterion` number and concrete `detail`. Strix checks that evidence is present. A normal reply with missing evidence prompts the assignee once, then blocks the task if evidence is still missing.
 
-For deep work, the Hub assigns an eligible member of a different provider, preferring a member with the Code review label. The reviewer submits findings with `hub_task_review` and the assigned round number. An empty findings list approves the task. Findings from the first round return the task to its assignee for changes and fresh evidence. Findings from the second round stop the loop and ask the user to decide. When no independent reviewer is available, the task records a visible self-check note. **Mark done** explicitly records skipped verification for a software task. The user can direct the Master to choose a level before plan creation. The saved profile fixes that level for the life of the plan.
+For deep work, the Hub assigns an eligible member of a different provider, preferring a member with the Code review label. The reviewer submits findings with `hub_task_review` and the assigned round number. An empty findings list approves the task. Findings from the first round return the task to its assignee for changes and fresh evidence. Findings from the second round go to the user, who can mark the task done, cancel it, or choose **Request review**. That sends the findings back to the assignee and allows one more verified round, as often as the user wants.
+
+A reviewer that is out of quota is not chosen. A reviewer that ends a turn without a result gets one reminder. After the next turn without a result, the Hub assigns another provider. If none is available, the task waits for the user instead of passing with a self-check, and **Request review** asks again. A review that arrives after the one-hour deadline still counts while the task waits.
+
+When the room has no other provider at all, the task records a visible self-check note. **Mark done** explicitly records skipped verification for a software task. The user can direct the Master to choose a level before plan creation. The saved profile fixes that level for the life of the plan.
+
+## Failed, Waiting, and Stopped Tasks
+
+- A failed task turn is retried automatically until three turns in a row have failed. Then a room event names the options, and the plan is reported to the Master as blocked. **Retry**, Resume, or Restart begins a new count.
+- A Hub restart recovers only tasks that were running. A task that waits for the user or a provider keeps its state.
+- The Master gets a new plan report each time a blocked or stopped task moves on and the plan reaches an outcome again.
 
 [^tasks]: [plan.rs](../../crates/hub/src/tasks/plan.rs) validates and inserts plans; [dispatch.rs](../../crates/hub/src/tasks/dispatch.rs) releases dependencies and reports plan outcomes; [settlement.rs](../../crates/hub/src/tasks/settlement.rs) settles turns and recovers interrupted tasks; [actions.rs](../../crates/hub/src/tasks/actions.rs) handles updates, room views, and user actions.

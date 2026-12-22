@@ -9,4 +9,5 @@ test("groups multiple recipients by the original message rather than by agent", 
   assert.deepEqual([...groupQueuedMessages([first, second, third])], [[9, [first, second]], [10, [third]]]);
   assert.equal(queuedStatus(first), "Queued for Claude · Another agent is editing");
   assert.equal(queuedStatus(second), "Queued for Codex · Waiting to retry");
+  assert.match(queuedStatus({ ...first, reason: "stopped" }), /^Queued for Claude · Stopped after repeated errors/);
 });

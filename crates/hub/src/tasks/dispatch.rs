@@ -4,6 +4,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::assignment;
+use super::retry::MAX_TURN_ATTEMPTS;
 use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target};
 use super::{PLAN_REPORT_PREFIX, one_line};
@@ -452,29 +453,35 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
         title: String,
         status: String,
         note: Option<String>,
+        /// Nobody works on the task until the user or the Master acts.
+        stopped: bool,
     }
 
-    let mut task_stmt = conn
-        .prepare("SELECT id, title, status, note FROM tasks WHERE plan_id = ?1 ORDER BY id ASC")?;
+    let mut task_stmt = conn.prepare(
+        "SELECT id, title, status, note,
+                status = 'blocked' OR (status = 'failed' AND turn_failures >= ?2)
+         FROM tasks WHERE plan_id = ?1 ORDER BY id ASC",
+    )?;
     let mut woken = Vec::new();
     for pid in plan_ids {
         let tasks: Vec<PlanTaskRow> = task_stmt
-            .query_map([pid], |r| {
+            .query_map(params![pid, MAX_TURN_ATTEMPTS], |r| {
                 Ok(PlanTaskRow {
                     id: r.get(0)?,
                     title: r.get(1)?,
                     status: r.get(2)?,
                     note: r.get(3)?,
+                    stopped: r.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
         if tasks.is_empty() {
             continue;
         }
-        let any_blocked = tasks.iter().any(|t| t.status == "blocked");
+        let any_blocked = tasks.iter().any(|t| t.stopped);
         let all_terminal = tasks
             .iter()
-            .all(|t| matches!(t.status.as_str(), "done" | "cancelled" | "blocked"));
+            .all(|t| t.stopped || matches!(t.status.as_str(), "done" | "cancelled"));
         if !any_blocked && !all_terminal {
             continue;
         }
@@ -493,7 +500,7 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
             .iter()
             .map(
                 |t| match t.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                    Some(n) if t.status == "blocked" => {
+                    Some(n) if t.stopped => {
                         format!("#{} {} ({}: {})", t.id, t.title, t.status, one_line(n, 80))
                     }
                     _ => format!("#{} {} ({})", t.id, t.title, t.status),
@@ -550,6 +557,7 @@ pub(super) fn dispatch_and_report_for(
     recheck_gates(conn, room_id)?;
     let mut woken = dispatch_ready_tasks_for(conn, room_id, just_settled)?;
     for pending in harness::pending_in_room(conn, room_id)? {
+        workflow::report_missing_reviewer(conn, pending.task_id)?;
         for reviewer in workflow::request_review(conn, room_id, pending.task_id)? {
             if !woken.contains(&reviewer) {
                 woken.push(reviewer);

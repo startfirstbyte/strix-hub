@@ -35,7 +35,7 @@ export interface ProjectInfo {
 export interface QueuedRequest {
   member_id: number;
   label: string;
-  reason: "queued" | "working" | "busy" | "retry" | "quota";
+  reason: "queued" | "working" | "busy" | "retry" | "stopped" | "quota";
   message_id: number;
   preview: string;
 }

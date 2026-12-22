@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::dispatch::dispatch_ready_tasks_for;
 use super::settlement::{TaskTurnDecision, TaskTurnInput, ask_waiting_on, decide_task_turn};
@@ -750,6 +750,10 @@ fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
             h.begin_task_turn(worker, &turn).unwrap();
             assert!(h.agent_job(worker).unwrap().unwrap().can_write);
             h.read(&key).unwrap();
+            // The empty reply uses up the last attempt, so no retry wake is left.
+            h.conn()
+                .execute("UPDATE tasks SET turn_failures = 2", [])
+                .unwrap();
             h.settle_task_turn(
                 worker,
                 Instant::now(),
@@ -2705,8 +2709,9 @@ fn retry_failure_and_recovery_preserve_their_column_effects() {
     h.update_task(&key, 1, "waiting", Some("provider"), Some("review"))
         .unwrap();
     assert_task_row(&h, "running", Some("provider"), Some("review"), false, None);
-    assert_eq!(h.reset_interrupted_tasks().unwrap(), 1);
-    assert_task_row(&h, "queued", None, Some("review"), false, None);
+    // Nothing was interrupted: the task waits for another provider.
+    assert_eq!(h.reset_interrupted_tasks().unwrap(), 0);
+    assert_task_row(&h, "running", Some("provider"), Some("review"), false, None);
     h.update_task(&key, 1, "blocked", None, None).unwrap();
     assert_task_row(&h, "blocked", None, Some("review"), false, None);
     h.task_action(1, "retry").unwrap();
@@ -4033,4 +4038,292 @@ async fn an_expired_permission_request_posts_an_event_and_blocks_its_task() {
         .unwrap();
     assert!(note.contains("cargo doc"), "{note}");
     assert_eq!(plan_report, 1, "the Master hears about the blocked plan");
+}
+
+/// End the member's turn on its open task with a provider error or a reply.
+fn end_turn(h: &Hub, member: i64, key: &str, reply: Option<&str>, error: Option<&str>) {
+    let turn = h.turn_start(member).unwrap();
+    h.begin_task_turn(member, &turn).unwrap();
+    h.read(key).unwrap();
+    let reply = reply.map(|text| (text, None));
+    h.settle_task_turn(member, Instant::now(), false, &turn, reply, error)
+        .unwrap();
+}
+
+fn pending_wakes(h: &Hub, member: i64) -> i64 {
+    h.conn()
+        .query_row(
+            "SELECT count(*) FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL",
+            [member],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn count_messages(h: &Hub, room: &str, part: &str) -> usize {
+    let messages = h.messages(room, 0).unwrap();
+    messages.iter().filter(|m| m.body.contains(part)).count()
+}
+
+#[test]
+fn a_turn_that_fails_after_hub_read_is_retried_then_reported() {
+    let h = hub();
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    let master_key = h.agent_job(master).unwrap().unwrap().key;
+    h.read(&master_key).unwrap();
+    for attempt in 1..=3 {
+        assert_eq!(pending_wakes(&h, worker), 1, "attempt {attempt}");
+        assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+        assert_eq!(pending_wakes(&h, master), 0, "attempt {attempt}");
+        end_turn(&h, worker, &key, None, Some("connection lost"));
+        assert_eq!(task_status(&h, 1), "failed");
+    }
+    assert_eq!(pending_wakes(&h, worker), 0, "no fourth automatic attempt");
+    assert_eq!(
+        count_messages(&h, &room, "stopped after 3 failed attempts"),
+        1
+    );
+    assert_eq!(count_messages(&h, &room, "Plan #1 blocked:"), 1);
+    assert_eq!(pending_wakes(&h, master), 1, "the Master hears about it");
+
+    h.task_action(1, "retry").unwrap();
+    assert!(h.wake_now.lock().unwrap().contains(&worker));
+    end_turn(&h, worker, &key, None, Some("connection lost"));
+    assert_eq!(pending_wakes(&h, worker), 1, "Retry starts a new count");
+    end_turn(&h, worker, &key, Some("All good"), None);
+    assert_eq!(task_status(&h, 1), "done");
+    assert_eq!(count_messages(&h, &room, "Plan #1 complete:"), 1);
+}
+
+#[test]
+fn resume_restarts_a_task_that_used_up_its_attempts() {
+    let h = hub();
+    let (_, _, worker, key) = assigned_worker(&h, "Code");
+    for _ in 0..3 {
+        end_turn(&h, worker, &key, None, Some("connection lost"));
+    }
+    h.resume_agent(worker).unwrap();
+    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+    end_turn(&h, worker, &key, None, Some("connection lost"));
+    assert_eq!(pending_wakes(&h, worker), 1, "Resume starts a new count");
+}
+
+#[test]
+fn a_hub_restart_keeps_tasks_that_wait_for_an_answer() {
+    for target in ["user", "provider"] {
+        let h = hub();
+        let (_, _, worker, key) = assigned_worker(&h, "Code");
+        let turn = h.turn_start(worker).unwrap();
+        h.begin_task_turn(worker, &turn).unwrap();
+        h.read(&key).unwrap();
+        h.update_task(&key, 1, "waiting", Some(target), Some("which color?"))
+            .unwrap();
+        h.reset_interrupted_tasks().unwrap();
+        let waiting_on: Option<String> = h
+            .conn()
+            .query_row("SELECT waiting_on FROM tasks WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(task_status(&h, 1), "running", "{target}");
+        assert_eq!(waiting_on.as_deref(), Some(target));
+        assert_eq!(pending_wakes(&h, worker), 0, "{target}");
+    }
+}
+
+#[test]
+fn the_master_hears_again_when_a_blocked_plan_moves_on() {
+    let h = hub();
+    let (room, _, _, key) = assigned_worker(&h, "Code");
+    let block = || {
+        h.update_task(&key, 1, "blocked", None, Some("needs a key"))
+            .unwrap()
+    };
+    block();
+    assert_eq!(count_messages(&h, &room, "Plan #1 blocked:"), 1);
+    h.task_action(1, "retry").unwrap();
+    block();
+    assert_eq!(count_messages(&h, &room, "Plan #1 blocked:"), 2);
+    h.task_action(1, "done").unwrap();
+    assert_eq!(count_messages(&h, &room, "Plan #1 complete:"), 1);
+}
+
+/// A deep task by Codex (the worker) in review, with Claude (the Master) as the only reviewer.
+/// With `third`, Antigravity can review as well.
+struct ReviewRoom {
+    h: Hub,
+    room: String,
+    author_key: String,
+    reviewer: i64,
+    reviewer_key: String,
+    third: Option<i64>,
+}
+
+fn review_room(third: bool, reviewer_quota: bool) -> ReviewRoom {
+    let h = hub();
+    let (room, reviewer, reviewer_key, author, author_key) = setup_room_with_worker(&h, "codex");
+    h.update_member_labels(author, &[label_id(&h, "Design")], None, None)
+        .unwrap();
+    let third = third.then(|| {
+        h.launch_test_agent(&room, crate::agents::Provider::Antigravity, &["Planning"])
+            .unwrap()
+    });
+    let mut task = serde_json::json!({
+        "label": "Design", "title": "Change the layout", "level": "deep", "provider": "codex",
+        "done_when": ["Layout fits mobile"]
+    });
+    task["brief"] = "Do it".into();
+    h.create_software_tasks(&reviewer_key, &[serde_json::from_value(task).unwrap()])
+        .unwrap();
+    h.dispatch_for_test(&room);
+    h.read(&reviewer_key).unwrap();
+    if reviewer_quota {
+        h.conn()
+            .execute(
+                "UPDATE members SET quota_until = unixepoch() + 3600 WHERE id = ?1",
+                [reviewer],
+            )
+            .unwrap();
+    }
+    verified_software_task(&h, &author_key, 1);
+    ReviewRoom {
+        h,
+        room,
+        author_key,
+        reviewer,
+        reviewer_key,
+        third,
+    }
+}
+
+impl ReviewRoom {
+    fn view(&self) -> serde_json::Value {
+        serde_json::to_value(&self.h.room_tasks(&self.room).unwrap()[0].tasks[0]).unwrap()
+    }
+
+    fn assigned(&self) -> Option<i64> {
+        self.h
+            .conn()
+            .query_row(
+                "SELECT reviewer_id FROM software_reviews ORDER BY round DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    fn end_reviewer_turn(&self, error: Option<&str>) {
+        end_turn(
+            &self.h,
+            self.reviewer,
+            &self.reviewer_key,
+            error.is_none().then_some("Looks fine"),
+            error,
+        );
+    }
+}
+
+#[test]
+fn a_reviewer_out_of_quota_is_skipped_or_the_user_is_told() {
+    let r = review_room(true, true);
+    assert_eq!(r.assigned(), r.third);
+    assert_eq!(r.view()["state"], "waiting_provider");
+
+    let r = review_room(false, true);
+    assert_eq!(r.assigned(), None);
+    let view = r.view();
+    assert_eq!(view["state"], "needs_user", "never a silent self-check");
+    assert!(
+        view["note"]
+            .as_str()
+            .unwrap()
+            .contains("No independent reviewer is available"),
+        "{view}"
+    );
+    r.h.conn()
+        .execute("UPDATE members SET quota_until = NULL", [])
+        .unwrap();
+    r.h.dispatch_for_test(&r.room);
+    assert_eq!(r.assigned(), Some(r.reviewer));
+    assert_eq!(r.view()["state"], "waiting_provider");
+}
+
+#[test]
+fn a_reviewer_that_never_submits_is_reminded_once_then_replaced() {
+    for third in [true, false] {
+        let r = review_room(third, false);
+        assert_eq!(r.assigned(), Some(r.reviewer));
+        r.end_reviewer_turn(None);
+        assert_eq!(pending_wakes(&r.h, r.reviewer), 1, "one reminder");
+        assert_eq!(r.assigned(), Some(r.reviewer));
+        r.end_reviewer_turn(Some("connection lost"));
+        assert_eq!(pending_wakes(&r.h, r.reviewer), 0, "no second reminder");
+        if third {
+            assert_eq!(r.assigned(), r.third);
+            assert_eq!(pending_wakes(&r.h, r.third.unwrap()), 1);
+            assert_eq!(r.view()["state"], "waiting_provider");
+            assert!(r.h.review_task(&r.reviewer_key, 1, 1, &[]).is_err());
+            continue;
+        }
+        let view = r.view();
+        assert_eq!(view["state"], "needs_user");
+        assert_eq!(view["can_request_review"], true);
+        r.h.task_action(1, "review").unwrap();
+        assert_eq!(r.view()["state"], "waiting_provider");
+        assert_eq!(pending_wakes(&r.h, r.reviewer), 1, "asked again");
+        r.h.review_task(&r.reviewer_key, 1, 1, &[]).unwrap();
+        assert_eq!(task_status(&r.h, 1), "done");
+    }
+}
+
+#[test]
+fn a_review_that_arrives_after_the_deadline_still_counts() {
+    for findings in [vec![], vec!["Footer is clipped".to_string()]] {
+        let r = review_room(false, false);
+        r.h.conn()
+            .execute("UPDATE task_gate_state SET deadline = 1", [])
+            .unwrap();
+        gate_timeouts::check_waiting_rooms(&r.h).unwrap();
+        assert_eq!(r.view()["state"], "needs_user");
+        r.h.review_task(&r.reviewer_key, 1, 1, &findings).unwrap();
+        let expected = if findings.is_empty() {
+            "done"
+        } else {
+            "queued"
+        };
+        assert_eq!(task_status(&r.h, 1), expected);
+    }
+}
+
+#[test]
+fn the_user_can_allow_one_more_review_round() {
+    let r = review_room(false, false);
+    let find = |round: i64| {
+        let findings = [format!("Problem {round}")];
+        r.h.review_task(&r.reviewer_key, 1, round, &findings)
+            .unwrap();
+    };
+    assert_eq!(r.view()["can_request_review"], false);
+    assert!(r.h.task_action(1, "review").is_err());
+    find(1);
+    verified_software_task(&r.h, &r.author_key, 1);
+    find(2);
+    for round in [3, 4] {
+        assert_eq!(r.view()["state"], "needs_user");
+        assert_eq!(r.view()["can_request_review"], true);
+        r.h.task_action(1, "review").unwrap();
+        assert_eq!(task_status(&r.h, 1), "queued");
+        assert_eq!(
+            count_messages(&r.h, &r.room, "User allowed another review round"),
+            round - 2
+        );
+        verified_software_task(&r.h, &r.author_key, 1);
+        assert_eq!(r.view()["state"], "waiting_provider");
+        if round == 3 {
+            find(3);
+        }
+    }
+    r.h.review_task(&r.reviewer_key, 1, 4, &[]).unwrap();
+    assert_eq!(task_status(&r.h, 1), "done");
 }

@@ -766,6 +766,8 @@ fn fill_room(h: &Hub, folder: &str, marker: &str) -> RoomInfo {
                      VALUES ((SELECT max(id) FROM tasks), '[]');
                  INSERT INTO software_reviews(task_id, round, reviewer_id)
                      VALUES ((SELECT max(id) FROM tasks), 1, {first});
+                 INSERT INTO software_review_skips(task_id, member_id)
+                     VALUES ((SELECT max(id) FROM tasks), {first});
                  INSERT INTO task_stage_history(task_id, stage)
                      VALUES ((SELECT max(id) FROM tasks), 'plan');
                  INSERT INTO turn_usage(member_id, room_id, provider, status, source)

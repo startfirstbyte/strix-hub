@@ -3,7 +3,7 @@ use super::{
     initial_cli_session,
 };
 use crate::hub::{Hub, Member, insert_event, member_by_id};
-use crate::tasks::quota;
+use crate::tasks::{quota, retry};
 use anyhow::{Result, bail};
 use rusqlite::params;
 use std::time::Instant;
@@ -201,6 +201,7 @@ impl Hub {
             "INSERT OR IGNORE INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
             params![member_id, msg],
         )?;
+        retry::restart_failed(&tx, m.room_id, member_id)?;
         let mut woken = quota::clear_after_recovery(&tx, m.room_id, member_id)?;
         tx.commit()?;
         drop(conn);
@@ -236,6 +237,7 @@ fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     if n > 0 {
         start_fresh_session(conn, member_id, session.as_deref())?;
         discard_session_handoff(conn, member_id)?;
+        retry::restart_failed(conn, m.room_id, member_id)?;
     }
     insert_event(
         conn,

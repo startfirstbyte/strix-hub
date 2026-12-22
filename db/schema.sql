@@ -129,7 +129,8 @@ CREATE TABLE tasks (
   created_at  INTEGER NOT NULL DEFAULT (unixepoch()),
   finished_at INTEGER,
   step_id TEXT,
-  result_msg_id INTEGER REFERENCES messages(id) ON DELETE SET NULL -- Final reply from the turn that completed the task
+  result_msg_id INTEGER REFERENCES messages(id) ON DELETE SET NULL, -- Final reply from the turn that completed the task
+  turn_failures INTEGER NOT NULL DEFAULT 0  -- Failed turns in a row. Automatic retries stop at three
 );
 CREATE INDEX idx_tasks_plan ON tasks(plan_id, id);
 CREATE INDEX idx_tasks_member ON tasks(member_id, status);
@@ -170,15 +171,24 @@ CREATE TABLE software_task_checks (
   criteria TEXT NOT NULL,
   evidence TEXT NOT NULL DEFAULT '{}',
   reminded INTEGER NOT NULL DEFAULT 0 CHECK (reminded IN (0, 1)),
-  decision TEXT CHECK (decision IN ('user_override', 'self_check'))
+  decision TEXT CHECK (decision IN ('user_override', 'self_check')),
+  extra_rounds INTEGER NOT NULL DEFAULT 0   -- Review rounds the user allowed after the first two
 );
 
 CREATE TABLE software_reviews (
   task_id INTEGER NOT NULL REFERENCES software_task_checks(task_id) ON DELETE CASCADE,
-  round INTEGER NOT NULL CHECK (round IN (1, 2)),
+  round INTEGER NOT NULL CHECK (round >= 1),
   reviewer_id INTEGER NOT NULL REFERENCES members(id),
   findings TEXT,
+  reminded INTEGER NOT NULL DEFAULT 0 CHECK (reminded IN (0, 1)),
   PRIMARY KEY (task_id, round)
+);
+
+-- Reviewers that did not submit a review after the reminder
+CREATE TABLE software_review_skips (
+  task_id INTEGER NOT NULL REFERENCES software_task_checks(task_id) ON DELETE CASCADE,
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  PRIMARY KEY (task_id, member_id)
 );
 
 CREATE TABLE task_quota_failures (
