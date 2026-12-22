@@ -568,6 +568,36 @@ pub(crate) fn dispatch_and_report(conn: &Connection, room_id: i64) -> Result<Vec
     dispatch_and_report_for(conn, room_id, None)
 }
 
+/// Block a running task whose permission request expired without an answer, and report it. Leaves
+/// the task alone when it waits for something else or another request can still be answered.
+/// Returns the members to wake.
+pub(crate) fn block_after_expired_permission(
+    conn: &Connection,
+    room_id: i64,
+    task: i64,
+    member: i64,
+    note: &str,
+) -> Result<Vec<i64>> {
+    let held: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND status = 'running' AND waiting_on IS NULL)",
+        [task],
+        |r| r.get(0),
+    )?;
+    if !held || crate::permissions::has_pending_for_task(conn, task)? {
+        return Ok(Vec::new());
+    }
+    let blocked = status::apply(
+        conn,
+        Target::Assignment(task, member),
+        Actor::Hub,
+        Event::Block(Some(note)),
+    )?;
+    if blocked == 0 {
+        return Ok(Vec::new());
+    }
+    dispatch_and_report(conn, room_id)
+}
+
 /// Members leave the labeling room: cancel out any member openings, cancel out dependencies, and report plan results.
 pub(crate) fn on_member_removed(
     conn: &Connection,

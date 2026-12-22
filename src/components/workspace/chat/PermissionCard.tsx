@@ -110,7 +110,7 @@ function RuleEditor({ p, rules, agy, onPatch }: {
         </div>
       )}
       {p.once_only && (
-        <div className="small muted">This command can't be split safely (loop or substitution), so it can only be allowed once.</div>
+        <div className="small muted">This command can only be allowed once. It can't be split safely, or the saved rule would also allow unsafe commands.</div>
       )}
     </>
   );

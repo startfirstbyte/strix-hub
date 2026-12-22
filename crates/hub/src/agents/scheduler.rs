@@ -8,7 +8,7 @@ use rusqlite::params;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
@@ -449,6 +449,9 @@ pub(crate) fn admit_agent_turn(
     Ok(Some((job, turn)))
 }
 
+/// How long shutdown waits for the processes of running turns to end.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
+
 struct TurnDone {
     member_id: i64,
     ok: bool,
@@ -488,6 +491,9 @@ fn handle_done_turn(
 /// Start the turns that can run now, then wait until something can change that: a wake, a
 /// finished turn, or the next tick. The tick covers quota resets, retry waits and message
 /// batches. A turn that must wait only stays in the inbox, so it never wakes the loop itself.
+///
+/// Cancelling `ct` stops every running turn. The loop returns once their processes have ended,
+/// or after [`SHUTDOWN_WAIT`].
 pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) {
     let mut running = RunningTurns::new();
     let mut cooldown: HashMap<i64, (u32, Instant)> = HashMap::new();
@@ -503,7 +509,9 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
         }
         // Also reports the recovery when no turn is waiting.
         hub.memory_low();
-        start_ready_turns(&hub, &eng, &mut running, &mut cooldown, &done_tx);
+        if !ct.is_cancelled() {
+            start_ready_turns(&hub, &eng, &mut running, &mut cooldown, &done_tx, &ct);
+        }
         tokio::select! {
             biased;
             _ = ct.cancelled() => break,
@@ -514,6 +522,21 @@ pub async fn agent_loop(hub: Arc<Hub>, eng: AgentEngine, ct: CancellationToken) 
             _ = tokio::time::sleep(TICK) => {}
         }
     }
+    wait_for_turns(&mut running, &mut done_rx).await;
+}
+
+/// Wait until the processes of stopped turns have ended, for at most [`SHUTDOWN_WAIT`].
+async fn wait_for_turns(running: &mut RunningTurns, done_rx: &mut UnboundedReceiver<TurnDone>) {
+    let deadline = tokio::time::Instant::now() + SHUTDOWN_WAIT;
+    while !running.is_empty() {
+        match tokio::time::timeout_at(deadline, done_rx.recv()).await {
+            Ok(Some(done)) => running.remove(&done.member_id),
+            Ok(None) | Err(_) => {
+                tracing::warn!(target: super::LOG_TARGET, turns = running.len(), "Agent turns did not stop before shutdown");
+                break;
+            }
+        };
+    }
 }
 
 fn start_ready_turns(
@@ -522,6 +545,7 @@ fn start_ready_turns(
     running: &mut RunningTurns,
     cooldown: &mut HashMap<i64, (u32, Instant)>,
     done_tx: &UnboundedSender<TurnDone>,
+    shutdown: &CancellationToken,
 ) {
     let ids = match hub.agents_with_work() {
         Ok(ids) => ids,
@@ -538,7 +562,7 @@ fn start_ready_turns(
             .get(&id)
             .is_some_and(|(_, until)| *until > Instant::now());
         if !cooling && !running.contains_key(&id) {
-            start_turn(hub, eng, running, cooldown, done_tx, id);
+            start_turn(hub, eng, running, cooldown, done_tx, shutdown, id);
         }
     }
 }
@@ -549,11 +573,12 @@ fn start_turn(
     running: &mut RunningTurns,
     cooldown: &mut HashMap<i64, (u32, Instant)>,
     done_tx: &UnboundedSender<TurnDone>,
+    shutdown: &CancellationToken,
     id: i64,
 ) {
     let started = Instant::now();
     // Registered before admission, so a stop or a room deletion right after it finds the turn.
-    let cancel = CancellationToken::new();
+    let cancel = shutdown.child_token();
     crate::lock_or_recover(&hub.agent_runs, "agent_runs").insert(id, cancel.clone());
     let exited = CancellationToken::new();
     crate::lock_or_recover(&hub.turn_exits, "turn_exits").insert(id, exited.clone());
@@ -577,7 +602,7 @@ fn start_turn(
         ok: false,
         started,
     };
-    let (hub, eng) = (hub.clone(), eng.clone());
+    let (hub, eng, shutdown) = (hub.clone(), eng.clone(), shutdown.clone());
     tokio::spawn(async move {
         // Signals the end of this task, however it ends.
         let _exit_guard = exit_guard;
@@ -597,6 +622,11 @@ fn start_turn(
             hub.load_turn_rules(&mut job);
             let cancelled = cancel.clone();
             let result = run_agent_turn(&hub, &eng, &job, cancel).await;
+            // Leave the turn recorded as running. The next start reports the interruption and
+            // recovers its task, as after a crash, and no error reaches the room now.
+            if result.is_err() && shutdown.is_cancelled() {
+                return;
+            }
             done.ok = finish_scheduled_turn(
                 &hub,
                 &job,

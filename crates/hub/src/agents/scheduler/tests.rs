@@ -232,6 +232,7 @@ fn an_unreadable_inbox_keeps_the_queued_notice() {
             &mut RunningTurns::new(),
             &mut HashMap::new(),
             &done_tx,
+            &CancellationToken::new(),
         );
         crate::lock_or_recover(&hub.queued_notice, "queued_notice").contains(&7)
     };
@@ -262,4 +263,61 @@ async fn a_panicking_turn_still_reports_that_it_ended() {
     assert!(turn.await.is_err());
     let done = rx.recv().await.unwrap();
     assert!(done.member_id == 7 && !done.ok);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_ends_running_turns_and_leaves_them_for_the_startup_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub();
+    let room = legacy_room(&hub, dir.path());
+    let member = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
+        .unwrap();
+    hub.conn()
+        .execute("UPDATE members SET cli_session_id = NULL", [])
+        .unwrap();
+    let engine = AgentEngine {
+        claude: Some(fake_cli(
+            dir.path(),
+            "claude",
+            "cat > /dev/null; sleep 60 & echo $! > \"$d/pid\"; wait",
+        )),
+        ..engine(dir.path())
+    };
+    let ct = CancellationToken::new();
+    let looped = tokio::spawn(agent_loop(hub.clone(), engine, ct.clone()));
+    hub.post_user(&room.code, "@Claude start").unwrap();
+    let saved = dir.path().join("pid");
+    wait_for("the turn", || {
+        std::fs::read_to_string(&saved).is_ok_and(|text| text.ends_with('\n'))
+    })
+    .await;
+    let pid: i32 = std::fs::read_to_string(&saved)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    ct.cancel();
+    looped.await.unwrap();
+    // SAFETY: Signal 0 only checks whether the process exists.
+    let alive = || unsafe { libc::kill(pid, 0) } == 0;
+    for _ in 0..100 {
+        if !alive() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!alive(), "the turn outlived the Hub");
+    let status = || hub.members(&room.code).unwrap()[0].status.clone();
+    assert_eq!(
+        status(),
+        "working",
+        "the next start reports the interruption"
+    );
+    assert_eq!(events(&hub, &room.code, "could not run"), 0);
+    hub.reset_interrupted_turns().unwrap();
+    assert_eq!(status(), "waiting");
+    assert_eq!(hub.agents_with_work().unwrap(), [member]);
 }

@@ -3954,3 +3954,83 @@ fn a_master_cannot_block_another_members_task() {
     assert_eq!(error.to_string(), "Only the assignee can set this status");
     assert_eq!(task_status(&h, task), before);
 }
+
+#[tokio::test]
+async fn an_expired_permission_request_posts_an_event_and_blocks_its_task() {
+    let h = std::sync::Arc::new(hub());
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    h.read(&key).unwrap();
+    let ask = |command: &str| {
+        let denial = crate::permissions::Denial {
+            tool_name: "Bash".into(),
+            input: serde_json::json!({"command": command}),
+        };
+        h.add_permission_requests(worker, &[denial]).unwrap()[0]
+    };
+    let (old, recent) = (ask("cargo test"), ask("cargo doc"));
+    h.settle_task_turn(
+        worker,
+        Instant::now(),
+        false,
+        &turn,
+        Some(("waiting", None)),
+        None,
+    )
+    .unwrap();
+    h.active_turns.lock().unwrap().clear();
+    assert_eq!(task_status(&h, 1), "running");
+    let age = |id: i64| {
+        h.conn()
+            .execute(
+                "UPDATE permission_requests SET created_at = created_at - ?1 WHERE id = ?2",
+                [REQUEST_TTL_SECS + 60, id],
+            )
+            .unwrap();
+    };
+    let expired = |id: i64| {
+        let text = format!("Permission request #{id} for `");
+        let messages = h.messages(&room, 0).unwrap();
+        messages
+            .iter()
+            .filter(|m| m.body.starts_with(&text))
+            .count()
+    };
+    let ct = tokio_util::sync::CancellationToken::new();
+    let sweep = async |id: i64| {
+        age(id);
+        let looped = tokio::spawn(gate_timeouts::gate_timeout_loop(
+            h.clone(),
+            ct.child_token(),
+        ));
+        for _ in 0..200 {
+            if expired(id) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        looped.abort();
+        assert_eq!(expired(id), 1);
+    };
+    sweep(old).await;
+    assert_eq!(
+        task_status(&h, 1),
+        "running",
+        "the other request can still be answered"
+    );
+    sweep(recent).await;
+    assert_eq!(task_status(&h, 1), "blocked");
+    let (note, plan_report): (String, i64) = h
+        .conn()
+        .query_row(
+            "SELECT (SELECT note FROM tasks WHERE id = 1),
+                    (SELECT count(*) FROM inbox i JOIN messages m ON m.id = i.message_id
+                     WHERE i.member_id = ?1 AND m.body LIKE 'Plan #% blocked:%')",
+            [master],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(note.contains("cargo doc"), "{note}");
+    assert_eq!(plan_report, 1, "the Master hears about the blocked plan");
+}

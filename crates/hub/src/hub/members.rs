@@ -150,6 +150,9 @@ impl Hub {
         }
         let woken = crate::tasks::on_member_removed(&tx, m.room_id, m.id)?;
         tx.commit()?;
+        if let Err(error) = self.end_full_access_without_writers(&conn, m.room_id) {
+            tracing::warn!(room = m.room_id, %error, "Could not finish ending Full access");
+        }
         drop(conn);
         self.wake(&woken);
         self.stop_agent(member_id);

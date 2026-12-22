@@ -2,7 +2,7 @@ use super::{
     AgentJob, LARGE_SESSION_ROLLOVER_TOKENS, Provider, SESSION_ROLLOVER_TOKENS, SessionSize,
     initial_cli_session,
 };
-use crate::hub::{Hub, insert_event, member_by_id};
+use crate::hub::{Hub, Member, insert_event, member_by_id};
 use crate::tasks::quota;
 use anyhow::{Result, bail};
 use rusqlite::params;
@@ -122,6 +122,8 @@ impl Hub {
 
     /// For agent Strix to reopen from the beginning of the new session (Restart button on the Members screen).
     pub(crate) fn restart_agent(&self, member_id: i64) -> Result<()> {
+        // Check before `mark_resumed`, which must not run under the connection lock.
+        ensure_in_room(&member_by_id(&self.conn(), member_id)?)?;
         self.mark_resumed(member_id);
         let woken = {
             let conn = self.conn();
@@ -160,9 +162,7 @@ impl Hub {
             )?;
             (m, launched)
         };
-        if m.status == "removed" {
-            bail!("{} has left the room", m.label);
-        }
+        ensure_in_room(&m)?;
         if !launched {
             bail!(
                 "{} was not launched by Strix and cannot be restarted",
@@ -210,10 +210,19 @@ impl Hub {
     }
 }
 
+fn ensure_in_room(member: &Member) -> Result<()> {
+    if member.status == "removed" {
+        bail!("{} has left the room", member.label);
+    }
+    Ok(())
+}
+
 /// Restart's DB recording: new session, debug and waiting schedule.
 /// (or no turn at all).
 fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     let m = member_by_id(conn, member_id)?;
+    // The member can leave between the first check and this transaction.
+    ensure_in_room(&m)?;
     let app: String =
         conn.query_row("SELECT app FROM members WHERE id = ?1", [member_id], |r| {
             r.get(0)

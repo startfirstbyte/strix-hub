@@ -2797,7 +2797,7 @@ fn agy_turn_rules_child() {
     };
     let once = grant("npx tsc", "once");
     let user_owned = grant("cargo test", "once");
-    let always = grant("git add .", "always");
+    let always = grant("make build", "always");
     let seed = json!({"permissions": {"allow": [&user_owned]}});
     std::fs::write(&settings, seed.to_string()).unwrap();
 

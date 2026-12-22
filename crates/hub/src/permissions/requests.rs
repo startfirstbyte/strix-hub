@@ -2,6 +2,7 @@ use super::grants::always_rules;
 use super::policy::{WritePolicy, edit_path, in_strix_dir, is_edit_tool, member_folder};
 use super::rules::{
     command_of, is_dangerous, literal_compound, rule_covered, rules_of, suggest_rules, to_agy_rule,
+    wildcard_covers_risky,
 };
 use super::{
     Denial, EVENT_COMMAND_CHARS, MAX_COMMAND_CHARS, MAX_INPUT_JSON_BYTES, MAX_LISTED,
@@ -490,7 +491,8 @@ fn request_view_from_row(
         .collect();
     let agy_list: Vec<&str> = rules.iter().filter_map(|o| o.agy_rule.as_deref()).collect();
     let agy_rule = (!agy_list.is_empty()).then(|| agy_list.join(", "));
-    let once_only = rules.iter().any(|o| literal_compound(&o.rule));
+    let once_only = rules.iter().any(|o| literal_compound(&o.rule))
+        || agy_list.iter().any(|rule| wildcard_covers_risky(rule));
     let status: String = r.get(8)?;
     let created_at: i64 = r.get(10)?;
     let already_allowed = if status == "pending" {
@@ -524,18 +526,104 @@ fn request_view_from_row(
     })
 }
 
+struct OverdueRequest {
+    id: i64,
+    room: i64,
+    member: i64,
+    task: Option<i64>,
+    action: String,
+}
+
+fn overdue_requests(conn: &Connection, room: Option<i64>) -> Result<Vec<OverdueRequest>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT id, room_id, member_id, task_id, command FROM permission_requests
+             WHERE status = 'pending' AND created_at < unixepoch() - ?1
+               AND (?2 IS NULL OR room_id = ?2)
+             ORDER BY id",
+        )?
+        .query_map(params![REQUEST_TTL_SECS, room], |r| {
+            // Only the first line: the body of an edit stays on the card.
+            let command: String = r.get(4)?;
+            let first = command.lines().next().unwrap_or_default();
+            Ok(OverdueRequest {
+                id: r.get(0)?,
+                room: r.get(1)?,
+                member: r.get(2)?,
+                task: r.get(3)?,
+                action: one_line(first, EVENT_COMMAND_CHARS),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 impl Hub {
+    /// Expire unanswered requests in every room, without waiting for someone to list them.
+    pub(crate) fn expire_overdue_permissions(&self) -> Result<()> {
+        let woken = self.expire_overdue_in(&self.conn(), None)?;
+        self.wake(&woken);
+        Ok(())
+    }
+
+    /// Expire requests older than [`REQUEST_TTL_SECS`], tell the room, and block the task that
+    /// was waiting for the answer. Returns the members to wake after the lock is released.
+    pub(super) fn expire_overdue_in(
+        &self,
+        conn: &Connection,
+        room: Option<i64>,
+    ) -> Result<Vec<i64>> {
+        let overdue = overdue_requests(conn, room)?;
+        if overdue.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = conn.unchecked_transaction()?;
+        for request in &overdue {
+            super::denial::expire_requests(
+                &tx,
+                "UPDATE permission_requests SET status = 'expired', decided_at = unixepoch()
+                 WHERE id = ?1 AND status = 'pending'",
+                [request.id],
+            )?;
+            insert_event(
+                &tx,
+                request.room,
+                &format!(
+                    "Permission request #{} for `{}` expired after 24 hours without an answer. Ask the agent to request it again if it is still needed.",
+                    request.id, request.action
+                ),
+            )?;
+        }
+        let mut woken = Vec::new();
+        for request in &overdue {
+            // A turn that executes the task now decides its outcome when it ends.
+            let Some(task) = request
+                .task
+                .filter(|t| self.exec_task(request.member) != Some(*t))
+            else {
+                continue;
+            };
+            let note = format!(
+                "Needs permission for `{}`. Request #{} expired without an answer.",
+                request.action, request.id
+            );
+            woken.extend(crate::tasks::block_after_expired_permission(
+                &tx,
+                request.room,
+                task,
+                request.member,
+                &note,
+            )?);
+        }
+        tx.commit()?;
+        Ok(woken)
+    }
+
     /// The room's permission requirements, id increasing gradually (maximum 200 nearest).
     /// 24 hours marked as expiry before payment.
     pub(crate) fn permission_requests(&self, code: &str) -> Result<Vec<PermissionRequestView>> {
         let conn = self.conn();
         let rid = room_id(&conn, code)?;
-        super::denial::expire_requests(
-            &conn,
-            "UPDATE permission_requests SET status='expired', decided_at=unixepoch()
-             WHERE room_id=?1 AND status='pending' AND created_at < unixepoch() - ?2",
-            params![rid, REQUEST_TTL_SECS],
-        )?;
+        self.wake(&self.expire_overdue_in(&conn, Some(rid))?);
         let always = RoomAlwaysRules::load(&conn, rid)?;
         let mut stmt = conn.prepare(
             "SELECT * FROM (

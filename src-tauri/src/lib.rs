@@ -8,7 +8,8 @@
 
 use std::{
     sync::{Arc, LazyLock, OnceLock},
-    time::Duration,
+    thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 use base64::Engine;
@@ -229,7 +230,7 @@ async fn cancel_login(provider: String) -> Result<(), CommandError> {
 
 /// Run the Hub in private stream. If the port already has another Hub (e.g. `strix serve`
 /// It's the same data folder, the same token.
-fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
+fn start_hub(ct: CancellationToken) -> anyhow::Result<JoinHandle<()>> {
     let data_dir = strix::data_dir();
     std::fs::create_dir_all(&data_dir)?;
     let token = strix::auth::load_or_create_token(&data_dir)?;
@@ -241,7 +242,7 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
         token,
         owner_key: owner_key.clone(),
     });
-    std::thread::Builder::new()
+    let hub = std::thread::Builder::new()
         .name("strix-hub".into())
         .spawn(move || {
             let rt = match tokio::runtime::Runtime::new() {
@@ -257,7 +258,7 @@ fn start_hub(ct: CancellationToken) -> anyhow::Result<()> {
                 );
             }
         })?;
-    Ok(())
+    Ok(hub)
 }
 
 /// wry turns off WebView2's `IsPinchZoomEnabled` when zooming by shortcut is turned off (Tauri's default). When
@@ -294,11 +295,28 @@ fn enable_pinch_events(app: &tauri::AppHandle) {
     }
 }
 
-fn shutdown_app<G>(stop: &CancellationToken, logging: &mut Option<G>) {
+/// How long the app waits for the Hub to stop its agents before it exits.
+const HUB_STOP_WAIT: Duration = Duration::from_secs(5);
+
+fn shutdown_app<G>(
+    stop: &CancellationToken,
+    hub: &mut Option<JoinHandle<()>>,
+    logging: &mut Option<G>,
+) {
     stop.cancel();
     // Clear pending attempts and release the lock before canceling their PTYs.
     for session in LOGIN_SESSIONS.drain() {
         session.cancel();
+    }
+    // Exiting now would leave the agents of running turns behind.
+    if let Some(hub) = hub.take() {
+        let deadline = Instant::now() + HUB_STOP_WAIT;
+        while !hub.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !hub.is_finished() {
+            tracing::warn!("The Hub did not stop before the app closed");
+        }
     }
     // Tauri exits the process without unwinding the main stack, and startup errors exit directly.
     drop(logging.take());
@@ -307,6 +325,7 @@ fn shutdown_app<G>(stop: &CancellationToken, logging: &mut Option<G>) {
 fn handle_startup_build_error<G, E: std::fmt::Display>(
     error: &E,
     stop: &CancellationToken,
+    hub: &mut Option<JoinHandle<()>>,
     logging: &mut Option<G>,
 ) {
     tracing::error!(
@@ -314,16 +333,20 @@ fn handle_startup_build_error<G, E: std::fmt::Display>(
         %error,
         "Could not open the Strix window"
     );
-    shutdown_app(stop, logging);
+    shutdown_app(stop, hub, logging);
 }
 
 /// Running the app.
 pub fn run() {
     let mut logging = strix::logging::init_logging(&strix::data_dir(), "app.log");
     let ct = CancellationToken::new();
-    if let Err(e) = start_hub(ct.clone()) {
-        tracing::error!("Could not start the Hub: {e}");
-    }
+    let mut hub = match start_hub(ct.clone()) {
+        Ok(hub) => Some(hub),
+        Err(e) => {
+            tracing::error!("Could not start the Hub: {e}");
+            None
+        }
+    };
     let shutdown = Arc::new(ct);
     let app = match tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -350,14 +373,14 @@ pub fn run() {
     {
         Ok(app) => app,
         Err(error) => {
-            handle_startup_build_error(&error, &shutdown, &mut logging);
+            handle_startup_build_error(&error, &shutdown, &mut hub, &mut logging);
             std::process::exit(1);
         }
     };
     let stop = shutdown.clone();
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
-            shutdown_app(&stop, &mut logging);
+            shutdown_app(&stop, &mut hub, &mut logging);
         }
     });
 }
@@ -399,7 +422,21 @@ mod tests {
         let flushed = Arc::new(AtomicBool::new(false));
         let mut logging = Some(DropFlag(Arc::clone(&flushed)));
 
-        super::handle_startup_build_error(&"window init failed", &ct, &mut logging);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let mut hub = Some(std::thread::spawn({
+            let (ct, stopped) = (ct.clone(), Arc::clone(&stopped));
+            move || {
+                while !ct.is_cancelled() {
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                stopped.store(true, Ordering::SeqCst);
+            }
+        }));
+
+        super::handle_startup_build_error(&"window init failed", &ct, &mut hub, &mut logging);
+
+        assert!(stopped.load(Ordering::SeqCst), "the Hub was not awaited");
 
         assert!(ct.is_cancelled());
         assert!(flushed.load(Ordering::SeqCst));

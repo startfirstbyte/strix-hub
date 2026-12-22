@@ -100,6 +100,31 @@ impl Hub {
         crate::lock_or_recover(&self.full_access_grants, "full_access_grants").remove(&room_id);
     }
 
+    /// End the room grant when no eligible writer is left, so a writer added later needs a new
+    /// confirmation. Eligibility follows membership, not labels. Call it after the commit that
+    /// removed a member, still holding its connection lock.
+    pub(crate) fn end_full_access_without_writers(
+        &self,
+        conn: &Connection,
+        room_id: i64,
+    ) -> Result<()> {
+        if !eligible_writers(conn, room_id)?.is_empty() {
+            return Ok(());
+        }
+        let ended = crate::lock_or_recover(&self.full_access_grants, "full_access_grants")
+            .remove(&room_id)
+            .is_some();
+        if ended {
+            tracing::info!(target: super::LOG_TARGET, room = room_id, "Full access ended without eligible writers");
+            insert_event(
+                conn,
+                room_id,
+                "Full access ended because the last eligible writer left the room. Confirm it again to use it with a new writer.",
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn clear_full_access(&self, code: &str) -> Result<Option<RoomPermissionMode>> {
         let conn = self.conn();
         let room = Self::room_info_in(&conn, code)?;

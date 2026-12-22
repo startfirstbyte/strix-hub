@@ -205,6 +205,10 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
             ..terminal(Cancelled)
         },
         (_, User, Cancel(_)) => terminal(Cancelled),
+        (Running, Hub, Block(note)) => Change {
+            note: Set(note),
+            ..change(Blocked)
+        },
         (Done | Cancelled, Hub, Cancel(_)) => return Err(Rejected::Invalid),
         (_, Hub, Cancel(_)) => terminal(Cancelled),
         // A todo or queued task has no turn yet. Moving it to running here would hide it from
@@ -632,6 +636,7 @@ mod tests {
             (Turn, Wait(WaitingOn::Provider, None), active, Running),
             (Agent, Block(None), live, Blocked),
             (Turn, Block(None), active, Blocked),
+            (Hub, Block(None), &[Running], Blocked),
             (Turn, Fail("reason", None), active, Failed),
             (Turn, WaitForQuota, active, Todo),
             (Turn, PendingPermission, active, Running),

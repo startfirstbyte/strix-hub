@@ -2725,3 +2725,34 @@ fn room_info_reports_a_missing_project_folder() {
             .any(|r| r.code == room.code && r.folder_missing)
     );
 }
+
+#[test]
+fn restarting_a_removed_member_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = hub();
+    let room = h
+        .create_room("", "Work", dir.path().to_str(), "review")
+        .unwrap();
+    let id = h
+        .launch_test_agent(&room.code, crate::agents::Provider::Claude, &["Code"])
+        .unwrap();
+    h.remove_member(id).unwrap();
+    let state = || {
+        let messages = h.messages(&room.code, 0).unwrap().len();
+        let member: (String, Option<String>) = h
+            .conn()
+            .query_row(
+                "SELECT status, cli_session_id FROM members WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        (member, messages)
+    };
+    let before = state();
+    let error = h.restart_agent(id).unwrap_err();
+    assert!(error.to_string().contains("has left the room"), "{error}");
+    assert_eq!(state(), before);
+    assert_eq!(before.0.0, "removed");
+    assert!(!h.wake_now.lock().unwrap().contains(&id));
+}

@@ -1,0 +1,82 @@
+//! A dropped process tree must leave nothing of the turn behind on macOS and Linux.
+use super::super::{spawn, wait};
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::process::Command;
+
+fn turn(dir: &Path, body: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", body])
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
+/// The PID a script saved, once the file is complete.
+async fn saved_pid(path: &Path) -> i32 {
+    for _ in 0..500 {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && text.ends_with('\n')
+        {
+            return text.trim().parse().unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{} was not written", path.display());
+}
+
+async fn assert_ends(pid: i32) {
+    for _ in 0..200 {
+        // SAFETY: Signal 0 only checks whether the process exists.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // SAFETY: The test started this process.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    panic!("process {pid} outlived its turn");
+}
+
+#[tokio::test]
+async fn dropping_the_tree_stops_background_processes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = turn(dir.path(), "sleep 60 & echo $! > pid; wait");
+    let (_child, tree) = spawn(&mut command).unwrap();
+    let pid = saved_pid(&dir.path().join("pid")).await;
+    drop(tree);
+    assert_ends(pid).await;
+}
+
+/// Claude Code runs each shell tool in its own process group.
+#[tokio::test]
+async fn dropping_the_tree_stops_descendants_in_their_own_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = turn(
+        dir.path(),
+        "set -m; /bin/sh -c 'sleep 60 & echo $! > pid; wait' & wait",
+    );
+    let (_child, tree) = spawn(&mut command).unwrap();
+    let pid = saved_pid(&dir.path().join("pid")).await;
+    drop(tree);
+    assert_ends(pid).await;
+}
+
+#[tokio::test]
+async fn a_finished_turn_ends_leftovers_without_waiting_for_their_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = turn(dir.path(), "sleep 60 & echo $! > pid; echo done");
+    let (child, tree) = spawn(&mut command).unwrap();
+    let finished = tokio::time::timeout(
+        Duration::from_secs(10),
+        wait(child, tree, Vec::new(), Duration::from_secs(60)),
+    )
+    .await
+    .expect("the turn waited for a background process")
+    .unwrap();
+    assert_eq!(finished.output.unwrap().stdout, b"done\n");
+    assert_ends(saved_pid(&dir.path().join("pid")).await).await;
+}

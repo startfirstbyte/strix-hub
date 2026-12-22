@@ -3,9 +3,9 @@
 //! the whole tree. If the Hub process dies, Windows closes the job handle and ends
 //! the tree. Each process also has a memory limit.
 //!
-//! On other platforms, [`ProcessTree`] holds nothing and this behaves like `Command::spawn`. A
-//! reviewed command ([`capture_reviewed`]) runs in its own process group on Unix, so background
-//! processes it started are stopped when it exits.
+//! On Unix, the process leads its own group. Dropping [`ProcessTree`] kills that group, and while
+//! the main process still runs also the descendants that moved to a group of their own. If the
+//! Hub process is killed, the tree keeps running.
 
 use std::{collections::VecDeque, future::Future, process::Output, time::Duration};
 
@@ -56,6 +56,8 @@ fn parse_mem_limit(value: Option<&str>) -> Option<u64> {
 pub struct ProcessTree {
     #[cfg(windows)]
     job: Option<win::Job>,
+    #[cfg(unix)]
+    _group: ProcessGroup,
 }
 
 impl ProcessTree {
@@ -64,7 +66,7 @@ impl ProcessTree {
         #[cfg(windows)]
         return self.job.is_some();
         #[cfg(not(windows))]
-        false
+        true
     }
 
     /// Explanation if in the tree there is a process that is refused to provide additional memory because
@@ -91,9 +93,14 @@ pub fn spawn(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
         let limit = parse_mem_limit(std::env::var(MEM_LIMIT_ENV).ok().as_deref());
         win::spawn(cmd, limit, false)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        Ok((cmd.spawn()?, ProcessTree {}))
+        let child = cmd.process_group(0).spawn()?;
+        let pid = child
+            .id()
+            .ok_or_else(|| std::io::Error::other("spawned process has no PID"))?;
+        let group = ProcessGroup(pid as libc::pid_t);
+        Ok((child, ProcessTree { _group: group }))
     }
 }
 
@@ -104,27 +111,72 @@ pub(crate) fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, Proce
     win::spawn(cmd, limit, true)
 }
 
-/// Process group of a reviewed command. Dropping it kills every process left in the group.
+/// The group a spawned process leads. Dropping it kills every process left in the group.
 #[cfg(unix)]
-struct ReviewedProcessGroup(libc::pid_t);
+struct ProcessGroup(libc::pid_t);
 
 #[cfg(unix)]
-impl Drop for ReviewedProcessGroup {
+impl Drop for ProcessGroup {
     fn drop(&mut self) {
+        // SAFETY: Signal 0 only checks whether the process exists.
+        let running = unsafe { libc::kill(self.0, 0) } == 0;
+        // List them first: descendants of a dead parent can no longer be found.
+        let descendants = if running {
+            descendants(self.0)
+        } else {
+            Vec::new()
+        };
         // SAFETY: A negative PID addresses the process group created for this command.
         unsafe { libc::kill(-self.0, libc::SIGKILL) };
+        for pid in descendants {
+            // SAFETY: The process descended from this command a moment ago. When it leads no
+            // group, the first call fails without effect.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
     }
 }
 
-/// Start the command as the leader of a new process group, so its descendants can be stopped.
+/// Every process below `root`. CLIs start shell tools in groups of their own, so the group of
+/// `root` alone misses them.
 #[cfg(unix)]
-fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, ReviewedProcessGroup)> {
-    let child = cmd.process_group(0).spawn()?;
-    let pid = child
-        .id()
-        .ok_or_else(|| std::io::Error::other("spawned process has no PID"))?
-        as libc::pid_t;
-    Ok((child, ReviewedProcessGroup(pid)))
+fn descendants(root: libc::pid_t) -> Vec<libc::pid_t> {
+    let listing = std::process::Command::new("/bin/ps")
+        .args(["-A", "-o", "pid=,ppid="])
+        .output();
+    let listing = match listing {
+        Ok(listing) => String::from_utf8_lossy(&listing.stdout).into_owned(),
+        Err(error) => {
+            tracing::warn!(%error, "Could not list the processes of a stopped command");
+            return Vec::new();
+        }
+    };
+    let pairs: Vec<(libc::pid_t, libc::pid_t)> = listing
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace().map(str::parse);
+            Some((ids.next()?.ok()?, ids.next()?.ok()?))
+        })
+        .collect();
+    let mut found = vec![root];
+    let mut next = 0;
+    while let Some(&parent) = found.get(next) {
+        next += 1;
+        for &(pid, ppid) in &pairs {
+            if ppid == parent && !found.contains(&pid) {
+                found.push(pid);
+            }
+        }
+    }
+    found.split_off(1)
+}
+
+/// Start a reviewed command. Unlike on Windows, `spawn` already gives every guarantee it needs.
+#[cfg(unix)]
+fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
+    spawn(cmd)
 }
 
 /// Run a reviewed command and return its exit status and output. Stdout and stderr are read while
@@ -494,11 +546,7 @@ async fn wait_with(
         process.exited(status);
     }
     let has_job = tree.has_job();
-    // Closing the Windows job handle ends leftover children; elsewhere the tree has no `Drop`.
-    #[cfg_attr(
-        not(windows),
-        expect(clippy::drop_non_drop, reason = "only the Windows tree has a `Drop`")
-    )]
+    // Ends leftover children, which also closes the pipes they hold.
     drop(tree);
     if !closed {
         if has_job {

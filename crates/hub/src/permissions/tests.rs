@@ -3349,3 +3349,67 @@ fn split_compound_edge_cases_in_quotes_and_empty_segments() {
 
 mod denial_logs;
 pub(crate) use denial_logs::Capture as DenialCapture;
+
+#[test]
+fn full_access_ends_with_the_last_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = hub();
+    let room = h
+        .create_room("", "Work", dir.path().to_str(), "review")
+        .unwrap();
+    let launch = |provider| {
+        h.launch_test_agent(&room.code, provider, &["Code"])
+            .unwrap()
+    };
+    let active = || h.room_full_access_state(&room.code).unwrap().1.active;
+    let ended = || {
+        let messages = h.messages(&room.code, 0).unwrap();
+        messages
+            .iter()
+            .filter(|m| m.body.starts_with("Full access ended"))
+            .count()
+    };
+    let (first, second) = (
+        launch(crate::agents::Provider::Claude),
+        launch(crate::agents::Provider::Codex),
+    );
+    h.grant_full_access(&room.code).unwrap();
+    h.remove_member(first).unwrap();
+    assert!(active(), "one writer is left");
+    assert_eq!(ended(), 0);
+    h.remove_member(second).unwrap();
+    assert_eq!(ended(), 1);
+    launch(crate::agents::Provider::Claude);
+    assert!(!active(), "a new writer needs a new confirmation");
+}
+
+#[test]
+fn antigravity_always_is_refused_when_the_stored_rule_covers_risky_variants() {
+    let h = hub();
+    let room = h
+        .create_room("Agy", "Status", Some("C:/code/agy-risky"), "review")
+        .unwrap();
+    let (_, agy) = join(&h, &room.code, "antigravity", "Code");
+    for command in ["git status", "npm test", "cargo test"] {
+        let id = h.add_permission_requests(agy, &[bash(command)]).unwrap()[0];
+        let view = |h: &Hub| {
+            let list = h.permission_requests(&room.code).unwrap();
+            list.into_iter().find(|v| v.id == id).unwrap()
+        };
+        assert!(view(&h).once_only, "{command}");
+        let error = h.decide_permission(id, "always", None, None).unwrap_err();
+        assert!(error.to_string().contains("Allow once"), "{error}");
+        assert_eq!(status_of(&h, id), "pending");
+        h.decide_permission(id, "once", None, None).unwrap();
+        assert_eq!(status_of(&h, id), "approved_once");
+    }
+    let id = h.add_permission_requests(agy, &[bash("npx tsc")]).unwrap()[0];
+    for rule in ["command(git)", "command(rm)"] {
+        assert!(
+            h.decide_permission(id, "always", Some(rule), None).is_err(),
+            "{rule}"
+        );
+    }
+    h.decide_permission(id, "always", None, None).unwrap();
+    assert_eq!(status_of(&h, id), "approved_always");
+}

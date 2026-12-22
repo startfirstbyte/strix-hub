@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(unix)]
+mod unix;
+
 #[test]
 fn mem_limit_env_values() {
     assert_eq!(parse_mem_limit(None), Some(DEFAULT_MEM_LIMIT_MB));

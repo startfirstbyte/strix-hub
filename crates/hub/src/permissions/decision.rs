@@ -491,6 +491,13 @@ impl Grant {
             );
         }
         let stored = Self::provider_rules(&rules, agy)?;
+        // The stored Antigravity rule names only the command, so it can be broader than the
+        // selected rule: `git status` becomes `command(git)`.
+        if always && let Some(rule) = stored.iter().find(|x| wildcard_covers_risky(x)) {
+            bail!(
+                "Antigravity would save \"{rule}\", which also allows unsafe variants of this command. Use Allow once"
+            );
+        }
         Ok(Self {
             rules,
             stored,
@@ -716,12 +723,10 @@ impl Hub {
             let waiting = match availability(self, id, &r) {
                 Availability::Active { waiting } => waiting,
                 Availability::Expired(message) => {
-                    tx.execute(
-                        "UPDATE permission_requests SET status='expired', decided_at=unixepoch() WHERE id=?1",
-                        [id],
-                    )?;
                     tx.commit()?;
-                    r.log_denial(id, DenialSource::Expired);
+                    let woken = self.expire_overdue_in(&conn, Some(r.room_id))?;
+                    drop(conn);
+                    self.wake(&woken);
                     bail!(message);
                 }
             };
