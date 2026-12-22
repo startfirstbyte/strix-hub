@@ -24,7 +24,7 @@ pub(crate) use providers::initial_cli_session;
 pub(crate) use providers::{auth_status, default_models, find_cli};
 pub use scheduler::agent_loop;
 #[cfg(test)]
-pub(crate) use scheduler::{RunningTurns, admit_agent_turn, label_turn_access};
+pub(crate) use scheduler::{ReadRequests, RunningTurns, admit_agent_turn, label_turn_access};
 use serde::Serialize;
 use serde_json::Value;
 pub(crate) use session::move_project_agents;

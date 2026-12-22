@@ -4,7 +4,7 @@ use super::prompts::{HISTORY_GUIDANCE, RESPONSE_GUIDANCE};
 use super::providers::{build_command, final_reply};
 use super::runner;
 use super::scheduler::{
-    TurnDone, TurnResult, apply_wake_now, note_turn_done, should_defer_code_turn,
+    ReadRequests, TurnDone, TurnResult, apply_wake_now, note_turn_done, should_defer_code_turn,
 };
 use super::session::{handoff_due, rollover_limit_from};
 use super::turn::rules_summary;
@@ -687,14 +687,14 @@ fn failed_turn_sleeps_with_wake_error_instead_of_going_offline() {
             .find(|m| m.id == id)
             .unwrap()
     };
-    hub.finish_agent_turn(id, Some("Failed to authenticate"), false)
+    hub.finish_agent_turn(id, Some("Failed to authenticate"), ReadRequests::Drop)
         .unwrap();
     let m = view(&hub);
     assert_eq!(m.status, "waiting");
     assert_eq!(m.wake_error.as_deref(), Some("Failed to authenticate"));
-    hub.finish_agent_turn(id, None, false).unwrap();
+    hub.finish_agent_turn(id, None, ReadRequests::Drop).unwrap();
     assert_eq!(view(&hub).wake_error, None);
-    hub.finish_agent_turn(id, Some("20-minute timeout"), false)
+    hub.finish_agent_turn(id, Some("20-minute timeout"), ReadRequests::Drop)
         .unwrap();
     hub.restart_agent(id).unwrap();
     assert_eq!(view(&hub).wake_error, None);

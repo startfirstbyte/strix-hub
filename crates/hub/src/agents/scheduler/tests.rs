@@ -477,3 +477,113 @@ async fn a_request_forwarded_to_a_stopped_new_master_restarts_it() {
     assert_eq!(s.attempts(), 7);
     assert!(s.hub.agents_with_work().unwrap().contains(&s.worker));
 }
+
+/// Admits the member's turn and reads the room, as step 1 of every turn prompt does.
+fn read_turn(hub: &Hub, id: i64) -> (AgentJob, TurnStart, CancellationToken, String) {
+    let cancel = CancellationToken::new();
+    let (job, turn) = admit_agent_turn(hub, &mut RunningTurns::new(), id, &cancel)
+        .unwrap()
+        .expect("turn admitted");
+    let briefing = hub.read(&job.key).unwrap();
+    (job, turn, cancel, briefing)
+}
+
+#[test]
+fn a_failed_or_restarted_turn_redelivers_the_requests_it_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub();
+    let room = legacy_room(&hub, dir.path());
+    let claude = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
+        .unwrap();
+    let pending = || hub.agents_with_work_after(0).unwrap().contains(&claude);
+    hub.post_user(&room.code, "please fix the upload bug")
+        .unwrap();
+
+    let started = Instant::now();
+    let (job, turn, cancel, _) = read_turn(&hub, claude);
+    assert!(!pending());
+    let failure = Err(anyhow::anyhow!("API Error: 500"));
+    finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &failure);
+    assert!(pending());
+    assert_eq!(events(&hub, &room.code, "finished without a reply"), 0);
+
+    let started = Instant::now();
+    let (job, turn, cancel, briefing) = read_turn(&hub, claude);
+    assert!(briefing.contains("please fix the upload bug"), "{briefing}");
+    assert!(briefing.contains("could not run"), "{briefing}");
+    hub.restart_agent(claude).unwrap();
+    cancel.cancel();
+    let stopped = Err(anyhow::anyhow!("Cancelled"));
+    finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &stopped);
+    assert!(pending());
+
+    let started = Instant::now();
+    let (job, turn, cancel, briefing) = read_turn(&hub, claude);
+    assert!(briefing.contains("please fix the upload bug"), "{briefing}");
+    let done = Ok(Some("Fixed.".to_owned()));
+    finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &done);
+    assert!(!pending());
+}
+
+#[test]
+fn revoking_full_access_does_not_run_the_turn_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub();
+    let room = legacy_room(&hub, dir.path());
+    let claude = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
+        .unwrap();
+    let codex = hub
+        .launch_test_agent(&room.code, Provider::Codex, &["Code"])
+        .unwrap();
+    let key: String = hub
+        .conn()
+        .query_row(
+            "SELECT session_key FROM members WHERE id = ?1",
+            [claude],
+            |row| row.get(0),
+        )
+        .unwrap();
+    hub.create_tasks(
+        &key,
+        &[crate::tasks::TaskSpec {
+            ref_id: None,
+            label: "Code".into(),
+            provider: Some("codex".into()),
+            title: "deploy".into(),
+            brief: None,
+            after: None,
+        }],
+    )
+    .unwrap();
+    hub.dispatch_for_test(&room.code);
+    hub.grant_full_access(&room.code).unwrap();
+
+    let started = Instant::now();
+    let (job, turn, cancel, _) = read_turn(&hub, codex);
+    assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
+    hub.clear_full_access(&room.code).unwrap();
+    assert!(cancel.is_cancelled());
+    let stopped = Err(anyhow::anyhow!("Cancelled"));
+    finish_scheduled_turn(&hub, &job, &turn, started, &cancel, i64::MAX, &stopped);
+
+    let state = || -> (String, Option<String>) {
+        hub.conn()
+            .query_row(
+                "SELECT status, waiting_on FROM tasks WHERE title = 'deploy'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(state(), ("running".into(), Some("user".into())));
+    assert!(!hub.agents_with_work_after(0).unwrap().contains(&codex));
+    assert_eq!(events(&hub, &room.code, "Resuming task"), 0);
+    assert_eq!(events(&hub, &room.code, "send @Codex a new message"), 1);
+
+    // The user's next message answers the wait and runs the task again.
+    hub.post_user(&room.code, "@Codex continue").unwrap();
+    let (_, turn, _, _) = read_turn(&hub, codex);
+    assert!(turn.exec_task_id.is_some());
+}
