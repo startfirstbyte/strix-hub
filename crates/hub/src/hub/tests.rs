@@ -919,7 +919,7 @@ async fn delete_room_leaves_no_rows_and_keeps_other_rooms() {
     assert!(member > last_member);
     assert!(next_id(&h.conn(), "permission_requests").unwrap() > last_request);
     assert!(h.event(gone.id, "late").is_err());
-    h.finish_agent_turn(last_member, Some("late"), false)
+    h.finish_agent_turn(last_member, Some("late"), crate::agents::ReadRequests::Drop)
         .unwrap();
     assert!(h.members(&next.code).unwrap()[0].wake_error.is_none());
 }

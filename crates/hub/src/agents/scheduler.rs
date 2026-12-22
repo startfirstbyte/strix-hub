@@ -37,17 +37,36 @@ pub(crate) struct QueuedRequest {
     pub(crate) preview: String,
 }
 
+/// What becomes of the user requests that a finished turn has read.
+pub(crate) enum ReadRequests {
+    /// The turn succeeded: post a notice for each request that got no reply.
+    ReportUnanswered,
+    /// The turn failed, or the user restarted or resumed the agent: the requests wake it again.
+    Redeliver,
+    /// The turn was stopped for good.
+    Drop,
+}
+
 impl Hub {
     pub(crate) fn finish_agent_turn(
         &self,
         member_id: i64,
         error: Option<&str>,
-        report_unanswered: bool,
+        requests: ReadRequests,
     ) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        if report_unanswered {
-            report_unanswered_requests(&tx, Some(member_id), " finished without a reply.")?;
+        match requests {
+            ReadRequests::ReportUnanswered => {
+                report_unanswered_requests(&tx, Some(member_id), " finished without a reply.")?;
+            }
+            ReadRequests::Redeliver => {
+                tx.execute(
+                    "UPDATE inbox SET delivered_at = NULL WHERE member_id = ?1 AND turn_read_mark IS NOT NULL",
+                    [member_id],
+                )?;
+            }
+            ReadRequests::Drop => {}
         }
         tx.execute(
             "UPDATE inbox SET turn_read_mark = NULL WHERE member_id = ?1 AND turn_read_mark IS NOT NULL",
@@ -72,27 +91,37 @@ impl Hub {
         error: Option<String>,
     ) -> Result<Option<String>> {
         let resumed = crate::lock_or_recover(&self.resumed_at, "resumed_at");
-        let stopped = cancelled || resumed.get(&member_id).is_some_and(|t| *t >= started);
+        let reopened = resumed.get(&member_id).is_some_and(|t| *t >= started);
+        let stopped = cancelled || reopened;
         let error = error.filter(|_| !stopped);
-        self.finish_agent_turn(member_id, error.as_deref(), !stopped && error.is_none())?;
+        let requests = if reopened || error.is_some() {
+            ReadRequests::Redeliver
+        } else if stopped {
+            ReadRequests::Drop
+        } else {
+            ReadRequests::ReportUnanswered
+        };
+        self.finish_agent_turn(member_id, error.as_deref(), requests)?;
         Ok(error)
     }
 
     /// Revoking Full access stops the turn, so its messages must not start it again in the
     /// room's mode and repeat partial work. Restart and Resume still redo them.
-    fn settle_stopped_full_access_turn(&self, member_id: i64, started: Instant, inbox_mark: i64) {
+    fn settle_stopped_full_access_turn(&self, job: &AgentJob, started: Instant, inbox_mark: i64) {
+        let member_id = job.member_id;
         let reopened = crate::lock_or_recover(&self.resumed_at, "resumed_at")
             .get(&member_id)
             .is_some_and(|at| *at >= started);
         if reopened {
             return;
         }
-        let settled = self.settle_inbox(member_id, inbox_mark).and_then(|()| {
-            self.agent_event(
-                member_id,
-                "Full access was revoked and the running turn stopped. Check for partial changes, then send a new message to continue.",
-            )
-        });
+        let notice = format!(
+            "Full access was revoked and the running turn stopped. Check for partial changes, then send @{} a new message to continue.",
+            job.label
+        );
+        let settled = self
+            .settle_inbox(member_id, inbox_mark)
+            .and_then(|()| self.agent_event(member_id, &notice));
         if let Err(e) = settled {
             tracing::warn!(target: super::LOG_TARGET, "Agent #{member_id}: could not settle the stopped turn: {e}");
         }
@@ -867,7 +896,7 @@ fn settle_turn_inbox(
     } else if cancelled.is_cancelled()
         && job.permission_mode == Some(RoomPermissionMode::FullAccess)
     {
-        hub.settle_stopped_full_access_turn(id, started, turn.inbox_mark);
+        hub.settle_stopped_full_access_turn(job, started, turn.inbox_mark);
     }
 }
 

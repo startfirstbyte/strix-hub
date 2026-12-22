@@ -20,6 +20,7 @@ fn hub() -> Hub {
 fn input<'a>(reply: Option<&'a str>) -> TaskTurnInput<'a> {
     TaskTurnInput {
         stopped: false,
+        revoked: false,
         error: None,
         has_pending_permission: false,
         mcp_updated_this_task: false,
@@ -39,6 +40,18 @@ fn decide_stopped_beats_everything() {
         ..input(Some("DONE"))
     };
     assert_eq!(decide_task_turn(&i), TaskTurnDecision::Requeue);
+}
+
+#[test]
+fn decide_revoked_waits_for_the_user_unless_the_agent_set_the_state() {
+    let mut i = TaskTurnInput {
+        stopped: true,
+        revoked: true,
+        ..input(Some("DONE"))
+    };
+    assert_eq!(decide_task_turn(&i), TaskTurnDecision::AwaitUser);
+    i.mcp_updated_this_task = true;
+    assert_eq!(decide_task_turn(&i), TaskTurnDecision::KeepTaskState);
 }
 
 #[test]

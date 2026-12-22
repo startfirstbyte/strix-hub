@@ -12,7 +12,7 @@ use crate::{
     activity::{DoneTool, MAX_RECENT},
     harness::{self, profiles::software::workflow},
     hub::{Hub, TurnStart, insert_message, mentioned, room_members, starts_with_keyword},
-    permissions::{awaits_decision, has_pending_for_task},
+    permissions::{RoomPermissionMode, awaits_decision, has_pending_for_task},
     text,
 };
 
@@ -20,6 +20,8 @@ use crate::{
 pub(crate) struct TaskTurnInput<'a> {
     /// Sliding stopped (Restart, Resume, delete from the room) or the user reopened the agent.
     pub(crate) stopped: bool,
+    /// Revoking Full access stopped the turn, so nothing may run it again by itself.
+    pub(crate) revoked: bool,
     /// The fault of the turn (if any).
     pub(crate) error: Option<&'a str>,
     /// The agent also requested permission pending approval.
@@ -43,6 +45,8 @@ pub(crate) enum TaskTurnDecision {
     KeepRunningPendingPermission,
     /// An explicit update stands, and a chat reply alone cannot change the task.
     KeepTaskState,
+    /// Full access was revoked: the task waits for the user's next message.
+    AwaitUser,
     /// The answer starts with `ASK`: the `running` and wait for the other (see `ask_waiting_on`).
     Ask { note: Option<String> },
     /// The answer starts with `BLOCKED`: the `blocked`.
@@ -51,8 +55,18 @@ pub(crate) enum TaskTurnDecision {
     Done { note: Option<String> },
 }
 
+/// Note of a task whose turn ended because Full access was revoked.
+const REVOKED_NOTE: &str = "Full access was revoked. Check for partial changes, then send the assignee a message to continue.";
+
 /// Only turns without a user chat wake may infer an outcome from the reply.
 pub(crate) fn decide_task_turn(input: &TaskTurnInput) -> TaskTurnDecision {
+    if input.revoked {
+        return if input.mcp_updated_this_task {
+            TaskTurnDecision::KeepTaskState
+        } else {
+            TaskTurnDecision::AwaitUser
+        };
+    }
     if input.stopped {
         return TaskTurnDecision::Requeue;
     }
@@ -259,27 +273,7 @@ fn apply_turn_decision(
     match decision {
         TaskTurnDecision::Requeue => {
             apply(Event::Requeue)?;
-            let has_wake: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM temp.pending_assignments WHERE task_id = ?1)",
-                [ctx.task_id],
-                |r| r.get(0),
-            )?;
-            if !has_wake {
-                let body = format!(
-                    "Resuming task #{} for @{} ({}): {}",
-                    ctx.task_id, ctx.member_label, ctx.label_name, ctx.title
-                );
-                let msg_id = insert_message(
-                    tx,
-                    ctx.room_id,
-                    None,
-                    "event",
-                    &body,
-                    None,
-                    Some(ctx.task_id),
-                )?;
-                woken.extend(deliver_assignment(tx, ctx.room_id, msg_id, ctx.member_id)?);
-            }
+            woken.extend(wake_requeued_task(tx, ctx)?);
         }
         TaskTurnDecision::Fail { note } => {
             if matches!(ctx.failure_reason, Some(WaitReason::Quota)) {
@@ -323,6 +317,9 @@ fn apply_turn_decision(
                 stage_history::record(tx, ctx.task_id, stage);
             }
         }
+        TaskTurnDecision::AwaitUser => {
+            apply(Event::Wait(WaitingOn::User, Some(REVOKED_NOTE)))?;
+        }
         TaskTurnDecision::Ask { note } => {
             // `reply` I'm sure there's a decision to be made. `Ask`.
             let mentions = text::mentions(ctx.reply.unwrap_or_default());
@@ -355,6 +352,32 @@ fn apply_turn_decision(
         }
     }
     Ok(())
+}
+
+/// Wake the assignee of a requeued task, unless an assignment already waits for it.
+fn wake_requeued_task(tx: &Connection, ctx: &TurnSettlement<'_>) -> Result<Vec<i64>> {
+    let has_wake: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM temp.pending_assignments WHERE task_id = ?1)",
+        [ctx.task_id],
+        |r| r.get(0),
+    )?;
+    if has_wake {
+        return Ok(Vec::new());
+    }
+    let body = format!(
+        "Resuming task #{} for @{} ({}): {}",
+        ctx.task_id, ctx.member_label, ctx.label_name, ctx.title
+    );
+    let msg_id = insert_message(
+        tx,
+        ctx.room_id,
+        None,
+        "event",
+        &body,
+        None,
+        Some(ctx.task_id),
+    )?;
+    deliver_assignment(tx, ctx.room_id, msg_id, ctx.member_id)
 }
 
 fn finalize_pending_results(
@@ -437,7 +460,12 @@ impl Hub {
             // Hold resumed_at before conn, as in finish_turn_since, so a stale
             // failure cannot restore quota after a manual recovery clears it.
             let resumed = crate::lock_or_recover(&self.resumed_at, "resumed_at");
-            let stopped = cancelled || resumed.get(&member_id).is_some_and(|t| *t >= started);
+            let reopened = resumed.get(&member_id).is_some_and(|t| *t >= started);
+            let stopped = cancelled || reopened;
+            // A Full access turn cancelled without a Restart or Resume has lost its grant.
+            let revoked = cancelled
+                && !reopened
+                && turn.permission_mode == Some(RoomPermissionMode::FullAccess);
             let conn = self.conn();
             // Take the marker while holding `conn` (conn -> marker); take it even when leaving early below.
             let updated_task =
@@ -474,6 +502,7 @@ impl Hub {
                 let updated_this_task = updated_task == Some(task_id);
                 let decision = decide_task_turn(&TaskTurnInput {
                     stopped,
+                    revoked,
                     error,
                     has_pending_permission,
                     mcp_updated_this_task: updated_this_task,
