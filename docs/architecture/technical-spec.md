@@ -92,7 +92,7 @@ The [library root](../../crates/hub/src/lib.rs) exports the following entry poin
 Integration tests use these `Hub` methods.
 
 - Rooms and messages use `new`, `set_owner_key`, `create_room`, `add_test_member`, `remove_member`, `members`, `post_user`, `post_agent`, `messages` and `read`.
-- Agent tests use `launch_agent`, `agents_with_work`, `agent_job` and `guard_memory`.
+- Agent tests use `launch_test_agent`, `agents_with_work`, `agent_job` and `guard_memory`.
 - Files and project tests use `attach`, `attachments`, `attachment_content`, `canvas`, `canvas_file`, `canvas_comment`, `canvas_version`, `active_rooms`, `environment`, `save_git`, `link_pr`, `link_pr_user`, `room_prs` and `save_pr`.
 
 ### File and Provider Modules
@@ -356,7 +356,7 @@ Snapshot polling uses `stores/hubQueries.ts`. A post-write reload supersedes old
 - `workspace/Connections.tsx` renders CLI status. `workspace/connections/` renders provider rows and the sign-in panel, and `useProviderLogin` owns the sign-in session. `lib/login.ts` holds the sign-in commands and event subscription.
 - `workspace/` contains `Lobby` for creating rooms, `Room` for the room header and layout, and `Chat`, `Canvas`, `Connections`, and `Skills`. `Chat` composes the parts in `workspace/chat/`: `Timeline` renders messages and cards (`useVirtualRows` mounts only the history rows near the viewport), `Composer` owns the typed text, and the `useAttachments` and `useMentions` hooks hold upload and mention state.
 - `Room` owns the room, environment, file and permission snapshots. Chat reports message, attachment and task changes so Room can refresh the affected snapshots. Canvas receives the project folder from Room and polls artboards. Chat polls task plans and renders standalone task messages when the task snapshot is unavailable. `Timeline` recalculates its items when messages, permissions, plans or task visibility change.
-- `inspector/` contains `EnvPopover` for folders, branches, repositories, agents, permissions, and changes, plus `Members`, `AddAgent`, and `FileViewer`.
+- `inspector/` contains `EnvPopover` for folders, branches, repositories, agents, permissions, and changes, `ProvidersMenuPopover` with `ProviderItem`, `ProviderMemberItem` and `AddProviderItem` for adding and managing room agents, `UsagePopover` with `RoomUsageSection`, and `FileViewer`.
 
 ## 12. Build, Run, and Test
 
