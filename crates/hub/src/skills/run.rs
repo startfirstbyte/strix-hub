@@ -29,6 +29,8 @@ pub(crate) const SKILL_SCRIPT_TOOL: &str = "SkillScript";
 /// Longest time a script may run.
 pub(crate) const SCRIPT_TIMEOUT: Duration = Duration::from_secs(120);
 const CARD_REASON: &str = "Run a skill script";
+const ALREADY_RUNNING: &str =
+    "This script is already running. Wait for its result instead of running it again.";
 
 /// Everything a run needs, read again after approval so a change in between stops the run.
 #[derive(Debug, PartialEq, Eq)]
@@ -171,7 +173,7 @@ impl Hub {
         let key = (member.id, run.script.meta.id);
         ensure!(
             crate::lock_or_recover(&self.running_scripts, "running_scripts").insert(key),
-            "This script is already running. Wait for its result instead of running it again."
+            ALREADY_RUNNING
         );
         Ok(RunningScript {
             hub: self,
@@ -206,6 +208,7 @@ impl Hub {
     /// Ask the user to approve `run`, check that nothing changed while the card waited, and
     /// remember an "Always allow" answer.
     async fn ask_to_run(&self, member: &Member, name: &str, run: &ScriptRun) -> Result<()> {
+        self.ensure_not_running(member.id, run)?;
         self.ensure_no_pending_card(member.id, run)?;
         let request = self
             .provider_approval_id(member.id, SKILL_SCRIPT_TOOL, &run.card(), Some(CARD_REASON))
@@ -222,6 +225,15 @@ impl Hub {
         {
             tracing::info!(target: LOG_TARGET, member = member.id, room = member.room_id, skill = run.skill_id, request_id = request, "Skill script always allowed");
         }
+        Ok(())
+    }
+
+    /// Refuse a card for a script this agent is still running, because `start_script` would refuse
+    /// the run after the user approved it.
+    fn ensure_not_running(&self, member_id: i64, run: &ScriptRun) -> Result<()> {
+        let running = crate::lock_or_recover(&self.running_scripts, "running_scripts")
+            .contains(&(member_id, run.script.meta.id));
+        ensure!(!running, ALREADY_RUNNING);
         Ok(())
     }
 

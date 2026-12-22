@@ -849,6 +849,25 @@ async fn an_always_allowed_script_does_not_run_twice_at_once() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn a_retry_while_an_approved_script_runs_shows_no_card() {
+    let s = Session::new(("slow.sh", "sleep 1\nprintf x >> result.txt\n"));
+    s.set_mode(RoomPermissionMode::Auto);
+    let retry = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        s.run_in_time().await
+    };
+    let (first, second) = tokio::join!(s.run_answering(|card| s.decide(card, "once")), retry);
+    first.unwrap();
+    let error = second.unwrap_err().to_string();
+    assert!(error.contains("already running"), "{error}");
+    assert_eq!(s.count("permission_requests"), 1);
+    assert_eq!(std::fs::read_to_string(s.marker()).unwrap(), "x");
+    // Once the run ends, the script can be asked for again.
+    s.assert_asks().await;
+}
+
+#[cfg(unix)]
 fn script_run(project: &Path, content: &str) -> ScriptRun {
     let name = "bg.sh";
     ScriptRun {
