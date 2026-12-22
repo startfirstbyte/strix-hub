@@ -1904,7 +1904,7 @@ fn a_loaded_skill_lists_its_scripts_last() {
 
     let hash = |n: usize| skill.scripts[n].sha256[..12].to_string();
     let section = format!(
-        "\n\n## Scripts\nThese scripts belong to this skill revision. Read one with hub_skill_document before you run it. Run one only with hub_skill_run(member_key, skill_id, script): the user approves every run in Strix, and Strix runs the stored script in the project directory. Never copy a script into a shell command.\n- build.sh (sh, 1 KB, SHA-256 {}): run with hub_skill_run\n- Check.PS1 (pwsh, 2 KB, SHA-256 {}): run with hub_skill_run\n",
+        "\n\n## Scripts\nThese scripts belong to this skill revision. Read one with hub_skill_document before you run it. Run one only with hub_skill_run(member_key, skill_id, script): Strix asks the user before a run unless the user always allows that script in this project, then runs the stored script in the project directory. Do not ask the user to always allow a script. Never copy a script into a shell command.\n- build.sh (sh, 1 KB, SHA-256 {}): run with hub_skill_run\n- Check.PS1 (pwsh, 2 KB, SHA-256 {}): run with hub_skill_run\n",
         hash(0),
         hash(1)
     );
@@ -2012,4 +2012,92 @@ fn an_agent_reads_a_script_like_a_document_without_recording_it() {
         .read_skill_document(&key, id, "deploy.sh", Some(2))
         .unwrap_err();
     assert_eq!(error.to_string(), "Page must be between 1 and 1.");
+}
+
+/// Always allow the script `name` of the skill's current revision in a project.
+fn trust(hub: &Hub, project: &str, skill: i64, name: &str) {
+    let conn = hub.conn();
+    conn.execute(
+        "INSERT OR IGNORE INTO projects(name, folder) VALUES (?1, '/work/' || ?1)",
+        [project],
+    )
+    .unwrap();
+    let added = conn
+        .execute(
+            "INSERT INTO skill_script_trusts(project_id, skill_id, script_name, sha256)
+             SELECT p.id, s.id, f.name, f.sha256 FROM projects p, skills s
+             JOIN skill_revision_files f ON f.revision_id = s.current_revision_id
+             WHERE p.name = ?1 AND s.id = ?2 AND f.name = ?3",
+            rusqlite::params![project, skill, name],
+        )
+        .unwrap();
+    assert_eq!(added, 1);
+}
+
+fn trusted(hub: &Hub, skill: i64) -> Vec<(String, String)> {
+    hub.skill_script_trusts(skill)
+        .unwrap()
+        .into_iter()
+        .map(|t| (t.script_name, t.project_name))
+        .collect()
+}
+
+#[test]
+fn script_trusts_are_listed_by_script_then_project_and_pruned_by_edits() {
+    let hub = hub();
+    let skill = saved(
+        hub.create_skill(&with_scripts(
+            "Release",
+            vec![
+                script("b.sh", "echo b"),
+                script("a.sh", "echo a"),
+                script("c.sh", "echo c"),
+            ],
+        ))
+        .unwrap(),
+    );
+    let other = saved(
+        hub.create_skill(&with_scripts("Other", vec![script("a.sh", "echo a")]))
+            .unwrap(),
+    );
+    let id = skill.summary.id;
+    for (project, name) in [
+        ("web", "b.sh"),
+        ("web", "a.sh"),
+        ("api", "b.sh"),
+        ("api", "c.sh"),
+    ] {
+        trust(&hub, project, id, name);
+    }
+    trust(&hub, "web", other.summary.id, "a.sh");
+    let pair = |script: &str, project: &str| (script.to_string(), project.to_string());
+    assert_eq!(
+        trusted(&hub, id),
+        [
+            pair("a.sh", "web"),
+            pair("b.sh", "api"),
+            pair("b.sh", "web"),
+            pair("c.sh", "api"),
+        ]
+    );
+
+    // `a.sh` changes, `b.sh` stays and `c.sh` is removed.
+    bundle(
+        &hub,
+        &skill,
+        vec![script("a.sh", "echo changed"), script("b.sh", "echo b")],
+    );
+    assert_eq!(
+        trusted(&hub, id),
+        [pair("b.sh", "api"), pair("b.sh", "web")]
+    );
+    assert_eq!(trusted(&hub, other.summary.id), [pair("a.sh", "web")]);
+
+    let missing = hub.skill_script_trusts(999).unwrap_err();
+    assert!(missing.is::<SkillNotFound>(), "{missing}");
+    let missing = hub.revoke_skill_script_trust(999).unwrap_err();
+    assert_eq!(
+        missing.to_string(),
+        "Skill script trust #999 does not exist"
+    );
 }

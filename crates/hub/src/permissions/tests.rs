@@ -680,6 +680,9 @@ fn permission_notices_stay_out_of_other_agents_context() {
     assert!(is_permission_notice(
         "Granted permission for `Bash(ls:*)` during the active turn."
     ));
+    assert!(is_permission_notice(
+        "Always allowed `Skill #1 Release, revision 1` in this project."
+    ));
     assert!(!is_permission_notice("Plan #1 complete"));
 }
 
@@ -1907,6 +1910,25 @@ async fn claude_auto_shell_approval_is_live_and_expires_without_reopening() {
     );
     assert_eq!(h.permission_requests(&code).unwrap().len(), 1);
     assert!(h.active_turns.lock().unwrap()[&member].claude_denied);
+}
+
+#[tokio::test]
+async fn only_a_skill_script_card_accepts_always_among_provider_approvals() {
+    let (h, code, member, _) = setup();
+    h.set_test_writer(&code, Some(member)).unwrap();
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+        .unwrap();
+    begin_user_turn(&h, member);
+    let ask = h.ask_provider_approval(member, "AntigravityCommand", "npm test", None);
+    let decide = async {
+        tokio::task::yield_now().await;
+        let card = h.permission_requests(&code).unwrap().pop().unwrap();
+        assert!(card.in_turn && !card.dangerous && !card.script_trust);
+        assert!(h.decide_permission(card.id, "always", None, None).is_err());
+        h.decide_permission(card.id, "deny", None, None).unwrap();
+    };
+    let (allowed, ()) = tokio::join!(ask, decide);
+    assert!(!allowed.unwrap());
 }
 
 #[tokio::test]

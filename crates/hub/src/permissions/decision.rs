@@ -13,6 +13,7 @@ use super::{
 };
 use crate::agents::Provider;
 use crate::hub::{Hub, insert_event};
+use crate::skills::SKILL_SCRIPT_TOOL;
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -132,6 +133,33 @@ impl RequestRow {
     }
 }
 
+/// Whether the user answered request `id` with "always".
+pub(crate) fn was_approved_always(conn: &Connection, id: i64) -> Result<bool> {
+    let status: RequestStatus = conn.query_row(
+        "SELECT status FROM permission_requests WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    Ok(status == RequestStatus::ApprovedAlways)
+}
+
+impl Hub {
+    /// Whether a waiting `tool` card may be answered with "always". Only a skill script run of a
+    /// project, in a mode that honors the trust, may. The card view and the decision share this.
+    pub(super) fn offers_script_trust(
+        &self,
+        tool: &str,
+        has_project: bool,
+        member_id: i64,
+    ) -> bool {
+        tool == SKILL_SCRIPT_TOOL
+            && has_project
+            && self
+                .active_permission_mode(member_id)
+                .is_some_and(RoomPermissionMode::honors_script_trust)
+    }
+}
+
 fn decide_provider_action(
     hub: &Hub,
     conn: &Connection,
@@ -141,8 +169,16 @@ fn decide_provider_action(
     rule: Option<&str>,
     note: Option<&str>,
 ) -> Result<InTurnAnswer> {
+    let answerable = match decision {
+        Decision::Once | Decision::Deny => true,
+        Decision::Always => hub.offers_script_trust(
+            &request.tool_name,
+            request.project_id.is_some(),
+            request.member_id,
+        ),
+    };
     if !hub.prompt_waits.has_live_waiter(id)
-        || !matches!(decision, Decision::Once | Decision::Deny)
+        || !answerable
         || rule.is_some_and(|r| !r.trim().is_empty())
     {
         bail!("Provider approvals only apply to the pending action in its current turn");
@@ -171,11 +207,18 @@ fn decide_provider_action(
         if let WritePolicy::StrixOnly { reason } = hub.write_policy(conn, request.member_id)? {
             bail!("{reason}");
         }
-        (
-            RequestStatus::ApprovedOnce,
-            PromptOutcome::Allow,
-            format!("Allowed once `{action}` during the active turn."),
-        )
+        let (status, event) = if decision == Decision::Always {
+            (
+                RequestStatus::ApprovedAlways,
+                format!("Always allowed `{action}` in this project."),
+            )
+        } else {
+            (
+                RequestStatus::ApprovedOnce,
+                format!("Allowed once `{action}` during the active turn."),
+            )
+        };
+        (status, PromptOutcome::Allow, event)
     };
     conn.execute(
         "UPDATE permission_requests SET status=?2, decided_note=?3, decided_at=unixepoch(),

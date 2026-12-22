@@ -538,6 +538,7 @@ fn request_view_from_row(
         dangerous: r.get::<_, i64>(7)? != 0,
         once_only,
         provider_approval,
+        script_trust: false,
         delivery: r.get(13)?,
         already_allowed,
         status,
@@ -568,11 +569,22 @@ impl Hub {
                WHERE pr.room_id = ?1 ORDER BY pr.id DESC LIMIT ?2
              ) ORDER BY id",
         )?;
-        let rows = stmt
+        let mut rows: Vec<PermissionRequestView> = stmt
             .query_map(params![rid, MAX_LISTED], |r| {
                 request_view_from_row(r, &self.prompt_waits, &always)
             })?
             .collect::<Result<_, _>>()?;
+        let has_project: bool = conn.query_row(
+            "SELECT project_id IS NOT NULL FROM rooms WHERE id = ?1",
+            [rid],
+            |r| r.get(0),
+        )?;
+        for view in &mut rows {
+            view.script_trust = view.in_turn
+                && view.provider_approval
+                && !view.dangerous
+                && self.offers_script_trust(&view.tool_name, has_project, view.member_id);
+        }
         Ok(rows)
     }
 

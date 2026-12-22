@@ -2,6 +2,7 @@
 
 ## 2026-12-22
 
+- Record that a project can [always allow a skill script](domain/permissions.md#skill-scripts), so later runs of the same text have no card outside Manual mode, and list the [rules and remaining risk](design/decisions.md#skills-library).
 - Record how a skill revision [carries scripts](design/decisions.md#skills-library) and how [`hub_skill_run`](domain/permissions.md#skill-scripts) asks before every run and checks each script's SHA-256 (#46).
 
 ## 2026-12-21

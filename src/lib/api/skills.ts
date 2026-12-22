@@ -119,6 +119,17 @@ export interface SkillFieldErrors {
   scripts?: string[];
 }
 
+/** A script a project always allows: it runs without a card until it changes or is revoked. */
+export interface SkillScriptTrust {
+  id: number;
+  project_id: number;
+  project_name: string;
+  script_name: string;
+  sha256: string;
+  /** When the user allowed it, in Unix seconds. */
+  created_at: number;
+}
+
 export type SaveOutcome =
   | { status: "saved"; skill: SkillDetail }
   | { status: "invalid"; fields: SkillFieldErrors }
@@ -148,4 +159,6 @@ export const skillsApi = {
   restoreSkill: (id: number) => call<SkillSummary>("POST", `/skills/${id}/restore`, {}),
   setSkillEnabled: (id: number, enabled: boolean) =>
     call<SkillSummary>("POST", `/skills/${id}/enabled`, { enabled }),
+  skillScriptTrusts: (skillId: number) => call<SkillScriptTrust[]>("GET", `/skills/${skillId}/script-trusts`),
+  revokeSkillScriptTrust: (id: number) => call("DELETE", `/skill-script-trusts/${id}`),
 };

@@ -35,7 +35,8 @@ pub(crate) use requests::{
     PENDING_REQUEST_FILTER, expire_task_permissions, has_pending_for_task, pending_count,
 };
 
-pub(crate) use rules::{revoke_risky_prefix_rules, well_formed_rule};
+pub(crate) use decision::was_approved_always;
+pub(crate) use rules::{is_dangerous, revoke_risky_prefix_rules, well_formed_rule};
 
 const LOG_TARGET: &str = module_path!();
 /// Requests for authorization that haven't been processed for so long have expired.
@@ -80,6 +81,15 @@ impl RoomPermissionMode {
             Self::Manual => "manual",
             Self::AcceptEdits => "accept_edits",
             Self::FullAccess => "full_access",
+        }
+    }
+
+    /// Whether a turn in this mode runs an always-allowed skill script without a card, and may
+    /// offer to always allow one. Manual asks every time.
+    pub(crate) fn honors_script_trust(self) -> bool {
+        match self {
+            Self::Auto | Self::AcceptEdits | Self::FullAccess => true,
+            Self::Manual => false,
         }
     }
 
@@ -155,6 +165,9 @@ pub(crate) struct PermissionRequestView {
     /// The rule of thumb is that the syntax is not separable: just Allow once.
     pub(crate) once_only: bool,
     pub(crate) provider_approval: bool,
+    /// The card can be answered with "always": a waiting skill script run that this project may
+    /// always allow.
+    pub(crate) script_trust: bool,
     pub(crate) delivery: Option<String>,
     /// The pending card that the proposed rule has been covered by the project's Always rule: the order remains
     /// blocking means that the rule is invalid (like P5), the alert card to the user.
@@ -250,6 +263,7 @@ pub(crate) fn is_permission_notice(body: &str) -> bool {
     body.contains(" requested permission: ")
         || is_grant_notice(body)
         || body.starts_with("Allowed once `")
+        || body.starts_with("Always allowed `")
         || body.starts_with("User denied permission for `")
         || body.starts_with("Permission request #")
         || body.contains(" xin quyền: ")

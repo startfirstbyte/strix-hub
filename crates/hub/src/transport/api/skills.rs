@@ -88,3 +88,18 @@ pub(super) async fn set_skill_enabled(
 ) -> ApiResult {
     Ok(Json(json!(h.set_skill_enabled(id, body.enabled)?)))
 }
+
+pub(super) async fn skill_script_trusts(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    Ok(Json(json!(h.skill_script_trusts(id)?)))
+}
+
+pub(super) async fn revoke_skill_script_trust(
+    State(h): State<Arc<Hub>>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    h.revoke_skill_script_trust(id)?;
+    Ok(Json(json!({})))
+}

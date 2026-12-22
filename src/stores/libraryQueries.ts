@@ -11,6 +11,11 @@ export const skillRevisionOptions = (id: number, revision: number) =>
     queryKey: ["skillRevision", id, revision] as const,
     queryFn: () => hub.skillRevision(id, revision),
   });
+export const skillScriptTrustsOptions = (skillId: number) =>
+  queryOptions({
+    queryKey: ["skillScriptTrusts", skillId] as const,
+    queryFn: () => hub.skillScriptTrusts(skillId),
+  });
 
 export function rememberLabel(client: QueryClient, label: Label) {
   const { queryKey } = labelListOptions;

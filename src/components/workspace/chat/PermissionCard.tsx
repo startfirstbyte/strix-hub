@@ -47,7 +47,9 @@ function NoRuleExplanation({ p, denyOnly, noRule, onceNoRule }: {
       return "Strix blocks approval of risky provider actions. Deny this request and ask for a safer approach.";
     }
     if (p.tool_name === SKILL_SCRIPT_TOOL) {
-      return "Every run of a skill script needs your approval. Read the whole script above before you allow it.";
+      return p.script_trust
+        ? "Read the whole script above before you allow it. Always allow lets every agent in this project run this exact script without asking, until it changes or you revoke it in Skills. It doesn't cover project files or commands the script calls."
+        : "Read the whole script above before you allow it. This approval covers one run.";
     }
     if (p.provider_approval) return "Approval applies to this action during the current turn.";
     if (onceNoRule) return "This command can't be saved as a rule (multi-line or comma), but you can allow this one run.";
@@ -130,7 +132,7 @@ export default function PermissionCard(props: {
     // rules that cannot be converted. The user can still edit them, for example to `command(<name>)`.
     return opts.map((o) => ({ ...o, orig: o.rule, on: !agy || opts.length === 1 || !!o.agy_rule }));
   });
-  // A skill script run is approved one run at a time: the Hub never saves a rule for it.
+  // The Hub never saves a rule for a skill script run; `script_trust` says whether it can be always allowed.
   const scriptRun = p.tool_name === SKILL_SCRIPT_TOOL;
   // Multi-line commands are inseparable: no rules match it (the rules do not contain down the line).
   const noRule = scriptRun || (!p.rules.length && !p.rule.trim());
@@ -149,7 +151,7 @@ export default function PermissionCard(props: {
   async function go(decision: PermissionDecision) {
     setBusy(true);
     try {
-      await props.onDecide(p.id, decision, decision === "deny" ? undefined : chosen.join("\n"), decision === "deny" ? note.trim() || undefined : undefined);
+      await props.onDecide(p.id, decision, decision === "deny" || scriptRun ? undefined : chosen.join("\n"), decision === "deny" ? note.trim() || undefined : undefined);
     } finally {
       setBusy(false);
     }
@@ -177,6 +179,9 @@ export default function PermissionCard(props: {
         {!denyOnly && !noRule && <button className="pri" disabled={busy || !chosen.length} onClick={() => void go("once")}>Allow once</button>}
         {!denyOnly && !noRule && !p.dangerous && !p.once_only && (
           <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always")}>Always allow in this project</button>
+        )}
+        {scriptRun && p.script_trust && (
+          <button className="btn" disabled={busy} onClick={() => void go("always")}>Always allow this script</button>
         )}
         <button className="btn" disabled={busy} onClick={() => void go("deny")}>Deny</button>
       </div>

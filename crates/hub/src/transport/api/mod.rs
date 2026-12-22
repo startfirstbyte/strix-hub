@@ -136,6 +136,14 @@ fn skill_routes() -> Router<Arc<Hub>> {
             "/skills/{id}/revisions/{revision}/scripts/{script_id}",
             get(skills::skill_script),
         )
+        .route(
+            "/skills/{id}/script-trusts",
+            get(skills::skill_script_trusts),
+        )
+        .route(
+            "/skill-script-trusts/{id}",
+            delete(skills::revoke_skill_script_trust),
+        )
         .route("/skills/{id}/archive", post(skills::archive_skill))
         .route("/skills/{id}/restore", post(skills::restore_skill))
         .route("/skills/{id}/enabled", post(skills::set_skill_enabled))
