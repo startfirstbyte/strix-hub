@@ -93,6 +93,8 @@ pub(super) enum Event<'a> {
     WaitForQuota,
     PendingPermission,
     Requeue,
+    /// A retried task goes back to wait, because its assignee has another open task.
+    Defer,
     ReturnForChanges,
     Dispatch,
     Start,
@@ -112,6 +114,7 @@ impl Event<'_> {
             Self::WaitForQuota => "wait_for_quota",
             Self::PendingPermission => "pending_permission",
             Self::Requeue => "requeue",
+            Self::Defer => "defer",
             Self::ReturnForChanges => "return_for_changes",
             Self::Dispatch => "dispatch",
             Self::Start => "start",
@@ -248,6 +251,7 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
         (_, Turn, Requeue) | (Todo, Hub, Dispatch) | (Running, Hub, Recover | ReturnForChanges) => {
             change(Queued)
         }
+        (Queued, Hub, Defer) => change(Todo),
         (_, Hub, Start) if from.accepts_turn() => change(Running),
         (Failed | Blocked, User, Retry) => Change {
             note: Set(None),
@@ -625,6 +629,7 @@ fn observed_stage(event: Event<'_>) -> Option<Stage> {
         | Event::Retry
         | Event::PendingPermission
         | Event::Requeue
+        | Event::Defer
         | Event::ReturnForChanges
         | Event::Recover => Some(Stage::Wait(None)),
         Event::Complete { .. } | Event::Cancel(_) => None,

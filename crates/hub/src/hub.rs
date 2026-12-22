@@ -114,7 +114,7 @@ pub struct Hub {
     /// Hash of the desktop app's in-memory key, required to enable Full access.
     pub(crate) owner_key_hash: std::sync::OnceLock<String>,
     /// `hub_task_update` is updated in the running order (`member_id` → `task_id`).
-    pub(crate) task_updated_in_turn: Mutex<HashMap<i64, i64>>,
+    pub(crate) task_updated_in_turn: Mutex<HashMap<i64, HashSet<i64>>>,
     /// Keep from recording (or receiving) the attachment file until the recording is in the DB, and during deletion:
     /// Do not delete the uploaded file or `hub_attach`.
     pub(crate) files: Mutex<()>,

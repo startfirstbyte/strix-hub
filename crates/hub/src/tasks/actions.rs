@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::dispatch::{cascade_cancel_dependents, deliver_assignment, dispatch_and_report};
+use super::dispatch::{
+    cascade_cancel_dependents, defer_behind_open_task, deliver_assignment, dispatch_and_report,
+};
 use super::retry;
 use super::status::{self, Actor, Event, Target, TaskStatus};
 use super::{PlanView, TaskView, UpdateState};
@@ -161,7 +163,9 @@ impl Hub {
             // Write the marker after commit but still hold the key `conn` : `settle_task_turn` read the marker
             // also under `conn` (self-keyed conn -> marker) so as not to go about between the two steps.
             crate::lock_or_recover(&self.task_updated_in_turn, "task_updated_in_turn")
-                .insert(m.id, task_id);
+                .entry(m.id)
+                .or_default()
+                .insert(task_id);
             woken
         };
         if !woken.is_empty() {
@@ -398,11 +402,25 @@ impl Hub {
             let woken = match action {
                 "retry" => {
                     retry::clear(&tx, task_id)?;
-                    let body =
-                        format!("Retrying task #{task_id} for @{m_label} ({label_name}): {title}");
-                    let msg_id =
-                        insert_message(&tx, room_id, None, "event", &body, None, Some(task_id))?;
-                    deliver_assignment(&tx, room_id, msg_id, member_id)?
+                    if let Some(woken) =
+                        defer_behind_open_task(&tx, room_id, task_id, member_id, &m_label)?
+                    {
+                        woken
+                    } else {
+                        let body = format!(
+                            "Retrying task #{task_id} for @{m_label} ({label_name}): {title}"
+                        );
+                        let msg_id = insert_message(
+                            &tx,
+                            room_id,
+                            None,
+                            "event",
+                            &body,
+                            None,
+                            Some(task_id),
+                        )?;
+                        deliver_assignment(&tx, room_id, msg_id, member_id)?
+                    }
                 }
                 "cancel" => {
                     cascade_cancel_dependents(&tx, room_id, &[task_id])?;

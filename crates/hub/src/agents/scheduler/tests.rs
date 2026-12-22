@@ -587,3 +587,32 @@ fn revoking_full_access_does_not_run_the_turn_again() {
     let (_, turn, _, _) = read_turn(&hub, codex);
     assert!(turn.exec_task_id.is_some());
 }
+
+#[test]
+fn rooms_on_one_working_tree_take_turns_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+    std::fs::create_dir_all(nested.join(".git")).unwrap();
+    let hub = hub();
+    let mut running = RunningTurns::new();
+    let mut admit = |folder: &std::path::Path| {
+        let room = legacy_room(&hub, folder);
+        let member = hub
+            .launch_test_agent(&room.code, Provider::Claude, &["Code"])
+            .unwrap();
+        hub.post_user(&room.code, "@Claude edit").unwrap();
+        admit_agent_turn(&hub, &mut running, member, &CancellationToken::new())
+            .unwrap()
+            .is_some()
+    };
+
+    assert!(admit(dir.path()));
+    assert!(!admit(dir.path()));
+    assert!(!admit(&dir.path().join("sub")));
+    assert!(
+        admit(&nested),
+        "a nested repository is another working tree"
+    );
+}

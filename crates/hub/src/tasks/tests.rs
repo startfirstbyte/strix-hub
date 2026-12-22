@@ -1793,7 +1793,10 @@ fn settle_skips_removed_member_but_still_dispatches_and_consumes_marker() {
     h.conn()
         .execute("UPDATE members SET status = 'removed' WHERE id = ?1", [agy])
         .unwrap();
-    h.task_updated_in_turn.lock().unwrap().insert(agy, 1);
+    h.task_updated_in_turn
+        .lock()
+        .unwrap()
+        .insert(agy, [1].into());
     h.settle_task_turn(
         agy,
         Instant::now(),
@@ -1876,7 +1879,10 @@ fn settle_ignores_marker_pointing_to_other_task() {
     h.begin_task_turn(agy, &t).unwrap();
     h.read(&ak).unwrap();
     // Marker refers to the other thing being chosen: ignore, deal with the answer.
-    h.task_updated_in_turn.lock().unwrap().insert(agy, 999);
+    h.task_updated_in_turn
+        .lock()
+        .unwrap()
+        .insert(agy, [999].into());
     h.settle_task_turn(
         agy,
         Instant::now(),
@@ -2878,7 +2884,7 @@ fn settle_task_turn_consumes_marker_on_non_labels_return_and_deduplicates_requeu
     h.task_updated_in_turn
         .lock()
         .unwrap()
-        .insert(roles_member, 99);
+        .insert(roles_member, [99].into());
     let roles_turn = h.turn_start(roles_member).unwrap();
     h.settle_task_turn(
         roles_member,
@@ -4484,4 +4490,89 @@ fn the_user_can_allow_one_more_review_round() {
     }
     r.h.review_task(&r.reviewer_key, 1, 4, &[]).unwrap();
     assert_eq!(task_status(&r.h, 1), "done");
+}
+
+#[test]
+fn a_retried_task_waits_while_its_assignee_has_another_open_task() {
+    let h = hub();
+    let (room, _, master, worker, worker_key) = setup_room_with_worker(&h, "codex");
+    let mut specs = [
+        spec(None, "Design", "First", None),
+        spec(None, "Design", "Second", None),
+    ];
+    for task in &mut specs {
+        task.provider = Some("codex".into());
+    }
+    h.create_tasks(&master, &specs).unwrap();
+    h.dispatch_for_test(&room);
+    h.update_task(&worker_key, 1, "blocked", None, Some("missing token"))
+        .unwrap();
+    assert_eq!(task_status(&h, 2), "queued");
+
+    h.task_action(1, "retry").unwrap();
+    assert_eq!(task_status(&h, 1), "todo");
+    assert_eq!(task_status(&h, 2), "queued");
+
+    end_turn(
+        &h,
+        worker,
+        &worker_key,
+        Some("DONE. Second is finished."),
+        None,
+    );
+    assert_eq!(task_status(&h, 2), "done");
+    assert_eq!(task_status(&h, 1), "queued");
+    assert_eq!(pending_wakes(&h, worker), 1);
+}
+
+#[test]
+fn the_reply_leaves_every_task_that_was_updated_in_the_turn() {
+    let h = hub();
+    let (room, master_id, master, _, _) = setup_room_with_worker(&h, "codex");
+    let specs = [
+        spec(None, "Planning", "Design the screen", None),
+        spec(None, "Design", "Obsolete", None),
+    ];
+    h.create_tasks(&master, &specs).unwrap();
+    h.dispatch_for_test(&room);
+    let turn = h.turn_start(master_id).unwrap();
+    h.begin_task_turn(master_id, &turn).unwrap();
+    h.read(&master).unwrap();
+    h.update_task(&master, 1, "waiting", Some("user"), Some("Which option?"))
+        .unwrap();
+    h.update_task(&master, 2, "cancelled", None, None).unwrap();
+
+    h.settle_task_turn(
+        master_id,
+        Instant::now(),
+        false,
+        &turn,
+        Some(("Choose option A or B.", None)),
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(task_status(&h, 1), "running");
+    assert_eq!(h.room_tasks(&room).unwrap()[0].tasks[0].state, "needs_user");
+}
+
+#[test]
+fn a_reviewer_added_while_the_review_waits_on_the_user_is_assigned() {
+    let r = review_room(false, false);
+    r.end_reviewer_turn(None);
+    r.end_reviewer_turn(None);
+    assert_eq!(r.view()["state"], "needs_user");
+
+    let added =
+        r.h.launch_test_agent(
+            &r.room,
+            crate::agents::Provider::Antigravity,
+            &["Design review"],
+        )
+        .unwrap();
+    gate_timeouts::check_waiting_rooms(&r.h).unwrap();
+
+    assert_eq!(r.view()["state"], "waiting_provider");
+    assert_eq!(r.assigned(), Some(added));
+    assert_eq!(pending_wakes(&r.h, added), 1);
 }

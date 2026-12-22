@@ -59,30 +59,75 @@ pub(super) async fn run(hub: &Arc<Hub>, request: Request) -> Result<String> {
     Ok(text)
 }
 
+const GIT_ARGS: [&str; 4] = [
+    "--no-pager",
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+];
+
 async fn git_diff(folder: &Path, commit: Option<&str>) -> Result<String> {
-    let mut args = vec![
-        "--no-pager",
-        "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
+    let Some(sha) = commit else {
+        return working_tree_diff(folder).await;
+    };
+    ensure!(
+        (7..=64).contains(&sha.len()) && sha.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "Supply a commit SHA of at least seven hexadecimal characters"
+    );
+    let show = [
+        "show",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-show-signature",
+        sha,
+        "--",
     ];
-    if let Some(sha) = commit {
-        ensure!(
-            (7..=64).contains(&sha.len()) && sha.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "Supply a commit SHA of at least seven hexadecimal characters"
-        );
-        args.extend([
-            "show",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-show-signature",
-            sha,
-            "--",
-        ]);
-    } else {
-        args.extend(["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"]);
+    capture("git", folder, &[&GIT_ARGS[..], &show].concat(), None).await
+}
+
+/// The changes against `HEAD`, new files included. The file list comes first, so a truncated diff
+/// still names every changed file.
+async fn working_tree_diff(folder: &Path) -> Result<String> {
+    let diff = [
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--stat=200",
+        "--patch",
+        "HEAD",
+        "--",
+    ];
+    let diff = [&GIT_ARGS[..], &diff].concat();
+    let scratch = tempfile::tempdir().context("Could not create a temporary folder")?;
+    let index = scratch.path().join("index");
+    match add_untracked(folder, &index).await {
+        Ok(()) => capture("git", folder, &diff, Some(&index)).await,
+        Err(error) => {
+            tracing::warn!(%error, "Could not list untracked files for a review diff");
+            let tracked = capture("git", folder, &diff, None).await?;
+            Ok(format!("{tracked}\n[New untracked files are not shown]"))
+        }
     }
-    capture("git", folder, &args).await
+}
+
+/// Copy the Git index to `index` and mark the untracked files in the copy as intent-to-add, so
+/// that a diff shows them. The project's index stays as it is.
+async fn add_untracked(folder: &Path, index: &Path) -> Result<()> {
+    let locate = ["rev-parse", "--git-path", "index"];
+    let real = capture("git", folder, &[&GIT_ARGS[..], &locate].concat(), None).await?;
+    let real = folder.join(real.trim_end_matches(['\r', '\n']));
+    if real.is_file() {
+        // Git trusts the file times in an index only as far as the index's own time.
+        let modified = std::fs::metadata(&real)?.modified()?;
+        std::fs::copy(&real, index)?;
+        std::fs::File::options()
+            .write(true)
+            .open(index)?
+            .set_modified(modified)?;
+    }
+    let add = ["add", "--intent-to-add", "--", ":/"];
+    capture("git", folder, &[&GIT_ARGS[..], &add].concat(), Some(index)).await?;
+    Ok(())
 }
 
 async fn pr_diff(hub: &Arc<Hub>, room: i64, folder: &Path, number: u64) -> Result<String> {
@@ -139,14 +184,22 @@ async fn pr_diff(hub: &Arc<Hub>, room: i64, folder: &Path, number: u64) -> Resul
             "--repo",
             &format!("github.com/{repo}"),
         ],
+        None,
     )
     .await
 }
 
-async fn capture(program: &str, folder: &Path, args: &[&str]) -> Result<String> {
+/// Run `program` in `folder` and return its output. `index` replaces the Git index.
+async fn capture(
+    program: &str,
+    folder: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+) -> Result<String> {
     let binary =
         git::find_program(program).with_context(|| format!("Could not find {program} on PATH"))?;
-    let mut child = command(&binary)
+    let mut command = command(&binary);
+    command
         .args(args)
         .current_dir(folder)
         .env_remove("GIT_DIR")
@@ -156,7 +209,11 @@ async fn capture(program: &str, folder: &Path, args: &[&str]) -> Result<String> 
         .env("GH_PAGER", "")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    let mut child = command
         .spawn()
         .with_context(|| format!("Could not start {program}"))?;
     let mut bytes = Vec::new();
@@ -222,6 +279,9 @@ mod tests {
         ]);
         let sha = run(&["rev-parse", "HEAD"]);
         std::fs::write(&file, "second version\n").unwrap();
+        std::fs::write(folder.join(".gitignore"), "secret.txt\n").unwrap();
+        std::fs::write(folder.join("secret.txt"), "ignored content\n").unwrap();
+        std::fs::write(folder.join("added.txt"), "brand new file\n").unwrap();
 
         let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
         let providers =
@@ -266,6 +326,8 @@ mod tests {
                 .await
                 .unwrap();
             assert!(working_tree.contains("-first version\n+second version"));
+            assert!(working_tree.contains("+brand new file"), "{working_tree}");
+            assert!(!working_tree.contains("ignored content"));
             let expected = if member.app == "antigravity" {
                 use crate::text::estimate_tokens;
                 (estimate_tokens(&commit) + estimate_tokens(&working_tree)) as i64
@@ -274,6 +336,8 @@ mod tests {
             };
             assert_eq!(hub.turn_measure(member.id), Some((expected, 0)));
         }
+        // The review diff works on a copy of the index.
+        assert!(run(&["status", "--porcelain"]).contains("?? added.txt"));
         assert!(git_diff(folder, Some("--help")).await.is_err());
         assert_eq!(std::fs::read_to_string(file).unwrap(), "second version\n");
     }

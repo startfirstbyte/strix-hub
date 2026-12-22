@@ -91,6 +91,45 @@ pub(crate) fn open_task_for_member(conn: &Connection, member_id: i64) -> Result<
         .optional()?)
 }
 
+/// Put a just retried task back to `todo` when its assignee has another open task, and pin it so
+/// that dispatch keeps the assignee. A turn runs one task of its member, so a second assignment
+/// would lose its wake. Returns the members to wake, or `None` when the task can start now.
+pub(super) fn defer_behind_open_task(
+    conn: &Connection,
+    room_id: i64,
+    task_id: i64,
+    member_id: i64,
+    member_label: &str,
+) -> Result<Option<Vec<i64>>> {
+    let open: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM tasks WHERE member_id = ?1 AND id != ?2
+             AND status IN ('queued','running','failed') ORDER BY id LIMIT 1",
+            params![member_id, task_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(open) = open else {
+        return Ok(None);
+    };
+    status::apply(
+        conn,
+        Target::Known(task_id, status::TaskStatus::Queued),
+        Actor::Hub,
+        Event::Defer,
+    )?;
+    conn.execute(
+        "UPDATE tasks SET provider_pinned = 1 WHERE id = ?1",
+        [task_id],
+    )?;
+    insert_event(
+        conn,
+        room_id,
+        &format!("Task #{task_id} will be retried after task #{open} of @{member_label} ends."),
+    )?;
+    dispatch_and_report(conn, room_id).map(Some)
+}
+
 pub(crate) fn deliver_assignment(
     conn: &Connection,
     room_id: i64,
@@ -519,10 +558,24 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
     Ok(woken)
 }
 
+/// What each task with a pending completion waits for.
+fn gate_waits(conn: &Connection, room_id: i64) -> Result<Vec<(i64, Option<String>)>> {
+    Ok(conn
+        .prepare(
+            "SELECT t.id, t.waiting_on FROM harness_completions c
+             JOIN tasks t ON t.id = c.task_id JOIN plans p ON p.id = t.plan_id
+             WHERE p.room_id = ?1 ORDER BY t.id",
+        )?
+        .query_map([room_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Run the gates of the pending completions again. Returns whether one passed or now waits for
+/// something else, so the caller has to dispatch.
 // A resolved completion can satisfy another gate in the same plan. Continue
 // until a pass leaves every pending completion waiting.
 pub(super) fn recheck_gates(conn: &Connection, room_id: i64) -> Result<bool> {
-    let mut resolved_any = false;
+    let before = gate_waits(conn, room_id)?;
     loop {
         let mut resolved = false;
         for pending in harness::pending_in_room(conn, room_id)? {
@@ -543,9 +596,8 @@ pub(super) fn recheck_gates(conn: &Connection, room_id: i64) -> Result<bool> {
             resolved |= pending.is_none();
         }
         if !resolved {
-            return Ok(resolved_any);
+            return Ok(gate_waits(conn, room_id)? != before);
         }
-        resolved_any = true;
     }
 }
 
