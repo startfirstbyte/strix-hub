@@ -212,6 +212,10 @@ enum Request {
         description: String,
         instructions: String,
     },
+    SkillRun {
+        skill_id: i64,
+        script: String,
+    },
     DigestUpdate {
         decisions: String,
     },
@@ -351,6 +355,7 @@ fn propose_skill(
         description,
         instructions,
         documents: Vec::new(),
+        scripts: Vec::new(),
     };
     hub.propose_skill(key, &draft)
 }
@@ -397,6 +402,36 @@ fn isolated_history(
     })
 }
 
+/// Skill actions. Loading a skill, reading its documents and proposing one write nothing to the
+/// project, so they are open to read-only turns. Running a script checks write access itself, and
+/// the Hub asks the user before every run, in every permission mode.
+async fn skill_action(hub: &Hub, job: &AgentJob, request: Request) -> String {
+    match request {
+        Request::Skill { skill_id } => task_response(hub.load_skill(&job.key, skill_id)),
+        Request::SkillDocument {
+            skill_id,
+            name,
+            page,
+        } => task_response(hub.read_skill_document(&job.key, skill_id, &name, page)),
+        Request::SkillPropose {
+            name,
+            description,
+            instructions,
+        } => task_response(propose_skill(
+            hub,
+            &job.key,
+            name,
+            description,
+            instructions,
+        )),
+        Request::SkillRun { skill_id, script } => {
+            task_response(hub.run_skill_script(&job.key, skill_id, &script).await)
+        }
+        // rules-check: allow rust-5-wildcard-arm handle_action sends only the skill variants here
+        _ => task_response(Err(anyhow::anyhow!("Not a skill action"))),
+    }
+}
+
 async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<ActionResult> {
     let next = match request {
         Request::Answer { text } => return Ok(ActionResult::Answer(text)),
@@ -411,25 +446,10 @@ async fn handle_action(hub: &Hub, job: &AgentJob, request: Request) -> Result<Ac
         } => task_response(isolated_history(
             hub, job, message_id, after_id, through_id,
         )?),
-        // Loading a skill or its documents writes nothing, so it is open to read-only turns as well.
-        Request::Skill { skill_id } => task_response(hub.load_skill(&job.key, skill_id)),
-        Request::SkillDocument {
-            skill_id,
-            name,
-            page,
-        } => task_response(hub.read_skill_document(&job.key, skill_id, &name, page)),
-        // Proposing writes only an Off skill to the Hub database, so it is open to read-only turns too.
-        Request::SkillPropose {
-            name,
-            description,
-            instructions,
-        } => task_response(propose_skill(
-            hub,
-            &job.key,
-            name,
-            description,
-            instructions,
-        )),
+        request @ (Request::Skill { .. }
+        | Request::SkillDocument { .. }
+        | Request::SkillPropose { .. }
+        | Request::SkillRun { .. }) => skill_action(hub, job, request).await,
         Request::DigestUpdate { decisions } => {
             task_response(hub.update_digest(&job.key, &decisions))
         }
@@ -509,6 +529,7 @@ impl Request {
             Self::Skill { .. } => Some(("hub_skill", "Load a skill")),
             Self::SkillDocument { .. } => Some(("hub_skill_document", "Read a skill document")),
             Self::SkillPropose { .. } => Some(("hub_skill_propose", "Propose a skill")),
+            Self::SkillRun { script, .. } => Some(("hub_skill_run", script)),
             Self::DigestUpdate { .. } => Some(("hub_digest_update", "Update room decisions")),
             Self::SessionHandoff { .. } => Some(("hub_session_handoff", "Save session handoff")),
             Self::Read { path } => Some(("Read", path)),
@@ -743,6 +764,7 @@ For hub_history use {{"action":"history","message_id":1}} for a full message or 
 For hub_skill use {{"action":"skill","skill_id":1}}.
 For hub_skill_document use {{"action":"skill_document","skill_id":1,"name":"name","page":1}}.
 For hub_skill_propose use {{"action":"skill_propose","name":"…","description":"…","instructions":"…"}}.
+For hub_skill_run use {{"action":"skill_run","skill_id":1,"script":"name"}}.
 {{"action":"write","path":"name","content":"complete text"}}
 {{"action":"delete","path":"name"}}
 {{"action":"command","script":"PowerShell command"}}

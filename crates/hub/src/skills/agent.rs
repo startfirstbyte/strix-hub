@@ -5,7 +5,8 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::documents::{self, SkillDocument};
-use super::{FieldErrors, LOG_TARGET};
+use super::scripts::{self, SkillScriptMeta};
+use super::{CheckedFiles, FieldErrors, LOG_TARGET};
 use crate::hub::Hub;
 use crate::permissions::one_line;
 use crate::text::{estimate_tokens, take_tokens};
@@ -17,6 +18,10 @@ const RESPONSE_TOKENS: usize = 8_000;
 const PAGE_HEADER_TOKENS: usize = 500;
 
 const DOCUMENTS_INTRO: &str = "\n\n## Reference documents\nThese files belong to this skill revision. Use them as reference for the instructions above.\n";
+
+const SCRIPTS_INTRO: &str = "\n\n## Scripts\nThese scripts belong to this skill revision. Read one with hub_skill_document before you run it. Run one only with hub_skill_run(member_key, skill_id, script): the user approves every run in Strix, and Strix runs the stored script in the project directory. Never copy a script into a shell command.\n";
+/// Characters of a script's SHA-256 shown in a skill response.
+const SCRIPT_HASH_CHARS: usize = 12;
 
 /// A skill that is on and not archived, as the Skills list in a briefing shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,36 +53,22 @@ impl SkillText {
     /// The response to the agent, and the ids of the documents it includes in full.
     ///
     /// Instructions are never cut. Every document is listed, and each one that still fits in
-    /// [`RESPONSE_TOKENS`] is included, in the order the user attached them.
-    fn render(&self, documents: &[SkillDocument]) -> (String, Vec<i64>) {
+    /// [`RESPONSE_TOKENS`] is included, in the order the user attached them. The scripts are listed
+    /// last, and their lines are set aside before the documents are chosen.
+    fn render(
+        &self,
+        documents: &[SkillDocument],
+        scripts: &[SkillScriptMeta],
+    ) -> (String, Vec<i64>) {
         let mut text = self.render_instructions();
-        if documents.is_empty() {
-            return (text, Vec::new());
-        }
-        text.push_str(DOCUMENTS_INTRO);
-        let listed: Vec<String> = documents.iter().map(listed_document).collect();
-        // Set aside the longer form of every list line, so the choice below cannot exceed the limit.
-        let reserved: usize = listed.iter().map(|line| estimate_tokens(line)).sum();
-        let mut remaining = RESPONSE_TOKENS.saturating_sub(estimate_tokens(&text) + reserved);
-        let mut included = Vec::new();
-        let mut bodies = String::new();
-        for (document, listed) in documents.iter().zip(&listed) {
-            let name = &document.meta.name;
-            let body = format!(
-                "\n--- Start of {name} ---\n{}\n--- End of {name} ---\n",
-                document.content
-            );
-            let cost = estimate_tokens(&body);
-            if cost > remaining {
-                text.push_str(listed);
-                continue;
-            }
-            remaining -= cost;
-            included.push(document.meta.id);
-            text.push_str(&format!("- {name}: included below\n"));
-            bodies.push_str(&body);
-        }
-        text.push_str(&bodies);
+        let scripts_section = render_scripts(scripts);
+        let included = if documents.is_empty() {
+            Vec::new()
+        } else {
+            let reserved = estimate_tokens(&scripts_section);
+            render_documents(&mut text, documents, reserved)
+        };
+        text.push_str(&scripts_section);
         (text, included)
     }
 
@@ -88,6 +79,55 @@ impl SkillText {
             self.skill_id, self.name, self.revision, self.instructions
         )
     }
+}
+
+/// Append the document list and bodies to `text`, keeping `reserved` tokens free for what follows.
+/// Returns the ids of the documents included in full.
+fn render_documents(text: &mut String, documents: &[SkillDocument], reserved: usize) -> Vec<i64> {
+    text.push_str(DOCUMENTS_INTRO);
+    let listed: Vec<String> = documents.iter().map(listed_document).collect();
+    // Set aside the longer form of every list line, so the choice below cannot exceed the limit.
+    let listed_tokens: usize = listed.iter().map(|line| estimate_tokens(line)).sum();
+    let mut remaining =
+        RESPONSE_TOKENS.saturating_sub(estimate_tokens(text) + listed_tokens + reserved);
+    let mut included = Vec::new();
+    let mut bodies = String::new();
+    for (document, listed) in documents.iter().zip(&listed) {
+        let name = &document.meta.name;
+        let body = format!(
+            "\n--- Start of {name} ---\n{}\n--- End of {name} ---\n",
+            document.content
+        );
+        let cost = estimate_tokens(&body);
+        if cost > remaining {
+            text.push_str(listed);
+            continue;
+        }
+        remaining -= cost;
+        included.push(document.meta.id);
+        text.push_str(&format!("- {name}: included below\n"));
+        bodies.push_str(&body);
+    }
+    text.push_str(&bodies);
+    included
+}
+
+/// The section that lists the scripts of a revision, or nothing when it has none.
+fn render_scripts(scripts: &[SkillScriptMeta]) -> String {
+    if scripts.is_empty() {
+        return String::new();
+    }
+    let mut section = SCRIPTS_INTRO.to_string();
+    for script in scripts {
+        let hash: String = script.sha256.chars().take(SCRIPT_HASH_CHARS).collect();
+        section.push_str(&format!(
+            "- {} ({}, {}, SHA-256 {hash}): run with hub_skill_run\n",
+            script.name,
+            script.interpreter.as_str(),
+            documents::size_label(usize::try_from(script.size_bytes).unwrap_or_default()),
+        ));
+    }
+    section
 }
 
 /// The list line for a document that a skill response does not include.
@@ -193,6 +233,32 @@ fn skill_text_in(conn: &Connection, skill_id: i64) -> Result<SkillText> {
     })
 }
 
+/// A document or a script an agent reads by name.
+struct ReadableFile {
+    name: String,
+    content: String,
+    /// The id of the document, which the reply records. None for a script.
+    document_id: Option<i64>,
+}
+
+/// The document of a revision with this name, or else its script.
+fn find_file(conn: &Connection, revision_id: i64, name: &str) -> Result<Option<ReadableFile>> {
+    if let Some(document) = documents::find_by_name(conn, revision_id, name)? {
+        return Ok(Some(ReadableFile {
+            name: document.meta.name,
+            content: document.content,
+            document_id: Some(document.meta.id),
+        }));
+    }
+    Ok(
+        scripts::find_by_name(conn, revision_id, name)?.map(|script| ReadableFile {
+            name: script.meta.name,
+            content: script.content,
+            document_id: None,
+        }),
+    )
+}
+
 impl Hub {
     /// The full instructions of a skill that is on, with its reference documents, for the agent
     /// that holds `key`. Documents that do not fit are listed for [`Hub::read_skill_document`].
@@ -201,14 +267,15 @@ impl Hub {
     /// carries it. Fails when the skill is unknown, off or archived.
     pub(crate) fn load_skill(&self, key: &str, skill_id: i64) -> Result<String> {
         let member = self.member(key)?;
-        let (skill, documents) = {
+        let (skill, documents, scripts) = {
             let conn = self.conn();
             let skill = skill_text_in(&conn, skill_id)?;
             let documents = documents::list_with_content(&conn, skill.revision_id)?;
-            (skill, documents)
+            let scripts = scripts::list(&conn, skill.revision_id)?;
+            (skill, documents, scripts)
         };
-        let (text, included) = skill.render(&documents);
-        tracing::debug!(target: LOG_TARGET, member = member.id, skill = skill_id, revision = skill.revision, documents = included.len(), "Skill loaded");
+        let (text, included) = skill.render(&documents, &scripts);
+        tracing::debug!(target: LOG_TARGET, member = member.id, skill = skill_id, revision = skill.revision, documents = included.len(), scripts = scripts.len(), "Skill loaded");
         self.record_loaded_skill(
             member.id,
             LoadedSkill {
@@ -220,11 +287,12 @@ impl Hub {
         Ok(text)
     }
 
-    /// One page of a reference document, for the agent that holds `key`. Pages start at 1.
+    /// One page of a reference document or a script, for the agent that holds `key`. Pages start at 1.
     ///
-    /// The document comes from the revision the agent loaded in its active turn, even when the user
-    /// has since edited the skill or turned it off. Fails when the agent has not loaded the skill in
-    /// this turn, and for an unknown document or page.
+    /// The file comes from the revision the agent loaded in its active turn, even when the user
+    /// has since edited the skill or turned it off. Reading a script is not recorded on the reply,
+    /// because the agent only receives its text. Fails when the agent has not loaded the skill in
+    /// this turn, and for an unknown file or page.
     pub(crate) fn read_skill_document(
         &self,
         key: &str,
@@ -238,13 +306,13 @@ impl Hub {
                 "Load skill #{skill_id} with hub_skill in this turn before you read its documents."
             );
         };
-        let Some(document) = documents::find_by_name(&self.conn(), revision_id, name)? else {
+        let Some(file) = find_file(&self.conn(), revision_id, name)? else {
             anyhow::bail!(
-                "Skill #{skill_id} has no document named {}. Choose one from the hub_skill result.",
+                "Skill #{skill_id} has no document or script named {}. Choose one from the hub_skill result.",
                 one_line(name, documents::DOCUMENT_NAME_MAX_CHARS)
             );
         };
-        let pages = document_pages(&document.content);
+        let pages = document_pages(&file.content);
         let number = page.unwrap_or(1);
         let Some(text) = number.checked_sub(1).and_then(|index| pages.get(index)) else {
             anyhow::bail!("Page must be between 1 and {}.", pages.len());
@@ -254,11 +322,13 @@ impl Hub {
         } else {
             String::new()
         };
-        self.record_skill_document(member.id, revision_id, document.meta.id);
-        tracing::debug!(target: LOG_TARGET, member = member.id, skill = skill_id, document = document.meta.id, page = number, "Skill document read");
+        if let Some(document_id) = file.document_id {
+            self.record_skill_document(member.id, revision_id, document_id);
+        }
+        tracing::debug!(target: LOG_TARGET, member = member.id, skill = skill_id, document = file.document_id, script = file.document_id.is_none(), page = number, "Skill document read");
         Ok(format!(
             "{} from skill #{skill_id}, page {number} of {}.{next}\n\n{text}",
-            document.meta.name,
+            file.name,
             pages.len()
         ))
     }
@@ -267,8 +337,8 @@ impl Hub {
     ///
     /// The skill is revision 1, off, and carries the member's label in `proposed_by`. Only the user
     /// can turn it on. Unlike a skill the user creates, "When to use" is required. Fails for an
-    /// observer and for an invalid draft, and then writes nothing. A proposal carries no documents:
-    /// only the user attaches them.
+    /// observer and for an invalid draft, and then writes nothing. A proposal carries no documents or
+    /// scripts: only the user attaches them.
     pub(crate) fn propose_skill(&self, key: &str, draft: &super::SkillDraft) -> Result<String> {
         let member = self.member(key)?;
         if member.observer {
@@ -282,7 +352,7 @@ impl Hub {
                 .collect();
             anyhow::bail!("{}", messages.join("; "));
         }
-        let skill = self.insert_skill(draft, &[], Some(&member.label))?;
+        let skill = self.insert_skill(draft, &CheckedFiles::default(), Some(&member.label))?;
         let (id, name) = (skill.summary.id, skill.summary.name);
         tracing::debug!(target: LOG_TARGET, member = member.id, skill = id, "Skill proposed");
         Ok(format!(

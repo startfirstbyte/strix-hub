@@ -123,7 +123,6 @@ fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, ReviewedProcessG
     Ok((child, ReviewedProcessGroup(pid)))
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) async fn capture_reviewed(command: &mut Command) -> anyhow::Result<String> {
     use anyhow::Context;
 
@@ -140,10 +139,8 @@ pub(crate) async fn capture_reviewed(command: &mut Command) -> anyhow::Result<St
     Ok(format!("{status}\n{stdout}{stderr}"))
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
 const MAX_STREAM_BYTES: usize = 64 * 1024;
 
-#[cfg(any(windows, target_os = "macos", test))]
 async fn command_output(mut stream: impl AsyncRead + Unpin) -> anyhow::Result<String> {
     let mut bytes = Vec::new();
     (&mut stream)

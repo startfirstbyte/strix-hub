@@ -127,6 +127,15 @@ pub(crate) struct SkillReq {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct SkillRunReq {
+    pub(crate) member_key: String,
+    /// ID of a skill you loaded with hub_skill in this turn
+    pub(crate) skill_id: i64,
+    /// Script name from the Scripts section of the hub_skill result
+    pub(crate) script: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct SkillDocumentReq {
     pub(crate) member_key: String,
     /// ID of a skill you loaded with hub_skill in this turn
@@ -392,7 +401,7 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Read one page of a reference document that hub_skill listed but did not include. Load the skill with hub_skill first in the same turn."
+        description = "Read one page of a reference document that hub_skill listed but did not include, or the text of a script that hub_skill listed. Load the skill with hub_skill first in the same turn."
     )]
     async fn hub_skill_document(
         &self,
@@ -406,7 +415,20 @@ impl HubMcp {
     }
 
     #[tool(
-        description = "Propose a reusable skill for the user's Skills library. It is saved off; only the user can review and turn it on. A proposal has instructions only. The user attaches any reference documents."
+        description = "Run a script of a skill you loaded with hub_skill in this turn. The user approves every run in Strix, then Strix runs the stored script in the project directory and returns its exit status and output. Requires write access. Stop on denial or an uncertain outcome."
+    )]
+    async fn hub_skill_run(
+        &self,
+        Parameters(r): Parameters<SkillRunReq>,
+    ) -> Result<String, String> {
+        out(self
+            .hub
+            .run_skill_script(&r.member_key, r.skill_id, &r.script)
+            .await)
+    }
+
+    #[tool(
+        description = "Propose a reusable skill for the user's Skills library. It is saved off; only the user can review and turn it on. A proposal has instructions only. The user attaches any reference documents and scripts."
     )]
     async fn hub_skill_propose(
         &self,
@@ -419,6 +441,7 @@ impl HubMcp {
                 description: r.description,
                 instructions: r.instructions,
                 documents: Vec::new(),
+                scripts: Vec::new(),
             },
         ))
     }
@@ -548,6 +571,7 @@ mod tests {
                     name: "guide.md".into(),
                     content: "Check the tests.".into(),
                 }],
+                scripts: Vec::new(),
             })
             .unwrap()
         {

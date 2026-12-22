@@ -1,4 +1,5 @@
 use super::documents::DOCUMENT_MAX_BYTES;
+use super::scripts::{Interpreter, SCRIPT_MAX_BYTES};
 use super::*;
 use crate::db;
 
@@ -16,6 +17,7 @@ fn described(name: &str, description: &str, instructions: &str) -> SkillDraft {
         description: description.into(),
         instructions: instructions.into(),
         documents: Vec::new(),
+        scripts: Vec::new(),
     }
 }
 
@@ -245,6 +247,7 @@ fn validation_messages_and_limits() {
             description: None,
             instructions: Some("Enter instructions".into()),
             documents: None,
+            scripts: None,
         }
     );
     assert_eq!(revision_rows(&hub), 0, "invalid drafts write nothing");
@@ -1156,7 +1159,9 @@ fn a_loaded_skill_includes_the_documents_that_fit_and_lists_the_rest() {
         .read_skill_document(&key, id, "other.md", None)
         .unwrap_err();
     assert!(
-        error.to_string().contains("no document named other.md"),
+        error
+            .to_string()
+            .contains("no document or script named other.md"),
         "{error}"
     );
 }
@@ -1238,4 +1243,530 @@ fn documents_come_from_the_revision_loaded_in_the_turn() {
 
     open_turn(&hub, member);
     assert_eq!(read().unwrap_err(), refused, "the next turn starts over");
+}
+
+// ---------------------------------------------------------------- scripts
+
+fn script(name: &str, content: &str) -> SkillScriptInput {
+    SkillScriptInput {
+        name: name.into(),
+        content: content.into(),
+    }
+}
+
+fn with_scripts(name: &str, scripts: Vec<SkillScriptInput>) -> SkillDraft {
+    SkillDraft {
+        scripts,
+        ..draft(name, "Run the scripts.")
+    }
+}
+
+/// Save `scripts` as the whole script set of a skill. Its documents are dropped.
+fn bundle(hub: &Hub, skill: &SkillDetail, scripts: Vec<SkillScriptInput>) -> SkillDetail {
+    let edit = SkillEdit {
+        draft: with_scripts(&skill.summary.name, scripts),
+        base_revision_id: skill.summary.revision_id,
+    };
+    saved(hub.edit_skill(skill.summary.id, &edit).unwrap())
+}
+
+fn script_names(skill: &SkillDetail) -> Vec<&str> {
+    skill.scripts.iter().map(|s| s.name.as_str()).collect()
+}
+
+fn script_problems(hub: &Hub, draft: SkillDraft) -> Vec<String> {
+    invalid(hub.create_skill(&draft).unwrap()).scripts.unwrap()
+}
+
+#[test]
+fn each_script_extension_picks_an_interpreter_and_a_media_type() {
+    let hub = hub();
+    let skill = saved(
+        hub.create_skill(&SkillDraft {
+            documents: vec![document("guide.md", "Guide")],
+            scripts: vec![
+                script("  build.SH ", "echo hi"),
+                script("check.ps1", "Write-Host hi"),
+                script("tool.py", "print('hi')"),
+                script("run.js", "console.log('hi')"),
+                script("run.mjs", "console.log('hi')"),
+            ],
+            ..draft("Release", "Run the scripts.")
+        })
+        .unwrap(),
+    );
+    assert_eq!(
+        script_names(&skill),
+        ["build.SH", "check.ps1", "tool.py", "run.js", "run.mjs"]
+    );
+    let interpreters: Vec<_> = skill.scripts.iter().map(|s| s.interpreter).collect();
+    assert_eq!(
+        interpreters,
+        [
+            Interpreter::Sh,
+            Interpreter::Pwsh,
+            Interpreter::Python,
+            Interpreter::Node,
+            Interpreter::Node
+        ]
+    );
+    let stored: Vec<(String, String, String)> = hub
+        .conn()
+        .prepare(
+            "SELECT name, media_type, interpreter FROM skill_revision_files
+             WHERE kind = 'script' ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let media: Vec<_> = stored
+        .iter()
+        .map(|(_, m, i)| (m.as_str(), i.as_str()))
+        .collect();
+    assert_eq!(
+        media,
+        [
+            ("text/x-shellscript", "sh"),
+            ("text/x-powershell", "pwsh"),
+            ("text/x-python", "python"),
+            ("text/javascript", "node"),
+            ("text/javascript", "node"),
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(&skill.scripts[1]).unwrap()["interpreter"],
+        "pwsh"
+    );
+
+    // Documents and scripts are counted and listed apart.
+    assert_eq!(document_names(&skill), ["guide.md"]);
+    assert_eq!(
+        (skill.summary.document_count, skill.summary.script_count),
+        (1, 5)
+    );
+    let listed = hub.list_skills(false).unwrap().remove(0);
+    assert_eq!((listed.document_count, listed.script_count), (1, 5));
+    assert_eq!(hub.skill(skill.summary.id).unwrap(), skill);
+
+    let cjs = saved(
+        hub.create_skill(&with_scripts("Node", vec![script("x.cjs", "")]))
+            .unwrap(),
+    );
+    assert_eq!(cjs.scripts[0].interpreter, Interpreter::Node);
+}
+
+#[test]
+fn a_stored_interpreter_this_build_does_not_know_is_an_error() {
+    let hub = hub();
+    let skill = saved(
+        hub.create_skill(&with_scripts("Release", vec![script("a.sh", "echo")]))
+            .unwrap(),
+    );
+    {
+        let conn = hub.conn();
+        conn.pragma_update(None, "ignore_check_constraints", true)
+            .unwrap();
+        conn.execute(
+            "UPDATE skill_revision_files SET interpreter = 'ruby' WHERE kind = 'script'",
+            [],
+        )
+        .unwrap();
+    }
+    let error = hub.skill(skill.summary.id).unwrap_err();
+    assert!(error.to_string().contains("interpreter"), "{error:#}");
+}
+
+#[test]
+fn script_problems_are_reported_together_and_write_nothing() {
+    let hub = hub();
+    let big = "a".repeat(SCRIPT_MAX_BYTES + 1);
+    let fields = invalid(
+        hub.create_skill(&SkillDraft {
+            documents: vec![document("Notes.md", "Notes")],
+            scripts: vec![
+                script("ok.sh", "echo"),
+                script("OK.SH", "echo"),
+                script("big.py", &big),
+                script("tool.rb", "puts"),
+                script("zero.sh", "a\0b"),
+                script("notes.MD", "echo"),
+                script("bin/run.sh", "echo"),
+                script("  ", "echo"),
+                script("sh", "echo"),
+                script(".sh", "echo"),
+            ],
+            ..draft("Release", "Text")
+        })
+        .unwrap(),
+    );
+    assert_eq!(fields.documents, None);
+    assert_eq!(
+        fields.scripts.unwrap(),
+        [
+            "A revision can have 5 scripts. Remove one to add another.",
+            "OK.SH is already attached. Rename or replace the existing script.",
+            "big.py is 17 KB. Each script must be 16 KB or smaller.",
+            "tool.rb is not supported. Add .sh, .ps1, .py, .js, .mjs, or .cjs files.",
+            "zero.sh is not a text file.",
+            "notes.MD is not supported. Add .sh, .ps1, .py, .js, .mjs, or .cjs files.",
+            "bin/run.sh is not a valid file name. Rename it and try again.",
+            "Script names must be 1 to 120 characters.",
+            "sh is not supported. Add .sh, .ps1, .py, .js, .mjs, or .cjs files.",
+            ".sh is not supported. Add .sh, .ps1, .py, .js, .mjs, or .cjs files.",
+        ]
+    );
+    assert_eq!(
+        (revision_rows(&hub), skill_count(&hub), blob_rows(&hub)),
+        (0, 0, 0)
+    );
+
+    // A script cannot take the name of a document, whatever the case. Today no extension is both,
+    // so this is checked on the inputs directly.
+    let inputs = [script("build.sh", "echo")];
+    let documents = [document("Build.SH", "x")];
+    assert_eq!(
+        scripts::check(&inputs, &documents).unwrap_err(),
+        ["build.sh is already attached as a document. Rename the script."]
+    );
+    assert!(scripts::check(&inputs, &[document("build.md", "x")]).is_ok());
+}
+
+#[test]
+fn script_limits_accept_the_boundary() {
+    let hub = hub();
+    let full = "a".repeat(SCRIPT_MAX_BYTES);
+    assert_eq!(SCRIPT_MAX_BYTES, 16 * 1024);
+    let five = |content: &str| {
+        (0..5)
+            .map(|n| script(&format!("{n}.sh"), content))
+            .collect::<Vec<_>>()
+    };
+    let skill = saved(
+        hub.create_skill(&with_scripts("Full", five(&full)))
+            .unwrap(),
+    );
+    assert_eq!(skill.summary.script_count, 5);
+    assert_eq!(skill.scripts[0].size_bytes, 16 * 1024);
+    // Five copies of one text are stored once.
+    assert_eq!(blob_rows(&hub), 1);
+
+    let mut six = five("echo");
+    six.push(script("5.sh", "echo"));
+    assert_eq!(
+        script_problems(&hub, with_scripts("Six", six)),
+        ["A revision can have 5 scripts. Remove one to add another."]
+    );
+    // The size limit counts bytes, not characters.
+    let wide = "界".repeat(SCRIPT_MAX_BYTES / 3 + 1);
+    assert_eq!(
+        script_problems(&hub, with_scripts("Wide", vec![script("w.py", &wide)])),
+        ["w.py is 17 KB. Each script must be 16 KB or smaller."]
+    );
+}
+
+#[test]
+fn each_revision_keeps_its_own_scripts() {
+    let hub = hub();
+    let documented = saved(
+        hub.create_skill(&SkillDraft {
+            documents: vec![document("guide.md", "Guide")],
+            scripts: vec![script("a.sh", "echo a"), script("b.py", "print('b')")],
+            ..draft("Release", "Run the scripts.")
+        })
+        .unwrap(),
+    );
+    let id = documented.summary.id;
+    assert_eq!(documented.summary.revision, 1);
+    let keep_guide = |scripts: Vec<SkillScriptInput>| SkillEdit {
+        draft: SkillDraft {
+            documents: vec![document("guide.md", "Guide")],
+            scripts,
+            ..draft("Release", "Run the scripts.")
+        },
+        base_revision_id: hub.skill(id).unwrap().summary.revision_id,
+    };
+
+    // The same scripts in another order write no revision.
+    let same = saved(
+        hub.edit_skill(
+            id,
+            &keep_guide(vec![script("b.py", "print('b')"), script("a.sh", "echo a")]),
+        )
+        .unwrap(),
+    );
+    assert_eq!(same, documented);
+
+    // A script that changes writes the next revision, and the other scripts and documents stay.
+    let second = saved(
+        hub.edit_skill(
+            id,
+            &keep_guide(vec![
+                script("a.sh", "echo a2"),
+                script("b.py", "print('b')"),
+            ]),
+        )
+        .unwrap(),
+    );
+    assert_eq!(second.summary.revision, 2);
+    assert_eq!(document_names(&second), ["guide.md"]);
+    let sha = |skill: &SkillDetail| -> Vec<String> {
+        skill.documents.iter().map(|d| d.sha256.clone()).collect()
+    };
+    assert_eq!(sha(&second), sha(&documented));
+    assert_eq!(second.scripts[1].sha256, documented.scripts[1].sha256);
+    assert_eq!(blob_rows(&hub), 4);
+
+    // So does a change of scripts alone, and removing every script.
+    let third = saved(
+        hub.edit_skill(id, &keep_guide(vec![script("a.sh", "echo a2")]))
+            .unwrap(),
+    );
+    assert_eq!(third.summary.revision, 3);
+    let fourth = saved(hub.edit_skill(id, &keep_guide(Vec::new())).unwrap());
+    assert_eq!(
+        (fourth.summary.revision, fourth.summary.script_count),
+        (4, 0)
+    );
+    assert_eq!(fourth.summary.document_count, 1);
+
+    // An old revision still has its scripts and their text.
+    let old = hub.skill_revision(id, 1).unwrap();
+    assert_eq!(old.scripts, documented.scripts);
+    let text = hub.skill_script(id, 1, documented.scripts[0].id).unwrap();
+    assert_eq!(text.content, "echo a");
+    assert_eq!(text.meta, documented.scripts[0]);
+    assert_eq!(
+        hub.skill_script(id, 2, second.scripts[0].id)
+            .unwrap()
+            .content,
+        "echo a2"
+    );
+}
+
+#[test]
+fn documents_never_list_scripts_and_scripts_never_list_documents() {
+    let hub = hub();
+    let skill = saved(
+        hub.create_skill(&SkillDraft {
+            documents: vec![document("a.md", "A"), document("b.txt", "B")],
+            scripts: vec![script("c.sh", "echo c")],
+            ..draft("Release", "Both.")
+        })
+        .unwrap(),
+    );
+    let revision_id = skill.summary.revision_id;
+    let conn = hub.conn();
+    assert_eq!(
+        documents::list_with_content(&conn, revision_id)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        documents::find_by_name(&conn, revision_id, "c.sh")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        documents::find(&conn, revision_id, skill.scripts[0].id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        scripts::find_by_name(&conn, revision_id, "A.md")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        scripts::find(&conn, revision_id, skill.documents[0].id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        scripts::find_by_name(&conn, revision_id, "C.SH")
+            .unwrap()
+            .unwrap()
+            .content,
+        "echo c"
+    );
+}
+
+#[test]
+fn scripts_must_belong_to_the_skill_revision() {
+    let hub = hub();
+    let skill = saved(
+        hub.create_skill(&SkillDraft {
+            documents: vec![document("a.md", "A")],
+            scripts: vec![script("a.sh", "echo")],
+            ..draft("Release", "Both.")
+        })
+        .unwrap(),
+    );
+    let other = create(&hub, "Other");
+    let id = skill.summary.id;
+    let script_id = skill.scripts[0].id;
+    let missing = |error: anyhow::Error| error.is::<SkillNotFound>();
+
+    assert!(hub.skill_script(id, 1, script_id).is_ok());
+    // A document id is not a script.
+    assert!(missing(
+        hub.skill_script(id, 1, skill.documents[0].id).unwrap_err()
+    ));
+    assert!(missing(
+        hub.skill_script(id, 1, script_id + 100).unwrap_err()
+    ));
+    assert!(missing(hub.skill_script(id, 2, script_id).unwrap_err()));
+    assert!(missing(hub.skill_script(999, 1, script_id).unwrap_err()));
+    assert!(missing(
+        hub.skill_script(other.summary.id, 1, script_id)
+            .unwrap_err()
+    ));
+    // A script id is not a document.
+    assert!(missing(hub.skill_document(id, 1, script_id).unwrap_err()));
+}
+
+#[test]
+fn a_proposal_carries_no_scripts() {
+    let hub = hub();
+    let (_, key) = proposer(&hub);
+    hub.propose_skill(&key, &with_scripts("Triage", vec![script("a.sh", "echo")]))
+        .unwrap();
+    let skill = hub.skill(hub.list_skills(false).unwrap()[0].id).unwrap();
+    assert!(skill.scripts.is_empty() && skill.documents.is_empty());
+    assert_eq!(skill.summary.script_count, 0);
+    assert_eq!(blob_rows(&hub), 0);
+}
+
+#[test]
+fn a_loaded_skill_lists_its_scripts_last() {
+    let hub = hub();
+    let (member, key) = proposer(&hub);
+    let skill = saved(
+        hub.create_skill(&SkillDraft {
+            documents: vec![document("guide.md", "Guide text")],
+            scripts: vec![
+                script("build.sh", "echo build\n"),
+                script("Check.PS1", &"x".repeat(2048)),
+            ],
+            ..draft("Release", "Run the scripts.")
+        })
+        .unwrap(),
+    );
+    let id = skill.summary.id;
+    hub.set_skill_enabled(id, true).unwrap();
+    open_turn(&hub, member);
+    let text = hub.load_skill(&key, id).unwrap();
+
+    let hash = |n: usize| skill.scripts[n].sha256[..12].to_string();
+    let section = format!(
+        "\n\n## Scripts\nThese scripts belong to this skill revision. Read one with hub_skill_document before you run it. Run one only with hub_skill_run(member_key, skill_id, script): the user approves every run in Strix, and Strix runs the stored script in the project directory. Never copy a script into a shell command.\n- build.sh (sh, 1 KB, SHA-256 {}): run with hub_skill_run\n- Check.PS1 (pwsh, 2 KB, SHA-256 {}): run with hub_skill_run\n",
+        hash(0),
+        hash(1)
+    );
+    assert!(text.ends_with(&section), "{text}");
+    assert!(text.find("## Reference documents").unwrap() < text.find("## Scripts").unwrap());
+    assert!(!text.contains("echo build"), "script text is not included");
+
+    // A skill without scripts has no such section.
+    let plain = create_on_with(&hub, vec![document("a.md", "A")]);
+    assert!(
+        !hub.load_skill(&key, plain.summary.id)
+            .unwrap()
+            .contains("## Scripts")
+    );
+    // Neither has one without documents.
+    let only = bundle(&hub, &create(&hub, "Only"), vec![script("a.sh", "echo")]);
+    hub.set_skill_enabled(only.summary.id, true).unwrap();
+    let text = hub.load_skill(&key, only.summary.id).unwrap();
+    assert!(text.contains("\n\n## Scripts\n") && !text.contains("## Reference documents"));
+}
+
+#[test]
+fn scripts_leave_room_for_documents_within_the_response_limit() {
+    let hub = hub();
+    let (member, key) = proposer(&hub);
+    open_turn(&hub, member);
+    let mut included = 0;
+    let mut listed = 0;
+    // The size of the document sweeps across the point where it stops fitting.
+    for chars in (30_000..=32_000).step_by(25) {
+        let skill = saved(
+            hub.create_skill(&SkillDraft {
+                documents: vec![document("big.txt", &"a".repeat(chars))],
+                scripts: (0..5)
+                    .map(|n| script(&format!("a-long-script-name-{n}.sh"), &format!("echo {n}")))
+                    .collect(),
+                ..draft(&format!("Release {chars}"), "Run the scripts.")
+            })
+            .unwrap(),
+        );
+        hub.set_skill_enabled(skill.summary.id, true).unwrap();
+        let text = hub.load_skill(&key, skill.summary.id).unwrap();
+        assert!(
+            crate::text::estimate_tokens(&text) <= 8_000,
+            "{chars} characters"
+        );
+        assert!(text.contains("hub_skill_run"));
+        if text.contains("- big.txt: included below") {
+            included += 1;
+        } else {
+            listed += 1;
+        }
+    }
+    assert!(
+        included > 0 && listed > 0,
+        "{included} included, {listed} listed"
+    );
+}
+
+#[test]
+fn an_agent_reads_a_script_like_a_document_without_recording_it() {
+    let hub = hub();
+    let (member, key) = proposer(&hub);
+    let body = "echo line\n".repeat(100);
+    let skill = saved(
+        hub.create_skill(&SkillDraft {
+            documents: vec![document("guide.md", "Guide")],
+            scripts: vec![script("Deploy.sh", &body)],
+            ..draft("Release", "Run the scripts.")
+        })
+        .unwrap(),
+    );
+    let id = skill.summary.id;
+    hub.set_skill_enabled(id, true).unwrap();
+    open_turn(&hub, member);
+    assert!(
+        hub.read_skill_document(&key, id, "deploy.sh", None)
+            .is_err()
+    );
+    hub.load_skill(&key, id).unwrap();
+
+    let text = hub
+        .read_skill_document(&key, id, "deploy.SH", None)
+        .unwrap();
+    assert_eq!(
+        text,
+        format!("Deploy.sh from skill #{id}, page 1 of 1.\n\n{body}")
+    );
+    // A document and a script share one namespace, and the document still reads.
+    assert!(
+        hub.read_skill_document(&key, id, "guide.md", None)
+            .unwrap()
+            .ends_with("\n\nGuide")
+    );
+    let error = hub
+        .read_skill_document(&key, id, "nope.sh", None)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("has no document or script named nope.sh"),
+        "{error}"
+    );
+    let error = hub
+        .read_skill_document(&key, id, "deploy.sh", Some(2))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Page must be between 1 and 1.");
 }

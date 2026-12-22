@@ -90,8 +90,8 @@ fn upgrades_v35_to_the_skills_library() {
     let conn = database_at_v35();
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
-    assert_eq!(user_version(&conn), 39);
-    assert_eq!(SCHEMA_VERSION, 39);
+    assert_eq!(user_version(&conn), 40);
+    assert_eq!(SCHEMA_VERSION, 40);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
@@ -1797,9 +1797,14 @@ fn upgrades_v38_to_the_same_document_tables_as_a_fresh_database() {
                ('skill_blobs', 'skill_revision_files', 'message_skill_documents') ORDER BY name",
         )
         .unwrap()
-        // A Windows checkout can give the two SQL files different line endings.
+        // A Windows checkout can give the two SQL files different line endings, and a column
+        // that a later migration added is not laid out like one in `schema.sql`.
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get::<_, String>(1)?.replace("\r\n", "\n")))
+            let sql: String = r.get(1)?;
+            Ok((
+                r.get(0)?,
+                sql.split_whitespace().collect::<Vec<_>>().join(" "),
+            ))
         })
         .unwrap()
         .collect::<Result<_, _>>()
@@ -1829,4 +1834,57 @@ fn upgrades_v38_to_the_same_document_tables_as_a_fresh_database() {
     assert!(skill.summary.enabled && skill.documents.is_empty());
     assert_eq!(skill.summary.document_count, 0);
     assert_eq!(skill.instructions, "Be strict.");
+}
+
+#[test]
+fn upgrades_v39_keeping_documents_as_documents() {
+    let conn = open_in_memory().unwrap();
+    conn.execute_batch(
+        "DROP TABLE message_skill_documents;
+         DROP TABLE skill_revision_files;
+         CREATE TABLE skill_revision_files (
+           id          INTEGER PRIMARY KEY,
+           revision_id INTEGER NOT NULL REFERENCES skill_revisions(id),
+           name        TEXT NOT NULL,
+           media_type  TEXT NOT NULL,
+           size_bytes  INTEGER NOT NULL,
+           sha256      TEXT NOT NULL REFERENCES skill_blobs(sha256),
+           UNIQUE (revision_id, name COLLATE NOCASE)
+         );
+         CREATE TABLE message_skill_documents (
+           message_id             INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+           skill_revision_file_id INTEGER NOT NULL REFERENCES skill_revision_files(id),
+           PRIMARY KEY (message_id, skill_revision_file_id)
+         );
+         INSERT INTO skills(id) VALUES (1);
+         INSERT INTO skill_revisions(id, skill_id, revision, name, instructions)
+           VALUES (1, 1, 1, 'Review', 'Be strict.');
+         UPDATE skills SET current_revision_id = 1;
+         INSERT INTO skill_blobs(sha256, content, size_bytes) VALUES ('abc', 'Guide', 5);
+         INSERT INTO skill_revision_files(revision_id, name, media_type, size_bytes, sha256)
+           VALUES (1, 'guide.md', 'text/markdown', 5, 'abc');",
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", 39).unwrap();
+    assert!(!has_column(&conn, "skill_revision_files", "kind").unwrap());
+
+    run_migrations(&conn, 39, SCHEMA_VERSION).unwrap();
+
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    let row: (String, Option<String>) = conn
+        .query_row(
+            "SELECT kind, interpreter FROM skill_revision_files WHERE name = 'guide.md'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("document".to_string(), None));
+    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    let skill = hub.skill(1).unwrap();
+    assert_eq!(skill.documents.len(), 1);
+    assert!(skill.scripts.is_empty());
+    assert_eq!(
+        (skill.summary.document_count, skill.summary.script_count),
+        (1, 0)
+    );
 }
