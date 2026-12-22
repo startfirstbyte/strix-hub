@@ -533,8 +533,8 @@ test("a long chat renders a message again only when that message changes", async
     return format.apply(this, args);
   });
   const member = (activity) => ({
-    id: 1, label: "Claude", app: "claude", status: "working", observer: false, launched: true,
-    model: null, effort: null, wake_error: null, writer: true, asleep: false, master: true, labels: [], activity,
+    id: 1, label: "Claude", app: "claude", status: "working", launched: true,
+    model: null, effort: null, wake_error: null, writer: true, master: true, labels: [], activity,
   });
   const { client, render } = await renderChat(t, { members: [member(null)] });
   const changes = {};

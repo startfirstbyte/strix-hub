@@ -19,15 +19,15 @@ The Hub schedules agent turns, resumes saved CLI sessions, and delivers turn res
 
 - The Hub runs one turn per member, with at most three write turns and three read turns at once across rooms. Read turns have their own slots, so long write turns cannot hold up a review. When slots are full, the member whose message has waited longest goes first. In a room, one turn may hold the writer lock at a time. The Hub uses the executing task to decide access when a task exists. A user chat turn with no executing task is a write turn and takes the same lock. Read turns of every provider run alongside it, because their profiles cannot modify the working tree. Low memory delays new turns. [Write Access](permissions.md#write-access).
 - The default limit is 60 minutes of active time, configurable through `STRIX_TURN_TIMEOUT_MINS`. Waiting for in-turn approval pauses the clock.
-- User and Hub messages, Resume, Restart, and a finished turn wake the scheduler at once. A two-second tick covers quota resets, retry waits, and message batches. A turn that has to wait stays in the inbox and does not start a task.[^runner]
-- A failed turn records an event and is retried after 1 minute, then 2 minutes. After three failures in a row, the agent stops, one event names the options, and pending requests stay saved. A user message, Resume, Restart, or **Retry** on its task starts again at once.[^runner]
+- User and Hub messages, Resume, Restart, and a finished turn wake the scheduler at once through `Hub::scheduler_wake`. A two-second tick covers quota resets, retry waits, and message batches. A turn that has to wait stays in the inbox and does not start a task.[^runner]
+- A failed turn records an event and is retried after 1 minute, then 2 minutes. After three failures in a row, the agent stops, one event names the options, and pending requests stay saved. A user message, a permission decision, Resume, Restart, or **Retry** on its task starts again at once.[^runner]
 
 ## Resume, Restart, and Remove
 
 A CLI session is a conversation or thread that a member can resume across turns. The provider is the CLI that runs the work, such as Claude Code, Antigravity, or Codex.
 
 - **Resume** reuses the CLI session and clears the failure cooldown. If Resume fails, verify the saved session ID first.
-- **Restart** starts a new session.
+- **Restart** starts a new session. Resume and Restart fail for a member that has left the room.
 - **Remove** stops the current turn.
 
 On startup, the Hub returns interrupted turns to the waiting state.[^runner]
@@ -41,6 +41,7 @@ For provider commands, sign-in, and output formats, see the [CLI adapters](../ar
 ## Tests
 
 - `failed_turn_sleeps_with_wake_error_instead_of_going_offline` covers a failed turn. [Agent tests](../../crates/hub/src/agents/tests.rs).
-- `commands_resume_exact_thread_and_keep_token_out_of_arguments` covers Codex session resume. [Codex adapter tests](../../crates/hub/src/agents/providers/codex.rs).
+- `scheduler/tests.rs` covers immediate wake-ups, a waiting writer, and read turns beside write turns. [Scheduler tests](../../crates/hub/src/agents/scheduler/tests.rs).
+- `commands_resume_exact_thread_and_keep_token_out_of_arguments` covers Codex session resume. [Codex adapter tests](../../crates/hub/src/agents/providers/codex/tests.rs).
 
 [^runner]: [scheduler.rs](../../crates/hub/src/agents/scheduler.rs) schedules turns and settles results. [session.rs](../../crates/hub/src/agents/session.rs) handles session restart and rollover.

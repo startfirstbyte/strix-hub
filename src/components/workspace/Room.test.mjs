@@ -401,14 +401,14 @@ test("Room renders compact breadcrumb header and the provider menu", async (t) =
   ];
   let members = [
     {
-      id: 10, label: "Codex", app: "codex", status: "waiting", observer: false,
+      id: 10, label: "Codex", app: "codex", status: "waiting",
       launched: true, model: "gpt-5.4", effort: "high", wake_error: null, writer: true,
-      asleep: false, master: true, labels: [labels[0], labels[1]],
+      master: true, labels: [labels[0], labels[1]],
     },
     {
-      id: 11, label: "Antigravity", app: "antigravity", status: "offline", observer: false,
+      id: 11, label: "Antigravity", app: "antigravity", status: "offline",
       launched: true, model: "gemini-4-neon-high", effort: null, wake_error: null, writer: false,
-      asleep: false, master: false, labels: [labels[2]],
+      master: false, labels: [labels[2]],
     },
   ];
   const calls = [];
@@ -470,9 +470,9 @@ test("Room renders compact breadcrumb header and the provider menu", async (t) =
           id: 12,
           label: body.provider === "claude" ? "Claude" : "Antigravity",
           app: body.provider === "claude" ? "claude_code" : "antigravity",
-          status: "waiting", observer: false, launched: true,
+          status: "waiting", launched: true,
           model: body.model, effort: body.effort, wake_error: null, writer: false,
-          asleep: false, master: false,
+          master: false,
           labels: labels.filter((l) => body.label_ids.includes(l.id)),
         };
         members = [...members, added];
@@ -677,9 +677,9 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
   ];
   let members = [
     {
-      id: 10, label: "Codex", app: "codex", status: "waiting", observer: false,
+      id: 10, label: "Codex", app: "codex", status: "waiting",
       launched: true, model: "gpt-5.1-codex-max", effort: "high", wake_error: null, writer: true,
-      asleep: false, master: true, labels: [labels[0], labels[1]],
+      master: true, labels: [labels[0], labels[1]],
     },
   ];
   let nextId = 20;
@@ -711,9 +711,9 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
           id: ++nextId,
           label: body.provider === "claude" ? "Claude" : "Antigravity",
           app: body.provider === "claude" ? "claude_code" : "antigravity",
-          status: "waiting", observer: false, launched: true,
+          status: "waiting", launched: true,
           model: body.model, effort: body.effort, wake_error: null, writer: false,
-          asleep: false, master: false, labels: [],
+          master: false, labels: [],
         };
         members = [...members, added];
         return Promise.resolve({ id: added.id });
@@ -879,8 +879,8 @@ test("Room confirms Full access for all eligible writers, handles grant errors, 
           full_access_session: fullAccessSession,
           full_access_eligible_member_ids: [7, 8],
           members: [
-            { id: 7, label: "Codex", app: "codex", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: true, labels: [] },
-            { id: 8, label: "Claude", app: "claude_code", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: false, labels: [] },
+            { id: 7, label: "Codex", app: "codex", status: "idle", launched: true, writer: true, master: true, labels: [] },
+            { id: 8, label: "Claude", app: "claude_code", status: "idle", launched: true, writer: true, master: false, labels: [] },
           ],
           
         });

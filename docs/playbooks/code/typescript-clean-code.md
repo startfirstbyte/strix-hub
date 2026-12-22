@@ -55,7 +55,7 @@ Each rule is a checklist line you can scan before coding and tick before opening
 - [ ] **5. Mirror each closed set of the Hub once.**
   - A union such as `RoomPermissionMode` or `PermissionDecision` mirrors the Rust enum behind it. Keep one definition in the matching module under `src/lib/api/` and import it from `src/lib/api.ts`.
   - Branch on it with an exhaustive `switch` that ends in a `never` check, so a new Hub value fails the type check until every case is handled.
-  - Mark values the Hub still reads but no longer offers as legacy, and keep them out of new choices. `RoomPermissionMode` still lists `manual` and `accept_edits` for rooms created before the Auto and Full access modes. [Permission API](../../../src/lib/api/permissions.ts)
+  - Mark values the Hub still reads but no longer offers as legacy, and keep them out of new choices. For example, a room without a stored permission mode returns `null`, which is typed but never offered as a choice. [Room API](../../../src/lib/api/rooms.ts)
 - [ ] **6. Validate untrusted input at its boundary.**
   - Use `unknown` for untyped input and narrow it before use. Prefer explicit null checks to non-null assertions.
   - Keep type assertions narrow and explain the invariant they rely on. `invoke<T>` and annotations are compile-time contracts only.

@@ -85,6 +85,6 @@ When the room has no other provider at all, the task records a visible self-chec
 
 - A failed task turn is retried automatically until three turns in a row have failed. Then a room event names the options, and the plan is reported to the Master as blocked. **Retry**, Resume, or Restart begins a new count.
 - A Hub restart recovers only tasks that were running. A task that waits for the user or a provider keeps its state.
-- The Master gets a new plan report each time a blocked or stopped task moves on and the plan reaches an outcome again.
+- The Master gets a plan report each time a task of the plan is blocked or uses up its attempts. After such a task moves on, the next outcome of the plan is reported again. Automatic attempts in between are not reported.
 
 [^tasks]: [plan.rs](../../crates/hub/src/tasks/plan.rs) validates and inserts plans; [dispatch.rs](../../crates/hub/src/tasks/dispatch.rs) releases dependencies and reports plan outcomes; [settlement.rs](../../crates/hub/src/tasks/settlement.rs) settles turns and recovers interrupted tasks; [actions.rs](../../crates/hub/src/tasks/actions.rs) handles updates, room views, and user actions.

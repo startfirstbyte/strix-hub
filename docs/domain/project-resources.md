@@ -35,7 +35,9 @@ An artboard is an HTML file in a canvas page, normally in `.strix/canvas/<page>/
 
 `watch_loop` checks rooms active in the past hour every 10 seconds. The Hub reads branches with Git and GitHub pull request state with `gh`, including CI, review, and merge status. Override the executables with `STRIX_GIT` and `STRIX_GH`.[^project-watch]
 
-The Hub discovers a PR from the room branch, a chat message, or an explicit link. It checks the PR every two minutes or after a related change. PR changes create room events. For incorrect PR status, start with `check_room` and `watch_loop`. [Project watcher](../../crates/hub/src/projects/watch.rs).
+Canvas and Git checks run for up to four rooms at a time. Pull request checks run in the background, also up to four at a time, so a slow or failing `gh` call does not delay canvas or Git updates in any room. A room has at most one pull request check in progress. A branch change or a new link during that check queues one more after it.[^project-watch]
+
+The Hub discovers a PR from the room branch, a chat message, or an explicit link. It checks the PR every two minutes or after a related change. PR changes create room events. For incorrect PR status, start with `watch_loop` and `check_prs`. **Refresh** runs the same checks through `check_room`. [Project watcher](../../crates/hub/src/projects/watch.rs).
 
 [^room-files]: [rooms/files.rs](../../crates/hub/src/rooms/files.rs) manages room attachments and canvas.
 [^project-watch]: [projects/watch.rs](../../crates/hub/src/projects/watch.rs) tracks branch, PR, and canvas state per room.
