@@ -24,6 +24,7 @@ fn add_skill(h: &Hub, name: &str, description: &str, instructions: &str, on: boo
             description: description.into(),
             instructions: instructions.into(),
             documents: Vec::new(),
+            scripts: Vec::new(),
         })
         .unwrap();
     let crate::skills::SaveOutcome::Saved { skill } = outcome else {
@@ -46,6 +47,7 @@ fn rename(h: &Hub, id: i64, name: &str, instructions: &str) {
                 description: skill.summary.description,
                 instructions: instructions.into(),
                 documents: Vec::new(),
+                scripts: Vec::new(),
             },
             base_revision_id: skill.summary.revision_id,
         },
@@ -391,6 +393,7 @@ fn attach(h: &Hub, id: i64, documents: &[(&str, &str)]) {
                             content: (*content).into(),
                         })
                         .collect(),
+                    scripts: Vec::new(),
                 },
                 base_revision_id: skill.summary.revision_id,
             },
@@ -472,4 +475,50 @@ fn a_reply_is_not_saved_when_its_documents_cannot_be_recorded() {
     h.post_turn_reply(member, &turn, "Done.").unwrap_err();
     assert_eq!(h.messages(&code, 0).unwrap().len(), before);
     assert_eq!(tag_rows(&h), 0);
+}
+
+#[test]
+fn reading_a_script_is_not_recorded_on_the_reply() {
+    let h = hub();
+    let (code, key, member) = coder(&h);
+    let outcome = h
+        .create_skill(&SkillDraft {
+            name: "Release".into(),
+            description: "When shipping.".into(),
+            instructions: "Run it.".into(),
+            documents: Vec::new(),
+            scripts: vec![crate::skills::SkillScriptInput {
+                name: "deploy.sh".into(),
+                content: "echo deploy".into(),
+            }],
+        })
+        .unwrap();
+    let crate::skills::SaveOutcome::Saved { skill } = outcome else {
+        panic!("expected Saved, got {outcome:?}");
+    };
+    let id = skill.summary.id;
+    h.set_skill_enabled(id, true).unwrap();
+    let turn = open_turn(&h, member);
+    h.load_skill(&key, id).unwrap();
+    let text = h.read_skill_document(&key, id, "deploy.sh", None).unwrap();
+    assert!(text.ends_with("\n\necho deploy"), "{text}");
+    let reply = h.post_turn_reply(member, &turn, "Done.").unwrap().unwrap();
+
+    // The skill is tagged, and no document is: the agent received no document.
+    assert_eq!(tags(&h, &code, reply), [(id, 1, "Release".to_string())]);
+    let rows: i64 = h
+        .conn()
+        .query_row("SELECT count(*) FROM message_skill_documents", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
+    let documents = h
+        .messages(&code, reply - 1)
+        .unwrap()
+        .remove(0)
+        .skills
+        .remove(0)
+        .documents;
+    assert!(documents.is_empty());
 }

@@ -703,11 +703,17 @@ test("clicking a reply Used skill tag opens a read-only revision modal and previ
     created_at: 1734600000,
     proposed_by: null,
     document_count: 2,
+    script_count: 1,
     instructions: "Follow release-template.md.",
     documents: [
       { id: 10, name: "release-template.md", media_type: "text/markdown", size_bytes: 512, sha256: "a" },
       { id: 11, name: "labels.json", media_type: "application/json", size_bytes: 256, sha256: "b" },
     ],
+    // Shares id 10 with a document: each kind is loaded and cached on its own.
+    scripts: [{ id: 10, name: "check.sh", interpreter: "sh", size_bytes: 128, sha256: "c" }],
+  }));
+  const scriptMock = t.mock.method(hub, "skillScript", async () => ({
+    id: 10, name: "check.sh", interpreter: "sh", size_bytes: 128, sha256: "c", content: "#!/bin/sh\necho checked",
   }));
   const docMock = t.mock.method(hub, "skillDocument", async () => ({
     id: 10,
@@ -751,4 +757,15 @@ test("clicking a reply Used skill tag opens a read-only revision modal and previ
   const dialogs = document.querySelectorAll('[role="dialog"]');
   assert.equal(dialogs.length, 2);
   assert.match(dialogs[1].textContent, /## Highlights/);
+  await act(async () => [...dialogs[1].querySelectorAll("button")].find((b) => b.textContent === "Close").click());
+
+  // The revision lists its scripts read-only, with the interpreter, and previews one from the Hub.
+  assert.match(dialog.textContent, /Scripts/);
+  assert.match(dialog.textContent, /check\.sh.*sh.*128 B/);
+  assert.doesNotMatch(dialog.textContent, /check\.sh.*Delivered/);
+  await act(async () => document.querySelector('button[aria-label="Preview check.sh"]').click());
+  assert.equal(scriptMock.mock.callCount(), 1);
+  assert.deepEqual(scriptMock.mock.calls[0].arguments, [4, 2, 10]);
+  assert.equal(docMock.mock.callCount(), 1);
+  assert.match(document.querySelectorAll('[role="dialog"]')[1].textContent, /echo checked/);
 });

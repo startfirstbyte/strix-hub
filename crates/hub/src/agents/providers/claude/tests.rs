@@ -4,6 +4,7 @@ use crate::{
     hub::Hub,
 };
 use serde_json::json;
+use std::time::Duration;
 
 fn test_mcp() -> &'static Path {
     Path::new("agent-mcp-test.json")
@@ -537,7 +538,7 @@ fn claude_turn_asks_hub_for_permission_with_member_header() {
             ))
         })
         .collect();
-    let wait = crate::permissions::PERMISSION_PROMPT_WAIT.as_millis();
+    let wait = crate::permissions::MCP_CALL_BUDGET.as_millis();
     for name in ["MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"] {
         let v: u128 = env
             .iter()
@@ -546,7 +547,7 @@ fn claude_turn_asks_hub_for_permission_with_member_header() {
             .1
             .parse()
             .unwrap();
-        assert!(v > wait, "{name}={v}");
+        assert_eq!(v, wait, "{name}");
     }
 }
 

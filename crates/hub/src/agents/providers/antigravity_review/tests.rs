@@ -840,6 +840,7 @@ async fn isolated_skill_action_loads_an_enabled_skill_even_in_a_read_only_turn()
             description: "When reviewing.".into(),
             instructions: "Be strict.".into(),
             documents: Vec::new(),
+            scripts: Vec::new(),
         })
         .unwrap()
     else {
@@ -971,6 +972,7 @@ async fn isolated_skill_document_action_reads_pages_in_a_read_only_turn() {
                 name: "long.md".into(),
                 content: long.clone(),
             }],
+            scripts: Vec::new(),
         })
         .unwrap()
     else {

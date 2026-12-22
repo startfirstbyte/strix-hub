@@ -86,6 +86,8 @@ const activeSkill = {
   proposed_by: null,
   document_count: 0,
   documents: [],
+  script_count: 0,
+  scripts: [],
 };
 
 const secondActiveSkill = {
@@ -102,6 +104,8 @@ const secondActiveSkill = {
   proposed_by: null,
   document_count: 0,
   documents: [],
+  script_count: 0,
+  scripts: [],
 };
 
 const archivedSkill = {
@@ -118,6 +122,8 @@ const archivedSkill = {
   proposed_by: null,
   document_count: 0,
   documents: [],
+  script_count: 0,
+  scripts: [],
 };
 
 test("renders empty state when there are no active skills", async (t) => {
@@ -149,6 +155,7 @@ test("create with blank fields shows both inline field errors from an invalid ou
     description: "",
     instructions: "",
     documents: [],
+    scripts: [],
   });
   assert.match(text(), /Enter a name/);
   assert.match(text(), /Enter instructions/);
@@ -190,6 +197,7 @@ test("stale save conflict shows notice, keeps draft, disables Save, and Load lat
       description: "Use when replying with a status update.",
       instructions: "My unsaved draft text.",
       documents: [],
+      scripts: [],
     },
     30,
   ]);
@@ -225,7 +233,7 @@ test("archived skill opens read-only with Restore and restores back to active", 
   await mountSkills(t, client);
   await click(button("Archived"));
 
-  assert.match(text(), /Archived skills are not offered to agents\. Revision history, reference documents, and the on\/off switch are kept\./);
+  assert.match(text(), /Archived skills are not offered to agents\. Revision history, reference documents, scripts, and the on\/off switch are kept\./);
   assert.equal(isReadOnly(document.getElementById("skill-name")), true);
   assert.equal(isReadOnly(document.getElementById("skill-instructions")), true);
   assert.ok(button("Restore"));
@@ -530,7 +538,7 @@ test("saving sends the description and shows a Hub field error under the field",
 
   assert.deepEqual(edited.mock.calls[0].arguments, [
     1,
-    { name: "Reply style", description: "   ", instructions: "Be concise.", documents: [] },
+    { name: "Reply style", description: "   ", instructions: "Be concise.", documents: [], scripts: [] },
     30,
   ]);
   assert.match(text(), /Describe when to use this skill, or turn it off first/);
@@ -893,4 +901,258 @@ test("archived skill shows read-only documents that can still be previewed", asy
   assert.equal(document.querySelector(".doc-add-btn"), null);
   await click(document.querySelector('button[aria-label="Preview release-template.md"]'));
   assert.equal(document.querySelector(".doc-preview-code").textContent, "Archived doc text");
+});
+
+const scriptsSection = () => document.querySelector('section[aria-labelledby="scripts-heading"]');
+const scriptErrors = () => scriptsSection().querySelector(".doc-errors")?.textContent ?? "";
+const scriptTypes = () =>
+  Array.from(scriptsSection().querySelectorAll(".doc-row .doc-type")).map((item) => item.textContent);
+const addScriptInput = () => document.querySelector('input[aria-label="Add script file"]');
+const replaceScriptInput = () => document.querySelector('input[aria-label="Replace script file"]');
+
+const sampleScripts = [
+  { id: 201, name: "check.sh", interpreter: "sh", size_bytes: 40, sha256: "s1" },
+  { id: 202, name: "report.py", interpreter: "python", size_bytes: 2048, sha256: "s2" },
+];
+
+test("the list and editor show how many scripts a revision bundles", async (t) => {
+  const client = newClient(t);
+  const withScripts = { ...activeSkill, script_count: 2, scripts: sampleScripts };
+  t.mock.method(hub, "skills", async () => [withScripts]);
+  t.mock.method(hub, "skill", async () => withScripts);
+
+  await mountSkills(t, client);
+
+  assert.match(document.querySelector(".split-items").textContent, /Revision 3 · 2 scripts · edited/);
+  assert.match(scriptsSection().querySelector(".doc-counter").textContent, /^2 \/ 5$/);
+  assert.deepEqual(scriptTypes(), ["sh", "python"]);
+  assert.match(scriptsSection().textContent, /Agents run a script only with hub_skill_run\./);
+  assert.match(scriptsSection().textContent, /outside the provider's sandbox/);
+  assert.equal(scriptsSection().querySelector('input[type="file"]').getAttribute("accept"), ".sh,.ps1,.py,.js,.mjs,.cjs");
+});
+
+test("each script extension picks its interpreter, a sixth script is refused, and Save sends the scripts", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  const edited = t.mock.method(hub, "editSkill", async () => ({ status: "saved", skill: activeSkill }));
+
+  await mountSkills(t, client);
+  await pickFiles(addScriptInput(), [
+    fakeFile("a.sh", "echo a"),
+    fakeFile("b.PS1", "Write-Output b"),
+    fakeFile("c.py", "print('c')"),
+    fakeFile("d.cjs", "process.stdout.write('d')"),
+    fakeFile("e.mjs", "process.stdout.write('e')"),
+  ]);
+
+  assert.deepEqual(scriptTypes(), ["sh", "pwsh", "python", "node", "node"]);
+  assert.match(scriptsSection().querySelector(".doc-counter").textContent, /^5 \/ 5$/);
+  assert.equal(scriptsSection().querySelector(".doc-add-btn").disabled, true);
+  assert.match(scriptsSection().textContent, /A revision can have 5 scripts\. Remove one to add another\./);
+  assert.equal(document.querySelector("section[aria-labelledby='docs-heading'] .doc-row"), null);
+
+  await pickFiles(addScriptInput(), [fakeFile("f.js", "process.stdout.write('f')")]);
+  assert.match(scriptErrors(), /A revision can have 5 scripts\. Remove one to add another\./);
+  assert.equal(scriptTypes().length, 5);
+
+  await click(button("Save"));
+  assert.deepEqual(edited.mock.calls[0].arguments[1].scripts, [
+    { name: "a.sh", content: "echo a" },
+    { name: "b.PS1", content: "Write-Output b" },
+    { name: "c.py", content: "print('c')" },
+    { name: "d.cjs", content: "process.stdout.write('d')" },
+    { name: "e.mjs", content: "process.stdout.write('e')" },
+  ]);
+  assert.deepEqual(edited.mock.calls[0].arguments[1].documents, []);
+});
+
+test("script validation rejects unsupported types, oversize files, duplicates, and invalid UTF-8 before Save", async (t) => {
+  const client = newClient(t);
+  const withScripts = { ...activeSkill, script_count: 1, scripts: [sampleScripts[0]] };
+  t.mock.method(hub, "skills", async () => [withScripts]);
+  t.mock.method(hub, "skill", async () => withScripts);
+
+  await mountSkills(t, client);
+  let unexpectedReads = 0;
+  const unread = (name, size) => ({
+    name,
+    size,
+    arrayBuffer: async () => {
+      unexpectedReads += 1;
+      return new ArrayBuffer(size);
+    },
+  });
+  await pickFiles(addScriptInput(), [
+    unread("tool.exe", 12),
+    unread("notes.md", 12),
+    unread("big.sh", 17 * 1024),
+    fakeFile("Check.SH", "echo duplicate"),
+    fakeFile("bad.py", new Uint8Array([0xff, 0xfe, 0x00])),
+  ]);
+
+  const errors = scriptErrors();
+  assert.equal(unexpectedReads, 0, "unsupported and oversize files are rejected before reading their bytes");
+  assert.match(errors, /tool\.exe is not supported\. Add \.sh, \.ps1, \.py, \.js, \.mjs, or \.cjs files\./);
+  assert.match(errors, /notes\.md is not supported/);
+  assert.match(errors, /big\.sh is 17 KB\. Each script must be 16 KB or smaller\./);
+  assert.match(errors, /Check\.SH is already attached/);
+  assert.match(errors, /bad\.py is not valid UTF-8 text/);
+  assert.equal(button("Save").disabled, true, "rejected files do not dirty the draft");
+
+  // A script of exactly 16 KB is accepted.
+  await pickFiles(addScriptInput(), [fakeFile("full.sh", "x".repeat(16 * 1024))]);
+  assert.equal(scriptErrors(), "");
+  assert.equal(button("Save").disabled, false);
+});
+
+test("scripts can be previewed, replaced, removed, undone, and saved with their stored content", async (t) => {
+  const client = newClient(t);
+  const withScripts = { ...activeSkill, script_count: 2, scripts: sampleScripts };
+  const afterSave = { ...withScripts, revision: 4, revision_id: 40, script_count: 1, scripts: [sampleScripts[0]] };
+  t.mock.method(hub, "skills", async () => [withScripts]);
+  t.mock.method(hub, "skill", async () => withScripts);
+  const loaded = t.mock.method(hub, "skillScript", async (_id, _rev, scriptId) => ({
+    ...sampleScripts.find((item) => item.id === scriptId),
+    content: scriptId === 201 ? "echo stored" : "print('stored')",
+  }));
+  const loadedDoc = t.mock.method(hub, "skillDocument", async () => {
+    throw new Error("scripts must not load through the document endpoint");
+  });
+  const edited = t.mock.method(hub, "editSkill", async () => ({ status: "saved", skill: afterSave }));
+
+  await mountSkills(t, client);
+
+  await click(document.querySelector('button[aria-label="Preview check.sh"]'));
+  assert.deepEqual(loaded.mock.calls[0].arguments, [1, 3, 201]);
+  assert.equal(document.querySelector(".doc-preview-code").textContent, "echo stored");
+  assert.match(document.querySelector(".doc-preview").textContent, /sh · 40 B/);
+  await click(button("Close"));
+
+  await click(document.querySelector('button[aria-label="Remove report.py"]'));
+  assert.match(scriptsSection().textContent, /Removed/);
+  assert.equal(button("Save").disabled, false);
+  await click(document.querySelector('button[aria-label="Undo removing report.py"]'));
+  assert.equal(button("Save").disabled, true);
+  await click(document.querySelector('button[aria-label="Remove report.py"]'));
+
+  await click(document.querySelector('button[aria-label="Replace check.sh"]'));
+  await pickFiles(replaceScriptInput(), [fakeFile("check.ps1", "Write-Output new")]);
+  assert.match(scriptsSection().textContent, /Replaced/);
+  assert.deepEqual(scriptTypes(), ["pwsh", "python"]);
+  await click(document.querySelector('button[aria-label="Preview check.ps1"]'));
+  assert.equal(loaded.mock.callCount(), 1, "a draft script is previewed without calling the Hub");
+  assert.equal(document.querySelector(".doc-preview-code").textContent, "Write-Output new");
+  await click(button("Close"));
+
+  await click(button("Save"));
+  assert.deepEqual(edited.mock.calls[0].arguments[1].scripts, [{ name: "check.ps1", content: "Write-Output new" }]);
+  assert.equal(loadedDoc.mock.callCount(), 0);
+  assert.match(text(), /Saved - revision 4/);
+});
+
+test("saving a skill with unchanged scripts fetches their stored content first", async (t) => {
+  const client = newClient(t);
+  const withScripts = { ...activeSkill, script_count: 1, scripts: [sampleScripts[0]] };
+  t.mock.method(hub, "skills", async () => [withScripts]);
+  t.mock.method(hub, "skill", async () => withScripts);
+  const fetched = t.mock.method(hub, "skillScript", async () => ({ ...sampleScripts[0], content: "echo stored" }));
+  const edited = t.mock.method(hub, "editSkill", async () => ({ status: "saved", skill: withScripts }));
+
+  await mountSkills(t, client);
+  await setValue(document.getElementById("skill-instructions"), "Updated body.");
+  await click(button("Save"));
+
+  assert.deepEqual(fetched.mock.calls[0].arguments, [1, 3, 201]);
+  assert.deepEqual(edited.mock.calls[0].arguments[1].scripts, [{ name: "check.sh", content: "echo stored" }]);
+});
+
+test("Hub script errors show under Scripts and clear when the script set changes", async (t) => {
+  const client = newClient(t);
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  t.mock.method(hub, "editSkill", async () => ({
+    status: "invalid",
+    fields: { scripts: ["run.sh is 20 KB. Each script must be 16 KB or smaller."] },
+  }));
+
+  await mountSkills(t, client);
+  await pickFiles(addScriptInput(), [fakeFile("run.sh", "echo hi")]);
+  await click(button("Save"));
+  assert.match(scriptErrors(), /run\.sh is 20 KB/);
+
+  await click(document.querySelector('button[aria-label="Remove run.sh"]'));
+  assert.equal(scriptErrors(), "");
+});
+
+test("script reads keep Save honest: Save waits, Remove drops a late Replace, an unreadable file is reported", async (t) => {
+  const client = newClient(t);
+  const withScripts = { ...activeSkill, script_count: 1, scripts: [sampleScripts[0]] };
+  t.mock.method(hub, "skills", async () => [withScripts]);
+  t.mock.method(hub, "skill", async () => withScripts);
+  const edited = t.mock.method(hub, "editSkill", async () => ({ status: "saved", skill: activeSkill }));
+  t.mock.method(hub, "skillScript", async () => ({ ...sampleScripts[0], content: "echo stored" }));
+
+  await mountSkills(t, client);
+
+  // Save waits for a picked script that is still being read.
+  const pending = slowFile("late.sh", "echo late");
+  await startPick(addScriptInput(), [pending.file]);
+  assert.equal(button("Save").disabled, true);
+  assert.match(text(), /Reading files…/);
+  await pending.finish();
+  assert.equal(button("Save").disabled, false);
+  assert.match(scriptsSection().textContent, /late\.sh/);
+
+  // Remove drops a Replace whose read finishes afterwards.
+  await click(document.querySelector('button[aria-label="Replace check.sh"]'));
+  const slowReplace = slowFile("check.sh", "echo replacement");
+  await startPick(replaceScriptInput(), [slowReplace.file]);
+  await click(document.querySelector('button[aria-label="Remove check.sh"]'));
+  await slowReplace.finish();
+  assert.doesNotMatch(scriptsSection().textContent, /Replaced/);
+  await click(button("Save"));
+  assert.deepEqual(edited.mock.calls[0].arguments[1].scripts, [{ name: "late.sh", content: "echo late" }]);
+
+  // A file that cannot be read shows an error and does not block Save.
+  const locked = slowFile("locked.sh", "never read");
+  await startPick(addScriptInput(), [locked.file]);
+  await locked.fail(new Error("The file is locked"));
+  assert.match(scriptErrors(), /Could not read locked\.sh: Error: The file is locked/);
+  assert.doesNotMatch(text(), /Reading files…/);
+});
+
+test("changing scripts makes the conflict notice warn that Load latest discards them", async (t) => {
+  const client = newClient(t);
+  const serverLatest = { ...activeSkill, revision: 4, revision_id: 40, script_count: 1, scripts: [sampleScripts[0]] };
+  t.mock.method(hub, "skills", async () => [activeSkill]);
+  t.mock.method(hub, "skill", async () => activeSkill);
+  t.mock.method(hub, "editSkill", async () => ({ status: "conflict", skill: serverLatest }));
+
+  await mountSkills(t, client);
+  await pickFiles(addScriptInput(), [fakeFile("draft.sh", "echo draft")]);
+  await click(button("Save"));
+
+  assert.match(text(), /Load latest will discard your unsaved text and draft script changes\./);
+  await click(button("Load latest"));
+  assert.match(scriptsSection().textContent, /check\.sh/);
+  assert.doesNotMatch(scriptsSection().textContent, /draft\.sh/);
+});
+
+test("an archived skill shows read-only scripts that can still be previewed", async (t) => {
+  const client = newClient(t);
+  const archivedWithScripts = { ...archivedSkill, script_count: 1, scripts: [sampleScripts[0]] };
+  t.mock.method(hub, "skills", async (archived) => (archived ? [archivedWithScripts] : []));
+  t.mock.method(hub, "skill", async () => archivedWithScripts);
+  t.mock.method(hub, "skillScript", async () => ({ ...sampleScripts[0], content: "echo archived" }));
+
+  await mountSkills(t, client);
+  await click(button("Archived"));
+
+  assert.equal(addScriptInput(), null);
+  assert.equal(document.querySelector('button[aria-label="Remove check.sh"]'), null);
+  assert.equal(document.querySelector('button[aria-label="Replace check.sh"]'), null);
+  assert.match(scriptsSection().textContent, /Scripts kept on Revision 2\./);
+  await click(document.querySelector('button[aria-label="Preview check.sh"]'));
+  assert.equal(document.querySelector(".doc-preview-code").textContent, "echo archived");
 });

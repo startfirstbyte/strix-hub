@@ -1,8 +1,12 @@
 import { useEffect } from "react";
-import { extensionOf, formatDocSize } from "./documents";
+import { formatFileSize } from "./draftFiles";
 
-export interface DocumentPreviewModalProps {
+export interface FilePreviewModalProps {
+  /** What the file is, used in the loading and error text. */
+  noun: "document" | "script";
   name: string;
+  /** Short type shown next to the size, such as ".md" or "python". */
+  typeLabel: string;
   revisionLabel: string;
   skillName: string;
   sizeBytes: number;
@@ -13,9 +17,11 @@ export interface DocumentPreviewModalProps {
   onClose: () => void;
 }
 
-/** Read-only overlay for inspecting a saved, archived, or draft skill reference document. */
-export default function DocumentPreviewModal({
+/** Read-only overlay for inspecting a saved, archived, or draft skill reference document or script. */
+export default function FilePreviewModal({
+  noun,
   name,
+  typeLabel,
   revisionLabel,
   skillName,
   sizeBytes,
@@ -24,7 +30,7 @@ export default function DocumentPreviewModal({
   error,
   onRetry,
   onClose,
-}: DocumentPreviewModalProps) {
+}: FilePreviewModalProps) {
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") onClose();
@@ -32,8 +38,6 @@ export default function DocumentPreviewModal({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
-
-  const ext = extensionOf(name) || "text";
 
   return (
     <div className="scrim" onClick={onClose}>
@@ -49,7 +53,7 @@ export default function DocumentPreviewModal({
             <span className="doc-preview-name">{name}</span>
             <span className="doc-preview-pill">{revisionLabel}</span>
             <span className="doc-preview-meta">
-              {ext} · {formatDocSize(sizeBytes)}
+              {typeLabel} · {formatFileSize(sizeBytes)}
             </span>
           </div>
           <button type="button" className="btn-sm" onClick={onClose}>
@@ -59,10 +63,10 @@ export default function DocumentPreviewModal({
 
         <div className="doc-preview-body">
           {loading ? (
-            <p className="muted small">Loading document…</p>
+            <p className="muted small">Loading {noun}…</p>
           ) : error ? (
             <div role="alert">
-              <p className="small err">Could not load document: {error}</p>
+              <p className="small err">Could not load {noun}: {error}</p>
               {onRetry && (
                 <button type="button" className="btn-sm" onClick={onRetry}>
                   Retry

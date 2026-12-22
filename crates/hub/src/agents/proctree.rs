@@ -3,7 +3,9 @@
 //! the whole tree. If the Hub process dies, Windows closes the job handle and ends
 //! the tree. Each process also has a memory limit.
 //!
-//! On other platforms, this behaves like `Command::spawn`.
+//! On other platforms, [`ProcessTree`] holds nothing and this behaves like `Command::spawn`. A
+//! reviewed command ([`capture_reviewed`]) runs in its own process group on Unix, so background
+//! processes it started are stopped when it exits.
 
 use std::{collections::VecDeque, future::Future, process::Output, time::Duration};
 
@@ -102,10 +104,11 @@ pub(crate) fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, Proce
     win::spawn(cmd, limit, true)
 }
 
-#[cfg(target_os = "macos")]
+/// Process group of a reviewed command. Dropping it kills every process left in the group.
+#[cfg(unix)]
 struct ReviewedProcessGroup(libc::pid_t);
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Drop for ReviewedProcessGroup {
     fn drop(&mut self) {
         // SAFETY: A negative PID addresses the process group created for this command.
@@ -113,7 +116,8 @@ impl Drop for ReviewedProcessGroup {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// Start the command as the leader of a new process group, so its descendants can be stopped.
+#[cfg(unix)]
 fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, ReviewedProcessGroup)> {
     let child = cmd.process_group(0).spawn()?;
     let pid = child
@@ -123,27 +127,43 @@ fn spawn_reviewed(cmd: &mut Command) -> std::io::Result<(Child, ReviewedProcessG
     Ok((child, ReviewedProcessGroup(pid)))
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+/// Run a reviewed command and return its exit status and output. Stdout and stderr are read while
+/// the command runs. When the command exits, its process tree is stopped, so background processes
+/// it started do not outlive it. Reading then waits at most [`DRAIN_TIMEOUT`] for the streams to
+/// close, and a stream that stays open is reported in the result instead of blocking the caller.
+/// Dropping the returned future also stops the tree.
 pub(crate) async fn capture_reviewed(command: &mut Command) -> anyhow::Result<String> {
     use anyhow::Context;
 
-    #[cfg(any(windows, target_os = "macos"))]
-    let (mut child, _tree) = spawn_reviewed(command)?;
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let (mut child, _tree) = spawn(command)?;
+    let (mut child, tree) = spawn_reviewed(command)?;
     let stdout = child.stdout.take().context("Missing command stdout")?;
     let stderr = child.stderr.take().context("Missing command stderr")?;
-    let (stdout, stderr, status) =
-        tokio::try_join!(command_output(stdout), command_output(stderr), async {
-            child.wait().await.context("Waiting for reviewed command")
-        })?;
-    Ok(format!("{status}\n{stdout}{stderr}"))
+    let mut streams =
+        std::pin::pin!(async { tokio::try_join!(command_output(stdout), command_output(stderr)) });
+    let mut read = None;
+    let status = loop {
+        tokio::select! {
+            status = child.wait() => break status.context("Waiting for reviewed command")?,
+            result = &mut streams, if read.is_none() => read = Some(result?),
+        }
+    };
+    // Ends the process group or Windows job, which closes the pipes of any background process.
+    drop(tree);
+    let read = match read {
+        Some(read) => Some(read),
+        None => tokio::time::timeout(DRAIN_TIMEOUT, streams)
+            .await
+            .ok()
+            .transpose()?,
+    };
+    Ok(match read {
+        Some((stdout, stderr)) => format!("{status}\n{stdout}{stderr}"),
+        None => format!("{status}\n[output streams stayed open after the command exited]\n"),
+    })
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
 const MAX_STREAM_BYTES: usize = 64 * 1024;
 
-#[cfg(any(windows, target_os = "macos", test))]
 async fn command_output(mut stream: impl AsyncRead + Unpin) -> anyhow::Result<String> {
     let mut bytes = Vec::new();
     (&mut stream)

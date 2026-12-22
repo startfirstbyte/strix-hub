@@ -46,6 +46,27 @@ test("explains why a request cannot be saved as a rule", () => {
   assert.deepEqual(shown({ provider: "antigravity", dangerous: true }), [4]);
 });
 
+test("a skill script run shows its full text and offers no rule or Always allow", () => {
+  const script = "Skill #4 Deploy, revision 2\nScript check.sh (sh), 3 KB, SHA-256 abc\nStrix runs the stored script with sh in /repo. The provider sandbox does not apply.\n\n#!/bin/sh\necho \"line 1\"\necho \"line 20\"";
+  const html = card({
+    tool_name: "SkillScript", command: script, rule: "", rules: [], provider_approval: true, in_turn: true,
+  });
+  assert.match(html, /<b>Run skill script<\/b>/);
+  assert.doesNotMatch(html, /needs permission to run/);
+  assert.match(html, /Skill #4 Deploy, revision 2/);
+  assert.match(html, /echo &quot;line 20&quot;/);
+  assert.match(html, /Read the whole script above/);
+  assert.match(html, />Allow once</);
+  assert.match(html, />Deny</);
+  assert.doesNotMatch(html, /Always allow/);
+  assert.doesNotMatch(html, /class="field mono"/);
+
+  // Even a card that carries a rule never offers one for a script run.
+  const withRule = card({ tool_name: "SkillScript", command: script, provider_approval: true, in_turn: true });
+  assert.doesNotMatch(withRule, /Always allow/);
+  assert.doesNotMatch(withRule, /class="field mono"/);
+});
+
 test("shows one editable field for each rule with its notes", () => {
   const single = card({});
   assert.match(single, /class="field mono"[^>]*aria-label="Rule"/);

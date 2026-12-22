@@ -1,7 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, anyhow, ensure};
-use tokio_util::sync::CancellationToken;
 
 use super::CommandReq;
 #[cfg(windows)]
@@ -37,22 +36,11 @@ fn writer_folder(hub: &Hub, id: i64) -> Result<PathBuf> {
     Ok(job.folder)
 }
 
-fn scope(hub: &Hub, id: i64) -> Result<(CancellationToken, CancellationToken)> {
-    let cancelled = crate::lock_or_recover(&hub.agent_runs, "agent_runs")
-        .get(&id)
-        .cloned()
-        .context("Turn ended")?;
-    let exited = crate::lock_or_recover(&hub.turn_exits, "turn_exits")
-        .get(&id)
-        .cloned()
-        .context("Turn ended")?;
-    Ok((cancelled, exited))
-}
-
 pub(super) async fn run(hub: &Hub, request: CommandReq) -> Result<String> {
     let id = hub.member(&request.member_key)?.id;
-    let (cancelled, exited) = scope(hub, id).inspect_err(|_| {
+    let (cancelled, exited) = hub.turn_tokens(id).ok_or_else(|| {
         hub.log_provider_block(id, "AntigravityCommand", DenialSource::TurnEnded);
+        anyhow!("Turn ended")
     })?;
     tokio::select! {
         biased;
@@ -123,6 +111,7 @@ async fn execute_sh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio_util::sync::CancellationToken;
 
     struct Session {
         hub: Hub,

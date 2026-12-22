@@ -1,18 +1,23 @@
 //! The user's Skills library: reusable instructions kept as immutable revisions.
 //!
 //! A skill is a row that points at its current revision. Every save that changes the name, the
-//! "When to use" description, the instructions or the reference documents (see [`documents`])
-//! inserts a new revision and moves the pointer, so a revision a reply recorded later still reads
-//! back exactly as it was. A skill is archived and restored, never deleted. The user turns a skill on or off. Only skills that are on and not
-//! archived are offered to agents, which load one with `hub_skill` (see [`agent`]).
+//! "When to use" description, the instructions, the reference documents (see [`documents`]) or the
+//! scripts (see [`scripts`]) inserts a new revision and moves the pointer, so a revision a reply
+//! recorded later still reads back exactly as it was. A skill is archived and restored, never
+//! deleted. The user turns a skill on or off. Only skills that are on and not archived are offered
+//! to agents, which load one with `hub_skill` (see [`agent`]). Only the user adds scripts.
 
 mod agent;
 mod documents;
+mod run;
+mod scripts;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use agent::{AgentSkill, LoadedSkill, agent_skills, library_has_skills, tag_message};
 pub(crate) use documents::{SkillDocument, SkillDocumentInput, SkillDocumentMeta};
+pub(crate) use run::{SCRIPT_TIMEOUT, SKILL_SCRIPT_TOOL};
+pub(crate) use scripts::{SkillScript, SkillScriptInput, SkillScriptMeta};
 
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -20,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hub::Hub;
 use documents::CheckedDocument;
+use scripts::CheckedScript;
 
 const LOG_TARGET: &str = module_path!();
 
@@ -55,7 +61,8 @@ impl std::fmt::Display for SkillNotFound {
 
 impl std::error::Error for SkillNotFound {}
 
-/// What the user entered for a skill. A save replaces the whole document set with `documents`.
+/// What the user entered for a skill. A save replaces the whole document set with `documents` and
+/// the whole script set with `scripts`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct SkillDraft {
     pub name: String,
@@ -63,6 +70,8 @@ pub(crate) struct SkillDraft {
     pub instructions: String,
     #[serde(default)]
     pub documents: Vec<SkillDocumentInput>,
+    #[serde(default)]
+    pub scripts: Vec<SkillScriptInput>,
 }
 
 /// An edit of a skill, made on top of the revision the user saw.
@@ -92,6 +101,8 @@ pub(crate) struct SkillSummary {
     pub proposed_by: Option<String>,
     /// Number of reference documents of this revision.
     pub document_count: i64,
+    /// Number of scripts of this revision.
+    pub script_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -100,6 +111,7 @@ pub(crate) struct SkillDetail {
     pub summary: SkillSummary,
     pub instructions: String,
     pub documents: Vec<SkillDocumentMeta>,
+    pub scripts: Vec<SkillScriptMeta>,
     /// When the skill was first created, in Unix seconds.
     pub created_at: i64,
 }
@@ -116,6 +128,9 @@ pub(crate) struct FieldErrors {
     /// One message for each problem with the documents.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub documents: Option<Vec<String>>,
+    /// One message for each problem with the scripts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scripts: Option<Vec<String>>,
 }
 
 impl FieldErrors {
@@ -149,6 +164,7 @@ impl FieldErrors {
             description: description.map(str::to_string),
             instructions: instructions.map(str::to_string),
             documents: None,
+            scripts: None,
         }
     }
 
@@ -157,20 +173,34 @@ impl FieldErrors {
             && self.description.is_none()
             && self.instructions.is_none()
             && self.documents.is_none()
+            && self.scripts.is_none()
     }
 }
 
-/// Check a whole draft and return its documents ready to store, or every field that is invalid.
+/// A draft whose documents and scripts passed their checks, ready to store.
+#[derive(Default)]
+struct CheckedFiles<'a> {
+    documents: Vec<CheckedDocument<'a>>,
+    scripts: Vec<CheckedScript<'a>>,
+}
+
+/// Check a whole draft and return its documents and scripts ready to store, or every field that is
+/// invalid.
 fn check_draft(
     draft: &SkillDraft,
     enabled: bool,
-) -> std::result::Result<Vec<CheckedDocument<'_>>, FieldErrors> {
+) -> std::result::Result<CheckedFiles<'_>, FieldErrors> {
     let fields = FieldErrors::of(draft, enabled);
-    match documents::check(&draft.documents) {
-        Ok(documents) if fields.is_empty() => Ok(documents),
-        Ok(_) => Err(fields),
-        Err(problems) => Err(FieldErrors {
-            documents: Some(problems),
+    let documents = documents::check(&draft.documents);
+    let scripts = scripts::check(&draft.scripts, &draft.documents);
+    match (documents, scripts) {
+        (Ok(documents), Ok(scripts)) if fields.is_empty() => {
+            Ok(CheckedFiles { documents, scripts })
+        }
+        (Ok(_), Ok(_)) => Err(fields),
+        (documents, scripts) => Err(FieldErrors {
+            documents: documents.err(),
+            scripts: scripts.err(),
             ..fields
         }),
     }
@@ -191,7 +221,8 @@ pub(crate) enum SaveOutcome {
 
 const SUMMARY_COLUMNS: &str = "s.id, r.name, r.description, r.revision, r.id,
      s.archived_at IS NOT NULL, s.enabled, r.created_at, s.proposed_by,
-     (SELECT count(*) FROM skill_revision_files f WHERE f.revision_id = r.id)";
+     (SELECT count(*) FROM skill_revision_files f WHERE f.revision_id = r.id AND f.kind = 'document'),
+     (SELECT count(*) FROM skill_revision_files f WHERE f.revision_id = r.id AND f.kind = 'script')";
 const CURRENT_REVISION: &str = "skills s JOIN skill_revisions r ON r.id = s.current_revision_id";
 
 impl Hub {
@@ -243,15 +274,35 @@ impl Hub {
         })
     }
 
+    /// A script of a skill revision with its text.
+    ///
+    /// Fails with `SkillNotFound` when that revision of the skill has no such script.
+    pub(crate) fn skill_script(
+        &self,
+        id: i64,
+        revision: i64,
+        script_id: i64,
+    ) -> Result<SkillScript> {
+        let conn = self.conn();
+        let revision_id = revision_in(&conn, id, revision)?.summary.revision_id;
+        scripts::find(&conn, revision_id, script_id)?.ok_or_else(|| {
+            SkillNotFound {
+                subject: "Skill script",
+                id: script_id,
+            }
+            .into()
+        })
+    }
+
     /// Save a new skill as revision 1, or report which fields are invalid.
     pub(crate) fn create_skill(&self, draft: &SkillDraft) -> Result<SaveOutcome> {
         // A new skill starts off, so it may be saved without a description.
-        let documents = match check_draft(draft, false) {
-            Ok(documents) => documents,
+        let files = match check_draft(draft, false) {
+            Ok(files) => files,
             Err(fields) => return Ok(SaveOutcome::Invalid { fields }),
         };
-        let skill = self.insert_skill(draft, &documents, None)?;
-        tracing::debug!(target: LOG_TARGET, skill = skill.summary.id, revision = 1, documents = documents.len(), "Skill created");
+        let skill = self.insert_skill(draft, &files, None)?;
+        tracing::debug!(target: LOG_TARGET, skill = skill.summary.id, revision = 1, documents = files.documents.len(), scripts = files.scripts.len(), "Skill created");
         Ok(SaveOutcome::Saved { skill })
     }
 
@@ -259,14 +310,14 @@ impl Hub {
     fn insert_skill(
         &self,
         draft: &SkillDraft,
-        documents: &[CheckedDocument<'_>],
+        files: &CheckedFiles<'_>,
         proposed_by: Option<&str>,
     ) -> Result<SkillDetail> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         tx.execute("INSERT INTO skills(proposed_by) VALUES (?1)", [proposed_by])?;
         let id = tx.last_insert_rowid();
-        insert_revision(&tx, id, 1, draft, documents)?;
+        insert_revision(&tx, id, 1, draft, files)?;
         let skill = detail_in(&tx, id)?;
         tx.commit()?;
         Ok(skill)
@@ -282,8 +333,8 @@ impl Hub {
         if current.summary.archived {
             bail!(RESTORE_TO_EDIT);
         }
-        let documents = match check_draft(&edit.draft, current.summary.enabled) {
-            Ok(documents) => documents,
+        let files = match check_draft(&edit.draft, current.summary.enabled) {
+            Ok(files) => files,
             Err(fields) => return Ok(SaveOutcome::Invalid { fields }),
         };
         if edit.base_revision_id != current.summary.revision_id {
@@ -292,15 +343,16 @@ impl Hub {
         let unchanged = edit.draft.name.trim() == current.summary.name
             && edit.draft.description.trim() == current.summary.description
             && edit.draft.instructions == current.instructions
-            && documents::same_documents(&documents, &current.documents);
+            && documents::same_documents(&files.documents, &current.documents)
+            && scripts::same_scripts(&files.scripts, &current.scripts);
         if unchanged {
             return Ok(SaveOutcome::Saved { skill: current });
         }
         let revision = current.summary.revision + 1;
-        insert_revision(&tx, id, revision, &edit.draft, &documents)?;
+        insert_revision(&tx, id, revision, &edit.draft, &files)?;
         let skill = detail_in(&tx, id)?;
         tx.commit()?;
-        tracing::debug!(target: LOG_TARGET, skill = id, revision, documents = documents.len(), "Skill edited");
+        tracing::debug!(target: LOG_TARGET, skill = id, revision, documents = files.documents.len(), scripts = files.scripts.len(), "Skill edited");
         Ok(SaveOutcome::Saved { skill })
     }
 
@@ -374,6 +426,7 @@ fn summary_of(row: &Row<'_>) -> rusqlite::Result<SkillSummary> {
         updated_at: row.get(7)?,
         proposed_by: row.get(8)?,
         document_count: row.get(9)?,
+        script_count: row.get(10)?,
     })
 }
 
@@ -414,9 +467,10 @@ fn detail_from(
             |r| {
                 Ok(SkillDetail {
                     summary: summary_of(r)?,
-                    instructions: r.get(10)?,
+                    instructions: r.get(11)?,
                     documents: Vec::new(),
-                    created_at: r.get(11)?,
+                    scripts: Vec::new(),
+                    created_at: r.get(12)?,
                 })
             },
         )
@@ -425,6 +479,7 @@ fn detail_from(
         return Ok(None);
     };
     detail.documents = documents::list(conn, detail.summary.revision_id)?;
+    detail.scripts = scripts::list(conn, detail.summary.revision_id)?;
     Ok(Some(detail))
 }
 
@@ -435,7 +490,7 @@ fn insert_revision(
     skill: i64,
     revision: i64,
     draft: &SkillDraft,
-    documents: &[CheckedDocument<'_>],
+    files: &CheckedFiles<'_>,
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO skill_revisions(skill_id, revision, name, description, instructions)
@@ -449,7 +504,8 @@ fn insert_revision(
         ],
     )?;
     let revision_id = conn.last_insert_rowid();
-    documents::insert(conn, revision_id, documents)?;
+    documents::insert(conn, revision_id, &files.documents)?;
+    scripts::insert(conn, revision_id, &files.scripts)?;
     conn.execute(
         "UPDATE skills SET current_revision_id = ?2 WHERE id = ?1",
         params![skill, revision_id],

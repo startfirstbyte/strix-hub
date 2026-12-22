@@ -96,14 +96,17 @@ impl Hub {
             let conn = self.conn();
             let member = member_by_id(&conn, member_id)?;
             let provider = provider_of(&member.app);
-            let eligible = match self.active_permission_mode(member_id) {
-                Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
-                Some(RoomPermissionMode::Auto) => {
-                    [Provider::Claude.app(), Provider::Codex.app()].contains(&provider)
-                        || (provider == Provider::Antigravity.app() && tool == "AntigravityCommand")
-                }
-                _ => false,
-            };
+            // A skill script asks in every mode, Full access included, because only the Hub runs it.
+            let eligible = tool == crate::skills::SKILL_SCRIPT_TOOL
+                || match self.active_permission_mode(member_id) {
+                    Some(RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits) => true,
+                    Some(RoomPermissionMode::Auto) => {
+                        [Provider::Claude.app(), Provider::Codex.app()].contains(&provider)
+                            || (provider == Provider::Antigravity.app()
+                                && tool == "AntigravityCommand")
+                    }
+                    Some(RoomPermissionMode::FullAccess) | None => false,
+                };
             if !eligible {
                 self.log_blocked_action(DenialSource::TurnEnded, tool, member_id, member.room_id);
                 return Ok((

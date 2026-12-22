@@ -101,22 +101,7 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
             get(members::role_library).post(members::add_library_role),
         )
         .route("/roles/{id}", post(members::update_role))
-        .route(
-            "/skills",
-            get(skills::list_skills).post(skills::create_skill),
-        )
-        .route("/skills/{id}", get(skills::skill).post(skills::edit_skill))
-        .route(
-            "/skills/{id}/revisions/{revision}",
-            get(skills::skill_revision),
-        )
-        .route(
-            "/skills/{id}/revisions/{revision}/documents/{document_id}",
-            get(skills::skill_document),
-        )
-        .route("/skills/{id}/archive", post(skills::archive_skill))
-        .route("/skills/{id}/restore", post(skills::restore_skill))
-        .route("/skills/{id}/enabled", post(skills::set_skill_enabled))
+        .merge(skill_routes())
         .route("/members/{id}/restart", post(agents::restart_agent))
         .route("/members/{id}/resume", post(agents::resume_agent))
         .route("/members/{id}/role", post(members::assign_role))
@@ -138,6 +123,31 @@ fn router_with_provider_cache(hub: Arc<Hub>, cache: Arc<ProviderCache>) -> Route
             delete(permissions::revoke_permission_rule),
         )
         .with_state(hub)
+}
+
+/// The Skills library routes of the desktop app.
+fn skill_routes() -> Router<Arc<Hub>> {
+    Router::new()
+        .route(
+            "/skills",
+            get(skills::list_skills).post(skills::create_skill),
+        )
+        .route("/skills/{id}", get(skills::skill).post(skills::edit_skill))
+        .route(
+            "/skills/{id}/revisions/{revision}",
+            get(skills::skill_revision),
+        )
+        .route(
+            "/skills/{id}/revisions/{revision}/documents/{document_id}",
+            get(skills::skill_document),
+        )
+        .route(
+            "/skills/{id}/revisions/{revision}/scripts/{script_id}",
+            get(skills::skill_script),
+        )
+        .route("/skills/{id}/archive", post(skills::archive_skill))
+        .route("/skills/{id}/restore", post(skills::restore_skill))
+        .route("/skills/{id}/enabled", post(skills::set_skill_enabled))
 }
 
 #[derive(Debug)]

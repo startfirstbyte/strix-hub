@@ -73,6 +73,7 @@ export default function Skills() {
       updated_at: saved.updated_at,
       proposed_by: saved.proposed_by,
       document_count: saved.document_count ?? saved.documents?.length ?? 0,
+      script_count: saved.script_count ?? saved.scripts?.length ?? 0,
     };
     client.setQueryData(skillOptions(saved.id).queryKey, saved);
     client.setQueryData(skillListOptions(saved.archived).queryKey, (existing = []) => [
@@ -247,6 +248,8 @@ export default function Skills() {
                       Revision {item.revision}
                       {(item.document_count ?? 0) > 0 &&
                         ` · ${item.document_count} ${item.document_count === 1 ? "document" : "documents"}`}
+                      {(item.script_count ?? 0) > 0 &&
+                        ` · ${item.script_count} ${item.script_count === 1 ? "script" : "scripts"}`}
                       {" · "}edited {formatSkillDate(item.updated_at)}
                     </span>
                   </button>

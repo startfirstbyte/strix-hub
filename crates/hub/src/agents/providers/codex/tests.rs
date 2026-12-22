@@ -320,7 +320,11 @@ fn commands_resume_exact_thread_and_keep_token_out_of_arguments() {
             };
             assert!(args.contains(&format!("sandbox_mode=\"{sandbox}\"")));
             assert!(args.iter().any(|a| a.starts_with("mcp_servers.strix=")
-                && a.contains("default_tools_approval_mode=\"approve\"")));
+                && a.contains("default_tools_approval_mode=\"approve\"")
+                && a.ends_with(&format!(
+                    ",tool_timeout_sec={}}}",
+                    crate::permissions::MCP_CALL_BUDGET.as_secs()
+                ))));
             assert!(args.contains(&"model_reasoning_effort=\"high\"".into()));
             assert!(args.windows(2).any(|w| w == ["--model", "custom-model"]));
             assert!(!args.join(" ").contains("test-token"));
