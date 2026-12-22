@@ -6,15 +6,14 @@ const prompt = { id: 1, kind: "chat", body: "Review this", created_at: 2 };
 const reply = { id: 2, kind: "chat", task_id: 8, body: "Reviewed", created_at: 3 };
 const plan = { id: 4, message_id: 1, created_at: 2, tasks: [{ id: 8, member_id: 11, state: "running" }] };
 
-test("label rooms hide assignment events and keep agent messages and startup failures", () => {
+test("rooms hide assignment events and keep agent messages and startup failures", () => {
   const events = ["Codex: Planning, Code", "Claude: My custom label", "Antigravity: no labels assigned",
     "Codex could not run: unsupported model"].map((body, id) => ({ ...prompt, id, kind: "event", body }));
   const messages = [...events, { ...prompt, id: 4, body: events[0].body }];
-  assert.deepEqual(buildChatTimeline(messages, [], [], false, true).items.map(i => i.key), ["m3", "m4"]);
-  assert.equal(buildChatTimeline(messages, [], [], false, false).items.length, 5);
+  assert.deepEqual(buildChatTimeline(messages, [], [], false).items.map(i => i.key), ["m3", "m4"]);
 });
 
-test("label rooms hide room setup notices and keep the ones that report a problem", () => {
+test("rooms hide room setup notices and keep the ones that report a problem", () => {
   const setup = [
     "Full access confirmed for all eligible writers in this room.",
     "Strix launched Antigravity (Planning, Code).",
@@ -31,9 +30,7 @@ test("label rooms hide room setup notices and keep the ones that report a proble
     "PR #246 was merged.",
   ];
   const events = [...setup, ...kept].map((body, id) => ({ ...prompt, id, kind: "event", body }));
-  const bodies = (isLabels) => buildChatTimeline(events, [], [], false, isLabels).items.map((i) => i.m.body);
-  assert.deepEqual(bodies(true), kept);
-  assert.equal(bodies(false).length, events.length);
+  assert.deepEqual(buildChatTimeline(events, [], [], false).items.map((i) => i.m.body), kept);
 });
 
 test("groups replies under the attached plan and restores them if plan polling fails", () => {

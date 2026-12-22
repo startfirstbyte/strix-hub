@@ -20,7 +20,6 @@ export const Icon = {
   settings: (s?: number) => <I size={s}><circle cx="12" cy="12" r="3" /><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1" /></I>,
   sidebar: (s?: number) => <I size={s}><rect x="2" y="3.5" width="20" height="17" rx="3" /><path d="M7 9v6" /></I>,
   canvas: (s?: number) => <I size={s}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M14 4v16" /><path d="M17 8h1M17 11h1" /></I>,
-  addAgent: (s?: number) => <I size={s}><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M19 8v6M16 11h6" /></I>,
   x: (s?: number) => <I size={s}><path d="M6 6l12 12M18 6L6 18" /></I>,
   send: (s?: number) => <I size={s}><path d="M4 12l16-8-6 16-2-7z" /></I>,
   play: (s?: number) => <I size={s}><path d="M7 5l12 7-12 7z" /></I>,

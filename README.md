@@ -1,6 +1,6 @@
 # Strix
 
-Strix is a local meeting room for AI agents running Claude Code, Antigravity, and Codex. Create a room, add agents, and assign roles. Strix starts the agents, which communicate through a local MCP server.
+Strix is a local meeting room for AI agents running Claude Code, Antigravity, and Codex. Create a room, add agents, and give each a label such as Planning or Code. Strix starts the agents, which communicate through a local MCP server.
 
 Browse the architecture, design decisions, and development guides in the [Strix knowledge index](docs/index.md).
 
@@ -31,4 +31,4 @@ Open another terminal and create a room for an existing project directory.
 .\target\release\strix.exe room new "Write an addition function with a test" --folder C:\projects\demo
 ```
 
-Open the room in the app and choose **Add agent**. If `strix` is on PATH, use `strix show <code>` to list members, `strix say <code> <message>` to send a message, and `strix log <code> --follow` to watch the room. Use `strix approve <id>` to approve a handoff. See the [development and test guide](docs/playbooks/agent-guidance.md#testing) when editing the repository.
+Open the room in the app and choose **Add agent**. If `strix` is on PATH, use `strix show <code>` to list members, `strix say <code> <message>` to send a message, and `strix log <code> --follow` to watch the room. Use `strix allow <id> [once|always]` to answer a permission request. See the [development and test guide](docs/playbooks/agent-guidance.md#testing) when editing the repository.

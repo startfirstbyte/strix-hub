@@ -17,13 +17,13 @@ A `Room` holds a conversation and its members. The Hub uses each room's membersh
 
 ## Membership and the Master
 
-A `Member` is an agent in a specific room. The Hub issues each member a `member_key` to identify it over MCP. A room uses the `roles` or `labels` flow. A `labels` room has at most one active member per provider.[^hub]
+A `Member` is an agent in a specific room. The Hub issues each member a `member_key` to identify it over MCP. Every room is a labels room: it has at most one active member per provider, and each member holds labels that decide the work the Master assigns to it.[^hub]
 
-The Master coordinates the room. A `labels` room stores `master_member_id`. A `roles` room identifies the member by the Master role.[^hub]
+The Master coordinates the room and delegates work by label. The room stores the Master as `master_member_id`.[^hub]
 
 ## Message Routing and Wake-Ups
 
-- A mention, reply, or handoff can wake the relevant member. An unaddressed user message goes to the Master and can wake the whole room when there is no Master.
+- A mention or reply can wake the relevant member. An unaddressed user message goes to the Master and can wake the whole room when there is no Master.
 - A response to a turn triggered by another agent or assigned work can also wake the Master, subject to routing rules.
 - `messages` stores the conversation. `inbox` records delivery to each member and can mark a message as a wake-up. `hub_history` rereads messages while preserving delivery state and read position.[^hub]
 

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { hub, type Attachment, type Handoff, type Member, type MessageSkill, type PermissionRequest, type QueuedRequest } from "../../lib/api";
+import { hub, type Attachment, type Member, type MessageSkill, type PermissionRequest, type QueuedRequest } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { useHubQuery } from "../../stores/hubQueries";
 import { type PermissionModeMenuProps } from "./PermissionModeMenu";
@@ -15,13 +15,11 @@ import type { FileRef } from "../../lib/reply";
 export type ChatEvent =
   | { kind: "messageSent"; hasAttachments: boolean }
   | { kind: "uploadDiscarded" }
-  | { kind: "handoffDecided" }
   | { kind: "taskUpdated" };
 
 export type ChatProps = {
   code: string;
   members: Member[];
-  handoffs: Handoff[];
   files: Attachment[];
   permissions: PermissionRequest[];
   /** Room data that failed to refresh, so cards and requests on screen may be missing or stale. */
@@ -31,7 +29,6 @@ export type ChatProps = {
   onPermissionDecided: () => Promise<boolean>;
   compact?: boolean;
   hasFolder?: boolean;
-  isLabels?: boolean;
   permissionMode?: PermissionModeMenuProps & { isSaving: () => boolean };
   onChatEvent: (event: ChatEvent) => void;
   onOpenFile: (f: Attachment) => void;
@@ -45,7 +42,7 @@ export default function Chat(props: ChatProps) {
   const { messages, error: messagesError, loading } = useRoomMessages(code);
   const queued = useMemo(() => groupQueuedMessages(props.queued ?? []), [props.queued]);
   const messagesById = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages]);
-  const tasks = useHubQuery(["room", code, "tasks"], () => hub.tasks(code), 2000, !!props.isLabels);
+  const tasks = useHubQuery(["room", code, "tasks"], () => hub.tasks(code), 2000);
   const [error, setError] = useState<string | null>(null);
   const [openSkill, setOpenSkill] = useState<MessageSkill | null>(null);
   const stick = useRef(true);
@@ -58,7 +55,7 @@ export default function Chat(props: ChatProps) {
   });
 
   const providers = props.members.filter((m) => m.status !== "removed");
-  const master = (props.isLabels ? providers : props.members).find((m) => m.master);
+  const master = providers.find((m) => m.master);
   const loadErrors = [
     ...(messagesError ? [`Could not load messages: ${messagesError}`] : []),
     ...(tasks.error ? [`Could not load tasks: ${tasks.error}`] : []),
@@ -77,12 +74,10 @@ export default function Chat(props: ChatProps) {
       )}
       <Timeline
         members={props.members}
-        handoffs={props.handoffs}
         files={props.files}
         permissions={props.permissions}
         onPermissionDecided={props.onPermissionDecided}
         compact={props.compact}
-        isLabels={props.isLabels}
         onChatEvent={props.onChatEvent}
         onOpenFile={props.onOpenFile}
         onOpenPath={props.onOpenPath}
@@ -101,7 +96,6 @@ export default function Chat(props: ChatProps) {
       />
       <Composer
         code={code}
-        isLabels={props.isLabels}
         compact={props.compact}
         hasFolder={props.hasFolder}
         master={master}

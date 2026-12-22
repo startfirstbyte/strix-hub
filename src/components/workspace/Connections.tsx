@@ -59,7 +59,7 @@ export default function Connections() {
         </div>
         <p className="small muted">
           Add agent runs these command-line tools in the project folder, signed in with your own accounts. Codex uses
-          its CLI login and a sandbox: project writes require the Code label or writer role; Strix approval cards
+          its CLI login and a sandbox: project writes require the Code label; Strix approval cards
           cannot expand its sandbox. For Antigravity, Strix adds the strix server to Antigravity's MCP config and
           allows its tools in Antigravity CLI settings (a .strix-bak copy is kept).
         </p>

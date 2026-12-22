@@ -23,11 +23,9 @@ export default function EnvPopover(props: {
   code: string;
   env: Env | null;
   projectId?: number | null;
-  isLabels?: boolean;
   onReload: () => Promise<void> | void;
   onClose: () => void;
   onMembers: () => void;
-  onRoles?: () => void;
 }) {
   const { env, code } = props;
   const [filter, setFilter] = useState<"agents" | "all">("all");
@@ -111,11 +109,6 @@ export default function EnvPopover(props: {
                 <span className="ic">{Icon.link()}</span><span className="grow env-left">{git.repo}</span>
               </button>
             )}
-            {!props.isLabels && (
-              <button className="env-row env-btn btn" onClick={props.onRoles}>
-                <span className="ic">{Icon.file()}</span><span className="grow env-left">Instructions</span>
-              </button>
-            )}
             <div className="hr" />
             <button className="env-row env-btn btn" onClick={props.onMembers}>
               <span className="grow env-left">Agents</span>
@@ -131,7 +124,7 @@ export default function EnvPopover(props: {
                   <span className="small muted">
                     {r.provider === "antigravity"
                       ? "Antigravity, applies to all Antigravity sessions on this computer"
-                      : r.role ? `Claude, only agents with the ${r.role} role` : "Claude, all agents in this project"}
+                      : "Claude, all agents in this project"}
                   </span>
                 </span>
                 <button className="btn" onClick={() => void revoke(r.id)} aria-label={`Revoke ${r.rule}`}>Revoke</button>

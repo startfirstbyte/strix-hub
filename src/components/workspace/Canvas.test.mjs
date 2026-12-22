@@ -94,7 +94,7 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
 
   const button = (name) => [...document.querySelectorAll("button")]
     .find((node) => (node.getAttribute("aria-label") ?? node.textContent.trim()) === name);
-  const ask = () => document.querySelector('input[placeholder="Ask the Designer"]');
+  const ask = () => document.querySelector('input[placeholder="Ask Claude"]');
   const comment = () => document.querySelector("textarea");
   function dispatch(node, type, properties = {}) {
     node.dispatchEvent(Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), properties));
@@ -163,7 +163,7 @@ test("Canvas keeps the initial page across refreshes and preserves Ask and comme
     assert.equal(ask().value, "Initial request");
 
     await act(async () => dispatch(ask().closest("form"), "submit"));
-    assert.deepEqual(sent, ["@Designer [.strix/canvas/Home] Initial request"]);
+    assert.deepEqual(sent, ["@Claude [.strix/canvas/Home] Initial request"]);
     await act(async () => enterText(ask(), "Next request"));
     await act(async () => pendingAsk.resolve({ id: 1 }));
     assert.equal(ask().value, "Next request");

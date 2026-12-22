@@ -11,7 +11,6 @@ export interface Member {
   id: number;
   label: string;
   app: string;
-  role: string | null;
   status: string;
   observer: boolean;
   launched: boolean;
@@ -19,7 +18,7 @@ export interface Member {
   effort: string | null;
   /** Agent Strix open: the last turn is corrupted by this error; null = normal. */
   wake_error: string | null;
-  /** The only one who recorded the room. */
+  /** Holds a label that writes code: the only kind of agent that edits project files. */
   writer: boolean;
   /** The window has stopped listening because there's been no work for a long time: sleeping, trusted. */
   asleep: boolean;
@@ -58,12 +57,7 @@ export const membersApi = {
     }),
   setMaster: (code: string, memberId: number) =>
     call("POST", `/rooms/${enc(code)}/master`, { member_id: memberId }),
-  setRole: (memberId: number, role: string | null) => call("POST", `/members/${memberId}/role`, { role }),
-  /** The only one who records the file; null = everyone is recorded. */
-  setWriter: (code: string, memberId: number | null) => call("POST", `/rooms/${enc(code)}/writer`, { member_id: memberId }),
   remove: (memberId: number) => call("POST", `/members/${memberId}/remove`),
-  launchAgent: (code: string, provider: Provider, role: string, model: string | null, effort: string | null) =>
-    call<{ id: number }>("POST", `/rooms/${enc(code)}/agents`, { provider, role, model, effort }),
   restart: (memberId: number) => call("POST", `/members/${memberId}/restart`),
   /** The reopening of Agent Strix's old session is now open. */
   resume: (memberId: number) => call<{ ok: boolean }>("POST", `/members/${memberId}/resume`),

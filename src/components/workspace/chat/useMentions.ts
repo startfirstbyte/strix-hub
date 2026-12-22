@@ -18,7 +18,6 @@ export function useMentions({
   onFile,
   onBrowse,
   text,
-  isLabels,
   providers,
   inputRef,
   onEdit,
@@ -28,7 +27,6 @@ export function useMentions({
   onFile: (file: ProjectFile) => void;
   onBrowse: () => void;
   text: string;
-  isLabels?: boolean;
   providers: Member[];
   inputRef: RefObject<HTMLTextAreaElement | null>;
   onEdit: (value: string) => void;
@@ -43,12 +41,8 @@ export function useMentions({
   const showProjectFiles = hasFolder === true && !!mention && !isDismissed;
   const lookup = useProjectFiles(code, "", mention?.query ?? "", false, showProjectFiles && !!mention?.query);
   const fileMatches = lookup?.data?.entries.filter(file => !file.dir).slice(0, 5) ?? [];
-  const mentionName = (member: Member) => isLabels ? member.label : member.role?.replace(/\s/g, "") ?? "";
   const suggestMatches = mention
-    ? providers.filter(member => {
-      const name = mentionName(member);
-      return name && name.toLowerCase().startsWith(mention.query.toLowerCase());
-    })
+    ? providers.filter(member => member.label.toLowerCase().startsWith(mention.query.toLowerCase()))
     : [];
   const count = suggestMatches.length + fileMatches.length + Number(showProjectFiles);
   const suggestOpen = !!mention && !isDismissed && count > 0;
@@ -116,7 +110,7 @@ export function useMentions({
   function selectSuggestion(index: number) {
     const provider = suggestMatches[index];
     if (provider) {
-      insertAutocompleteMention(mentionName(provider));
+      insertAutocompleteMention(provider.label);
       return;
     }
     const file = fileMatches[index - suggestMatches.length];

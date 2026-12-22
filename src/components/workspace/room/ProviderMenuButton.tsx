@@ -17,7 +17,7 @@ export type ProviderMenuButtonProps = {
   onOpenConnections: () => void;
 };
 
-/** The header button of a label room: a stack of its providers that opens the provider menu. */
+/** The header button of a room: a stack of its providers that opens the provider menu. */
 export default function ProviderMenuButton(props: ProviderMenuButtonProps) {
   const { info, activeAgents, waitingPermissionIds, providerChanges, open, setOpen, onOpenConnections } = props;
   const popover = open === "providers";

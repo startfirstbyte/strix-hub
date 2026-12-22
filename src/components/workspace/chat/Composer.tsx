@@ -10,34 +10,17 @@ import type { useAttachments } from "./useAttachments";
 import { useComposerDock } from "./useComposerDock";
 import { useMentions } from "./useMentions";
 
-function composerPlaceholder({
-  isLabels,
-  compact,
-  master,
-}: {
-  isLabels?: boolean;
-  compact?: boolean;
-  master?: Member;
-}): string {
-  if (isLabels) {
-    if (compact) {
-      return master ? `Message ${master.label}, or @` : "Message, or @";
-    }
-    return master
-      ? `Message ${master.label} (Master), or @Claude / @Antigravity (paste image or drop files)`
-      : "Message the room (paste image or drop files)";
+function composerPlaceholder({ compact, master }: { compact?: boolean; master?: Member }): string {
+  if (compact) {
+    return master ? `Message ${master.label}, or @` : "Message, or @";
   }
-  if (master) {
-    return compact
-      ? "Message Master, or @role (paste image or drop files)"
-      : "Message Master, or @role to reach another agent (paste image or drop files)";
-  }
-  return compact ? "Message, or @role" : "Message the room, or @role to wake one agent (paste image or drop files)";
+  return master
+    ? `Message ${master.label} (Master), or @Claude / @Antigravity (paste image or drop files)`
+    : "Message the room (paste image or drop files)";
 }
 
 export default function Composer({
   code,
-  isLabels,
   compact,
   hasFolder,
   master,
@@ -51,7 +34,6 @@ export default function Composer({
   onSent,
 }: {
   code: string;
-  isLabels?: boolean;
   compact?: boolean;
   hasFolder?: boolean;
   master?: Member;
@@ -86,7 +68,6 @@ export default function Composer({
     onFile: file => chooseFiles([file], file),
     onBrowse: openPicker,
     text,
-    isLabels,
     providers,
     inputRef,
     onEdit: edit,
@@ -155,7 +136,7 @@ export default function Composer({
     }
   }
 
-  const placeholder = composerPlaceholder({ isLabels, compact, master });
+  const placeholder = composerPlaceholder({ compact, master });
 
   return (
     <div className="composer" ref={dockRef}>
@@ -186,7 +167,6 @@ export default function Composer({
         suggestOpen={mentions.suggestOpen}
         suggestMatches={mentions.suggestMatches}
         activeSuggestIdx={mentions.activeSuggestIdx}
-        isLabels={isLabels}
         compact={compact}
         providers={providers}
         onHover={mentions.setSuggestIdx}

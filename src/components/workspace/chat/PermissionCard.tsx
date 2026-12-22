@@ -158,9 +158,9 @@ export default function PermissionCard(props: {
   return (
     <div className="strip" style={p.dangerous ? { border: "1px solid var(--err)" } : undefined} role="group" aria-label={`Permission request from ${p.from}`}>
       {scriptRun ? (
-        <div><b>Run skill script</b> · requested by <b>{p.from}</b>{p.role && <> ({p.role})</>}</div>
+        <div><b>Run skill script</b> · requested by <b>{p.from}</b></div>
       ) : (
-        <div><b>{p.from}</b>{p.role && <> ({p.role})</>} needs permission to run:</div>
+        <div><b>{p.from}</b> needs permission to run:</div>
       )}
       {p.dangerous && <div className="err small"><b>Risky command</b></div>}
       <pre className="perm-cmd mono">{p.command}</pre>
@@ -177,13 +177,6 @@ export default function PermissionCard(props: {
         {!denyOnly && !noRule && <button className="pri" disabled={busy || !chosen.length} onClick={() => void go("once")}>Allow once</button>}
         {!denyOnly && !noRule && !p.dangerous && !p.once_only && (
           <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always")}>Always allow in this project</button>
-        )}
-        {/* The only thing Claude did was write the rules in the file that the whole machine uses. */}
-        {!denyOnly && !noRule && !p.dangerous && !p.once_only && !agy && p.role && (
-          <button className="btn" disabled={busy || !chosen.length} onClick={() => void go("always_role")}
-            title={`Only agents with the ${p.role} role get this rule`}>
-            Always allow for {p.role}
-          </button>
         )}
         <button className="btn" disabled={busy} onClick={() => void go("deny")}>Deny</button>
       </div>

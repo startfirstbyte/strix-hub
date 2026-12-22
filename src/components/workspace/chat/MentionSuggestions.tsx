@@ -14,7 +14,6 @@ export default function MentionSuggestions({
   suggestOpen,
   suggestMatches,
   activeSuggestIdx,
-  isLabels,
   compact,
   providers,
   onHover,
@@ -26,7 +25,6 @@ export default function MentionSuggestions({
   suggestOpen: boolean;
   suggestMatches: Member[];
   activeSuggestIdx: number;
-  isLabels?: boolean;
   compact?: boolean;
   providers: Member[];
   onHover: (idx: number) => void;
@@ -37,7 +35,7 @@ export default function MentionSuggestions({
 }) {
   if (suggestOpen) {
     return (
-      <div className="suggest-bar" role="listbox" aria-label="Mention a provider, role or project file">
+      <div className="suggest-bar" role="listbox" aria-label="Mention a provider or project file">
         {suggestMatches.map((m, i) => {
           const labelsText = m.labels?.length ? m.labels.map((l) => l.name).join(", ") : "No labels";
           return (
@@ -52,7 +50,7 @@ export default function MentionSuggestions({
               onClick={() => onSelect(i)}
             >
               <span className={`pdot ${providerColorClass(m.app)}`} />
-              <b>@{isLabels ? m.label : m.role?.replace(/\s/g, "")}</b>
+              <b>@{m.label}</b>
               <span className="muted">{m.master ? `Master · ${labelsText}` : labelsText}</span>
             </button>
           );
@@ -78,7 +76,7 @@ export default function MentionSuggestions({
     );
   }
 
-  if (isLabels && compact && providers.length > 0) {
+  if (compact && providers.length > 0) {
     return (
       <div className="suggest-bar" aria-label="Mention a provider">
         {providers.map((m) => (

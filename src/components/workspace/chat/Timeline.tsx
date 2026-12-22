@@ -5,7 +5,6 @@ import AgentActivity from "../AgentActivity";
 import TaskBlock from "../TaskBlock";
 import type { ChatProps } from "../Chat";
 import { buildChatTimeline } from "../chatTimeline";
-import HandoffCard from "./HandoffCard";
 import PermissionCard from "./PermissionCard";
 import TimelineItem from "./TimelineItem";
 import TimelineStatus from "./TimelineStatus";
@@ -15,7 +14,7 @@ const EMPTY_PLANS: readonly PlanView[] = [];
 const EMPTY_TASK_MESSAGES: Message[] = [];
 
 type TimelineProps = Pick<ChatProps,
-  | "members" | "handoffs" | "files" | "permissions" | "compact" | "isLabels"
+  | "members" | "files" | "permissions" | "compact"
   | "onPermissionDecided" | "onChatEvent" | "onOpenFile" | "onOpenPath"
 > & {
   messages: readonly Message[];
@@ -34,7 +33,6 @@ type TimelineProps = Pick<ChatProps,
 
 export default function Timeline(props: TimelineProps) {
   const { messages, permissions: perms, plans, hideTaskMessages, stickRef, onError: setError } = props;
-  const [decidingHandoffs, setDecidingHandoffs] = useState<ReadonlySet<number>>(() => new Set());
   const bottom = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
@@ -50,8 +48,8 @@ export default function Timeline(props: TimelineProps) {
 
   const visiblePlans = plans ?? EMPTY_PLANS;
   const { items, pendingPerms, allTaskMessages, plansByMessageId, runningTaskMemberIds } = useMemo(
-    () => buildChatTimeline(messages, perms, visiblePlans, hideTaskMessages, props.isLabels, props.queued),
-    [messages, perms, visiblePlans, hideTaskMessages, props.isLabels, props.queued],
+    () => buildChatTimeline(messages, perms, visiblePlans, hideTaskMessages, props.queued),
+    [messages, perms, visiblePlans, hideTaskMessages, props.queued],
   );
   // The open Strix agent is running a turn; the response to the turn will appear in the
   // chat. The Hub sends `activity` throughout the turn, even if the agent notifies itself done/waiting in between.
@@ -80,21 +78,6 @@ export default function Timeline(props: TimelineProps) {
 
   /** False once this timeline is gone, so a late result must be ignored. */
   const isActive = () => mounted.current;
-
-  async function decide(id: number, approve: boolean) {
-    setError(null);
-    // Stays disabled after success until the reloaded room drops the card.
-    setDecidingHandoffs((ids) => new Set(ids).add(id));
-    try {
-      await hub.decideHandoff(id, approve);
-      if (!isActive()) return;
-      props.onChatEvent({ kind: "handoffDecided" });
-    } catch (e) {
-      if (!isActive()) return;
-      setDecidingHandoffs((ids) => new Set([...ids].filter((other) => other !== id)));
-      setError(String(e));
-    }
-  }
 
   /** An error from the Hub (e.g. too wide rule) is present in the composer's error cell; success is immediately re-loaded. */
   async function decidePerm(id: number, decision: PermissionDecision, rule?: string, note?: string) {
@@ -145,10 +128,7 @@ export default function Timeline(props: TimelineProps) {
     );
   }
 
-  const proposed = props.isLabels ? [] : props.handoffs.filter((h) => h.status === "proposed");
-  const isEmpty = props.isLabels
-    ? (items.length === 0 && pendingPerms.length === 0 && working.length === 0)
-    : items.length === 0;
+  const isEmpty = items.length === 0 && pendingPerms.length === 0 && working.length === 0;
 
   return (
     <>
@@ -159,8 +139,7 @@ export default function Timeline(props: TimelineProps) {
         setAway(!stickRef.current);
       }}>
       <div className="timeline" ref={timeline}>
-        <TimelineStatus loading={props.loading} failed={props.failed} empty={isEmpty}
-          isLabels={props.isLabels} master={props.master} />
+        <TimelineStatus loading={props.loading} failed={props.failed} empty={isEmpty} master={props.master} />
         {items.length > 0 && (
           <div className="timeline-rows" style={{ height: totalSize }}>
             {rows.map((row) => {
@@ -175,10 +154,6 @@ export default function Timeline(props: TimelineProps) {
             })}
           </div>
         )}
-        {proposed.map((handoff) => (
-          <HandoffCard key={`h${handoff.id}`} handoff={handoff}
-            busy={decidingHandoffs.has(handoff.id)} onDecide={decide} />
-        ))}
         {pendingPerms.map((p) => <PermissionCard key={p.id} p={p} onDecide={decidePerm} />)}
         {working.map((m) => <AgentActivity key={`w${m.id}`} member={m} />)}
         <div ref={bottom} />

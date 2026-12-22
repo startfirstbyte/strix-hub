@@ -1,12 +1,10 @@
 import { createPortal } from "react-dom";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { hub, type Attachment, type Handoff, type Member, type PermissionRequest, type QueuedRequest } from "../../lib/api";
+import { hub, type Attachment, type Member, type PermissionRequest, type QueuedRequest } from "../../lib/api";
 import { useHubQuery } from "../../stores/hubQueries";
 import Chat, { type ChatEvent } from "./Chat";
 import CanvasPanel from "./Canvas";
 import Splitter, { useChatWidth } from "../shared/Splitter";
-import Members, { type MemberEvent } from "../inspector/Members";
-import AddAgent from "../inspector/AddAgent";
 import { useProviderChanges } from "../inspector/useProviderChanges";
 import FileViewer from "../inspector/FileViewer";
 import type { CanvasRef } from "../../lib/canvasRef";
@@ -17,15 +15,13 @@ import type { HeaderPopover } from "./room/headerPopover";
 import { usePermissionMode } from "./room/usePermissionMode";
 
 const EMPTY_MEMBERS: Member[] = [];
-const EMPTY_HANDOFFS: Handoff[] = [];
 const EMPTY_QUEUED: QueuedRequest[] = [];
 const EMPTY_FILES: Attachment[] = [];
 const EMPTY_PERMISSIONS: PermissionRequest[] = [];
 
-export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
+export default function Room({ code, header, onOpenConnections }: {
   code: string;
   header: HTMLDivElement | null;
-  onOpenRoles: () => void;
   onOpenConnections: () => void;
 }) {
   const [canvasState, setCanvasState] = useState<"closed" | "open" | "closing">("closed");
@@ -36,7 +32,6 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
   const [canvasFull, setCanvasFull] = useState(false);
   const [chatWidth, setChatWidth] = useChatWidth();
   const [headerPopover, setHeaderPopover] = useState<HeaderPopover | null>(null);
-  const [dialog, setDialog] = useState<null | "members" | "invite">(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [localFile, setLocalFile] = useState<FileRef | null>(null);
   const chatPane = useRef<HTMLElement>(null);
@@ -93,11 +88,9 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
   const folder = info?.folder ?? null;
   // Stable, so memoized chat messages are not rendered again.
   const canvasOpener = useMemo<CanvasOpener>(() => ({ folder, open: openCanvas }), [folder, openCanvas]);
-  const isLabels = info?.flow === "labels";
   const lowMemory = room.data?.memory_pause;
   const agents = room.data?.members ?? EMPTY_MEMBERS;
-  const activeAgents = isLabels ? agents.filter((m) => m.status !== "removed") : agents;
-  const hasMaster = agents.some((m) => m.master);
+  const activeAgents = agents.filter((m) => m.status !== "removed");
 
   const providerChanges = useProviderChanges(code, room, () => {
     void env.reload();
@@ -136,12 +129,6 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
     return permissions.reload();
   }
 
-  function handleMemberEvent(event: MemberEvent) {
-    void room.reload();
-    if (event !== "writerChanged") void env.reload();
-    if (event === "memberRemoved" || event === "sessionRestarted") void permissions.reload();
-  }
-
   if (room.error && !info) {
     return <div className="empty"><p className="err">{room.error}</p></div>;
   }
@@ -170,11 +157,10 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
   return (
     <>
       {header && createPortal(
-        <RoomHeader code={code} info={info} isLabels={isLabels} agents={agents} activeAgents={activeAgents}
+        <RoomHeader code={code} info={info} activeAgents={activeAgents}
           env={env} waitingPermissionIds={waitingPermissionIds} providerChanges={providerChanges}
           open={headerPopover} setOpen={setHeaderPopover} onOpenConnections={onOpenConnections}
-          canvasOpen={canvasOpen} onToggleCanvas={() => { setCanvasState(canvasOpen ? "closing" : "open"); }}
-          onOpenDialog={setDialog} onOpenRoles={onOpenRoles} />, header
+          canvasOpen={canvasOpen} onToggleCanvas={() => { setCanvasState(canvasOpen ? "closing" : "open"); }} />, header
       )}
       <section ref={chatPane} className={canvasMounted ? "room split" : "room"} aria-label="Room"
         style={chatPaneStyle}>
@@ -184,8 +170,8 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
           </div>
         )}
         <OpenCanvasContext.Provider value={canvasOpener}>
-          <Chat key={code} code={code} members={agents} handoffs={room.data?.handoffs ?? EMPTY_HANDOFFS} files={files.data ?? EMPTY_FILES}
-            compact={canvasMounted} hasFolder={info ? !!info.folder : undefined} isLabels={isLabels}
+          <Chat key={code} code={code} members={agents} files={files.data ?? EMPTY_FILES}
+            compact={canvasMounted} hasFolder={info ? !!info.folder : undefined}
             permissionMode={permissionModeProps}
             loadErrors={chatLoadErrors}
             queued={room.data?.queued ?? EMPTY_QUEUED}
@@ -197,14 +183,9 @@ export default function Room({ code, header, onOpenRoles, onOpenConnections }: {
       {canvasMounted && !canvasFull && <Splitter onResize={setChatWidth} />}
       {canvasMounted && (
         <CanvasPanel code={code} version={env.data?.canvas_version ?? 0} full={canvasFull}
-          isLabels={isLabels} members={activeAgents} reveal={revealBoard}
+          members={activeAgents} reveal={revealBoard}
           onExpand={() => { if (canvasOpen) setCanvasFull(!canvasFull); }} onClose={() => { setCanvasState("closing"); }} />
       )}
-      {!isLabels && dialog === "members" && (
-        <Members code={code} members={agents} env={env.data} waitingPermissionIds={waitingPermissionIds}
-          onClose={() => setDialog(null)} onMemberEvent={handleMemberEvent} />
-      )}
-      {!isLabels && dialog === "invite" && info && <AddAgent room={info} hasMaster={hasMaster} onClose={() => setDialog(null)} onAdded={() => void room.reload()} />}
       {file && <FileViewer file={file} onClose={() => setFile(null)} />}
       {localFile && <FileViewer local={localFile} onClose={() => setLocalFile(null)} />}
     </>

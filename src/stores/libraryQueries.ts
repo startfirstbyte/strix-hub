@@ -1,8 +1,6 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { hub, type Label } from "../lib/api";
 
-export const roleListOptions = queryOptions({ queryKey: ["roles"] as const, queryFn: () => hub.roles() });
-export const roleLibraryOptions = queryOptions({ queryKey: ["roleLibrary"] as const, queryFn: () => hub.roleLibrary() });
 export const labelListOptions = queryOptions({ queryKey: ["labels"] as const, queryFn: () => hub.labels() });
 export const skillListOptions = (archived: boolean) =>
   queryOptions({ queryKey: ["skills", archived] as const, queryFn: () => hub.skills(archived) });

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { roleColor, type ActivityStep, type Member } from "../../lib/api";
+import type { ActivityStep, Member } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 import { groupRuns } from "../../lib/activity";
 import { ToolText } from "./ToolText";
@@ -45,7 +45,7 @@ export default function AgentActivity({ member }: { member: Member }) {
   const [open, setOpen] = useState(false);
   const recentList = useRef<HTMLUListElement>(null);
   const atEnd = useRef(true);
-  const name = member.role ?? member.label;
+  const name = member.label;
   const activity = member.activity;
   const recent = activity?.recent ?? [];
   const last = recent[recent.length - 1];
@@ -61,7 +61,6 @@ export default function AgentActivity({ member }: { member: Member }) {
   }
 
   const { steps, current } = activity;
-  const color = roleColor(member.role);
   const listId = `act-recent-${member.id}`;
 
   return (
@@ -70,7 +69,7 @@ export default function AgentActivity({ member }: { member: Member }) {
       <span className="sr" role="status">{name} is working…</span>
       {steps.length > 0 && (
         <div className="act-card" role="group" aria-label={`${name} progress`}>
-          <div className="act-name" style={{ color }}>{name}</div>
+          <div className="act-name">{name}</div>
           <ul className="act-steps">
             {steps.map((s, i) => (
               <li key={i} className={`act-step is-${s.status}`}>
@@ -84,7 +83,7 @@ export default function AgentActivity({ member }: { member: Member }) {
       )}
       <button type="button" className="act-line" aria-expanded={open} aria-controls={open ? listId : undefined}
         onClick={() => { atEnd.current = true; setOpen(!open); }}>
-        {steps.length === 0 && <b className="act-who" style={{ color }}>{name}</b>}
+        {steps.length === 0 && <b className="act-who">{name}</b>}
         {current ? (
           <>
             <span className="act-tool">Running {current.tool}</span>
