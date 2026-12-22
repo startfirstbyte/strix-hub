@@ -23,13 +23,13 @@ mod tests;
 mod turns;
 mod usage;
 
-pub(crate) use briefing::*;
+use briefing::*;
 pub(crate) use members::{
     RoomMember, find_member, member_by_id, remove_window_members, room_members,
 };
 pub(crate) use messages::*;
 pub(crate) use projects::ProjectChange;
-pub(crate) use turns::{TurnStart, starts_with_keyword};
+pub(crate) use turns::{TurnStart, inbox_mark_in, starts_with_keyword};
 
 use std::{
     collections::{HashMap, HashSet},
@@ -75,8 +75,8 @@ pub(crate) const PERMISSION_REQUEST_RETENTION_SECS: i64 = 90 * 86_400;
 pub(crate) const DELIVERED_INBOX_RETENTION_SECS: i64 = 14 * 86_400;
 pub struct Hub {
     db: Mutex<Connection>,
-    wakers: Mutex<HashMap<i64, Arc<Notify>>>,
-    _base_url: String,
+    /// Wakes the agent loop to look for work before its next tick.
+    pub(crate) scheduler_wake: Notify,
     /// Fingerprints and canvas version numbers of each room (kept in memory only).
     pub(crate) canvas: Mutex<HashMap<i64, (u64, i64)>>,
     /// Per room: size and modification time of each artboard (`page/file`), for the kit lint.
@@ -165,7 +165,6 @@ pub(crate) struct Member {
     pub(crate) room_id: i64,
     pub(crate) label: String,
     pub(crate) app: String,
-    pub(crate) observer: bool,
     pub(crate) read_upto: Option<i64>,
     pub(crate) key: String,
     pub(crate) status: String,
@@ -257,7 +256,7 @@ impl RoomInfo {
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let folder: Option<String> = row.get(6)?;
         Ok(Self {
-            folder_missing: folder.as_deref().is_some_and(|f| !Path::new(f).is_dir()),
+            folder_missing: false,
             id: row.get(0)?,
             code: row.get(1)?,
             name: row.get(2)?,
@@ -270,6 +269,14 @@ impl RoomInfo {
             pending_permissions: row.get(9)?,
             permission_mode: row.get(10)?,
         })
+    }
+
+    /// Check whether the room's project folder exists on disk. Call after releasing `Hub::conn()`.
+    pub(crate) fn check_folder_missing(&mut self) {
+        self.folder_missing = self
+            .folder
+            .as_deref()
+            .is_some_and(|f| !Path::new(f).is_dir());
     }
 }
 
@@ -306,14 +313,10 @@ pub(crate) struct MessageSkill {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MemberView {
-    #[cfg(test)]
-    #[serde(skip)]
-    pub(crate) isolated: bool,
     pub id: i64,
     pub(crate) label: String,
     pub(crate) app: String,
     pub status: String,
-    pub(crate) observer: bool,
     /// The Strix will open and run this agent on its own.
     pub launched: bool,
     pub(crate) model: Option<String>,
@@ -322,8 +325,6 @@ pub struct MemberView {
     pub wake_error: Option<String>,
     /// The only one who recorded the room.
     pub(crate) writer: bool,
-    /// The window has stopped listening because there's been no work for a long time: sleeping, trusted.
-    pub(crate) asleep: bool,
     /// Playing the Master.
     pub(crate) master: bool,
     /// The tag is attached to the member (in the labeling room).
@@ -336,11 +337,10 @@ pub struct MemberView {
 type MemberRow = (MemberView, Option<i64>);
 
 impl Hub {
-    pub fn new(conn: Connection, base_url: impl Into<String>) -> Self {
+    pub fn new(conn: Connection) -> Self {
         Self {
             db: Mutex::new(conn),
-            wakers: Mutex::new(HashMap::new()),
-            _base_url: base_url.into(),
+            scheduler_wake: Notify::new(),
             canvas: Mutex::new(HashMap::new()),
             canvas_files: Mutex::new(HashMap::new()),
             git_kicked: Mutex::new(Default::default()),
@@ -369,23 +369,43 @@ impl Hub {
         crate::lock_or_recover(&self.db, "db")
     }
 
-    fn waker(&self, member_id: i64) -> Arc<Notify> {
-        crate::lock_or_recover(&self.wakers, "wakers")
-            .entry(member_id)
-            .or_default()
-            .clone()
+    /// Run synchronous database or filesystem work on Tokio's blocking pool, preserving the
+    /// current tracing dispatcher and span so logs and tests see the same context.
+    pub(crate) async fn run_blocking<T, F>(self: &Arc<Self>, work: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Hub) -> Result<T> + Send + 'static,
+    {
+        let hub = Arc::clone(self);
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let span = tracing::Span::current();
+        tokio::task::spawn_blocking(move || {
+            tracing::dispatcher::with_default(&dispatch, || {
+                let _entered = span.enter();
+                work(&hub)
+            })
+        })
+        .await
+        .map_err(anyhow::Error::from)?
     }
 
     #[cfg(test)]
-    pub(crate) fn take_wake_for_test(&self, member_id: i64) -> bool {
-        let waker = self.waker(member_id);
-        std::pin::pin!(waker.notified()).enable()
+    pub(crate) fn take_wake_for_test(&self) -> bool {
+        std::pin::pin!(self.scheduler_wake.notified()).enable()
     }
 
+    /// Tell the agent loop that these members have work. Call it after the commit.
     pub(crate) fn wake(&self, ids: &[i64]) {
-        for id in ids {
-            self.waker(*id).notify_one();
+        if !ids.is_empty() {
+            self.scheduler_wake.notify_one();
         }
+    }
+
+    /// Like [`Hub::wake`], after the user acted: end the retry wait and start a new count of
+    /// failed attempts.
+    pub(crate) fn wake_for_user(&self, ids: &[i64]) {
+        crate::lock_or_recover(&self.wake_now, "wake_now").extend(ids);
+        self.wake(ids);
     }
 
     // ---------------------------------------------------------------- Rooms

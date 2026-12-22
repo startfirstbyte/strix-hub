@@ -116,7 +116,7 @@ fn upgrades_v35_to_the_skills_library() {
     run_migrations(&conn, 35, SCHEMA_VERSION).unwrap();
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 42);
+    assert_eq!(SCHEMA_VERSION, 46);
     for (table, column) in [
         ("skills", "current_revision_id"),
         ("skills", "archived_at"),
@@ -381,7 +381,7 @@ fn migrates_v29_without_enabling_software_checks_for_existing_tasks() {
     .unwrap();
     let conn = prepare(conn).unwrap();
     assert_schema_is_current(&conn);
-    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    let hub = crate::hub::Hub::new(conn);
     assert!(
         hub.update_task("old", 1, "done", None, None)
             .unwrap()
@@ -540,21 +540,14 @@ fn migrates_v20_rooms_with_an_unread_plan_wake() {
     )
     .unwrap();
     let conn = prepare(conn).unwrap();
-    let rooms: Vec<(String, i64)> = conn
-        .prepare("SELECT permission_mode, plan_follow_up_required FROM rooms ORDER BY id")
+    let rooms: Vec<String> = conn
+        .prepare("SELECT permission_mode FROM rooms ORDER BY id")
         .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_map([], |row| row.get(0))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(
-        rooms,
-        [
-            ("auto".into(), 0),
-            ("auto".into(), 0),
-            ("accept_edits".into(), 0),
-        ]
-    );
+    assert_eq!(rooms, ["auto", "auto", "auto"]);
     let wakes: Vec<i64> = conn
         .prepare("SELECT wake FROM inbox ORDER BY member_id")
         .unwrap()
@@ -587,14 +580,14 @@ fn migrates_v23_removes_plan_mode() {
     )
     .unwrap();
     let conn = prepare(conn).unwrap();
-    let rooms: Vec<(String, i64)> = conn
-        .prepare("SELECT permission_mode, plan_follow_up_required FROM rooms ORDER BY id")
+    let rooms: Vec<String> = conn
+        .prepare("SELECT permission_mode FROM rooms ORDER BY id")
         .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_map([], |row| row.get(0))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(rooms, [("auto".into(), 0), ("auto".into(), 0)]);
+    assert_eq!(rooms, ["auto", "auto"]);
     let wakes: Vec<i64> = conn
         .prepare("SELECT wake FROM inbox ORDER BY member_id")
         .unwrap()
@@ -603,24 +596,16 @@ fn migrates_v23_removes_plan_mode() {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(wakes, [1, 1]);
-    assert!(
-        conn.execute(
-            "INSERT INTO rooms(code, name, permission_mode) VALUES ('bad', 'Bad', 'plan')",
-            [],
-        )
-        .is_ok(),
-        "legacy v23 table keeps its original CHECK constraint while new rows use auto"
-    );
     let fresh = open_in_memory().unwrap();
-    assert!(
-        fresh
-            .execute(
+    for db in [&conn, &fresh] {
+        assert!(
+            db.execute(
                 "INSERT INTO rooms(code, name, permission_mode) VALUES ('bad', 'Bad', 'plan')",
                 [],
             )
-            .is_err(),
-        "fresh v24 schema rejects plan permission_mode"
-    );
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -895,7 +880,7 @@ fn migrates_v11_database_adds_wake_error() {
         .unwrap();
     assert_eq!(v, SCHEMA_VERSION);
     assert!(has_column(&conn, "members", "wake_error").unwrap());
-    assert!(has_column(&conn, "members", "wake_error_at").unwrap());
+    assert!(!has_column(&conn, "members", "wake_error_at").unwrap());
 }
 
 #[test]
@@ -916,8 +901,8 @@ fn migrates_v12_database_adds_idle_columns() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(v, SCHEMA_VERSION);
-    assert!(has_column(&conn, "members", "idle_since").unwrap());
-    assert!(has_column(&conn, "members", "slept_at").unwrap());
+    assert!(!has_column(&conn, "members", "idle_since").unwrap());
+    assert!(!has_column(&conn, "members", "slept_at").unwrap());
 }
 
 #[test]
@@ -961,15 +946,12 @@ fn migrates_v13_database_removes_secretary() {
         count("SELECT count(*) FROM members WHERE id = 1 AND status = 'removed'"),
         1
     );
-    // A real agent with the secretary role stays in the room as an observer.
+    // Former observer members are marked removed in v43 rather than becoming active.
     assert_eq!(
-        count("SELECT count(*) FROM members WHERE id = 2 AND status = 'waiting' AND observer = 1"),
+        count("SELECT count(*) FROM members WHERE id = 2 AND status = 'removed'"),
         1
     );
-    assert_eq!(
-        count("SELECT count(*) FROM rooms WHERE secretary_member_id IS NOT NULL"),
-        0
-    );
+    assert!(!has_column(&conn, "rooms", "secretary_member_id").unwrap());
     assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 1"), 0);
     assert_eq!(count("SELECT count(*) FROM inbox WHERE member_id = 3"), 1);
     assert_eq!(count("SELECT count(*) FROM messages"), 2);
@@ -1093,6 +1075,9 @@ fn migrates_v16_database_drops_window_members() {
                  INSERT INTO settings(key, value) VALUES ('replace:rk_abc', '1'), ('khac', 'giu');",
             )
             .unwrap();
+        // Migration 019 adds this column, so the v17 hook must not read it.
+        conn.execute_batch("ALTER TABLE members DROP COLUMN session_context_window")
+            .unwrap();
         conn.pragma_update(None, "user_version", 16).unwrap();
     }
     let conn = open(&path).unwrap();
@@ -1143,12 +1128,6 @@ fn migrates_v16_database_drops_window_members() {
     };
     assert_eq!(task_status(1), "cancelled");
     assert_eq!(task_status(2), "cancelled");
-    let reported: Option<i64> = conn
-        .query_row("SELECT reported_at FROM plans WHERE id = 1", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert!(reported.is_some());
     let events = |room: i64| -> Vec<String> {
         conn.prepare("SELECT body FROM messages WHERE room_id = ?1 AND kind = 'event'")
             .unwrap()
@@ -1178,6 +1157,17 @@ fn migrates_v16_database_drops_window_members() {
     assert_eq!(rows("rooms", "id"), 0);
     assert_eq!(rows("members", "room_id"), 0);
     assert_eq!(rows("messages", "room_id"), 0);
+
+    // The first start after the upgrade reports the cancelled plan.
+    let hub = crate::hub::Hub::new(conn);
+    hub.reset_interrupted_tasks().unwrap();
+    let reported: Option<i64> = hub
+        .conn()
+        .query_row("SELECT reported_at FROM plans WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(reported.is_some());
 }
 
 fn v34_schema() -> String {
@@ -1353,13 +1343,9 @@ fn assert_schema_is_current(conn: &Connection) {
         ("members", "git_branch"),
         ("members", "effort"),
         ("members", "wake_error"),
-        ("members", "wake_error_at"),
-        ("members", "idle_since"),
-        ("members", "slept_at"),
         ("members", "session_context_window"),
         ("rooms", "master_member_id"),
         ("rooms", "permission_mode"),
-        ("rooms", "plan_follow_up_required"),
         ("messages", "task_id"),
         ("room_digests", "decisions"),
         ("room_digests", "through_msg_id"),
@@ -1672,7 +1658,7 @@ fn upgrades_v38_to_the_same_document_tables_as_a_fresh_database() {
 
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
     assert_eq!(tables(&conn), fresh);
-    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    let hub = crate::hub::Hub::new(conn);
     let skill = hub.skill(1).unwrap();
     assert!(skill.summary.enabled && skill.documents.is_empty());
     assert_eq!(skill.summary.document_count, 0);
@@ -1722,7 +1708,7 @@ fn upgrades_v39_keeping_documents_as_documents() {
         )
         .unwrap();
     assert_eq!(row, ("document".to_string(), None));
-    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    let hub = crate::hub::Hub::new(conn);
     let skill = hub.skill(1).unwrap();
     assert_eq!(skill.documents.len(), 1);
     assert!(skill.scripts.is_empty());
@@ -1752,7 +1738,7 @@ fn upgrades_v41_adding_skill_script_trusts() {
                  VALUES (1, 1, 'mark.sh', 'abc')";
     conn.execute(trust, []).unwrap();
     assert!(conn.execute(trust, []).is_err(), "one trust per script");
-    let hub = crate::hub::Hub::new(conn, "http://127.0.0.1:7777");
+    let hub = crate::hub::Hub::new(conn);
     assert_eq!(hub.skill(1).unwrap().summary.name, "Release");
     let trusts = hub.skill_script_trusts(1).unwrap();
     assert_eq!(trusts[0].project_name, "shop");
@@ -1775,4 +1761,290 @@ fn a_fresh_database_stores_skill_script_trusts() {
     ] {
         assert!(has_column(&conn, "skill_script_trusts", column).unwrap());
     }
+}
+
+const V43_DROPPED_COLUMNS: &[(&str, &str)] = &[
+    ("members", "slept_at"),
+    ("members", "idle_since"),
+    ("members", "observer"),
+    ("members", "memory_seen_version"),
+    ("members", "turn_window_at"),
+    ("members", "turns_in_window"),
+    ("members", "joined_at"),
+    ("members", "wake_mode"),
+    ("members", "wake_error_at"),
+    ("projects", "collapsed"),
+    ("projects", "memory_file_hash"),
+    ("projects", "memory_version"),
+    ("rooms", "max_members"),
+    ("rooms", "plan_follow_up_required"),
+    ("rooms", "closed_at"),
+    ("rooms", "summary"),
+    ("rooms", "summary_upto_msg_id"),
+    ("rooms", "summary_version"),
+    ("rooms", "secretary_member_id"),
+];
+
+#[test]
+fn upgrades_v42_dropping_unused_columns_and_removing_observers() {
+    let conn = database_v40();
+    run_migrations(&conn, 40, 42).unwrap();
+    conn.execute_batch(
+        "INSERT INTO app_connections(app, config_path) VALUES ('claude_code', '/tmp/cfg.json');
+         INSERT INTO projects(id, name, folder, collapsed) VALUES (1, 'shop', '/work/shop', 1);
+         INSERT INTO rooms(id, code, project_id, name, master_member_id)
+           VALUES (1, 'r1', 1, 'Room 1', 2);
+         INSERT INTO members(id, room_id, app, label, session_key, observer, status) VALUES
+           (1, 1, 'claude_code', 'Claude', 'mk_1', 0, 'waiting'),
+           (2, 1, 'codex', 'Codex', 'mk_2', 1, 'waiting');",
+    )
+    .unwrap();
+
+    run_migrations(&conn, 42, SCHEMA_VERSION).unwrap();
+
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    let statuses: Vec<(i64, String)> = conn
+        .prepare("SELECT id, status FROM members ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        statuses,
+        [(1, "waiting".to_string()), (2, "removed".to_string())]
+    );
+    let master: Option<i64> = conn
+        .query_row("SELECT master_member_id FROM rooms WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(master, None);
+    for &(table, column) in V43_DROPPED_COLUMNS {
+        assert!(
+            !has_column(&conn, table, column).unwrap(),
+            "expected {table}.{column} to be dropped"
+        );
+    }
+    let has_app_connections: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_connections')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!has_app_connections);
+}
+
+#[test]
+fn a_fresh_database_has_no_unused_columns() {
+    let conn = open_in_memory().unwrap();
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    for &(table, column) in V43_DROPPED_COLUMNS {
+        assert!(
+            !has_column(&conn, table, column).unwrap(),
+            "unexpected fresh column {table}.{column}"
+        );
+    }
+    let has_app_connections: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_connections')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!has_app_connections);
+}
+
+#[test]
+fn upgrades_v43_retiring_legacy_permission_modes_and_isolated_sessions() {
+    let conn = database_v40();
+    run_migrations(&conn, 40, 43).unwrap();
+    conn.execute_batch(
+        "INSERT INTO rooms(id, code, name, permission_mode) VALUES
+           (1, 'r1', 'Manual', 'manual'),
+           (2, 'r2', 'Accept edits', 'accept_edits'),
+           (3, 'r3', 'Auto', 'auto'),
+           (4, 'r4', 'Legacy', NULL);
+         INSERT INTO members(id, room_id, app, label, session_key, cli_session_id,
+                             session_tokens, summary_seen_version, read_upto_msg_id) VALUES
+           (1, 1, 'antigravity', 'Isolated', 'mk_1', 'isolated:worker', 90, 3, 7),
+           (2, 3, 'antigravity', 'Standard', 'mk_2', 'conversation', 90, 3, 7);
+         INSERT INTO member_handoffs(id, member_id, text, through_msg_id) VALUES (1, 1, 'Keep', 7);",
+    )
+    .unwrap();
+
+    run_migrations(&conn, 43, 44).unwrap();
+
+    assert_eq!(user_version(&conn), 44);
+    let modes: Vec<Option<String>> = conn
+        .prepare("SELECT permission_mode FROM rooms ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let auto = Some("auto".to_string());
+    assert_eq!(modes, [auto.clone(), auto.clone(), auto, None]);
+    for mode in ["manual", "accept_edits"] {
+        assert!(
+            conn.execute("UPDATE rooms SET permission_mode = ?1", [mode])
+                .is_err(),
+            "{mode}"
+        );
+    }
+    type Session = (Option<String>, i64, i64, Option<i64>);
+    let sessions: Vec<Session> = conn
+        .prepare(
+            "SELECT cli_session_id, session_tokens, summary_seen_version, read_upto_msg_id
+             FROM members ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        sessions,
+        [
+            (None, 0, -1, None),
+            (Some("conversation".to_string()), 90, 3, Some(7)),
+        ]
+    );
+    let handoff: String = conn
+        .query_row(
+            "SELECT text FROM member_handoffs WHERE member_id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(handoff, "Keep");
+}
+
+#[test]
+fn upgrades_v44_keeping_reviews_and_marking_failed_tasks_as_stopped() {
+    let conn = database_v40();
+    run_migrations(&conn, 40, 44).unwrap();
+    conn.execute_batch(
+        r#"INSERT INTO rooms(id, code, name) VALUES (1, 'r1', 'Room');
+         INSERT INTO members(id, room_id, app, label, session_key) VALUES
+           (1, 1, 'codex', 'Codex', 'mk_1'), (2, 1, 'claude_code', 'Claude', 'mk_2');
+         INSERT INTO labels(id, name) VALUES (900, 'Upgrade');
+         INSERT INTO plans(id, room_id) VALUES (1, 1);
+         INSERT INTO tasks(id, plan_id, member_id, label_id, title, status) VALUES
+           (1, 1, 1, 900, 'Failed', 'failed'), (2, 1, 1, 900, 'Running', 'running');
+         INSERT INTO software_task_checks(task_id, criteria) VALUES (2, '["One"]');
+         INSERT INTO software_reviews(task_id, round, reviewer_id, findings) VALUES
+           (2, 1, 2, '["Fix"]'), (2, 2, 2, NULL);"#,
+    )
+    .unwrap();
+
+    run_migrations(&conn, 44, SCHEMA_VERSION).unwrap();
+
+    let rows = |sql: &str| -> Vec<(i64, Option<String>)> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows("SELECT turn_failures, status FROM tasks ORDER BY id"),
+        [(3, Some("failed".into())), (0, Some("running".into()))]
+    );
+    assert_eq!(
+        rows("SELECT round, findings FROM software_reviews ORDER BY round"),
+        [(1, Some("[\"Fix\"]".into())), (2, None)]
+    );
+    conn.execute(
+        "INSERT INTO software_reviews(task_id, round, reviewer_id) VALUES (2, 3, 2)",
+        [],
+    )
+    .unwrap();
+}
+
+fn explain_plan(conn: &Connection, sql: &str) -> Vec<String> {
+    conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn user_indexes(conn: &Connection) -> Vec<(String, String, String)> {
+    conn.prepare(
+        "SELECT name, tbl_name, sql FROM sqlite_master
+         WHERE type = 'index' AND sql IS NOT NULL
+         ORDER BY name",
+    )
+    .unwrap()
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
+}
+
+#[test]
+fn deleting_a_message_and_turn_limit_query_use_indexes() {
+    let conn = open_in_memory().unwrap();
+    let fk: i64 = conn
+        .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk, 1);
+
+    let delete_plan = explain_plan(&conn, "DELETE FROM messages WHERE id = 1");
+    let turn_limit_plan = explain_plan(
+        &conn,
+        "SELECT r.turn_limit_per_hour,
+                (SELECT count(*) FROM messages WHERE member_id = 1 AND created_at > unixepoch() - 3600)
+         FROM rooms r WHERE r.id = 1",
+    );
+
+    for (label, plan) in [
+        ("delete message", &delete_plan),
+        ("check_turn_limit", &turn_limit_plan),
+    ] {
+        for table in [
+            "messages",
+            "inbox",
+            "attachments",
+            "tasks",
+            "harness_completions",
+        ] {
+            let scan = format!("SCAN {table}");
+            assert!(
+                !plan.iter().any(|line| line.contains(&scan)),
+                "{label} unexpectedly scanned {table}: {plan:?}"
+            );
+        }
+    }
+    assert!(
+        turn_limit_plan
+            .iter()
+            .any(|line| line.contains("idx_messages_member_created")),
+        "expected idx_messages_member_created in plan: {turn_limit_plan:?}"
+    );
+}
+
+#[test]
+fn fresh_and_upgraded_databases_have_the_same_indexes() {
+    let fresh = open_in_memory().unwrap();
+    let upgraded = database_v40();
+    run_migrations(&upgraded, 40, SCHEMA_VERSION).unwrap();
+    assert_eq!(user_indexes(&upgraded), user_indexes(&fresh));
+}
+
+#[test]
+fn reopening_an_existing_database_sets_synchronous_normal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("strix.db");
+    drop(open(&path).unwrap());
+
+    let reopened = open(&path).unwrap();
+    let sync: i64 = reopened
+        .pragma_query_value(None, "synchronous", |r| r.get(0))
+        .unwrap();
+    assert_eq!(sync, 1, "PRAGMA synchronous should be NORMAL (1) on reopen");
 }

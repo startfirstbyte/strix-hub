@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Member, PermissionModeMessages, RoomPermissionMode } from "../../lib/api";
+import type { Member, RoomPermissionMode } from "../../lib/api";
 import { Icon } from "../../lib/icons";
 
 export const PERMISSION_MODES = [
@@ -15,10 +15,6 @@ function formatModeLabel(mode: RoomPermissionMode | null | undefined): string {
       return "Auto";
     case "full_access":
       return "Full access";
-    case "manual":
-      return "Manual (legacy)";
-    case "accept_edits":
-      return "Accept edits (legacy)";
     default:
       return "Legacy settings";
   }
@@ -28,7 +24,6 @@ export interface PermissionModeMenuProps {
   value: RoomPermissionMode | null;
   fullAccessSession?: boolean;
   fullAccessWriters?: Member[];
-  limits?: PermissionModeMessages;
   saving: boolean;
   working: boolean;
   error: string | null;
@@ -41,7 +36,6 @@ export default function PermissionModeMenu({
   value,
   fullAccessSession,
   fullAccessWriters = [],
-  limits,
   saving,
   onSelect,
   onGrantFullAccess,
@@ -54,7 +48,7 @@ export default function PermissionModeMenu({
   const options = useRef<HTMLDivElement>(null);
 
   const fullAccessActive = value === "full_access" || Boolean(fullAccessSession);
-  const isLegacy = value === "manual" || value === "accept_edits" || value === null;
+  const isLegacy = value === null;
   const label = formatModeLabel(value);
   const hasEligibleWriters = fullAccessWriters.length > 0;
   const writerNames = fullAccessWriters.map((writer) => writer.label).join(", ");
@@ -92,8 +86,6 @@ export default function PermissionModeMenu({
   }
 
   function unavailableReason(mode: MenuMode): string | undefined {
-    const limitMessage = limits?.[mode]?.join(" ");
-    if (limitMessage) return limitMessage;
     if (mode === "full_access" && !fullAccessActive && !hasEligibleWriters) {
       return "No eligible writer is available for Full access.";
     }

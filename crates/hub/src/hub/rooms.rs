@@ -48,7 +48,12 @@ impl Hub {
     }
 
     pub(crate) fn room_info(&self, code: &str) -> Result<RoomInfo> {
-        Self::room_info_in(&self.conn(), code)
+        let mut info = {
+            let conn = self.conn();
+            Self::room_info_in(&conn, code)?
+        };
+        info.check_folder_missing();
+        Ok(info)
     }
 
     pub(crate) fn room_info_in(conn: &Connection, code: &str) -> Result<RoomInfo> {
@@ -60,6 +65,35 @@ impl Hub {
         )
         .optional()?
         .ok_or_else(|| anyhow!("Room {code} does not exist"))
+    }
+
+    /// Snapshot for `GET /rooms/{code}` read under a single database connection lock.
+    pub(crate) fn room_detail(&self, code: &str) -> Result<serde_json::Value> {
+        let (mut room, access, mut members, queued) = {
+            let conn = self.conn();
+            let (room, access) = self.room_full_access_state_in(&conn, code)?;
+            let members = self.members_in(&conn, code)?;
+            let queued = self.queued_requests_in(&conn, code)?;
+            (room, access, members, queued)
+        };
+        room.check_folder_missing();
+        let base_permission_mode = room.permission_mode;
+        if access.active {
+            room.permission_mode = Some(RoomPermissionMode::FullAccess);
+        }
+        for member in &mut members {
+            member.activity = self.activity_view(member.id);
+        }
+        Ok(serde_json::json!({
+            "room": room,
+            "base_permission_mode": base_permission_mode,
+            "full_access_session": access.active,
+            "full_access_eligible_member_ids": access.eligible_member_ids,
+            "members": members,
+            "queued": queued,
+            // null = enough RAM; the value is that Strix is pausing to open the new turn.
+            "memory_pause": self.memory_pause(),
+        }))
     }
 
     /// The user renames a room. The code, and so every link to the room, stays the same.
@@ -92,31 +126,37 @@ impl Hub {
 
     /// The user deletes a room: delete its rows, stop its agents, then remove the uploads that
     /// only this room used. Project files, designs, and agent attachments stay on disk.
-    pub(crate) async fn delete_room(&self, code: &str) -> Result<()> {
-        let purged = self.purge_room(code)?;
-        // A stopping agent may still be writing files: wait before comparing their content.
-        let deadline = tokio::time::Instant::now() + TURN_EXIT_WAIT;
-        let mut stopped = true;
-        for exit in &purged.exits {
-            if tokio::time::timeout_at(deadline, exit.cancelled())
-                .await
-                .is_err()
-            {
-                tracing::warn!(target: super::LOG_TARGET, "Room {code}: an agent turn did not stop in time, keeping uploads");
-                stopped = false;
-                break;
-            }
-        }
-        for rule in &purged.agy_rules {
+    pub(crate) async fn delete_room(self: &Arc<Self>, code: &str) -> Result<()> {
+        let purge_code = code.to_owned();
+        let purged = self
+            .run_blocking(move |h| h.purge_room(&purge_code))
+            .await?;
+        let stopped = wait_for_turn_exits(code, &purged.exits).await;
+        let PurgedRoom {
+            agy_rules, uploads, ..
+        } = purged;
+        self.run_blocking(move |h| {
+            h.cleanup_purged_room(agy_rules, uploads, stopped);
+            Ok(())
+        })
+        .await
+    }
+
+    fn cleanup_purged_room(
+        &self,
+        agy_rules: Vec<String>,
+        uploads: crate::files::RoomUploads,
+        stopped: bool,
+    ) {
+        for rule in &agy_rules {
             if let Err(e) = crate::agents::remove_agy_rule(rule) {
                 tracing::warn!(target: super::LOG_TARGET, "Could not remove rule {rule} from the Antigravity configuration: {e}"
                 );
             }
         }
         if stopped {
-            self.remove_room_uploads(purged.uploads);
+            self.remove_room_uploads(uploads);
         }
-        Ok(())
     }
 
     /// Delete the room's rows and stop its turns while holding the database connection, so no
@@ -184,7 +224,6 @@ impl Hub {
         drop(conn);
 
         for member in &members {
-            crate::lock_or_recover(&self.wakers, "wakers").remove(member);
             crate::lock_or_recover(&self.wake_now, "wake_now").remove(member);
             crate::lock_or_recover(&self.resumed_at, "resumed_at").remove(member);
             crate::lock_or_recover(&self.codex_rollouts, "codex_rollouts").remove(member);
@@ -212,14 +251,18 @@ impl Hub {
                         COALESCE((SELECT created_at FROM messages
                                   WHERE room_id = r.id ORDER BY id DESC LIMIT 1), 0)) DESC,
                     r.id DESC";
-        let conn = self.conn();
-        let mut stmt = conn.prepare(&sql)?;
-        let rooms = stmt
-            .query_map(
+        let mut rooms = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(&sql)?;
+            stmt.query_map(
                 named_params! {":request_ttl": REQUEST_TTL_SECS},
                 RoomInfo::from_row,
             )?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for room in &mut rooms {
+            room.check_folder_missing();
+        }
         Ok(rooms)
     }
 
@@ -233,28 +276,6 @@ impl Hub {
             bail!("Room {code} is not open");
         }
         Ok(())
-    }
-
-    pub(crate) fn permission_mode_messages(
-        members: &[MemberView],
-        message: impl Fn(RoomPermissionMode, Provider) -> Option<&'static str>,
-    ) -> Vec<(RoomPermissionMode, Vec<&'static str>)> {
-        let providers = members
-            .iter()
-            .filter(|member| member.launched && member.status != "removed")
-            .filter_map(|member| Provider::parse(&member.app).ok());
-        RoomPermissionMode::STORED
-            .into_iter()
-            .map(|mode| {
-                let mut reasons: Vec<_> = providers
-                    .clone()
-                    .filter_map(|provider| message(mode, provider))
-                    .collect();
-                reasons.sort_unstable();
-                reasons.dedup();
-                (mode, reasons)
-            })
-            .collect()
     }
 
     pub(crate) fn set_room_permission_mode(
@@ -285,17 +306,6 @@ impl Hub {
             [id],
             |row| row.get(0),
         )?;
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT app FROM members WHERE room_id = ?1 AND launched_by_hub = 1 AND status != 'removed'",
-        )?;
-        let apps = stmt
-            .query_map([id], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for app in apps {
-            if let Some(reason) = mode.unsupported_reason(Provider::parse(&app)?) {
-                bail!("{reason}");
-            }
-        }
         let changed = conn.execute(
             "UPDATE rooms SET permission_mode = ?2
              WHERE id = ?1 AND status = 'open'",
@@ -314,6 +324,21 @@ impl Hub {
         }
         Ok(())
     }
+}
+
+async fn wait_for_turn_exits(code: &str, exits: &[tokio_util::sync::CancellationToken]) -> bool {
+    // A stopping agent may still be writing files: wait before comparing their content.
+    let deadline = tokio::time::Instant::now() + TURN_EXIT_WAIT;
+    for exit in exits {
+        if tokio::time::timeout_at(deadline, exit.cancelled())
+            .await
+            .is_err()
+        {
+            tracing::warn!(target: super::LOG_TARGET, "Room {code}: an agent turn did not stop in time, keeping uploads");
+            return false;
+        }
+    }
+    true
 }
 
 pub(super) fn upsert_project(conn: &Connection, folder: &str) -> Result<i64> {

@@ -69,12 +69,7 @@ fn labels_read_turn_exposes_only_read_tools_in_each_base_mode() {
     job.can_write = false;
     job.mode = "auto".into();
     job.claude_rules = vec!["Bash(git diff *)".into(), "Write(.strix/**)".into()];
-    for mode in [
-        None,
-        Some(RoomPermissionMode::Auto),
-        Some(RoomPermissionMode::Manual),
-        Some(RoomPermissionMode::AcceptEdits),
-    ] {
+    for mode in [None, Some(RoomPermissionMode::Auto)] {
         job.permission_mode = mode;
         let args = args_of(
             &build_command_in(&job, &engine_in(dir.path()), Some(&projects), test_mcp()).unwrap(),
@@ -159,8 +154,6 @@ fn explicit_mode_overrides_the_legacy_room_setting_on_resume() {
     job.can_write = true;
     for (mode, cli_mode) in [
         (RoomPermissionMode::Auto, "acceptEdits"),
-        (RoomPermissionMode::Manual, "default"),
-        (RoomPermissionMode::AcceptEdits, "acceptEdits"),
         (RoomPermissionMode::FullAccess, "auto"),
     ] {
         job.permission_mode = Some(mode);
@@ -404,10 +397,7 @@ fn claude_stream_json_is_read_from_the_result_event() {
     assert_eq!(parse_denials(out).len(), 1);
     // Version without transcript: calculated according to `usage` of the resulting event.
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "ndjson", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -598,13 +588,11 @@ fn claude_allowed_tools_include_approved_rules() {
         ["mcp__strix", "Bash(npx tsc:*)", "Bash(git commit:*)"]
     );
     job.claude_rules.push("Edit(src/ui.txt)".into());
-    for mode in [RoomPermissionMode::Manual, RoomPermissionMode::AcceptEdits] {
-        job.permission_mode = Some(mode);
+    job.permission_mode = None;
+    for can_write in [false, true] {
+        job.can_write = can_write;
         let args = args_of(&build_command_in(&job, &eng, Some(dir.path()), test_mcp()).unwrap());
-        assert_eq!(
-            args.iter().any(|arg| arg == "Edit(src/ui.txt)"),
-            mode == RoomPermissionMode::AcceptEdits,
-        );
+        assert_eq!(args.iter().any(|arg| arg == "Edit(src/ui.txt)"), can_write,);
     }
 }
 

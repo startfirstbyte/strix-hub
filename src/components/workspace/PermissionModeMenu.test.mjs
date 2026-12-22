@@ -37,7 +37,6 @@ test("permission menu displays Auto, room-wide Full access, legacy labels, and u
     { id: 30, label: "Codex", app: "codex" },
   ];
   const baseProps = {
-    limits: {},
     fullAccessWriters: writers,
     saving: false,
     working: false,
@@ -96,13 +95,12 @@ test("permission menu displays Auto, room-wide Full access, legacy labels, and u
     // Legacy room modes show legacy label and switch back to Auto when selected.
     await act(async () => root.render(createElement(PermissionModeMenu, {
       ...baseProps,
-      limits: {},
-      value: "manual",
-      baseMode: "manual",
+      value: null,
+      baseMode: null,
     })));
-    assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Manual (legacy)");
+    assert.equal(trigger().getAttribute("aria-label"), "Permission mode: Legacy settings");
     await act(async () => trigger().click());
-    assert.match(document.querySelector('[role="note"]').textContent, /Manual \(legacy\) stays active until you choose Auto/);
+    assert.match(document.querySelector('[role="note"]').textContent, /Legacy settings stays active until you choose Auto/);
     await act(async () => options()[0].click());
     assert.deepEqual(selections, ["auto"]);
     await act(async () => trigger().click());

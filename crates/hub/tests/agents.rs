@@ -78,10 +78,7 @@ async fn launched_agents_run_when_woken() {
         ),
     );
     let database = dir.path().join("strix.db");
-    let hub = Arc::new(Hub::new(
-        db::open(&database).unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(db::open(&database).unwrap()));
     let room = hub
         .create_room(
             "",
@@ -215,10 +212,7 @@ async fn failed_turn_reports_and_backs_off() {
         ),
     );
     let database = dir.path().join("strix.db");
-    let hub = Arc::new(Hub::new(
-        db::open(&database).unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(db::open(&database).unwrap()));
     let room = hub
         .create_room("", "Work", Some(proj.path().to_str().unwrap()), "auto")
         .unwrap();
@@ -276,10 +270,7 @@ async fn antigravity_agents_run_through_agy() {
         ),
     );
     let database = dir.path().join("strix.db");
-    let hub = Arc::new(Hub::new(
-        db::open(&database).unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(db::open(&database).unwrap()));
     let room = hub
         .create_room(
             "",

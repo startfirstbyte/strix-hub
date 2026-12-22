@@ -7,11 +7,11 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::ApiResult;
+use super::{ApiResult, blocking_json};
 use crate::hub::Hub;
 
 pub(super) async fn room_tasks(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
-    Ok(Json(json!(h.room_tasks(&code)?)))
+    blocking_json(h, move |h| h.room_tasks(&code)).await
 }
 
 #[derive(Deserialize)]
@@ -24,6 +24,7 @@ pub(super) async fn task_action(
     Path(id): Path<i64>,
     Json(body): Json<TaskAction>,
 ) -> ApiResult {
-    h.task_action(id, &body.action)?;
+    h.run_blocking(move |h| h.task_action(id, &body.action))
+        .await?;
     Ok(Json(json!({"ok": true})))
 }

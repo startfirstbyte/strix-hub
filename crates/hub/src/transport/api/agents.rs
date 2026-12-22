@@ -18,12 +18,12 @@ use crate::{agents::Provider, hub::Hub};
 
 /// Reopening the old version of Agent Strix is open.
 pub(super) async fn resume_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
-    h.resume_agent(id)?;
+    h.run_blocking(move |h| h.resume_agent(id)).await?;
     Ok(Json(json!({"ok": true})))
 }
 
 pub(super) async fn restart_agent(State(h): State<Arc<Hub>>, Path(id): Path<i64>) -> ApiResult {
-    h.restart_agent(id)?;
+    h.run_blocking(move |h| h.restart_agent(id)).await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -42,13 +42,17 @@ pub(super) async fn launch_agent(
     Json(a): Json<LaunchAgent>,
 ) -> ApiResult {
     let p = crate::agents::Provider::parse(&a.provider)?;
-    let id = h.launch_labels_agent(
-        &code,
-        p,
-        &a.label_ids,
-        a.model.as_deref(),
-        a.effort.as_deref(),
-    )?;
+    let id = h
+        .run_blocking(move |h| {
+            h.launch_labels_agent(
+                &code,
+                p,
+                &a.label_ids,
+                a.model.as_deref(),
+                a.effort.as_deref(),
+            )
+        })
+        .await?;
     Ok(Json(json!({"id": id})))
 }
 

@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, ensure};
 
@@ -18,11 +18,7 @@ fn writer_folder(hub: &Hub, id: i64) -> Result<PathBuf> {
         job.provider == Provider::Antigravity
             && job.can_write
             && job.permission_mode == Some(RoomPermissionMode::Auto)
-            && hub.active_permission_mode(id) == job.permission_mode
-            && !job
-                .session
-                .as_deref()
-                .is_some_and(|s| s.starts_with("isolated:")),
+            && hub.active_permission_mode(id) == job.permission_mode,
         {
             hub.log_blocked_action(
                 DenialSource::WritePolicy,
@@ -36,12 +32,18 @@ fn writer_folder(hub: &Hub, id: i64) -> Result<PathBuf> {
     Ok(job.folder)
 }
 
-pub(super) async fn run(hub: &Hub, request: CommandReq) -> Result<String> {
-    let id = hub.member(&request.member_key)?.id;
-    let (cancelled, exited) = hub.turn_tokens(id).ok_or_else(|| {
-        hub.log_provider_block(id, "AntigravityCommand", DenialSource::TurnEnded);
-        anyhow!("Turn ended")
-    })?;
+pub(super) async fn run(hub: &Arc<Hub>, request: CommandReq) -> Result<String> {
+    let key = request.member_key.clone();
+    let (id, cancelled, exited) = hub
+        .run_blocking(move |h| {
+            let id = h.member(&key)?.id;
+            let (cancelled, exited) = h.turn_tokens(id).ok_or_else(|| {
+                h.log_provider_block(id, "AntigravityCommand", DenialSource::TurnEnded);
+                anyhow!("Turn ended")
+            })?;
+            Ok((id, cancelled, exited))
+        })
+        .await?;
     tokio::select! {
         biased;
         _ = cancelled.cancelled() => Err(anyhow!("Turn cancelled. Check the outcome before any further action.")),
@@ -50,21 +52,23 @@ pub(super) async fn run(hub: &Hub, request: CommandReq) -> Result<String> {
     }
 }
 
-async fn review_and_run(hub: &Hub, id: i64, script: &str) -> Result<String> {
-    ensure!(
-        !script.trim().is_empty()
-            && script.len() <= MAX_COMMAND_BYTES
-            && !script.chars().any(|c| {
-                (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-                    || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            })
-            && !script.replace("\r\n", "\n").contains('\r'),
-        {
-            hub.log_provider_block(id, "AntigravityCommand", DenialSource::NotReviewable);
-            anyhow!("Supply a reviewable shell command of at most {MAX_COMMAND_BYTES} bytes")
-        }
-    );
-    let folder = writer_folder(hub, id)?;
+async fn review_and_run(hub: &Arc<Hub>, id: i64, script: &str) -> Result<String> {
+    if script.trim().is_empty()
+        || script.len() > MAX_COMMAND_BYTES
+        || script.chars().any(|c| {
+            (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        || script.replace("\r\n", "\n").contains('\r')
+    {
+        hub.run_blocking(move |h| {
+            h.log_provider_block(id, "AntigravityCommand", DenialSource::NotReviewable);
+            Ok(())
+        })
+        .await?;
+        anyhow::bail!("Supply a reviewable shell command of at most {MAX_COMMAND_BYTES} bytes");
+    }
+    let folder = hub.run_blocking(move |h| writer_folder(h, id)).await?;
     #[cfg(windows)]
     let (shell, shell_name) = (
         powershell_path().context("PowerShell 7 is required on PATH")?,
@@ -78,10 +82,8 @@ async fn review_and_run(hub: &Hub, id: i64, script: &str) -> Result<String> {
             .await?,
         "Command declined or approval expired. Stop without retrying."
     );
-    ensure!(
-        writer_folder(hub, id)? == folder,
-        "Turn, project or access changed"
-    );
+    let current_folder = hub.run_blocking(move |h| writer_folder(h, id)).await?;
+    ensure!(current_folder == folder, "Turn, project or access changed");
     #[cfg(windows)]
     let command = execute_powershell(&shell, &folder, script);
     #[cfg(target_os = "macos")]
@@ -114,7 +116,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     struct Session {
-        hub: Hub,
+        hub: Arc<Hub>,
         directory: tempfile::TempDir,
         room: String,
         id: i64,
@@ -125,10 +127,7 @@ mod tests {
     impl Session {
         fn new() -> Self {
             let directory = tempfile::tempdir().unwrap();
-            let hub = Hub::new(
-                crate::db::open_in_memory().unwrap(),
-                "http://127.0.0.1:7777",
-            );
+            let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
             let room = hub
                 .create_room("", "Work", directory.path().to_str(), "review")
                 .unwrap()
@@ -174,6 +173,20 @@ mod tests {
                 command: command.into(),
             }
         }
+
+        async fn wait_for_in_turn_card(&self) -> crate::permissions::PermissionRequestView {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let cards = self.hub.permission_requests(&self.room).unwrap();
+                    if let Some(card) = cards.into_iter().find(|card| card.in_turn) {
+                        return card;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("in-turn approval card did not appear")
+        }
     }
 
     #[tokio::test]
@@ -215,10 +228,8 @@ mod tests {
         ];
         for (script, expected) in cases {
             let approve = async {
-                tokio::task::yield_now().await;
+                let card = s.wait_for_in_turn_card().await;
                 assert!(!marker.exists(), "command ran before approval");
-                let cards = s.hub.permission_requests(&s.room).unwrap();
-                let card = cards.iter().find(|card| card.in_turn).unwrap();
                 assert!(card.provider_approval);
                 #[cfg(target_os = "macos")]
                 assert!(card.command.starts_with("/bin/sh in "));
@@ -259,9 +270,7 @@ mod tests {
             let s = Session::new();
             s.begin();
             let decide = async {
-                tokio::task::yield_now().await;
-                let cards = s.hub.permission_requests(&s.room).unwrap();
-                let card = cards.iter().find(|card| card.in_turn).unwrap();
+                let card = s.wait_for_in_turn_card().await;
                 match outcome {
                     "deny" => s
                         .hub
@@ -290,9 +299,7 @@ mod tests {
         let started = s.directory.path().join("started");
         let result = s.directory.path().join("result.txt");
         let approve_and_cancel = async {
-            tokio::task::yield_now().await;
-            let cards = s.hub.permission_requests(&s.room).unwrap();
-            let card = cards.iter().find(|card| card.in_turn).unwrap();
+            let card = s.wait_for_in_turn_card().await;
             s.hub
                 .decide_permission(card.id, "once", None, None)
                 .unwrap();
@@ -313,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn inactive_read_only_isolated_and_manual_turns_are_ineligible() {
+    fn inactive_read_only_and_legacy_turns_are_ineligible() {
         let s = Session::new();
         assert!(writer_folder(&s.hub, s.id).is_err());
         s.begin();
@@ -333,14 +340,7 @@ mod tests {
         assert!(writer_folder(&s.hub, s.id).is_ok());
         s.hub
             .conn()
-            .execute("UPDATE members SET cli_session_id='isolated:test'", [])
-            .unwrap();
-        assert!(writer_folder(&s.hub, s.id).is_err());
-        s.hub
-            .conn()
-            .execute_batch(
-                "UPDATE members SET cli_session_id=NULL; UPDATE rooms SET permission_mode='manual';",
-            )
+            .execute("UPDATE rooms SET permission_mode=NULL", [])
             .unwrap();
         s.begin();
         assert!(writer_folder(&s.hub, s.id).is_err());

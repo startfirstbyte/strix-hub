@@ -88,7 +88,7 @@ pub fn port() -> u16 {
         .unwrap_or(DEFAULT_PORT)
 }
 
-/// Run the Hub until `ct` is destroyed.
+/// Run the Hub until `ct` is cancelled. Running agent turns are stopped before it returns.
 pub async fn serve(data_dir: PathBuf, port: u16, ct: CancellationToken) -> Result<()> {
     serve_with_owner(data_dir, port, ct, None).await
 }
@@ -105,8 +105,7 @@ pub async fn serve_with_owner(
     let _data_dir_lock = lock_data_dir(&data_dir)?;
     let token = auth::load_or_create_token(&data_dir)?;
     let conn = db::open(&data_dir.join("strix.db"))?;
-    let base = format!("http://127.0.0.1:{port}");
-    let hub = Arc::new(Hub::new(conn, base));
+    let hub = Arc::new(Hub::new(conn));
     if let Some(key) = owner_key {
         hub.set_owner_key(&key);
     }
@@ -115,13 +114,19 @@ pub async fn serve_with_owner(
     // Hold the gate ahead. If there's another Hub, stop here, don't touch the agent it's running on.
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    start_background(&hub, &data_dir, port, &agent_token, &ct)?;
+    // Also ends the background work when the server itself fails.
+    let background = ct.child_token();
+    let agents = start_background(&hub, &data_dir, port, &agent_token, &background)?;
     tracing::info!("Strix is listening on http://{addr}");
     let router = app_with_agent_token(hub, &token, &agent_token, ct.clone());
-    axum::serve(listener, router)
+    let served = axum::serve(listener, router)
         .with_graceful_shutdown(async move { ct.cancelled_owned().await })
-        .await?;
-    Ok(())
+        .await;
+    background.cancel();
+    if let Err(error) = agents.await {
+        tracing::warn!(%error, "The agent loop did not end cleanly");
+    }
+    Ok(served?)
 }
 
 fn lock_data_dir(data_dir: &std::path::Path) -> Result<std::fs::File> {
@@ -138,13 +143,14 @@ fn lock_data_dir(data_dir: &std::path::Path) -> Result<std::fs::File> {
 }
 
 /// Clean up old data, track git/PR/canvas, and run the agent loop that Strix opens.
+/// The returned task ends after `ct` is cancelled and the running turns have stopped.
 fn start_background(
     hub: &Arc<Hub>,
     data_dir: &std::path::Path,
     port: u16,
     token: &str,
     ct: &CancellationToken,
-) -> Result<()> {
+) -> Result<tokio::task::JoinHandle<()>> {
     // Pre-set the runs: without RAM, they won't open the new runs.
     hub.guard_memory(memguard::MemoryGuard::from_env());
     tokio::spawn(storage::maintenance::cleanup_loop(hub.clone(), ct.clone()));
@@ -174,7 +180,7 @@ fn start_background(
     }
     // The "once" rule of the agy is left over from the previous run (the Hub shut down mid-turn).
     agents::cleanup_once_agy_rules(hub);
-    tokio::spawn(agents::agent_loop(
+    Ok(tokio::spawn(agents::agent_loop(
         hub.clone(),
         agents::AgentEngine {
             claude: runner::find_claude(),
@@ -184,8 +190,7 @@ fn start_background(
             timeout: agents::turn_timeout(),
         },
         ct.clone(),
-    ));
-    Ok(())
+    )))
 }
 
 /// The MCP configuration wheel still contains tokens that no one uses anymore: the old fixed name or according to member_id,
@@ -249,7 +254,7 @@ mod tests {
     async fn busy_port_leaves_running_agents_alone() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("strix.db");
-        let first = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+        let first = Hub::new(db::open(&path).unwrap());
         let room = first
             .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
             .unwrap();

@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{ApiError, ApiResult};
+use super::{ApiError, ApiResult, blocking_json};
 use crate::{hub::Hub, permissions::RoomPermissionMode};
 
 #[derive(Deserialize)]
@@ -18,37 +18,23 @@ pub(super) struct NewRoom {
 }
 
 pub(super) async fn create_room(State(h): State<Arc<Hub>>, Json(r): Json<NewRoom>) -> ApiResult {
-    let folder = r.folder.as_deref().map(str::trim).unwrap_or_default();
-    Ok(Json(json!(h.create_labels_room(folder, &r.providers)?)))
+    blocking_json(h, move |h| {
+        let folder = r.folder.as_deref().map(str::trim).unwrap_or_default();
+        h.create_labels_room(folder, &r.providers)
+    })
+    .await
 }
 
 pub(super) async fn room_usage(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
-    Ok(Json(json!(h.room_usage(&code)?)))
+    blocking_json(h, move |h| h.room_usage(&code)).await
 }
 
 pub(super) async fn list_rooms(State(h): State<Arc<Hub>>) -> ApiResult {
-    Ok(Json(json!(h.list_rooms()?)))
+    blocking_json(h, |h| h.list_rooms()).await
 }
 
 pub(super) async fn room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
-    let (mut room, access) = h.room_full_access_state(&code)?;
-    let base_permission_mode = room.permission_mode;
-    if access.active {
-        room.permission_mode = Some(RoomPermissionMode::FullAccess);
-    }
-    let members = h.members(&code)?;
-    Ok(Json(json!({
-        "room": room,
-        "base_permission_mode": base_permission_mode,
-        "full_access_session": access.active,
-        "full_access_eligible_member_ids": access.eligible_member_ids,
-        "permission_mode_limits": Hub::permission_mode_messages(&members, RoomPermissionMode::unsupported_reason)
-            .into_iter().collect::<std::collections::HashMap<_, _>>(),
-        "members": members,
-        "queued": h.queued_requests(&code)?,
-        // null = enough RAM; the value is that Strix is pausing to open the new turn.
-        "memory_pause": h.memory_pause(),
-    })))
+    Ok(Json(h.run_blocking(move |h| h.room_detail(&code)).await?))
 }
 
 #[derive(Deserialize)]
@@ -61,7 +47,7 @@ pub(super) async fn rename_room(
     Path(code): Path<String>,
     Json(request): Json<RenameRoom>,
 ) -> ApiResult {
-    Ok(Json(json!(h.rename_room(&code, &request.name)?)))
+    blocking_json(h, move |h| h.rename_room(&code, &request.name)).await
 }
 
 pub(super) async fn delete_room(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
@@ -85,7 +71,8 @@ pub(super) async fn set_permission_mode(
 ) -> ApiResult {
     match request.permission_mode {
         RoomPermissionMode::Auto => {
-            h.set_room_permission_mode(&code, request.permission_mode)?;
+            h.run_blocking(move |h| h.set_room_permission_mode(&code, request.permission_mode))
+                .await?;
         }
         RoomPermissionMode::FullAccess => {
             if !request.confirm_full_access {
@@ -100,10 +87,7 @@ pub(super) async fn set_permission_mode(
                     "Full access can only be enabled from the Strix desktop app running this Hub",
                 ));
             }
-            h.grant_full_access(&code)?;
-        }
-        RoomPermissionMode::Manual | RoomPermissionMode::AcceptEdits => {
-            return Err(ApiError::bad_request("Choose Auto or Full access"));
+            h.run_blocking(move |h| h.grant_full_access(&code)).await?;
         }
     }
     Ok(Json(json!({"permission_mode": request.permission_mode})))
@@ -113,7 +97,7 @@ pub(super) async fn clear_full_access(
     State(h): State<Arc<Hub>>,
     Path(code): Path<String>,
 ) -> ApiResult {
-    let mode = h.clear_full_access(&code)?;
+    let mode = h.run_blocking(move |h| h.clear_full_access(&code)).await?;
     Ok(Json(json!({"permission_mode": mode})))
 }
 
@@ -128,7 +112,7 @@ pub(super) async fn messages(
     Path(code): Path<String>,
     Query(a): Query<After>,
 ) -> ApiResult {
-    Ok(Json(json!(h.messages(&code, a.after)?)))
+    blocking_json(h, move |h| h.messages(&code, a.after)).await
 }
 
 #[derive(Deserialize)]
@@ -145,7 +129,9 @@ pub(super) async fn say(
     Path(code): Path<String>,
     Json(s): Json<Say>,
 ) -> ApiResult {
-    let id = h.post_user_with_attachments(&code, &s.text, &s.attachment_ids)?;
+    let id = h
+        .run_blocking(move |h| h.post_user_with_attachments(&code, &s.text, &s.attachment_ids))
+        .await?;
     Ok(Json(json!({"id": id})))
 }
 
@@ -159,18 +145,20 @@ pub(super) async fn set_pinned(
     Path(code): Path<String>,
     Json(p): Json<Pin>,
 ) -> ApiResult {
-    h.set_pinned(&code, p.pinned)?;
+    h.run_blocking(move |h| h.set_pinned(&code, p.pinned))
+        .await?;
     Ok(Json(json!({"ok": true})))
 }
 
 pub(super) async fn env(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
-    Ok(Json(h.environment(&code)?))
+    Ok(Json(h.run_blocking(move |h| h.environment(&code)).await?))
 }
 
 /// Re-read git and PR right now.
 pub(super) async fn refresh_env(State(h): State<Arc<Hub>>, Path(code): Path<String>) -> ApiResult {
-    let warning = crate::watch::refresh_room(&h, &crate::watch::Tools::find(), &code).await?;
-    let mut env = h.environment(&code)?;
+    let tools = tokio::task::spawn_blocking(crate::watch::Tools::find).await?;
+    let warning = crate::watch::refresh_room(&h, &tools, &code).await?;
+    let mut env = h.run_blocking(move |h| h.environment(&code)).await?;
     env["warning"] = json!(warning);
     Ok(Json(env))
 }
@@ -186,11 +174,14 @@ pub(super) async fn link_pr(
     Path(code): Path<String>,
     Json(l): Json<LinkPr>,
 ) -> ApiResult {
-    Ok(Json(json!({"linked": h.link_pr_user(&code, &l.pr)?})))
+    let linked = h
+        .run_blocking(move |h| h.link_pr_user(&code, &l.pr))
+        .await?;
+    Ok(Json(json!({"linked": linked})))
 }
 
 pub(super) async fn room_defaults(State(h): State<Arc<Hub>>) -> ApiResult {
-    Ok(Json(json!(h.room_defaults()?)))
+    blocking_json(h, |h| h.room_defaults()).await
 }
 
 #[derive(Deserialize)]
@@ -203,6 +194,7 @@ pub(super) async fn set_master(
     Path(code): Path<String>,
     Json(body): Json<SetMaster>,
 ) -> ApiResult {
-    h.set_master(&code, body.member_id)?;
+    h.run_blocking(move |h| h.set_master(&code, body.member_id))
+        .await?;
     Ok(Json(json!({"ok": true})))
 }

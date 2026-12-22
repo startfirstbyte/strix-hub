@@ -26,7 +26,7 @@ function findMentionedTarget(body: string, from: string, members: Member[]): { t
   let match: RegExpExecArray | null;
   while ((match = re.exec(body)) !== null) {
     const token = match[1];
-    const mb = members.find((m) => m.label !== from && !m.observer && sameName(token, m.label));
+    const mb = members.find((m) => m.label !== from && sameName(token, m.label));
     if (mb) return { target: mb.label, token };
     if (!sameName(token, from)) {
       const lower = token.toLowerCase();

@@ -1,5 +1,8 @@
 mod reviews;
-pub(super) use reviews::{assign_review, has_reviewer, latest_review, submit_review};
+pub(super) use reviews::{
+    allow_extra_round, assign_review, has_available_reviewer, has_reviewer, latest_review,
+    mark_reviewer_reminded, reopen_assignment, skip_reviewer, submit_review, unsubmitted_reviews,
+};
 
 use crate::harness::context::ReadQueries;
 
@@ -162,7 +165,8 @@ mod tests {
             INSERT INTO plans(id, room_id) VALUES (1, 1);
             INSERT INTO tasks(id, plan_id, member_id, label_id, title, status, waiting_on)
                 SELECT 1, 1, 1, id, 'Work', 'running', 'provider' FROM labels WHERE name = 'Code';
-            INSERT INTO software_task_checks(task_id, criteria) VALUES (1, '["Criterion"]');"#,
+            INSERT INTO software_task_checks(task_id, criteria) VALUES (1, '["Criterion"]');
+            INSERT INTO harness_completions(task_id) VALUES (1);"#,
         )
         .unwrap();
         conn

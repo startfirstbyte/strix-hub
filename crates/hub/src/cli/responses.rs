@@ -21,7 +21,6 @@ pub(crate) struct Details {
 pub(crate) struct Member {
     pub(crate) id: i64,
     pub(crate) label: String,
-    pub(crate) asleep: bool,
     pub(crate) status: String,
     pub(crate) labels: Vec<Label>,
     pub(crate) master: bool,

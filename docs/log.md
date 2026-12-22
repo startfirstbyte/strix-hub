@@ -2,7 +2,8 @@
 
 ## 2026-12-22
 
-- Record that a project can [always allow a skill script](domain/permissions.md#skill-scripts), so later runs of the same text have no card outside Manual mode, and list the [rules and remaining risk](design/decisions.md#skills-library).
+- Update the active documentation for the [core cleanup](https://github.com/startfirstbyte/strix-hub/issues/62). Auto and Full access are the only [room permission modes](domain/permissions.md#room-permission-mode), and the isolated Antigravity worker is gone. Record the new rules for [turn slots, wake-ups and retries](domain/agent-execution.md#turn-scheduling-timeouts-and-retries), [undelivered requests](domain/rooms-and-chat.md#message-routing-and-wake-ups), [failed and waiting tasks](domain/work-planning.md#failed-waiting-and-stopped-tasks), [project monitoring](domain/project-resources.md#git-and-pull-request-monitoring) and [schema v43 to v46](architecture/technical-spec.md#3-data).
+- Record that a project can [always allow a skill script](domain/permissions.md#skill-scripts), so later runs of the same text have no card, and list the [rules and remaining risk](design/decisions.md#skills-library).
 - Record how a skill revision [carries scripts](design/decisions.md#skills-library) and how [`hub_skill_run`](domain/permissions.md#skill-scripts) asks before every run and checks each script's SHA-256 (#46).
 
 ## 2026-12-21

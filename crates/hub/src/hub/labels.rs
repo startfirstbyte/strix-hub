@@ -223,9 +223,6 @@ impl Hub {
         if m.room_id != rid || m.status == "removed" {
             bail!("The member is not in this room");
         }
-        if m.observer {
-            bail!("An observer cannot become Master");
-        }
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE rooms SET master_member_id = ?1 WHERE id = ?2",
@@ -466,8 +463,8 @@ fn insert_room_provider(
     let key = format!("mk_{}", random_code(10));
     let session = crate::agents::initial_cli_session(item.provider);
     conn.execute(
-        "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
+        "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, launched_by_hub, status, last_seen_at, summary_seen_version, cli_session_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'waiting', unixepoch(), -1, ?9)",
         params![next_id(conn, "members")?, rid, app, label, item.model, item.effort, folder, key, session],
     )?;
     let mid = conn.last_insert_rowid();

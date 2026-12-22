@@ -4,10 +4,7 @@ use super::*;
 fn agents_can_find_attachments_by_name_and_from_another_folder() {
     let proj = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
-    let h = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let h = Hub::new(crate::db::open_in_memory().unwrap());
     let folder = proj.path().to_str().unwrap();
     let room = h
         .create_room("", "worktree", Some(folder), "review")
@@ -58,10 +55,7 @@ fn agents_can_find_attachments_by_name_and_from_another_folder() {
 #[test]
 fn attach_is_atomic_with_its_message() {
     let proj = tempfile::tempdir().unwrap();
-    let h = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let h = Hub::new(crate::db::open_in_memory().unwrap());
     let room = h
         .create_room("", "file", Some(proj.path().to_str().unwrap()), "review")
         .unwrap();
@@ -450,10 +444,7 @@ fn copies_outside_files_once() {
 #[test]
 fn user_uploads_and_attaches_multiple_files_to_message() {
     let proj = tempfile::tempdir().unwrap();
-    let h = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let h = Hub::new(crate::db::open_in_memory().unwrap());
     let room = h
         .create_room("", "chat", Some(proj.path().to_str().unwrap()), "review")
         .unwrap();
@@ -495,10 +486,7 @@ fn user_uploads_and_attaches_multiple_files_to_message() {
 #[test]
 fn removing_an_unsent_upload_only_deletes_the_file_it_created() {
     let proj = tempfile::tempdir().unwrap();
-    let h = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let h = Hub::new(crate::db::open_in_memory().unwrap());
     let folder = proj.path().to_str().unwrap();
     let room = h.create_room("", "Delete", Some(folder), "review").unwrap();
     let other = h.create_room("", "Other", Some(folder), "review").unwrap();
@@ -583,10 +571,7 @@ fn link_dir(target: &Path, link: &Path) {
 #[tokio::test]
 async fn deleting_a_room_removes_only_its_own_unchanged_uploads() {
     let proj = tempfile::tempdir().unwrap();
-    let h = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let h = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let folder = proj.path().to_str().unwrap();
     let room = h.create_room("", "Delete", Some(folder), "review").unwrap();
     let other = h.create_room("", "Other", Some(folder), "review").unwrap();
@@ -653,10 +638,7 @@ async fn deleting_a_room_removes_only_its_own_unchanged_uploads() {
 async fn deleting_a_room_keeps_files_behind_a_linked_folder() {
     let proj = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
-    let h = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let h = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = h
         .create_room("", "Linked", Some(proj.path().to_str().unwrap()), "review")
         .unwrap();
@@ -705,10 +687,7 @@ fn upload_names_are_safe_on_windows() {
 #[test]
 fn concurrent_uploads_with_one_name_keep_every_content() {
     let proj = tempfile::tempdir().unwrap();
-    let h = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let h = Hub::new(crate::db::open_in_memory().unwrap());
     let room = h
         .create_room(
             "",
@@ -743,10 +722,7 @@ fn concurrent_uploads_with_one_name_keep_every_content() {
 #[test]
 fn canvas_comment_and_attach_work_in_labels_rooms() {
     let proj = tempfile::tempdir().unwrap();
-    let h = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let h = Hub::new(crate::db::open_in_memory().unwrap());
     let labels = h.list_labels().unwrap();
     let id_of = |name: &str| labels.iter().find(|l| l.name == name).unwrap().id;
     let folder = proj.path().to_str().unwrap();
@@ -850,7 +826,7 @@ async fn project_file_listing_honors_gitignore_and_normalizes_vietnamese_search(
     std::fs::write(root.join("src/Đăng nhập.ts"), b"").unwrap();
     std::fs::write(root.join("node_modules/hidden.js"), b"").unwrap();
     std::fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let code = hub
         .create_room("", "Project", root.to_str(), "review")
         .unwrap()
@@ -893,7 +869,7 @@ fn project_attachments_keep_originals_and_route_file_mentions_to_master() {
     std::fs::write(root.join(path), b"original").unwrap();
     std::fs::write(root.join(".env"), b"fixture").unwrap();
     std::fs::write(root.join("auth.ts"), b"auth").unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Project", root.to_str(), "review")
         .unwrap();
@@ -958,7 +934,7 @@ async fn project_files_reject_symlinks_that_leave_the_project() {
     let file = outside.path().join("outside.txt");
     std::fs::write(&file, b"outside").unwrap();
     std::os::unix::fs::symlink(file, project.path().join("escape.txt")).unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room("", "Project", project.path().to_str(), "review")
         .unwrap();

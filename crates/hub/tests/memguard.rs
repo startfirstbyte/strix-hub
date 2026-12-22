@@ -27,10 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 /// The RAM hub of a virtual machine has 100 units, five of which are empty.
 fn low_memory_hub() -> (Arc<Hub>, Arc<AtomicU64>) {
-    let hub = Arc::new(Hub::new(
-        db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(db::open_in_memory().unwrap()));
     let free = Arc::new(AtomicU64::new(5));
     let read = free.clone();
     hub.guard_memory(MemoryGuard::new(Some(15), move || {

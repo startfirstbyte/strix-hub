@@ -12,7 +12,7 @@ pub(crate) async fn cleanup_loop(hub: Arc<Hub>, ct: CancellationToken) {
     loop {
         tokio::select! {
             _ = ct.cancelled() => break,
-            _ = tick.tick() => match hub.sweep_old_data() {
+            _ = tick.tick() => match hub.run_blocking(|h| h.sweep_old_data()).await {
                 Ok((0, 0)) => {}
                 Ok((requests, inbox)) => tracing::info!(
                     "Pruned {requests} old permission requests and {inbox} delivered inbox entries"

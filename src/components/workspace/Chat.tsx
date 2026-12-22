@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { hub, type Attachment, type Member, type MessageSkill, type PermissionRequest, type QueuedRequest } from "../../lib/api";
 import { Icon } from "../../lib/icons";
-import { useHubQuery } from "../../stores/hubQueries";
+import { HIDDEN_CRITICAL_POLL_MS, useHubQuery } from "../../stores/hubQueries";
 import { type PermissionModeMenuProps } from "./PermissionModeMenu";
 import { useRoomMessages } from "./useRoomMessages";
 import Composer from "./chat/Composer";
@@ -42,7 +42,9 @@ export default function Chat(props: ChatProps) {
   const { messages, error: messagesError, loading } = useRoomMessages(code);
   const queued = useMemo(() => groupQueuedMessages(props.queued ?? []), [props.queued]);
   const messagesById = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages]);
-  const tasks = useHubQuery(["room", code, "tasks"], () => hub.tasks(code), 2000);
+  const tasks = useHubQuery(["room", code, "tasks"], () => hub.tasks(code), 2000, {
+    hidden: HIDDEN_CRITICAL_POLL_MS,
+  });
   const [error, setError] = useState<string | null>(null);
   const [openSkill, setOpenSkill] = useState<MessageSkill | null>(null);
   const stick = useRef(true);

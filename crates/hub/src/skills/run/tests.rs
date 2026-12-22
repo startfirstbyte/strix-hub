@@ -4,7 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::agents::Provider;
-use crate::permissions::PermissionRequestView;
+use crate::permissions::{PermissionRequestView, RoomPermissionMode};
 use crate::skills::{SaveOutcome, SkillDraft, SkillEdit, SkillScriptInput};
 #[cfg(unix)]
 use crate::skills::{SkillScript, SkillScriptMeta};
@@ -33,10 +33,7 @@ fn marker_script() -> Option<(&'static str, &'static str)> {
 impl Session {
     fn new(script: (&'static str, &'static str)) -> Self {
         let directory = Arc::new(tempfile::tempdir().unwrap());
-        let hub = Arc::new(Hub::new(
-            crate::db::open_in_memory().unwrap(),
-            "http://127.0.0.1:7777",
-        ));
+        let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
         let room = hub
             .create_room("", "Work", directory.path().to_str(), "review")
             .unwrap()
@@ -61,7 +58,7 @@ impl Session {
         Self::join(hub, directory, room, Provider::Claude, skill_id, script.0)
     }
 
-    /// Add an agent to `room` with an active Manual turn that may write and has loaded the skill.
+    /// Add an agent to `room` with an active Auto turn that may write and has loaded the skill.
     fn join(
         hub: Arc<Hub>,
         directory: Arc<tempfile::TempDir>,
@@ -72,7 +69,7 @@ impl Session {
     ) -> Self {
         let id = hub.launch_test_agent(&room, provider, &["Code"]).unwrap();
         hub.conn()
-            .execute("UPDATE rooms SET permission_mode='manual'", [])
+            .execute("UPDATE rooms SET permission_mode='auto'", [])
             .unwrap();
         let key: String = hub
             .conn()
@@ -149,11 +146,23 @@ impl Session {
         self.with_turn(|turn| turn.permission_mode = Some(mode));
     }
 
+    async fn wait_card(&self) -> PermissionRequestView {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(card) = self.card() {
+                    return card;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("approval card")
+    }
+
     /// Run the script and give the user's answer to its card.
     async fn run_answering(&self, answer: impl FnOnce(&PermissionRequestView)) -> Result<String> {
         let act = async {
-            tokio::task::yield_now().await;
-            answer(&self.card().expect("approval card"));
+            answer(&self.wait_card().await);
         };
         let (result, ()) = tokio::join!(self.run_in_time(), act);
         result
@@ -296,9 +305,8 @@ async fn an_approved_run_shows_the_skill_on_the_card_and_runs_the_stored_script(
     };
     let s = Session::new(script);
     let approve = async {
-        tokio::task::yield_now().await;
+        let card = s.wait_card().await;
         assert!(!s.marker().exists(), "script ran before approval");
-        let card = s.card().expect("approval card");
         assert!(card.provider_approval);
         assert!(card.command.starts_with(&format!(
             "Skill #{} Release, revision 1\nScript {} (",
@@ -306,12 +314,7 @@ async fn an_approved_run_shows_the_skill_on_the_card_and_runs_the_stored_script(
         )));
         assert!(card.command.contains(&sha256_bytes(script.1.as_bytes())));
         assert!(card.command.ends_with(script.1));
-        assert!(
-            s.hub
-                .decide_permission(card.id, "always", None, None)
-                .is_err(),
-            "Manual asks every time"
-        );
+        assert!(card.script_trust);
         s.hub
             .decide_permission(card.id, "once", None, None)
             .unwrap();
@@ -344,8 +347,7 @@ async fn a_declined_or_expired_run_does_not_run() {
     for outcome in ["deny", "expire"] {
         let s = Session::new(script);
         let decide = async {
-            tokio::task::yield_now().await;
-            let card = s.card().expect("approval card");
+            let card = s.wait_card().await;
             if outcome == "deny" {
                 s.hub
                     .decide_permission(card.id, "deny", None, None)
@@ -376,8 +378,7 @@ async fn a_script_whose_bytes_no_longer_match_its_hash_never_runs() {
     // Changed while the card waited: the approval does not carry over.
     let s = Session::new(script);
     let approve = async {
-        tokio::task::yield_now().await;
-        let card = s.card().expect("approval card");
+        let card = s.wait_card().await;
         s.tamper();
         s.hub
             .decide_permission(card.id, "once", None, None)
@@ -406,11 +407,7 @@ async fn an_always_allowed_script_runs_without_a_card() {
         eprintln!("PowerShell 7 unavailable");
         return;
     };
-    for mode in [
-        RoomPermissionMode::Auto,
-        RoomPermissionMode::AcceptEdits,
-        RoomPermissionMode::FullAccess,
-    ] {
+    for mode in [RoomPermissionMode::Auto, RoomPermissionMode::FullAccess] {
         let s = Session::new(script);
         s.set_mode(mode);
         s.run_answering(|card| {
@@ -459,12 +456,13 @@ async fn allow_once_records_no_trust() {
 }
 
 #[tokio::test]
-async fn manual_mode_asks_even_for_an_always_allowed_script() {
+async fn a_legacy_room_asks_even_for_an_always_allowed_script() {
     let Some(script) = marker_script() else {
         eprintln!("PowerShell 7 unavailable");
         return;
     };
     let s = Session::new(script);
+    s.with_turn(|turn| turn.permission_mode = None);
     s.insert_trust();
     let result = s
         .run_answering(|card| {
@@ -797,8 +795,7 @@ async fn exists_within(path: &Path, limit: Duration) -> bool {
 async fn cancelling_the_turn_after_approval_stops_the_script() {
     let s = Session::new(("slow.sh", "sleep 3\nprintf x > result.txt\n"));
     let approve_then_cancel = async {
-        tokio::task::yield_now().await;
-        let card = s.card().expect("approval card");
+        let card = s.wait_card().await;
         s.hub
             .decide_permission(card.id, "once", None, None)
             .unwrap();
@@ -924,8 +921,7 @@ async fn a_background_child_holding_stdout_does_not_block_the_result() {
 async fn the_script_runs_from_a_folder_under_the_runs_root() {
     let s = Session::new(("where.sh", "printf '%s' \"$0\"\n"));
     let approve = async {
-        tokio::task::yield_now().await;
-        let card = s.card().expect("approval card");
+        let card = s.wait_card().await;
         s.hub
             .decide_permission(card.id, "once", None, None)
             .unwrap();
@@ -944,8 +940,7 @@ async fn the_script_runs_from_a_folder_under_the_runs_root() {
 async fn a_second_request_for_a_script_that_waits_for_approval_is_refused() {
     let s = Session::new(("mark.py", "print('x')\n"));
     let second = async {
-        tokio::task::yield_now().await;
-        let first = s.card().expect("approval card");
+        let first = s.wait_card().await;
         let error = s.run().await.unwrap_err().to_string();
         assert!(error.contains("already waiting"), "{error}");
         let cards = s

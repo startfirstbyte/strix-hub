@@ -7,7 +7,7 @@
 //! See current rules in `docs/domain/permissions.md` and original design in `docs/archive/permissions-design.md`.
 
 use crate::agents::Provider;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,7 +32,8 @@ pub(crate) use prompt_waits::PromptWaits;
 
 pub(crate) use policy::WritePolicy;
 pub(crate) use requests::{
-    PENDING_REQUEST_FILTER, expire_task_permissions, has_pending_for_task, pending_count,
+    PENDING_REQUEST_FILTER, awaits_decision, expire_task_permissions, has_pending_for_task,
+    pending_count,
 };
 
 pub(crate) use decision::was_approved_always;
@@ -67,74 +68,29 @@ const EVENT_COMMAND_CHARS: usize = 60;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RoomPermissionMode {
     Auto,
-    Manual,
-    AcceptEdits,
     FullAccess,
 }
 
 impl RoomPermissionMode {
-    pub(crate) const STORED: [Self; 3] = [Self::Auto, Self::Manual, Self::AcceptEdits];
-
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
-            Self::Manual => "manual",
-            Self::AcceptEdits => "accept_edits",
             Self::FullAccess => "full_access",
         }
     }
-
-    /// Whether a turn in this mode runs an always-allowed skill script without a card, and may
-    /// offer to always allow one. Manual asks every time.
-    pub(crate) fn honors_script_trust(self) -> bool {
-        match self {
-            Self::Auto | Self::AcceptEdits | Self::FullAccess => true,
-            Self::Manual => false,
-        }
-    }
-
-    pub(crate) fn uses_isolation(self, provider: Provider, isolated_session: bool) -> bool {
-        provider == Provider::Antigravity
-            && (!matches!(self, Self::Auto | Self::FullAccess) || isolated_session)
-    }
-
-    pub(crate) fn unsupported_reason(self, provider: Provider) -> Option<&'static str> {
-        if self.uses_isolation(provider, false) {
-            crate::agents::antigravity_review_unavailable_reason()
-        } else {
-            None
-        }
-    }
 }
 
+/// Only Auto is stored. A Full access grant lives in memory.
 impl rusqlite::types::FromSql for RoomPermissionMode {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        let value = value.as_str()?;
-        Self::STORED
-            .into_iter()
-            .find(|mode| mode.as_str() == value)
-            .ok_or_else(|| {
-                rusqlite::types::FromSqlError::Other(
-                    anyhow::anyhow!("Invalid room permission mode").into(),
-                )
-            })
+        if value.as_str()? == Self::Auto.as_str() {
+            Ok(Self::Auto)
+        } else {
+            Err(rusqlite::types::FromSqlError::Other(
+                anyhow::anyhow!("Invalid room permission mode").into(),
+            ))
+        }
     }
-}
-
-pub(crate) fn validate_room_provider(
-    conn: &Connection,
-    room_id: i64,
-    provider: Provider,
-) -> Result<()> {
-    let mode: Option<RoomPermissionMode> = conn.query_row(
-        "SELECT permission_mode FROM rooms WHERE id = ?1",
-        [room_id],
-        |row| row.get(0),
-    )?;
-    if let Some(reason) = mode.and_then(|mode| mode.unsupported_reason(provider)) {
-        bail!("{reason} Choose Auto to add this provider without isolation.");
-    }
-    Ok(())
 }
 
 /// Once the tool is denied permission (the `permission_denials` goal in the result of Claude Code).

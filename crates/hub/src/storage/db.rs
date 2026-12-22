@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 pub(crate) const SCHEMA: &str = include_str!("../../../../db/schema.sql");
 
 /// Current schema version, stored in `PRAGMA user_version`.
-pub(crate) const SCHEMA_VERSION: i64 = 42;
+pub(crate) const SCHEMA_VERSION: i64 = 46;
 
 /// Earliest schema version that can be upgraded in place.
 const MIN_MIGRATABLE_VERSION: i64 = 5;
@@ -290,6 +290,34 @@ const MIGRATIONS: &[Migration] = &[
         skip_if_column: Some(("skill_script_trusts", "sha256")),
         after: None,
     },
+    // v42 to v43: drop unused legacy columns and the unused app_connections table.
+    Migration {
+        version: 43,
+        sql: include_str!("../../../../db/migrations/043_drop_unused_columns.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+    // v43 to v44: move Manual and Accept edits rooms to Auto and reset isolated sessions.
+    Migration {
+        version: 44,
+        sql: include_str!("../../../../db/migrations/044_retire_legacy_permission_modes.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+    // v44 to v45: bounded task retries and extra review rounds.
+    Migration {
+        version: 45,
+        sql: include_str!("../../../../db/migrations/045_task_retries_and_review_rounds.sql"),
+        skip_if_column: None,
+        after: None,
+    },
+    // v45 to v46: index message references and hourly turn-limit lookups.
+    Migration {
+        version: 46,
+        sql: include_str!("../../../../db/migrations/046_index_message_references.sql"),
+        skip_if_column: None,
+        after: None,
+    },
 ];
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -350,6 +378,8 @@ fn run_migrations(conn: &Connection, from_version: i64, to_version: i64) -> Resu
 fn prepare(conn: Connection) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
+    // Per-connection setting; SQLite resets it to FULL on reopen unless set here.
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
     // Record whether the task assignment upgrade needs to run.
     crate::tasks::prepare_task_state(&conn)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

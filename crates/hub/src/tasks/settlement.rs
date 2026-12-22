@@ -4,6 +4,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::dispatch::{deliver_assignment, dispatch_and_report, dispatch_and_report_for};
+use super::retry::{self, FailedTask};
 use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target, TaskStatus};
 use super::{WaitingOn, short_summary};
@@ -11,7 +12,7 @@ use crate::{
     activity::{DoneTool, MAX_RECENT},
     harness::{self, profiles::software::workflow},
     hub::{Hub, TurnStart, insert_message, mentioned, room_members, starts_with_keyword},
-    permissions::has_pending_for_task,
+    permissions::{awaits_decision, has_pending_for_task},
     text,
 };
 
@@ -218,6 +219,20 @@ impl Hub {
     }
 }
 
+/// How a turn left its task, for the retry count of the scheduler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskTurnOutcome {
+    /// The turn had no task, or the task moved on.
+    Settled,
+    /// The task failed. `stop_reported` means the room was told that the attempts are used up.
+    Failed { stop_reported: bool },
+}
+
+struct Settled {
+    woken: Vec<i64>,
+    outcome: TaskTurnOutcome,
+}
+
 struct TurnSettlement<'a> {
     room_id: i64,
     member_id: i64,
@@ -237,8 +252,9 @@ fn apply_turn_decision(
     tx: &Connection,
     ctx: &TurnSettlement<'_>,
     decision: &TaskTurnDecision,
-    woken: &mut Vec<i64>,
+    settled: &mut Settled,
 ) -> Result<()> {
+    let woken = &mut settled.woken;
     let apply = |event| status::apply(tx, Target::Known(ctx.task_id, ctx.from), Actor::Turn, event);
     match decision {
         TaskTurnDecision::Requeue => {
@@ -271,6 +287,21 @@ fn apply_turn_decision(
                 super::quota::record_task_failure(tx, ctx.task_id, ctx.member_id)?;
             } else {
                 apply(Event::Fail(note, ctx.failure_reason))?;
+                let retry = retry::after_failure(
+                    tx,
+                    &FailedTask {
+                        room: ctx.room_id,
+                        member: ctx.member_id,
+                        member_label: ctx.member_label,
+                        task: ctx.task_id,
+                        title: ctx.title,
+                        note,
+                    },
+                )?;
+                woken.extend(retry.woken);
+                settled.outcome = TaskTurnOutcome::Failed {
+                    stop_reported: retry.stopped,
+                };
             }
         }
         TaskTurnDecision::KeepRunningPendingPermission => {
@@ -297,7 +328,7 @@ fn apply_turn_decision(
             let mentions = text::mentions(ctx.reply.unwrap_or_default());
             let mentions_other_provider = room_members(tx, ctx.room_id)?
                 .into_iter()
-                .any(|rm| rm.id != ctx.member_id && !rm.observer && mentioned(&mentions, &rm));
+                .any(|rm| rm.id != ctx.member_id && mentioned(&mentions, &rm));
             apply(Event::Wait(
                 ask_waiting_on(mentions_other_provider),
                 note.as_deref(),
@@ -390,7 +421,7 @@ impl Hub {
         turn: &TurnStart,
         reply: Option<(&str, Option<i64>)>,
         error: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<TaskTurnOutcome> {
         let active = crate::lock_or_recover(&self.active_turns, "active_turns").remove(&member_id);
         let claude_denied = active.as_ref().is_some_and(|turn| turn.claude_denied);
         let (reply, result_msg_id) = match reply {
@@ -398,7 +429,10 @@ impl Hub {
             None => (None, None),
         };
 
-        let mut woken = Vec::new();
+        let mut settled = Settled {
+            woken: Vec::new(),
+            outcome: TaskTurnOutcome::Settled,
+        };
         {
             // Hold resumed_at before conn, as in finish_turn_since, so a stale
             // failure cannot restore quota after a manual recovery clears it.
@@ -417,7 +451,7 @@ impl Hub {
                 )
                 .optional()?;
             let Some((room_id, member_label, member_status)) = member_meta else {
-                return Ok(());
+                return Ok(settled.outcome);
             };
 
             let tx = conn.unchecked_transaction()?;
@@ -461,21 +495,34 @@ impl Hub {
                     result_msg_id,
                     failure_reason: error.and_then(WaitReason::from_failure),
                 };
-                apply_turn_decision(&tx, &ctx, &decision, &mut woken)?;
+                apply_turn_decision(&tx, &ctx, &decision, &mut settled)?;
+                if !matches!(decision, TaskTurnDecision::Fail { .. }) {
+                    retry::clear(&tx, task_id)?;
+                }
+            }
+            // A reviewer that waits for a permission decision has not finished its review.
+            if member_status != "removed" && !awaits_decision(&tx, member_id)? {
+                // A stop by the user or a provider limit is not the reviewer's omission.
+                let excused = stopped
+                    || matches!(
+                        error.and_then(WaitReason::from_failure),
+                        Some(WaitReason::Quota)
+                    );
+                settled.woken.extend(workflow::follow_up_reviews(
+                    &tx, room_id, member_id, excused,
+                )?);
             }
 
             let dispatch_woken = dispatch_and_report_for(&tx, room_id, Some(member_id))?;
             for id in dispatch_woken {
-                if !woken.contains(&id) {
-                    woken.push(id);
+                if !settled.woken.contains(&id) {
+                    settled.woken.push(id);
                 }
             }
             tx.commit()?;
         }
-        if !woken.is_empty() {
-            self.wake(&woken);
-        }
-        Ok(())
+        self.wake(&settled.woken);
+        Ok(settled.outcome)
     }
 
     /// When the Hub starts: bring the current `running` of Agent Strix open to `queued`,

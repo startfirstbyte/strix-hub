@@ -10,8 +10,6 @@ import {
   SKILL_SCRIPT_INTERPRETERS,
   SKILL_SCRIPT_MAX_BYTES,
   SKILL_SCRIPT_NAME_MAX_CHARS,
-  type SkillDocumentMeta,
-  type SkillScriptMeta,
 } from "../../../lib/api";
 import { countTrimmedChars, countUtf8Bytes } from "./format";
 
@@ -27,9 +25,6 @@ export type DraftFile<M extends FileMeta = FileMeta> =
   | { status: "removed"; key: string; meta: M }
   | { status: "replaced"; key: string; meta: M; name: string; content: string; sizeBytes: number }
   | { status: "new"; key: string; name: string; content: string; sizeBytes: number };
-
-export type DraftDocument = DraftFile<SkillDocumentMeta>;
-export type DraftScript = DraftFile<SkillScriptMeta>;
 
 /** The rules and wording that tell reference documents and scripts apart. */
 export interface FileKind {

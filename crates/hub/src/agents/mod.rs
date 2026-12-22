@@ -22,21 +22,13 @@ pub(crate) use mcp::{TempMcpConfig, is_member_mcp_filename, turn_mcp_path};
 pub(crate) use prompts::prompt;
 pub(crate) use providers::initial_cli_session;
 pub(crate) use providers::{auth_status, default_models, find_cli};
-pub(crate) use scheduler::acquire_agent_turn;
 pub use scheduler::agent_loop;
 #[cfg(test)]
-pub(crate) use scheduler::label_turn_access;
+pub(crate) use scheduler::{RunningTurns, admit_agent_turn, label_turn_access};
 use serde::Serialize;
 use serde_json::Value;
 pub(crate) use session::move_project_agents;
-#[cfg(test)]
-pub(crate) use session::session_rollover_limit;
 pub(crate) use session::session_rollover_limit_for;
-#[cfg(any(windows, test))]
-use session::{
-    check_current_session, isolated_antigravity_session, oversized_session, replace_large_session,
-    start_fresh_session,
-};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use turn::SaveTaskActivityGuard;
@@ -72,24 +64,9 @@ pub(crate) use usage::claude_reset_time;
 pub mod runner;
 
 #[cfg(windows)]
-pub(crate) use providers::antigravity_review::{execute_powershell, powershell_path};
-
-/// The Windows review adapter requires a separately provisioned AppContainer.
-pub fn antigravity_review_configured() -> bool {
-    antigravity_review_unavailable_reason().is_none()
-}
-
-pub(crate) fn antigravity_review_unavailable_reason() -> Option<&'static str> {
-    #[cfg(windows)]
-    {
-        let executable = providers::antigravity::find_cli();
-        providers::antigravity_review::ReviewEnvironment::resolve(executable.as_deref()).err()
-    }
-    #[cfg(not(windows))]
-    {
-        Some("Antigravity isolation requires Windows.")
-    }
-}
+mod powershell;
+#[cfg(windows)]
+pub(crate) use powershell::{execute_powershell, powershell_path};
 
 /// An agent's turn running this far stops (not counting the user's time of authorization).
 pub(crate) const TURN_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -108,8 +85,12 @@ fn turn_timeout_from(value: Option<&str>) -> Duration {
         .filter(|duration| Instant::now().checked_add(*duration).is_some())
         .unwrap_or(TURN_TIMEOUT)
 }
-/// The number of agents running simultaneously on the machine.
-pub(crate) const MAX_PARALLEL: usize = 3;
+/// Write turns running at once on the machine, across rooms. A room runs one at a time.
+pub(crate) const MAX_WRITE_TURNS: usize = 3;
+/// Read turns running at once on the machine. They have their own slots, so long write turns
+/// cannot hold up a review or a plan. Both limits match the former shared limit of three, and
+/// [`memguard`] still pauses new turns when memory is low.
+pub(crate) const MAX_READ_TURNS: usize = 3;
 /// Claude Code's file-editing tool, blocked by a non-writer agent in Automatic mode.
 pub(crate) const WRITE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 pub(crate) const TICK: Duration = Duration::from_secs(2);

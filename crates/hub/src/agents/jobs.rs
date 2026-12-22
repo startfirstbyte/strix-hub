@@ -28,7 +28,6 @@ impl Hub {
             )
             .optional()?
             .ok_or_else(|| anyhow::anyhow!("Room {code} does not exist"))?;
-        crate::permissions::validate_room_provider(&conn, rid, provider)?;
         let Some(folder) = folder.filter(|f| !f.trim().is_empty()) else {
             bail!("Choose a project folder before launching an agent");
         };
@@ -57,8 +56,8 @@ impl Hub {
         let session = initial_cli_session(provider);
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, launched_by_hub, wake_mode, status, last_seen_at, summary_seen_version, cli_session_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'resume', 'waiting', unixepoch(), -1, ?9)",
+            "INSERT INTO members(id, room_id, app, label, model, effort, folder, session_key, launched_by_hub, status, last_seen_at, summary_seen_version, cli_session_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'waiting', unixepoch(), -1, ?9)",
             params![next_id(&tx, "members")?, rid, app, label, model, effort, folder, key, session],
         )?;
         let id = tx.last_insert_rowid();
@@ -136,7 +135,8 @@ impl Hub {
         self.launch_labels_agent(code, provider, &label_ids, None, None)
     }
 
-    /// Agent Strix has an unreadable wake-up call, deadline.
+    /// Strix-launched agents with a wake message that is due, the longest waiting first so a busy
+    /// member cannot keep taking the free slot.
     pub fn agents_with_work(&self) -> Result<Vec<i64>> {
         self.agents_with_work_after(AGENT_BATCH_SECS)
     }
@@ -145,7 +145,7 @@ impl Hub {
     pub(crate) fn agents_with_work_after(&self, batch_secs: i64) -> Result<Vec<i64>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
-            "SELECT DISTINCT m.id FROM members m JOIN inbox i ON i.member_id = m.id
+            "SELECT m.id FROM members m JOIN inbox i ON i.member_id = m.id
              JOIN messages msg ON msg.id = i.message_id
              JOIN rooms r ON r.id = m.room_id
              WHERE m.launched_by_hub = 1 AND m.app IN ('claude_code','antigravity','gemini_cli','codex')
@@ -153,7 +153,8 @@ impl Hub {
                AND i.wake = 1 AND i.delivered_at IS NULL
                AND (msg.member_id IS NULL OR msg.created_at <= unixepoch() - ?1)
                AND (m.wake_after IS NULL OR m.wake_after <= unixepoch())
-               AND (m.quota_until IS NULL OR m.quota_until <= unixepoch())",
+               AND (m.quota_until IS NULL OR m.quota_until <= unixepoch())
+             GROUP BY m.id ORDER BY min(msg.id)",
         )?;
         let ready = stmt
             .query_map([batch_secs], |r| r.get(0))?
@@ -180,6 +181,7 @@ impl Hub {
         Ok(Some(job))
     }
 
+    #[cfg(test)]
     pub(super) fn snapshot_agent_job(&self, member_id: i64) -> Result<Option<AgentJob>> {
         Self::agent_job_from_db(&self.conn(), member_id)
     }

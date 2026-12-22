@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::dispatch::dispatch_ready_tasks_for;
 use super::settlement::{TaskTurnDecision, TaskTurnInput, ask_waiting_on, decide_task_turn};
@@ -13,7 +13,7 @@ use crate::{
 };
 
 fn hub() -> Hub {
-    Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
+    Hub::new(db::open_in_memory().unwrap())
 }
 
 /// Default input: no stops, no errors, no waiting for permissions, no updates to the MCP, no answers.
@@ -437,8 +437,8 @@ fn a_history_failure_does_not_block_task_dispatch() {
     assert_stages(&h, 1, &[]);
 }
 
-#[tokio::test]
-async fn task_records_memory_wait_and_quota_failure() {
+#[test]
+fn task_records_memory_wait_and_quota_failure() {
     use crate::agents::memguard::{MemoryGuard, MemoryStatus};
     let h = hub();
     let (_, master, worker, _) = assigned_worker(&h, "Code");
@@ -454,14 +454,15 @@ async fn task_records_memory_wait_and_quota_failure() {
             total: 100,
         })
     }));
-    let sem = tokio::sync::Semaphore::new(1);
-    let running = std::sync::Mutex::default();
+    let mut running = crate::agents::RunningTurns::new();
     let token = tokio_util::sync::CancellationToken::new();
-    let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &token);
-    assert!(admit().await.unwrap().is_none());
-    assert!(admit().await.unwrap().is_none());
+    let admit = |running: &mut crate::agents::RunningTurns| {
+        crate::agents::admit_agent_turn(&h, running, worker, &token)
+    };
+    assert!(admit(&mut running).unwrap().is_none());
+    assert!(admit(&mut running).unwrap().is_none());
     h.guard_memory(MemoryGuard::off());
-    let (_permit, _, turn) = admit().await.unwrap().unwrap();
+    let (_, turn) = admit(&mut running).unwrap().unwrap();
     h.settle_task_turn(
         worker,
         Instant::now(),
@@ -485,19 +486,20 @@ async fn task_records_memory_wait_and_quota_failure() {
     );
 }
 
-#[tokio::test]
-async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cancel() {
+#[test]
+fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cancel() {
     let h = hub();
     let (room, master, worker, _) = assigned_worker(&h, "Code");
-    let sem = tokio::sync::Semaphore::new(2);
-    let running = std::sync::Mutex::new(std::collections::HashMap::new());
+    let mut running = crate::agents::RunningTurns::new();
     let token = tokio_util::sync::CancellationToken::new();
     let other = tokio_util::sync::CancellationToken::new();
     let rid = h.agent_job(worker).unwrap().unwrap().room_id;
-    running.lock().unwrap().insert(master, (rid, true));
-    let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &token);
-    assert!(admit().await.unwrap().is_none());
-    assert!(admit().await.unwrap().is_none());
+    running.insert(master, (rid, true));
+    let admit = |running: &mut crate::agents::RunningTurns| {
+        crate::agents::admit_agent_turn(&h, running, worker, &token)
+    };
+    assert!(admit(&mut running).unwrap().is_none());
+    assert!(admit(&mut running).unwrap().is_none());
     assert_eq!(task_status(&h, 1), "queued");
     assert_stages(
         &h,
@@ -508,8 +510,8 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
             ("wait", Some("writer_lock")),
         ],
     );
-    running.lock().unwrap().clear();
-    let (_permit, job, turn) = admit().await.unwrap().unwrap();
+    running.clear();
+    let (job, turn) = admit(&mut running).unwrap().unwrap();
     assert_eq!(turn.exec_task_id, Some(1));
     assert!(job.can_write);
     let policy = || h.write_policy(&h.conn(), worker).unwrap();
@@ -520,13 +522,11 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
             .iter()
             .any(|m| m.id == worker && m.writer)
     );
-    let reader = crate::agents::acquire_agent_turn(&h, &sem, &running, master, &other)
-        .await
+    let reader = crate::agents::admit_agent_turn(&h, &mut running, master, &other)
         .unwrap()
         .expect("a read turn does not wait for the writer");
-    assert_eq!(reader.1.turn_access, Some(crate::agents::TurnAccess::Read));
-    drop(reader);
-    running.lock().unwrap().remove(&master);
+    assert_eq!(reader.0.turn_access, Some(crate::agents::TurnAccess::Read));
+    running.remove(&master);
     h.agent_runs
         .lock()
         .unwrap()
@@ -541,8 +541,8 @@ async fn editing_turn_reserves_writer_only_after_admission_and_releases_on_cance
     assert!(!h.agent_job(worker).unwrap().unwrap().can_write);
 }
 
-#[tokio::test]
-async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
+#[test]
+fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
     let h = hub();
     let (room, master, key, reviewer, _) = setup_room_with_worker(&h, "codex");
     h.update_member_labels(
@@ -566,19 +566,14 @@ async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
     h.dispatch_for_test(&room);
     h.post_user(&room, "@Codex review this change").unwrap();
     h.grant_full_access(&room).unwrap();
-    let sem = tokio::sync::Semaphore::new(2);
-    let running = std::sync::Mutex::default();
+    let mut running = crate::agents::RunningTurns::new();
     let cancel = tokio_util::sync::CancellationToken::new();
-    let (_writer_permit, writer, _) =
-        crate::agents::acquire_agent_turn(&h, &sem, &running, master, &cancel)
-            .await
-            .unwrap()
-            .unwrap();
-    let (_reader_permit, reader, turn) =
-        crate::agents::acquire_agent_turn(&h, &sem, &running, reviewer, &cancel)
-            .await
-            .unwrap()
-            .unwrap();
+    let (writer, _) = crate::agents::admit_agent_turn(&h, &mut running, master, &cancel)
+        .unwrap()
+        .unwrap();
+    let (reader, turn) = crate::agents::admit_agent_turn(&h, &mut running, reviewer, &cancel)
+        .unwrap()
+        .unwrap();
     assert!(writer.can_write);
     assert_eq!(
         writer.permission_mode,
@@ -600,15 +595,15 @@ async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
 }
 
 /// Admit the member's next turn after a permission decision woke it, with no task in play.
-async fn turn_after_permission_decision(
+fn turn_after_permission_decision(
     decision: &str,
 ) -> (crate::agents::AgentJob, crate::hub::TurnStart) {
-    permission_decision_turn(decision, false).await
+    permission_decision_turn(decision, false)
 }
 
 /// With `mid_turn`, the running turn reads the decision notice and misses the new rule,
 /// so the Hub wakes the member with the "granted during the previous turn" notice instead.
-async fn permission_decision_turn(
+fn permission_decision_turn(
     decision: &str,
     mid_turn: bool,
 ) -> (crate::agents::AgentJob, crate::hub::TurnStart) {
@@ -630,30 +625,27 @@ async fn permission_decision_turn(
                 .unwrap()
         );
     }
-    let sem = tokio::sync::Semaphore::new(1);
-    let running = std::sync::Mutex::default();
+    let mut running = crate::agents::RunningTurns::new();
     let cancel = tokio_util::sync::CancellationToken::new();
-    let (_permit, job, turn) =
-        crate::agents::acquire_agent_turn(&h, &sem, &running, master, &cancel)
-            .await
-            .unwrap()
-            .unwrap();
+    let (job, turn) = crate::agents::admit_agent_turn(&h, &mut running, master, &cancel)
+        .unwrap()
+        .unwrap();
     assert!(!turn.woken_by_user, "{decision}");
     assert_eq!(turn.exec_task_id, None, "{decision}");
     (job, turn)
 }
 
-#[tokio::test]
-async fn grant_wake_opens_a_write_turn_to_retry_the_blocked_step() {
-    let (job, turn) = turn_after_permission_decision("once").await;
+#[test]
+fn grant_wake_opens_a_write_turn_to_retry_the_blocked_step() {
+    let (job, turn) = turn_after_permission_decision("once");
     assert!(turn.woken_by_grant);
     assert_eq!(job.turn_access, Some(crate::agents::TurnAccess::Write));
     assert!(job.can_write);
 }
 
-#[tokio::test]
-async fn mid_turn_grant_wake_opens_a_write_turn() {
-    let (job, turn) = permission_decision_turn("once", true).await;
+#[test]
+fn mid_turn_grant_wake_opens_a_write_turn() {
+    let (job, turn) = permission_decision_turn("once", true);
     assert!(turn.woken_by_grant);
     assert_eq!(job.turn_access, Some(crate::agents::TurnAccess::Write));
     assert!(job.can_write);
@@ -680,16 +672,16 @@ fn grant_notices_include_the_mid_turn_retry_notice() {
     }
 }
 
-#[tokio::test]
-async fn denial_wake_stays_a_read_turn() {
-    let (job, turn) = turn_after_permission_decision("deny").await;
+#[test]
+fn denial_wake_stays_a_read_turn() {
+    let (job, turn) = turn_after_permission_decision("deny");
     assert!(!turn.woken_by_grant);
     assert_eq!(job.turn_access, Some(crate::agents::TurnAccess::Read));
     assert!(!job.can_write);
 }
 
-#[tokio::test]
-async fn task_label_controls_write_access_for_member_without_code_label() {
+#[test]
+fn task_label_controls_write_access_for_member_without_code_label() {
     for (label, access) in [
         ("Code", crate::agents::TurnAccess::Write),
         ("Testing", crate::agents::TurnAccess::Write),
@@ -706,19 +698,19 @@ async fn task_label_controls_write_access_for_member_without_code_label() {
         h.create_tasks(&key, &[task]).unwrap();
         h.dispatch_for_test(&room);
         h.grant_full_access(&room).unwrap();
-        let sem = tokio::sync::Semaphore::new(2);
         let room_id = h.room_info(&room).unwrap().id;
-        let running =
-            std::sync::Mutex::new(std::collections::HashMap::from([(master, (room_id, true))]));
+        let mut running = crate::agents::RunningTurns::from([(master, (room_id, true))]);
         let cancel = tokio_util::sync::CancellationToken::new();
-        let admit = || crate::agents::acquire_agent_turn(&h, &sem, &running, worker, &cancel);
+        let admit = |running: &mut crate::agents::RunningTurns| {
+            crate::agents::admit_agent_turn(&h, running, worker, &cancel)
+        };
         if access.can_write() {
-            assert!(admit().await.unwrap().is_none(), "{label} must wait");
-            running.lock().unwrap().clear();
+            assert!(admit(&mut running).unwrap().is_none(), "{label} must wait");
+            running.clear();
         }
-        let (_permit, job, _) = admit().await.unwrap().unwrap();
+        let (job, _) = admit(&mut running).unwrap().unwrap();
         assert_eq!(job.turn_access, Some(access), "{label}");
-        assert_eq!(running.lock().unwrap()[&worker].1, access.can_write());
+        assert_eq!(running[&worker].1, access.can_write());
         assert_eq!(job.can_write, access.can_write());
         assert_eq!(
             h.agent_job(worker).unwrap().unwrap().can_write,
@@ -758,6 +750,10 @@ fn side_mentions_preserve_waiting_and_failed_tasks_and_user_answers_resume() {
             h.begin_task_turn(worker, &turn).unwrap();
             assert!(h.agent_job(worker).unwrap().unwrap().can_write);
             h.read(&key).unwrap();
+            // The empty reply uses up the last attempt, so no retry wake is left.
+            h.conn()
+                .execute("UPDATE tasks SET turn_failures = 2", [])
+                .unwrap();
             h.settle_task_turn(
                 worker,
                 Instant::now(),
@@ -957,10 +953,10 @@ fn permission_decision_resumes_same_task_but_side_mention_does_not() {
 }
 
 #[test]
-fn review_regression_final_manual_denial_blocks_dependents() {
+fn review_regression_final_denial_blocks_dependents() {
     let h = hub();
     let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
-    h.set_room_permission_mode(&code, crate::permissions::RoomPermissionMode::Manual)
+    h.set_room_permission_mode(&code, crate::permissions::RoomPermissionMode::Auto)
         .unwrap();
     h.create_tasks(
         &key,
@@ -993,18 +989,18 @@ fn review_regression_final_manual_denial_blocks_dependents() {
 }
 
 #[tokio::test]
-async fn review_regression_manual_invalid_edits_keep_dependents_waiting() {
+async fn review_regression_invalid_edits_keep_dependents_waiting() {
     for input in [
         serde_json::json!({"file_path":"ui.txt"}),
         serde_json::json!({"file_path":"ui.txt","content":"x".repeat(20_001)}),
     ] {
-        check_manual_denial(input, false, "Code").await;
+        check_denial(input, false, "Code").await;
     }
 }
 
 #[tokio::test]
-async fn review_regression_manual_denial_keeps_dependents_waiting() {
-    check_manual_denial(
+async fn review_regression_denial_keeps_dependents_waiting() {
+    check_denial(
         serde_json::json!({"file_path":"ui.txt","content":"change"}),
         true,
         "Code",
@@ -1013,8 +1009,8 @@ async fn review_regression_manual_denial_keeps_dependents_waiting() {
 }
 
 #[tokio::test]
-async fn manual_writer_policy_denial_keeps_dependents_waiting() {
-    check_manual_denial(
+async fn writer_policy_denial_keeps_dependents_waiting() {
+    check_denial(
         serde_json::json!({"file_path":"ui.txt","content":"change"}),
         false,
         "Code review",
@@ -1022,11 +1018,11 @@ async fn manual_writer_policy_denial_keeps_dependents_waiting() {
     .await;
 }
 
-async fn check_manual_denial(input: serde_json::Value, expect_card: bool, label: &str) {
+async fn check_denial(input: serde_json::Value, expect_card: bool, label: &str) {
     use crate::permissions::{PromptOutcome, RoomPermissionMode};
-    let h = hub();
+    let h = std::sync::Arc::new(hub());
     let (code, master, key, _, _) = setup_room_with_worker(&h, "codex");
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     h.create_tasks(
         &key,
@@ -2713,8 +2709,9 @@ fn retry_failure_and_recovery_preserve_their_column_effects() {
     h.update_task(&key, 1, "waiting", Some("provider"), Some("review"))
         .unwrap();
     assert_task_row(&h, "running", Some("provider"), Some("review"), false, None);
-    assert_eq!(h.reset_interrupted_tasks().unwrap(), 1);
-    assert_task_row(&h, "queued", None, Some("review"), false, None);
+    // Nothing was interrupted: the task waits for another provider.
+    assert_eq!(h.reset_interrupted_tasks().unwrap(), 0);
+    assert_task_row(&h, "running", Some("provider"), Some("review"), false, None);
     h.update_task(&key, 1, "blocked", None, None).unwrap();
     assert_task_row(&h, "blocked", None, Some("review"), false, None);
     h.task_action(1, "retry").unwrap();
@@ -2978,8 +2975,8 @@ fn review_prefers_a_different_author_even_for_forward_dependencies() {
     assert_eq!(task_members(&h), vec![master, master, worker]);
 }
 
-#[tokio::test]
-async fn pinned_task_moves_only_on_quota_and_dispatched_task_stays_put() {
+#[test]
+fn pinned_task_moves_only_on_quota_and_dispatched_task_stays_put() {
     let h = hub();
     let (room, master, key, worker, _) = setup_room_with_worker(&h, "codex");
     h.update_member_labels(worker, &[label_id(&h, "Code")], None, None)
@@ -3006,14 +3003,12 @@ async fn pinned_task_moves_only_on_quota_and_dispatched_task_stays_put() {
     assert_eq!(task_status(&h, 1), "queued");
     assert_eq!(task_status(&h, 2), "queued");
     assert!(
-        crate::agents::acquire_agent_turn(
+        crate::agents::admit_agent_turn(
             &h,
-            &tokio::sync::Semaphore::new(1),
-            &std::sync::Mutex::default(),
+            &mut crate::agents::RunningTurns::new(),
             worker,
             &tokio_util::sync::CancellationToken::new(),
         )
-        .await
         .unwrap()
         .is_none()
     );
@@ -3177,11 +3172,15 @@ fn quota_handoff_without_an_available_replacement_dispatches_at_reset() {
     for other_member in ["unavailable", "out of quota"] {
         let h = hub();
         let (room, master, worker, worker_key) = assigned_worker(&h, "Design");
-        h.conn().execute(
-            "UPDATE members SET observer = (?2 = 'unavailable'), quota_until = unixepoch() + 7200
-             WHERE id = ?1",
-            params![master, other_member],
-        ).unwrap();
+        h.conn()
+            .execute(
+                "UPDATE members
+                 SET status = CASE WHEN ?2 = 'unavailable' THEN 'removed' ELSE status END,
+                     quota_until = unixepoch() + 7200
+                 WHERE id = ?1",
+                params![master, other_member],
+            )
+            .unwrap();
         let turn = begin_assigned_task(&h, worker, 1);
         h.read(&worker_key).unwrap();
         h.settle_task_turn(
@@ -3390,8 +3389,22 @@ fn quota_wait_without_a_replacement_is_reported_once() {
         let h = hub();
         let (room, master, worker, _) = assigned_worker(&h, "Design");
         h.conn()
-            .execute("UPDATE members SET observer = 1 WHERE id = ?1", [master])
+            .execute(
+                "UPDATE members SET status = 'removed' WHERE id = ?1",
+                [master],
+            )
             .unwrap();
+        let assignment = h
+            .messages(&room, 0)
+            .unwrap()
+            .into_iter()
+            .find(|msg| msg.task_id == Some(1))
+            .unwrap();
+        assert!(
+            assignment.body.starts_with("Task #1 for @Codex (Design):"),
+            "{}",
+            assignment.body
+        );
         exhaust_task_quota(&h, worker, 1, error);
         // Without a known reset the Hub retries once before it gives up.
         if !error.contains("Resets") {
@@ -3409,6 +3422,65 @@ fn quota_wait_without_a_replacement_is_reported_once() {
         assert_eq!(notices.len(), 1, "{error}");
         assert!(notices[0].body.contains(expected), "{}", notices[0].body);
         assert_eq!(task_status(&h, 1), "todo");
+    }
+}
+
+#[test]
+fn quota_wait_deduplicates_for_both_new_and_legacy_assignment_messages() {
+    for legacy_text in [false, true] {
+        let h = hub();
+        let (room, master, worker, _) = assigned_worker(&h, "Design");
+        h.conn()
+            .execute(
+                "UPDATE members SET status = 'removed' WHERE id = ?1",
+                [master],
+            )
+            .unwrap();
+        if legacy_text {
+            h.conn()
+                .execute(
+                    "UPDATE messages SET body = 'Task #1 cho @Codex (Design): Work'
+                     WHERE task_id = 1 AND kind = 'event'",
+                    [],
+                )
+                .unwrap();
+        }
+        exhaust_task_quota(&h, worker, 1, "Quota exceeded. Resets in 1 hour");
+        h.dispatch_for_test(&room);
+        h.dispatch_for_test(&room);
+
+        let count_notices = || {
+            h.messages(&room, 0)
+                .unwrap()
+                .into_iter()
+                .filter(|msg| msg.body.starts_with("Task #1 is waiting for quota:"))
+                .count()
+        };
+        assert_eq!(count_notices(), 1, "legacy_text={legacy_text}");
+
+        // A new assignment event resets deduplication so a later quota wait notifies once again.
+        let room_id: i64 = h
+            .conn()
+            .query_row("SELECT id FROM rooms WHERE code = ?1", [&room], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        h.conn()
+            .execute(
+                "INSERT INTO messages(room_id, kind, body, task_id) VALUES (?1, 'event', ?2, 1)",
+                params![
+                    room_id,
+                    if legacy_text {
+                        "Task #1 cho @Codex (Design): Retry"
+                    } else {
+                        "Task #1 for @Codex (Design): Retry"
+                    }
+                ],
+            )
+            .unwrap();
+        h.dispatch_for_test(&room);
+        h.dispatch_for_test(&room);
+        assert_eq!(count_notices(), 2, "legacy_text={legacy_text}");
     }
 }
 
@@ -3679,7 +3751,7 @@ fn harness_preserves_user_decision_while_a_second_gate_waits_across_restart() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("harness.db");
-    let h = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+    let h = Hub::new(db::open(&path).unwrap());
     let (code, _, master, _, worker) = setup_room(&h);
     let profile = harness_profile(json!([
         {"id": "peer", "label": "Planning", "instructions": "Peer work"},
@@ -3695,7 +3767,7 @@ fn harness_preserves_user_decision_while_a_second_gate_waits_across_restart() {
     assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[1].state, "needs_user");
 
     drop(h);
-    let h = Hub::new(db::open(&path).unwrap(), "http://127.0.0.1:7777");
+    let h = Hub::new(db::open(&path).unwrap());
     h.reset_interrupted_tasks().unwrap();
     assert_eq!(h.room_tasks(&code).unwrap()[0].tasks[1].state, "needs_user");
     h.update_task(&master, 1, "done", None, None).unwrap();
@@ -3868,4 +3940,535 @@ fn software_task_reminds_once_when_turn_replies_lack_evidence() {
         .filter(|msg| msg.body.contains("Send evidence for every criterion"))
         .count();
     assert_eq!(reminders, 1);
+}
+
+#[test]
+fn a_master_cannot_block_another_members_task() {
+    let h = hub();
+    let (_code, _, key, _, _) = setup_room_with_worker(&h, "codex");
+    h.create_tasks(&key, &[spec(None, "Design", "Draw", None)])
+        .unwrap();
+    let task: i64 = h
+        .conn()
+        .query_row("SELECT id FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    let before = task_status(&h, task);
+    let error = h
+        .update_task(&key, task, "blocked", None, Some("Missing input"))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Only the assignee can set this status");
+    assert_eq!(task_status(&h, task), before);
+}
+
+#[tokio::test]
+async fn an_expired_permission_request_posts_an_event_and_blocks_its_task() {
+    let h = std::sync::Arc::new(hub());
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    h.read(&key).unwrap();
+    let ask = |command: &str| {
+        let denial = crate::permissions::Denial {
+            tool_name: "Bash".into(),
+            input: serde_json::json!({"command": command}),
+        };
+        h.add_permission_requests(worker, &[denial]).unwrap()[0]
+    };
+    let (old, recent) = (ask("cargo test"), ask("cargo doc"));
+    h.settle_task_turn(
+        worker,
+        Instant::now(),
+        false,
+        &turn,
+        Some(("waiting", None)),
+        None,
+    )
+    .unwrap();
+    h.active_turns.lock().unwrap().clear();
+    assert_eq!(task_status(&h, 1), "running");
+    let age = |id: i64| {
+        h.conn()
+            .execute(
+                "UPDATE permission_requests SET created_at = created_at - ?1 WHERE id = ?2",
+                [REQUEST_TTL_SECS + 60, id],
+            )
+            .unwrap();
+    };
+    let expired = |id: i64| {
+        let text = format!("Permission request #{id} for `");
+        let messages = h.messages(&room, 0).unwrap();
+        messages
+            .iter()
+            .filter(|m| m.body.starts_with(&text))
+            .count()
+    };
+    let ct = tokio_util::sync::CancellationToken::new();
+    let sweep = async |id: i64| {
+        age(id);
+        let looped = tokio::spawn(gate_timeouts::gate_timeout_loop(
+            h.clone(),
+            ct.child_token(),
+        ));
+        for _ in 0..200 {
+            if expired(id) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        looped.abort();
+        assert_eq!(expired(id), 1);
+    };
+    sweep(old).await;
+    assert_eq!(
+        task_status(&h, 1),
+        "running",
+        "the other request can still be answered"
+    );
+    sweep(recent).await;
+    assert_eq!(task_status(&h, 1), "blocked");
+    let (note, plan_report): (String, i64) = h
+        .conn()
+        .query_row(
+            "SELECT (SELECT note FROM tasks WHERE id = 1),
+                    (SELECT count(*) FROM inbox i JOIN messages m ON m.id = i.message_id
+                     WHERE i.member_id = ?1 AND m.body LIKE 'Plan #% blocked:%')",
+            [master],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(note.contains("cargo doc"), "{note}");
+    assert_eq!(plan_report, 1, "the Master hears about the blocked plan");
+}
+
+/// End the member's turn on its open task with a provider error or a reply.
+fn end_turn(h: &Hub, member: i64, key: &str, reply: Option<&str>, error: Option<&str>) {
+    let turn = h.turn_start(member).unwrap();
+    h.begin_task_turn(member, &turn).unwrap();
+    h.read(key).unwrap();
+    let reply = reply.map(|text| (text, None));
+    h.settle_task_turn(member, Instant::now(), false, &turn, reply, error)
+        .unwrap();
+}
+
+fn pending_wakes(h: &Hub, member: i64) -> i64 {
+    h.conn()
+        .query_row(
+            "SELECT count(*) FROM inbox WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL",
+            [member],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn count_messages(h: &Hub, room: &str, part: &str) -> usize {
+    let messages = h.messages(room, 0).unwrap();
+    messages.iter().filter(|m| m.body.contains(part)).count()
+}
+
+#[test]
+fn a_turn_that_fails_after_hub_read_is_retried_then_reported() {
+    let h = hub();
+    let (room, master, worker, key) = assigned_worker(&h, "Code");
+    let master_key = h.agent_job(master).unwrap().unwrap().key;
+    h.read(&master_key).unwrap();
+    for attempt in 1..=3 {
+        assert_eq!(pending_wakes(&h, worker), 1, "attempt {attempt}");
+        assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+        assert_eq!(pending_wakes(&h, master), 0, "attempt {attempt}");
+        end_turn(&h, worker, &key, None, Some("connection lost"));
+        assert_eq!(task_status(&h, 1), "failed");
+    }
+    assert_eq!(pending_wakes(&h, worker), 0, "no fourth automatic attempt");
+    assert_eq!(
+        count_messages(&h, &room, "stopped after 3 failed attempts"),
+        1
+    );
+    assert_eq!(count_messages(&h, &room, "Plan #1 blocked:"), 1);
+    assert_eq!(pending_wakes(&h, master), 1, "the Master hears about it");
+
+    h.task_action(1, "retry").unwrap();
+    assert!(h.wake_now.lock().unwrap().contains(&worker));
+    end_turn(&h, worker, &key, None, Some("connection lost"));
+    assert_eq!(pending_wakes(&h, worker), 1, "Retry starts a new count");
+    end_turn(&h, worker, &key, Some("All good"), None);
+    assert_eq!(task_status(&h, 1), "done");
+    assert_eq!(count_messages(&h, &room, "Plan #1 complete:"), 1);
+}
+
+#[test]
+fn resume_restarts_a_task_that_used_up_its_attempts() {
+    let h = hub();
+    let (_, _, worker, key) = assigned_worker(&h, "Code");
+    for _ in 0..3 {
+        end_turn(&h, worker, &key, None, Some("connection lost"));
+    }
+    h.resume_agent(worker).unwrap();
+    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+    end_turn(&h, worker, &key, None, Some("connection lost"));
+    assert_eq!(pending_wakes(&h, worker), 1, "Resume starts a new count");
+}
+
+#[test]
+fn a_permission_decision_restarts_a_task_that_used_up_its_attempts() {
+    let h = hub();
+    let (_, _, worker, key) = assigned_worker(&h, "Code");
+    let turn = h.turn_start(worker).unwrap();
+    h.begin_task_turn(worker, &turn).unwrap();
+    let denial = serde_json::from_value(
+        serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "ls -la"}}),
+    )
+    .unwrap();
+    let request = h.add_permission_requests(worker, &[denial]).unwrap()[0];
+    for _ in 0..3 {
+        end_turn(&h, worker, &key, None, Some("connection lost"));
+    }
+    h.decide_permission(request, "once", None, None).unwrap();
+    assert_eq!(h.turn_start(worker).unwrap().exec_task_id, Some(1));
+    end_turn(&h, worker, &key, None, Some("connection lost"));
+    assert_eq!(
+        pending_wakes(&h, worker),
+        1,
+        "a decision starts a new count"
+    );
+}
+
+#[test]
+fn a_hub_restart_keeps_tasks_that_wait_for_an_answer() {
+    for target in ["user", "provider"] {
+        let h = hub();
+        let (_, _, worker, key) = assigned_worker(&h, "Code");
+        let turn = h.turn_start(worker).unwrap();
+        h.begin_task_turn(worker, &turn).unwrap();
+        h.read(&key).unwrap();
+        h.update_task(&key, 1, "waiting", Some(target), Some("which color?"))
+            .unwrap();
+        h.reset_interrupted_tasks().unwrap();
+        let waiting_on: Option<String> = h
+            .conn()
+            .query_row("SELECT waiting_on FROM tasks WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(task_status(&h, 1), "running", "{target}");
+        assert_eq!(waiting_on.as_deref(), Some(target));
+        assert_eq!(pending_wakes(&h, worker), 0, "{target}");
+    }
+}
+
+#[test]
+fn the_master_hears_again_when_a_blocked_plan_moves_on() {
+    let h = hub();
+    let (room, _, _, key) = assigned_worker(&h, "Code");
+    let block = || {
+        h.update_task(&key, 1, "blocked", None, Some("needs a key"))
+            .unwrap()
+    };
+    block();
+    assert_eq!(count_messages(&h, &room, "Plan #1 blocked:"), 1);
+    h.task_action(1, "retry").unwrap();
+    block();
+    assert_eq!(count_messages(&h, &room, "Plan #1 blocked:"), 2);
+    h.task_action(1, "done").unwrap();
+    assert_eq!(count_messages(&h, &room, "Plan #1 complete:"), 1);
+}
+
+#[test]
+fn the_master_hears_about_each_task_that_stops_in_a_reported_plan() {
+    let h = hub();
+    let (room, _, key, worker, wk) = setup_room_with_worker(&h, "codex");
+    h.create_tasks(
+        &key,
+        &[
+            spec(None, "Design", "First", None),
+            spec(None, "Design", "Second", None),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&room);
+    let reports = || count_messages(&h, &room, "Plan #1 blocked:");
+
+    h.update_task(&wk, 1, "blocked", None, Some("needs a key"))
+        .unwrap();
+    assert_eq!(reports(), 1);
+    // An automatic retry of another task is not news.
+    end_turn(&h, worker, &wk, None, Some("connection lost"));
+    assert_eq!(task_status(&h, 2), "failed");
+    end_turn(&h, worker, &wk, None, Some("connection lost"));
+    assert_eq!(reports(), 1);
+    end_turn(&h, worker, &wk, None, Some("connection lost"));
+    assert_eq!(reports(), 2, "the third failure stops task 2");
+    h.task_action(2, "retry").unwrap();
+    h.update_task(&wk, 2, "blocked", None, Some("needs a login"))
+        .unwrap();
+    assert_eq!(reports(), 3);
+}
+
+/// Two tasks by the worker: the first is blocked and the second used up its attempts.
+fn two_stopped_tasks() -> (Hub, String, i64, String) {
+    let h = hub();
+    let (room, _, key, worker, wk) = setup_room_with_worker(&h, "codex");
+    h.create_tasks(
+        &key,
+        &[
+            spec(None, "Design", "First", None),
+            spec(None, "Design", "Second", None),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&room);
+    h.update_task(&wk, 1, "blocked", None, Some("needs a key"))
+        .unwrap();
+    for _ in 0..3 {
+        end_turn(&h, worker, &wk, None, Some("connection lost"));
+    }
+    assert_eq!(count_messages(&h, &room, "Plan #1 blocked:"), 2);
+    (h, room, worker, wk)
+}
+
+#[test]
+fn restarting_one_stopped_task_does_not_repeat_the_report() {
+    for action in ["retry", "resume"] {
+        let (h, room, worker, wk) = two_stopped_tasks();
+        let reports = || count_messages(&h, &room, "Plan #1 blocked:");
+
+        if action == "retry" {
+            h.task_action(2, "retry").unwrap();
+        } else {
+            h.resume_agent(worker).unwrap();
+        }
+        assert_eq!(
+            h.turn_start(worker).unwrap().exec_task_id,
+            Some(2),
+            "{action}"
+        );
+        end_turn(&h, worker, &wk, None, Some("connection lost"));
+        assert_eq!(reports(), 2, "{action}: task 1 is still blocked");
+        assert_eq!(task_status(&h, 2), "failed", "{action}");
+
+        end_turn(&h, worker, &wk, None, Some("connection lost"));
+        end_turn(&h, worker, &wk, None, Some("connection lost"));
+        assert_eq!(reports(), 3, "{action}: task 2 stopped again");
+    }
+}
+
+#[test]
+fn the_plan_outcome_is_reported_after_the_last_stopped_task_moves_on() {
+    let (h, room, worker, wk) = two_stopped_tasks();
+    let blocked = || count_messages(&h, &room, "Plan #1 blocked:");
+    let complete = || count_messages(&h, &room, "Plan #1 complete:");
+
+    h.task_action(2, "retry").unwrap();
+    end_turn(&h, worker, &wk, Some("All good"), None);
+    assert_eq!(task_status(&h, 2), "done");
+    assert_eq!(blocked(), 2, "task 1 is still blocked");
+    assert_eq!(complete(), 0);
+
+    h.task_action(1, "retry").unwrap();
+    end_turn(&h, worker, &wk, Some("All good"), None);
+    assert_eq!(task_status(&h, 1), "done");
+    assert_eq!(complete(), 1);
+    assert_eq!(blocked(), 2);
+}
+
+/// A deep task by Codex (the worker) in review, with Claude (the Master) as the only reviewer.
+/// With `third`, Antigravity can review as well.
+struct ReviewRoom {
+    h: Hub,
+    room: String,
+    author_key: String,
+    reviewer: i64,
+    reviewer_key: String,
+    third: Option<i64>,
+}
+
+fn review_room(third: bool, reviewer_quota: bool) -> ReviewRoom {
+    let h = hub();
+    let (room, reviewer, reviewer_key, author, author_key) = setup_room_with_worker(&h, "codex");
+    h.update_member_labels(author, &[label_id(&h, "Design")], None, None)
+        .unwrap();
+    let third = third.then(|| {
+        h.launch_test_agent(&room, crate::agents::Provider::Antigravity, &["Planning"])
+            .unwrap()
+    });
+    let mut task = serde_json::json!({
+        "label": "Design", "title": "Change the layout", "level": "deep", "provider": "codex",
+        "done_when": ["Layout fits mobile"]
+    });
+    task["brief"] = "Do it".into();
+    h.create_software_tasks(&reviewer_key, &[serde_json::from_value(task).unwrap()])
+        .unwrap();
+    h.dispatch_for_test(&room);
+    h.read(&reviewer_key).unwrap();
+    if reviewer_quota {
+        h.conn()
+            .execute(
+                "UPDATE members SET quota_until = unixepoch() + 3600 WHERE id = ?1",
+                [reviewer],
+            )
+            .unwrap();
+    }
+    verified_software_task(&h, &author_key, 1);
+    ReviewRoom {
+        h,
+        room,
+        author_key,
+        reviewer,
+        reviewer_key,
+        third,
+    }
+}
+
+impl ReviewRoom {
+    fn view(&self) -> serde_json::Value {
+        serde_json::to_value(&self.h.room_tasks(&self.room).unwrap()[0].tasks[0]).unwrap()
+    }
+
+    fn assigned(&self) -> Option<i64> {
+        self.h
+            .conn()
+            .query_row(
+                "SELECT reviewer_id FROM software_reviews ORDER BY round DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    fn end_reviewer_turn(&self, error: Option<&str>) {
+        end_turn(
+            &self.h,
+            self.reviewer,
+            &self.reviewer_key,
+            error.is_none().then_some("Looks fine"),
+            error,
+        );
+    }
+}
+
+#[test]
+fn a_reviewer_out_of_quota_is_skipped_or_the_user_is_told() {
+    let r = review_room(true, true);
+    assert_eq!(r.assigned(), r.third);
+    assert_eq!(r.view()["state"], "waiting_provider");
+
+    let r = review_room(false, true);
+    assert_eq!(r.assigned(), None);
+    let view = r.view();
+    assert_eq!(view["state"], "needs_user", "never a silent self-check");
+    assert!(
+        view["note"]
+            .as_str()
+            .unwrap()
+            .contains("No independent reviewer is available"),
+        "{view}"
+    );
+    r.h.conn()
+        .execute("UPDATE members SET quota_until = NULL", [])
+        .unwrap();
+    r.h.dispatch_for_test(&r.room);
+    assert_eq!(r.assigned(), Some(r.reviewer));
+    assert_eq!(r.view()["state"], "waiting_provider");
+}
+
+#[test]
+fn a_reviewer_that_never_submits_is_reminded_once_then_replaced() {
+    for third in [true, false] {
+        let r = review_room(third, false);
+        assert_eq!(r.assigned(), Some(r.reviewer));
+        r.end_reviewer_turn(None);
+        assert_eq!(pending_wakes(&r.h, r.reviewer), 1, "one reminder");
+        assert_eq!(r.assigned(), Some(r.reviewer));
+        r.end_reviewer_turn(Some("connection lost"));
+        assert_eq!(pending_wakes(&r.h, r.reviewer), 0, "no second reminder");
+        if third {
+            assert_eq!(r.assigned(), r.third);
+            assert_eq!(pending_wakes(&r.h, r.third.unwrap()), 1);
+            assert_eq!(r.view()["state"], "waiting_provider");
+            assert!(r.h.review_task(&r.reviewer_key, 1, 1, &[]).is_err());
+            continue;
+        }
+        let view = r.view();
+        assert_eq!(view["state"], "needs_user");
+        assert_eq!(view["can_request_review"], true);
+        r.h.task_action(1, "review").unwrap();
+        assert_eq!(r.view()["state"], "waiting_provider");
+        assert_eq!(pending_wakes(&r.h, r.reviewer), 1, "asked again");
+        r.h.review_task(&r.reviewer_key, 1, 1, &[]).unwrap();
+        assert_eq!(task_status(&r.h, 1), "done");
+    }
+}
+
+#[test]
+fn a_reviewer_waiting_for_a_permission_decision_keeps_its_review() {
+    let r = review_room(true, false);
+    // Only rooms without a stored mode let an agent end its turn to wait for a decision.
+    r.h.conn()
+        .execute("UPDATE rooms SET permission_mode = NULL", [])
+        .unwrap();
+    r.h.request_permission(&r.reviewer_key, "Bash", "gh pr view 1", None)
+        .unwrap();
+    for _ in 0..2 {
+        r.end_reviewer_turn(None);
+        assert_eq!(pending_wakes(&r.h, r.reviewer), 0, "no reminder");
+        assert_eq!(r.assigned(), Some(r.reviewer));
+    }
+    let request = r.h.permission_requests(&r.room).unwrap()[0].id;
+    r.h.decide_permission(request, "once", None, None).unwrap();
+    assert_eq!(pending_wakes(&r.h, r.reviewer), 1, "the decision wakes it");
+    r.end_reviewer_turn(None);
+    assert_eq!(pending_wakes(&r.h, r.reviewer), 1, "now it is reminded");
+    r.end_reviewer_turn(None);
+    assert_eq!(r.assigned(), r.third);
+}
+
+#[test]
+fn a_review_that_arrives_after_the_deadline_still_counts() {
+    for findings in [vec![], vec!["Footer is clipped".to_string()]] {
+        let r = review_room(false, false);
+        r.h.conn()
+            .execute("UPDATE task_gate_state SET deadline = 1", [])
+            .unwrap();
+        gate_timeouts::check_waiting_rooms(&r.h).unwrap();
+        assert_eq!(r.view()["state"], "needs_user");
+        r.h.review_task(&r.reviewer_key, 1, 1, &findings).unwrap();
+        let expected = if findings.is_empty() {
+            "done"
+        } else {
+            "queued"
+        };
+        assert_eq!(task_status(&r.h, 1), expected);
+    }
+}
+
+#[test]
+fn the_user_can_allow_one_more_review_round() {
+    let r = review_room(false, false);
+    let find = |round: i64| {
+        let findings = [format!("Problem {round}")];
+        r.h.review_task(&r.reviewer_key, 1, round, &findings)
+            .unwrap();
+    };
+    assert_eq!(r.view()["can_request_review"], false);
+    assert!(r.h.task_action(1, "review").is_err());
+    find(1);
+    verified_software_task(&r.h, &r.author_key, 1);
+    find(2);
+    for round in [3, 4] {
+        assert_eq!(r.view()["state"], "needs_user");
+        assert_eq!(r.view()["can_request_review"], true);
+        r.h.task_action(1, "review").unwrap();
+        assert_eq!(task_status(&r.h, 1), "queued");
+        assert_eq!(
+            count_messages(&r.h, &r.room, "User allowed another review round"),
+            round - 2
+        );
+        verified_software_task(&r.h, &r.author_key, 1);
+        assert_eq!(r.view()["state"], "waiting_provider");
+        if round == 3 {
+            find(3);
+        }
+    }
+    r.h.review_task(&r.reviewer_key, 1, 4, &[]).unwrap();
+    assert_eq!(task_status(&r.h, 1), "done");
 }

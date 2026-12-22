@@ -32,15 +32,15 @@ test("permission mode preserves drafts on failure and confirms a successful retr
     });
   }
   const pendingSave = Promise.withResolvers();
-  let demoMode = "manual";
+  let demoMode = null;
   let attempts = 0;
   window.__TAURI_INTERNALS__ = {
     invoke(command, { method, path, body }) {
       assert.equal(command, "api");
       if (path === "/rooms/demo" || path === "/rooms/other") {
         return Promise.resolve({
-          room: { name: "Demo", folder: null, permission_mode: path === "/rooms/demo" ? demoMode : "manual" },
-          members: [], permission_mode_limits: {},
+          room: { name: "Demo", folder: null, permission_mode: path === "/rooms/demo" ? demoMode : null },
+          members: [],
         });
       }
       if (method === "POST") {
@@ -99,7 +99,7 @@ test("permission mode preserves drafts on failure and confirms a successful retr
     assert.equal(storage.get("strix.draft.demo"), "Please keep this draft.");
     assert.ok(send().disabled);
     await act(async () => pendingSave.reject(new Error("Permission mode could not be saved")));
-    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Manual (legacy)");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Legacy settings");
     assert.equal(document.querySelector("textarea").value, "Please keep this draft.");
     assert.equal(storage.get("strix.draft.demo"), "Please keep this draft.");
     assert.match(document.querySelector('[role="alert"]').textContent, /Permission mode could not be saved/);
@@ -115,7 +115,7 @@ test("permission mode preserves drafts on failure and confirms a successful retr
     assert.equal(document.querySelector('[role="alert"]'), null);
     assert.equal(document.querySelector("#msg").value, "Please keep this draft.");
     await openRoom("other");
-    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Manual (legacy)");
+    assert.equal(menu().getAttribute("aria-label"), "Permission mode: Legacy settings");
     assert.equal(storage.get("strix.draft.other"), "A separate draft.");
     assert.equal(send().disabled, false);
     await openRoom("demo");
@@ -170,7 +170,7 @@ test("Room portals controls into the shared header and resets expanded Canvas on
       if (path === "/rooms/demo") {
         return Promise.resolve({
           room: { name: "Demo", folder: "project", permission_mode: "auto" },
-          members: [], permission_mode_limits: {},
+          members: [],
         });
       }
       if (path === "/rooms/demo/canvas") {
@@ -293,7 +293,7 @@ test("an artboard mentioned in chat opens in Canvas, and reopening Canvas from t
       if (path === "/rooms/demo") {
         return Promise.resolve({
           room: { name: "Demo", folder: "C:\\proj", permission_mode: "auto" },
-          members: [], permission_mode_limits: {},
+          members: [],
         });
       }
       if (path === "/rooms/demo/canvas") {
@@ -401,14 +401,14 @@ test("Room renders compact breadcrumb header and the provider menu", async (t) =
   ];
   let members = [
     {
-      id: 10, label: "Codex", app: "codex", status: "waiting", observer: false,
+      id: 10, label: "Codex", app: "codex", status: "waiting",
       launched: true, model: "gpt-5.4", effort: "high", wake_error: null, writer: true,
-      asleep: false, master: true, labels: [labels[0], labels[1]],
+      master: true, labels: [labels[0], labels[1]],
     },
     {
-      id: 11, label: "Antigravity", app: "antigravity", status: "offline", observer: false,
+      id: 11, label: "Antigravity", app: "antigravity", status: "offline",
       launched: true, model: "gemini-4-neon-high", effort: null, wake_error: null, writer: false,
-      asleep: false, master: false, labels: [labels[2]],
+      master: false, labels: [labels[2]],
     },
   ];
   const calls = [];
@@ -421,12 +421,11 @@ test("Room renders compact breadcrumb header and the provider menu", async (t) =
         return Promise.resolve({
           room: {
             id: 1, code: "lab", name: "Compact room header", goal: "", mode: "review",
-            permission_mode: "manual", project: "strix", folder: "/repo/strix",
+            permission_mode: null, project: "strix", folder: "/repo/strix",
             pending_permissions: 0, project_id: 1, pinned: false,
           },
           members,
           
-          permission_mode_limits: {},
         });
       }
       if (path === "/labels" && method === "GET") return Promise.resolve(labels);
@@ -471,9 +470,9 @@ test("Room renders compact breadcrumb header and the provider menu", async (t) =
           id: 12,
           label: body.provider === "claude" ? "Claude" : "Antigravity",
           app: body.provider === "claude" ? "claude_code" : "antigravity",
-          status: "waiting", observer: false, launched: true,
+          status: "waiting", launched: true,
           model: body.model, effort: body.effort, wake_error: null, writer: false,
-          asleep: false, master: false,
+          master: false,
           labels: labels.filter((l) => body.label_ids.includes(l.id)),
         };
         members = [...members, added];
@@ -678,9 +677,9 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
   ];
   let members = [
     {
-      id: 10, label: "Codex", app: "codex", status: "waiting", observer: false,
+      id: 10, label: "Codex", app: "codex", status: "waiting",
       launched: true, model: "gpt-5.1-codex-max", effort: "high", wake_error: null, writer: true,
-      asleep: false, master: true, labels: [labels[0], labels[1]],
+      master: true, labels: [labels[0], labels[1]],
     },
   ];
   let nextId = 20;
@@ -692,12 +691,11 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
         return Promise.resolve({
           room: {
             id: 1, code: "lab", name: "Regression room", goal: "", mode: "review",
-            permission_mode: "manual", project: "strix", folder: "/repo/strix",
+            permission_mode: null, project: "strix", folder: "/repo/strix",
             pending_permissions: 0, project_id: 1, pinned: false,
           },
           members,
           
-          permission_mode_limits: {},
         });
       }
       if (path === "/labels" && method === "GET") return Promise.resolve(labels);
@@ -713,9 +711,9 @@ test("Header popovers avoid fixed-backdrop traps, stay below modal scrim, and ke
           id: ++nextId,
           label: body.provider === "claude" ? "Claude" : "Antigravity",
           app: body.provider === "claude" ? "claude_code" : "antigravity",
-          status: "waiting", observer: false, launched: true,
+          status: "waiting", launched: true,
           model: body.model, effort: body.effort, wake_error: null, writer: false,
-          asleep: false, master: false, labels: [],
+          master: false, labels: [],
         };
         members = [...members, added];
         return Promise.resolve({ id: added.id });
@@ -881,11 +879,10 @@ test("Room confirms Full access for all eligible writers, handles grant errors, 
           full_access_session: fullAccessSession,
           full_access_eligible_member_ids: [7, 8],
           members: [
-            { id: 7, label: "Codex", app: "codex", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: true, labels: [] },
-            { id: 8, label: "Claude", app: "claude_code", status: "idle", observer: false, launched: true, writer: true, asleep: false, master: false, labels: [] },
+            { id: 7, label: "Codex", app: "codex", status: "idle", launched: true, writer: true, master: true, labels: [] },
+            { id: 8, label: "Claude", app: "claude_code", status: "idle", launched: true, writer: true, master: false, labels: [] },
           ],
           
-          permission_mode_limits: {},
         });
       }
       if (method === "POST" && path === "/rooms/demo/permission-mode") {

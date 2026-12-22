@@ -6,7 +6,7 @@ use crate::db;
 use crate::skills::{AgentSkill, SkillDocumentInput, SkillDraft, SkillEdit};
 
 fn hub() -> Hub {
-    Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
+    Hub::new(db::open_in_memory().unwrap())
 }
 
 /// A member holding the Code label in a new room: the code, the member key and the member id.
@@ -145,33 +145,16 @@ fn every_read_lists_the_skills_that_are_on_and_follows_changes() {
 }
 
 #[test]
-fn a_fresh_read_and_the_isolated_preview_list_the_skills() {
+fn a_fresh_read_lists_the_skills() {
     let h = hub();
     let (code, key, _) = coder(&h);
     let id = add_skill(&h, "Review", "When reviewing.", "Be strict.", true);
     h.post_user(&code, "Start").unwrap();
-    let preview = h.preview_isolated_briefing(&key).unwrap().text;
-    assert!(
-        preview.contains(&format!("- #{id} Review: When reviewing.")),
-        "{preview}"
-    );
     let fresh = h.read(&key).unwrap();
     assert!(
         fresh.contains(&format!("- #{id} Review: When reviewing.")),
         "{fresh}"
     );
-}
-
-#[test]
-fn observers_get_no_skill_list() {
-    let h = hub();
-    let (code, key, id) = coder(&h);
-    add_skill(&h, "Review", "When reviewing.", "Be strict.", true);
-    h.post_user(&code, "Start").unwrap();
-    h.conn()
-        .execute("UPDATE members SET observer = 1 WHERE id = ?1", [id])
-        .unwrap();
-    assert!(!h.read(&key).unwrap().contains("## Skills"));
 }
 
 #[test]

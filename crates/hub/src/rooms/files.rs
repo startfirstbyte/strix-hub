@@ -414,9 +414,6 @@ impl Hub {
         // and don't let a room deletion run between the member lookup and the record.
         let _files = crate::lock_or_recover(&self.files, "files");
         let m = self.member(key)?;
-        if m.observer {
-            bail!("Observers cannot send files to the room");
-        }
         let Some(project) = self.project_folder(m.room_id)? else {
             bail!("The room has no project folder");
         };

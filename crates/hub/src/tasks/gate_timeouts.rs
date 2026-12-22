@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 use super::dispatch::{dispatch_and_report, recheck_gates};
 use crate::{harness, hub::Hub};
 
+/// Apply the deadlines of harness gates and permission requests.
 pub(crate) async fn gate_timeout_loop(hub: Arc<Hub>, ct: CancellationToken) {
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -14,7 +15,13 @@ pub(crate) async fn gate_timeout_loop(hub: Arc<Hub>, ct: CancellationToken) {
             _ = ct.cancelled() => break,
             _ = tick.tick() => {
                 let hub = hub.clone();
-                match tokio::task::spawn_blocking(move || check_waiting_rooms(&hub)).await {
+                let checks = move || {
+                    if let Err(error) = hub.expire_overdue_permissions() {
+                        tracing::warn!(%error, "Could not expire permission requests");
+                    }
+                    check_waiting_rooms(&hub)
+                };
+                match tokio::task::spawn_blocking(checks).await {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) => tracing::warn!("Could not recheck waiting harness gates"),
                     Err(_) => tracing::warn!("Harness timeout check did not finish"),

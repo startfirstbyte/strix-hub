@@ -250,3 +250,12 @@ impl From<tokio::task::JoinError> for ApiError {
 }
 
 pub(super) type ApiResult = Result<Json<serde_json::Value>, ApiError>;
+
+pub(super) async fn blocking_json<T, F>(hub: Arc<Hub>, work: F) -> ApiResult
+where
+    T: serde::Serialize + Send + 'static,
+    F: FnOnce(&Hub) -> anyhow::Result<T> + Send + 'static,
+{
+    let value = hub.run_blocking(work).await?;
+    Ok(Json(json!(value)))
+}

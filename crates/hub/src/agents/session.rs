@@ -2,17 +2,11 @@ use super::{
     AgentJob, LARGE_SESSION_ROLLOVER_TOKENS, Provider, SESSION_ROLLOVER_TOKENS, SessionSize,
     initial_cli_session,
 };
-use crate::hub::{Hub, insert_event, member_by_id};
-use crate::tasks::quota;
+use crate::hub::{Hub, Member, insert_event, member_by_id};
+use crate::tasks::{quota, retry};
 use anyhow::{Result, bail};
 use rusqlite::params;
 use std::time::Instant;
-
-/// You're forced to open a new session when you don't know the context window.
-#[cfg(test)]
-pub(crate) fn session_rollover_limit() -> i64 {
-    session_rollover_limit_for(None)
-}
 
 pub(crate) fn session_rollover_limit_for(window: Option<i64>) -> i64 {
     rollover_limit_from(
@@ -66,21 +60,6 @@ impl Hub {
         Ok(())
     }
 
-    #[cfg(any(windows, test))]
-    pub(super) fn note_isolated_session_growth(
-        &self,
-        member_id: i64,
-        session: &str,
-        tokens: i64,
-    ) -> Result<()> {
-        self.conn().execute(
-            "UPDATE members SET session_tokens = session_tokens + ?3
-             WHERE id = ?1 AND cli_session_id = ?2",
-            params![member_id, session, tokens],
-        )?;
-        Ok(())
-    }
-
     /// First turn: the session is bigger. `limit` So the token goes off the old one, opens the new one.
     /// new id; Antigravity: for agy to create a new conversation) and for `hub_read` to pay the full package
     /// Context: correct the `job.session` following, pay true if the shift has changed.
@@ -109,10 +88,6 @@ impl Hub {
             } else {
                 discard_compacted_session_handoff(conn, job.member_id)?;
             }
-            return Ok(false);
-        }
-        // The isolated adapter opens the replacement before changing the stored session.
-        if isolated_antigravity_session(job).is_some() {
             return Ok(false);
         }
         let session = initial_cli_session(job.provider);
@@ -147,13 +122,17 @@ impl Hub {
 
     /// For agent Strix to reopen from the beginning of the new session (Restart button on the Members screen).
     pub(crate) fn restart_agent(&self, member_id: i64) -> Result<()> {
+        // Check before `mark_resumed`, which must not run under the connection lock.
+        ensure_in_room(&member_by_id(&self.conn(), member_id)?)?;
         self.mark_resumed(member_id);
         let woken = {
             let conn = self.conn();
             self.stop_agent(member_id);
             let tx = conn.unchecked_transaction()?;
-            let woken = restart_in(&tx, member_id)?;
+            let mut woken = restart_in(&tx, member_id)?;
             tx.commit()?;
+            // Pending messages can run now that `mark_resumed` ended the retry wait.
+            woken.push(member_id);
             woken
         };
         self.wake(&woken);
@@ -183,9 +162,7 @@ impl Hub {
             )?;
             (m, launched)
         };
-        if m.status == "removed" {
-            bail!("{} has left the room", m.label);
-        }
+        ensure_in_room(&m)?;
         if !launched {
             bail!(
                 "{} was not launched by Strix and cannot be restarted",
@@ -197,7 +174,7 @@ impl Hub {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let n = tx.execute(
-            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
+            "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL
              WHERE id = ?1 AND status != 'removed'",
             [member_id],
         )?;
@@ -224,31 +201,43 @@ impl Hub {
             "INSERT OR IGNORE INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, 1)",
             params![member_id, msg],
         )?;
-        let woken = quota::clear_after_recovery(&tx, m.room_id, member_id)?;
+        retry::restart_failed(&tx, m.room_id, member_id)?;
+        let mut woken = quota::clear_after_recovery(&tx, m.room_id, member_id)?;
         tx.commit()?;
         drop(conn);
+        woken.push(member_id);
         self.wake(&woken);
         Ok(())
     }
+}
+
+fn ensure_in_room(member: &Member) -> Result<()> {
+    if member.status == "removed" {
+        bail!("{} has left the room", member.label);
+    }
+    Ok(())
 }
 
 /// Restart's DB recording: new session, debug and waiting schedule.
 /// (or no turn at all).
 fn restart_in(conn: &rusqlite::Connection, member_id: i64) -> Result<Vec<i64>> {
     let m = member_by_id(conn, member_id)?;
+    // The member can leave between the first check and this transaction.
+    ensure_in_room(&m)?;
     let app: String =
         conn.query_row("SELECT app FROM members WHERE id = ?1", [member_id], |r| {
             r.get(0)
         })?;
     let session = Provider::restart_session(&app);
     let n = conn.execute(
-        "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL, wake_error_at = NULL
+        "UPDATE members SET status = 'waiting', pid = NULL, wake_after = NULL, wake_error = NULL
          WHERE id = ?1 AND launched_by_hub = 1",
         [member_id],
     )?;
     if n > 0 {
         start_fresh_session(conn, member_id, session.as_deref())?;
         discard_session_handoff(conn, member_id)?;
+        retry::restart_failed(conn, m.room_id, member_id)?;
     }
     insert_event(
         conn,
@@ -293,7 +282,7 @@ fn discard_session_handoff(conn: &rusqlite::Connection, member_id: i64) -> Resul
 /// `read_upto_msg_id` to NULL to request a full briefing.
 /// Keep `session_context_window` for the same model and preserve any handoff.
 /// Manual Restart discards the handoff separately.
-pub(super) fn start_fresh_session(
+fn start_fresh_session(
     conn: &rusqlite::Connection,
     member_id: i64,
     session: Option<&str>,
@@ -307,22 +296,8 @@ pub(super) fn start_fresh_session(
     Ok(())
 }
 
-pub(super) fn isolated_antigravity_session(job: &AgentJob) -> Option<&str> {
-    job.session.as_deref()?.strip_prefix("isolated:")
-}
-
 pub(super) fn handoff_due(tokens: i64, limit: i64) -> bool {
     tokens < limit && i128::from(tokens) * 100 >= i128::from(limit) * 85
-}
-
-#[cfg(any(windows, test))]
-pub(super) fn oversized_session(
-    conn: &rusqlite::Connection,
-    member_id: i64,
-    limit_for: impl FnOnce(Option<i64>) -> i64,
-) -> Result<Option<i64>> {
-    let (tokens, limit) = session_usage(conn, member_id, limit_for)?;
-    Ok((tokens >= limit).then_some(tokens))
 }
 
 fn session_usage(
@@ -338,7 +313,7 @@ fn session_usage(
     Ok((tokens, limit_for(window)))
 }
 
-pub(super) fn check_current_session(conn: &rusqlite::Connection, job: &AgentJob) -> Result<()> {
+fn check_current_session(conn: &rusqlite::Connection, job: &AgentJob) -> Result<()> {
     let current = conn.query_row(
         "SELECT EXISTS(
              SELECT 1 FROM members WHERE id = ?1 AND status != 'removed' AND cli_session_id IS ?2
@@ -352,7 +327,7 @@ pub(super) fn check_current_session(conn: &rusqlite::Connection, job: &AgentJob)
     Ok(())
 }
 
-pub(super) fn replace_large_session(
+fn replace_large_session(
     conn: &rusqlite::Connection,
     job: &AgentJob,
     session: Option<&str>,

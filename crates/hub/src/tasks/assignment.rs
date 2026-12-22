@@ -31,7 +31,7 @@ pub(super) fn load_candidates(
                               AND t.status IN ('queued','running','failed')),
                     COALESCE(m.quota_until > unixepoch(), 0)
              FROM members m JOIN rooms r ON r.id = m.room_id
-             WHERE m.room_id = ?1 AND m.status <> 'removed' AND m.observer = 0
+             WHERE m.room_id = ?1 AND m.status <> 'removed'
              ORDER BY m.id",
         )?
         .query_map(params![room_id, just_settled], |r| {

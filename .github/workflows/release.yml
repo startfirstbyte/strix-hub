@@ -447,7 +447,7 @@ jobs:
             Write-Error "Không tìm thấy file nhị phân CLI tại $cliBin"
             exit 1
           }
-          $cliFiles = @($cliBin, "scripts/antigravity-worker.ps1", "scripts/AntigravityWorker.cs")
+          $cliFiles = @($cliBin)
           Compress-Archive -LiteralPath $cliFiles -DestinationPath "release-assets/strix-cli_$($env:VERSION)_windows-x64.zip" -Force
 
           Get-ChildItem "release-assets" | Format-Table Name, Length

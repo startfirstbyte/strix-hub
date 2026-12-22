@@ -350,12 +350,9 @@ impl Hub {
     /// can turn it on. Unlike a skill the user creates, "When to use" is required. A proposal may
     /// attach reference documents: the Hub reads them from the room's project folder and applies the
     /// limits of every skill document. Scripts stay user-only, because a proposal has none. Fails for
-    /// an observer, for an invalid draft and for a document it cannot read, and then writes nothing.
+    /// an invalid draft or a document it cannot read, and then writes nothing.
     pub(crate) fn propose_skill(&self, key: &str, proposal: &SkillProposal) -> Result<String> {
         let member = self.member(key)?;
-        if member.observer {
-            anyhow::bail!("Observers cannot propose skills");
-        }
         let documents = self.proposal_documents(member.room_id, &proposal.documents)?;
         let draft = super::SkillDraft {
             name: proposal.name.clone(),

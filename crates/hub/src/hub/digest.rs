@@ -33,12 +33,9 @@ impl Hub {
 }
 
 impl Member {
-    pub(crate) fn check_digest_update_access(&self) -> Result<()> {
+    fn check_digest_update_access(&self) -> Result<()> {
         if !self.is_master {
             bail!("Only the Master can update room decisions");
-        }
-        if self.observer {
-            bail!("Observers cannot update room decisions");
         }
         Ok(())
     }
@@ -82,23 +79,14 @@ impl RoomDecisions {
     }
 }
 
-pub(super) fn room_decisions(
-    conn: &Connection,
-    member: &Member,
-    through: Option<i64>,
-) -> Result<Option<RoomDecisions>> {
+pub(super) fn room_decisions(conn: &Connection, member: &Member) -> Result<Option<RoomDecisions>> {
     Ok(conn
         .query_row(
             "SELECT d.through_msg_id, COALESCE(m.label, 'former member'), d.decisions
          FROM room_digests d LEFT JOIN members m ON m.id = d.updated_by
-         WHERE d.room_id = ?1 AND d.through_msg_id > COALESCE(?2, -1) AND d.through_msg_id <= ?3
-           AND (?2 IS NULL OR d.updated_by IS NOT ?4)",
-            params![
-                member.room_id,
-                member.read_upto,
-                through.unwrap_or(i64::MAX),
-                member.id
-            ],
+         WHERE d.room_id = ?1 AND d.through_msg_id > COALESCE(?2, -1)
+           AND (?2 IS NULL OR d.updated_by IS NOT ?3)",
+            params![member.room_id, member.read_upto, member.id],
             |row| {
                 Ok(RoomDecisions {
                     through: row.get(0)?,

@@ -8,6 +8,7 @@ use crate::hub::{Hub, insert_event, member_by_id};
 use crate::permissions::RoomPermissionMode;
 use anyhow::{Context, Result, bail};
 use rusqlite::params;
+use std::sync::Arc;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -42,7 +43,7 @@ pub(super) fn rules_summary(job: &AgentJob) -> Vec<i64> {
 
 /// Run an agent turn. Return the final answer (if any), or error if the turn fails.
 pub(crate) async fn run_agent_turn(
-    hub: &Hub,
+    hub: &Arc<Hub>,
     eng: &AgentEngine,
     job: &AgentJob,
     cancel: CancellationToken,
@@ -70,7 +71,7 @@ pub(crate) async fn run_agent_turn(
 }
 
 async fn run_agent_turn_inner(
-    hub: &Hub,
+    hub: &Arc<Hub>,
     eng: &AgentEngine,
     job: &AgentJob,
     cancel: CancellationToken,
@@ -310,7 +311,7 @@ mod tests {
 
     #[test]
     fn first_turn_saves_the_window_when_it_also_sets_a_session_id() {
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
         let folder = tempfile::tempdir().unwrap();
         let room = hub
             .create_room("", "Work", folder.path().to_str(), "review")
@@ -346,7 +347,7 @@ mod tests {
         use crate::text::estimate_tokens;
         use std::time::Duration;
 
-        let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+        let hub = Hub::new(crate::db::open_in_memory().unwrap());
         let folder = tempfile::tempdir().unwrap();
         let room = hub
             .create_room("", "Work", folder.path().to_str(), "review")

@@ -88,13 +88,16 @@ impl Hub {
     /// permission rules and always-allowed skill scripts. Returns the number of deleted rooms. The
     /// folder stays on disk.
     pub(crate) async fn delete_project(self: &Arc<Self>, id: i64) -> Result<usize> {
-        let codes: Vec<String> = {
-            let conn = self.conn();
-            project_in(&conn, id)?;
-            conn.prepare("SELECT code FROM rooms WHERE project_id = ?1")?
-                .query_map([id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?
-        };
+        let codes: Vec<String> = self
+            .run_blocking(move |h| {
+                let conn = h.conn();
+                project_in(&conn, id)?;
+                Ok(conn
+                    .prepare("SELECT code FROM rooms WHERE project_id = ?1")?
+                    .query_map([id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await?;
         // Each deletion may wait for a stopping turn: wait for all rooms at once.
         let mut deletions = tokio::task::JoinSet::new();
         for code in codes.clone() {
@@ -113,54 +116,58 @@ impl Hub {
             return Err(error);
         }
 
-        let agy_rules = {
-            let conn = self.conn();
-            let tx = conn.unchecked_transaction()?;
-            project_in(&tx, id)?;
-            let added: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM rooms WHERE project_id = ?1)",
-                [id],
-                |r| r.get(0),
-            )?;
-            if added {
-                bail!(
-                    "A room was added to this project during the deletion. Delete the project again"
-                );
-            }
-            let rules: Vec<String> = tx
-                .prepare(
-                    "SELECT DISTINCT rule FROM permission_rules
-                     WHERE project_id = ?1 AND provider = 'antigravity' AND written = 1 AND preexisting = 0",
-                )?
-                .query_map([id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            tx.execute("DELETE FROM permission_rules WHERE project_id = ?1", [id])?;
-            tx.execute(
-                "DELETE FROM skill_script_trusts WHERE project_id = ?1",
-                [id],
-            )?;
-            tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
-            // Another project's rule of the same text still needs the line in the file.
-            let mut unshared = Vec::new();
-            for rule in rules {
-                let shared: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM permission_rules
-                     WHERE provider = 'antigravity' AND rule = ?1 AND (written = 1 OR preexisting = 1))",
-                    [&rule],
+        self.run_blocking(move |h| {
+            let agy_rules = {
+                let conn = h.conn();
+                let tx = conn.unchecked_transaction()?;
+                project_in(&tx, id)?;
+                let added: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM rooms WHERE project_id = ?1)",
+                    [id],
                     |r| r.get(0),
                 )?;
-                if !shared {
-                    unshared.push(rule);
+                if added {
+                    bail!(
+                        "A room was added to this project during the deletion. Delete the project again"
+                    );
+                }
+                let rules: Vec<String> = tx
+                    .prepare(
+                        "SELECT DISTINCT rule FROM permission_rules
+                         WHERE project_id = ?1 AND provider = 'antigravity' AND written = 1 AND preexisting = 0",
+                    )?
+                    .query_map([id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                tx.execute("DELETE FROM permission_rules WHERE project_id = ?1", [id])?;
+                tx.execute(
+                    "DELETE FROM skill_script_trusts WHERE project_id = ?1",
+                    [id],
+                )?;
+                tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+                // Another project's rule of the same text still needs the line in the file.
+                let mut unshared = Vec::new();
+                for rule in rules {
+                    let shared: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM permission_rules
+                         WHERE provider = 'antigravity' AND rule = ?1 AND (written = 1 OR preexisting = 1))",
+                        [&rule],
+                        |r| r.get(0),
+                    )?;
+                    if !shared {
+                        unshared.push(rule);
+                    }
+                }
+                tx.commit()?;
+                unshared
+            };
+            for rule in &agy_rules {
+                if let Err(e) = crate::agents::remove_agy_rule(rule) {
+                    tracing::warn!(target: super::LOG_TARGET, "Could not remove rule {rule} from the Antigravity configuration: {e}");
                 }
             }
-            tx.commit()?;
-            unshared
-        };
-        for rule in &agy_rules {
-            if let Err(e) = crate::agents::remove_agy_rule(rule) {
-                tracing::warn!(target: super::LOG_TARGET, "Could not remove rule {rule} from the Antigravity configuration: {e}");
-            }
-        }
+            Ok(())
+        })
+        .await?;
         Ok(codes.len())
     }
 

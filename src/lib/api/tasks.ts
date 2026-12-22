@@ -22,6 +22,8 @@ export interface TaskView {
   brief: string;
   state: TaskState;
   waiting_for: string | null;
+  /** The review is stuck and the user may ask for another one. */
+  can_request_review: boolean;
   note: string | null;
   run_seconds: number;
   tool_count: number;
@@ -36,8 +38,11 @@ export interface PlanView {
   tasks: TaskView[];
 }
 
+/** What the user can do with one task (`POST /tasks/{id}`). */
+export type TaskAction = "retry" | "cancel" | "done" | "review";
+
 export const tasksApi = {
   tasks: (code: string) => call<PlanView[]>("GET", `/rooms/${enc(code)}/tasks`),
-  taskAction: (taskId: number, action: "retry" | "cancel" | "done") =>
+  taskAction: (taskId: number, action: TaskAction) =>
     call<void>("POST", `/tasks/${taskId}`, { action }),
 };

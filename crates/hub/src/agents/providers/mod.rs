@@ -3,13 +3,10 @@
 //! its command syntax, output format and provider-specific session data.
 
 pub(super) mod antigravity;
-#[cfg(any(windows, test))]
-pub(super) mod antigravity_review;
 pub(super) mod claude;
 pub(super) mod codex;
 pub(super) mod review_rpc;
 
-use super::session::isolated_antigravity_session;
 use super::{AgentEngine, AgentJob, AuthStatus, Provider, SessionSize, claude_auth, uuid_v4};
 use super::{TempMcpConfig, agy_config, cli, diagnostics::TurnReport, login};
 use crate::hub::Hub;
@@ -92,8 +89,7 @@ pub(crate) fn initial_cli_session(provider: Provider) -> Option<String> {
 }
 
 impl Hub {
-    /// Re-read the rule of thumb for the turn.
-    /// Wait for the runway (`MAX_PARALLEL`), and the user navigation rule at that time must be present.
+    /// Load the permission rules right before the turn starts, so the latest approvals apply.
     pub(crate) fn load_turn_rules(&self, job: &mut AgentJob) {
         // Codex exec has no adapter for Strix's per-command approval rules yet.
         if job.provider == Provider::Codex {
@@ -167,14 +163,7 @@ pub(super) fn subagent_hint(job: &AgentJob) -> &'static str {
 fn uses_codex_review(job: &AgentJob) -> bool {
     job.provider == Provider::Codex
         && (job.has_restricted_label_access()
-            || matches!(
-                job.permission_mode,
-                Some(
-                    RoomPermissionMode::Manual
-                        | RoomPermissionMode::AcceptEdits
-                        | RoomPermissionMode::Auto,
-                )
-            ))
+            || job.permission_mode == Some(RoomPermissionMode::Auto))
 }
 
 pub(super) fn permission_hint(job: &AgentJob) -> &'static str {
@@ -190,9 +179,6 @@ pub(super) fn permission_hint(job: &AgentJob) -> &'static str {
         {
             "Request permission through Codex's native approval flow. Codex reviews it itself, so no Strix card appears. If denied or unavailable, stop that operation and explain the limitation."
         }
-        Provider::Codex if job.can_write && uses_codex_review(job) => {
-            "For project edits or commands that require permission, use Codex's native approval flow. Strix will show the user a card. Wait for the decision. If denied or unavailable, stop that operation and explain the limitation."
-        }
         Provider::Codex => {
             "You are in the Codex sandbox. If it blocks an operation, stop and explain the limit to the user. Strix permission cards cannot override the Codex sandbox."
         }
@@ -203,10 +189,7 @@ pub(super) fn permission_hint(job: &AgentJob) -> &'static str {
             "Strix asks the user during the turn when a command requires permission. Wait for the decision before continuing. If a denial instructs you to stop, follow it. If permission is denied without a Strix message, call hub_permission_request(member_key, tool, command, reason) before ending your turn."
         }
         Provider::Antigravity if job.permission_mode == Some(RoomPermissionMode::Auto) => {
-            if job.can_write
-                && cfg!(any(windows, target_os = "macos"))
-                && isolated_antigravity_session(job).is_none()
-            {
+            if job.can_write && cfg!(any(windows, target_os = "macos")) {
                 "You are in Antigravity's native Auto mode: run project commands with run_command. If an action is denied, use hub_run_command(member_key, command) with PowerShell on Windows or POSIX sh on macOS. Strix runs the exact script in the project directory after a one-time approval. Keep credentials out of the script and follow provider and machine policy. Stop after denial or expiry. If the outcome is uncertain, verify the effect before any retry and report BLOCKED if it remains uncertain. For GitHub issue creation, check open and closed issues for a duplicate and verify the resulting URL before reporting success."
             } else {
                 "You are in Antigravity Auto. If an action is denied, stop it and report the platform or access limit."
@@ -394,22 +377,7 @@ pub(super) async fn prepare_turn(
             }
             Ok(None)
         }
-        Provider::Antigravity => {
-            let isolated = isolated_antigravity_session(job).is_some();
-            if job.permission_mode == Some(RoomPermissionMode::FullAccess) && isolated {
-                bail!("Restart the isolated Antigravity session before enabling Full access");
-            }
-            if job
-                .permission_mode
-                .is_some_and(|mode| mode.uses_isolation(job.provider, isolated))
-            {
-                #[cfg(not(windows))]
-                bail!("Antigravity isolation requires Windows.");
-                #[cfg(windows)]
-                return Ok(Some(ReviewAdapter::Antigravity));
-            }
-            Ok(None)
-        }
+        Provider::Antigravity => Ok(None),
         Provider::Codex => Ok(uses_codex_review(job).then_some(ReviewAdapter::Codex)),
     }
 }
@@ -417,30 +385,23 @@ pub(super) async fn prepare_turn(
 #[derive(Clone, Copy)]
 pub(super) enum ReviewAdapter {
     Codex,
-    #[cfg(windows)]
-    Antigravity,
 }
 
 impl ReviewAdapter {
     fn command(self, job: &AgentJob, engine: &AgentEngine) -> Result<tokio::process::Command> {
         match self {
             Self::Codex => codex::review_command(job, engine),
-            #[cfg(windows)]
-            Self::Antigravity => antigravity_review::review_command(engine),
         }
     }
 
     async fn run(
         self,
-        hub: &Hub,
+        hub: &std::sync::Arc<Hub>,
         job: &AgentJob,
         rpc: &mut review_rpc::Rpc,
-        #[cfg(windows)] cancel: CancellationToken,
     ) -> Result<Option<String>> {
         match self {
             Self::Codex => codex::review_turn(hub, job, rpc).await,
-            #[cfg(windows)]
-            Self::Antigravity => antigravity_review::review_turn(hub, job, rpc, cancel).await,
         }
     }
 }

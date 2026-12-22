@@ -1,5 +1,6 @@
 //! Task lifecycle rules. Callers retain their transaction, authorization and notifications.
 use super::WaitingOn;
+use super::retry::MAX_TURN_ATTEMPTS;
 use super::stage_history::{self, Stage, WaitReason};
 use crate::{
     harness::{self, Completion, profiles::software::workflow},
@@ -7,7 +8,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{
-    Connection, params_from_iter,
+    Connection, params, params_from_iter,
     types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef},
 };
 
@@ -205,6 +206,10 @@ fn transition(from: TaskStatus, actor: Actor, event: Event<'_>) -> Result<Change
             ..terminal(Cancelled)
         },
         (_, User, Cancel(_)) => terminal(Cancelled),
+        (Running, Hub, Block(note)) => Change {
+            note: Set(note),
+            ..change(Blocked)
+        },
         (Done | Cancelled, Hub, Cancel(_)) => return Err(Rejected::Invalid),
         (_, Hub, Cancel(_)) => terminal(Cancelled),
         // A todo or queued task has no turn yet. Moving it to running here would hide it from
@@ -489,7 +494,9 @@ fn write_change(
             values.extend([Value::from(id), Value::from(member)]);
         }
         Target::Interrupted => {
-            sql.push_str(" AND NOT EXISTS (SELECT 1 FROM harness_completions c WHERE c.task_id = tasks.id)
+            // A task that waits for an answer has no turn to recover.
+            sql.push_str(" AND waiting_on IS NULL
+            AND NOT EXISTS (SELECT 1 FROM harness_completions c WHERE c.task_id = tasks.id)
             AND NOT EXISTS (
                 SELECT 1 FROM permission_requests p
                 WHERE p.task_id = tasks.id AND p.member_id = tasks.member_id
@@ -501,6 +508,10 @@ fn write_change(
         }
     }
     let stage = observed_stage(event);
+    let was_stopped = match target.task_id() {
+        Some(task) => is_stopped(conn, task)?,
+        None => false,
+    };
     let rows = match (target.task_id(), stage) {
         (None, Some(stage)) => apply_bulk_stage(conn, sql, values, stage)?,
         (task_id, stage) => {
@@ -515,6 +526,16 @@ fn write_change(
             rows
         }
     };
+    let blocked = change.status == TaskStatus::Blocked;
+    if rows > 0
+        && let Some(task) = target.task_id()
+        && was_stopped != blocked
+        && (blocked || !another_task_is_stopped(conn, task)?)
+    {
+        // A newly blocked task is news. A task that moves on is news only once no other task of
+        // the plan is stopped. `retry::after_failure` reports a task that uses up its attempts.
+        report_plan_again(conn, task)?;
+    }
     tracing::debug!(
         task = target.task_id(),
         ?actor,
@@ -524,6 +545,55 @@ fn write_change(
         "Task status changed"
     );
     Ok(rows)
+}
+
+/// Migration v17 only: cancel the open tasks of a member that left, and what depends on them. The
+/// lifecycle functions above need tables and columns that later migrations add. The next Hub start
+/// dispatches and reports the plan.
+pub(crate) fn cancel_tasks_at_v17(conn: &Connection, member: i64) -> Result<()> {
+    conn.execute(
+        "WITH RECURSIVE gone(id) AS (
+             SELECT id FROM tasks WHERE member_id = ?1 AND status NOT IN ('done', 'cancelled')
+             UNION
+             SELECT d.task_id FROM task_deps d JOIN gone ON d.depends_on = gone.id
+         )
+         UPDATE tasks SET status = 'cancelled', waiting_on = NULL,
+                finished_at = COALESCE(finished_at, unixepoch())
+         WHERE id IN gone AND status NOT IN ('done', 'cancelled')",
+        [member],
+    )?;
+    Ok(())
+}
+
+/// Let the Master hear the next outcome of the task's plan, even if it already heard one.
+pub(super) fn report_plan_again(conn: &Connection, task: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE plans SET reported_at = NULL WHERE id = (SELECT plan_id FROM tasks WHERE id = ?1)",
+        [task],
+    )?;
+    Ok(())
+}
+
+/// Whether the task needs the user or the Master. A failed task between automatic attempts does
+/// not. Retry, Resume and Restart reset the count, so a failed task without one was stopped.
+fn is_stopped(conn: &Connection, task: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND (status = 'blocked'
+             OR (status = 'failed' AND turn_failures NOT BETWEEN 1 AND ?2)))",
+        params![task, MAX_TURN_ATTEMPTS - 1],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether another task of the plan is stopped, as the plan report in `dispatch` counts it.
+fn another_task_is_stopped(conn: &Connection, task: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks
+             WHERE plan_id = (SELECT plan_id FROM tasks WHERE id = ?1) AND id <> ?1
+               AND (status = 'blocked' OR (status = 'failed' AND turn_failures >= ?2)))",
+        params![task, MAX_TURN_ATTEMPTS],
+        |r| r.get(0),
+    )?)
 }
 
 fn apply_bulk_stage(
@@ -632,6 +702,7 @@ mod tests {
             (Turn, Wait(WaitingOn::Provider, None), active, Running),
             (Agent, Block(None), live, Blocked),
             (Turn, Block(None), active, Blocked),
+            (Hub, Block(None), &[Running], Blocked),
             (Turn, Fail("reason", None), active, Failed),
             (Turn, WaitForQuota, active, Todo),
             (Turn, PendingPermission, active, Running),

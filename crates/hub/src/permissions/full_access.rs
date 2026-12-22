@@ -40,10 +40,25 @@ impl Hub {
             .is_some_and(|hash| *hash == crate::transport::auth::hash(key))
     }
 
+    #[cfg(test)]
     pub(crate) fn room_full_access_state(&self, code: &str) -> Result<(RoomInfo, FullAccessState)> {
-        let conn = self.conn();
-        let room = Self::room_info_in(&conn, code)?;
-        let eligible = eligible_writers(&conn, room.id)?;
+        let (mut room, state) = {
+            let conn = self.conn();
+            self.room_full_access_state_in(&conn, code)?
+        };
+        room.check_folder_missing();
+        Ok((room, state))
+    }
+
+    /// Reads room metadata and full-access eligibility under the caller's connection lock.
+    /// Call `room.check_folder_missing()` after releasing `conn`.
+    pub(crate) fn room_full_access_state_in(
+        &self,
+        conn: &Connection,
+        code: &str,
+    ) -> Result<(RoomInfo, FullAccessState)> {
+        let room = Self::room_info_in(conn, code)?;
+        let eligible = eligible_writers(conn, room.id)?;
         let grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         let active = !eligible.is_empty() && grants.contains_key(&room.id);
         Ok((
@@ -61,7 +76,7 @@ impl Hub {
         let eligible = eligible_writers(&conn, room)?;
         ensure!(
             !eligible.is_empty(),
-            "At least one eligible writer is required in an open room. Restart an isolated Antigravity session first."
+            "At least one eligible writer is required in an open room."
         );
         let mut grants = crate::lock_or_recover(&self.full_access_grants, "full_access_grants");
         if grants.contains_key(&room) {
@@ -83,6 +98,31 @@ impl Hub {
 
     pub(crate) fn revoke_room_full_access(&self, room_id: i64) {
         crate::lock_or_recover(&self.full_access_grants, "full_access_grants").remove(&room_id);
+    }
+
+    /// End the room grant when no eligible writer is left, so a writer added later needs a new
+    /// confirmation. Eligibility follows membership, not labels. Call it after the commit that
+    /// removed a member, still holding its connection lock.
+    pub(crate) fn end_full_access_without_writers(
+        &self,
+        conn: &Connection,
+        room_id: i64,
+    ) -> Result<()> {
+        if !eligible_writers(conn, room_id)?.is_empty() {
+            return Ok(());
+        }
+        let ended = crate::lock_or_recover(&self.full_access_grants, "full_access_grants")
+            .remove(&room_id)
+            .is_some();
+        if ended {
+            tracing::info!(target: super::LOG_TARGET, room = room_id, "Full access ended without eligible writers");
+            insert_event(
+                conn,
+                room_id,
+                "Full access ended because the last eligible writer left the room. Confirm it again to use it with a new writer.",
+            )?;
+        }
+        Ok(())
     }
 
     pub(crate) fn clear_full_access(&self, code: &str) -> Result<Option<RoomPermissionMode>> {
@@ -112,11 +152,7 @@ impl Hub {
         let Some(grant) = grants.get_mut(&job.room_id) else {
             return false;
         };
-        let isolated = job
-            .session
-            .as_deref()
-            .is_some_and(|session| session.starts_with("isolated:"));
-        if !job.can_write || isolated || cancel.is_cancelled() {
+        if !job.can_write || cancel.is_cancelled() {
             return false;
         }
         grant.turns.insert(job.member_id, cancel.clone());
@@ -157,8 +193,7 @@ fn eligible_writers(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
         "SELECT m.id
          FROM members m JOIN rooms r ON r.id = m.room_id
          WHERE r.id = ?1 AND r.status = 'open'
-           AND m.launched_by_hub = 1 AND m.observer = 0 AND m.status <> 'removed'
-           AND (m.cli_session_id IS NULL OR m.cli_session_id NOT LIKE 'isolated:%')
+           AND m.launched_by_hub = 1 AND m.status <> 'removed'
          ORDER BY m.id",
     )?;
     Ok(stmt

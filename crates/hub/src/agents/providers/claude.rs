@@ -162,8 +162,7 @@ fn is_write_rule_outside_strix(rule: &str) -> bool {
 
 pub(in crate::agents) fn uses_saved_rule(job: &AgentJob, rule: &str) -> bool {
     !requires_restricted_profile(job)
-        && !((job.permission_mode == Some(RoomPermissionMode::Manual) || !job.can_write)
-            && is_write_rule_outside_strix(rule.trim()))
+        && !(!job.can_write && is_write_rule_outside_strix(rule.trim()))
 }
 
 /// The directory contains transcripts of sessions of Claude Code (`~/.claude/projects`).
@@ -302,13 +301,10 @@ fn configure_permissions(
     mcp_config: &Path,
 ) -> Result<()> {
     // Automatic mode: let Claude Code self-assess the risk.
-    // Not the writer in Extreme mode: every time the edit asks
-    // the Hub, the Hub directs the edit in `.strix/` (canvas, attachment).
     let mode = match job.permission_mode {
         Some(RoomPermissionMode::FullAccess) => "auto",
         Some(RoomPermissionMode::Auto) if job.can_write => "acceptEdits",
-        Some(RoomPermissionMode::AcceptEdits) if job.can_write => "acceptEdits",
-        Some(_) => "default",
+        Some(RoomPermissionMode::Auto) => "default",
         None if job.is_label_read_turn() => "default",
         None if job.mode == "auto" => "auto",
         None if job.can_write => "acceptEdits",
@@ -320,9 +316,7 @@ fn configure_permissions(
         .arg(mcp_config)
         // Right in the middle of the turn, ask the Hub, the Hub holds until the user clicks.
         .args(["--permission-prompt-tool", "mcp__strix__hub_permission"]);
-    let restricted = requires_restricted_profile(job);
-    let strix_only = job.permission_mode.is_some() && !job.can_write;
-    if restricted {
+    if requires_restricted_profile(job) {
         let config = projects
             .and_then(Path::parent)
             .context("Could not locate Claude Code's settings directory")?;
@@ -339,18 +333,6 @@ fn configure_permissions(
         let settings = auto_settings(config, &job.folder, job.can_write)?;
         cmd.arg("--restricted")
             .args(["--tools", &tools, "--settings", &settings.to_string()]);
-    } else if strix_only {
-        // The Hub can approve writes under .strix/ when Claude asks per file.
-        cmd.args(["--tools", EDIT_TOOLS]);
-    }
-    let manual = job.permission_mode == Some(RoomPermissionMode::Manual);
-    if !restricted && (strix_only || manual) {
-        let mut ask = WRITE_TOOLS.to_vec();
-        if !strix_only {
-            ask.extend(["Bash", "PowerShell"]);
-        }
-        let settings = serde_json::json!({"permissions": {"ask": ask}});
-        cmd.args(["--settings", &settings.to_string()]);
     }
     Ok(())
 }

@@ -18,10 +18,7 @@ use strix::watch::{self, ActiveRoom, Tools};
 use strix::{db, git::PrState, hub::Hub};
 
 fn hub() -> Arc<Hub> {
-    Arc::new(Hub::new(
-        db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ))
+    Arc::new(Hub::new(db::open_in_memory().unwrap()))
 }
 
 /// Add a member of `app` to the room holding `label`; return member_key.
@@ -210,7 +207,7 @@ async fn reads_git_branch_and_prs_with_gh() {
     if strix::git::find_program("git").is_none() {
         return;
     }
-    let hub = hub();
+    let hub = std::sync::Arc::new(hub());
     let proj = tempfile::tempdir().unwrap();
     let p = proj.path();
     git(p, &["init", "-q", "-b", "feat/payment"]);

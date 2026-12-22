@@ -4,7 +4,7 @@ use super::*;
 use crate::db;
 
 fn hub() -> Hub {
-    Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
+    Hub::new(db::open_in_memory().unwrap())
 }
 
 fn draft(name: &str, instructions: &str) -> SkillDraft {
@@ -829,21 +829,6 @@ fn a_proposal_needs_when_to_use_and_writes_nothing_when_invalid() {
         error,
         format!("{NAME_REQUIRED}; {DESCRIPTION_REQUIRED_WHILE_ON}; {INSTRUCTIONS_REQUIRED}")
     );
-    assert_eq!(skill_count(&hub), before);
-}
-
-#[test]
-fn observers_cannot_propose_skills() {
-    let hub = hub();
-    let (id, key) = proposer(&hub);
-    hub.conn()
-        .execute("UPDATE members SET observer = 1 WHERE id = ?1", [id])
-        .unwrap();
-    let before = skill_count(&hub);
-    let error = hub
-        .propose_skill(&key, &proposal("Triage", "When triaging.", "Ask first."))
-        .unwrap_err();
-    assert_eq!(error.to_string(), "Observers cannot propose skills");
     assert_eq!(skill_count(&hub), before);
 }
 

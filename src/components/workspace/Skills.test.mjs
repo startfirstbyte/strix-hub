@@ -1192,7 +1192,7 @@ test("the editor lists the trusted scripts of a saved skill and reads them again
   await mountSkills(t, client);
 
   assert.match(trustSection().textContent, /Always allowed/);
-  assert.match(trustSection().textContent, /except in Manual mode\./);
+  assert.match(trustSection().textContent, /except in rooms that use legacy settings\./);
   assert.deepEqual(trustRows(), ["check.shshopRevoke", "check.shsiteRevoke"]);
 });
 

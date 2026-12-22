@@ -19,13 +19,16 @@ impl Gate for FixRounds {
 
     fn check(&self, context: &GateContext, _: &Value) -> Result<GateResult> {
         let review = verification::latest_review(context.queries(), context.task_id)?;
-        let Some(findings) = review.as_ref().and_then(|review| review.final_findings()) else {
+        let Some((round, findings)) = review
+            .as_ref()
+            .and_then(|review| Some((review.round, review.final_findings()?)))
+        else {
             return Ok(GateResult::Pass);
         };
         Ok(GateResult::Wait(
             WaitFor::User,
             format!(
-                "Two independent review rounds are complete. Decide how to handle the remaining findings:\n- {}",
+                "Independent review round {round} left open findings. Choose Request review to have them fixed and reviewed again, or Mark done to accept them:\n- {}",
                 findings.join("\n- ")
             ),
         ))

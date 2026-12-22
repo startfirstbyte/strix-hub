@@ -10,7 +10,7 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let hub = Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777");
+    let hub = Hub::new(db::open_in_memory().unwrap());
     let code = hub.create_room("", "Work", None, "review").unwrap().code;
     let (room, key) = hub.add_test_member(&code, "claude_code").unwrap();
     let member = hub.member(&key).unwrap().id;

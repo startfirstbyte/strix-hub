@@ -15,10 +15,11 @@ impl Hub {
             let tx = conn.transaction()?;
             let rid = room_id(&tx, code)?;
             let out = post_inner(&tx, rid, None, "chat", body, None)?;
+            crate::tasks::retry::clear_unread(&tx, &out.1)?;
             tx.commit()?;
             out
         };
-        self.wake(&woken);
+        self.wake_for_user(&woken);
         Ok(id)
     }
 
@@ -67,18 +68,16 @@ impl Hub {
                     params![msg_id, aid, rid],
                 )?;
             }
+            crate::tasks::retry::clear_unread(&tx, &woken)?;
             tx.commit()?;
             (msg_id, woken)
         };
-        self.wake(&woken);
+        self.wake_for_user(&woken);
         Ok(id)
     }
 
     pub fn post_agent(&self, key: &str, body: &str, reply_to: Option<i64>) -> Result<String> {
         let m = self.member(key)?;
-        if m.observer {
-            bail!("Observers cannot post to the room");
-        }
         let tokens = text::estimate_tokens(body);
         if tokens > MAX_MESSAGE_TOKENS {
             bail!(
@@ -334,6 +333,9 @@ fn without_file_mentions(body: &str, names: &mut [String]) -> String {
     result
 }
 
+pub(super) const NO_RECIPIENT_NOTICE: &str =
+    "No agent received this request. Choose an available agent before retrying.";
+
 fn post_routed(
     conn: &Connection,
     room_id: i64,
@@ -371,12 +373,9 @@ fn post_routed(
     };
     let msg_id = insert_message(conn, room_id, sender, kind, body, reply_to, None)?;
     let members = room_members(conn, room_id)?;
-    let has_master = members.iter().any(|m| m.master && !m.observer);
+    let has_master = members.iter().any(|m| m.master);
     let fallback_to_master = sender.is_none()
-        && (mentions.is_empty()
-            || !members
-                .iter()
-                .any(|rm| !rm.observer && mentioned(&mentions, rm)));
+        && (mentions.is_empty() || !members.iter().any(|rm| mentioned(&mentions, rm)));
     let woken = deliver(
         conn,
         room_id,
@@ -391,8 +390,8 @@ fn post_routed(
     if sender.is_none() && kind == "chat" && woken.is_empty() {
         conn.execute(
             "INSERT INTO messages(room_id, kind, reply_to_id, body)
-             VALUES (?1, 'event', ?2, 'No agent received this request. Choose an available agent before retrying.')",
-            params![room_id, msg_id],
+             VALUES (?1, 'event', ?2, ?3)",
+            params![room_id, msg_id, NO_RECIPIENT_NOTICE],
         )?;
     }
     conn.execute(
@@ -431,7 +430,7 @@ pub(crate) fn insert_message(
 }
 
 /// Insert the message into each room member's inbox except the sender's. `wake` decides who is
-/// woken. An observer is never woken.
+/// woken.
 pub(crate) fn deliver(
     conn: &Connection,
     room_id: i64,
@@ -444,7 +443,7 @@ pub(crate) fn deliver(
         if Some(rm.id) == sender {
             continue;
         }
-        let wake = !rm.observer && wake(&rm);
+        let wake = wake(&rm);
         conn.execute(
             "INSERT INTO inbox(member_id, message_id, wake) VALUES (?1, ?2, ?3)",
             params![rm.id, msg_id, wake as i64],

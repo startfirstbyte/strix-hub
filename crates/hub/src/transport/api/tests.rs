@@ -11,10 +11,7 @@ use crate::agents::Provider;
 #[tokio::test]
 async fn upload_yields_while_waiting_for_the_files_lock() {
     let project = tempfile::tempdir().unwrap();
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room("", "upload", project.path().to_str(), "review")
         .unwrap();
@@ -50,10 +47,7 @@ async fn upload_yields_while_waiting_for_the_files_lock() {
 #[tokio::test(flavor = "multi_thread")]
 async fn project_routes_rename_and_delete() {
     let (proj, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room("", "projects", proj.path().to_str(), "review")
         .unwrap();
@@ -91,10 +85,7 @@ async fn project_routes_rename_and_delete() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn skill_routes_save_archive_and_restore() {
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
@@ -188,10 +179,7 @@ async fn skill_routes_save_archive_and_restore() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn skill_enabled_route_turns_a_skill_on_and_off() {
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
@@ -261,10 +249,7 @@ async fn skill_enabled_route_turns_a_skill_on_and_off() {
 #[tokio::test(flavor = "multi_thread")]
 async fn upload_file_and_send_message_route_works() {
     let proj = tempfile::tempdir().unwrap();
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room("", "upload", Some(proj.path().to_str().unwrap()), "review")
         .unwrap();
@@ -324,10 +309,7 @@ async fn upload_file_and_send_message_route_works() {
 #[tokio::test(flavor = "multi_thread")]
 async fn file_content_serves_non_ascii_names() {
     let proj = tempfile::tempdir().unwrap();
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room(
             "",
@@ -1225,10 +1207,7 @@ async fn providers_http_route_switches_cli_paths_and_supports_refresh() {
         },
     ));
 
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let router = router_with_provider_cache(hub, cache);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1317,10 +1296,7 @@ async fn providers_http_route_switches_cli_paths_and_supports_refresh() {
 async fn labels_and_room_defaults_api() {
     let proj = tempfile::tempdir().unwrap();
     let folder = proj.path().to_str().unwrap().to_string();
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router_hub = Arc::clone(&hub);
@@ -1629,10 +1605,7 @@ async fn room_tasks_and_task_actions_api() {
 
     let proj = tempfile::tempdir().unwrap();
     let folder = proj.path().to_str().unwrap().to_string();
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router_hub = Arc::clone(&hub);
@@ -1872,10 +1845,7 @@ async fn room_tasks_and_task_actions_api() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn room_rename_and_delete_routes() {
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let code = hub.create_room("Old", "", None, "review").unwrap().code;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1921,10 +1891,7 @@ async fn room_rename_and_delete_routes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn room_usage_route_lists_models_and_unmeasured_runs() {
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let code = hub.create_room("Usage", "", None, "review").unwrap().code;
     let (room, key) = hub.add_test_member(&code, "claude_code").unwrap();
     let member = hub.member(&key).unwrap().id;
@@ -1978,10 +1945,7 @@ async fn room_usage_route_lists_models_and_unmeasured_runs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn members_and_agent_lifecycle_routes() {
     let proj = tempfile::tempdir().unwrap();
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let code = hub
         .create_room("Team", "", Some(proj.path().to_str().unwrap()), "review")
         .unwrap()
@@ -2046,10 +2010,7 @@ async fn canvas_files_and_env_routes() {
     std::fs::create_dir_all(&board_dir).unwrap();
     std::fs::write(board_dir.join("Hero.html"), "<h1>Hello</h1>").unwrap();
 
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let code = hub
         .create_room("Design", "", Some(proj.path().to_str().unwrap()), "review")
         .unwrap()
@@ -2246,10 +2207,7 @@ async fn api_error_maps_bad_request_not_found_and_internal_without_logging_priva
 
 #[tokio::test(flavor = "multi_thread")]
 async fn internal_database_failure_returns_500_json_error_over_http() {
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     hub.conn()
         .execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE rooms;")
         .unwrap();
@@ -2283,10 +2241,7 @@ async fn upload_storage_io_failure_returns_500_with_redacted_log_and_bad_input_s
     // Place a regular file where `.strix/files` must be created to trigger an internal storage I/O error.
     std::fs::write(proj.path().join(".strix/files"), b"not a directory").unwrap();
 
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let code = hub
         .create_room("Upload", "", Some(proj.path().to_str().unwrap()), "review")
         .unwrap()
@@ -2364,10 +2319,7 @@ async fn upload_storage_io_failure_returns_500_with_redacted_log_and_bad_input_s
 
 #[tokio::test(flavor = "multi_thread")]
 async fn skill_revision_routes_return_documents_or_404() {
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
@@ -2459,10 +2411,7 @@ async fn skill_revision_routes_return_documents_or_404() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn skill_revision_routes_return_scripts_or_404() {
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(hub)).await.unwrap() });
@@ -2558,10 +2507,7 @@ async fn skill_revision_routes_return_scripts_or_404() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn skill_script_trust_routes_list_and_revoke() {
-    let hub = Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     hub.conn()
         .execute_batch(
             "INSERT INTO projects(id, name, folder) VALUES (1, 'shop', '/work/shop');

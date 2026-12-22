@@ -3,7 +3,9 @@ use super::cli::parse_cli_version;
 use super::prompts::{HISTORY_GUIDANCE, RESPONSE_GUIDANCE};
 use super::providers::{build_command, final_reply};
 use super::runner;
-use super::scheduler::{apply_wake_now, note_turn_done, should_defer_code_turn};
+use super::scheduler::{
+    TurnDone, TurnResult, apply_wake_now, note_turn_done, should_defer_code_turn,
+};
 use super::session::{handoff_due, rollover_limit_from};
 use super::turn::rules_summary;
 use crate::hub::{Hub, insert_event, room_id};
@@ -12,15 +14,14 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
 
-#[tokio::test]
-async fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
+#[test]
+fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_labels_room(
             dir.path().to_str().unwrap(),
@@ -53,11 +54,9 @@ async fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
         .unwrap();
     hub.post_user(&room.code, "@Claude make the second edit")
         .unwrap();
-    let sem = Semaphore::new(2);
-    let running = std::sync::Mutex::default();
+    let mut running = crate::agents::RunningTurns::new();
     let cancel = CancellationToken::new();
-    let (_permit, job, turn) = acquire_agent_turn(&hub, &sem, &running, codex, &cancel)
-        .await
+    let (job, turn) = admit_agent_turn(&hub, &mut running, codex, &cancel)
         .unwrap()
         .unwrap();
     assert!(turn.woken_by_user);
@@ -69,19 +68,18 @@ async fn direct_user_chat_without_a_task_can_write_and_hold_the_writer_lock() {
         hub.write_policy(&hub.conn(), codex).unwrap(),
         crate::permissions::WritePolicy::Full
     );
-    assert!(running.lock().unwrap()[&codex].1);
+    assert!(running[&codex].1);
     assert!(
-        acquire_agent_turn(&hub, &sem, &running, claude, &CancellationToken::new())
-            .await
+        admit_agent_turn(&hub, &mut running, claude, &CancellationToken::new())
             .unwrap()
             .is_none()
     );
 }
 
-#[tokio::test]
-async fn full_access_applies_to_all_eligible_writers_in_the_room() {
+#[test]
+fn full_access_applies_to_all_eligible_writers_in_the_room() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let code_label = hub
         .list_labels()
         .unwrap()
@@ -141,26 +139,22 @@ async fn full_access_applies_to_all_eligible_writers_in_the_room() {
     hub.create_tasks(&master, &specs).unwrap();
     hub.dispatch_for_test(&room.code);
 
-    let sem = Semaphore::new(3);
-    let running = std::sync::Mutex::new(HashMap::new());
+    let mut running = crate::agents::RunningTurns::new();
     // A turn with neither a user chat wake nor a task stays in the base room mode.
     {
-        let (_, job, turn) =
-            acquire_agent_turn(&hub, &sem, &running, codex, &CancellationToken::new())
-                .await
-                .unwrap()
-                .unwrap();
+        let (job, turn) = admit_agent_turn(&hub, &mut running, codex, &CancellationToken::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(job.permission_mode, Some(RoomPermissionMode::Auto));
         assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Auto));
         assert_eq!(job.turn_access, Some(TurnAccess::Read));
         assert!(!job.can_write);
-        assert!(!running.lock().unwrap()[&codex].1);
+        assert!(!running[&codex].1);
     }
     // Both eligible writers receive FullAccess in the same room.
     for writer in [agy, claude] {
         let cancel = CancellationToken::new();
-        let (_, job, turn) = acquire_agent_turn(&hub, &sem, &running, writer, &cancel)
-            .await
+        let (job, turn) = admit_agent_turn(&hub, &mut running, writer, &cancel)
             .unwrap()
             .unwrap();
         assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
@@ -168,22 +162,21 @@ async fn full_access_applies_to_all_eligible_writers_in_the_room() {
         assert!(hub.with_full_access_turn(&job, || Ok(())).is_ok());
         if writer == agy {
             assert!(
-                acquire_agent_turn(&hub, &sem, &running, claude, &cancel)
-                    .await
+                admit_agent_turn(&hub, &mut running, claude, &cancel)
                     .unwrap()
                     .is_none()
             );
         }
         hub.finish_full_access_turn(&job);
-        running.lock().unwrap().remove(&writer);
+        running.remove(&writer);
     }
     assert!(hub.room_full_access_state(&room.code).unwrap().1.active);
 }
 
-#[tokio::test]
-async fn changing_mode_cancels_full_access_before_another_launch() {
+#[test]
+fn changing_mode_cancels_full_access_before_another_launch() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Revoke", dir.path().to_str(), "review")
         .unwrap();
@@ -194,14 +187,12 @@ async fn changing_mode_cancels_full_access_before_another_launch() {
         .launch_test_agent(&room.code, Provider::Claude, &["Code review"])
         .unwrap();
     hub.set_agent_session(writer, "session").unwrap();
-    let sem = Semaphore::new(1);
-    let running = std::sync::Mutex::new(HashMap::new());
+    let mut running = crate::agents::RunningTurns::new();
     // A turn the user woke may write, which Full access needs.
     hub.post_user(&room.code, "@Codex start").unwrap();
     hub.grant_full_access(&room.code).unwrap();
     let cancel = CancellationToken::new();
-    let (_, job, _) = acquire_agent_turn(&hub, &sem, &running, writer, &cancel)
-        .await
+    let (job, _) = admit_agent_turn(&hub, &mut running, writer, &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(job.permission_mode, Some(RoomPermissionMode::FullAccess));
@@ -210,7 +201,7 @@ async fn changing_mode_cancels_full_access_before_another_launch() {
     assert!(!hub.room_full_access_state(&room.code).unwrap().1.active);
     assert!(cancel.is_cancelled());
     assert!(hub.with_full_access_turn(&job, || Ok(())).is_err());
-    running.lock().unwrap().remove(&writer);
+    running.remove(&writer);
     // Restarting one member cancels only its running turn without revoking the room grant.
     hub.grant_full_access(&room.code).unwrap();
     hub.restart_agent(other).unwrap();
@@ -218,35 +209,9 @@ async fn changing_mode_cancels_full_access_before_another_launch() {
 }
 
 #[test]
-fn restart_leaves_isolated_auto_but_resume_preserves_it() {
+fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
-    let room = hub
-        .create_room("", "Recovery", dir.path().to_str(), "review")
-        .unwrap();
-    let id = hub
-        .launch_test_agent(&room.code, Provider::Antigravity, &["Code"])
-        .unwrap();
-    let isolated = || {
-        RoomPermissionMode::Auto.uses_isolation(
-            Provider::Antigravity,
-            hub.members(&room.code).unwrap()[0].isolated,
-        )
-    };
-    hub.set_agent_session(id, "isolated:demo").unwrap();
-    hub.resume_agent(id).unwrap();
-    assert!(isolated());
-    hub.restart_agent(id).unwrap();
-    assert!(!isolated());
-}
-
-#[tokio::test]
-async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let code_label = hub
         .list_labels()
         .unwrap()
@@ -281,22 +246,22 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
     let member = hub
         .launch_labels_agent(&room.code, Provider::Codex, &[code_label], None, None)
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::Manual)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let original_job = hub.agent_job(member).unwrap().unwrap();
     assert!(original_job.can_write);
-    let sem = Semaphore::new(1);
-    let held = sem.acquire().await.unwrap();
     let cancel = CancellationToken::new();
-    let running = std::sync::Mutex::new(HashMap::from([(member, (room.id, false))]));
-    running.lock().unwrap().insert(other, (room.id, true));
-    let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
-    tokio::pin!(waiting);
-    tokio::select! {
-        biased;
-        _ = &mut waiting => panic!("The queued worker took an occupied slot"),
-        _ = std::future::ready(()) => {}
-    }
+    // Turns of other rooms hold every slot.
+    let busy = (1..=MAX_READ_TURNS as i64).map(|n| (-n, (0, false)));
+    let full = || crate::agents::RunningTurns::from_iter(busy.clone());
+    assert!(
+        admit_agent_turn(&hub, &mut full(), member, &cancel)
+            .unwrap()
+            .is_none(),
+        "The queued worker took an occupied slot"
+    );
+    let mut running = crate::agents::RunningTurns::from([(other, (room.id, true))]);
     hub.update_member_labels(member, &[], None, None).unwrap();
     let master = hub.agent_job(other).unwrap().unwrap().key;
     let tasks = serde_json::from_value::<Vec<crate::tasks::TaskSpec>>(json!([
@@ -314,8 +279,9 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
             &format!("@{mention} Proceed with the updated settings"),
         )
         .unwrap();
-    drop(held);
-    let (permit, job, turn) = waiting.await.unwrap().unwrap();
+    let (job, turn) = admit_agent_turn(&hub, &mut running, member, &cancel)
+        .unwrap()
+        .unwrap();
     assert_eq!(turn.permission_mode, Some(RoomPermissionMode::Auto));
     assert_eq!(job.permission_mode, turn.permission_mode);
     assert_eq!(turn.inbox_mark, follow_up);
@@ -328,32 +294,28 @@ async fn queued_turn_refreshes_mode_and_writer_access_after_its_slot_opens() {
         args.windows(2)
             .any(|pair| pair == ["--sandbox", "read-only"])
     );
-    drop(permit);
 
-    let held = sem.acquire().await.unwrap();
-    let waiting = acquire_agent_turn(&hub, &sem, &running, member, &cancel);
-    tokio::pin!(waiting);
-    tokio::select! {
-        biased;
-        _ = &mut waiting => panic!("The queued worker took an occupied slot"),
-        _ = std::future::ready(()) => {}
-    }
+    running.remove(&member);
+    assert!(
+        admit_agent_turn(&hub, &mut full(), member, &cancel)
+            .unwrap()
+            .is_none(),
+        "The queued worker took an occupied slot"
+    );
     hub.update_member_labels(member, &[code_label], None, None)
         .unwrap();
-    drop(held);
-    let (_, job, _) = waiting.await.unwrap().unwrap();
+    let (job, _) = admit_agent_turn(&hub, &mut running, member, &cancel)
+        .unwrap()
+        .unwrap();
     assert_eq!(job.turn_access, Some(TurnAccess::Read));
     assert!(!job.can_write);
-    assert!(!running.lock().unwrap()[&member].1);
+    assert!(!running[&member].1);
 }
 
 #[test]
 fn large_session_rolls_over_with_full_context_pack() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -424,10 +386,7 @@ fn large_session_rolls_over_with_full_context_pack() {
 
 #[test]
 fn near_limit_prompt_and_rollover_deliver_the_handoff_once() {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let folder = tempfile::tempdir().unwrap();
     let room = hub
         .create_room("", "Session", folder.path().to_str(), "review")
@@ -512,10 +471,7 @@ fn near_limit_prompt_and_rollover_deliver_the_handoff_once() {
 
 #[test]
 fn unread_rollover_handoff_survives_the_next_admission() {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let folder = tempfile::tempdir().unwrap();
     let room = hub
         .create_room("", "Session", folder.path().to_str(), "review")
@@ -587,12 +543,42 @@ fn session_handoff_threshold_uses_the_rollover_limit() {
 }
 
 #[test]
+fn rollover_refuses_to_replace_a_session_that_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
+    let room = hub
+        .create_room("", "Rollover", dir.path().to_str(), "review")
+        .unwrap();
+    let id = hub
+        .launch_test_agent(&room.code, Provider::Claude, &["Code"])
+        .unwrap();
+    hub.set_agent_session(id, "older-session").unwrap();
+    let mut job = hub.agent_job(id).unwrap().unwrap();
+    hub.set_agent_session(id, "newer-session").unwrap();
+    hub.note_session_size(id, SessionSize::Exact(2_000))
+        .unwrap();
+
+    let error = hub.roll_large_session(&mut job, 1_000).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "The agent session changed before replacement"
+    );
+    let stored: String = hub
+        .conn()
+        .query_row(
+            "SELECT cli_session_id FROM members WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "newer-session");
+}
+
+#[test]
 fn antigravity_rollover_drops_conversation() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -616,10 +602,7 @@ fn antigravity_rollover_drops_conversation() {
 #[test]
 fn restart_sends_full_context_pack() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Session", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -649,10 +632,7 @@ fn restart_sends_full_context_pack() {
 #[test]
 fn agent_messages_are_batched_but_user_messages_wake_now() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "gom", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -693,10 +673,7 @@ fn agent_messages_are_batched_but_user_messages_wake_now() {
 #[test]
 fn failed_turn_sleeps_with_wake_error_instead_of_going_offline() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Error", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -738,15 +715,13 @@ fn mcp_turn_setup(
     proj: &Path,
     claude: Option<PathBuf>,
     timeout: Duration,
-) -> (Hub, AgentEngine, AgentJob) {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+) -> (std::sync::Arc<Hub>, AgentEngine, AgentJob) {
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room("", "Work", Some(proj.to_str().unwrap()), "review")
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let id = hub
         .launch_test_agent(&room.code, Provider::Claude, &["Code"])
@@ -1131,14 +1106,12 @@ fn temp_mcp_config_is_exclusive_and_removed_on_drop() {
 #[tokio::test]
 async fn turn_streams_activity_while_running() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     let room = hub
         .create_room("", "Flow", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let id = hub
         .launch_test_agent(&room.code, Provider::Claude, &["Code"])
@@ -1192,10 +1165,7 @@ async fn turn_streams_activity_while_running() {
 #[test]
 fn stopped_or_resumed_turn_posts_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1229,10 +1199,7 @@ fn stopped_or_resumed_turn_posts_nothing() {
 #[test]
 fn interrupted_antigravity_auto_turn_reports_pending_card_once() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1270,10 +1237,7 @@ fn interrupted_antigravity_auto_turn_reports_pending_card_once() {
 #[test]
 fn interrupted_turns_are_reset_on_start() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1314,7 +1278,7 @@ fn interrupted_turns_are_reset_on_start() {
 fn restart_reports_each_read_request_and_leaves_undelivered_mentions_queued() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("strix.db");
-    let open_hub = || Hub::new(crate::db::open(&db_path).unwrap(), "http://127.0.0.1:7777");
+    let open_hub = || Hub::new(crate::db::open(&db_path).unwrap());
     let hub = open_hub();
     let room = hub
         .create_labels_room(
@@ -1374,10 +1338,7 @@ fn restart_reports_each_read_request_and_leaves_undelivered_mentions_queued() {
 #[test]
 fn a_successful_turn_without_a_reply_posts_a_linked_notice() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1407,10 +1368,7 @@ fn a_successful_turn_without_a_reply_posts_a_linked_notice() {
 #[test]
 fn queued_turn_notice_posts_once_per_wait() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1435,10 +1393,7 @@ fn queued_turn_notice_posts_once_per_wait() {
 #[test]
 fn interrupted_turns_also_resets_running_labels_tasks() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let label_id = |name: &str| -> i64 {
         hub.conn()
             .query_row("SELECT id FROM labels WHERE name = ?1", [name], |r| {
@@ -1774,10 +1729,7 @@ fn non_writers_cannot_edit_on_their_own() {
 #[test]
 fn agent_job_knows_who_may_write() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "ghi", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -1802,10 +1754,7 @@ fn agent_job_knows_who_may_write() {
 #[test]
 fn supports_legacy_gemini_cli_and_antigravity_rows() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room(
             "",
@@ -1976,12 +1925,12 @@ fn permission_mode_guides_codex_writers_to_native_approvals() {
     use RoomPermissionMode::*;
     let mut job = prompt_test_job();
     job.provider = Provider::Codex;
-    for mode in [None, Some(Auto), Some(Manual), Some(AcceptEdits)] {
+    for mode in [None, Some(Auto)] {
         job.permission_mode = mode;
         for writer in [true, false] {
             job.can_write = writer;
             let text = prompt(&job);
-            let interactive = writer && matches!(mode, Some(Auto | Manual | AcceptEdits));
+            let interactive = writer && mode == Some(Auto);
             assert_eq!(text.contains("native approval"), interactive);
             assert_eq!(text.contains("cannot override"), !interactive);
             assert!(!text.contains("hub_permission_request"));
@@ -2009,10 +1958,7 @@ fn prompts_include_shared_guidance_and_the_task_tools() {
 fn agent_job_carries_approved_claude_rules() {
     use crate::permissions::Denial;
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room(
             "",
@@ -2021,7 +1967,8 @@ fn agent_job_carries_approved_claude_rules() {
             "review",
         )
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let id = hub
         .launch_test_agent(&room.code, Provider::Claude, &["Code"])
@@ -2046,10 +1993,7 @@ fn agent_job_carries_approved_claude_rules() {
 fn once_rule_approved_during_a_turn_survives_it() {
     use crate::permissions::Denial;
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room(
             "",
@@ -2058,7 +2002,8 @@ fn once_rule_approved_during_a_turn_survives_it() {
             "review",
         )
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let id = hub
         .launch_test_agent(&room.code, Provider::Claude, &["Code"])
@@ -2091,10 +2036,7 @@ fn once_rule_approved_during_a_turn_survives_it() {
 fn rule_approved_and_read_mid_turn_calls_the_next_turn() {
     use crate::permissions::Denial;
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room(
             "",
@@ -2103,7 +2045,8 @@ fn rule_approved_and_read_mid_turn_calls_the_next_turn() {
             "review",
         )
         .unwrap();
-    hub.set_room_permission_mode(&room.code, RoomPermissionMode::AcceptEdits)
+    hub.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     let id = hub
         .launch_test_agent(&room.code, Provider::Claude, &["Code"])
@@ -2262,10 +2205,7 @@ fn agy_rules_refuse_to_edit_commented_settings() {
 
 #[test]
 fn resume_beats_a_failed_turn_finishing_late() {
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Restart", Some("/tmp/shop"), "review")
         .unwrap();
@@ -2280,6 +2220,14 @@ fn resume_beats_a_failed_turn_finishing_late() {
             .unwrap()
     };
     let mut cooldown = HashMap::new();
+    let failed = |started| TurnDone {
+        member_id: id,
+        result: TurnResult::Failed {
+            stop_reported: false,
+        },
+        started,
+        inbox_mark: 0,
+    };
 
     // Normal failure: record the error and wait for the next attempt.
     let started = Instant::now();
@@ -2288,7 +2236,7 @@ fn resume_beats_a_failed_turn_finishing_late() {
         .unwrap();
     assert!(err.is_some());
     assert!(wake_error(&hub).is_some());
-    note_turn_done(&hub, &mut cooldown, id, false, started);
+    note_turn_done(&hub, &mut cooldown, &failed(started));
     assert!(cooldown.contains_key(&id));
 
     // Resume the waiting time for the next round.
@@ -2303,7 +2251,7 @@ fn resume_beats_a_failed_turn_finishing_late() {
         .unwrap();
     assert!(err.is_none());
     assert!(wake_error(&hub).is_none());
-    note_turn_done(&hub, &mut cooldown, id, false, started);
+    note_turn_done(&hub, &mut cooldown, &failed(started));
     assert!(cooldown.is_empty());
 
     // Start slips after the resume that break down are still the same as usual.
@@ -2313,7 +2261,7 @@ fn resume_beats_a_failed_turn_finishing_late() {
             .unwrap()
             .is_some()
     );
-    note_turn_done(&hub, &mut cooldown, id, false, later);
+    note_turn_done(&hub, &mut cooldown, &failed(later));
     assert!(cooldown.contains_key(&id));
     hub.conn()
         .execute(
@@ -2321,7 +2269,7 @@ fn resume_beats_a_failed_turn_finishing_late() {
             [id],
         )
         .unwrap();
-    note_turn_done(&hub, &mut cooldown, id, false, later);
+    note_turn_done(&hub, &mut cooldown, &failed(later));
     assert!(
         cooldown.is_empty(),
         "The provider reset is the only retry timer"
@@ -2406,10 +2354,7 @@ async fn probe_cli_at_classifies_not_found_failed_and_ready() {
 #[test]
 fn labels_room_agent_job_and_build_command() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Labels", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -2724,10 +2669,7 @@ exit 1"#,
 #[tokio::test]
 async fn cancelled_scheduler_drains_immediate_wakes_before_shutdown() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = std::sync::Arc::new(Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://localhost",
-    ));
+    let hub = std::sync::Arc::new(Hub::new(crate::db::open_in_memory().unwrap()));
     hub.wake_now.lock().unwrap().insert(42);
     let cancel = CancellationToken::new();
     cancel.cancel();
@@ -2751,7 +2693,7 @@ async fn cancelled_scheduler_drains_immediate_wakes_before_shutdown() {
 #[test]
 fn agent_job_reads_labels_from_the_room() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let label = |name: &str| {
         let labels = hub.list_labels().unwrap();
         labels.into_iter().find(|l| l.name == name).unwrap().id
@@ -2841,7 +2783,7 @@ fn agy_turn_rules_child() {
         serde_json::from_value(value["permissions"]["allow"].clone()).unwrap()
     };
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(crate::db::open_in_memory().unwrap(), "http://localhost");
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Rules", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();
@@ -2865,7 +2807,7 @@ fn agy_turn_rules_child() {
     };
     let once = grant("npx tsc", "once");
     let user_owned = grant("cargo test", "once");
-    let always = grant("git add .", "always");
+    let always = grant("make build", "always");
     let seed = json!({"permissions": {"allow": [&user_owned]}});
     std::fs::write(&settings, seed.to_string()).unwrap();
 
@@ -2920,10 +2862,7 @@ fn agy_turn_rules_child() {
 #[test]
 fn queued_requests_show_busy_and_retry_until_the_message_is_read() {
     let dir = tempfile::tempdir().unwrap();
-    let hub = Hub::new(
-        crate::db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    );
+    let hub = Hub::new(crate::db::open_in_memory().unwrap());
     let room = hub
         .create_room("", "Work", Some(dir.path().to_str().unwrap()), "review")
         .unwrap();

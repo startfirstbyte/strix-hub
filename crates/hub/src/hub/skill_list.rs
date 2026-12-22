@@ -16,9 +16,9 @@ const NO_SKILLS_ON: &str =
 /// Add the Skills section to a briefing and return its estimated tokens.
 ///
 /// Every read carries the current list, so a session that resumes after the user changed a skill
-/// still sees the change. Observers get no section, and neither does a library with no skills.
-pub(super) fn append_skill_list(conn: &Connection, m: &Member, out: &mut String) -> Result<usize> {
-    if m.observer || !library_has_skills(conn)? {
+/// still sees the change. A library with no skills gets no section.
+pub(super) fn append_skill_list(conn: &Connection, out: &mut String) -> Result<usize> {
+    if !library_has_skills(conn)? {
         return Ok(0);
     }
     let section = skill_list_section(&agent_skills(conn)?);

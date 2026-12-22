@@ -1,6 +1,6 @@
 import { call, enc } from "./client.ts";
 import type { Member } from "./members.ts";
-import type { PermissionModeMessages, RoomPermissionMode } from "./permissions.ts";
+import type { RoomPermissionMode } from "./permissions.ts";
 import type { Provider } from "./providers.ts";
 
 export type Mode = "review" | "auto";
@@ -35,7 +35,7 @@ export interface ProjectInfo {
 export interface QueuedRequest {
   member_id: number;
   label: string;
-  reason: "queued" | "working" | "busy" | "retry" | "quota";
+  reason: "queued" | "working" | "busy" | "retry" | "stopped" | "quota";
   message_id: number;
   preview: string;
 }
@@ -46,7 +46,6 @@ export interface RoomDetail {
   full_access_session?: boolean;
   full_access_eligible_member_ids?: number[];
   members: Member[];
-  permission_mode_limits: PermissionModeMessages;
   memory_pause?: MemoryPause | null;
   queued?: QueuedRequest[];
 }

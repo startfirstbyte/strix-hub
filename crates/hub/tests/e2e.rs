@@ -28,10 +28,7 @@ const OWNER: &str = "desktop_owner_key";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_token_opens_mcp_but_not_the_user_api() {
-    let hub = Arc::new(Hub::new(
-        db::open_in_memory().unwrap(),
-        "http://127.0.0.1:7777",
-    ));
+    let hub = Arc::new(Hub::new(db::open_in_memory().unwrap()));
     let ct = CancellationToken::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -71,7 +68,7 @@ async fn start() -> (String, CancellationToken, Arc<Hub>) {
 }
 
 async fn start_with_db(conn: rusqlite::Connection) -> (String, CancellationToken, Arc<Hub>) {
-    let hub = Arc::new(Hub::new(conn, "http://127.0.0.1:7777"));
+    let hub = Arc::new(Hub::new(conn));
     let ct = CancellationToken::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -483,30 +480,11 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
     assert_eq!(room["permission_mode"], "auto");
     assert_eq!(room["mode"], "review");
 
-    let detail = api(&base, "GET", &path, json!(null)).await;
-    assert_eq!(detail["permission_mode_limits"]["auto"], json!([]));
-    let available = strix::agents::antigravity_review_configured();
-    let limit = detail["permission_mode_limits"]["manual"][0].as_str();
-    assert_eq!(limit.is_none(), available);
-    if let Some(reason) = limit {
-        assert!(reason.contains("Antigravity"));
+    for mode in ["manual", "accept_edits", "plan"] {
+        let (status, body) =
+            api_response(&base, "POST", &endpoint, json!({"permission_mode": mode})).await;
+        assert_eq!(status, 422, "{body}");
     }
-    let (status, error) = api_response(
-        &base,
-        "POST",
-        &endpoint,
-        json!({"permission_mode": "manual"}),
-    )
-    .await;
-    assert_eq!(status, 400, "{error}");
-    assert_eq!(
-        api(&base, "GET", &path, json!(null)).await["room"]["permission_mode"],
-        "auto"
-    );
-    assert!(detail["permission_mode_limits"].get("plan").is_none());
-    let (status, body) =
-        api_response(&base, "POST", &endpoint, json!({"permission_mode": "plan"})).await;
-    assert_eq!(status, 422, "{body}");
 
     let reopened = api(&base, "GET", &path, json!(null)).await;
     assert_eq!(reopened["room"]["permission_mode"], "auto");
@@ -515,59 +493,6 @@ async fn room_permission_mode_is_saved_and_checked_against_providers() {
     assert_eq!(
         api(&base, "GET", &other_path, json!(null)).await["room"]["permission_mode"],
         "auto"
-    );
-    ct.cancel();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn adding_a_provider_checks_the_saved_permission_mode() {
-    let database = tempfile::tempdir().unwrap();
-    let path = database.path().join("legacy.db");
-    let (base, ct, _hub) = start_with_db(db::open(&path).unwrap()).await;
-    let legacy = rusqlite::Connection::open(&path).unwrap();
-    let folder = tempfile::tempdir().unwrap();
-    let room = api(
-        &base,
-        "POST",
-        "/rooms",
-        json!({"folder": folder.path(), "providers": [{"provider": "claude", "master": true}]}),
-    )
-    .await;
-    let code = room["code"].as_str().unwrap();
-    let path = format!("/rooms/{code}");
-    let add = format!("{path}/agents");
-    let agent = |provider| json!({"provider":provider,"label_ids":[]});
-    for mode in ["manual", "accept_edits"] {
-        legacy
-            .execute(
-                "UPDATE rooms SET permission_mode = ?1 WHERE code = ?2",
-                rusqlite::params![mode, code],
-            )
-            .unwrap();
-        if strix::agents::antigravity_review_configured() {
-            if mode == "manual" {
-                api(&base, "POST", &add, agent("antigravity")).await;
-            }
-            continue;
-        }
-        let before = api(&base, "GET", &path, json!(null)).await["members"].clone();
-        let (status, error) = api_response(&base, "POST", &add, agent("antigravity")).await;
-        assert_eq!(status, 400, "{error}");
-        assert!(error["error"].as_str().unwrap().contains("Choose Auto"));
-        assert_eq!(
-            api(&base, "GET", &path, json!(null)).await["members"],
-            before
-        );
-    }
-    api(&base, "POST", &add, agent("codex")).await;
-    let resulting = api(&base, "GET", &path, json!(null)).await;
-    assert_eq!(resulting["room"]["permission_mode"], "accept_edits");
-    assert!(
-        resulting["members"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|member| member["app"] == "codex")
     );
     ct.cancel();
 }

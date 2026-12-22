@@ -9,17 +9,20 @@ mod dispatch;
 mod gate_timeouts;
 mod plan;
 pub(crate) mod quota;
+pub(crate) mod retry;
 mod settlement;
 mod stage_history;
 mod status;
 pub(crate) use gate_timeouts::gate_timeout_loop;
+pub(crate) use settlement::TaskTurnOutcome;
+pub(crate) use status::cancel_tasks_at_v17;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use dispatch::{
-    deliver_assignment, dispatch_and_report, on_member_added, on_member_labels_changed,
-    on_member_removed, open_task_for_member, pending_result_for_member, prepare_task_state,
-    settle_inbox_through,
+    block_after_expired_permission, deliver_assignment, dispatch_and_report, on_member_added,
+    on_member_labels_changed, on_member_removed, open_task_for_member, pending_result_for_member,
+    prepare_task_state, settle_inbox_through,
 };
 
 pub(crate) use status::{TaskStatus, requeue_after_turn, return_for_changes};
@@ -69,6 +72,8 @@ pub(crate) struct TaskView {
     pub(crate) brief: String,
     pub(crate) state: String,
     pub(crate) waiting_for: Option<String>,
+    /// The review is stuck, and the user may ask for another one with the `review` action.
+    pub(crate) can_request_review: bool,
     pub(crate) note: Option<String>,
     pub(crate) run_seconds: i64,
     pub(crate) tool_count: i64,

@@ -4,6 +4,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::assignment;
+use super::retry::MAX_TURN_ATTEMPTS;
 use super::stage_history::{self, Stage, WaitReason};
 use super::status::{self, Actor, Event, Target};
 use super::{PLAN_REPORT_PREFIX, one_line};
@@ -154,7 +155,7 @@ fn dispatch_candidates(conn: &Connection, room_id: i64) -> Result<Vec<PendingTas
         .collect::<Result<_, _>>()?)
 }
 
-/// Say once per wait, since the last assignment, that nobody can take a quota-limited task.
+/// Say once per wait, since the last task assignment or event, that nobody can take a quota-limited task.
 fn note_quota_wait(
     conn: &Connection,
     room_id: i64,
@@ -162,13 +163,18 @@ fn note_quota_wait(
     holder: &assignment::Candidate,
 ) -> Result<()> {
     let prefix = format!("Task #{task_id} is waiting for quota:");
-    let noted: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM messages WHERE task_id = ?1 AND body LIKE ?2 || '%'
-           AND id > COALESCE((SELECT max(id) FROM messages
-                              WHERE task_id = ?1 AND body LIKE 'Task #' || ?1 || ' cho @%'), 0))",
-        params![task_id, prefix],
-        |row| row.get(0),
-    )?;
+    let noted: bool = conn
+        .query_row(
+            "SELECT body LIKE ?2 || '%'
+             FROM messages
+             WHERE task_id = ?1 AND kind = 'event' AND member_id IS NULL
+             ORDER BY id DESC
+             LIMIT 1",
+            params![task_id, prefix],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
     if noted {
         return Ok(());
     }
@@ -305,7 +311,7 @@ fn dispatch_task(
 ) -> Result<Vec<i64>> {
     status::apply(conn, Target::Task(task.id), Actor::Hub, Event::Dispatch)?;
     let mut body = format!(
-        "Task #{} cho @{} ({}): {}",
+        "Task #{} for @{} ({}): {}",
         task.id, member.label, task.label_name, task.title
     );
     if let Some(previous) = previous {
@@ -447,29 +453,35 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
         title: String,
         status: String,
         note: Option<String>,
+        /// Nobody works on the task until the user or the Master acts.
+        stopped: bool,
     }
 
-    let mut task_stmt = conn
-        .prepare("SELECT id, title, status, note FROM tasks WHERE plan_id = ?1 ORDER BY id ASC")?;
+    let mut task_stmt = conn.prepare(
+        "SELECT id, title, status, note,
+                status = 'blocked' OR (status = 'failed' AND turn_failures >= ?2)
+         FROM tasks WHERE plan_id = ?1 ORDER BY id ASC",
+    )?;
     let mut woken = Vec::new();
     for pid in plan_ids {
         let tasks: Vec<PlanTaskRow> = task_stmt
-            .query_map([pid], |r| {
+            .query_map(params![pid, MAX_TURN_ATTEMPTS], |r| {
                 Ok(PlanTaskRow {
                     id: r.get(0)?,
                     title: r.get(1)?,
                     status: r.get(2)?,
                     note: r.get(3)?,
+                    stopped: r.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
         if tasks.is_empty() {
             continue;
         }
-        let any_blocked = tasks.iter().any(|t| t.status == "blocked");
+        let any_blocked = tasks.iter().any(|t| t.stopped);
         let all_terminal = tasks
             .iter()
-            .all(|t| matches!(t.status.as_str(), "done" | "cancelled" | "blocked"));
+            .all(|t| t.stopped || matches!(t.status.as_str(), "done" | "cancelled"));
         if !any_blocked && !all_terminal {
             continue;
         }
@@ -488,7 +500,7 @@ pub(crate) fn check_plan_completion(conn: &Connection, room_id: i64) -> Result<V
             .iter()
             .map(
                 |t| match t.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                    Some(n) if t.status == "blocked" => {
+                    Some(n) if t.stopped => {
                         format!("#{} {} ({}: {})", t.id, t.title, t.status, one_line(n, 80))
                     }
                     _ => format!("#{} {} ({})", t.id, t.title, t.status),
@@ -545,6 +557,7 @@ pub(super) fn dispatch_and_report_for(
     recheck_gates(conn, room_id)?;
     let mut woken = dispatch_ready_tasks_for(conn, room_id, just_settled)?;
     for pending in harness::pending_in_room(conn, room_id)? {
+        workflow::report_missing_reviewer(conn, pending.task_id)?;
         for reviewer in workflow::request_review(conn, room_id, pending.task_id)? {
             if !woken.contains(&reviewer) {
                 woken.push(reviewer);
@@ -561,6 +574,36 @@ pub(super) fn dispatch_and_report_for(
 
 pub(crate) fn dispatch_and_report(conn: &Connection, room_id: i64) -> Result<Vec<i64>> {
     dispatch_and_report_for(conn, room_id, None)
+}
+
+/// Block a running task whose permission request expired without an answer, and report it. Leaves
+/// the task alone when it waits for something else or another request can still be answered.
+/// Returns the members to wake.
+pub(crate) fn block_after_expired_permission(
+    conn: &Connection,
+    room_id: i64,
+    task: i64,
+    member: i64,
+    note: &str,
+) -> Result<Vec<i64>> {
+    let held: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND status = 'running' AND waiting_on IS NULL)",
+        [task],
+        |r| r.get(0),
+    )?;
+    if !held || crate::permissions::has_pending_for_task(conn, task)? {
+        return Ok(Vec::new());
+    }
+    let blocked = status::apply(
+        conn,
+        Target::Assignment(task, member),
+        Actor::Hub,
+        Event::Block(Some(note)),
+    )?;
+    if blocked == 0 {
+        return Ok(Vec::new());
+    }
+    dispatch_and_report(conn, room_id)
 }
 
 /// Members leave the labeling room: cancel out any member openings, cancel out dependencies, and report plan results.

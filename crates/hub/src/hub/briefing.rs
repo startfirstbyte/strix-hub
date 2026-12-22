@@ -16,57 +16,14 @@ impl Hub {
         let m = self.member(key)?;
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let briefing = briefing(self, &tx, &m, None)?;
-        briefing.acknowledge(&tx, m.id, None, self.has_active_turn(m.id))?;
+        let briefing = briefing(self, &tx, &m)?;
+        briefing.acknowledge(&tx, m.id, self.has_active_turn(m.id))?;
         tx.commit()?;
         Ok(briefing.text)
     }
 
     fn has_active_turn(&self, member_id: i64) -> bool {
         crate::lock_or_recover(&self.active_turns, "active_turns").contains_key(&member_id)
-    }
-
-    #[cfg(any(windows, test))]
-    pub(crate) fn preview_isolated_briefing(&self, key: &str) -> Result<RoomBriefing> {
-        let conn = self.conn();
-        let m = find_member(&conn, key)?.ok_or_else(|| anyhow!("Invalid member_key"))?;
-        let through = self.isolated_read_boundary(m.id);
-        let preview = briefing(self, &conn, &m, through)?;
-        // Negative values still require a full briefing on disconnect. A later
-        // invalidation writes -1 again, even if this preview was already full.
-        if m.needs_full {
-            conn.execute(
-                "UPDATE members SET summary_seen_version = -2 WHERE id = ?1",
-                [m.id],
-            )?;
-        }
-        Ok(preview)
-    }
-
-    #[cfg(any(windows, test))]
-    pub(crate) fn isolated_read_boundary(&self, member_id: i64) -> Option<i64> {
-        crate::lock_or_recover(&self.active_turns, "active_turns")
-            .get(&member_id)
-            .map(|turn| turn.inbox_mark)
-    }
-
-    #[cfg(any(windows, test))]
-    pub(crate) fn acknowledge_isolated_briefing(
-        &self,
-        member_id: i64,
-        session: &str,
-        briefing: &RoomBriefing,
-    ) -> Result<()> {
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        briefing.acknowledge(
-            &tx,
-            member_id,
-            Some(session),
-            self.has_active_turn(member_id),
-        )?;
-        tx.commit()?;
-        Ok(())
     }
 
     #[cfg(test)]
@@ -131,36 +88,26 @@ fn is_cut_of(note: &str, reply: &str) -> bool {
     flat(reply).starts_with(note.trim_end_matches('…').trim_end())
 }
 
-/// Pack the context for the member and mark it as read.
+/// The rendered room context for a member and the message boundary it covers.
 ///
-/// Members need sufficient packages (just in or just changing labels) to receive room information and
-/// The rendered room context and the message boundary it covers.
-pub(crate) struct RoomBriefing {
-    pub(crate) text: String,
+/// Members who just joined or just changed labels receive the full package with room information.
+struct RoomBriefing {
+    text: String,
     through: Option<i64>,
     handoff_id: Option<i64>,
 }
 
 impl RoomBriefing {
-    fn acknowledge(
-        &self,
-        conn: &Connection,
-        member_id: i64,
-        session: Option<&str>,
-        active_turn: bool,
-    ) -> Result<()> {
+    /// Mark the briefing as read by the member.
+    fn acknowledge(&self, conn: &Connection, member_id: i64, active_turn: bool) -> Result<()> {
         let updated = conn.execute(
             "UPDATE members
              SET read_upto_msg_id = CASE
                      WHEN ?2 IS NULL OR read_upto_msg_id > ?2 THEN read_upto_msg_id ELSE ?2 END,
-                 summary_seen_version = CASE
-                     WHEN ?3 IS NOT NULL AND summary_seen_version = -1 THEN -1 ELSE 0 END
-             WHERE id = ?1 AND status != 'removed' AND (?3 IS NULL OR cli_session_id = ?3)",
-            params![member_id, self.through, session],
+                 summary_seen_version = 0
+             WHERE id = ?1 AND status != 'removed'",
+            params![member_id, self.through],
         )?;
-        if updated == 0 && session.is_some() {
-            bail!("The isolated Antigravity session changed before receiving its briefing");
-        }
         if updated != 0
             && let Some(id) = self.handoff_id
         {
@@ -310,12 +257,7 @@ fn design_kit_section(conn: &Connection, room_id: i64) -> Result<String> {
     })
 }
 
-fn briefing(
-    hub: &Hub,
-    conn: &Connection,
-    m: &Member,
-    inbox_through: Option<i64>,
-) -> Result<RoomBriefing> {
+fn briefing(hub: &Hub, conn: &Connection, m: &Member) -> Result<RoomBriefing> {
     let room = briefing_room(conn, m)?;
     let mut out = String::new();
     if m.needs_full {
@@ -332,38 +274,30 @@ fn briefing(
     } else {
         CONTEXT_BUDGET_TOKENS
     };
-    let decisions = room_decisions(conn, m, inbox_through)?;
+    let decisions = room_decisions(conn, m)?;
     if resumed {
         if let Some(decisions) = decisions {
             out.push_str(&decisions.resumed_section());
         }
-    } else if append_room_digest(
-        conn,
-        m,
-        &folders,
-        inbox_through,
-        decisions.as_ref(),
-        &mut out,
-    )? > 0
-    {
+    } else if append_room_digest(conn, m, &folders, decisions.as_ref(), &mut out)? > 0 {
         // The own-message share in append_messages is a quarter of this reduced budget.
         budget = (budget / 2).max(DIGEST_MESSAGE_FLOOR);
         message_floor = DIGEST_MESSAGE_FLOOR;
     }
 
     let handoff_id = append_session_handoff(conn, m, &mut out, &mut budget)?;
-    let skill_tokens = append_skill_list(conn, m, &mut out)?;
+    let skill_tokens = append_skill_list(conn, &mut out)?;
     budget = budget
         .saturating_sub(skill_tokens)
         .max(message_floor.min(budget));
-    let mut messages = briefing_messages(conn, m, inbox_through)?;
+    let mut messages = briefing_messages(conn, m)?;
     localize_attachments(&mut messages.msgs, &folders);
     let shown_whole = append_messages(m, &messages, budget, &mut out);
     append_task_context(conn, m, &folders, &shown_whole, &mut out)?;
 
     let through = conn.query_row(
-        "SELECT max(id) FROM messages WHERE room_id = ?1 AND id <= ?2",
-        params![m.room_id, inbox_through.unwrap_or(i64::MAX)],
+        "SELECT max(id) FROM messages WHERE room_id = ?1",
+        [m.room_id],
         |r| r.get(0),
     )?;
     Ok(RoomBriefing {
@@ -377,7 +311,6 @@ fn append_room_digest(
     conn: &Connection,
     m: &Member,
     folders: &Option<(PathBuf, PathBuf)>,
-    inbox_through: Option<i64>,
     decisions: Option<&RoomDecisions>,
     out: &mut String,
 ) -> Result<usize> {
@@ -396,23 +329,15 @@ fn append_room_digest(
     // Keep room for useful paths even when a large plan fills the task section.
     let mut file_query = conn.prepare(
         "SELECT name, path FROM attachments
-         WHERE room_id = ?1 AND message_id <= ?2 ORDER BY id DESC LIMIT 10",
+         WHERE room_id = ?1 AND message_id IS NOT NULL ORDER BY id DESC LIMIT 10",
     )?;
-    let file_rows = file_query.query_map(
-        params![m.room_id, inbox_through.unwrap_or(i64::MAX)],
-        |row| {
-            let name: String = row.get(0)?;
-            let path: String = row.get(1)?;
-            Ok(format!("- {name} — {}", local_path(folders, &path)))
-        },
-    )?;
+    let file_rows = file_query.query_map([m.room_id], |row| {
+        let name: String = row.get(0)?;
+        let path: String = row.get(1)?;
+        Ok(format!("- {name} — {}", local_path(folders, &path)))
+    })?;
     let files = digest_section("Recent files", file_rows, budget)?;
-    let tasks = digest_tasks(
-        conn,
-        m.room_id,
-        inbox_through,
-        budget - text::estimate_tokens(&files),
-    )?;
+    let tasks = digest_tasks(conn, m.room_id, budget - text::estimate_tokens(&files))?;
     if decisions.is_empty() && tasks.is_empty() && files.is_empty() {
         return Ok(0);
     }
@@ -427,16 +352,11 @@ fn append_room_digest(
 /// Show current task state, with open tasks by newest ID first, then the ten most
 /// recently finished tasks. `digest_section` stops at the first line that does
 /// not fit, dropping the rest in this order.
-fn digest_tasks(
-    conn: &Connection,
-    room_id: i64,
-    inbox_through: Option<i64>,
-    budget: usize,
-) -> Result<String> {
+fn digest_tasks(conn: &Connection, room_id: i64, budget: usize) -> Result<String> {
     let mut query = conn.prepare(
         "WITH room_tasks AS (
              SELECT t.id, t.status, l.name, t.title, t.finished_at,
-                    CASE WHEN t.result_msg_id <= ?2 THEN t.result_msg_id END AS result_msg_id,
+                    t.result_msg_id,
                     substr(t.note, 1, 200) AS note, t.status IN ('done', 'cancelled') AS finished
              FROM tasks t JOIN plans p ON p.id = t.plan_id JOIN labels l ON l.id = t.label_id
              WHERE p.room_id = ?1
@@ -448,7 +368,7 @@ fn digest_tasks(
              UNION ALL SELECT * FROM recent_finished
          ) ORDER BY finished, CASE WHEN finished THEN finished_at END DESC, id DESC",
     )?;
-    let rows = query.query_map(params![room_id, inbox_through.unwrap_or(i64::MAX)], |row| {
+    let rows = query.query_map([room_id], |row| {
         let id: i64 = row.get("id")?;
         let status: String = row.get("status")?;
         let label: String = row.get("name")?;
@@ -640,21 +560,36 @@ struct BriefingMessages {
     called: HashSet<i64>,
 }
 
-fn briefing_messages(
-    conn: &Connection,
-    m: &Member,
-    inbox_through: Option<i64>,
-) -> Result<BriefingMessages> {
+/// Undelivered messages that wake `m` although it already read past them, for example a user
+/// request forwarded from a removed Master.
+fn missed_wake_messages(conn: &Connection, m: &Member, after: i64) -> Result<Vec<MessageView>> {
+    let ids: Vec<i64> = conn
+        .prepare(
+            "SELECT message_id FROM inbox
+             WHERE member_id = ?1 AND wake = 1 AND delivered_at IS NULL AND message_id <= ?2
+             ORDER BY message_id",
+        )?
+        .query_map(params![m.id, after], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut missed = Vec::with_capacity(ids.len());
+    for id in ids {
+        missed.extend(load_messages(conn, m.room_id, id - 1, id, None, 1)?);
+    }
+    Ok(missed)
+}
+
+fn briefing_messages(conn: &Connection, m: &Member) -> Result<BriefingMessages> {
     let after = m.read_upto.unwrap_or(0);
-    let through = inbox_through.unwrap_or(i64::MAX);
     let mut msgs = load_messages(
         conn,
         m.room_id,
         after,
-        through,
+        i64::MAX,
         m.read_upto.map(|_| m.id),
         -1,
     )?;
+    let missed = missed_wake_messages(conn, m, after)?;
+    msgs.splice(0..0, missed);
     // A fresh session also needs the member's own replies, subject to a separate budget.
     let own: HashSet<i64> = match m.read_upto {
         Some(_) => HashSet::new(),
@@ -666,18 +601,22 @@ fn briefing_messages(
     let peers = conn
         .prepare(
             "SELECT id FROM messages
-             WHERE room_id = ?1 AND id > ?2 AND id <= ?3
-               AND member_id IS NOT NULL AND member_id != ?4 AND kind != 'event'",
+             WHERE room_id = ?1 AND id > ?2
+               AND member_id IS NOT NULL AND member_id != ?3 AND kind != 'event'",
         )?
-        .query_map(params![m.room_id, after, through, m.id], |r| r.get(0))?
+        .query_map(params![m.room_id, after, m.id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     // Keep wake messages, including direct notices whose inbox entries were
-    // already marked delivered before the agent called hub_read.
+    // already marked delivered before the agent called hub_read on a resumed
+    // session. On a fresh session (rollover), already-delivered history may be
+    // omitted so the Room digest and recent messages fit within budget.
     let called: HashSet<i64> = conn
         .prepare(
-            "SELECT message_id FROM inbox WHERE member_id = ?1 AND wake = 1 AND message_id > ?2",
+            "SELECT message_id FROM inbox
+             WHERE member_id = ?1 AND wake = 1
+               AND (delivered_at IS NULL OR (?3 AND message_id > ?2))",
         )?
-        .query_map(params![m.id, after], |r| r.get(0))?
+        .query_map(params![m.id, after, m.read_upto.is_some()], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     msgs.retain(|msg| {
         msg.kind != "event"
@@ -709,8 +648,64 @@ pub(super) fn briefing_budget(window: Option<i64>, resumed: bool) -> usize {
     budget as usize
 }
 
-// Select newest first, then display in chronological order. Task context can
-// skip replies that were already shown in full.
+/// Minimum token reserve kept for each older wake message when newer wake messages
+/// compete for the briefing budget, leaving room for a clipped prefix and `hub_history` hint.
+const CALLED_MIN_TOKENS: usize = 32;
+
+/// Reserve budget for wake messages first so none are dropped. Newest wake messages
+/// stay whole when they fit while leaving room for older wake messages; any wake
+/// message that exceeds its remaining share is shortened through [`clip_message`].
+fn select_called_messages(
+    messages: &BriefingMessages,
+    budget: usize,
+    selected: &mut [Option<String>],
+    shown_whole: &mut HashSet<i64>,
+    used: &mut usize,
+    own_used: &mut usize,
+) {
+    let called: Vec<(usize, &MessageView, String, usize)> = messages
+        .msgs
+        .iter()
+        .enumerate()
+        .filter(|(_, msg)| messages.called.contains(&msg.id))
+        .map(|(idx, msg)| {
+            let whole = text::format_message(msg);
+            let cost = text::estimate_tokens(&whole);
+            (idx, msg, whole, cost)
+        })
+        .collect();
+    // Prefix sums of per-message minimum reserves so newest wake messages leave room for older ones.
+    let mut reserve_before = Vec::with_capacity(called.len());
+    let mut acc = 0usize;
+    for (_, _, _, cost) in &called {
+        reserve_before.push(acc);
+        acc = acc.saturating_add((*cost).min(CALLED_MIN_TOKENS));
+    }
+    let mut remaining_budget = budget;
+    for (pos, (idx, msg, whole, cost)) in called.into_iter().enumerate().rev() {
+        let reserve = reserve_before[pos];
+        let available = remaining_budget.saturating_sub(reserve);
+        let line = if cost <= available {
+            whole.clone()
+        } else {
+            let cap = available.max(remaining_budget / (pos + 1));
+            clip_message(&whole, cap, msg.id)
+        };
+        let t = text::estimate_tokens(&line);
+        *used += t;
+        remaining_budget = remaining_budget.saturating_sub(t);
+        if messages.own.contains(&msg.id) {
+            *own_used += t;
+        }
+        if line == whole {
+            shown_whole.insert(msg.id);
+        }
+        selected[idx] = Some(line);
+    }
+}
+
+// Reserve wake messages first, fill the rest newest first, then display in
+// chronological order. Task context can skip replies that were already shown in full.
 fn append_messages(
     m: &Member,
     messages: &BriefingMessages,
@@ -718,17 +713,28 @@ fn append_messages(
     out: &mut String,
 ) -> HashSet<i64> {
     let own_budget = budget / 4;
-    let mut lines: Vec<String> = vec![];
+    let mut selected: Vec<Option<String>> = vec![None; messages.msgs.len()];
     let mut used = 0usize;
     let mut own_used = 0usize;
     let mut dropped: Vec<&MessageView> = vec![];
     let mut shown_whole: HashSet<i64> = HashSet::new();
-    for msg in messages.msgs.iter().rev() {
+    select_called_messages(
+        messages,
+        budget,
+        &mut selected,
+        &mut shown_whole,
+        &mut used,
+        &mut own_used,
+    );
+    for (idx, msg) in messages.msgs.iter().enumerate().rev() {
+        if selected[idx].is_some() {
+            continue;
+        }
         let mine = messages.own.contains(&msg.id);
         let whole = text::format_message(msg);
         let line = if mine {
             clip_message(&whole, OWN_MESSAGE_TOKENS, msg.id)
-        } else if messages.peers.contains(&msg.id) && !messages.called.contains(&msg.id) {
+        } else if messages.peers.contains(&msg.id) {
             clip_message(&whole, PEER_MESSAGE_TOKENS, msg.id)
         } else {
             whole.clone()
@@ -745,9 +751,9 @@ fn append_messages(
         if line == whole {
             shown_whole.insert(msg.id);
         }
-        lines.push(line);
+        selected[idx] = Some(line);
     }
-    lines.reverse();
+    let lines: Vec<String> = selected.into_iter().flatten().collect();
     if !lines.is_empty() {
         out.push_str(&format!(
             "\n## New messages ({})\n{}\n",
@@ -807,8 +813,85 @@ fn limited_list(entries: impl ExactSizeIterator<Item = String>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::briefing_budget;
+    use super::{BriefingMessages, append_messages, briefing_budget};
     use crate::agents::session_rollover_limit_for;
+    use crate::hub::{Member, MessageView};
+    use crate::text;
+    use std::collections::HashSet;
+
+    fn test_member() -> Member {
+        Member {
+            id: 1,
+            room_id: 1,
+            label: "Claude".into(),
+            app: "claude_code".into(),
+            read_upto: Some(0),
+            key: "mk_test".into(),
+            status: "waiting".into(),
+            is_master: true,
+            session_context_window: None,
+            needs_full: false,
+        }
+    }
+
+    fn test_msg(id: i64, from: &str, from_agent: bool, body: String) -> MessageView {
+        MessageView {
+            id,
+            kind: "chat".into(),
+            from: from.into(),
+            from_agent,
+            body,
+            reply_to: None,
+            created_at: 0,
+            attachments: vec![],
+            task_id: None,
+            skills: vec![],
+        }
+    }
+
+    #[test]
+    fn append_messages_reserves_budget_for_called_messages_in_display_order() {
+        let member = test_member();
+        let msgs = vec![
+            test_msg(10, "You", false, "short wake".into()),
+            test_msg(11, "Codex", true, "日".repeat(400)),
+            test_msg(12, "You", false, format!("HUGE_WAKE {}", "日".repeat(600))),
+            test_msg(13, "Codex", true, "日".repeat(400)),
+        ];
+        let briefing_msgs = BriefingMessages {
+            msgs,
+            own: HashSet::new(),
+            peers: HashSet::from([11, 13]),
+            called: HashSet::from([10, 12]),
+        };
+        let budget = 200;
+        let mut out = String::new();
+        let shown_whole = append_messages(&member, &briefing_msgs, budget, &mut out);
+
+        assert!(out.contains("#10 User: short wake"), "{out}");
+        assert!(out.contains("#12 User: HUGE_WAKE"), "{out}");
+        assert!(out.contains("hub_history message_id=12"), "{out}");
+        assert!(shown_whole.contains(&10));
+        assert!(!shown_whole.contains(&12));
+        // Chronological order preserved (#10 appears before #12).
+        let pos10 = out.find("#10 User:").unwrap();
+        let pos12 = out.find("#12 User:").unwrap();
+        assert!(pos10 < pos12, "{out}");
+        // Non-called messages that could not fit are omitted, while called ones stay within budget.
+        assert!(out.contains("2 messages omitted"), "{out}");
+        let section = out
+            .split("## New messages (2)\n")
+            .nth(1)
+            .unwrap()
+            .split("\n(2 messages omitted")
+            .next()
+            .unwrap();
+        assert!(
+            text::estimate_tokens(section) <= budget,
+            "selected lines exceeded budget: {} > {budget}",
+            text::estimate_tokens(section)
+        );
+    }
 
     #[test]
     fn briefing_budget_scales_above_the_fallbacks() {

@@ -13,7 +13,7 @@ use super::*;
 use crate::db;
 
 fn hub() -> Hub {
-    Hub::new(db::open_in_memory().unwrap(), "http://127.0.0.1:7777")
+    Hub::new(db::open_in_memory().unwrap())
 }
 
 fn join(h: &Hub, code: &str, app: &str, label: &str) -> (String, i64) {
@@ -1582,10 +1582,17 @@ fn permission_mode_change_retires_only_this_rooms_once_rules() {
             .iter()
             .any(|r| r.scope == "once")
     };
+    // Saving the mode the room already has keeps them.
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     assert!(has_once(a) && has_once(b));
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+    h.conn()
+        .execute(
+            "UPDATE rooms SET permission_mode=NULL WHERE code=?1",
+            [&code],
+        )
+        .unwrap();
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     assert!(!has_once(a) && !has_once(b));
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
@@ -1656,7 +1663,7 @@ fn requests_expire_after_24_hours() {
             [old],
         )
         .unwrap();
-    h.take_wake_for_test(a);
+    h.take_wake_for_test();
     let rid = rid_of(&h, &code);
     assert_eq!(h.pending_permission_count(rid).unwrap(), 1);
     let list = h.permission_requests(&code).unwrap();
@@ -1665,7 +1672,7 @@ fn requests_expire_after_24_hours() {
     assert_eq!(list[1].status, "pending");
     assert_eq!(status_of(&h, old), "expired");
     assert!(h.decide_permission(old, "once", None, None).is_err());
-    assert!(!h.take_wake_for_test(a));
+    assert!(!h.take_wake_for_test());
     h.decide_permission(fresh, "once", None, None).unwrap();
 
     // Deadline but not listed: the decision was also rejected and expired.
@@ -1676,9 +1683,9 @@ fn requests_expire_after_24_hours() {
             [late],
         )
         .unwrap();
-    h.take_wake_for_test(a);
+    h.take_wake_for_test();
     assert!(h.decide_permission(late, "once", None, None).is_err());
-    assert!(!h.take_wake_for_test(a));
+    assert!(!h.take_wake_for_test());
     assert_eq!(status_of(&h, late), "expired");
 }
 
@@ -1790,7 +1797,7 @@ async fn in_turn_approval_answers_the_waiting_call_without_a_new_turn() {
     let key = key_of(&h, a);
     let before = h.max_rule_id().unwrap();
     let wakes = wake_count(&h, a);
-    h.take_wake_for_test(a);
+    h.take_wake_for_test();
 
     // Once: waiting questions are allowed, rule of thumb, no new calls.
     let call = ask(&h, &key, "npx tsc --noEmit", 10_000);
@@ -1799,7 +1806,7 @@ async fn in_turn_approval_answers_the_waiting_call_without_a_new_turn() {
     assert_eq!(call.await.unwrap(), PromptOutcome::Allow);
     assert_eq!(status_of(&h, id), "approved_once");
     assert_eq!(wake_count(&h, a), wakes);
-    assert!(!h.take_wake_for_test(a));
+    assert!(!h.take_wake_for_test());
     assert!(
         h.turn_rules(a).unwrap().is_empty(),
         "The one-time grant was consumed"
@@ -1881,6 +1888,7 @@ fn claude_review_requires_complete_bounded_changes() {
 #[tokio::test]
 async fn claude_auto_shell_approval_is_live_and_expires_without_reopening() {
     let (h, code, member, other) = setup();
+    let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
@@ -1915,14 +1923,20 @@ async fn claude_auto_shell_approval_is_live_and_expires_without_reopening() {
 #[tokio::test]
 async fn only_a_skill_script_card_accepts_always_among_provider_approvals() {
     let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
     h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     begin_user_turn(&h, member);
     let ask = h.ask_provider_approval(member, "AntigravityCommand", "npm test", None);
     let decide = async {
-        tokio::task::yield_now().await;
-        let card = h.permission_requests(&code).unwrap().pop().unwrap();
+        let id = pending_card(&h, member).await;
+        let card = h
+            .permission_requests(&code)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap();
         assert!(card.in_turn && !card.dangerous && !card.script_trust);
         assert!(h.decide_permission(card.id, "always", None, None).is_err());
         h.decide_permission(card.id, "deny", None, None).unwrap();
@@ -1932,11 +1946,11 @@ async fn only_a_skill_script_card_accepts_always_among_provider_approvals() {
 }
 
 #[tokio::test]
-async fn manual_edit_approval_expires_with_its_waiter() {
+async fn edit_approval_expires_with_its_waiter() {
     let (h, code, member, _) = setup();
     let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     begin_user_turn(&h, member);
     let key = key_of(&h, member);
@@ -2003,7 +2017,7 @@ async fn manual_edit_approval_expires_with_its_waiter() {
 }
 
 #[tokio::test]
-async fn switching_to_plan_preserves_the_running_manual_approval() {
+async fn changing_the_stored_mode_preserves_the_running_approval() {
     let (h, code, member, _) = setup();
     let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
@@ -2019,15 +2033,14 @@ async fn switching_to_plan_preserves_the_running_manual_approval() {
         )
         .unwrap()[0];
     h.decide_permission(saved, "always", None, None).unwrap();
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
-        .unwrap();
     begin_user_turn(&h, member);
 
-    h.set_room_permission_mode(&code, RoomPermissionMode::AcceptEdits)
+    h.conn()
+        .execute("UPDATE rooms SET permission_mode=NULL", [])
         .unwrap();
     assert_eq!(
         h.active_permission_mode(member),
-        Some(RoomPermissionMode::Manual)
+        Some(RoomPermissionMode::Auto)
     );
     let key = key_of(&h, member);
     let request = {
@@ -2045,10 +2058,7 @@ async fn switching_to_plan_preserves_the_running_manual_approval() {
     assert_eq!(request.await.unwrap(), PromptOutcome::Allow);
 
     begin_user_turn(&h, member);
-    assert_eq!(
-        h.active_permission_mode(member),
-        Some(RoomPermissionMode::AcceptEdits)
-    );
+    assert_eq!(h.active_permission_mode(member), None);
 }
 
 #[tokio::test]
@@ -2276,11 +2286,11 @@ fn commit_failure_preserves_the_waiter_and_defers_wake_until_fallback() {
             h.prompt_waits.subscribe(id, member)
         };
         let wakes = wake_count(&h, member);
-        h.take_wake_for_test(member);
+        h.take_wake_for_test();
         let hub = h.clone();
         AFTER_CLAIM.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                assert!(!hub.take_wake_for_test(member), "wake preceded claim");
+                assert!(!hub.take_wake_for_test(), "wake preceded claim");
                 drop(rx);
             }));
         });
@@ -2293,11 +2303,11 @@ fn commit_failure_preserves_the_waiter_and_defers_wake_until_fallback() {
         assert!(h.prompt_waits.has_live_waiter(id));
         assert!(h.turn_rules(member).unwrap().is_empty());
         assert_eq!(wake_count(&h, member), wakes);
-        assert!(!h.take_wake_for_test(member));
+        assert!(!h.take_wake_for_test());
         h.conn().execute_batch("DROP TRIGGER fail_commit").unwrap();
         h.decide_permission(id, decision, None, None).unwrap();
         assert!(!h.prompt_waits.has_live_waiter(id));
-        assert!(h.take_wake_for_test(member));
+        assert!(h.take_wake_for_test());
         assert_eq!(wake_count(&h, member), wakes + 1);
         assert_eq!(
             status_of(&h, id),
@@ -2354,12 +2364,12 @@ fn provider_edit_decision_expires_when_its_waiter_disconnects() {
         };
         AFTER_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || drop(rx))));
         let wakes = wake_count(&h, member);
-        h.take_wake_for_test(member);
+        h.take_wake_for_test();
         let error = h.decide_permission(id, decision, None, None).unwrap_err();
         assert!(error.to_string().contains("provider turn ended"), "{error}");
         assert_eq!(status_of(&h, id), "expired");
         assert_eq!(wake_count(&h, member), wakes);
-        assert!(!h.take_wake_for_test(member));
+        assert!(!h.take_wake_for_test());
     }
 }
 
@@ -2407,6 +2417,49 @@ async fn failed_fallback_inbox_write_restores_a_retryable_approval() {
     assert_eq!(status_of(&h, id), "approved_once");
     assert_eq!(h.turn_rules(a).unwrap().len(), 1);
     assert_eq!(wake_count(&h, a), wakes + 1);
+}
+
+#[tokio::test]
+async fn a_decision_the_waiter_missed_restarts_the_attempt_count() {
+    for decision in ["once", "deny"] {
+        let (h, code, a, _) = setup();
+        let h = std::sync::Arc::new(h);
+        let key = key_of(&h, a);
+        let call = ask(&h, &key, "npx tsc --noEmit", 10_000);
+        let id = pending_card(&h, a).await;
+        let room = rid_of(&h, &code);
+        {
+            let c = h.conn();
+            c.execute("INSERT INTO plans(id,room_id) VALUES(1,?1)", [room])
+                .unwrap();
+            c.execute(
+                "INSERT INTO tasks(id,plan_id,member_id,label_id,title,turn_failures)
+                 VALUES(1,1,?1,(SELECT min(id) FROM labels),'Work',3)",
+                [a],
+            )
+            .unwrap();
+            c.execute("UPDATE permission_requests SET task_id=1 WHERE id=?1", [id])
+                .unwrap();
+        }
+        let failures = || -> i64 {
+            h.conn()
+                .query_row("SELECT turn_failures FROM tasks WHERE id=1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(wake_count(&h, a), 0, "{decision}");
+        assert_eq!(failures(), 3, "{decision}");
+
+        let hub = h.clone();
+        BEFORE_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || hub.drop_prompt_waits(a))));
+        let result = h.decide_permission(id, decision, None, None);
+        BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
+        result.unwrap();
+        assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
+        assert_eq!(wake_count(&h, a), 1, "{decision}");
+        assert_eq!(failures(), 0, "{decision}");
+    }
 }
 
 #[tokio::test]
@@ -2667,7 +2720,7 @@ async fn only_the_writer_edits_files() {
 
 #[tokio::test]
 async fn only_claude_agents_ask_in_turn() {
-    let h = hub();
+    let h = std::sync::Arc::new(hub());
     let room = h
         .create_room("Q", "Test a request", Some("C:/code/q"), "review")
         .unwrap();
@@ -3073,6 +3126,7 @@ async fn multiline_command_without_rule_can_allow_once_in_turn() {
 #[tokio::test]
 async fn rule_free_timeout_as_last_waiter_expires_card_posts_event_and_logs_once() {
     let (h, code, a, _) = setup();
+    let h = std::sync::Arc::new(h);
     let key = key_of(&h, a);
     let input = json!({"command": "cd src && {\nprintf 'private-208'\n}"});
     let capture = DenialCapture::start();
@@ -3106,10 +3160,11 @@ async fn rule_free_timeout_as_last_waiter_expires_card_posts_event_and_logs_once
 }
 
 #[tokio::test]
-async fn manual_edit_summary_error_denies_logs_once_and_marks_turn_denied() {
+async fn edit_summary_error_denies_logs_once_and_marks_turn_denied() {
     let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     begin_user_turn(&h, member);
     let input = json!({"file_path": "C:/code/perm/private-208.rs"});
@@ -3151,7 +3206,7 @@ async fn live_approval_rechecks_write_policy_after_user_allows() {
     let (h, code, member, _) = setup();
     let h = std::sync::Arc::new(h);
     h.set_test_writer(&code, Some(member)).unwrap();
-    h.set_room_permission_mode(&code, RoomPermissionMode::Manual)
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
         .unwrap();
     begin_user_turn(&h, member);
     let key = key_of(&h, member);
@@ -3186,6 +3241,54 @@ async fn live_approval_rechecks_write_policy_after_user_allows() {
         Some(id),
         None,
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_approval_while_waiting_for_db_lock_expires_card() {
+    let (h, code, member, _) = setup();
+    let h = std::sync::Arc::new(h);
+    h.set_test_writer(&code, Some(member)).unwrap();
+    h.set_room_permission_mode(&code, RoomPermissionMode::Auto)
+        .unwrap();
+    begin_user_turn(&h, member);
+
+    // Hold the DB lock on a dedicated OS thread so `begin_live_approval` blocks on `conn()`,
+    // then abort the waiting task before releasing the lock. The card inserted once `conn` is
+    // released must still expire immediately when the discarded `LiveApprovalStart` is dropped.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let hub_lock = h.clone();
+    let locker = std::thread::spawn(move || {
+        let _guard = hub_lock.conn();
+        locked_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+    });
+    locked_rx.recv().unwrap();
+
+    let hub_task = h.clone();
+    let task = tokio::spawn(async move {
+        let _ = hub_task
+            .ask_provider_approval(member, "Bash", "echo hi", None)
+            .await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    task.abort();
+    let _ = task.await;
+    let _ = release_tx.send(());
+    locker.join().unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let cards = h.permission_requests(&code).unwrap();
+            if cards.len() == 1 && cards[0].status == "expired" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("aborted approval card stayed pending instead of expiring");
+    assert!(h.prompt_waits.is_empty());
 }
 
 #[test]
@@ -3289,3 +3392,82 @@ fn split_compound_edge_cases_in_quotes_and_empty_segments() {
 
 mod denial_logs;
 pub(crate) use denial_logs::Capture as DenialCapture;
+
+#[test]
+fn full_access_ends_with_the_last_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = hub();
+    let room = h
+        .create_room("", "Work", dir.path().to_str(), "review")
+        .unwrap();
+    let launch = |provider| {
+        h.launch_test_agent(&room.code, provider, &["Code"])
+            .unwrap()
+    };
+    let active = || h.room_full_access_state(&room.code).unwrap().1.active;
+    let ended = || {
+        let messages = h.messages(&room.code, 0).unwrap();
+        messages
+            .iter()
+            .filter(|m| m.body.starts_with("Full access ended"))
+            .count()
+    };
+    let (first, second) = (
+        launch(crate::agents::Provider::Claude),
+        launch(crate::agents::Provider::Codex),
+    );
+    h.grant_full_access(&room.code).unwrap();
+    h.remove_member(first).unwrap();
+    assert!(active(), "one writer is left");
+    assert_eq!(ended(), 0);
+    h.remove_member(second).unwrap();
+    assert_eq!(ended(), 1);
+    launch(crate::agents::Provider::Claude);
+    assert!(!active(), "a new writer needs a new confirmation");
+}
+
+#[test]
+fn a_decision_reopens_an_agent_that_stopped_after_failed_turns() {
+    let h = hub();
+    let room = h
+        .create_room("Agy", "Reopen", Some("C:/code/agy-reopen"), "review")
+        .unwrap();
+    let (_, agy) = join(&h, &room.code, "antigravity", "Code");
+    let id = h
+        .add_permission_requests(agy, &[bash("git status")])
+        .unwrap()[0];
+    h.wake_now.lock().unwrap().clear();
+    h.decide_permission(id, "once", None, None).unwrap();
+    assert!(h.wake_now.lock().unwrap().contains(&agy));
+}
+
+#[test]
+fn antigravity_always_is_refused_when_the_stored_rule_covers_risky_variants() {
+    let h = hub();
+    let room = h
+        .create_room("Agy", "Status", Some("C:/code/agy-risky"), "review")
+        .unwrap();
+    let (_, agy) = join(&h, &room.code, "antigravity", "Code");
+    for command in ["git status", "npm test", "cargo test"] {
+        let id = h.add_permission_requests(agy, &[bash(command)]).unwrap()[0];
+        let view = |h: &Hub| {
+            let list = h.permission_requests(&room.code).unwrap();
+            list.into_iter().find(|v| v.id == id).unwrap()
+        };
+        assert!(view(&h).once_only, "{command}");
+        let error = h.decide_permission(id, "always", None, None).unwrap_err();
+        assert!(error.to_string().contains("Allow once"), "{error}");
+        assert_eq!(status_of(&h, id), "pending");
+        h.decide_permission(id, "once", None, None).unwrap();
+        assert_eq!(status_of(&h, id), "approved_once");
+    }
+    let id = h.add_permission_requests(agy, &[bash("npx tsc")]).unwrap()[0];
+    for rule in ["command(git)", "command(rm)"] {
+        assert!(
+            h.decide_permission(id, "always", Some(rule), None).is_err(),
+            "{rule}"
+        );
+    }
+    h.decide_permission(id, "always", None, None).unwrap();
+    assert_eq!(status_of(&h, id), "approved_always");
+}

@@ -149,11 +149,7 @@ fn show(code: &str) -> Result<()> {
     let room = r.room.unwrap_or_default();
     println!("{} ({})", room.name, room.mode);
     for m in r.members {
-        let status = if m.asleep {
-            "sleeping (you can close the window)"
-        } else {
-            status_vi(m.status.as_str())
-        };
+        let status = status_vi(m.status.as_str());
         let label_names: Vec<_> = m.labels.iter().map(|l| l.name.as_str()).collect();
         let master_tag = if m.master { " (Master)" } else { "" };
         let labels_text = if label_names.is_empty() {
@@ -315,12 +311,34 @@ fn serve() -> Result<()> {
         let ct = CancellationToken::new();
         let stop = ct.clone();
         tokio::spawn(async move {
-            // Stop the Hub if the signal handler fails, as when Ctrl-C arrives.
-            let _ = tokio::signal::ctrl_c().await;
+            stop_signal().await;
             stop.cancel();
         });
         strix::serve(data, port(), ct).await
     })
+}
+
+/// Wait for Ctrl-C, or on Unix also a termination request or a closed terminal. Agents run in
+/// process groups of their own, so these signals do not reach them and the Hub has to stop them.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let (Ok(mut term), Ok(mut hangup)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        ) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+                _ = hangup.recv() => {}
+            }
+            return;
+        }
+    }
+    // Stop the Hub if the signal handler fails, as when Ctrl-C arrives.
+    // rules-check: allow rust-7-discarded-result an error also has to stop the Hub
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn call<T: DeserializeOwned>(method: &str, path: &str, body: Option<Value>) -> Result<T> {

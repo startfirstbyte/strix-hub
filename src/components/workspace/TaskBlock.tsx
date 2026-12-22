@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { Attachment, Member, Message, PlanView } from "../../lib/api";
+import type { Attachment, Member, Message, PlanView, TaskAction } from "../../lib/api";
 import type { FileRef } from "../../lib/reply";
 import { groupTaskMessages } from "./task/taskMessages";
 import TaskRow from "./task/TaskRow";
@@ -9,7 +9,7 @@ export interface TaskBlockProps {
   members: Member[];
   messages: Message[];
   compact?: boolean;
-  onAction: (taskId: number, action: "retry" | "cancel" | "done") => Promise<void>;
+  onAction: (taskId: number, action: TaskAction) => Promise<void>;
   onOpenFile: (a: Attachment) => void;
   onOpenPath: (f: FileRef) => void;
 }
