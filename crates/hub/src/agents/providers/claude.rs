@@ -1,7 +1,6 @@
 //! Build a Claude Code turn (`claude -p`), parse `stream-json` output, and measure the context window.
 //! The shared agent runner handles process execution, timeouts, and session persistence.
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -286,10 +285,9 @@ fn build_command_in(
     }
     configure_permissions(&mut cmd, job, projects, mcp_config)?;
     // Claude Code is not exempt from the user waiting permission request: it defaulted to push the
-    // MCP call to the background for more than two minutes and in -p mode it lost results.
-    let wait_ms = (crate::permissions::PERMISSION_PROMPT_WAIT + Duration::from_secs(60))
-        .as_millis()
-        .to_string();
+    // MCP call to the background for more than two minutes and in -p mode it lost results. The
+    // limit covers the approval wait and a skill script run, so a slow call is not retried.
+    let wait_ms = crate::permissions::MCP_CALL_BUDGET.as_millis().to_string();
     cmd.env("MCP_TOOL_TIMEOUT", &wait_ms)
         .env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", &wait_ms);
     configure_tool_rules(&mut cmd, job);

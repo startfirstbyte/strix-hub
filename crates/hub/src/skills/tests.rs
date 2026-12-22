@@ -1434,6 +1434,44 @@ fn script_problems_are_reported_together_and_write_nothing() {
 }
 
 #[test]
+fn hidden_and_bidirectional_characters_are_refused_in_scripts() {
+    let hub = hub();
+    for (content, code) in [
+        ("echo hi # \u{202E}fdp.exe", "U+202E"),
+        ("echo \u{2066}hi", "U+2066"),
+        ("echo hi\u{200B}", "U+200B"),
+        ("\u{FEFF}echo hi", "U+FEFF"),
+        ("echo \u{1b}[2Jhi", "U+001B"),
+    ] {
+        assert_eq!(
+            script_problems(
+                &hub,
+                with_scripts("Release", vec![script("run.sh", content)])
+            ),
+            [format!(
+                "run.sh contains a hidden character ({code}). Remove it so the approval card shows exactly what runs."
+            )]
+        );
+    }
+    // NUL keeps its own message, and tabs and Windows line endings stay allowed.
+    assert_eq!(
+        script_problems(
+            &hub,
+            with_scripts("Release", vec![script("run.sh", "a\0b")])
+        ),
+        ["run.sh is not a text file."]
+    );
+    let skill = saved(
+        hub.create_skill(&with_scripts(
+            "Release",
+            vec![script("run.sh", "if true; then\r\n\techo hi\r\nfi\r\n")],
+        ))
+        .unwrap(),
+    );
+    assert_eq!(script_names(&skill), ["run.sh"]);
+}
+
+#[test]
 fn script_limits_accept_the_boundary() {
     let hub = hub();
     let full = "a".repeat(SCRIPT_MAX_BYTES);
