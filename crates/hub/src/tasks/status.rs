@@ -1,5 +1,6 @@
 //! Task lifecycle rules. Callers retain their transaction, authorization and notifications.
 use super::WaitingOn;
+use super::retry::MAX_TURN_ATTEMPTS;
 use super::stage_history::{self, Stage, WaitReason};
 use crate::{
     harness::{self, Completion, profiles::software::workflow},
@@ -7,7 +8,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{
-    Connection, OptionalExtension, params_from_iter,
+    Connection, params, params_from_iter,
     types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef},
 };
 
@@ -47,10 +48,6 @@ impl TaskStatus {
 
     pub(super) fn turn_source(self) -> Option<Self> {
         self.accepts_turn().then_some(self)
-    }
-
-    fn is_stopped(self) -> bool {
-        matches!(self, Self::Blocked | Self::Failed)
     }
 
     fn accepts_turn(self) -> bool {
@@ -511,12 +508,9 @@ fn write_change(
         }
     }
     let stage = observed_stage(event);
-    let was_stopped = if let Some(task) = target.task_id()
-        && !change.status.is_stopped()
-    {
-        is_stopped(conn, task)?
-    } else {
-        false
+    let was_stopped = match target.task_id() {
+        Some(task) => is_stopped(conn, task)?,
+        None => false,
     };
     let rows = match (target.task_id(), stage) {
         (None, Some(stage)) => apply_bulk_stage(conn, sql, values, stage)?,
@@ -533,14 +527,12 @@ fn write_change(
         }
     };
     if rows > 0
-        && was_stopped
         && let Some(task) = target.task_id()
+        && was_stopped != (change.status == TaskStatus::Blocked)
     {
-        // The Master heard that the plan was stopped. Its next outcome is news again.
-        conn.execute(
-            "UPDATE plans SET reported_at = NULL WHERE id = (SELECT plan_id FROM tasks WHERE id = ?1)",
-            [task],
-        )?;
+        // The Master heard about the plan before this task was blocked or moved on. A task that
+        // uses up its attempts is reported by `retry::after_failure`.
+        report_plan_again(conn, task)?;
     }
     tracing::debug!(
         task = target.task_id(),
@@ -571,13 +563,24 @@ pub(crate) fn cancel_tasks_at_v17(conn: &Connection, member: i64) -> Result<()> 
     Ok(())
 }
 
+/// Let the Master hear the next outcome of the task's plan, even if it already heard one.
+pub(super) fn report_plan_again(conn: &Connection, task: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE plans SET reported_at = NULL WHERE id = (SELECT plan_id FROM tasks WHERE id = ?1)",
+        [task],
+    )?;
+    Ok(())
+}
+
+/// Whether the task needs the user or the Master. A failed task between automatic attempts does
+/// not. Retry, Resume and Restart reset the count, so a failed task without one was stopped.
 fn is_stopped(conn: &Connection, task: i64) -> Result<bool> {
-    let status: Option<TaskStatus> = conn
-        .query_row("SELECT status FROM tasks WHERE id = ?1", [task], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    Ok(status.is_some_and(TaskStatus::is_stopped))
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND (status = 'blocked'
+             OR (status = 'failed' AND turn_failures NOT BETWEEN 1 AND ?2)))",
+        params![task, MAX_TURN_ATTEMPTS - 1],
+        |r| r.get(0),
+    )?)
 }
 
 fn apply_bulk_stage(

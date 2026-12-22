@@ -3,7 +3,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
-use super::dispatch::deliver_assignment;
+use super::{dispatch::deliver_assignment, status::report_plan_again};
 use crate::hub::{insert_event, insert_message};
 
 /// Turns that may fail in a row before Strix stops retrying them by itself.
@@ -38,6 +38,7 @@ pub(super) fn after_failure(conn: &Connection, failed: &FailedTask<'_>) -> Resul
         // A Hub restart can add attempts for a message nobody read. Do not repeat the notice.
         let stopped = failures == MAX_TURN_ATTEMPTS;
         if stopped {
+            report_plan_again(conn, failed.task)?;
             insert_event(
                 conn,
                 failed.room,

@@ -767,7 +767,7 @@ impl Hub {
             }
             r.member_id
         };
-        self.wake(&[member]);
+        self.wake_for_user(&[member]);
         Ok(())
     }
 }

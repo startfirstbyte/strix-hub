@@ -319,7 +319,8 @@ pub(super) enum TurnResult {
 }
 
 /// Count a failed turn and wait 1, then 2 minutes before the next attempt. After
-/// [`MAX_TURN_ATTEMPTS`] the member waits for a user message, Resume, Restart or a task retry.
+/// [`MAX_TURN_ATTEMPTS`] the member waits for a user message, a permission decision, Resume,
+/// Restart or a task retry.
 /// A turn that started before the user reopened the agent does not count.
 pub(super) fn note_turn_done(
     hub: &Hub,

@@ -4148,6 +4148,37 @@ fn the_master_hears_again_when_a_blocked_plan_moves_on() {
     assert_eq!(count_messages(&h, &room, "Plan #1 complete:"), 1);
 }
 
+#[test]
+fn the_master_hears_about_each_task_that_stops_in_a_reported_plan() {
+    let h = hub();
+    let (room, _, key, worker, wk) = setup_room_with_worker(&h, "codex");
+    h.create_tasks(
+        &key,
+        &[
+            spec(None, "Design", "First", None),
+            spec(None, "Design", "Second", None),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&room);
+    let reports = || count_messages(&h, &room, "Plan #1 blocked:");
+
+    h.update_task(&wk, 1, "blocked", None, Some("needs a key"))
+        .unwrap();
+    assert_eq!(reports(), 1);
+    // An automatic retry of another task is not news.
+    end_turn(&h, worker, &wk, None, Some("connection lost"));
+    assert_eq!(task_status(&h, 2), "failed");
+    end_turn(&h, worker, &wk, None, Some("connection lost"));
+    assert_eq!(reports(), 1);
+    end_turn(&h, worker, &wk, None, Some("connection lost"));
+    assert_eq!(reports(), 2, "the third failure stops task 2");
+    h.task_action(2, "retry").unwrap();
+    h.update_task(&wk, 2, "blocked", None, Some("needs a login"))
+        .unwrap();
+    assert_eq!(reports(), 3);
+}
+
 /// A deep task by Codex (the worker) in review, with Claude (the Master) as the only reviewer.
 /// With `third`, Antigravity can review as well.
 struct ReviewRoom {

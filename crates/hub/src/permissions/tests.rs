@@ -3384,6 +3384,21 @@ fn full_access_ends_with_the_last_writer() {
 }
 
 #[test]
+fn a_decision_reopens_an_agent_that_stopped_after_failed_turns() {
+    let h = hub();
+    let room = h
+        .create_room("Agy", "Reopen", Some("C:/code/agy-reopen"), "review")
+        .unwrap();
+    let (_, agy) = join(&h, &room.code, "antigravity", "Code");
+    let id = h
+        .add_permission_requests(agy, &[bash("git status")])
+        .unwrap()[0];
+    h.wake_now.lock().unwrap().clear();
+    h.decide_permission(id, "once", None, None).unwrap();
+    assert!(h.wake_now.lock().unwrap().contains(&agy));
+}
+
+#[test]
 fn antigravity_always_is_refused_when_the_stored_rule_covers_risky_variants() {
     let h = hub();
     let room = h
