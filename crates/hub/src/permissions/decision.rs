@@ -264,6 +264,8 @@ impl InTurnFallback {
                         )?;
                     }
                     notify_decision(&tx, id, r.room_id, r.member_id, &body)?;
+                    // This wake did not exist when `decide_permission` reset the attempt count.
+                    crate::tasks::retry::clear_unread(&tx, &[r.member_id])?;
                     tx.commit()?;
                     Ok(())
                 })();

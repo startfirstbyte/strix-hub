@@ -526,12 +526,14 @@ fn write_change(
             rows
         }
     };
+    let blocked = change.status == TaskStatus::Blocked;
     if rows > 0
         && let Some(task) = target.task_id()
-        && was_stopped != (change.status == TaskStatus::Blocked)
+        && was_stopped != blocked
+        && (blocked || !another_task_is_stopped(conn, task)?)
     {
-        // The Master heard about the plan before this task was blocked or moved on. A task that
-        // uses up its attempts is reported by `retry::after_failure`.
+        // A newly blocked task is news. A task that moves on is news only once no other task of
+        // the plan is stopped. `retry::after_failure` reports a task that uses up its attempts.
         report_plan_again(conn, task)?;
     }
     tracing::debug!(
@@ -579,6 +581,17 @@ fn is_stopped(conn: &Connection, task: i64) -> Result<bool> {
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND (status = 'blocked'
              OR (status = 'failed' AND turn_failures NOT BETWEEN 1 AND ?2)))",
         params![task, MAX_TURN_ATTEMPTS - 1],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether another task of the plan is stopped, as the plan report in `dispatch` counts it.
+fn another_task_is_stopped(conn: &Connection, task: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks
+             WHERE plan_id = (SELECT plan_id FROM tasks WHERE id = ?1) AND id <> ?1
+               AND (status = 'blocked' OR (status = 'failed' AND turn_failures >= ?2)))",
+        params![task, MAX_TURN_ATTEMPTS],
         |r| r.get(0),
     )?)
 }

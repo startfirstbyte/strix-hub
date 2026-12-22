@@ -2420,6 +2420,49 @@ async fn failed_fallback_inbox_write_restores_a_retryable_approval() {
 }
 
 #[tokio::test]
+async fn a_decision_the_waiter_missed_restarts_the_attempt_count() {
+    for decision in ["once", "deny"] {
+        let (h, code, a, _) = setup();
+        let h = std::sync::Arc::new(h);
+        let key = key_of(&h, a);
+        let call = ask(&h, &key, "npx tsc --noEmit", 10_000);
+        let id = pending_card(&h, a).await;
+        let room = rid_of(&h, &code);
+        {
+            let c = h.conn();
+            c.execute("INSERT INTO plans(id,room_id) VALUES(1,?1)", [room])
+                .unwrap();
+            c.execute(
+                "INSERT INTO tasks(id,plan_id,member_id,label_id,title,turn_failures)
+                 VALUES(1,1,?1,(SELECT min(id) FROM labels),'Work',3)",
+                [a],
+            )
+            .unwrap();
+            c.execute("UPDATE permission_requests SET task_id=1 WHERE id=?1", [id])
+                .unwrap();
+        }
+        let failures = || -> i64 {
+            h.conn()
+                .query_row("SELECT turn_failures FROM tasks WHERE id=1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(wake_count(&h, a), 0, "{decision}");
+        assert_eq!(failures(), 3, "{decision}");
+
+        let hub = h.clone();
+        BEFORE_CLAIM.with(|f| *f.borrow_mut() = Some(Box::new(move || hub.drop_prompt_waits(a))));
+        let result = h.decide_permission(id, decision, None, None);
+        BEFORE_CLAIM.with(|f| *f.borrow_mut() = None);
+        result.unwrap();
+        assert!(matches!(call.await.unwrap(), PromptOutcome::Deny(_)));
+        assert_eq!(wake_count(&h, a), 1, "{decision}");
+        assert_eq!(failures(), 0, "{decision}");
+    }
+}
+
+#[tokio::test]
 async fn waiter_vanishing_after_commit_falls_back_to_waking_the_agent() {
     let (h, _code, a, _) = setup();
     let h = std::sync::Arc::new(h);

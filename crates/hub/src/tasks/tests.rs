@@ -4203,6 +4203,73 @@ fn the_master_hears_about_each_task_that_stops_in_a_reported_plan() {
     assert_eq!(reports(), 3);
 }
 
+/// Two tasks by the worker: the first is blocked and the second used up its attempts.
+fn two_stopped_tasks() -> (Hub, String, i64, String) {
+    let h = hub();
+    let (room, _, key, worker, wk) = setup_room_with_worker(&h, "codex");
+    h.create_tasks(
+        &key,
+        &[
+            spec(None, "Design", "First", None),
+            spec(None, "Design", "Second", None),
+        ],
+    )
+    .unwrap();
+    h.dispatch_for_test(&room);
+    h.update_task(&wk, 1, "blocked", None, Some("needs a key"))
+        .unwrap();
+    for _ in 0..3 {
+        end_turn(&h, worker, &wk, None, Some("connection lost"));
+    }
+    assert_eq!(count_messages(&h, &room, "Plan #1 blocked:"), 2);
+    (h, room, worker, wk)
+}
+
+#[test]
+fn restarting_one_stopped_task_does_not_repeat_the_report() {
+    for action in ["retry", "resume"] {
+        let (h, room, worker, wk) = two_stopped_tasks();
+        let reports = || count_messages(&h, &room, "Plan #1 blocked:");
+
+        if action == "retry" {
+            h.task_action(2, "retry").unwrap();
+        } else {
+            h.resume_agent(worker).unwrap();
+        }
+        assert_eq!(
+            h.turn_start(worker).unwrap().exec_task_id,
+            Some(2),
+            "{action}"
+        );
+        end_turn(&h, worker, &wk, None, Some("connection lost"));
+        assert_eq!(reports(), 2, "{action}: task 1 is still blocked");
+        assert_eq!(task_status(&h, 2), "failed", "{action}");
+
+        end_turn(&h, worker, &wk, None, Some("connection lost"));
+        end_turn(&h, worker, &wk, None, Some("connection lost"));
+        assert_eq!(reports(), 3, "{action}: task 2 stopped again");
+    }
+}
+
+#[test]
+fn the_plan_outcome_is_reported_after_the_last_stopped_task_moves_on() {
+    let (h, room, worker, wk) = two_stopped_tasks();
+    let blocked = || count_messages(&h, &room, "Plan #1 blocked:");
+    let complete = || count_messages(&h, &room, "Plan #1 complete:");
+
+    h.task_action(2, "retry").unwrap();
+    end_turn(&h, worker, &wk, Some("All good"), None);
+    assert_eq!(task_status(&h, 2), "done");
+    assert_eq!(blocked(), 2, "task 1 is still blocked");
+    assert_eq!(complete(), 0);
+
+    h.task_action(1, "retry").unwrap();
+    end_turn(&h, worker, &wk, Some("All good"), None);
+    assert_eq!(task_status(&h, 1), "done");
+    assert_eq!(complete(), 1);
+    assert_eq!(blocked(), 2);
+}
+
 /// A deep task by Codex (the worker) in review, with Claude (the Master) as the only reviewer.
 /// With `third`, Antigravity can review as well.
 struct ReviewRoom {
