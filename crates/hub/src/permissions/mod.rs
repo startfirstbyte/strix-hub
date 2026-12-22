@@ -32,7 +32,8 @@ pub(crate) use prompt_waits::PromptWaits;
 
 pub(crate) use policy::WritePolicy;
 pub(crate) use requests::{
-    PENDING_REQUEST_FILTER, expire_task_permissions, has_pending_for_task, pending_count,
+    PENDING_REQUEST_FILTER, awaits_decision, expire_task_permissions, has_pending_for_task,
+    pending_count,
 };
 
 pub(crate) use decision::was_approved_always;

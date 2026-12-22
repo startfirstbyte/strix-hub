@@ -4400,6 +4400,29 @@ fn a_reviewer_that_never_submits_is_reminded_once_then_replaced() {
 }
 
 #[test]
+fn a_reviewer_waiting_for_a_permission_decision_keeps_its_review() {
+    let r = review_room(true, false);
+    // Only rooms without a stored mode let an agent end its turn to wait for a decision.
+    r.h.conn()
+        .execute("UPDATE rooms SET permission_mode = NULL", [])
+        .unwrap();
+    r.h.request_permission(&r.reviewer_key, "Bash", "gh pr view 1", None)
+        .unwrap();
+    for _ in 0..2 {
+        r.end_reviewer_turn(None);
+        assert_eq!(pending_wakes(&r.h, r.reviewer), 0, "no reminder");
+        assert_eq!(r.assigned(), Some(r.reviewer));
+    }
+    let request = r.h.permission_requests(&r.room).unwrap()[0].id;
+    r.h.decide_permission(request, "once", None, None).unwrap();
+    assert_eq!(pending_wakes(&r.h, r.reviewer), 1, "the decision wakes it");
+    r.end_reviewer_turn(None);
+    assert_eq!(pending_wakes(&r.h, r.reviewer), 1, "now it is reminded");
+    r.end_reviewer_turn(None);
+    assert_eq!(r.assigned(), r.third);
+}
+
+#[test]
 fn a_review_that_arrives_after_the_deadline_still_counts() {
     for findings in [vec![], vec!["Footer is clipped".to_string()]] {
         let r = review_room(false, false);

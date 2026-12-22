@@ -155,18 +155,15 @@ impl Hub {
                 params![m.room_id, msg_id, NO_RECIPIENT_NOTICE],
             )?;
         }
-        let mut woken = crate::tasks::on_member_removed(&tx, m.room_id, m.id)?;
-        if let Some(id) = outcome.woken_member
-            && !woken.contains(&id)
-        {
-            woken.push(id);
-        }
+        let woken = crate::tasks::on_member_removed(&tx, m.room_id, m.id)?;
         tx.commit()?;
         if let Err(error) = self.end_full_access_without_writers(&conn, m.room_id) {
             tracing::warn!(room = m.room_id, %error, "Could not finish ending Full access");
         }
         drop(conn);
         self.wake(&woken);
+        // Forwarded user requests are older than the last turn of a stopped new Master.
+        self.wake_for_user(outcome.woken_member.as_slice());
         self.stop_agent(member_id);
         crate::lock_or_recover(&self.codex_rollouts, "codex_rollouts").remove(&member_id);
         Ok(())

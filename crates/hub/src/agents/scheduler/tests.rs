@@ -255,9 +255,12 @@ async fn a_panicking_turn_still_reports_that_it_ended() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let signal = DoneSignal {
         tx,
-        member_id: 7,
-        result: FAILED,
-        started: Instant::now(),
+        done: TurnDone {
+            member_id: 7,
+            result: FAILED,
+            started: Instant::now(),
+            inbox_mark: 0,
+        },
     };
     let turn = tokio::spawn(async move {
         let _signal = signal;
@@ -353,4 +356,123 @@ async fn repeated_failures_before_hub_read_stop_at_the_limit() {
     tokio::time::sleep(Duration::from_secs(3 * 3600)).await;
     assert_eq!((failed(), stopped()), (6, 2));
     ct.cancel();
+}
+
+/// A room where Codex used up its attempts on task `a`. Task `b` depends on it.
+struct StoppedWorker {
+    hub: Arc<Hub>,
+    room: RoomInfo,
+    master_key: String,
+    worker: i64,
+    task: i64,
+    _dir: tempfile::TempDir,
+    _loop: tokio_util::sync::DropGuard,
+}
+
+impl StoppedWorker {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub();
+        let room = legacy_room(&hub, dir.path());
+        let master = hub
+            .launch_test_agent(&room.code, Provider::Claude, &["Planning"])
+            .unwrap();
+        let worker = hub
+            .launch_test_agent(&room.code, Provider::Codex, &["Code"])
+            .unwrap();
+        hub.set_master(&room.code, master).unwrap();
+        let master_key: String = hub
+            .conn()
+            .query_row(
+                "SELECT session_key FROM members WHERE id = ?1",
+                [master],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let spec = |name: &str, after: Option<Vec<String>>| crate::tasks::TaskSpec {
+            ref_id: Some(name.into()),
+            label: "Code".into(),
+            provider: Some("codex".into()),
+            title: name.into(),
+            brief: None,
+            after,
+        };
+        let specs = [spec("a", None), spec("b", Some(vec!["a".into()]))];
+        hub.create_tasks(&master_key, &specs).unwrap();
+        hub.dispatch_for_test(&room.code);
+        let task = hub.room_tasks(&room.code).unwrap()[0].tasks[0].id;
+        let ct = CancellationToken::new();
+        tokio::spawn(agent_loop(hub.clone(), engine(dir.path()), ct.clone()));
+        let stopped = Self {
+            hub,
+            room,
+            master_key,
+            worker,
+            task,
+            _dir: dir,
+            _loop: ct.drop_guard(),
+        };
+        tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+        assert_eq!(stopped.attempts(), 3, "old work never restarts the agent");
+        stopped
+    }
+
+    fn attempts(&self) -> usize {
+        events(&self.hub, &self.room.code, "Codex could not run")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_assigned_to_a_stopped_agent_gets_its_own_attempts() {
+    let s = StoppedWorker::new().await;
+    s.hub.task_action(s.task, "done").unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(s.attempts(), 4, "the new task starts at once");
+    tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+    assert_eq!(s.attempts(), 6, "the new task stops at the limit too");
+    assert_eq!(
+        s.hub.room_tasks(&s.room.code).unwrap()[0].tasks[1].state,
+        "failed"
+    );
+    let notice = format!("Task #{} stopped after 3 failed attempts", s.task + 1);
+    assert_eq!(events(&s.hub, &s.room.code, &notice), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_from_another_agent_restarts_a_stopped_agent() {
+    let s = StoppedWorker::new().await;
+    s.hub
+        .post_agent(&s.master_key, "@Codex the login is fixed", None)
+        .unwrap();
+    // The batch window compares wall-clock times, which paused tests do not advance.
+    s.hub
+        .conn()
+        .execute("UPDATE messages SET created_at = created_at - 100", [])
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+    assert_eq!(s.attempts(), 6);
+    let stopped = events(
+        &s.hub,
+        &s.room.code,
+        "Codex stopped after 3 failed attempts",
+    );
+    assert_eq!(
+        stopped, 1,
+        "the room hears that the message was not handled"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_forwarded_to_a_stopped_new_master_restarts_it() {
+    let s = StoppedWorker::new().await;
+    s.hub.post_user(&s.room.code, "Plan the next step").unwrap();
+    // Codex stops after the request exists, so the request is older than its last turn.
+    s.hub.task_action(s.task, "retry").unwrap();
+    tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+    assert_eq!(s.attempts(), 6);
+    let master = s.hub.member(&s.master_key).unwrap().id;
+    s.hub.remove_member(master).unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(s.attempts(), 7);
+    assert!(s.hub.agents_with_work().unwrap().contains(&s.worker));
 }

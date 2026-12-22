@@ -1,6 +1,6 @@
 use super::session::session_rollover_limit_for;
 use super::{AgentEngine, AgentJob, MAX_READ_TURNS, MAX_WRITE_TURNS, TICK, run_agent_turn};
-use crate::hub::{Hub, TurnStart, insert_event, member_by_id};
+use crate::hub::{Hub, TurnStart, inbox_mark_in, insert_event, member_by_id};
 use crate::permissions::RoomPermissionMode;
 use crate::tasks::retry::MAX_TURN_ATTEMPTS;
 use crate::tasks::{TaskTurnOutcome, WaitReason, record_member_wait, record_task_wait};
@@ -151,6 +151,21 @@ impl Hub {
             crate::lock_or_recover(&self.queued_notice, "queued_notice").remove(&member_id);
             tracing::warn!(target: super::LOG_TARGET, "Could not post the queued notice: {e}");
         }
+    }
+
+    /// The newest message in the member's inbox.
+    fn inbox_mark(&self, member_id: i64) -> Result<i64> {
+        inbox_mark_in(&self.conn(), member_id)
+    }
+
+    /// Whether a message that wakes the member and is newer than `inbox_mark` still waits.
+    fn has_wake_after(&self, member_id: i64, inbox_mark: i64) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox
+             WHERE member_id = ?1 AND message_id > ?2 AND wake = 1 AND delivered_at IS NULL)",
+            params![member_id, inbox_mark],
+            |row| row.get(0),
+        )?)
     }
 
     /// Tell the room that a member used up its automatic attempts and what the user can do.
@@ -304,8 +319,15 @@ fn report_unanswered_requests(
 /// Failed turns in a row of one member.
 pub(super) struct Cooldown {
     failures: u32,
-    /// When the next automatic attempt may start. `None` waits for the user.
-    until: Option<tokio::time::Instant>,
+    pause: Pause,
+}
+
+/// What a member waits for after a failed turn.
+enum Pause {
+    /// The next automatic attempt.
+    Until(tokio::time::Instant),
+    /// The user, or a wake message that arrived after `inbox_mark`.
+    Stopped { inbox_mark: i64 },
 }
 
 /// How a turn ended, for the retry count.
@@ -320,19 +342,14 @@ pub(super) enum TurnResult {
 
 /// Count a failed turn and wait 1, then 2 minutes before the next attempt. After
 /// [`MAX_TURN_ATTEMPTS`] the member waits for a user message, a permission decision, Resume,
-/// Restart or a task retry.
+/// Restart, a task retry, or new work from the Hub or another agent.
 /// A turn that started before the user reopened the agent does not count.
-pub(super) fn note_turn_done(
-    hub: &Hub,
-    cooldown: &mut HashMap<i64, Cooldown>,
-    id: i64,
-    result: TurnResult,
-    started: Instant,
-) {
+pub(super) fn note_turn_done(hub: &Hub, cooldown: &mut HashMap<i64, Cooldown>, done: &TurnDone) {
+    let id = done.member_id;
     let resumed = crate::lock_or_recover(&hub.resumed_at, "resumed_at")
         .get(&id)
-        .is_some_and(|t| *t >= started);
-    let stop_reported = match result {
+        .is_some_and(|t| *t >= done.started);
+    let stop_reported = match done.result {
         TurnResult::Failed { stop_reported } if !resumed => stop_reported,
         TurnResult::Ok | TurnResult::Failed { .. } => {
             cooldown.remove(&id);
@@ -362,7 +379,12 @@ pub(super) fn note_turn_done(
         id,
         Cooldown {
             failures,
-            until: wait.map(|wait| tokio::time::Instant::now() + wait),
+            pause: wait.map_or(
+                Pause::Stopped {
+                    inbox_mark: done.inbox_mark,
+                },
+                |wait| Pause::Until(tokio::time::Instant::now() + wait),
+            ),
         },
     );
     let until = wait.map_or(RETRY_STOPPED, |wait| unix_now() + wait.as_secs() as i64);
@@ -378,6 +400,29 @@ pub(super) fn apply_wake_now(hub: &Hub, cooldown: &mut HashMap<i64, Cooldown>) {
     for id in crate::lock_or_recover(&hub.wake_now, "wake_now").drain() {
         cooldown.remove(&id);
         crate::lock_or_recover(&hub.retry_until, "retry_until").remove(&id);
+    }
+}
+
+/// Whether the member still has to wait. A stopped member that got new work starts a new count of
+/// attempts, because nobody else would tell the room that the work is waiting.
+fn is_paused(hub: &Hub, cooldown: &mut HashMap<i64, Cooldown>, id: i64) -> bool {
+    let inbox_mark = match cooldown.get(&id).map(|c| &c.pause) {
+        None => return false,
+        Some(Pause::Until(until)) => return *until > tokio::time::Instant::now(),
+        Some(Pause::Stopped { inbox_mark }) => *inbox_mark,
+    };
+    match hub.has_wake_after(id, inbox_mark) {
+        Ok(false) => true,
+        Ok(true) => {
+            cooldown.remove(&id);
+            crate::lock_or_recover(&hub.retry_until, "retry_until").remove(&id);
+            tracing::info!(target: super::LOG_TARGET, member = id, "New work restarts a stopped agent");
+            false
+        }
+        Err(error) => {
+            tracing::warn!(target: super::LOG_TARGET, member = id, %error, "Could not look for new work of a stopped agent");
+            true
+        }
     }
 }
 
@@ -511,29 +556,27 @@ pub(crate) fn admit_agent_turn(
 /// How long shutdown waits for the processes of running turns to end.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 
-struct TurnDone {
-    member_id: i64,
-    result: TurnResult,
-    started: Instant,
+/// The end of a turn, as the agent loop needs it.
+#[derive(Clone, Copy)]
+pub(super) struct TurnDone {
+    pub(super) member_id: i64,
+    pub(super) result: TurnResult,
+    pub(super) started: Instant,
+    /// The newest inbox message when the turn started. Later ones are new work.
+    pub(super) inbox_mark: i64,
 }
 
 /// Reports the end of a turn to the agent loop. A turn that panics counts as failed, so it
 /// cannot keep its slot and the writer lock of its room.
 struct DoneSignal {
     tx: UnboundedSender<TurnDone>,
-    member_id: i64,
-    result: TurnResult,
-    started: Instant,
+    done: TurnDone,
 }
 
 impl Drop for DoneSignal {
     fn drop(&mut self) {
         // rules-check: allow rust-7-discarded-result the scheduler can already have stopped at shutdown
-        let _ = self.tx.send(TurnDone {
-            member_id: self.member_id,
-            result: self.result,
-            started: self.started,
-        });
+        let _ = self.tx.send(self.done);
     }
 }
 
@@ -544,7 +587,7 @@ fn handle_done_turn(
     done: &TurnDone,
 ) {
     running.remove(&done.member_id);
-    note_turn_done(hub, cooldown, done.member_id, done.result, done.started);
+    note_turn_done(hub, cooldown, done);
 }
 
 /// Start the turns that can run now, then wait until something can change that: a wake, a
@@ -617,11 +660,7 @@ fn start_ready_turns(
     // An agent that stopped waiting (stopped, removed, nothing pending) may be told again later.
     crate::lock_or_recover(&hub.queued_notice, "queued_notice").retain(|id| ids.contains(id));
     for id in ids {
-        let cooling = cooldown.get(&id).is_some_and(|c| {
-            c.until
-                .is_none_or(|until| until > tokio::time::Instant::now())
-        });
-        if !cooling && !running.contains_key(&id) {
+        if !running.contains_key(&id) && !is_paused(hub, cooldown, id) {
             start_turn(hub, eng, running, cooldown, done_tx, shutdown, id);
         }
     }
@@ -652,15 +691,28 @@ fn start_turn(
         Err(error) => {
             tracing::warn!(target: super::LOG_TARGET, "Agent #{id}: could not read turn settings: {error}");
             crate::lock_or_recover(&hub.agent_runs, "agent_runs").remove(&id);
-            note_turn_done(hub, cooldown, id, FAILED, started);
+            let inbox_mark = hub.inbox_mark(id).unwrap_or_else(|error| {
+                tracing::warn!(target: super::LOG_TARGET, member = id, %error, "Could not read the inbox of a failed turn");
+                i64::MAX
+            });
+            let done = TurnDone {
+                member_id: id,
+                result: FAILED,
+                started,
+                inbox_mark,
+            };
+            note_turn_done(hub, cooldown, &done);
             return;
         }
     };
-    let mut done = DoneSignal {
+    let mut signal = DoneSignal {
         tx: done_tx.clone(),
-        member_id: id,
-        result: FAILED,
-        started,
+        done: TurnDone {
+            member_id: id,
+            result: FAILED,
+            started,
+            inbox_mark: turn.inbox_mark,
+        },
     };
     let (hub, eng, shutdown) = (hub.clone(), eng.clone(), shutdown.clone());
     tokio::spawn(async move {
@@ -687,7 +739,7 @@ fn start_turn(
             if result.is_err() && shutdown.is_cancelled() {
                 return;
             }
-            done.result = finish_scheduled_turn(
+            signal.done.result = finish_scheduled_turn(
                 &hub,
                 &job,
                 &turn,
@@ -696,7 +748,7 @@ fn start_turn(
                 rules_before,
                 &result,
             );
-            drop(done);
+            drop(signal);
         }
         .instrument(span)
         .await;

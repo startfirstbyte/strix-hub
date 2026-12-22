@@ -3,7 +3,9 @@ use super::cli::parse_cli_version;
 use super::prompts::{HISTORY_GUIDANCE, RESPONSE_GUIDANCE};
 use super::providers::{build_command, final_reply};
 use super::runner;
-use super::scheduler::{TurnResult, apply_wake_now, note_turn_done, should_defer_code_turn};
+use super::scheduler::{
+    TurnDone, TurnResult, apply_wake_now, note_turn_done, should_defer_code_turn,
+};
 use super::session::{handoff_due, rollover_limit_from};
 use super::turn::rules_summary;
 use crate::hub::{Hub, insert_event, room_id};
@@ -2218,8 +2220,13 @@ fn resume_beats_a_failed_turn_finishing_late() {
             .unwrap()
     };
     let mut cooldown = HashMap::new();
-    let failed = TurnResult::Failed {
-        stop_reported: false,
+    let failed = |started| TurnDone {
+        member_id: id,
+        result: TurnResult::Failed {
+            stop_reported: false,
+        },
+        started,
+        inbox_mark: 0,
     };
 
     // Normal failure: record the error and wait for the next attempt.
@@ -2229,7 +2236,7 @@ fn resume_beats_a_failed_turn_finishing_late() {
         .unwrap();
     assert!(err.is_some());
     assert!(wake_error(&hub).is_some());
-    note_turn_done(&hub, &mut cooldown, id, failed, started);
+    note_turn_done(&hub, &mut cooldown, &failed(started));
     assert!(cooldown.contains_key(&id));
 
     // Resume the waiting time for the next round.
@@ -2244,7 +2251,7 @@ fn resume_beats_a_failed_turn_finishing_late() {
         .unwrap();
     assert!(err.is_none());
     assert!(wake_error(&hub).is_none());
-    note_turn_done(&hub, &mut cooldown, id, failed, started);
+    note_turn_done(&hub, &mut cooldown, &failed(started));
     assert!(cooldown.is_empty());
 
     // Start slips after the resume that break down are still the same as usual.
@@ -2254,7 +2261,7 @@ fn resume_beats_a_failed_turn_finishing_late() {
             .unwrap()
             .is_some()
     );
-    note_turn_done(&hub, &mut cooldown, id, failed, later);
+    note_turn_done(&hub, &mut cooldown, &failed(later));
     assert!(cooldown.contains_key(&id));
     hub.conn()
         .execute(
@@ -2262,7 +2269,7 @@ fn resume_beats_a_failed_turn_finishing_late() {
             [id],
         )
         .unwrap();
-    note_turn_done(&hub, &mut cooldown, id, failed, later);
+    note_turn_done(&hub, &mut cooldown, &failed(later));
     assert!(
         cooldown.is_empty(),
         "The provider reset is the only retry timer"

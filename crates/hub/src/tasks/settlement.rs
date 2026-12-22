@@ -12,7 +12,7 @@ use crate::{
     activity::{DoneTool, MAX_RECENT},
     harness::{self, profiles::software::workflow},
     hub::{Hub, TurnStart, insert_message, mentioned, room_members, starts_with_keyword},
-    permissions::has_pending_for_task,
+    permissions::{awaits_decision, has_pending_for_task},
     text,
 };
 
@@ -500,7 +500,8 @@ impl Hub {
                     retry::clear(&tx, task_id)?;
                 }
             }
-            if member_status != "removed" {
+            // A reviewer that waits for a permission decision has not finished its review.
+            if member_status != "removed" && !awaits_decision(&tx, member_id)? {
                 // A stop by the user or a provider limit is not the reviewer's omission.
                 let excused = stopped
                     || matches!(

@@ -36,6 +36,20 @@ pub(crate) fn has_pending_for_task(conn: &Connection, task_id: i64) -> Result<bo
     )?)
 }
 
+/// Whether the member ended a turn to wait for the user's decision, which wakes it again. An
+/// approval inside a turn does not count, because it ends with the turn.
+pub(crate) fn awaits_decision(conn: &Connection, member_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM permission_requests
+            WHERE member_id = ?1 AND status = 'pending' AND created_at >= unixepoch() - ?2
+              AND json_extract(input_json, '$.provider_approval') IS NOT 1
+         )",
+        params![member_id, REQUEST_TTL_SECS],
+        |r| r.get(0),
+    )?)
+}
+
 // Shared by the standalone count and the room summary projection.
 pub(crate) const PENDING_REQUEST_FILTER: &str =
     "status = 'pending' AND created_at >= unixepoch() - :request_ttl";

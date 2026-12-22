@@ -376,11 +376,7 @@ impl Hub {
     ) -> Result<TurnStart> {
         let tx = conn.unchecked_transaction()?;
         let conn = &tx;
-        let inbox_mark = conn.query_row(
-            "SELECT COALESCE(max(message_id), 0) FROM inbox WHERE member_id = ?1",
-            [member_id],
-            |r| r.get(0),
-        )?;
+        let inbox_mark = inbox_mark_in(conn, member_id)?;
         let message_mark =
             conn.query_row("SELECT COALESCE(max(id), 0) FROM messages", [], |r| {
                 r.get(0)
@@ -649,6 +645,15 @@ impl Hub {
         }
         Ok(Some(id))
     }
+}
+
+/// The newest message in the member's inbox, read or not.
+pub(crate) fn inbox_mark_in(conn: &Connection, member_id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(max(message_id), 0) FROM inbox WHERE member_id = ?1",
+        [member_id],
+        |r| r.get(0),
+    )?)
 }
 
 /// Apply final-reply wake routing (`wake_master` and `ask_asker_member_id`) onto an
