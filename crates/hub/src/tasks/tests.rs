@@ -603,6 +603,15 @@ async fn review_runs_beside_a_writer_and_keeps_read_only_policy() {
 async fn turn_after_permission_decision(
     decision: &str,
 ) -> (crate::agents::AgentJob, crate::hub::TurnStart) {
+    permission_decision_turn(decision, false).await
+}
+
+/// With `mid_turn`, the running turn reads the decision notice and misses the new rule,
+/// so the Hub wakes the member with the "granted during the previous turn" notice instead.
+async fn permission_decision_turn(
+    decision: &str,
+    mid_turn: bool,
+) -> (crate::agents::AgentJob, crate::hub::TurnStart) {
     let h = hub();
     let (room, master, _, _, _) = setup_room_with_worker(&h, "codex");
     h.grant_full_access(&room).unwrap();
@@ -610,8 +619,17 @@ async fn turn_after_permission_decision(
         tool_name: "Bash".into(),
         input: serde_json::json!({"command": "git push --force"}),
     };
+    let before = h.max_rule_id().unwrap();
     let id = h.add_permission_requests(master, &[denial]).unwrap()[0];
     h.decide_permission(id, decision, None, None).unwrap();
+    if mid_turn {
+        let mark = h.turn_start(master).unwrap().inbox_mark;
+        crate::tasks::settle_inbox_through(&h.conn(), master, mark, None).unwrap();
+        assert!(
+            h.notify_rules_granted_mid_turn(master, before, &[])
+                .unwrap()
+        );
+    }
     let sem = tokio::sync::Semaphore::new(1);
     let running = std::sync::Mutex::default();
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -631,6 +649,35 @@ async fn grant_wake_opens_a_write_turn_to_retry_the_blocked_step() {
     assert!(turn.woken_by_grant);
     assert_eq!(job.turn_access, Some(crate::agents::TurnAccess::Write));
     assert!(job.can_write);
+}
+
+#[tokio::test]
+async fn mid_turn_grant_wake_opens_a_write_turn() {
+    let (job, turn) = permission_decision_turn("once", true).await;
+    assert!(turn.woken_by_grant);
+    assert_eq!(job.turn_access, Some(crate::agents::TurnAccess::Write));
+    assert!(job.can_write);
+}
+
+#[test]
+fn grant_notices_include_the_mid_turn_retry_notice() {
+    use crate::permissions::{is_grant_notice, is_permission_notice};
+    for body in [
+        "Granted permission for `Bash(ls:*)`, retry the blocked step.",
+        "Đã cấp quyền `Bash(ls:*)` ngay trong lượt đang chạy.",
+        "Permission for `Bash(ls:*)` was granted during the previous turn and is now active: retry the blocked step.",
+        "Quyền `Bash(ls:*)` đã được cấp trong lượt trước và đang có hiệu lực: chạy lại bước bị chặn.",
+    ] {
+        assert!(is_grant_notice(body), "{body}");
+        assert!(is_permission_notice(body), "{body}");
+    }
+    for body in [
+        "User denied permission for `Bash(ls:*)`.",
+        "Allowed once `ls` during the active turn.",
+        "Permission for `Bash(ls:*)` was denied.",
+    ] {
+        assert!(!is_grant_notice(body), "{body}");
+    }
 }
 
 #[tokio::test]
